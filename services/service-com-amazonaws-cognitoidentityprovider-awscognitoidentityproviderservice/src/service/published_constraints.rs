@@ -17,24 +17,18 @@
 //!
 //! Two things follow from a published expression, and nothing else does:
 //!
-//! * a clause about that member QUOTES it ([`expression`]) in place of the modelled text,
-//!   for a value that expression REFUSES;
-//! * on the operations whose recordings show it deciding the request
-//!   ([`Decides::TheRequest`]), it decides that too, in both directions, because it is the
-//!   grammar the operation holds that member to: a value it admits is served past the
-//!   modelled pattern ([`published_expression_admits_the_submitted_value`], reached from
+//! * a clause about that member QUOTES it ([`expression`]) in place of the modelled text;
+//! * it decides the request too, in both directions, because it is the grammar the operation
+//!   holds that member to: a value it admits is served past the modelled pattern
+//!   ([`published_expression_admits_the_submitted_value`], reached from
 //!   [`super::served_despite`]) — a username carrying a space is answered by the user lookup
-//!   that operation performs rather than refused as malformed — and a value it refuses is
-//!   refused with the clause quoting it even where the modelled pattern admits that value
+//!   that operation performs rather than refused as malformed, and a hyphen-bearing app
+//!   client id by the client lookup — and a value it refuses is refused with the clause
+//!   quoting it even where the modelled pattern admits that value
 //!   ([`refused_by_the_published_expression`]), so an attribute name carrying whitespace is
 //!   refused for its form rather than carried to the handler.
 //!
-//! Where a recording instead shows the MODELLED grammar deciding the request
-//! ([`Decides::WhatItStates`]), only the first of those holds: the operation's validation
-//! layer advertises the wider text for a value outside it, and a value that text admits and
-//! the modelled `@pattern` refuses is still refused for its form — with the clause quoting
-//! the MODELLED expression, which is the text the rule that refused it states. So the
-//! expression a clause advertises is always the one that refused the value.
+//! So the expression a clause advertises is always the one that refused the value.
 //!
 //! The ORDER a member's clauses are stated in follows from neither: it is keyed by the
 //! operation and the member together in its own table ([`super::clause_order`]), so a row here
@@ -110,23 +104,7 @@ const ATTRIBUTE_NAME_CLASS_PUBLISHED: &str = r"[\p{L}\p{M}\p{S}\p{N}\p{P}]+";
 /// is among those: it refuses a client id outside the modelled class quoting `[\w+]+`.
 const CLIENT_ID_CLASS_PUBLISHED: &str = r"[\w+-]+";
 
-/// What the expression one operation publishes for a member DECIDES, beside the text a
-/// clause about that member quotes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Decides {
-    /// The request as well: the published grammar is the one that operation's validation
-    /// layer holds the member to, so a value it admits is served past the modelled
-    /// `@pattern` and a value it refuses is refused for its form.
-    TheRequest,
-    /// Only what a clause STATES: the modelled `@pattern` is still the rule that decides
-    /// the request, so a value the published grammar admits and the modelled one refuses is
-    /// refused — stated with the MODELLED expression, the rule that refused it — while a
-    /// value outside the published grammar is stated with the published text.
-    WhatItStates,
-}
-
-/// One member of one operation whose grammar this API publishes itself, with what that
-/// publication decides.
+/// One member of one operation whose grammar this API publishes itself.
 #[derive(Debug)]
 struct PublishedExpression {
     /// The operation, as the model names it and the routing table keys it.
@@ -135,11 +113,9 @@ struct PublishedExpression {
     /// nested in a list element is matched by the member it is, whatever position the element
     /// sat at.
     member: &'static str,
-    /// The expression a clause about it quotes, and — for a row that decides the request —
-    /// the whole-value grammar it admits.
+    /// The expression a clause about it quotes, and the whole-value grammar that member is
+    /// held to on this operation.
     expression: &'static str,
-    /// What that expression decides for this member of this operation.
-    decides: Decides,
     /// Whether the model marks that member `@sensitive`, so a clause about it states NO
     /// value.
     ///
@@ -166,7 +142,6 @@ const PATTERN_PUBLISHED_BY_OPERATION: &[PublishedExpression] = &[
         operation: "AdminDeleteUser",
         member: "username",
         expression: USERNAME_CLASS_PUBLISHED,
-        decides: Decides::TheRequest,
         value_withheld: true,
     },
     // The administrative write of a user's MFA options, whose recorded refusals quote the
@@ -176,7 +151,6 @@ const PATTERN_PUBLISHED_BY_OPERATION: &[PublishedExpression] = &[
         operation: "AdminSetUserSettings",
         member: "attributeName",
         expression: ATTRIBUTE_NAME_CLASS_PUBLISHED,
-        decides: Decides::TheRequest,
         value_withheld: false,
     },
     // The self-service request for an attribute's verification code, whose recorded refusals
@@ -186,7 +160,6 @@ const PATTERN_PUBLISHED_BY_OPERATION: &[PublishedExpression] = &[
         operation: "GetUserAttributeVerificationCode",
         member: "attributeName",
         expression: ATTRIBUTE_NAME_CLASS_PUBLISHED,
-        decides: Decides::TheRequest,
         value_withheld: false,
     },
     // The administrative sign-in, whose recorded refusal of an empty client id quotes the
@@ -195,20 +168,17 @@ const PATTERN_PUBLISHED_BY_OPERATION: &[PublishedExpression] = &[
         operation: "AdminInitiateAuth",
         member: "clientId",
         expression: CLIENT_ID_CLASS_PUBLISHED,
-        decides: Decides::TheRequest,
         value_withheld: true,
     },
     // The self-service password reset, whose recorded refusal of a client id carrying a full
-    // stop quotes the hyphen-admitting class — and whose recorded refusal of a client id
-    // carrying a HYPHEN quotes the modelled class instead, so what this publication decides
-    // here is the text a clause states and not the request: the reset holds the member to
-    // `ClientIdType` as declared, and a hyphen-bearing value is refused for its form before
-    // the lookup of the username and the client id together is reached.
+    // stop quotes the hyphen-admitting class, and which is recorded answering a HYPHEN-bearing
+    // client id with the lookup of the username and the client id together rather than
+    // refusing it for its form: the published class is the grammar the reset holds the member
+    // to, in both directions.
     PublishedExpression {
         operation: "ForgotPassword",
         member: "clientId",
         expression: CLIENT_ID_CLASS_PUBLISHED,
-        decides: Decides::WhatItStates,
         value_withheld: true,
     },
     // The operations that resolve an app client of a NAMED pool and are recorded answering a
@@ -219,42 +189,36 @@ const PATTERN_PUBLISHED_BY_OPERATION: &[PublishedExpression] = &[
         operation: "UpdateUserPoolClient",
         member: "clientId",
         expression: CLIENT_ID_CLASS_PUBLISHED,
-        decides: Decides::TheRequest,
         value_withheld: true,
     },
     PublishedExpression {
         operation: "DeleteUserPoolClient",
         member: "clientId",
         expression: CLIENT_ID_CLASS_PUBLISHED,
-        decides: Decides::TheRequest,
         value_withheld: true,
     },
     PublishedExpression {
         operation: "CreateManagedLoginBranding",
         member: "clientId",
         expression: CLIENT_ID_CLASS_PUBLISHED,
-        decides: Decides::TheRequest,
         value_withheld: true,
     },
     PublishedExpression {
         operation: "DescribeManagedLoginBrandingByClient",
         member: "clientId",
         expression: CLIENT_ID_CLASS_PUBLISHED,
-        decides: Decides::TheRequest,
         value_withheld: true,
     },
     PublishedExpression {
         operation: "ListUserPoolClientSecrets",
         member: "clientId",
         expression: CLIENT_ID_CLASS_PUBLISHED,
-        decides: Decides::TheRequest,
         value_withheld: true,
     },
     PublishedExpression {
         operation: "DeleteUserPoolClientSecret",
         member: "clientId",
         expression: CLIENT_ID_CLASS_PUBLISHED,
-        decides: Decides::TheRequest,
         value_withheld: true,
     },
     // The two operations that read and write an app client's hosted-UI branding, recorded
@@ -263,14 +227,12 @@ const PATTERN_PUBLISHED_BY_OPERATION: &[PublishedExpression] = &[
         operation: "GetUICustomization",
         member: "clientId",
         expression: CLIENT_ID_CLASS_PUBLISHED,
-        decides: Decides::TheRequest,
         value_withheld: true,
     },
     PublishedExpression {
         operation: "SetUICustomization",
         member: "clientId",
         expression: CLIENT_ID_CLASS_PUBLISHED,
-        decides: Decides::TheRequest,
         value_withheld: true,
     },
 ];
@@ -375,25 +337,18 @@ fn published(operation: &str, path: &str) -> Option<(usize, &'static PublishedEx
 /// The expression a clause about `operation`'s member at `path` quotes, where this endpoint
 /// publishes one of its own, for the value `submitted` the request carried there.
 ///
-/// A row that decides the request ([`Decides::TheRequest`]) states its expression on every
-/// clause about that member: it is the grammar that refused the value. A row that decides
-/// only what a clause STATES ([`Decides::WhatItStates`]) states it for a value that
-/// expression refuses, and nothing for one it admits — such a value was refused by the
-/// MODELLED `@pattern`, which is then the text the clause quotes, so the expression a refusal
-/// advertises is always the rule that refused the value. A value the renderers hold back
-/// ([`super::withholds_the_submitted_value`]) states the published text, which is the
-/// fail-safe direction and the one every clause of such a member took before.
+/// A row states its expression on every clause about that member: it is the grammar that
+/// operation holds the member to, so it is the rule that refused the value, and the
+/// expression a refusal advertises is always that rule. The value the request carried is
+/// taken for the same reason callers hand it over — a clause quotes it beside the expression
+/// — and decides nothing here.
 pub(super) fn expression(
     operation: &str,
     path: &str,
     submitted: Option<&str>,
 ) -> Option<&'static str> {
+    let _ = submitted;
     let (_, published) = published(operation, path)?;
-    if published.decides == Decides::WhatItStates
-        && submitted.is_some_and(|value| admits(operation, path, value))
-    {
-        return None;
-    }
     Some(published.expression)
 }
 
@@ -401,22 +356,20 @@ pub(super) fn expression(
 /// the WHOLE of `value`.
 ///
 /// A member with no published expression admits what the model's own pattern admits, so this
-/// answers `false` for one: the refusal stands. What that admission DECIDES is the row's
-/// ([`Decides`]).
+/// answers `false` for one: the refusal stands.
 pub(super) fn admits(operation: &str, path: &str, value: &str) -> bool {
     published(operation, path).is_some_and(|(at, _)| ADMITTED[at].is_match(value))
 }
 
-/// Whether the expression this endpoint publishes for `operation`'s member at `path` decides
-/// the REQUEST as well as the text a clause states ([`Decides::TheRequest`]).
+/// Whether this endpoint publishes an expression for `operation`'s member at `path`, which
+/// is then the grammar that decides the REQUEST as well as the text a clause states.
 fn decides_the_request(operation: &str, path: &str) -> bool {
-    published(operation, path)
-        .is_some_and(|(_, published)| published.decides == Decides::TheRequest)
+    published(operation, path).is_some()
 }
 
 /// Whether `violation` is a `@pattern` refusal of a value the expression this endpoint
 /// PUBLISHES for that member of `operation` admits, on an operation that publication DECIDES
-/// the request for ([`Decides::TheRequest`]) — the one class of refusal this publication
+/// the request for — the one class of refusal this publication
 /// serves rather than states.
 ///
 /// The submitted value comes from the echo, the one bounded rendering of what the request
@@ -747,12 +700,11 @@ mod tests {
                 Some(super::CLIENT_ID_CLASS_PUBLISHED),
             ),
             (
-                "a client id that class admits and the modelled one refuses, which the reset \
-                 refuses with the modelled text",
+                "a client id that class admits, which the reset serves to its lookup",
                 "ForgotPassword",
                 "clientId",
-                Some("us-west-2_a1b2c3d4e"),
-                None,
+                Some("4fj2n8-p0xw6t3c"),
+                Some(super::CLIENT_ID_CLASS_PUBLISHED),
             ),
             (
                 "a client id of the reset whose value the renderers hold back",
@@ -960,16 +912,20 @@ mod tests {
             );
         }
 
-        // A publication that states only what it refuses serves NOTHING past the modelled
-        // pattern: the hyphen-bearing client id its class admits is still refused for its
-        // form, while the same value is served on the operation whose publication decides
-        // the request.
-        let hyphenated = SubmittedEcho::Rendered("us-west-2_a1b2c3d4e".to_string());
+        // An app client id the published class admits is served past the modelled pattern on
+        // every operation that publishes that class — the self-service password reset and the
+        // administrative sign-in alike — while an operation publishing nothing of its own
+        // holds the member to the modelled text.
+        let hyphenated = SubmittedEcho::Rendered("4fj2n8-p0xw6t3c".to_string());
         let client_id = violation(
             "clientId",
             ViolationKind::Pattern(r"^[\w+]+$".to_string()),
         );
-        for (operation, served) in [("ForgotPassword", false), ("AdminInitiateAuth", true)] {
+        for (operation, served) in [
+            ("ForgotPassword", true),
+            ("AdminInitiateAuth", true),
+            ("DescribeUserPoolClient", false),
+        ] {
             let actual = published_expression_admits_the_submitted_value(
                 operation,
                 &client_id,

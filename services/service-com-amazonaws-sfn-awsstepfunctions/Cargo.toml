@@ -131,6 +131,13 @@ service-com-amazonaws-sqs-amazonsqs = { workspace = true }
 # through its own API.
 service-com-amazonaws-cloudwatch-graniteserviceversion20100801 = { workspace = true }
 service-com-amazonaws-cloudwatchlogs-logs-20140328 = { workspace = true }
+# Which Regions this account has turned on is the Account API's state (`EnableRegion` /
+# `DisableRegion`), so the Region admission ahead of every operation reads the opt-in status
+# from that service's store on the shared engine (`service::region_admission`), which needs the
+# owning service's state TYPE. That same service is mounted beside Step Functions by this
+# crate's suites, where a `Task` state's AWS SDK integration calls it
+# (`tests/all/aws_sdk_service_resolution.rs`).
+service-com-amazonaws-account-account = { workspace = true }
 # The opaque name of the session this service assumes a state machine's execution role
 # under (`state::task_authorization::new_session_name`): a fresh version-4 UUID from the
 # maintained crate, rendered as its 32 hexadecimal digits. `v3` mints the generated
@@ -150,12 +157,12 @@ smithy-model-embed = { path = "../smithy-model-embed" }
 # Declares one module per `tests/all/<name>.rs`, so this crate's single integration-test
 # target (`tests/all/main.rs`) picks a new suite up as a new file.
 automod = { workspace = true }
-# The two services a `Task` state's AWS SDK integration calls in
+# The second of the two services a `Task` state's AWS SDK integration calls in
 # `tests/all/aws_sdk_service_resolution.rs`, neither of which an optimized integration
 # names: mounted beside Step Functions on the one engine the test router builds, so the
-# Regions a task lists and the api a task creates are AWS Account Management's and Amazon
-# API Gateway V2's own records.
-service-com-amazonaws-account-account = { workspace = true }
+# api a task creates is Amazon API Gateway V2's own record. (AWS Account Management, the
+# other one, is a dependency above, because the Region admission reads the account's
+# opt-in state out of its store.)
 service-com-amazonaws-apigatewayv2-apigatewayv2 = { workspace = true }
 # The REST-protocol service a `Task` state's AWS SDK integration calls in
 # `tests/all/backup_task_integration.rs`: mounted beside Step Functions on the one

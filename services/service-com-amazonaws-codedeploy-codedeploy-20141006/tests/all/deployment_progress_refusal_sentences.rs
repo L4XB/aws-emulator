@@ -88,6 +88,7 @@ async fn seeded_group(
     if !blue_green.is_null() {
         request["blueGreenDeploymentConfiguration"] = blue_green.clone();
     }
+    crate::codedeploy_lifecycle::require_platform_members(platform, &mut request);
     emulator.ok("CreateDeploymentGroup", request).await;
     group
 }
@@ -529,6 +530,7 @@ async fn terminating_blue_green_group(
                 "deploymentGroupName": group,
                 "serviceRoleArn": SERVICE_ROLE,
                 "deploymentStyle": blue_green_style(),
+                "loadBalancerInfo": crate::codedeploy_lifecycle::traffic_control_load_balancer(),
                 "blueGreenDeploymentConfiguration": terminating_blue_green(minutes),
                 "onPremisesInstanceTagFilters": [
                     {"Key": FLEET_TAG_KEY, "Value": selected, "Type": "KEY_AND_VALUE"},

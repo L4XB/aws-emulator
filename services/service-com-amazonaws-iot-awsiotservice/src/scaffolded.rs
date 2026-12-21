@@ -344,67 +344,114 @@ impl<E: std::error::Error + 'static> std::error::Error for Scaffolded<E> {
     }
 }
 
-/// Every `OperationError` method delegates to the modeled error, so wrapping an
-/// implemented operation's error channel changes NOTHING about how that error is
-/// rendered. Only the synthetic variant behaves differently — and it is the one that
-/// must answer 501.
+/// Every `OperationError` method delegates to the variant the wrapper is carrying, so
+/// wrapping an implemented operation's error channel changes NOTHING about how that error
+/// is rendered. Only the synthetic variants behave differently — and one of them is the one
+/// that must answer 501.
+///
+/// The delegation goes through [`Scaffolded::carried`], so what each method does is compiled
+/// ONCE for the whole crate rather than once per operation: this wrapper is instantiated at
+/// every operation's error channel, and the synthetic variants' answers are the same for all
+/// of them.
 impl<E: OperationError> OperationError for Scaffolded<E> {
     fn as_serializable(&self) -> &dyn SerializableStruct {
+        self.carried().as_serializable()
+    }
+
+    fn variant_schema(&self) -> &'static Schema {
+        self.carried().variant_schema()
+    }
+
+    fn shape_name(&self) -> &'static str {
+        self.carried().shape_name()
+    }
+
+    fn http_status(&self) -> u16 {
+        self.carried().http_status()
+    }
+
+    fn query_error_code(&self) -> Option<&'static str> {
+        self.carried().query_error_code()
+    }
+}
+
+impl<E: OperationError> Scaffolded<E> {
+    /// The error this wrapper is carrying, as the error channel every variant of it
+    /// implements.
+    fn carried(&self) -> &dyn OperationError {
         match self {
             Self::NotImplemented(e) => e,
-            Self::Modeled(e) => e.as_serializable(),
+            Self::Modeled(e) => e,
             Self::ValidationException(e) => e,
             Self::AccessDenied(e) => e,
         }
     }
+}
+
+/// The scaffold signal's own error channel.
+///
+/// 501 and not a 5xx server fault: SDK retry classifiers treat those as retryable, so a
+/// client would retry an operation that can never succeed. The shape name is the wire error
+/// code (`__type` on JSON/CBOR, `<Code>` on XML) and is intentionally not tied to the Rust
+/// variant name — keep the literal as it is. No `awsQuery` code: the synthetic shape is not
+/// in the model, so there is no `awsQueryError` trait to honour; the 501 +
+/// `<Code>NotImplemented` envelope carries the signal on the query protocols too.
+impl OperationError for NotImplemented {
+    fn as_serializable(&self) -> &dyn SerializableStruct {
+        self
+    }
 
     fn variant_schema(&self) -> &'static Schema {
-        match self {
-            Self::NotImplemented(_) => &NOT_IMPLEMENTED_SCHEMA,
-            Self::Modeled(e) => e.variant_schema(),
-            Self::ValidationException(_) => &VALIDATION_EXCEPTION_SCHEMA,
-            Self::AccessDenied(_) => &ACCESS_DENIED_SCHEMA,
-        }
+        &NOT_IMPLEMENTED_SCHEMA
     }
 
-    /// The wire error code (`__type` on JSON/CBOR, `<Code>` on XML).
-    ///
-    /// Keep the literal as it is: changing it changes the wire error code clients match
-    /// on. It is intentionally not tied to the Rust variant name.
     fn shape_name(&self) -> &'static str {
-        match self {
-            Self::NotImplemented(_) => "NotImplemented",
-            Self::Modeled(e) => e.shape_name(),
-            Self::ValidationException(_) => "ValidationException",
-            Self::AccessDenied(_) => ACCESS_DENIED_ERROR_TYPE,
-        }
+        "NotImplemented"
     }
 
-    /// 501 for the scaffold signal.
-    ///
-    /// Keep it 501 and not a 5xx server fault: SDK retry classifiers treat those as
-    /// retryable, so a client would retry an operation that can never succeed.
     fn http_status(&self) -> u16 {
-        match self {
-            Self::NotImplemented(_) => 501,
-            Self::Modeled(e) => e.http_status(),
-            Self::ValidationException(_) => 400,
-            // The status this authorization refusal is answered with, which is the one the
-            // layer in front of the service answers every access-denied failure with.
-            Self::AccessDenied(_) => 403,
-        }
+        501
+    }
+}
+
+/// The synthetic validation refusal's own error channel: a client mistake, so 400, under the
+/// shape name the framework's own validation answers carry. Same reason as
+/// [`NotImplemented`] for carrying no `awsQuery` code.
+impl OperationError for ValidationException {
+    fn as_serializable(&self) -> &dyn SerializableStruct {
+        self
     }
 
-    fn query_error_code(&self) -> Option<&'static str> {
-        match self {
-            // No awsQuery code: the synthetic shape is not in the model, so there is
-            // no `awsQueryError` trait to honour. The 501 + `<Code>NotImplemented`
-            // envelope carries the signal on the query protocols too.
-            Self::NotImplemented(_) => None,
-            Self::Modeled(e) => e.query_error_code(),
-            // Same reason: the synthetic shape carries no `awsQueryError` trait.
-            Self::ValidationException(_) => None,
-            Self::AccessDenied(_) => None,
-        }
+    fn variant_schema(&self) -> &'static Schema {
+        &VALIDATION_EXCEPTION_SCHEMA
+    }
+
+    fn shape_name(&self) -> &'static str {
+        "ValidationException"
+    }
+
+    fn http_status(&self) -> u16 {
+        400
+    }
+}
+
+/// An authorization refusal's own error channel: the status the layer in front of the
+/// service answers every access-denied failure with, under the error type that layer names.
+/// Same reason again for carrying no `awsQuery` code.
+impl OperationError for AccessDenied {
+    fn as_serializable(&self) -> &dyn SerializableStruct {
+        self
+    }
+
+    fn variant_schema(&self) -> &'static Schema {
+        &ACCESS_DENIED_SCHEMA
+    }
+
+    fn shape_name(&self) -> &'static str {
+        ACCESS_DENIED_ERROR_TYPE
+    }
+
+    fn http_status(&self) -> u16 {
+        403
     }
 }

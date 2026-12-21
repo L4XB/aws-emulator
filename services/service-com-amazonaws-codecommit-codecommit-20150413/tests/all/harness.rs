@@ -209,9 +209,24 @@ pub(crate) const INVALID_REVISION_ID: &str =
     "A revision ID is required, but the value is not valid. Revision IDs are 64 characters in \
      length. To retrieve a valid revision ID, use GetPullRequest.";
 
-/// `PullRequestDoesNotExistException`'s message: a FIXED sentence pair that names no
-/// value — not the id the request asked for, and not a repository — and points a
-/// caller at the operation that lists the ids that do exist.
-pub(crate) const PULL_REQUEST_DOES_NOT_EXIST: &str =
-    "The pull request ID does not exist. Verify that you provided a valid pull request ID, and \
-     then try your operation again. To get a list of pull request IDs, use ListPullRequests.";
+/// `PullRequestDoesNotExistException`'s message: the fixed head and tail CodeCommit
+/// words the class with, around the id the request carried — the id that addressed no
+/// pull request of the repository the call was scoped to — and then the operation that
+/// lists the ids that do exist.
+pub(crate) fn pull_request_does_not_exist(pull_request_id: &str) -> String {
+    format!(
+        "The following pull request ID does not exist in the specified repository: \
+         {pull_request_id}. To get a list of valid pull requests for this repository, use \
+         ListPullRequests."
+    )
+}
+
+/// `RevisionNotCurrentException`'s message: the failure, the revision the pull request
+/// holds NOW, and then what the caller has to do about it.
+pub(crate) fn revision_not_current(current_revision_id: &str) -> String {
+    format!(
+        "The revisionId provided in the request does not match the current revisionId for the \
+         pull request. Current revisionId: {current_revision_id}. The pull request might have \
+         been updated. Make sure you have the latest changes, and then try your request again."
+    )
+}

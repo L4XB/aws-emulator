@@ -874,7 +874,7 @@ fn layer_object(
             // A casing is the margin drawn on either side of a GAP the width of
             // the way it outlines, which is what makes it an outline.
             if let Some(gap) = style_layers::line_gap_width(spec) {
-                paint.insert("line-gap-width".to_string(), width_ramp(gap, spec.min_zoom));
+                paint.insert("line-gap-width".to_string(), width_ramp(spec, gap));
             }
             // A broken stroke carries the pattern it is broken with.
             if let Some(dash) = style_layers::line_dash(spec) {
@@ -1224,35 +1224,36 @@ fn line_width_value(spec: &StyleLayerSpec, options: &StyleOptions) -> serde_json
     } else {
         style_layers::line_width(spec)
     };
-    width_ramp(width, spec.min_zoom)
+    width_ramp(spec, width)
 }
 
 /// A line width as the zoom interpolation a published style states it with:
-/// `width` at the layer's own lowest zoom, growing to [`WIDTH_ZOOM_FACTOR`]
-/// times it at [`STYLE_MAX_ZOOM`], the highest zoom the style is drawn at.
+/// the stop list the release publishes for this layer
+/// ([`style_layers::width_stops`]), scaled to the `width` the stroke is drawn
+/// at where it comes in.
 ///
-/// The ramp carries a stop at EVERY integer zoom of that span, because that is
-/// what a published ramp is: a client interpolates between the stops it was
-/// given and holds the last one from there on, so a ramp that stops short of
-/// the style's top zoom draws every line below its published width over the
-/// zooms a reader is most likely to be at. Each stop is rounded to
-/// [`WIDTH_PRECISION`] decimals, so a published width is a figure rather than
-/// the nearest binary fraction to one.
-fn width_ramp(width: f64, min_zoom: u32) -> serde_json::Value {
+/// The ramp carries THOSE stops and ends at the last of them — a published
+/// ramp is authored content of the style, so neither the zooms it is stated at
+/// nor their number is derived from the layer's own zoom range. Each stop is
+/// rounded to [`WIDTH_PRECISION`] decimals, so a published width is a figure
+/// rather than the nearest binary fraction to one.
+fn width_ramp(spec: &StyleLayerSpec, width: f64) -> serde_json::Value {
     let mut ramp = vec![
         serde_json::json!("interpolate"),
         serde_json::json!(["linear"]),
         serde_json::json!(["zoom"]),
     ];
-    // A layer that came in at the top of the range itself would have no span
-    // to grow over, and states the one stop it is drawn at.
-    let top = STYLE_MAX_ZOOM.max(min_zoom);
-    let span = f64::from(top - min_zoom).max(1.0);
-    for zoom in min_zoom..=top {
-        let grown = width
-            * (1.0 + (WIDTH_ZOOM_FACTOR - 1.0) * f64::from(zoom.saturating_sub(min_zoom)) / span);
-        ramp.push(zoom_literal(f64::from(zoom)));
-        ramp.push(serde_json::json!(round_to(grown, WIDTH_PRECISION)));
+    let stops = style_layers::width_stops(spec);
+    // The list is published for a stroke the width of its own first stop, so a
+    // stroke of another width — a casing's margin, the gap it leaves, a
+    // contour line the request set the weight of — is drawn to the same shape.
+    let base = stops.first().map_or(1.0, |(_, width)| *width);
+    for (zoom, stop) in stops {
+        ramp.push(zoom_literal(*zoom));
+        ramp.push(serde_json::json!(round_to(
+            width * stop / base,
+            WIDTH_PRECISION
+        )));
     }
     serde_json::Value::Array(ramp)
 }
@@ -1271,10 +1272,6 @@ const WIDTH_PRECISION: u32 = 2;
 /// style-descriptor endpoint publishes — and the top of every one of its zoom
 /// ramps.
 pub const STYLE_MAX_ZOOM: u32 = 20;
-
-/// How much wider a line is drawn at the top of the style's zoom range than at
-/// the zoom the layer comes in at.
-const WIDTH_ZOOM_FACTOR: f64 = 2.0;
 
 /// How far apart point-of-interest labels are placed, in style pixels, for one
 /// `PoiDensity`: a denser value places more of them, so they sit closer.

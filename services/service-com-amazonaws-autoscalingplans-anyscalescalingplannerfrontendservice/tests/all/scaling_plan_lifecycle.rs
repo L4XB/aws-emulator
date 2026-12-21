@@ -389,6 +389,18 @@ pub(crate) fn stack_source(n: usize) -> Value {
     })
 }
 
+/// The application source a plan REPORTS for the one a request wrote: the same members,
+/// with the tag-filter list present — empty when the source names no tags. The rule itself
+/// is `crate::application_source_tag_filter_list`'s; this is how every suite that round-trips
+/// a source it submitted spells the reading it expects.
+pub(crate) fn reported_source(source: &Value) -> Value {
+    let mut reported = source.clone();
+    if let Some(members) = reported.as_object_mut() {
+        members.entry("TagFilters").or_insert_with(|| json!([]));
+    }
+    reported
+}
+
 /// A plan the tests create: name, application source, instruction list.
 struct PlanCase {
     label: &'static str,
@@ -560,7 +572,7 @@ async fn a_created_plan_is_read_back_exactly_as_created() {
         );
         assert_eq!(
             plan.get("ApplicationSource"),
-            Some(&case.source),
+            Some(&reported_source(&case.source)),
             "case {label:?}: ApplicationSource did not round-trip, got {plan:?}"
         );
         assert_eq!(
@@ -918,7 +930,7 @@ async fn an_update_replaces_only_what_the_request_carries() {
         );
         assert_eq!(
             plan.get("ApplicationSource"),
-            Some(&expect_source),
+            Some(&reported_source(&expect_source)),
             "case {label}: wrong ApplicationSource after the update, got {plan:?}"
         );
         assert_eq!(

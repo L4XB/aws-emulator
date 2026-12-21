@@ -312,16 +312,23 @@ async fn an_update_replaces_only_the_members_it_names() {
         ),
         (
             "a member the group did not have before",
-            json!({"deploymentStyle": {
-                "deploymentType": "BLUE_GREEN",
-                "deploymentOption": "WITH_TRAFFIC_CONTROL",
-            }}),
+            json!({
+                "deploymentStyle": {
+                    "deploymentType": "BLUE_GREEN",
+                    "deploymentOption": "WITH_TRAFFIC_CONTROL",
+                },
+                // The style this update moves the group onto routes its traffic
+                // behind a load balancer, so the update names one: a group routing
+                // traffic behind a load balancer it does not name is refused.
+                "loadBalancerInfo": crate::codedeploy_lifecycle::traffic_control_load_balancer(),
+            }),
             &[
                 ("deploymentStyle.deploymentType", json!("BLUE_GREEN")),
                 (
                     "deploymentStyle.deploymentOption",
                     json!("WITH_TRAFFIC_CONTROL"),
                 ),
+                ("loadBalancerInfo.elbInfoList.0.name", json!("lb-blue")),
             ],
         ),
         (

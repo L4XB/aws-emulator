@@ -828,6 +828,78 @@ const MYSQL_CHARACTER_SETS: &str = "big5,dec8,cp850,hp8,koi8r,latin1,latin2,swe7
      keybcs2,macce,macroman,cp852,latin7,utf8mb4,cp1251,utf16,cp1256,cp1257,utf32,binary,\
      geostd8,cp932,eucjpms";
 
+/// The collations a MySQL-compatible engine admits, as the `AllowedValues` of the collation
+/// parameters below publish them: the engine's own collation table, written CHARACTER SET BY
+/// CHARACTER SET in the order [`MYSQL_CHARACTER_SETS`] carries, and within one character set
+/// in the order the engine's table carries (ascending collation id), comma-separated.
+///
+/// A collation belongs to exactly one character set and is named for it, so this is the same
+/// table read one level down: every entry here names a set [`MYSQL_CHARACTER_SETS`] publishes,
+/// and every set it publishes is collated by at least one entry here.
+///
+/// Source: the collation table these engines publish (`SHOW COLLATION` in the MySQL and
+/// MariaDB manuals), which is what the managed engine publishes as the values its collation
+/// parameters accept.
+const MYSQL_COLLATIONS: &str = "big5_chinese_ci,big5_bin,dec8_swedish_ci,dec8_bin,\
+     cp850_general_ci,cp850_bin,hp8_english_ci,hp8_bin,koi8r_general_ci,koi8r_bin,\
+     latin1_german1_ci,latin1_swedish_ci,latin1_danish_ci,latin1_german2_ci,latin1_bin,\
+     latin1_general_ci,latin1_general_cs,latin1_spanish_ci,latin2_czech_cs,latin2_general_ci,\
+     latin2_hungarian_ci,latin2_croatian_ci,latin2_bin,swe7_swedish_ci,swe7_bin,\
+     ascii_general_ci,ascii_bin,ujis_japanese_ci,ujis_bin,sjis_japanese_ci,sjis_bin,\
+     hebrew_general_ci,hebrew_bin,tis620_thai_ci,tis620_bin,euckr_korean_ci,euckr_bin,\
+     koi8u_general_ci,koi8u_bin,gb2312_chinese_ci,gb2312_bin,greek_general_ci,greek_bin,\
+     cp1250_general_ci,cp1250_czech_cs,cp1250_croatian_ci,cp1250_polish_ci,cp1250_bin,\
+     gbk_chinese_ci,gbk_bin,latin5_turkish_ci,latin5_bin,armscii8_general_ci,armscii8_bin,\
+     utf8_general_ci,utf8_bin,utf8_unicode_ci,utf8_icelandic_ci,utf8_latvian_ci,\
+     utf8_romanian_ci,utf8_slovenian_ci,utf8_polish_ci,utf8_estonian_ci,utf8_spanish_ci,\
+     utf8_swedish_ci,utf8_turkish_ci,utf8_czech_ci,utf8_danish_ci,utf8_lithuanian_ci,\
+     utf8_slovak_ci,utf8_spanish2_ci,utf8_roman_ci,utf8_persian_ci,utf8_esperanto_ci,\
+     utf8_hungarian_ci,utf8_sinhala_ci,utf8_german2_ci,utf8_croatian_ci,utf8_unicode_520_ci,\
+     utf8_vietnamese_ci,utf8_general_mysql500_ci,ucs2_general_ci,ucs2_bin,ucs2_unicode_ci,\
+     ucs2_icelandic_ci,ucs2_latvian_ci,ucs2_romanian_ci,ucs2_slovenian_ci,ucs2_polish_ci,\
+     ucs2_estonian_ci,ucs2_spanish_ci,ucs2_swedish_ci,ucs2_turkish_ci,ucs2_czech_ci,\
+     ucs2_danish_ci,ucs2_lithuanian_ci,ucs2_slovak_ci,ucs2_spanish2_ci,ucs2_roman_ci,\
+     ucs2_persian_ci,ucs2_esperanto_ci,ucs2_hungarian_ci,ucs2_sinhala_ci,ucs2_german2_ci,\
+     ucs2_croatian_ci,ucs2_unicode_520_ci,ucs2_vietnamese_ci,ucs2_general_mysql500_ci,\
+     cp866_general_ci,cp866_bin,keybcs2_general_ci,keybcs2_bin,macce_general_ci,macce_bin,\
+     macroman_general_ci,macroman_bin,cp852_general_ci,cp852_bin,latin7_estonian_cs,\
+     latin7_general_ci,latin7_general_cs,latin7_bin,utf8mb4_general_ci,utf8mb4_bin,\
+     utf8mb4_unicode_ci,utf8mb4_icelandic_ci,utf8mb4_latvian_ci,utf8mb4_romanian_ci,\
+     utf8mb4_slovenian_ci,utf8mb4_polish_ci,utf8mb4_estonian_ci,utf8mb4_spanish_ci,\
+     utf8mb4_swedish_ci,utf8mb4_turkish_ci,utf8mb4_czech_ci,utf8mb4_danish_ci,\
+     utf8mb4_lithuanian_ci,utf8mb4_slovak_ci,utf8mb4_spanish2_ci,utf8mb4_roman_ci,\
+     utf8mb4_persian_ci,utf8mb4_esperanto_ci,utf8mb4_hungarian_ci,utf8mb4_sinhala_ci,\
+     utf8mb4_german2_ci,utf8mb4_croatian_ci,utf8mb4_unicode_520_ci,utf8mb4_vietnamese_ci,\
+     utf8mb4_0900_ai_ci,utf8mb4_de_pb_0900_ai_ci,utf8mb4_is_0900_ai_ci,utf8mb4_lv_0900_ai_ci,\
+     utf8mb4_ro_0900_ai_ci,utf8mb4_sl_0900_ai_ci,utf8mb4_pl_0900_ai_ci,utf8mb4_et_0900_ai_ci,\
+     utf8mb4_es_0900_ai_ci,utf8mb4_sv_0900_ai_ci,utf8mb4_tr_0900_ai_ci,utf8mb4_cs_0900_ai_ci,\
+     utf8mb4_da_0900_ai_ci,utf8mb4_lt_0900_ai_ci,utf8mb4_sk_0900_ai_ci,\
+     utf8mb4_es_trad_0900_ai_ci,utf8mb4_la_0900_ai_ci,utf8mb4_eo_0900_ai_ci,\
+     utf8mb4_hu_0900_ai_ci,utf8mb4_hr_0900_ai_ci,utf8mb4_vi_0900_ai_ci,utf8mb4_0900_as_cs,\
+     utf8mb4_de_pb_0900_as_cs,utf8mb4_is_0900_as_cs,utf8mb4_lv_0900_as_cs,\
+     utf8mb4_ro_0900_as_cs,utf8mb4_sl_0900_as_cs,utf8mb4_pl_0900_as_cs,\
+     utf8mb4_et_0900_as_cs,utf8mb4_es_0900_as_cs,utf8mb4_sv_0900_as_cs,\
+     utf8mb4_tr_0900_as_cs,utf8mb4_cs_0900_as_cs,utf8mb4_da_0900_as_cs,\
+     utf8mb4_lt_0900_as_cs,utf8mb4_sk_0900_as_cs,utf8mb4_es_trad_0900_as_cs,\
+     utf8mb4_la_0900_as_cs,utf8mb4_eo_0900_as_cs,utf8mb4_hu_0900_as_cs,\
+     utf8mb4_hr_0900_as_cs,utf8mb4_vi_0900_as_cs,utf8mb4_ja_0900_as_cs,\
+     utf8mb4_ja_0900_as_cs_ks,utf8mb4_0900_as_ci,utf8mb4_ru_0900_ai_ci,\
+     utf8mb4_ru_0900_as_cs,utf8mb4_zh_0900_as_cs,utf8mb4_0900_bin,cp1251_bulgarian_ci,\
+     cp1251_ukrainian_ci,cp1251_bin,cp1251_general_ci,cp1251_general_cs,utf16_general_ci,\
+     utf16_bin,utf16_unicode_ci,utf16_icelandic_ci,utf16_latvian_ci,utf16_romanian_ci,\
+     utf16_slovenian_ci,utf16_polish_ci,utf16_estonian_ci,utf16_spanish_ci,utf16_swedish_ci,\
+     utf16_turkish_ci,utf16_czech_ci,utf16_danish_ci,utf16_lithuanian_ci,utf16_slovak_ci,\
+     utf16_spanish2_ci,utf16_roman_ci,utf16_persian_ci,utf16_esperanto_ci,utf16_hungarian_ci,\
+     utf16_sinhala_ci,utf16_german2_ci,utf16_croatian_ci,utf16_unicode_520_ci,\
+     utf16_vietnamese_ci,cp1256_general_ci,cp1256_bin,cp1257_lithuanian_ci,cp1257_bin,\
+     cp1257_general_ci,utf32_general_ci,utf32_bin,utf32_unicode_ci,utf32_icelandic_ci,\
+     utf32_latvian_ci,utf32_romanian_ci,utf32_slovenian_ci,utf32_polish_ci,utf32_estonian_ci,\
+     utf32_spanish_ci,utf32_swedish_ci,utf32_turkish_ci,utf32_czech_ci,utf32_danish_ci,\
+     utf32_lithuanian_ci,utf32_slovak_ci,utf32_spanish2_ci,utf32_roman_ci,utf32_persian_ci,\
+     utf32_esperanto_ci,utf32_hungarian_ci,utf32_sinhala_ci,utf32_german2_ci,\
+     utf32_croatian_ci,utf32_unicode_520_ci,utf32_vietnamese_ci,binary,geostd8_general_ci,\
+     geostd8_bin,cp932_japanese_ci,cp932_bin,eucjpms_japanese_ci,eucjpms_bin";
+
 /// The installation directory the managed service reports for the MySQL-compatible engines,
 /// as the value of the parameter that names it: the path the server the service runs was
 /// installed in, which is the service's own and not the engine's compiled-in default — so the
@@ -1381,6 +1453,52 @@ pub(crate) const MYSQL_PARAMETERS: &[crate::state::ClusterParameterSpec] = &[
         "The server's default character set.",
     ),
     parameter(
+        // The COLLATION settings, one per character-set setting the group above publishes: a
+        // character set is ordered and compared by a collation of that set, so the published
+        // list carries the collation setting that pairs with each character-set setting it
+        // carries — the session pair (`collation_connection`, `collation_database`) settled per
+        // connection like the character sets they belong to, and the server's own
+        // (`collation_server`) pinned at the collation of the character set this list publishes
+        // for the server.
+        //
+        // Their domain is the engine's own COLLATION table, published the way the
+        // character-set settings beside them publish the character-set table
+        // ([`MYSQL_COLLATIONS`]): a collation is read for a character set, so the two columns
+        // are the same published table one level apart.
+        "collation_connection",
+        crate::state::APPLY_TYPE_DYNAMIC,
+        "string",
+        MYSQL_COLLATIONS,
+        "",
+        true,
+        "",
+        "The collation of the connection character set.",
+    ),
+    parameter(
+        "collation_database",
+        crate::state::APPLY_TYPE_DYNAMIC,
+        "string",
+        MYSQL_COLLATIONS,
+        "",
+        true,
+        "",
+        "The collation used by the default database.",
+    ),
+    parameter(
+        "collation_server",
+        crate::state::APPLY_TYPE_DYNAMIC,
+        "string",
+        MYSQL_COLLATIONS,
+        // The collation of the character set the list publishes for the server (`latin1`),
+        // which is that set's own default collation in the engine's "Character Sets and
+        // Collations" tables — the same pairing this crate's engine reads a column's collation
+        // off (`crate::state::data_plane::mysql_server`).
+        "latin1_swedish_ci",
+        true,
+        "",
+        "The server's default collation.",
+    ),
+    parameter(
         "completion_type",
         crate::state::APPLY_TYPE_DYNAMIC,
         "integer",
@@ -1823,11 +1941,14 @@ pub(crate) const MYSQL_PARAMETERS: &[crate::state::ClusterParameterSpec] = &[
         "67108864",
         true,
         "",
-        // The engine's own published description of the variable, as `binlog_order_commits`
-        // above states the source of such a sentence: the MySQL manual's "Server System
-        // Variables" states it per variable, and the published list carries that text rather
-        // than a re-wording of what the setting does.
-        "The maximum size of one packet or any generated/intermediate string",
+        // The engine's own published description of the variable: for this setting the
+        // published list carries the GUIDANCE the engine distributes with it — the three
+        // sentences the engine's own sample configuration states about sizing a packet — and
+        // not the one-line summary of what the variable is. The column is the published list's
+        // text byte for byte, so neither a summary of the setting nor a re-wording of the
+        // guidance belongs here.
+        "This value by default is small, to catch large (possibly incorrect) packets. Must be \
+         increased if using large BLOB columns or long strings. As big as largest BLOB.",
     ),
     parameter(
         "max_connect_errors",

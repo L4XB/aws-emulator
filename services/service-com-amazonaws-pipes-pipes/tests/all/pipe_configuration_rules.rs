@@ -457,7 +457,8 @@ async fn an_update_into_a_batch_size_the_target_cannot_take_is_refused() {
 /// the event — so a pattern that is not one is refused with `ValidationException` (400)
 /// reporting `Pattern` and the parser's own diagnostic for the class of failure, with the
 /// offending character taken from the request, and nothing is stored; a pattern that IS an
-/// object is accepted and read back verbatim, however nested.
+/// object is accepted and read back verbatim, however nested — unless it carries no pattern
+/// at all, which clears the member.
 ///
 /// The rows differ along the form of the pattern (object, nested object, non-JSON text, a
 /// JSON scalar, a JSON array, a text that ends inside its object and one that ends inside
@@ -553,10 +554,23 @@ async fn a_filter_pattern_that_is_not_an_event_pattern_is_refused() {
                 "case {case:?}: an event pattern must be accepted, got {created:?}"
             );
             let described = describe(&router, case).await;
+            // Criteria carrying NO pattern are how a caller says "no filter" ("to remove a
+            // filter, specify a FilterCriteria object with an empty array of Filter
+            // objects", `UpdatePipeSourceParameters$FilterCriteria`), so they are stored as
+            // an omitted member is and the read reports none; every other accepted criteria
+            // object reads back verbatim.
+            let expected = if criteria["Filters"]
+                .as_array()
+                .is_some_and(|filters| filters.is_empty())
+            {
+                Value::Null
+            } else {
+                criteria.clone()
+            };
             assert_eq!(
                 reported_filter_criteria(&described),
-                criteria,
-                "case {case:?}: the accepted criteria must read back verbatim, \
+                expected,
+                "case {case:?}: the accepted criteria must read back as {expected}, \
                  got {described:?}"
             );
             continue;

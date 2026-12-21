@@ -524,7 +524,7 @@ fn plan_turn(
         // put in the slot's position.
         for (slot_name, words) in &captures {
             if let Some(slot) = authored.slot(slot_name) {
-                capture_into(&mut slots, slot, words);
+                capture_into(&mut slots, slot, &model.locale_id, words);
             }
         }
         // Rule 2, from the dialog: an utterance the conversation went ON with is
@@ -538,7 +538,7 @@ fn plan_turn(
         if continued.is_some() && !restated {
             if let Some(slot) = eliciting(state).and_then(|slot| authored.slot(&slot)) {
                 if !has_value(&slots, &slot.name) {
-                    capture_into(&mut slots, slot, text);
+                    capture_into(&mut slots, slot, &model.locale_id, text);
                 }
             }
         }
@@ -695,7 +695,7 @@ fn answers_elicited_slot(model: &BotLocaleModel, state: &SessionState, text: &st
     let Some(slot) = eliciting(state).and_then(|slot| intent.slot(&slot)) else {
         return false;
     };
-    slot.reads_as_its_own_value(text)
+    slot.reads_as_its_own_value(&model.locale_id, text)
 }
 
 /// The slot a turn asks for next: the first required slot of `authored` the
@@ -1043,9 +1043,14 @@ fn confirm_intent() -> DialogAction {
 /// the slot" — up to [`MAX_SLOT_VALUES`] of them.
 ///
 /// Words that resolve to nothing leave the slot exactly as it was, filled or not.
-fn capture_into(slots: &mut HashMap<String, Slot>, slot: &ModelSlot, words: &str) {
+fn capture_into(
+    slots: &mut HashMap<String, Slot>,
+    slot: &ModelSlot,
+    locale_id: &str,
+    words: &str,
+) {
     if !slot.allow_multiple_values {
-        if let Some(value) = resolve_slot_value(slot, words) {
+        if let Some(value) = resolve_slot_value(slot, locale_id, words) {
             slots.insert(slot.name.clone(), filled(value));
         }
         return;
@@ -1064,13 +1069,13 @@ fn capture_into(slots: &mut HashMap<String, Slot>, slot: &ModelSlot, words: &str
     let mut heard: Vec<Value> = heard_values(words)
         .iter()
         .take(room)
-        .filter_map(|said| resolve_slot_value(slot, said))
+        .filter_map(|said| resolve_slot_value(slot, locale_id, said))
         .collect();
     if heard.is_empty() {
         // The words name no value of this slot one by one; they may still name
         // one value together, which is what a slot holding a single value heard
         // for it reports.
-        heard.extend(resolve_slot_value(slot, words));
+        heard.extend(resolve_slot_value(slot, locale_id, words));
     }
     if heard.is_empty() {
         return;
@@ -2211,6 +2216,7 @@ mod tests {
             let intent = handed_back_intent(confirmed);
             let state = handed_back_state(&intent, filled);
             let model = BotLocaleModel {
+                locale_id: "en_US".to_string(),
                 nlu_intent_confidence_threshold: 0.4,
                 voice: None,
                 intents: vec![intent],

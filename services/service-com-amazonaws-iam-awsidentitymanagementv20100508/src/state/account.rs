@@ -687,6 +687,16 @@ pub struct ComAmazonawsIamAwsidentitymanagementv20100508State {
     /// `CreateWorkloadIdentityProvider` is what fills this map and
     /// `GetWorkloadIdentityProvider` reads one entry of it.
     pub workload_identity_providers: BTreeMap<String, WorkloadIdentityProviderRecord>,
+    /// The workload identity provider deletions the account has submitted, keyed by the
+    /// `DeletionTaskId` the submit answered with — "the response carries a DeletionTaskId …
+    /// Pass it to GetWorkloadIdentityProviderDeletionStatus to read the status of the
+    /// deletion" (`DeleteWorkloadIdentityProvider`), so the submit RECORDS the task and that
+    /// read is what reports it.
+    ///
+    /// `DeleteWorkloadIdentityProvider` is what fills this map and
+    /// `GetWorkloadIdentityProviderDeletionStatus` reads one entry of it.
+    pub workload_identity_provider_deletions:
+        BTreeMap<String, WorkloadIdentityProviderDeletionTask>,
     /// The persisted server certificates, keyed by [`name_key`] of the server certificate
     /// name — the handle every operation on one takes
     /// (`GetServerCertificate$ServerCertificateName`) — and case-folded for the same
@@ -922,6 +932,10 @@ pub struct ComAmazonawsIamAwsidentitymanagementv20100508State {
     /// Monotonic counter feeding
     /// [`next_workload_identity_provider_id`](Self::next_workload_identity_provider_id).
     pub workload_identity_provider_id_seq: u64,
+    /// Monotonic counter feeding every workload identity provider deletion's
+    /// `DeletionTaskId`
+    /// ([`next_workload_identity_provider_deletion_task_id`](Self::next_workload_identity_provider_deletion_task_id)).
+    pub workload_identity_provider_deletion_seq: u64,
     /// Monotonic counter feeding [`next_user_id`](Self::next_user_id).
     pub user_id_seq: u64,
     /// Monotonic counter feeding [`next_role_id`](Self::next_role_id).
@@ -1070,6 +1084,7 @@ impl ComAmazonawsIamAwsidentitymanagementv20100508State {
             open_id_connect_providers: BTreeMap::new(),
             saml_providers: BTreeMap::new(),
             workload_identity_providers: BTreeMap::new(),
+            workload_identity_provider_deletions: BTreeMap::new(),
             server_certificates: BTreeMap::new(),
             fido_security_keys: BTreeMap::new(),
             virtual_mfa_devices: BTreeMap::new(),
@@ -1093,6 +1108,7 @@ impl ComAmazonawsIamAwsidentitymanagementv20100508State {
             saml_provider_uuid_seq: 0,
             saml_private_key_id_seq: 0,
             workload_identity_provider_id_seq: 0,
+            workload_identity_provider_deletion_seq: 0,
             user_id_seq: 0,
             role_id_seq: 0,
             group_id_seq: 0,

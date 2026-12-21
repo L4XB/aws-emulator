@@ -673,9 +673,9 @@ async fn a_request_the_log_cannot_be_read_for_is_refused_with_the_modeled_error(
             case: "a well-formed id no pull request holds",
             body: json!({ "pullRequestId": "987654" }),
             code: "PullRequestDoesNotExistException",
-            message: "The pull request ID does not exist. Verify that you provided a valid pull \
-                      request ID, and then try your operation again. To get a list of pull \
-                      request IDs, use ListPullRequests.",
+            message: "The following pull request ID does not exist in the specified repository: \
+                      987654. To get a list of valid pull requests for this repository, use \
+                      ListPullRequests.",
         },
         Refusal {
             case: "an event type the model does not declare",

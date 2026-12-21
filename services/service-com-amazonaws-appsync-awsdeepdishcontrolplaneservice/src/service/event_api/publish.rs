@@ -252,8 +252,11 @@ impl PublishOutcome {
 pub enum PublishRefusal {
     /// The material presented does not authorize a publish on this channel of this API —
     /// which a channel whose namespace this API does not hold is as much as one presenting
-    /// the wrong material.
-    Unauthorized,
+    /// the wrong material. It carries WHICH stage turned the call away
+    /// ([`crate::service::presented_material::Unauthorized`]), because a credential this
+    /// emulator will not act on is an authentication failure of AWS's own SigV4 stage and is
+    /// worded as that stage words it.
+    Unauthorized(crate::service::presented_material::Unauthorized),
     /// The API's Lambda AUTHORIZER DENIED the publish: it was judged and refused, which is a
     /// decision about this caller rather than a pairing this plane would not take, so it
     /// carries the sentence AppSync words an unauthorized call with
@@ -295,7 +298,7 @@ impl PublishRefusal {
     /// The status this refusal is answered with.
     pub fn status(&self) -> u16 {
         match self {
-            Self::Unauthorized => 401,
+            Self::Unauthorized(refused) => refused.status(),
             Self::Denied => 401,
             // A publish the application itself vetoed is FORBIDDEN: the call was authorized
             // and understood, and the namespace's handler refused it all the same.
@@ -310,7 +313,7 @@ impl PublishRefusal {
     /// The `errorType` it carries.
     pub fn error_type(&self) -> &'static str {
         match self {
-            Self::Unauthorized => super::UNAUTHORIZED_ERROR_TYPE,
+            Self::Unauthorized(refused) => refused.error_type(),
             Self::Denied => super::UNAUTHORIZED_ERROR_TYPE,
             // A publish the namespace's handler vetoed is refused under the class AppSync
             // reports an error a DEPLOYED HANDLER supplied by ([`HANDLER_VETO_ERROR_TYPE`]),
@@ -326,10 +329,11 @@ impl PublishRefusal {
     /// An unauthorized publish is worded that way: the entry names the class and states
     /// nothing else, so the answer discloses nothing about the API, its channel namespaces
     /// or the material that was presented — a client probing channels learns only that it
-    /// is not authorized.
+    /// is not authorized. A publish whose CREDENTIAL this emulator will not act on is the one
+    /// exception ([`unauthorized_sentence`]).
     pub fn message(&self) -> Option<String> {
         match self {
-            Self::Unauthorized => None,
+            Self::Unauthorized(refused) => unauthorized_sentence(*refused),
             // A publish the authorizer DENIED states that sentence: the call was judged, and
             // what it is told is what AppSync tells a caller it judged and refused.
             Self::Denied => Some(super::UNAUTHORIZED_MESSAGE.to_string()),
@@ -346,6 +350,22 @@ impl PublishRefusal {
             // own configuration to a client that cannot act on it.
             Self::Undecided => None,
         }
+    }
+}
+
+/// The sentence a publish nothing authorized states: none for the API's own refusal, for the
+/// reason [`PublishRefusal::message`] gives, and the fixed sentence AWS's credential-resolution
+/// stage states for a credential this emulator will not act on — which discloses nothing of
+/// this account either, and is what sends a client to its credential chain rather than to the
+/// API's configuration.
+pub fn unauthorized_sentence(
+    refused: crate::service::presented_material::Unauthorized,
+) -> Option<String> {
+    use crate::service::presented_material::Unauthorized;
+
+    match refused {
+        Unauthorized::Material => None,
+        Unauthorized::Credential => Some(refused.message().to_string()),
     }
 }
 
@@ -391,7 +411,9 @@ pub async fn publish(
     .await
     {
         super::CallDecision::Admitted { identity } => identity,
-        super::CallDecision::Unauthorized => return Err(PublishRefusal::Unauthorized),
+        super::CallDecision::Unauthorized(refused) => {
+            return Err(PublishRefusal::Unauthorized(refused))
+        }
         super::CallDecision::Denied => return Err(PublishRefusal::Denied),
         super::CallDecision::Undecided => return Err(PublishRefusal::Undecided),
     };
@@ -408,10 +430,14 @@ pub async fn publish(
         // nothing authorizes a publish to a channel that is not there, and the answer
         // discloses neither which namespaces exist nor that the API does not.
         let Some(api) = store.event_apis.get(&context.api_id) else {
-            return Err(PublishRefusal::Unauthorized);
+            return Err(PublishRefusal::Unauthorized(
+                crate::service::presented_material::Unauthorized::Material,
+            ));
         };
         let Some(namespace) = api.channel_namespaces.get(&namespace_name) else {
-            return Err(PublishRefusal::Unauthorized);
+            return Err(PublishRefusal::Unauthorized(
+                crate::service::presented_material::Unauthorized::Material,
+            ));
         };
         let code_handlers = namespace.code_handlers.clone();
         // What the namespace's `onPublish` handler is configured to do, resolved against the

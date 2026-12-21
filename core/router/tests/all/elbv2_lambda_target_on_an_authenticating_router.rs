@@ -6,10 +6,13 @@
 //! function its `lambda` target group registers, answered from that function's own object only
 //! while the object satisfies the Lambda-target response contract and with the load balancer's
 //! own 502 otherwise, on a router that VERIFIES request signatures. Its own header named the two
-//! suites that already pin that rule and that stay:
-//! [`super::elbv2_lambda_target_published_address`] here, and the ELBv2 crate's own
-//! `tests/all/alb_lambda_target_published_address.rs`, which between them span the classes of
-//! contract violation and the shapes of a well-formed answer.
+//! suites that already pin that rule; of those, the one that stays is the ELBv2 crate's own
+//! `tests/all/alb_lambda_target_published_address.rs`, which drives every class of contract
+//! violation and both shapes of a well-formed answer over a real TCP connection to the
+//! published authority, with the function run through Lambda's own API and every invocation
+//! reported to a queue. Its router-local sibling
+//! [`super::elbv2_lambda_target_published_address`] is retired beside this file, for the same
+//! budget and against that same crate-local suite.
 //!
 //! The axis this file alone added was the authenticating router, which is one rule of the
 //! EMULATOR rather than of these services — the in-process calls a handler makes through the

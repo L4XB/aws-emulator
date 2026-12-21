@@ -284,7 +284,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         {
             return Err(PutFileErrorModeled::InvalidFileModeException(
                 InvalidFileModeException {
-                    message: Some(format!("the file mode {file_mode} is not valid")),
+                    message: Some(crate::state::invalid_file_mode_message().to_string()),
                 },
             )
             .into());

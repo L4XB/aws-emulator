@@ -55,7 +55,11 @@ const OPERATION_ID_PATTERN: &str =
 const SAP_INSTANCE_NUMBER_PATTERN: &str = r"[0-9]{2}";
 
 /// `SID`: modelled `^[A-Z][A-Z0-9]{2}$`.
-const SID_PATTERN: &str = r"[A-Z][A-Z0-9]{2}";
+///
+/// `pub(crate)` for the same reason as its siblings: the suite that states the clause about a
+/// `ComponentInfo$Sid` inside a list element (`tests/all/list_element_validation_messages.rs`)
+/// names the SAME expression, so the two cannot drift from the model.
+pub(crate) const SID_PATTERN: &str = r"[A-Z][A-Z0-9]{2}";
 
 /// `Arn` / `SsmSapArn`: modelled
 /// `^arn:(.+:){2,4}.+$|^arn:(.+:){1,3}.+\/.+$`. Only the OUTER anchors go — the `$`

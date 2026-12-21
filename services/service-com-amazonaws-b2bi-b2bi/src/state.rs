@@ -30,7 +30,7 @@ pub mod documents;
 
 use crate::ops::types::{
     AccessDeniedException, CapabilityConfiguration, CapabilityOptions, EdiType, InputConversion,
-    Mapping, OutputConversion, S3Location, SampleDocuments, Tag,
+    Mapping, OutputConversion, S3Location, SampleDocuments, Tag, X12AcknowledgmentOptions,
 };
 
 /// The region an emulated ARN carries when the request's SigV4 scope does not name one
@@ -542,6 +542,53 @@ impl ComAmazonawsB2biB2biState {
             .values_mut()
             .find(|transformer| transformer.transformer_arn == arn)
             .map(|transformer| &mut transformer.tags)
+    }
+
+    /// The inbound X12 acknowledgment options that apply to a file the transformer
+    /// `transformer_id` reads, or `None` when nothing asks for an acknowledgment of it.
+    ///
+    /// A transformer is reached from a partnership through a CAPABILITY: an `edi` capability
+    /// names the `transformerId` whose transformations it performs
+    /// (`EdiConfiguration$transformerId`), a partnership names "the capabilities associated
+    /// with this partnership", and `capabilityOptions.inboundEdi.x12.acknowledgmentOptions`
+    /// is where that partnership says whether functional (997) and technical (TA1)
+    /// acknowledgments are generated for the X12 files it receives. So the options that
+    /// apply to a file THIS transformer read are those of a partnership trading under a
+    /// capability that names it. The walk is in partnership creation order, so two
+    /// partnerships naming one transformer resolve the same way on every call, and it costs
+    /// one hash lookup per bound capability.
+    pub fn inbound_acknowledgment_options(
+        &self,
+        transformer_id: &str,
+    ) -> Option<&X12AcknowledgmentOptions> {
+        self.partnership_order
+            .iter()
+            .filter_map(|partnership_id| self.partnerships.get(partnership_id))
+            .filter(|partnership| self.trades_transformer(partnership, transformer_id))
+            .find_map(|partnership| {
+                partnership
+                    .capability_options
+                    .as_ref()?
+                    .inbound_edi
+                    .as_ref()?
+                    .x12
+                    .as_ref()?
+                    .acknowledgment_options
+                    .as_ref()
+            })
+    }
+
+    /// Whether `partnership` trades under a capability whose EDI configuration names the
+    /// transformer `transformer_id`.
+    fn trades_transformer(&self, partnership: &Partnership, transformer_id: &str) -> bool {
+        partnership.capabilities.iter().any(|capability_id| {
+            self.capabilities
+                .get(capability_id)
+                .is_some_and(|capability| {
+                    let CapabilityConfiguration::Edi(edi) = &capability.configuration;
+                    edi.transformer_id == transformer_id
+                })
+        })
     }
 
     /// Drop every remembered token that minted `id`, called when `id`'s resource is

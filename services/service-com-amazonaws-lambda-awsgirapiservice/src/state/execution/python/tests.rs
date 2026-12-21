@@ -27,16 +27,6 @@ fn budget() -> Budget {
     }
 }
 
-/// How long this module waits for a run's own thread to end before it reports the run as
-/// one that did not end at all.
-///
-/// NOT a bound on the run: every bound a run has is the host's own, read inside the run
-/// ([`Bounds`]). This is the backstop that keeps a run which will not end from wedging
-/// the suite — the host gives such a run up and answers its caller anyway
-/// ([`super::run_invocation`]), and so does this module. It is far above any span a
-/// row's own bound takes, so no row is ever answered by it.
-const RUN_ANSWER_CEILING: Duration = Duration::from_secs(240);
-
 /// How far ONE reading drives the clock a row about the DEADLINE is judged against.
 ///
 /// A deadline read against a driven clock ([`Clock::driven`]) falls after a NUMBER of
@@ -98,8 +88,8 @@ fn ran_with(
 /// not advance, and a row that names the deadline against one the run's own readings
 /// drive.
 ///
-/// The run's answer is waited for rather than joined on, so a run that will not end
-/// fails the row that asked for it ([`RUN_ANSWER_CEILING`]) instead of holding the suite.
+/// The run's answer is waited for until the run's own thread has produced it, and a SPAN of
+/// this host's time bounds that wait nowhere ([`answered_run`]).
 fn ran_against(
     source: &str,
     handler: &str,
@@ -117,42 +107,140 @@ fn ran_against(
     let event = event.map(str::to_string);
     let environment = environment.clone();
     let clock = clock.clone();
+    answered_run(case, move |answered| {
+        let finished = run_against(
+            &invocation(
+                &modules,
+                &handler,
+                &environment,
+                event.as_deref(),
+                budget,
+            ),
+            &clock,
+        );
+        let _ = answered.send(finished);
+    })
+}
+
+/// Serve `events` as one invocation EACH in a SINGLE execution environment: the interpreter is
+/// stood up once, the package imported once, and the invocations are then served in it one
+/// after another, which is how an environment that is standing serves them
+/// ([`super::warm_pool`]). Answers what each invocation came to, in the order they were served.
+///
+/// A row of a table about what the runtime ANSWERS WITH is a row about one invocation, and
+/// standing an interpreter up is by far the longest stretch of host time such a row takes — so a
+/// table that stands one up per row spends that stretch once per row while asserting nothing
+/// about it, which is host work the rule it states does not need.
+fn served_in_one_environment(
+    source: &str,
+    handler: &str,
+    events: &[String],
+    case: &str,
+) -> Vec<Finished> {
+    let modules = vec![PackageModule {
+        path: "lambda_function.py".to_string(),
+        source: source.to_string(),
+    }];
+    let handler = handler.to_string();
+    let events = events.to_vec();
+    answered_run(case, move |answered| {
+        // The rows here are rows about what a run COMES TO, so they are judged against a clock
+        // that does not advance, for the reason [`ran_with`] states.
+        let clock = Clock::still();
+        let environment = BTreeMap::new();
+        let standing = Prepared::start(
+            &invocation(
+                &modules,
+                &handler,
+                &environment,
+                events.first().map(String::as_str),
+                budget(),
+            ),
+            &clock,
+            LAMBDA_STORAGE_ROOT,
+            &GuestEnvironment::default(),
+            None,
+        );
+        let prepared = match standing {
+            Ok(prepared) => prepared,
+            // The environment never stood, so there is no invocation served in it: what the
+            // build of it came to is the answer every row of the table is judged on.
+            Err(finished) => {
+                let _ = answered.send(vec![*finished]);
+                return;
+            }
+        };
+        let served: Vec<Finished> = events
+            .iter()
+            .map(|event| {
+                prepared.invoke(
+                    &invocation(&modules, &handler, &environment, Some(event), budget()),
+                    &clock,
+                )
+            })
+            .collect();
+        // The environment is torn down once every invocation has been served, exactly as a run
+        // that keeps none tears its own down ([`Prepared::serve_once`]).
+        prepared.torn_down();
+        let _ = answered.send(served);
+    })
+}
+
+/// Run `work` on a thread with the stack a run is given, and answer what it sends back.
+///
+/// The answer is waited for until the run's own thread has produced it, with NO span of this
+/// host's time bounding the wait: every bound a row's run has is read inside the run and against
+/// a clock this host's speed does not move ([`Clock::still`], [`Clock::driven`]), so a wait cut
+/// off after a span of host time would be the one reading of a row that this host's speed
+/// decides — a row whose run really reached its own bound would be reported, on a host loaded
+/// enough, as a run that never ended at all. A thread that ends without sending fails the row
+/// that asked for it, which is what a run that panicked comes to.
+fn answered_run<T, F>(case: &str, work: F) -> T
+where
+    T: Send + 'static,
+    F: FnOnce(&::std::sync::mpsc::Sender<T>) + Send + 'static,
+{
     let (answered, answer) = ::std::sync::mpsc::channel();
     ::std::thread::Builder::new()
         .stack_size(crate::state::execution::RUN_STACK_BYTES)
-        .spawn(move || {
-            let finished = run_against(
-                &Run {
-                    modules: &modules,
-                    handler: &handler,
-                    environment: &environment,
-                    architecture: crate::state::DEFAULT_ARCHITECTURE,
-                    event: event.as_deref(),
-                    request_id: "11111111-2222-3333-4444-555555555555",
-                    invoked_function_arn:
-                        "arn:aws:lambda:us-west-2:000000000000:function:probe",
-                    client_context: None,
-                    tenant_id: None,
-                    // These runs report on the interpreter itself, so they are the runs
-                    // of no caller's credential and carry no Cognito identity.
-                    cognito_identity: None,
-                    budget,
-                    // These runs are the interpreter's own containment and bounds: no
-                    // emulator is standing behind them, so there is no SDK seam either.
-                    aws: None,
-                    // Nor a durable execution: nothing here is the run of one.
-                    durable: None,
-                    // Nor a mounted file system: these runs are the interpreter's own.
-                    file_systems: &[],
-                },
-                &clock,
-            );
-            let _ = answered.send(finished);
-        })
+        .spawn(move || work(&answered))
         .expect("a run thread");
-    answer.recv_timeout(RUN_ANSWER_CEILING).unwrap_or_else(|_| {
-        panic!("case {case}: the run did not end, so no bound of it ended it")
+    answer.recv().unwrap_or_else(|_| {
+        panic!("case {case}: the run's own thread ended without answering, so there is no run to report on")
     })
+}
+
+/// The REQUEST one row of this module runs: its package, its handler, its event and what it may
+/// spend, with everything else an invocation carries the same for every row of the module.
+fn invocation<'a>(
+    modules: &'a [PackageModule],
+    handler: &'a str,
+    environment: &'a BTreeMap<String, String>,
+    event: Option<&'a str>,
+    budget: Budget,
+) -> Run<'a> {
+    Run {
+        modules,
+        handler,
+        environment,
+        architecture: crate::state::DEFAULT_ARCHITECTURE,
+        event,
+        request_id: "11111111-2222-3333-4444-555555555555",
+        invoked_function_arn: "arn:aws:lambda:us-west-2:000000000000:function:probe",
+        client_context: None,
+        tenant_id: None,
+        // These runs report on the interpreter itself, so they are the runs of no caller's
+        // credential and carry no Cognito identity.
+        cognito_identity: None,
+        budget,
+        // These runs are the interpreter's own containment and bounds: no emulator is standing
+        // behind them, so there is no SDK seam either.
+        aws: None,
+        // Nor a durable execution: nothing here is the run of one.
+        durable: None,
+        // Nor a mounted file system: these runs are the interpreter's own.
+        file_systems: &[],
+    }
 }
 
 /// The JSON the handler returned, or a panic naming what it came to instead.
@@ -1351,9 +1439,8 @@ fn no_guest_code_can_begin_its_own_invoke_phase() {
     /// host, and the host clamps it to what the run has left. So the span that row's
     /// deadline needs passes because the run asked for it, in a handful of turns, instead
     /// of being earned by delivering the hundred thousand traced events a span of that
-    /// clock's time otherwise takes — work whose cost is this host's own, and which on a
-    /// loaded host outlasts the backstop this module gives a run to end in
-    /// ([`RUN_ANSWER_CEILING`]) rather than being answered by the run's own bound.
+    /// clock's time otherwise takes — work whose cost is this host's own, and whose span on a
+    /// loaded host is the host's speed rather than the run's own bound.
     ///
     /// A fraction of the span that row gives the handler, so the hunt below really does
     /// run turn after turn before the deadline falls.
@@ -2117,9 +2204,40 @@ fn a_value_the_serializer_cannot_write_is_a_marshal_error() {
             "Unable to marshal response: Circular reference detected",
         ),
     ];
-    for (case, body, expected) in rows {
-        let source = format!("def handler(event, context):\n{body}");
-        let finished = ran(&source, "lambda_function.handler", None);
+    // Every row is served as its OWN invocation, in ONE environment: what each row asserts is
+    // the refusal one invocation is answered with, and nothing of it is the standing up of an
+    // interpreter ([`served_in_one_environment`]).
+    let mut source = String::new();
+    for (row, (_, body, _)) in rows.iter().enumerate() {
+        source.push_str(&format!("def returns_{row}(event, context):\n{body}\n"));
+    }
+    source.push_str("_RETURNS = [");
+    for row in 0..rows.len() {
+        source.push_str(&format!("returns_{row}, "));
+    }
+    source.push_str("]\n\n\n");
+    source.push_str("def handler(event, context):\n    return _RETURNS[event['row']](event, context)\n");
+    let events: Vec<String> = (0..rows.len())
+        .map(|row| format!("{{\"row\": {row}}}"))
+        .collect();
+    let served = served_in_one_environment(
+        &source,
+        "lambda_function.handler",
+        &events,
+        "the values this serializer cannot write",
+    );
+    assert_eq!(
+        served.len(),
+        rows.len(),
+        "expected one invocation per row, got {} for {} rows: {:?}",
+        served.len(),
+        rows.len(),
+        served
+            .iter()
+            .map(|finished| &finished.completion)
+            .collect::<Vec<_>>()
+    );
+    for ((case, _, expected), finished) in rows.iter().zip(&served) {
         match &finished.completion {
             Completion::Raised {
                 error_type,

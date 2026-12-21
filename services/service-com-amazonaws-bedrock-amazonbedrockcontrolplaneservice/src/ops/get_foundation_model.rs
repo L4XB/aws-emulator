@@ -26,6 +26,13 @@
 //! A pure read: the catalog is published rather than created, so no call of this operation
 //! writes anything, and two reads of the same identifier answer alike.
 //!
+//! An optional `projectIdentifier` SCOPES the read to one project of the account, so it is
+//! resolved before anything is reported: one naming no project of this account — the
+//! account's own projects, and the default project every account holds — is refused with the
+//! modelled `ValidationException` (HTTP 400) carrying the project family's own sentence
+//! ([`crate::state::project_not_found_message`]), so catalogue data is not read through a
+//! project the caller does not have.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -178,6 +185,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
         let store = state.lock();
+
+        // The call is scoped to the project `projectIdentifier` names, so that scope has to
+        // resolve before anything is reported: an identifier naming no project of this
+        // account is a request this service cannot serve rather than a resource to report
+        // missing, so it is the modelled `ValidationException` carrying the project family's
+        // own fixed sentence
+        // ([`crate::state::ComAmazonawsBedrockAmazonbedrockcontrolplaneserviceState::project_scope_exists`]).
+        if let Some(project) = input.project_identifier.as_deref() {
+            if !store.project_scope_exists(project, &region) {
+                return Err(
+                    GetFoundationModelErrorModeled::ValidationException(ValidationException {
+                        message: Some(crate::state::project_not_found_message()),
+                    })
+                    .into(),
+                );
+            }
+        }
 
         // Both spellings `GetFoundationModelIdentifier` admits — the bare `modelId` and
         // the model's `foundation-model` ARN — name the same catalog row, and an identifier

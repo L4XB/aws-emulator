@@ -224,13 +224,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             crate::state::video_report::report(&state, ANALYSIS, &input.job_id, SystemTime::now())
                 .map_err(not_reported)?;
 
-        // "An array of text detected in the video" — which words a frame shows, and which lines
-        // they belong to, is the text-detection model's reading of the pictures, and no such
-        // model runs in this process, so this analysis read no word and the array it reports is
-        // EMPTY rather than carrying a detection nothing measured. The page is still computed,
+        // "An array of text detected in the video" — the words and lines this job's own
+        // analysis read off the sampled frames of its media, each reported at the moment of the
+        // timeline the frame it was read on is shown at. The page is computed either way,
         // because WHICH results a caller is served is the request's to say: a `NextToken` no
         // page of this analysis minted is refused whatever the results hold.
-        let detected: Vec<TextDetectionResult> = Vec::new();
+        let detected: Vec<TextDetectionResult> = measured_detections(reported.job.media());
         let page = crate::state::video_report::results_page(
             ANALYSIS,
             &detected,
@@ -266,9 +265,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             video_metadata: measured.map(|media| media.metadata.clone()),
             text_detections,
             next_token,
-            // "Version number of the text detection model that was used to detect text": no
-            // such model ran, so there is no version of one to report.
-            text_model_version: None,
+            // "Version number of the text detection model that was used to detect text": the
+            // detector that read the frames is the one `DetectText` reports its own answers
+            // with, so an analysis that read this media's pictures names it and an analysis
+            // whose pictures were never decoded names none.
+            text_model_version: measured
+                .filter(|media| !media.frames.is_empty())
+                .map(|_| crate::state::text_detection::TEXT_MODEL_VERSION.to_string()),
             // The job's own identity, as the start that minted it recorded it.
             job_id: Some(reported.job.job_id.clone()),
             video: Some(reported.job.video.modeled()),
@@ -283,6 +286,34 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// (JobId)", so the jobs this operation can report are that operation's, and an identifier
 /// minted by another analysis of the family names none of them.
 const ANALYSIS: &str = "StartTextDetection";
+
+/// The detections a job reports: the text read off each sampled frame of its media, "sorted by
+/// the time the text was detected" — the frames are measured along the media's own timeline, so
+/// the detections of one frame stand together at the moment that frame is shown at.
+///
+/// Media nothing was measured off — media this process could not decode, or a job whose own
+/// analysis is not reported yet — carries no detection.
+fn measured_detections(
+    media: Option<&crate::state::video_media::MeasuredMedia>,
+) -> Vec<TextDetectionResult> {
+    media
+        .map(|media| {
+            media
+                .frames
+                .iter()
+                .flat_map(|frame| {
+                    frame.text.iter().map(move |detection| TextDetectionResult {
+                        // "The time, in milliseconds from the start of the video, that the text
+                        // was detected", which is the moment the frame it was read on is shown
+                        // at.
+                        timestamp: frame.timestamp_millis,
+                        text_detection: Some(detection.clone()),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
 
 /// The modelled answer for a job this operation did not report: one modelled error per reason,
 /// each carrying the reason's own message.

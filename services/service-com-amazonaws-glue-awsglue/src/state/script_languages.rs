@@ -6,8 +6,10 @@
 //! One statement of that value set, because it belongs to the enumerated TYPE
 //! (`com.amazonaws.glue#Language`) and not to a member or an operation: both calls that
 //! generate code — the one that transforms a graph and the one that plans a mapping — name
-//! their language at a member targeting it, so both are judged against one set and refuse a
-//! value outside it in one wording.
+//! their language at a member targeting it, so both are judged against one set. WHAT each of
+//! them says when it refuses a value outside the set is its own: the graph surface states the
+//! constraint envelope listing the set ([`script_language_refusal`]) and the planner its own
+//! sentence ([`plan_language_refusal`]), which is what their recordings show.
 //!
 //! WHY THE SET IS STATED HERE. The live service accepts a value the model snapshot this crate
 //! ships does not declare ([`ACCEPTED_LANGUAGES`]), and the two halves of a value set move
@@ -72,6 +74,21 @@ pub fn is_accepted_language(value: &str) -> bool {
     ACCEPTED_LANGUAGES.contains(&value) || MODEL_DECLARED_LANGUAGES.contains(&value)
 }
 
+/// Whether `value` names a language the PLANNER plans a mapping in: the same accepted set,
+/// matched WITHOUT REGARD TO CASE.
+///
+/// RECORDED: that surface serves a request naming a language in another case and answers the
+/// member that language's code comes back in, where the surface generating a script from a
+/// graph admits the enumerated value exactly. So the two share the set — it belongs to the
+/// type — and differ in how a submitted value is matched against it.
+#[must_use]
+pub fn is_planned_language(value: &str) -> bool {
+    ACCEPTED_LANGUAGES
+        .iter()
+        .chain(MODEL_DECLARED_LANGUAGES.iter())
+        .any(|accepted| accepted.eq_ignore_ascii_case(value))
+}
+
 /// The constraint refusal a language outside [`accepted_languages`] earns at `member_path`,
 /// or `None` for a request that named none or named one this service generates code in.
 ///
@@ -80,6 +97,10 @@ pub fn is_accepted_language(value: &str) -> bool {
 /// built through this module's parent `glue_constraint_refusal`, exactly as the sibling check
 /// [`super::worker_types::worker_type_refusal`] is, so a clause this service states itself
 /// reads like one the boundary states for a constraint it does check.
+///
+/// This is how the surface that generates a script from a GRAPH states the refusal; the one
+/// that plans a MAPPING words its own sentence for it ([`plan_language_refusal`]), over this
+/// same accepted set.
 ///
 /// The value is quoted back under the ceiling every clause of this emulator quotes one under
 /// (`service_common::validation::quoted_echo`), so no refusal is sized by the request; the
@@ -99,4 +120,25 @@ pub fn script_language_refusal(member_path: &str, language: Option<&str>) -> Opt
         sensitive: false,
     }]))
     .map(|refused| refused.message)
+}
+
+/// The sentence the PLANNER refuses a language outside [`accepted_languages`] with, or `None`
+/// for a request that named none or named one it plans in ([`is_planned_language`]).
+///
+/// RECORDED: that surface states the language it will not plan in in its own sentence
+/// (`crate::state::messages::language_not_supported`) rather than in the constraint envelope
+/// [`script_language_refusal`] states, and carries it in the operation's own modelled
+/// `InvalidInputException`. The accepted SET is the same one — it belongs to the enumerated
+/// type — so only the wording and the case-folding differ between the two surfaces.
+///
+/// The value is quoted back under the same ceiling, for the same reason, as above.
+#[must_use]
+pub fn plan_language_refusal(language: Option<&str>) -> Option<String> {
+    let value = language?;
+    if is_planned_language(value) {
+        return None;
+    }
+    Some(crate::state::messages::language_not_supported(
+        &::service_common::validation::quoted_echo(value),
+    ))
 }

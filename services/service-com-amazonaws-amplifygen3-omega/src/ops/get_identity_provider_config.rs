@@ -1,15 +1,12 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op GetIdentityProviderConfig
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `GetIdentityProviderConfig`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! Retrieves the identity provider configuration for a Gen 3 app.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`GetIdentityProviderConfig::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! The record `PutIdentityProviderConfig` stored, projected onto this read's own union —
+//! which carries no client secret — with the status the clock has made due
+//! ([`crate::state::identity_provider`]). An app that holds no configuration has none to
+//! report, so this read answers its modelled 404 for it.
 //!
 //! ## Shape of an operation
 //!
@@ -154,20 +151,56 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        ctx: &smithy_server_runtime::OperationContext<'_>,
+        _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `GetIdentityProviderConfig` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(GetIdentityProviderConfigErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("GetIdentityProviderConfig"))
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(internal_failure());
+        };
+
+        let now = crate::state::now();
+        let store = state.lock();
+        let Some(app) = store.app(&input.app_name) else {
+            return Err(not_found(crate::state::app_not_found_message(
+                &input.app_name,
+            )));
+        };
+        // An app signs nobody in until a configuration is written for it, and the read of
+        // a configuration that was never written — or was deleted since — is the
+        // modelled 404 this operation declares.
+        let Some(provider) = app.identity_provider.as_ref() else {
+            return Err(not_found(
+                crate::state::identity_provider_not_found_message(&input.app_name),
+            ));
+        };
+
+        Ok(GetIdentityProviderConfigOutput {
+            app_name: app.app_name.clone(),
+            identity_provider_name: provider.identity_provider_name.clone(),
+            identity_provider_config: provider.reported_config(),
+            status: provider.reported_status(now),
+            // "The reason for the status": a configuration that is applying or in force
+            // has none, as the write that stored it reported.
+            status_reason: None,
+            created_at: crate::state::wire_timestamp(provider.created_at),
+            updated_at: crate::state::wire_timestamp(provider.updated_at),
+        })
     }
+}
+
+/// The 404 for an app this service holds none of, and for an app that holds no identity
+/// provider configuration.
+fn not_found(message: String) -> GetIdentityProviderConfigError {
+    GetIdentityProviderConfigErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+        message,
+    })
+    .into()
+}
+
+/// The 500 for a service mounted on an engine that holds no state for it.
+fn internal_failure() -> GetIdentityProviderConfigError {
+    GetIdentityProviderConfigErrorModeled::InternalServerException(InternalServerException {
+        message: crate::state::state_unavailable_message(),
+        retry_after_seconds: None,
+    })
+    .into()
 }

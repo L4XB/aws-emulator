@@ -184,8 +184,8 @@ impl SerializableStruct for ValidationException {
 // A MediaPackage error body carries the `message` sentence the model declares, and —
 // for a failure the service reports AGAINST A KEY — an `errors` object keyed by the
 // thing that was wrong: a resource type for a resource that is missing or in the way, a
-// request member for a value the service will not accept, whose value is the LIST of
-// reasons for that key, whichever step of the service decided them. The
+// request member for a value the service will not accept, whose value is the reason for
+// that key in the form the step that decided it reports ([`Reasons`]). The
 // model declares only `Message` on each error shape, so the generated
 // error structs (`NotFoundException`, `UnprocessableEntityException`, …) cannot carry
 // the second member: they are generated from the model and a field that is not a
@@ -224,11 +224,12 @@ static SERVICE_ERROR_MESSAGE: Schema = Schema::new_member(
 .with_xml_name("Message");
 
 /// The `errors` member of this service's error envelope: an object keyed by the resource
-/// type or request member the failure is about, whose value is the list of reasons for
-/// that key. Absent from the body of
+/// type or request member the failure is about, whose value is the reason — the one
+/// requirement a member failed, or the list of reasons decided for a resource
+/// ([`Reasons`]). Absent from the body of
 /// a refusal the service words as one sentence of its own, which reports no key.
 ///
-/// One member schema serves the map, its keys and its list values: the JSON codec reads
+/// One member schema serves the map, its keys and both value forms: the JSON codec reads
 /// a member schema for the BODY KEY it emits and for nothing else (list elements and map
 /// entries carry no key of their own), which is also how the generated serializers write
 /// a modelled map member.
@@ -279,15 +280,42 @@ pub const TOO_MANY_REQUESTS_CODE: &str = "TooManyRequestsException";
 /// `com.amazonaws.mediapackage#TooManyRequestsException`).
 pub const TOO_MANY_REQUESTS_STATUS: u16 = 429;
 
-/// What an `errors` entry reports for its key: the reasons that key failed.
+/// What an `errors` entry reports for its key: the reasons that key failed, in the form
+/// the step that decided them reports.
 ///
-/// MediaPackage reports EVERY keyed failure the same way — the entry is a JSON list of
-/// reason strings, whether the request VALIDATOR decided it (`"errors":
-/// {"maxResults": ["must be an integer between 1 and 50"]}`) or it was decided against
-/// STATE (`"errors": {"channel": ["with id=… not found"]}`). So a client that indexes the
-/// key reads one structure for every failure, and a refusal stating a single requirement
-/// reports that requirement as a one-element list.
-pub type Reasons = Vec<String>;
+/// MediaPackage reports a refusal against a key in one of two forms, and which one it is
+/// follows from WHICH STEP refused the request. The request VALIDATOR reports the one
+/// requirement the member's own value failed, as that member's reason itself (`"errors":
+/// {"maxResults": "must be an integer between 1 and 50"}`); everything decided against
+/// STATE reports what it found about a resource, as the LIST of reasons for the key
+/// (`"errors": {"channel": ["with id=… not found"]}`, `"errors": {"channelId": ["not
+/// found"]}`). So the structure of an entry tells a client whether the value it sent was
+/// unacceptable on its face or the state it addressed disagreed with it.
+///
+/// The `message` sentence is built the same way from either form, so the two halves of the
+/// body cannot disagree ([`ServiceError::message`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Reasons {
+    /// The one requirement a request member's value failed, as the request validator
+    /// reports it: the reason itself, not a list holding it.
+    Requirement(String),
+    /// What was decided against state for the key, as the list of reasons it is reported
+    /// in.
+    Decided(Vec<String>),
+}
+
+impl Reasons {
+    /// The reasons this entry reports, in the order the body states them — one for a
+    /// requirement, each of the list's for a decided entry.
+    pub fn iter(&self) -> impl Iterator<Item = &str> {
+        match self {
+            Self::Requirement(requirement) => std::slice::from_ref(requirement),
+            Self::Decided(reasons) => reasons.as_slice(),
+        }
+        .iter()
+        .map(String::as_str)
+    }
+}
 
 /// One MediaPackage error: a modelled error's code and status, plus the per-key reasons
 /// its body reports in `errors` and states in `message`.
@@ -327,7 +355,7 @@ impl ServiceError {
             NOT_FOUND_CODE,
             NOT_FOUND_STATUS,
             key,
-            vec![reason.into()],
+            Reasons::Decided(vec![reason.into()]),
         )
     }
 
@@ -353,18 +381,18 @@ impl ServiceError {
             UNPROCESSABLE_ENTITY_CODE,
             UNPROCESSABLE_ENTITY_STATUS,
             key,
-            vec![reason.into()],
+            Reasons::Decided(vec![reason.into()]),
         )
     }
 
     /// `UnprocessableEntityException` (422) from the REQUEST VALIDATOR: the one
-    /// requirement `member` failed, reported as that member's single reason.
+    /// requirement `member` failed, reported as that member's own reason.
     pub fn unprocessable_member(member: &str, requirement: impl Into<String>) -> Self {
         Self::new(
             UNPROCESSABLE_ENTITY_CODE,
             UNPROCESSABLE_ENTITY_STATUS,
             member,
-            vec![requirement.into()],
+            Reasons::Requirement(requirement.into()),
         )
     }
 
@@ -390,7 +418,7 @@ impl ServiceError {
             TOO_MANY_REQUESTS_CODE,
             TOO_MANY_REQUESTS_STATUS,
             key,
-            vec![reason.into()],
+            Reasons::Decided(vec![reason.into()]),
         )
     }
 
@@ -405,8 +433,7 @@ impl ServiceError {
             .iter()
             .flat_map(|(key, reasons)| reasons.iter().map(move |reason| format!("{key} {reason}")))
             .collect::<Vec<String>>()
-            .join("; ")
-    }
+            .join("; ")    }
 
     /// The wire error code (the modelled shape's name).
     pub fn code(&self) -> &'static str {
@@ -443,14 +470,22 @@ impl SerializableStruct for ServiceError {
         s.write_map(&SERVICE_ERROR_ERRORS, &|entries| {
             for (key, reasons) in &self.errors {
                 entries.write_string(&SERVICE_ERROR_ERRORS, key.as_str())?;
-                // Every keyed reason is reported the same way, as a list: a single
-                // requirement is a one-element list, not a bare string.
-                entries.write_list(&SERVICE_ERROR_ERRORS, &|list| {
-                    for reason in reasons {
-                        list.write_string(&SERVICE_ERROR_ERRORS, reason.as_str())?;
+                // The entry takes the form the step that refused the request reports it
+                // in: the validator's single requirement is the reason itself, and what was
+                // decided against state is the list of reasons for the key.
+                match reasons {
+                    Reasons::Requirement(requirement) => {
+                        entries.write_string(&SERVICE_ERROR_ERRORS, requirement.as_str())?;
                     }
-                    Ok(())
-                })?;
+                    Reasons::Decided(reasons) => {
+                        entries.write_list(&SERVICE_ERROR_ERRORS, &|list| {
+                            for reason in reasons {
+                                list.write_string(&SERVICE_ERROR_ERRORS, reason.as_str())?;
+                            }
+                            Ok(())
+                        })?;
+                    }
+                }
             }
             Ok(())
         })?;

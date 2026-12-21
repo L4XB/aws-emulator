@@ -39,6 +39,9 @@
 //!
 //! Nothing here holds this service's store: every function takes the values it needs and is
 //! awaited with no guard held, so an endpoint can never be created or deleted behind a lock.
+//! Every ask below is awaited under the one bound this crate puts on an ask of another service
+//! ([`crate::state::peer_answers`]), so an ask that does not come back is read as the
+//! unanswered ask it is and the operation that made it still answers its own caller.
 
 /// The `VpcEndpointType` a firewall endpoint is created as: a Gateway Load Balancer
 /// endpoint, the one type a route can name as its `VpcEndpointId` target ("The ID of a VPC
@@ -136,7 +139,15 @@ pub async fn resolve(
         return Placement::Unanswered;
     };
     if let Some(vpc_id) = vpc_id {
-        match client.describe_vpcs().vpc_ids(vpc_id).send().await {
+        let Some(answer) = super::peer_answers::answered(
+            "the VPC a firewall's endpoints would be instantiated in",
+            client.describe_vpcs().vpc_ids(vpc_id).send(),
+        )
+        .await else {
+            unresolved("Amazon EC2 did not answer within the bound");
+            return Placement::Unanswered;
+        };
+        match answer {
             // EC2 refuses a read naming a VPC it holds none of, so an answer with no row for
             // the id asked about is the same answer as that refusal.
             Ok(output) => {
@@ -152,12 +163,19 @@ pub async fn resolve(
     if subnet_ids.is_empty() {
         return Placement::Reachable(Vec::new());
     }
-    match client
-        .describe_subnets()
-        .set_subnet_ids(Some(subnet_ids.to_vec()))
-        .send()
-        .await
-    {
+    let Some(answer) = super::peer_answers::answered(
+        "the subnets a firewall's endpoints would be instantiated in",
+        client
+            .describe_subnets()
+            .set_subnet_ids(Some(subnet_ids.to_vec()))
+            .send(),
+    )
+    .await
+    else {
+        unresolved("Amazon EC2 did not answer within the bound");
+        return Placement::Unanswered;
+    };
+    match answer {
         Ok(output) => {
             let held: ::std::collections::HashMap<&str, &::aws_sdk_ec2::types::Subnet> = output
                 .subnets()
@@ -319,15 +337,22 @@ pub async fn instantiate(
         unasked(subnet_id, "there is no Amazon EC2 in this process to ask");
         return None;
     };
-    let answer = client
-        .create_vpc_endpoint()
-        .vpc_endpoint_type(FIREWALL_ENDPOINT_TYPE)
-        .vpc_id(vpc_id)
-        .subnet_ids(subnet_id)
-        .service_name(service_name)
-        .client_token(format!("{service_name}-{subnet_id}"))
-        .send()
-        .await;
+    let answer = super::peer_answers::answered(
+        "the firewall endpoint of a firewall subnet",
+        client
+            .create_vpc_endpoint()
+            .vpc_endpoint_type(FIREWALL_ENDPOINT_TYPE)
+            .vpc_id(vpc_id)
+            .subnet_ids(subnet_id)
+            .service_name(service_name)
+            .client_token(format!("{service_name}-{subnet_id}"))
+            .send(),
+    )
+    .await;
+    let Some(answer) = answer else {
+        unasked(subnet_id, "Amazon EC2 did not answer within the bound");
+        return None;
+    };
     match answer {
         Ok(output) => {
             let created = output
@@ -435,7 +460,15 @@ pub async fn still_routed(
         .name(ROUTE_GATEWAY_FILTER)
         .set_values(Some(endpoint_ids.to_vec()))
         .build();
-    let answer = client.describe_route_tables().filters(filter).send().await;
+    let answer = super::peer_answers::answered(
+        "the route tables that still send traffic to a firewall's endpoints",
+        client.describe_route_tables().filters(filter).send(),
+    )
+    .await;
+    let Some(answer) = answer else {
+        unrouted("Amazon EC2 did not answer within the bound");
+        return Vec::new();
+    };
     let tables = match answer {
         Ok(output) => output.route_tables,
         Err(error) => {
@@ -505,11 +538,21 @@ pub async fn remove(
         );
         return;
     };
-    let answer = client
-        .delete_vpc_endpoints()
-        .set_vpc_endpoint_ids(Some(endpoint_ids))
-        .send()
-        .await;
+    let answer = super::peer_answers::answered(
+        "the firewall endpoints of a removed attachment",
+        client
+            .delete_vpc_endpoints()
+            .set_vpc_endpoint_ids(Some(endpoint_ids))
+            .send(),
+    )
+    .await;
+    let Some(answer) = answer else {
+        ::tracing::warn!(
+            "the firewall endpoints of a removed attachment were not deleted in Amazon EC2: it \
+             did not answer within the bound"
+        );
+        return;
+    };
     match answer {
         Ok(output) if output.unsuccessful().is_empty() => {}
         Ok(output) => ::tracing::warn!(

@@ -202,8 +202,9 @@ pub(crate) enum ScriptLanguage {
 /// is the lowerCamel spelling the validating walk builds for `Language`
 /// (`aws_smithy_schema_server::constraints::path::member`).
 ///
-/// ONE copy, shared with `CreateScript` for the reason [`ScriptLanguage`] is shared: both
-/// operations carry the member and refuse a value outside the set in one wording.
+/// Read by `CreateScript`, the surface that states a value outside the set in the constraint
+/// envelope naming the member it was sent at; the planner words its refusal without naming a
+/// member ([`crate::service::script_languages::plan_language_refusal`]).
 pub(crate) const LANGUAGE_MEMBER: &str = "language";
 
 /// The language a request asks the generated code in.
@@ -211,8 +212,13 @@ pub(crate) const LANGUAGE_MEMBER: &str = "language";
 /// SCALA answers the Scala member, and every other value this service accepts
 /// ([`crate::service::script_languages`]) answers the Python one — the response models those
 /// two members and documents Python as what a request naming no language is answered in.
+///
+/// The value is matched without regard to CASE, because the surface that plans a mapping
+/// admits a language in any case ([`crate::service::script_languages::is_planned_language`]);
+/// the surface that generates a script from a graph admits the enumerated value exactly, so
+/// nothing else reaches this from there.
 pub(crate) fn requested_language(language: Option<&String>) -> ScriptLanguage {
-    if language.is_some_and(|asked| asked == SCALA_LANGUAGE) {
+    if language.is_some_and(|asked| asked.eq_ignore_ascii_case(SCALA_LANGUAGE)) {
         ScriptLanguage::Scala
     } else {
         ScriptLanguage::Python
@@ -955,13 +961,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `Language` is judged here rather than at the boundary, for the reason
         // `CreateScript` judges it here ([`crate::service::script_languages`]): the set this
         // service generates code in is larger than this checkout's model declares, and the
-        // member is admitted against the very set its refusal lists. Judged first, as the
-        // boundary's own check was.
-        if let Some(message) = crate::service::script_languages::script_language_refusal(
-            LANGUAGE_MEMBER,
-            input.language.as_deref(),
-        ) {
-            return Err(crate::scaffolded::Scaffolded::validation(message));
+        // member is admitted against the very set the other surface's refusal lists. What the
+        // PLANNER says about a language it will not plan in is its own sentence, in this
+        // operation's own modelled error, where the graph surface states the constraint
+        // envelope. Judged first, as the boundary's own check was.
+        if let Some(message) =
+            crate::service::script_languages::plan_language_refusal(input.language.as_deref())
+        {
+            return Err(invalid_input(message));
         }
         let sinks = input.sinks.as_deref().unwrap_or_default();
         // A plan writes the mapped data somewhere, and whether the request says where is a

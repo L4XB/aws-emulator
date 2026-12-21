@@ -269,7 +269,7 @@ async fn a_negative_duration_is_refused_on_create_and_stores_no_endpoint() {
             );
             assert_eq!(
                 refusal.pointer(&format!("/errors/{}", member.path)),
-                Some(&json!([requirement(member.path)])),
+                Some(&json!(requirement(member.path))),
                 "case {case:?}: the refusal must be keyed by {:?} and state the floor, \
                  got {refusal:?}",
                 member.path
@@ -369,7 +369,7 @@ async fn a_negative_duration_is_refused_on_update_and_changes_nothing() {
             );
             assert_eq!(
                 refusal.pointer(&format!("/errors/{}", member.path)),
-                Some(&json!([requirement(member.path)])),
+                Some(&json!(requirement(member.path))),
                 "case {case:?}: the refusal must be keyed by {:?} and state the floor, \
                  got {refusal:?}",
                 member.path

@@ -170,7 +170,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // `clientToken` is `@idempotencyToken`: a retry of the same create must answer
-        // with the resource the first call made, not make a second one.
+        // with the resource the first call made, not make a second one. What this token
+        // identifies is that profile, so every later call under it is answered with the
+        // profile (`crate::state::ComAmazonawsDeadlineDeadlineState::remembered_resource`).
         let token = input
             .client_token
             .as_deref()

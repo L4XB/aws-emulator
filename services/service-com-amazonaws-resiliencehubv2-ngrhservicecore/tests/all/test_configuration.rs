@@ -77,6 +77,44 @@ pub const MULTI_REGION_ISOLATION_TEMPLATE: &str = "aws-multi-region-isolation:rt
 /// See [`AZ_RECOVERY_TEMPLATE`].
 pub const MULTI_REGION_RECOVERY_TEMPLATE: &str = "aws-multi-region-recovery:rtmr002";
 
+/// An Availability Zone of [`REGION`], for the template that impairs one.
+pub const AVAILABILITY_ZONE: &str = "us-east-1a";
+
+/// The second Region the Multi-Region templates act ACROSS, beside [`REGION`].
+pub const SECOND_REGION: &str = "us-west-2";
+
+/// The smallest `parameters` map the published template `resource_id` accepts: one value for
+/// each parameter its published schema marks REQUIRED, and nothing else.
+///
+/// Written per template because each published template requires the parameters of the
+/// capability it validates — the Availability Zone it impairs, the Region whose dependencies
+/// it validates, or the pair of Regions it isolates or recovers across. Which names those are
+/// is not asserted here: the suites that hold the DEMAND to the published schema read the
+/// required names back through `GetTestTemplate`
+/// (`created_test_completeness::every_declared_required_parameter_is_demanded`), so this
+/// table cannot quietly disagree with the catalog.
+pub fn required_parameters(resource_id: &str) -> Value {
+    match resource_id {
+        AZ_RECOVERY_TEMPLATE => json!({"availabilityZone": [AVAILABILITY_ZONE]}),
+        DEPENDENCY_VALIDATION_TEMPLATE => json!({"region": [REGION]}),
+        MULTI_REGION_ISOLATION_TEMPLATE => {
+            json!({"isolatedRegion": [REGION], "destinationRegion": [SECOND_REGION]})
+        }
+        MULTI_REGION_RECOVERY_TEMPLATE => {
+            json!({"impairedRegion": [REGION], "recoveryRegion": [SECOND_REGION]})
+        }
+        other => panic!("the catalog publishes no template {other:?}"),
+    }
+}
+
+/// [`required_parameters`] for a template addressed by the ARN a listing hands back.
+pub fn required_parameters_for_arn(arn: &str) -> Value {
+    let (_, resource_id) = arn
+        .split_once("test-template/")
+        .unwrap_or_else(|| panic!("{arn} is not a test-template ARN"));
+    required_parameters(resource_id)
+}
+
 /// A SigV4 `Authorization` header whose credential scope names this service's signing name
 /// (`resiliencehub`) and the Region ARNs are minted in. Signature verification is off for
 /// these tests, so the value only has to parse.
@@ -371,7 +409,7 @@ fn precondition_rows() -> Vec<PreconditionRow> {
             targets: None,
             then_deleted: false,
             regions: &[REGION],
-            parameters: None,
+            parameters: Some(required_parameters(AZ_RECOVERY_TEMPLATE)),
             refusal: Some(MULTI_AZ_RTO_REQUIRED_MESSAGE),
         },
         PreconditionRow {
@@ -380,7 +418,7 @@ fn precondition_rows() -> Vec<PreconditionRow> {
             targets: Some(json!({})),
             then_deleted: false,
             regions: &[REGION],
-            parameters: None,
+            parameters: Some(required_parameters(AZ_RECOVERY_TEMPLATE)),
             refusal: Some(MULTI_AZ_RTO_REQUIRED_MESSAGE),
         },
         PreconditionRow {
@@ -389,7 +427,7 @@ fn precondition_rows() -> Vec<PreconditionRow> {
             targets: Some(json!({"multiAz": {"rpoInMinutes": 5}})),
             then_deleted: false,
             regions: &[REGION],
-            parameters: None,
+            parameters: Some(required_parameters(AZ_RECOVERY_TEMPLATE)),
             refusal: Some(MULTI_AZ_RTO_REQUIRED_MESSAGE),
         },
         PreconditionRow {
@@ -398,7 +436,7 @@ fn precondition_rows() -> Vec<PreconditionRow> {
             targets: Some(json!({"multiRegion": {"rtoInMinutes": 60}})),
             then_deleted: false,
             regions: &[REGION],
-            parameters: None,
+            parameters: Some(required_parameters(AZ_RECOVERY_TEMPLATE)),
             refusal: Some(MULTI_AZ_RTO_REQUIRED_MESSAGE),
         },
         PreconditionRow {
@@ -407,7 +445,7 @@ fn precondition_rows() -> Vec<PreconditionRow> {
             targets: Some(json!({"multiAz": {"rtoInMinutes": 0}})),
             then_deleted: false,
             regions: &[REGION],
-            parameters: None,
+            parameters: Some(required_parameters(AZ_RECOVERY_TEMPLATE)),
             refusal: None,
         },
         PreconditionRow {
@@ -416,7 +454,7 @@ fn precondition_rows() -> Vec<PreconditionRow> {
             targets: Some(json!({"multiAz": {"rtoInMinutes": 15, "rpoInMinutes": 5}})),
             then_deleted: false,
             regions: &[REGION],
-            parameters: Some(json!({"region": [REGION], "duration": ["20"]})),
+            parameters: Some(json!({"availabilityZone": [AVAILABILITY_ZONE], "duration": ["20"]})),
             refusal: None,
         },
         PreconditionRow {
@@ -425,7 +463,7 @@ fn precondition_rows() -> Vec<PreconditionRow> {
             targets: Some(json!({"multiAz": {"rtoInMinutes": 45}})),
             then_deleted: true,
             regions: &[REGION],
-            parameters: None,
+            parameters: Some(required_parameters(AZ_RECOVERY_TEMPLATE)),
             refusal: Some(MULTI_AZ_RTO_REQUIRED_MESSAGE),
         },
         PreconditionRow {
@@ -434,7 +472,7 @@ fn precondition_rows() -> Vec<PreconditionRow> {
             targets: Some(json!({"multiAz": {"rtoInMinutes": 15}})),
             then_deleted: false,
             regions: &[REGION],
-            parameters: None,
+            parameters: Some(required_parameters(MULTI_REGION_ISOLATION_TEMPLATE)),
             refusal: Some(MULTI_REGION_RESOURCES_REQUIRED_MESSAGE),
         },
         PreconditionRow {
@@ -443,7 +481,7 @@ fn precondition_rows() -> Vec<PreconditionRow> {
             targets: None,
             then_deleted: false,
             regions: &[REGION, "us-west-2"],
-            parameters: None,
+            parameters: Some(required_parameters(MULTI_REGION_ISOLATION_TEMPLATE)),
             refusal: None,
         },
         PreconditionRow {
@@ -452,7 +490,7 @@ fn precondition_rows() -> Vec<PreconditionRow> {
             targets: None,
             then_deleted: false,
             regions: &[REGION],
-            parameters: None,
+            parameters: Some(required_parameters(MULTI_REGION_RECOVERY_TEMPLATE)),
             refusal: Some(MULTI_REGION_RESOURCES_REQUIRED_MESSAGE),
         },
         PreconditionRow {
@@ -461,7 +499,7 @@ fn precondition_rows() -> Vec<PreconditionRow> {
             targets: None,
             then_deleted: false,
             regions: &[REGION, "eu-west-1", "ap-south-1"],
-            parameters: Some(json!({"region": [REGION]})),
+            parameters: Some(required_parameters(MULTI_REGION_RECOVERY_TEMPLATE)),
             refusal: None,
         },
     ]
@@ -571,7 +609,11 @@ async fn the_precondition_is_read_against_the_services_current_state() {
             unready.as_deref(),
         )
         .await;
-        let request = json!({"serviceArn": service_arn, "testTemplateArn": arn});
+        let request = json!({
+            "serviceArn": service_arn,
+            "testTemplateArn": arn,
+            "parameters": required_parameters(AZ_RECOVERY_TEMPLATE),
+        });
 
         let (status, body) = create_test(&router, request.clone()).await;
         assert_refusal(
@@ -656,9 +698,9 @@ struct ConfigurationRow {
 fn configuration_rows() -> Vec<ConfigurationRow> {
     vec![
         ConfigurationRow {
-            case: "no optional member at all",
+            case: "only the parameters the configured template requires",
             template: AZ_RECOVERY_TEMPLATE,
-            configuration: json!({}),
+            configuration: json!({"parameters": required_parameters(AZ_RECOVERY_TEMPLATE)}),
         },
         ConfigurationRow {
             case: "an S3 logging destination and a plain role name",
@@ -679,6 +721,7 @@ fn configuration_rows() -> Vec<ConfigurationRow> {
                     "logSchemaVersion": "1",
                 },
                 "roleName": "service-role/ResilienceHubTestRole",
+                "parameters": required_parameters(MULTI_REGION_ISOLATION_TEMPLATE),
                 "stopConditions": [
                     {
                         "source": "aws:cloudwatch:alarm",
@@ -698,7 +741,11 @@ fn configuration_rows() -> Vec<ConfigurationRow> {
                 },
                 "roleName": "ResilienceHubTestRole",
                 "stopConditions": [{"source": "none", "value": ""}],
-                "parameters": {"region": ["us-east-1"], "duration": ["10"]},
+                "parameters": {
+                    "impairedRegion": [REGION],
+                    "recoveryRegion": [SECOND_REGION],
+                    "duration": ["10"],
+                },
             }),
         },
     ]
@@ -849,7 +896,11 @@ async fn a_service_holds_one_test_per_template() {
 
     let (status, answered) = create_test(
         &router,
-        json!({"serviceArn": first_service, "testTemplateArn": arn}),
+        json!({
+            "serviceArn": first_service,
+            "testTemplateArn": arn,
+            "parameters": required_parameters(AZ_RECOVERY_TEMPLATE),
+        }),
     )
     .await;
     let created = test_of("the first test", status, &answered);
@@ -862,6 +913,7 @@ async fn a_service_holds_one_test_per_template() {
         json!({
             "serviceArn": first_service,
             "testTemplateArn": arn,
+            "parameters": required_parameters(AZ_RECOVERY_TEMPLATE),
             "roleName": "AnotherRole",
         }),
     )
@@ -909,7 +961,11 @@ async fn a_service_holds_one_test_per_template() {
     // rule is per service.
     let (status, answered) = create_test(
         &router,
-        json!({"serviceArn": second_service, "testTemplateArn": arn}),
+        json!({
+            "serviceArn": second_service,
+            "testTemplateArn": arn,
+            "parameters": required_parameters(AZ_RECOVERY_TEMPLATE),
+        }),
     )
     .await;
     let elsewhere = test_of("the same template on another service", status, &answered);
@@ -948,7 +1004,11 @@ async fn references_that_name_nothing_are_refused() {
     .await;
     let (status, answered) = create_test(
         &router,
-        json!({"serviceArn": service_arn, "testTemplateArn": arn}),
+        json!({
+            "serviceArn": service_arn,
+            "testTemplateArn": arn,
+            "parameters": required_parameters(AZ_RECOVERY_TEMPLATE),
+        }),
     )
     .await;
     let created = test_of("the stored test", status, &answered);
@@ -963,6 +1023,7 @@ async fn references_that_name_nothing_are_refused() {
                 json!({
                     "serviceArn": UNSTORED_SERVICE_ARN,
                     "testTemplateArn": arn,
+                    "parameters": required_parameters(AZ_RECOVERY_TEMPLATE),
                 }),
             )
             .await,

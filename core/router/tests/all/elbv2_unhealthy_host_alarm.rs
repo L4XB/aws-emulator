@@ -31,38 +31,23 @@
 //! `UnhealthyThresholdCount` 2 and 3). The recorded configuration an issue happens to mention
 //! is a single row. One row is driven per test, each over an estate of its own, so no row waits
 //! behind another.
+//!
+//! The three services are driven over the wire callers `elbv2_host_counts_and_interfaces`
+//! owns — it mounts the same three on one engine and reads the same host-count series — so
+//! this suite calls those rather than compiling a second copy of them into this crate's one
+//! integration-test target.
 
-use std::sync::Arc;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
-use bytes::Bytes;
-use serde_json::{json, Value};
+use serde_json::json;
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::query_wire::{element, form_encode, opt_element};
-
-/// The region every request here is signed for.
-const REGION: &str = "us-east-1";
-
-/// The API version an ec2Query request carries.
-const EC2_API_VERSION: &str = "2016-11-15";
-
-/// The API version an awsQuery request naming the ELBv2 model carries.
-const ELB_VERSION: &str = "2015-12-01";
-
-/// CloudWatch's `X-Amz-Target` prefix and signing name (`sigv4Name: monitoring`).
-const CLOUDWATCH_TARGET_PREFIX: &str = "GraniteServiceVersion20100801";
-const CLOUDWATCH_SIGNING_NAME: &str = "monitoring";
-
-/// The namespace an Application Load Balancer's metrics live in, and the two host counts it
-/// publishes per target group.
-const APPLICATION_NAMESPACE: &str = "AWS/ApplicationELB";
-const HEALTHY_HOST_COUNT: &str = "HealthyHostCount";
-const UNHEALTHY_HOST_COUNT: &str = "UnHealthyHostCount";
-
-/// The period the alarm below grades its series over, which is also the period one datapoint
-/// of that series occupies: these counts are published per minute.
-const PERIOD: i64 = 60;
+use crate::elbv2_host_counts_and_interfaces::{
+    build_router, cloudwatch, ec2, elbv2, host_counts, load_balancer_dimension,
+    register as register_targets, target_group_dimension, APPLICATION_NAMESPACE,
+    HEALTHY_HOST_COUNT, PERIOD, UNHEALTHY_HOST_COUNT,
+};
+use crate::query_wire::{element, opt_element};
 
 /// The three alarm states a `StateValue` may report.
 const INSUFFICIENT_DATA: &str = "INSUFFICIENT_DATA";
@@ -98,132 +83,6 @@ const DEAD_ADDRESSES: [&str; 3] = ["10.90.1.200", "10.90.1.201", "10.90.1.202"];
 /// The port every target group below receives traffic on, which is also the port its health
 /// check connects to.
 const TARGET_PORT: &str = "80";
-
-/// The emulator with the three services this suite exercises, mounted on ONE engine exactly as
-/// `core/router/src/lib.rs` mounts them.
-fn build_router() -> MultiServiceRouter {
-    let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
-    let mut router = MultiServiceRouter::new();
-    router.set_request_authentication(false);
-    router.register_service(service_com_amazonaws_ec2_amazonec2::EmulatedService::new(
-        Arc::clone(&engine),
-    ));
-    router.register_service(
-        service_com_amazonaws_elasticloadbalancingv2_elasticloadbalancing_v10::EmulatedService::new(
-            Arc::clone(&engine),
-        ),
-    );
-    router.register_service(
-        service_com_amazonaws_cloudwatch_graniteserviceversion20100801::EmulatedService::new(
-            engine,
-        ),
-    );
-    router
-}
-
-/// Epoch seconds, the unit a CloudWatch timestamp is read and written in.
-fn now_secs() -> f64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .expect("the clock is after the Unix epoch")
-        .as_secs_f64()
-}
-
-/// One form body: the action, the version and the parameters.
-fn form(action: &str, version: &str, params: &[(&str, &str)]) -> String {
-    let mut body = format!("Action={action}&Version={version}");
-    for (name, value) in params {
-        body.push('&');
-        body.push_str(&form_encode(name));
-        body.push('=');
-        body.push_str(&form_encode(value));
-    }
-    body
-}
-
-/// Send one form-encoded request to the service `signing_name` addresses, and answer its status
-/// and body.
-async fn send(router: &MultiServiceRouter, signing_name: &str, body: String) -> (u16, String) {
-    let request = http::Request::builder()
-        .method("POST")
-        .uri(format!("https://{signing_name}.{REGION}.amazonaws.com/"))
-        .header("host", format!("{signing_name}.{REGION}.amazonaws.com"))
-        .header("content-type", "application/x-www-form-urlencoded")
-        .body(Bytes::from(body))
-        .expect("a well-formed request");
-    let response = router.dispatch(request).await;
-    (
-        response.status().as_u16(),
-        String::from_utf8_lossy(response.body()).to_string(),
-    )
-}
-
-/// Drive one ec2Query action that must succeed, and answer its body.
-async fn ec2(router: &MultiServiceRouter, action: &str, params: &[(&str, &str)]) -> String {
-    let (status, body) = send(router, "ec2", form(action, EC2_API_VERSION, params)).await;
-    assert_eq!(
-        status, 200,
-        "setup: EC2 {action} must succeed, got {status} with body {body}"
-    );
-    body
-}
-
-/// Drive one awsQuery action against the ELBv2 model that must succeed, and answer its body.
-async fn elbv2(router: &MultiServiceRouter, action: &str, params: &[(&str, &str)]) -> String {
-    let (status, body) = send(
-        router,
-        "elasticloadbalancingv2",
-        form(action, ELB_VERSION, params),
-    )
-    .await;
-    assert_eq!(
-        status, 200,
-        "setup: ELBv2 {action} must succeed, got {status} with body {body}"
-    );
-    body
-}
-
-/// Call one CloudWatch operation over its awsJson wire, requiring it to succeed.
-async fn cloudwatch(
-    router: &MultiServiceRouter,
-    case: &str,
-    operation: &str,
-    request: &Value,
-) -> Value {
-    let http_request = http::Request::builder()
-        .method("POST")
-        .uri("/")
-        .header(
-            "host",
-            format!("{CLOUDWATCH_SIGNING_NAME}.{REGION}.amazonaws.com"),
-        )
-        .header("content-type", "application/x-amz-json-1.0")
-        .header(
-            "x-amz-target",
-            format!("{CLOUDWATCH_TARGET_PREFIX}.{operation}"),
-        )
-        .header(
-            "authorization",
-            format!(
-                "AWS4-HMAC-SHA256 \
-                 Credential=AKIDEXAMPLE/20260101/{REGION}/{CLOUDWATCH_SIGNING_NAME}/aws4_request, \
-                 SignedHeaders=host;x-amz-target, Signature=0123456789abcdef"
-            ),
-        )
-        .body(Bytes::from(
-            serde_json::to_vec(request).expect("the request serializes"),
-        ))
-        .expect("a well-formed request");
-    let response = router.dispatch(http_request).await;
-    let status = response.status().as_u16();
-    let parsed: Value = serde_json::from_slice(response.body()).unwrap_or(Value::Null);
-    assert_eq!(
-        status, 200,
-        "case {case:?}: expected HTTP 200 from CloudWatch {operation}, got {status} with body \
-         {parsed}"
-    );
-    parsed
-}
 
 /// The network every row runs in: one VPC, two subnets in different zones, and a security group
 /// of that VPC.
@@ -304,82 +163,14 @@ async fn ip_target_group(
     )
 }
 
-/// Register every address in `addresses` with the target group `group`.
+/// Register every address in `addresses` with the target group `group`, and make no call at
+/// all for a row that registers none: a group holding no registration is one of the rows
+/// here, and that is a group never registered rather than one registered with nothing.
 async fn register(router: &MultiServiceRouter, group: &str, addresses: &[&str]) {
     if addresses.is_empty() {
         return;
     }
-    let keys: Vec<String> = (0..addresses.len())
-        .map(|index| format!("Targets.member.{}.Id", index + 1))
-        .collect();
-    let mut params: Vec<(&str, &str)> = vec![("TargetGroupArn", group)];
-    for (key, address) in keys.iter().zip(addresses) {
-        params.push((key.as_str(), address));
-    }
-    elbv2(router, "RegisterTargets", &params).await;
-}
-
-/// The `app/<name>/<id>` suffix of a load balancer ARN, which is how an Elastic Load Balancing
-/// dimension names it.
-fn load_balancer_dimension(arn: &str) -> String {
-    arn.split_once(":loadbalancer/")
-        .map(|(_, suffix)| suffix.to_string())
-        .unwrap_or_else(|| panic!("a load balancer ARN carries its family and name: {arn}"))
-}
-
-/// The `targetgroup/<name>/<id>` suffix of a target group ARN, which is how that dimension
-/// names it.
-fn target_group_dimension(arn: &str) -> String {
-    arn.split_once(":targetgroup/")
-        .map(|(_, suffix)| format!("targetgroup/{suffix}"))
-        .unwrap_or_else(|| panic!("a target group ARN carries its resource type: {arn}"))
-}
-
-/// Every datapoint CloudWatch reports for one host-count series, as the `Maximum` of each
-/// one-minute window, oldest first.
-async fn host_counts(
-    router: &MultiServiceRouter,
-    case: &str,
-    metric: &str,
-    target_group: &str,
-    load_balancer: &str,
-) -> Vec<f64> {
-    let now = now_secs();
-    let reported = cloudwatch(
-        router,
-        case,
-        "GetMetricStatistics",
-        &json!({
-            "Namespace": APPLICATION_NAMESPACE,
-            "MetricName": metric,
-            "Dimensions": [
-                {"Name": "TargetGroup", "Value": target_group_dimension(target_group)},
-                {"Name": "LoadBalancer", "Value": load_balancer_dimension(load_balancer)},
-            ],
-            "StartTime": now - 1_800.0,
-            "EndTime": now + 60.0,
-            "Period": PERIOD,
-            "Statistics": ["Maximum"],
-        }),
-    )
-    .await;
-    let mut points: Vec<(f64, f64)> = reported["Datapoints"]
-        .as_array()
-        .cloned()
-        .unwrap_or_default()
-        .iter()
-        .map(|point| {
-            let stamp = point["Timestamp"].as_f64().unwrap_or_else(|| {
-                panic!("case {case:?}: every datapoint carries a Timestamp, got {reported}")
-            });
-            let maximum = point["Maximum"].as_f64().unwrap_or_else(|| {
-                panic!("case {case:?}: every datapoint carries a Maximum, got {reported}")
-            });
-            (stamp, maximum)
-        })
-        .collect();
-    points.sort_by(|left, right| left.0.total_cmp(&right.0));
-    points.into_iter().map(|(_, maximum)| maximum).collect()
+    register_targets(router, group, addresses).await;
 }
 
 /// The `TargetHealth$State` of every registration of `group`.

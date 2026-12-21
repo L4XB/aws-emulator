@@ -57,8 +57,30 @@ const MAX_NAMES: usize = 50;
 const MAX_CONTEXT_WORDS: usize = 20;
 
 /// The most public keys one `UpdateDevEndpoint` may add: `PublicKeysList`, `length 0..5`
-/// (`smithy_query(query="operation",operation="UpdateDevEndpoint")`).
+/// (`smithy_query(query="operation",operation="UpdateDevEndpoint")`), which is also the most
+/// one `CreateDevEndpoint` may carry (the same shape at `CreateDevEndpointRequest$PublicKeys`).
 const MAX_PUBLIC_KEYS: usize = 5;
+
+/// The most tags one `TagResource` may add: `TagsMap`, `length 0..50`
+/// (`smithy_query(query="shape",shape="TagsMap")`).
+const MAX_TAGS: usize = 50;
+
+/// The value set a refusal of a data quality ENCRYPTION MODE states, in the order the service
+/// lists it: the two values the type declares
+/// (`smithy_query(query="shape",shape="DataQualityEncryptionMode")`), ordered as the layer in
+/// front of this service enumerates its own table of them — which is neither the model's
+/// declaration order nor alphabetical.
+const DATA_QUALITY_ENCRYPTION_MODES: &str = "[SSE-KMS, DISABLED]";
+
+/// The value set a refusal of a CATALOG DISCOVERY mode states, in that same stated order: the
+/// two values the type declares
+/// (`smithy_query(query="shape",shape="CatalogDiscoveryMode")`).
+const CATALOG_DISCOVERY_MODES: &str = "[OPTED_OUT, OPTED_IN]";
+
+/// A `RoleArn` of the form that member's `@pattern` admits
+/// (`^arn:aws:iam::\d{12}:role/`), so a development endpoint create is refused for the member
+/// under test and not for the role it names.
+const DEV_ENDPOINT_ROLE: &str = "arn:aws:iam::123456789012:role/probe-dev-endpoint";
 
 /// The page sizes `GetSecurityConfigurations` serves, which are NOT the range its shared
 /// `PageSize` type declares (1..1000): the live service refuses a page size of 201 at that
@@ -117,6 +139,29 @@ struct Refused {
 /// `elements` as a clause quotes a list: the elements in order, comma-separated, in brackets.
 fn rendered_list(elements: &[String]) -> String {
     format!("[{}]", elements.join(", "))
+}
+
+/// `entries` as a clause quotes a map: `<key>=<value>` per entry in KEY order, comma-separated,
+/// in braces — the form AWS quotes a map-valued member in. Key order because the map reaches a
+/// server as an unordered map, so the order a request wrote its entries in is not recoverable.
+fn rendered_map(entries: &[(String, String)]) -> String {
+    let mut ordered: Vec<&(String, String)> = entries.iter().collect();
+    ordered.sort_by(|left, right| left.0.cmp(&right.0));
+    let written: Vec<String> = ordered
+        .iter()
+        .map(|(key, value)| format!("{key}={value}"))
+        .collect();
+    format!("{{{}}}", written.join(", "))
+}
+
+/// The clause a refusal that states NO VALUE carries: the member and the requirement alone,
+/// `Value at '<member path>' failed to satisfy constraint: <requirement>` — [`one_clause`]
+/// minus its value half.
+fn one_valueless_clause(member_path: &str, requirement: &str) -> String {
+    format!(
+        "1 validation error detected: Value at '{member_path}' failed to satisfy \
+         constraint: {requirement}"
+    )
 }
 
 /// The requirement a clause nests when a constraint of a NAME list's element shape was broken:
@@ -274,7 +319,117 @@ async fn a_surface_that_states_its_own_class_carries_the_clause_in_its_modelled_
             ),
             stated_in: StatedIn::ModelledError,
         },
+        Refused {
+            case: "an encryption mode outside the set its nested member's type declares",
+            operation: "CreateSecurityConfiguration",
+            request: json!({
+                "Name": "probe-configuration",
+                "EncryptionConfiguration": {
+                    "DataQualityEncryption": { "DataQualityEncryptionMode": "SSE-S3" },
+                },
+            }),
+            clause: one_clause(
+                "SSE-S3",
+                "encryptionConfiguration.dataQualityEncryption.dataQualityEncryptionMode",
+                &format!(
+                    "Member must satisfy enum value set: {DATA_QUALITY_ENCRYPTION_MODES}"
+                ),
+            ),
+            stated_in: StatedIn::ModelledError,
+        },
+        Refused {
+            case: "a configuration name past its modelled maximum, on the delete",
+            operation: "DeleteSecurityConfiguration",
+            request: json!({ "Name": "n".repeat(MAX_NAME_CHARS + 1) }),
+            clause: one_clause(
+                &"n".repeat(MAX_NAME_CHARS + 1),
+                "name",
+                &format!("Member must have length less than or equal to {MAX_NAME_CHARS}"),
+            ),
+            stated_in: StatedIn::ModelledError,
+        },
+        Refused {
+            case: "one tag too many, quoted as the map the request carried",
+            operation: "TagResource",
+            request: json!({
+                "ResourceArn": tagged_resource_arn(),
+                "TagsToAdd": Value::Object(
+                    tags_beyond_the_ceiling()
+                        .into_iter()
+                        .map(|(key, value)| (key, json!(value)))
+                        .collect(),
+                ),
+            }),
+            clause: one_clause(
+                &rendered_map(&tags_beyond_the_ceiling()),
+                "tagsToAdd",
+                &format!("Member must have length less than or equal to {MAX_TAGS}"),
+            ),
+            stated_in: StatedIn::ModelledError,
+        },
+        Refused {
+            case: "one public key too many on the create, quoted as the list the request carried",
+            operation: "CreateDevEndpoint",
+            request: json!({
+                "EndpointName": "probe-endpoint",
+                "RoleArn": DEV_ENDPOINT_ROLE,
+                "PublicKeys": public_keys,
+            }),
+            clause: one_clause(
+                &rendered_list(&public_keys),
+                "publicKeys",
+                &format!("Member must have length less than or equal to {MAX_PUBLIC_KEYS}"),
+            ),
+            stated_in: StatedIn::ModelledError,
+        },
     ];
+
+    assert_each_refusal(&rows).await;
+}
+
+/// The ARN a tag write addresses: a Glue resource ARN of this account, so the write is refused
+/// for the member under test rather than for the address it names.
+fn tagged_resource_arn() -> String {
+    format!(
+        "arn:aws:glue:us-east-1:{}:database/probe-tagged",
+        crate::wire::ACCOUNT_ID
+    )
+}
+
+/// One tag past the ceiling [`MAX_TAGS`] states, keyed so that KEY order and insertion order
+/// differ — the clause quotes the map in key order whichever order the request wrote it in.
+fn tags_beyond_the_ceiling() -> Vec<(String, String)> {
+    (0..=MAX_TAGS)
+        .rev()
+        .map(|index| (format!("key-{index:02}"), "v".to_string()))
+        .collect()
+}
+
+/// The surfaces whose recorded clauses quote NO VALUE at all: the member and the requirement
+/// are the whole clause, in the operation's own modelled error — how much of the refused
+/// request a clause quotes belongs to the surface, so the same enumerated value is quoted by
+/// one surface's clause and withheld by another's.
+///
+/// The rows differ along how the submitted value departs from the set the member's type
+/// declares.
+#[tokio::test]
+async fn a_surface_that_withholds_the_value_states_the_member_and_the_requirement_alone() {
+    let requirement = format!("Member must satisfy enum value set: {CATALOG_DISCOVERY_MODES}");
+    let rows: Vec<Refused> = [
+        ("a mode of another vocabulary", "ENABLED"),
+        ("a declared value in lower case", "opted_in"),
+        ("a declared value with its separator as a space", "OPTED IN"),
+        ("the empty string", ""),
+    ]
+    .into_iter()
+    .map(|(case, mode)| Refused {
+        case,
+        operation: "PutCatalogDiscovery",
+        request: json!({ "Mode": mode }),
+        clause: one_valueless_clause("mode", &requirement),
+        stated_in: StatedIn::ModelledError,
+    })
+    .collect();
 
     assert_each_refusal(&rows).await;
 }
@@ -338,7 +493,136 @@ async fn every_other_surface_keeps_the_validators_error_and_its_lowercase_member
     assert_each_refusal(&rows).await;
 }
 
-/// A constraint broken by an ELEMENT of a list is stated at the LIST member: the whole list
+/// The surface that answers a refusal of the member it will not serve with the error CLASS
+/// alone: HTTP 400 `InvalidInputException` and no message member in either casing, so the
+/// class is the whole refusal and the body carries nothing else.
+///
+/// The rows are the ways one request breaks the bounds the model declares for the LIST itself
+/// (`DataQualityRulesetEvaluationRunIdList`, `length 1..100`): one id too many, the empty
+/// list, and no member at all.
+#[tokio::test]
+async fn a_surface_that_words_nothing_answers_the_class_alone() {
+    let router = emulator();
+    let over_ceiling: Vec<String> = (0..=MAX_RUN_IDS)
+        .map(|index| format!("dqrun-{index:032}"))
+        .collect();
+
+    let rows: Vec<(&str, Value)> = vec![
+        ("one run id too many", json!({ "RunIds": over_ceiling })),
+        ("the empty list", json!({ "RunIds": [] })),
+        ("no RunIds member at all", json!({})),
+    ];
+
+    for (case, request) in &rows {
+        let (status, body) = call(
+            &router,
+            "BatchGetDataQualityRulesetEvaluationRun",
+            request,
+        )
+        .await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: a RunIds outside its modelled bounds is refused, got {status} with \
+             {body}"
+        );
+        assert!(
+            error_code(&body).ends_with("InvalidInputException"),
+            "case {case:?}: expected InvalidInputException, got {} in {body}",
+            error_code(&body)
+        );
+        for member in ["Message", "message"] {
+            assert!(
+                body.get(member).is_none(),
+                "case {case:?}: the refusal words nothing, so it carries no {member:?}, got \
+                 {body}"
+            );
+        }
+    }
+}
+
+/// The most run ids one batch read may address: `DataQualityRulesetEvaluationRunIdList`,
+/// `length 1..100`
+/// (`smithy_query(query="operation",operation="BatchGetDataQualityRulesetEvaluationRun")`).
+const MAX_RUN_IDS: usize = 100;
+
+/// The surfaces that word a value outside an enumerated type's set in their OWN sentence
+/// rather than in the validator's clause: the sentence names the type and the value the
+/// request sent, carried in the operation's modelled error — and it is the same error class
+/// the clause-stating surfaces above answer in, so a client branches on one class whichever
+/// wording it reads.
+///
+/// The rows differ along which surface read the member and how the submitted value departs
+/// from the set: an unknown value, a declared value in another case, and one with a trailing
+/// character.
+#[tokio::test]
+async fn a_surface_that_words_its_own_sentence_names_the_type_and_the_value() {
+    let router = emulator();
+
+    // (case, the difference type asked for) — the type declares `SYNTAX_DIFF` alone
+    // (`smithy_query(query="shape",shape="SchemaDiffType")`).
+    for (case, diff_type) in [
+        ("the declared value pluralised", "SYNTAX_DIFFS"),
+        ("a kind of difference the registry does not compute", "SEMANTIC_DIFF"),
+        ("the declared value in lower case", "syntax_diff"),
+    ] {
+        let (status, body) = call(
+            &router,
+            "GetSchemaVersionsDiff",
+            &json!({
+                "SchemaId": { "SchemaName": "probe-schema", "RegistryName": "probe-registry" },
+                "FirstSchemaVersionNumber": { "VersionNumber": 1 },
+                "SecondSchemaVersionNumber": { "VersionNumber": 2 },
+                "SchemaDiffType": diff_type,
+            }),
+        )
+        .await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: a difference type outside the set is refused, got {status} with \
+             {body}"
+        );
+        assert!(
+            error_code(&body).ends_with("InvalidInputException"),
+            "case {case:?}: expected InvalidInputException, got {} in {body}",
+            error_code(&body)
+        );
+        assert_eq!(
+            body.get("Message").and_then(Value::as_str),
+            Some(format!("Invalid SchemaVersionDiffType: {diff_type}").as_str()),
+            "case {case:?}: the refusal must name the type and the value sent, got {body}"
+        );
+    }
+
+    // The PLANNER's own sentence for a language it does not plan in, over the same accepted
+    // set the other code generator lists in its clause.
+    let plan = json!({
+        "Mapping": [],
+        "Source": { "DatabaseName": "sentence_db", "TableName": "sentence_table" },
+    });
+    for (case, language) in [
+        ("a language no generator writes", "JAVA"),
+        ("a value of no language at all", "not-a-language"),
+    ] {
+        let mut request = plan.clone();
+        request["Language"] = json!(language);
+        let (status, body) = call(&router, "GetPlan", &request).await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: a language outside the accepted set is refused, got {status} with \
+             {body}"
+        );
+        assert!(
+            error_code(&body).ends_with("InvalidInputException"),
+            "case {case:?}: expected InvalidInputException, got {} in {body}",
+            error_code(&body)
+        );
+        assert_eq!(
+            body.get("Message").and_then(Value::as_str),
+            Some(format!("Language {language} not supported").as_str()),
+            "case {case:?}: the planner states its own sentence, got {body}"
+        );
+    }
+}
 /// quoted, every requirement the element shape declares nested inside one clause, and no
 /// element position named — so two offending elements of one list are one validation error.
 ///
@@ -584,20 +868,23 @@ async fn the_published_language_set_is_both_listed_and_accepted() {
              requirement rather than the value set, got {body}"
         );
     }
-    for value in ["JAVA", "python"] {
+    // WHAT that surface says about a value outside the set is its own: the planner states its
+    // own sentence in its modelled error, where the surface above lists the set in the
+    // validator's clause ([`a_surface_that_words_its_own_sentence_names_the_type_and_the_value`]
+    // pins the wording).
+    for value in ["JAVA", "ruby"] {
         let mut request = plan.clone();
         request["Language"] = json!(value);
         let (status, body) = call(&router, "GetPlan", &request).await;
         assert_eq!(
             status, 400,
-            "case GetPlan {value:?}: a language outside the published set is refused, got \
+            "case GetPlan {value:?}: a language outside the accepted set is refused, got \
              {status} with {body}"
         );
-        assert_eq!(
-            body.get("message").and_then(Value::as_str),
-            Some(one_clause(value, "language", &clause).as_str()),
-            "case GetPlan {value:?}: the refusal must list the same set the other member's \
-             does, got {body}"
+        assert!(
+            error_code(&body).ends_with("InvalidInputException"),
+            "case GetPlan {value:?}: expected InvalidInputException, got {} in {body}",
+            error_code(&body)
         );
     }
 }

@@ -289,9 +289,9 @@ fn refused_resolution(problem: merge::ResolutionProblem) -> MergeBranchesBySquas
                 },
             )
         }
-        Problem::InvalidFileMode(mode) => {
+        Problem::InvalidFileMode(_) => {
             MergeBranchesBySquashErrorModeled::InvalidFileModeException(InvalidFileModeException {
-                message: Some(format!("the file mode {mode} is not valid")),
+                message: Some(crate::state::invalid_file_mode_message().to_string()),
             })
         }
         Problem::TooManyEntries(entries) => {

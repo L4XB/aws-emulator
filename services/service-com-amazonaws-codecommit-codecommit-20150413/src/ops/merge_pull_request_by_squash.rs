@@ -315,10 +315,10 @@ fn refused_resolution(problem: merge::ResolutionProblem) -> MergePullRequestBySq
                 },
             )
         }
-        Problem::InvalidFileMode(mode) => {
+        Problem::InvalidFileMode(_) => {
             MergePullRequestBySquashErrorModeled::InvalidFileModeException(
                 InvalidFileModeException {
-                    message: Some(format!("the file mode {mode} is not valid")),
+                    message: Some(crate::state::invalid_file_mode_message().to_string()),
                 },
             )
         }
@@ -555,9 +555,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(
                 MergePullRequestBySquashErrorModeled::PullRequestDoesNotExistException(
                     PullRequestDoesNotExistException {
-                        message: Some(
-                            crate::state::PULL_REQUEST_DOES_NOT_EXIST_MESSAGE.to_string(),
-                        ),
+                        message: Some(crate::state::pull_request_does_not_exist_message(
+                            &input.pull_request_id,
+                        )),
                     },
                 )
                 .into(),
@@ -1007,9 +1007,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // answering rather than panicking keeps the handler total.
                 MergePullRequestBySquashErrorModeled::PullRequestDoesNotExistException(
                     PullRequestDoesNotExistException {
-                        message: Some(
-                            crate::state::PULL_REQUEST_DOES_NOT_EXIST_MESSAGE.to_string(),
-                        ),
+                        message: Some(crate::state::pull_request_does_not_exist_message(
+                            &input.pull_request_id,
+                        )),
                     },
                 )
             })?;

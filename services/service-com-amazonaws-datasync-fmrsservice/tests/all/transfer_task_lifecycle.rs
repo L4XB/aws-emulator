@@ -674,7 +674,7 @@ async fn create_task_refuses_location_arns_that_resolve_to_nothing() {
 }
 
 /// `ListTasks` pages over every task in creation order, resuming exactly where the
-/// previous page ended and omitting the token on the last page.
+/// previous page ended and ending the walk on the page that could not be filled.
 ///
 /// The rows are every page size from 1 to one past the number of tasks, which
 /// exhausts the sizes that can split five tasks, plus the modelled maximum.
@@ -736,7 +736,9 @@ async fn list_tasks_pages_in_creation_order_without_gaps_or_repeats() {
             seen, created,
             "case {case:?}: paging must yield every task in creation order"
         );
-        let expected_pages = created.len().div_ceil(page_size);
+        // A page filled exactly to `MaxResults` still carries a token, so a walk whose
+        // last full page exhausts the store takes one more — an empty page — to end.
+        let expected_pages = created.len() / page_size + 1;
         assert_eq!(
             pages, expected_pages,
             "case {case:?}: expected {expected_pages} pages, walked {pages}"

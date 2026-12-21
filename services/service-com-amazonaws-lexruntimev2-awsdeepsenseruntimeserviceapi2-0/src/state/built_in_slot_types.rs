@@ -32,8 +32,15 @@
 //! lists the morning reading before the afternoon one), and `AMAZON.Number`
 //! "converts words or numbers into digits", so the spelled-out word and the
 //! digits are one value.
+//!
+//! A number SPELLED OUT is spelled in the language the conversation is held in,
+//! so every reading below is made against the turn's own `localeId` rather than
+//! against one language's words: the words that name a number are read with the
+//! parser for the language that locale names ([`spelled`]), while digits — which
+//! name the same number in every locale — are read the same way everywhere.
 
 use ::chrono::NaiveTime;
+use ::text2num::{text2digits, Language};
 
 /// The reference a slot carries for `AMAZON.Time`.
 const AMAZON_TIME: &str = "AMAZON.Time";
@@ -92,21 +99,25 @@ impl Interpretation {
     }
 }
 
-/// What the built-in slot type `slot_type_id` makes of `said`.
+/// What the built-in slot type `slot_type_id` makes of `said` in the locale the
+/// turn is held in.
+///
+/// `locale_id` is the conversation's own `localeId`, which is what decides the
+/// LANGUAGE a number or an hour said in words is read in ([`spelled`]).
 ///
 /// `Some` for a type that NORMALIZES its values, carrying the reading it made;
 /// `None` for one whose values are the words themselves, for an id that is no
 /// built-in reference at all, and for words that are no value of a normalizing
 /// type — the three cases the caller tells apart by also knowing whether the type
 /// normalizes ([`normalizes`]).
-pub fn interpret(slot_type_id: &str, said: &str) -> Option<Interpretation> {
+pub fn interpret(slot_type_id: &str, locale_id: &str, said: &str) -> Option<Interpretation> {
     let said = said.trim();
     if said.chars().count() > MAX_SAID_CHARS {
         return None;
     }
     match built_in(slot_type_id)? {
-        BuiltIn::Time => time(said),
-        BuiltIn::Number => number(said),
+        BuiltIn::Time => time(locale_id, said),
+        BuiltIn::Number => number(locale_id, said),
     }
 }
 
@@ -201,7 +212,7 @@ const RANGE_FILLERS: [&str; 7] = ["in", "at", "on", "for", "during", "the", "thi
 /// on the clock face taken off it ([`clock_reading`]) — "converts words that
 /// represent times into time values" is a conversion of the WORDS, so "ten
 /// o'clock" and "10" name the one hour.
-fn time(said: &str) -> Option<Interpretation> {
+fn time(locale_id: &str, said: &str) -> Option<Interpretation> {
     let said = said.to_lowercase();
     let said = said.trim();
     if let Some(code) = time_range(said) {
@@ -218,7 +229,7 @@ fn time(said: &str) -> Option<Interpretation> {
         Some((clock, meridiem)) => (clock, Some(meridiem)),
         None => (said, None),
     };
-    let (hour, minute) = clock_reading(said)?;
+    let (hour, minute) = clock_reading(locale_id, said)?;
     if minute > 59 {
         return None;
     }
@@ -248,11 +259,14 @@ fn time(said: &str) -> Option<Interpretation> {
 /// A reading is `h:mm` or an hour on its own, each part written as digits or as
 /// the English words for that number ([`clock_number`]), and the hour may be
 /// followed by the `o'clock` that names an hour on the clock face.
-fn clock_reading(said: &str) -> Option<(u32, u32)> {
+fn clock_reading(locale_id: &str, said: &str) -> Option<(u32, u32)> {
     let said = without_oclock(said);
     match said.split_once(':') {
-        Some((hour, minute)) => Some((clock_number(hour)?, clock_number(minute)?)),
-        None => Some((clock_number(said)?, 0)),
+        Some((hour, minute)) => Some((
+            clock_number(locale_id, hour)?,
+            clock_number(locale_id, minute)?,
+        )),
+        None => Some((clock_number(locale_id, said)?, 0)),
     }
 }
 
@@ -270,15 +284,15 @@ fn without_oclock(said: &str) -> &str {
 }
 
 /// One part of a clock reading as the number it names: the digits a user wrote,
-/// or the English words for that number ([`worded`]) — the same reading
-/// `AMAZON.Number` makes of a number said in words, since a time said in words
-/// names its hour the same way.
-fn clock_number(part: &str) -> Option<u32> {
+/// or the words for that number in the language the conversation is held in
+/// ([`spelled`]) — the same reading `AMAZON.Number` makes of a number said in
+/// words, since a time said in words names its hour the same way.
+fn clock_number(locale_id: &str, part: &str) -> Option<u32> {
     let part = part.trim();
     if let Ok(digits) = part.parse::<u32>() {
         return Some(digits);
     }
-    worded(part)
+    spelled(locale_id, part)?.parse::<u32>().ok()
 }
 
 /// The code [`TIME_RANGES`] gives the range `said` names, or `None` when it names
@@ -318,56 +332,21 @@ fn reading(hour: u32, minute: u32) -> String {
     format!("{hour:02}:{minute:02}")
 }
 
-/// The English words for the numbers below twenty, by the value each names.
-///
-/// `AMAZON.Number` "converts words or numbers into digits", so the word and the
-/// digits are one value of the type. Below twenty English names each number with
-/// its own word; from twenty up it names the tens ([`TENS`]) and composes the rest
-/// of a tens word and a unit word, which is the whole of the grammar read here.
-const UNITS: [&str; 20] = [
-    "zero",
-    "one",
-    "two",
-    "three",
-    "four",
-    "five",
-    "six",
-    "seven",
-    "eight",
-    "nine",
-    "ten",
-    "eleven",
-    "twelve",
-    "thirteen",
-    "fourteen",
-    "fifteen",
-    "sixteen",
-    "seventeen",
-    "eighteen",
-    "nineteen",
-];
-
-/// The English words for the tens, by the ten each names: see [`UNITS`].
-const TENS: [(&str, u32); 8] = [
-    ("twenty", 20),
-    ("thirty", 30),
-    ("forty", 40),
-    ("fifty", 50),
-    ("sixty", 60),
-    ("seventy", 70),
-    ("eighty", 80),
-    ("ninety", 90),
-];
-
 /// What `AMAZON.Number` makes of `said`: the digits, whether the user wrote them
-/// or said the word for them.
-fn number(said: &str) -> Option<Interpretation> {
+/// or said the words for them in the language the conversation is held in.
+///
+/// "Converts words or numbers into digits", so the words and the digits name one
+/// value of the type — and the words are the ones the locale's own language
+/// spells that number with ([`spelled`]).
+fn number(locale_id: &str, said: &str) -> Option<Interpretation> {
     let said = said.to_lowercase();
     let said = said.trim();
     if let Some(digits) = digits(said) {
         return Some(Interpretation::single(digits));
     }
-    worded(said).map(|value| Interpretation::single(value.to_string()))
+    // The words named a number, reported in the same canonical form the digits a
+    // user writes are.
+    digits(&spelled(locale_id, said)?).map(Interpretation::single)
 }
 
 /// `said` read as digits, in the canonical form of the value it names — so a
@@ -381,48 +360,61 @@ fn digits(said: &str) -> Option<String> {
     fraction.is_finite().then(|| fraction.to_string())
 }
 
-/// `said` read as the English words for a number, or `None` when it is no such
-/// word: the units and tens of [`UNITS`] and [`TENS`], a tens word composed with a
-/// unit word (`twenty one`, `twenty-one`), and nothing else.
-fn worded(said: &str) -> Option<u32> {
-    let words: Vec<&str> = said
-        .split(|c: char| c.is_whitespace() || c == '-')
-        .filter(|word| !word.is_empty())
-        .collect();
-    match words.as_slice() {
-        [word] => unit(word).or_else(|| ten(word)),
-        [first, second] => {
-            let ten = ten(first)?;
-            let unit = unit(second).filter(|unit| (1..10).contains(unit))?;
-            Some(ten + unit)
-        }
-        _ => None,
-    }
+/// `said` read as the words that spell a number out IN THE LANGUAGE the locale
+/// names, answered as the digits they spell; `None` when they spell no number in
+/// it, and for a locale whose language has no reading here ([`language`]).
+///
+/// The grammar of a spelled-out number is the language's own — English composes a
+/// tens word with a unit word, German joins the unit to the ten in one word,
+/// Spanish and Portuguese join them with a conjunction, French names the eighties
+/// in twenties — so the words are read by the parser for that language rather
+/// than by a grammar written here.
+fn spelled(locale_id: &str, said: &str) -> Option<String> {
+    let language = language(locale_id)?;
+    text2digits(said, &language).ok()
 }
 
-/// The value `word` names among [`UNITS`].
-fn unit(word: &str) -> Option<u32> {
-    UNITS
-        .iter()
-        .position(|named| *named == word)
-        .map(|value| u32::try_from(value).unwrap_or(0))
-}
-
-/// The value `word` names among [`TENS`].
-fn ten(word: &str) -> Option<u32> {
-    TENS.iter()
-        .find(|(named, _)| *named == word)
-        .map(|(_, value)| *value)
+/// The language whose number words a locale's conversations are held in, or
+/// `None` for a locale whose language has no reading here.
+///
+/// A `LocaleId` names a language and a region (`de_DE`, `es_US`, `es_419`), and
+/// the words that spell a number out belong to the LANGUAGE: every region of one
+/// language spells a number the same way, so the reading is keyed by the part
+/// before the region rather than by the locale id as a whole.
+///
+/// (Catalogue source: the locales the control plane accepts, whose languages are
+/// `lexmodels::state::SUPPORTED_LOCALES`.) A locale whose language the parser
+/// does not carry spells no number out here — it never reads another language's
+/// words for one — and digits still name a number in it, as they do in every
+/// locale.
+fn language(locale_id: &str) -> Option<Language> {
+    let code = locale_id.split(['_', '-']).next()?.to_ascii_lowercase();
+    Some(match code.as_str() {
+        "en" => Language::english(),
+        "es" => Language::spanish(),
+        "de" => Language::german(),
+        "fr" => Language::french(),
+        "it" => Language::italian(),
+        "nl" => Language::dutch(),
+        // The parser's own spelling of the Portuguese reading.
+        "pt" => Language::portugese(),
+        _ => return None,
+    })
 }
 
 #[cfg(test)]
 mod tests {
     //! What each normalizing built-in type makes of what was said, over a table
-    //! spanning the written forms it accepts and the ones it does not; the
-    //! end-to-end slot the readings fill is driven in the crate's
-    //! `tests/all/built_in_slot_values.rs` suite.
+    //! spanning the written forms it accepts and the ones it does not, and the
+    //! locales a turn is held in; the end-to-end slot the readings fill is driven
+    //! in the crate's `tests/all/built_in_slot_values.rs` and
+    //! `tests/all/built_in_number_locales.rs` suites.
 
     use super::*;
+    use service_com_amazonaws_lexmodelsv2_lexmodelbuildingservicev2 as lexmodels;
+
+    /// The locale the readings that are not about the locale are made in.
+    const EN_US: &str = "en_US";
 
     #[test]
     fn a_time_reads_as_the_times_the_words_can_name() {
@@ -484,7 +476,7 @@ mod tests {
             ("an hour past the clock", "25:00", &[]),
         ];
         for (case, said, due) in rows {
-            let got = interpret(AMAZON_TIME, said);
+            let got = interpret(AMAZON_TIME, EN_US, said);
             if due.is_empty() {
                 assert!(
                     got.is_none(),
@@ -543,7 +535,7 @@ mod tests {
             (AMAZON_NUMBER, "2.5"),
         ];
         for (slot_type_id, said) in rows {
-            let got = interpret(slot_type_id, said).unwrap_or_else(|| {
+            let got = interpret(slot_type_id, EN_US, said).unwrap_or_else(|| {
                 panic!("case {said:?} of {slot_type_id}: the type reads these words, got nothing")
             });
             let settled = got.resolved.len() == 1;
@@ -585,7 +577,7 @@ mod tests {
             ("words that name no number", "gravel", ""),
         ];
         for (case, said, due) in rows {
-            let got = interpret(AMAZON_NUMBER, said);
+            let got = interpret(AMAZON_NUMBER, EN_US, said);
             if due.is_empty() {
                 assert!(
                     got.is_none(),
@@ -599,6 +591,106 @@ mod tests {
                 Some(Interpretation::single(due)),
                 "case {case:?}: expected {said:?} to read as {due:?}"
             );
+        }
+    }
+
+    /// RULE: a number SPELLED OUT is spelled in the language the turn's locale
+    /// names, so `AMAZON.Number` reads the words of THAT language into digits —
+    /// every region of one language the same way — and reads no other language's
+    /// words for a number at all; digits name the same number in every locale.
+    #[test]
+    fn a_spelled_number_reads_in_the_language_its_locale_names() {
+        // (case, the localeId of the turn, what was said, the digits due or ""
+        // for no value of the type at all).
+        //
+        // The rows span what the rule generalises over: the LANGUAGE the locale
+        // names (each of the ones read here), the REGION beside it (two of one
+        // language, so the reading is the language's and not the locale id's),
+        // the grammar a language spells a composed number with (a unit joined to
+        // a ten, a conjunction between them, a hyphenated chain, the twenties
+        // French counts the eighties in), the spelling of a letter a keyboard
+        // writes with two, the words of ANOTHER language, and digits — in a
+        // locale whose language spells numbers here and in one whose does not.
+        let rows: [(&str, &str, &str, &str); 24] = [
+            ("English, the region the recording used", EN_US, "nine", "9"),
+            ("English in another region", "en_GB", "thirty", "30"),
+            ("English, a composed number", "en_AU", "twenty one", "21"),
+            ("Spanish, a unit", "es_US", "nueve", "9"),
+            ("Spanish, a ten", "es_US", "treinta", "30"),
+            ("Spanish in another region", "es_ES", "nueve", "9"),
+            ("Spanish, the ten and unit joined by a conjunction", "es_419", "treinta y uno", "31"),
+            ("German, a unit", "de_DE", "neun", "9"),
+            ("German, a ten spelled with ss", "de_DE", "dreissig", "30"),
+            ("German, that ten in its own orthography", "de_DE", "drei\u{df}ig", "30"),
+            ("German in another region, unit joined to the ten", "de_AT", "einundzwanzig", "21"),
+            ("French, a unit", "fr_FR", "neuf", "9"),
+            ("French, the eighties counted in twenties", "fr_FR", "quatre-vingt-dix-neuf", "99"),
+            ("French in another region", "fr_CA", "trente", "30"),
+            ("Italian, a unit", "it_IT", "nove", "9"),
+            ("Italian, a composed number in one word", "it_IT", "ventuno", "21"),
+            ("Dutch, a unit", "nl_NL", "negen", "9"),
+            ("Portuguese, a unit", "pt_BR", "nove", "9"),
+            ("Portuguese in another region", "pt_PT", "trinta", "30"),
+            // The words of ANOTHER language are no number in this locale: the
+            // lexicon is the locale's own, never a fallback to English.
+            ("the English word in a German locale", "de_DE", "nine", ""),
+            ("the Spanish word in an English locale", EN_US, "nueve", ""),
+            ("the German word in a Spanish locale", "es_US", "neun", ""),
+            // A locale whose language has no spelled reading here still reads
+            // digits, and still reads no other language's words.
+            ("digits in a locale with no spelled reading", "ja_JP", "9", "9"),
+            ("the English word in that locale", "ja_JP", "nine", ""),
+        ];
+        for (case, locale_id, said, due) in rows {
+            let got = interpret(AMAZON_NUMBER, locale_id, said);
+            if due.is_empty() {
+                assert!(
+                    got.is_none(),
+                    "case {case:?}: {said:?} names no number in {locale_id}, so it must \
+                     resolve to nothing, got {got:?}"
+                );
+                continue;
+            }
+            assert_eq!(
+                got,
+                Some(Interpretation::single(due)),
+                "case {case:?}: expected {said:?} in {locale_id} to read as {due:?}, \
+                 got {got:?}"
+            );
+        }
+    }
+
+    /// RULE as an INVARIANT over the whole catalogue of locales a bot can be
+    /// built for (`lexmodels::state::SUPPORTED_LOCALES`): digits name a number in
+    /// EVERY one of them, since a numeral is the same number whatever language
+    /// surrounds it, and the words of a language are only ever read in the
+    /// locales of that language.
+    #[test]
+    fn every_locale_reads_digits_and_only_its_own_words() {
+        for (locale_id, _) in lexmodels::state::SUPPORTED_LOCALES {
+            assert_eq!(
+                interpret(AMAZON_NUMBER, locale_id, "42"),
+                Some(Interpretation::single("42")),
+                "case {locale_id:?}: digits name a number in every locale"
+            );
+            // "nine" is English, "neun" German and "nueve" Spanish: each reads
+            // in the locales of its own language and in no others.
+            let english = locale_id.starts_with("en");
+            let german = locale_id.starts_with("de");
+            let spanish = locale_id.starts_with("es");
+            for (word, language, due) in [
+                ("nine", "English", english),
+                ("neun", "German", german),
+                ("nueve", "Spanish", spanish),
+            ] {
+                let got = interpret(AMAZON_NUMBER, locale_id, word);
+                assert_eq!(
+                    got == Some(Interpretation::single("9")),
+                    due,
+                    "case {locale_id:?}: the {language} word {word:?} reads as a number \
+                     exactly in the locales of its own language, got {got:?}"
+                );
+            }
         }
     }
 
@@ -616,7 +708,7 @@ mod tests {
         ];
         for slot_type_id in rows {
             assert!(
-                !normalizes(slot_type_id) && interpret(slot_type_id, "3:30 pm").is_none(),
+                !normalizes(slot_type_id) && interpret(slot_type_id, EN_US, "3:30 pm").is_none(),
                 "case {slot_type_id:?}: the words a slot of this type captures are its \
                  value, so nothing normalizes them"
             );
@@ -627,7 +719,7 @@ mod tests {
     fn a_reference_is_named_without_regard_to_case() {
         for spelling in ["AMAZON.Time", "amazon.time", "AMAZON.TIME"] {
             assert_eq!(
-                interpret(spelling, "3:30 pm"),
+                interpret(spelling, EN_US, "3:30 pm"),
                 Some(Interpretation::single("15:30")),
                 "case {spelling:?}: a reference to one built-in type names that type"
             );
@@ -638,7 +730,7 @@ mod tests {
     fn an_answer_longer_than_the_bound_is_no_value() {
         let said = "7".repeat(MAX_SAID_CHARS + 1);
         assert!(
-            interpret(AMAZON_NUMBER, &said).is_none(),
+            interpret(AMAZON_NUMBER, EN_US, &said).is_none(),
             "an answer past the bound is no value of a normalizing type, got a reading"
         );
     }

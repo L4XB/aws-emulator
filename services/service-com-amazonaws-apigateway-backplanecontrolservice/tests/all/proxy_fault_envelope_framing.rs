@@ -14,9 +14,7 @@
 //! GATEWAY RESPONSES is rendered from that response type's own default template
 //! (`{"message":$context.error.messageString}`) instead, which is COMPACT — so the two
 //! serializations are distinct on the wire, and a client that byte-compares, hashes or
-//! length-checks either one reads what the service sent. The service's own envelope ends at
-//! the document; the one rendered from a response type's own template is terminated by a single
-//! LF.**
+//! length-checks either one reads what the service sent. Both end at the document.**
 //!
 //! Why it matters: a client of a deployed REST API reads the gateway's error document rather
 //! than anything the handler produced, and contract tests, response-digest caches and proxies
@@ -61,8 +59,8 @@ const BAD_GATEWAY: u16 = 502;
 /// The document the endpoint answers a request that addresses no method of the deployment
 /// with, as that gateway response type's own default template renders it: the COMPACT
 /// serialization — no space after the member separator, which is what tells this rendering
-/// from the one the service writes itself — terminated by its one LF.
-const NO_SUCH_METHOD_BODY: &str = "{\"message\":\"Missing Authentication Token\"}\n";
+/// from the one the service writes itself — and ends at that document.
+const NO_SUCH_METHOD_BODY: &str = "{\"message\":\"Missing Authentication Token\"}";
 
 /// The media type every one of those answers declares.
 const JSON: &str = "application/json";
@@ -315,13 +313,13 @@ async fn a_proxy_integration_fault_carries_the_services_own_envelope_and_frames_
     );
     assert!(
         !fault.ends_with('\n'),
-        "the envelope the gateway serializes itself must carry no terminator, got {fault:?}"
+        "the envelope the gateway serializes itself must carry nothing after the document, got \
+         {fault:?}"
     );
     let (templated, templated_compacted) = rendering(ROWS[ROWS.len() - 1].case);
     assert_eq!(
-        templated,
-        format!("{templated_compacted}\n"),
+        templated, templated_compacted,
         "a body a gateway response's own default template rendered must be the compact one, \
-         terminated by its one LF"
+         with nothing after the document"
     );
 }

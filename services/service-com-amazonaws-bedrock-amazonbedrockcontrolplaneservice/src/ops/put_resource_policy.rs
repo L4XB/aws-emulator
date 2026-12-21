@@ -15,8 +15,7 @@
 //! makes this `@idempotent` put a REPLACEMENT — the last admitted put decides the policy
 //! in force, whichever order concurrent puts arrive in.
 //!
-//! Two preconditions, both refused 400 `ValidationException` (the only error this
-//! operation models for a bad request):
+//! Two preconditions:
 //!
 //! * `resourcePolicy` must be an IAM resource-based policy document — the ONE grammar in
 //!   [`service_common::iam_policy`], so this service and every other handed the same
@@ -25,20 +24,24 @@
 //!   document delegating something that family is not shared for names a grant no resource
 //!   policy of this service carries. The member's `@length` and `@pattern` are already
 //!   enforced ahead of this handler, which is why only those two readings are made here. WHICH
-//!   of them a document broke is not reported: every non-conforming document is refused with
-//!   the one fixed sentence [`NONCONFORMING_POLICY_DOCUMENT`], and refused BEFORE the store is
-//!   written, so the document the resource already holds survives a put this service does not
-//!   admit;
+//!   of them a document broke is not reported: every non-conforming document is refused 400
+//!   `ValidationException` with the one fixed sentence [`NONCONFORMING_POLICY_DOCUMENT`], and
+//!   refused BEFORE the store is written, so the document the resource already holds survives
+//!   a put this service does not admit;
 //! * `resourceArn` must name a resource this account HOLDS
 //!   ([`crate::state::ComAmazonawsBedrockAmazonbedrockcontrolplaneserviceState::policy_resource`]):
 //!   a resource policy is attached TO a resource, so an ARN of another vendor, another
 //!   region or account, or of a resource that was never created, has nothing to attach
-//!   to. The ARN is resolved through the ONE resolution of a caller-supplied resource ARN
-//!   in this service, the one a tagging call uses, so a policy reaches exactly the
-//!   resources that resource's own reads reach. The model declares no `@pattern` on
-//!   `ResourcePolicyResourceArn` and this operation models no not-found error, so the ARN
-//!   is read here rather than by the framework's constraint walk or by this service's
-//!   cross-region ARN check.
+//!   to. That is a report about the RESOURCE rather than about the document, so it is 404
+//!   `ResourceNotFoundException` worded for the family the ARN named
+//!   ([`crate::state::policy_resource_not_found_message`]) — the same answer the read and the
+//!   delete of that ARN give, the shape widened onto this operation's error channel as the
+//!   note at `#[operation_error]` below states. The ARN is resolved through the ONE
+//!   resolution of a caller-supplied resource ARN in this service, the one a tagging call
+//!   uses, so a policy reaches exactly the resources that resource's own reads reach. The
+//!   model declares no `@pattern` on `ResourcePolicyResourceArn`, so the ARN is read here
+//!   rather than by the framework's constraint walk or by this service's cross-region ARN
+//!   check.
 //!
 //! ## Shape of an operation
 //!
@@ -119,12 +122,24 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-bedrock-amazonbedrockco
 // here — hence the `PutResourcePolicyError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.bedrock#PutResourcePolicy")]
+//
+// `ResourceNotFoundException` is widened in through `extra_errors`: this SERVICE models that
+// shape — every other operation addressing a resource of this account declares it — while
+// the checked-in model's `errors` list for THIS operation omits it, and a put whose
+// `resourceArn` names no resource of the account is recorded answering it (404) with that
+// resource family's own sentence, exactly as the read and the delete of the same ARN do.
+// Without the widening the one honest answer left would be a 400 about the request, which
+// says the document is wrong rather than that the resource is not there.
+#[smithy_macros::operation_error(
+    "com.amazonaws.bedrock#PutResourcePolicy",
+    extra_errors = ["ResourceNotFoundException"]
+)]
 #[derive(Debug)]
 pub enum PutResourcePolicyErrorModeled {
     AccessDeniedException(AccessDeniedException),
     ConflictException(ConflictException),
     InternalServerException(InternalServerException),
+    ResourceNotFoundException(ResourceNotFoundException),
     ThrottlingException(ThrottlingException),
     ValidationException(ValidationException),
 }
@@ -307,10 +322,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let mut store = state.lock();
         let Some(resource) = store.policy_resource(&input.resource_arn, &region, now) else {
-            return Err(refused(format!(
-                "no Bedrock resource {} exists in this account",
-                input.resource_arn
-            )));
+            // The ARN names no resource of this account: a policy is attached TO a resource,
+            // so what is reported is that RESOURCE, in the words of the family the ARN named
+            // — the same answer the read and the delete of that ARN give.
+            return Err(PutResourcePolicyErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: Some(crate::state::policy_resource_not_found_message(
+                        &input.resource_arn,
+                    )),
+                },
+            )
+            .into());
         };
 
         // A document the grammar admits is held to one thing more, and it is a question about

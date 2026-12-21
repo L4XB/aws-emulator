@@ -2367,6 +2367,7 @@ mod tests {
 
         for (case, authored, taken, expected) in rows {
             let model = BotLocaleModel {
+                locale_id: "en_US".to_string(),
                 nlu_intent_confidence_threshold: 0.4,
                 // The step a pass is taken at is no business of the locale's
                 // voice, so the fixture needs none.

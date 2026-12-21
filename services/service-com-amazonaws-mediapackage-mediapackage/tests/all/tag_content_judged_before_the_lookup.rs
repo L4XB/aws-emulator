@@ -177,8 +177,11 @@ fn assert_member_refusal(case: &str, status: u16, body: &Value, member: &str, na
         "case {case:?}: expected UnprocessableEntityException, got {body:?}"
     );
     let reported = match body.pointer(&format!("/errors/{member}")) {
-        // Every keyed refusal reports a LIST of reasons for its key; the text that has to
-        // name the fault is those reasons together.
+        // The request validator reports the one requirement the member failed as that
+        // member's reason itself; a keyed entry decided against state is the LIST of
+        // reasons for its key, and the text that has to name the fault is those reasons
+        // together.
+        Some(Value::String(requirement)) => requirement.clone(),
         Some(Value::Array(reasons)) => reasons
             .iter()
             .map(|reason| reason.as_str().unwrap_or_default().to_string())

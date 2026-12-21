@@ -180,17 +180,50 @@ pub(in crate::state) fn dataexchange_quotas() -> Vec<QuotaRow> {
         // (`services/service-com-amazonaws-dataexchange-dataexchange/src/ops/types/shared_types.rs`,
         // `LIMIT_NAME_VALUES`) names this quota exactly, and it is the one revisions-per-
         // container plane of that list whose container opens the way the recorded sentence
-        // for this code does. Its LIMIT is not stated by any source available here, so the
-        // row carries the figure of its own CLASS — the one its sourced sibling above, the
-        // revisions of the other data-set KIND, is published with — rather than a number
-        // chosen here, and the sentence is that sibling's form around this container. Both
-        // are replaced the moment the figure and text published under this code can be
-        // sourced.
-        quota("Revisions per AWS Lake Formation data permission data set", 5.0)
+        // for this code does; the recorded listing states this code's limit as 20, which is
+        // the figure published here rather than the one its sibling plane carries.
+        quota("Revisions per AWS Lake Formation data permission data set", 20.0)
             .code("L-A15CB065")
             .describe(
                 "The maximum number of revisions that a single AWS Lake Formation data \
                  permission data set can contain.",
+            ),
+        // The CONCURRENCY planes of the two further job kinds whose published facts the
+        // recorded listing states under their own codes — the jobs that export assets to
+        // Amazon S3 and the jobs that delete data grants — each published as NOT adjustable
+        // and each with the sentence stated under its own code: this service words part of
+        // its job-concurrency class with the job status spelled out in full and part with it
+        // abbreviated, so neither row takes the other's form.
+        quota("Concurrent in progress jobs to export assets to Amazon S3", 10.0)
+            .code("L-37C425C6")
+            .fixed()
+            .describe(
+                "The maximum number of concurrently running jobs (i.e. jobs with IN_PROGRESS \
+                 state) to export assets to Amazon S3.",
+            ),
+        quota("Concurrent in progress jobs to delete data grants", 5.0)
+            .code("L-340ED0B2")
+            .fixed()
+            .describe(
+                "The maximum number of concurrently running jobs (i.e jobs IN_PROGRESS) to \
+                 delete data grants.",
+            ),
+        // The SIZE plane of one asset — the one row of this catalog published in a unit
+        // other than a plain count, measured in gigabytes as its own name states — and the
+        // GRANT plane of one data owner, which counts the grants it has active and pending
+        // at once. Both are published as NOT adjustable, with the sentence the recorded
+        // listing states under each code.
+        quota("Asset size in GB", 100.0)
+            .code("L-514CB613")
+            .unit("Gigabytes")
+            .fixed()
+            .describe("The maximum size in GB of a single asset."),
+        quota("Active and pending data grants", 25_000.0)
+            .code("L-4F23AFE3")
+            .fixed()
+            .describe(
+                "The maximum number of active and pending data grants from a single data \
+                 owner.",
             ),
     ]
 }

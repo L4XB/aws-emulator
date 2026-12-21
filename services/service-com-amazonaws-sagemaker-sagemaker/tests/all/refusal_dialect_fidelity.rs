@@ -40,6 +40,11 @@ const ARN_CLUSTER_NOT_FOUND: &str = "ClusterNotExistsException: Specified cluste
 /// The sentence the node lookup states for a `NodeId` naming no node of the cluster.
 const CLUSTER_NODE_NOT_FOUND: &str = "Specified cluster node not found";
 
+/// The CONDITION alone, which is what the node-inventory listing states for an ARN this
+/// account holds no cluster for: its subject is the nodes, so it resolves the identifier only
+/// to reach them and leaves the error's class in the response's error-code field.
+const CLUSTER_NOT_FOUND: &str = "Specified cluster not found";
+
 /// The value set a refusal lists for a member targeting the search surface's resource
 /// type, in the order the service lists it.
 ///
@@ -552,7 +557,8 @@ async fn an_unresolved_cluster_is_stated_by_the_lookup_its_identifier_form_selec
             format!("Cluster with name {identifier} not found")
         };
         // Every implemented operation whose SUBJECT is the cluster resolves the identifier
-        // the same way, so each states the same fact the same way.
+        // the same way, so each states the same fact the same way; the node-inventory
+        // LISTING resolves it to reach the nodes and states the ARN form's condition alone.
         let operations: Vec<(&str, Value)> = vec![
             ("DescribeCluster", json!({"ClusterName": identifier})),
             ("DeleteCluster", json!({"ClusterName": identifier})),
@@ -574,6 +580,10 @@ async fn an_unresolved_cluster_is_stated_by_the_lookup_its_identifier_form_selec
                 "case {case}: expected 400 ResourceNotFound, got {status} with {refused}"
             );
             let reported = message(&refused);
+            let expected = match (identifier.starts_with("arn:"), operation) {
+                (true, "ListClusterNodes") => CLUSTER_NOT_FOUND.to_string(),
+                _ => expected.clone(),
+            };
             assert_eq!(
                 reported, expected,
                 "case {case}: expected {expected:?}, got {reported:?}"

@@ -733,10 +733,11 @@ fn refusal_rows() -> Vec<RefusalRow> {
         },
         RefusalRow {
             // A rule measures every action from one clock or the other, and a document mixing
-            // them is one the published schema does not admit: the fault is the SHAPE of the
-            // document, so it carries the fixed schema sentence rather than a clause about
-            // the two actions. Pinned over the pairs of actions that can mix them by
-            // [`a_rule_measuring_its_actions_from_both_clocks_is_refused_as_malformed`].
+            // them asks for a sequence S3 cannot work out: it is a request the service cannot
+            // carry out rather than a document whose shape is wrong, so the sentence names the
+            // ACTIONS that disagree and the set of objects the rule applies to. Pinned over
+            // the pairs of actions that can mix them by
+            // [`a_rule_measuring_its_actions_from_both_clocks_is_refused_for_the_actions_that_disagree`].
             case: "one rule mixing a date-based and a day-based action",
             document: configuration(&[rule(
                 "<ID>mixed-clocks</ID><Filter><Prefix>a/</Prefix></Filter>\
@@ -745,9 +746,13 @@ fn refusal_rows() -> Vec<RefusalRow> {
                  <StorageClass>GLACIER</StorageClass></Transition>\
                  <Expiration><Days>400</Days></Expiration>",
             )]),
-            code: "MalformedXML",
+            code: "InvalidRequest",
             status: 400,
-            message: Some(MALFORMED_XML_MESSAGE.to_string()),
+            message: Some(
+                "Found mixed 'Date' and 'Days' based Expiration and Transition actions in \
+                 lifecycle rule for filter '(prefix=a/)'"
+                    .to_string(),
+            ),
         },
         RefusalRow {
             case: "two rules carrying the same identifier",
@@ -1286,6 +1291,10 @@ const MALFORMED_XML: &str = "MalformedXML";
 
 /// The code S3 answers one member's value that is outside what that member accepts.
 const INVALID_ARGUMENT: &str = "InvalidArgument";
+
+/// The code S3 answers a configuration whose members are each acceptable but which together
+/// ask for something it cannot carry out.
+const INVALID_REQUEST: &str = "InvalidRequest";
 
 /// A tag predicate the published schema DOES declare, as a filter's own `Tag`.
 const TAG_PREDICATE: &str = "<Tag><Key>team</Key><Value>data</Value></Tag>";
@@ -1834,14 +1843,16 @@ async fn a_refused_day_count_is_named_with_the_value_the_request_sent() {
     }
 }
 
-/// The rules that measure their actions from BOTH clocks, each as (the case, the rule body).
+/// The rules that measure their actions from BOTH clocks, each as (the case, the rule body,
+/// the actions S3's sentence names as the ones that disagree).
 ///
 /// The rows differ along which pair of actions mixes the two scales, and on whether one single
 /// action carries both: an object's expiration and its transitions are measured from the one
-/// clock the rule is written against, so a document naming both is one the published schema
-/// does not admit. The counts an action measures on a scale of ITS OWN — how long a version
-/// has been noncurrent, how long an upload has been incomplete — are not in it.
-fn mixed_clock_rules() -> Vec<(&'static str, String)> {
+/// clock the rule is written against, so a document naming both asks for a sequence S3 cannot
+/// work out — which it reports as the ACTIONS that disagree and the set of objects the rule
+/// applies to. The counts an action measures on a scale of ITS OWN — how long a version has
+/// been noncurrent, how long an upload has been incomplete — are not in it.
+fn mixed_clock_rules() -> Vec<(&'static str, String, &'static str)> {
     vec![
         (
             "a dated transition beside a counted expiration",
@@ -1851,6 +1862,7 @@ fn mixed_clock_rules() -> Vec<(&'static str, String)> {
              <StorageClass>GLACIER</StorageClass></Transition>\
              <Expiration><Days>400</Days></Expiration>"
                 .to_string(),
+            MIXED_EXPIRATION_AND_TRANSITIONS,
         ),
         (
             "a counted transition beside a dated expiration",
@@ -1859,6 +1871,7 @@ fn mixed_clock_rules() -> Vec<(&'static str, String)> {
              <Transition><Days>30</Days><StorageClass>GLACIER</StorageClass></Transition>\
              <Expiration><Date>2030-01-01T00:00:00Z</Date></Expiration>"
                 .to_string(),
+            MIXED_EXPIRATION_AND_TRANSITIONS,
         ),
         (
             "one transition naming both a date and a day count",
@@ -1867,6 +1880,7 @@ fn mixed_clock_rules() -> Vec<(&'static str, String)> {
              <Transition><Days>30</Days><Date>2030-01-01T00:00:00Z</Date>\
              <StorageClass>GLACIER</StorageClass></Transition>"
                 .to_string(),
+            MIXED_TRANSITIONS,
         ),
         (
             "a dated transition beside a counted one",
@@ -1876,20 +1890,36 @@ fn mixed_clock_rules() -> Vec<(&'static str, String)> {
              <StorageClass>GLACIER</StorageClass></Transition>\
              <Transition><Days>30</Days><StorageClass>STANDARD_IA</StorageClass></Transition>"
                 .to_string(),
+            MIXED_TRANSITIONS,
         ),
     ]
 }
 
+/// How S3's sentence names the actions when the rule's TRANSITIONS disagree with each other.
+const MIXED_TRANSITIONS: &str = "Transition actions";
+
+/// And when its EXPIRATION is the half that disagrees with them.
+const MIXED_EXPIRATION_AND_TRANSITIONS: &str = "Expiration and Transition actions";
+
 #[tokio::test]
-async fn a_rule_measuring_its_actions_from_both_clocks_is_refused_as_malformed() {
+async fn a_rule_measuring_its_actions_from_both_clocks_is_refused_for_the_actions_that_disagree()
+{
     let router = router();
     let name = "lifecycle-mixed-clocks";
     bucket(&router, name).await;
 
-    for (case, body) in mixed_clock_rules() {
+    for (case, body, actions) in mixed_clock_rules() {
         let document = configuration(&[rule(&body)]);
         let refused = put_lifecycle(&router, name, &[], &document).await;
-        assert_refused(case, &refused, MALFORMED_XML, MALFORMED_XML_MESSAGE);
+        assert_refused(
+            case,
+            &refused,
+            INVALID_REQUEST,
+            &format!(
+                "Found mixed 'Date' and 'Days' based {actions} in lifecycle rule for filter \
+                 '(prefix=tiered/)'"
+            ),
+        );
     }
 }
 

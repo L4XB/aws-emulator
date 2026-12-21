@@ -177,7 +177,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
-        // `status` selects by an exact value of the member it names, and `principalId` asks
+        // `status` selects by an exact value of the member it names — the status the queue
+        // READS, which is derived from what it can schedule onto and from the budgets
+        // tracking it (`crate::state::Farm::reported_queue_status`) — and `principalId` asks
         // for the queues that principal holds a membership on
         // (`AssociateMemberToQueue` is what assigns one), so a queue is reported only when
         // it matches every filter the request carries. Oldest first, with the id breaking a
@@ -186,10 +188,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .queues
             .values()
             .filter(|queue| {
-                input
-                    .status
-                    .as_deref()
-                    .is_none_or(|wanted| queue.status == wanted)
+                input.status.as_deref().is_none_or(|wanted| {
+                    let (status, _) = farm.reported_queue_status(queue);
+                    status == wanted
+                })
             })
             .filter(|queue| {
                 input
@@ -214,21 +216,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let queues = page
             .iter()
             .filter_map(|queue_id| farm.queues.get(queue_id))
-            .map(|queue| QueueSummary {
-                farm_id: queue.farm_id.clone(),
-                queue_id: queue.queue_id.clone(),
-                display_name: queue.display_name.clone(),
-                status: queue.status.clone(),
-                default_budget_action: queue.default_budget_action.clone(),
-                blocked_reason: queue.blocked_reason.clone(),
-                created_at: crate::state::timestamp(queue.created_at),
-                created_by: queue.created_by.clone(),
-                updated_at: queue.updated_at.map(crate::state::timestamp),
-                updated_by: queue.updated_by.clone(),
-                // Each queue's own ARN, built from the ids it is stored under
-                // (`crate::state::Queue::arn`), so a listing reports the same ARN a read of
-                // that queue does.
-                arn: queue.arn(&region),
+            .map(|queue| {
+                let (status, blocked_reason) = farm.reported_queue_status(queue);
+                QueueSummary {
+                    farm_id: queue.farm_id.clone(),
+                    queue_id: queue.queue_id.clone(),
+                    display_name: queue.display_name.clone(),
+                    status,
+                    default_budget_action: queue.default_budget_action.clone(),
+                    blocked_reason,
+                    created_at: crate::state::timestamp(queue.created_at),
+                    created_by: queue.created_by.clone(),
+                    updated_at: queue.updated_at.map(crate::state::timestamp),
+                    updated_by: queue.updated_by.clone(),
+                    // Each queue's own ARN, built from the ids it is stored under
+                    // (`crate::state::Queue::arn`), so a listing reports the same ARN a read
+                    // of that queue does.
+                    arn: queue.arn(&region),
+                }
             })
             .collect();
 

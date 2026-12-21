@@ -89,6 +89,11 @@ pub fn published_attribute_names(resource_type: &str) -> &'static [&'static str]
         crate::state::provisioner::sagemaker_resources::SAGEMAKER_NOTEBOOK_INSTANCE_LIFECYCLE_CONFIG => {
             &["NotebookInstanceLifecycleConfigName"]
         }
+        // The custom IMAGE publishes the ARN of the image instead, which is also what its `Ref`
+        // returns.
+        crate::state::provisioning::sagemaker_image::SAGEMAKER_IMAGE => {
+            &[crate::state::provisioning::sagemaker_image::IMAGE_ARN_ATTRIBUTE]
+        }
         // The three Studio types, each publishing the handles its own create answers with: the
         // domain's ARN, the `DomainId` SageMaker minted and its Studio URL, the user profile's
         // ARN, and the space's ARN beside the address that service serves it at.

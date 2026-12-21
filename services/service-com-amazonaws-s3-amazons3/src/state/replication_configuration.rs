@@ -20,6 +20,28 @@ use crate::ops::types::{
     ReplicationTimeValue, Tag,
 };
 
+/// The `<Message>` S3 refuses a replication configuration on a bucket whose versioning is not
+/// enabled with.
+///
+/// Replication copies OBJECT VERSIONS, so a configuration applies only to a bucket that has
+/// them: "for information about enabling versioning on a bucket, see Using Versioning"
+/// (`PutBucketReplication`'s own documentation), and the Amazon S3 User Guide's replication
+/// requirements state it outright — the source and destination buckets must have versioning
+/// enabled.
+///
+/// FIXED text apart from the status it names, which is the one the model publishes for an
+/// enabled bucket ([`super::VERSIONING_ENABLED_STATUS`]). The ONE place it is worded, because
+/// the requirement is judged in two: by the operation for a configuration the codec read, and
+/// ahead of the document for one it could not
+/// (`crate::service::ahead_of_the_document::replication_precondition`).
+#[must_use]
+pub fn replication_requires_versioning_message() -> String {
+    format!(
+        "Versioning must be '{}' on the bucket to apply a replication configuration",
+        super::VERSIONING_ENABLED_STATUS
+    )
+}
+
 /// The refusal a submitted replication configuration earns: the S3 error code, the HTTP
 /// status it is rendered with, the sentence beside it, and — for a refusal S3 names the
 /// offending member of the request in — the `<ArgumentName>` / `<ArgumentValue>` pair.

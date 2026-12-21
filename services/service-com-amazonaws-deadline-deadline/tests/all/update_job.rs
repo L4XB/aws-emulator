@@ -17,7 +17,8 @@
 //!   nothing is stored for it;
 //! * a job is reached only through its own queue and farm, so each missing level of the path
 //!   is the modeled 404 naming that level and nothing is written;
-//! * `clientToken` is `@idempotencyToken`, so a retried update is applied once.
+//! * `clientToken` is `@idempotencyToken`, so a retried update is applied once, and the same
+//!   token carrying other parameters is refused with the modeled 400.
 //!
 //! The harness (`Emulator`) is the one every other suite in this target drives the service
 //! with, so these tests go through routing, deserialization, constraint validation, the
@@ -738,23 +739,40 @@ async fn one_client_token_applies_an_update_once() {
     let emulator = Emulator::new();
     let (farm_id, queue_id) = scheduling_queue(&emulator, "Retried update farm").await;
 
-    // The rows differ along what the retry carries: the very same patch, and a patch asking
-    // for something else under the token already spent. Either way the token names the update
-    // the first call made, so the second changes nothing.
-    let cases: Vec<(&str, Value, Value)> = vec![
+    // The rule: a client token identifies ONE request, so only a call repeating the
+    // parameters the token was spent on is the retry it claims to be — answered as the first
+    // call was, with nothing applied a second time — while the same token carrying any other
+    // parameter is refused with the modeled 400 and the job left as the first update left it.
+    // The rows differ along what the second call carries: the very same patch, and a patch
+    // asking for something else under the token already spent.
+    let cases: Vec<(&str, Value, Value, bool)> = vec![
         (
             "the same patch",
             json!({"priority": 20}),
             json!({"priority": 20}),
+            false,
         ),
         (
-            "a different patch",
+            "a different priority",
             json!({"priority": 30, "name": "First"}),
-            json!({"priority": 90, "name": "Second"}),
+            json!({"priority": 90, "name": "First"}),
+            true,
+        ),
+        (
+            "a different name",
+            json!({"priority": 40, "name": "First"}),
+            json!({"priority": 40, "name": "Second"}),
+            true,
+        ),
+        (
+            "a member the first call left out",
+            json!({"priority": 45}),
+            json!({"priority": 45, "description": "added"}),
+            true,
         ),
     ];
 
-    for (index, (case, first, second)) in cases.iter().enumerate() {
+    for (index, (case, first, second, refused)) in cases.iter().enumerate() {
         let job_id = create_job(&emulator, &farm_id, &queue_id, &json!({"priority": 50})).await;
         created_job(&emulator, &farm_id, &queue_id, &job_id, case).await;
         let token = format!("retried-update-{index}");
@@ -783,14 +801,27 @@ async fn one_client_token_applies_an_update_once() {
             Some(&token),
         )
         .await;
-        assert_eq!(
-            status, 200,
-            "case {case:?}: expected the retry to answer 200, got {status} with {body}"
-        );
+        if *refused {
+            let expected = format!(
+                "Request of UpdateJob with client token {token} is not valid. Either specify \
+                 the request with the original parameters or use a different client token."
+            );
+            assert_eq!(
+                (status, error_code(&body), string_at(&body, "message")),
+                (400, "ValidationException".to_string(), expected.clone()),
+                "case {case:?}: expected a 400 ValidationException saying {expected:?}, got \
+                 {status} with {body}"
+            );
+        } else {
+            assert_eq!(
+                status, 200,
+                "case {case:?}: expected the retry to answer 200, got {status} with {body}"
+            );
+        }
         let after = get_job(&emulator, &farm_id, &queue_id, &job_id).await;
         assert_eq!(
             after, applied,
-            "case {case:?}: the retry changed the job: {applied} then {after}"
+            "case {case:?}: the second call changed the job: {applied} then {after}"
         );
 
         // A DIFFERENT token is a different update, and it is applied.

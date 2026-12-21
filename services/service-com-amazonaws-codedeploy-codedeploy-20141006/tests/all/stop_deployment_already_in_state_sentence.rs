@@ -90,6 +90,7 @@ async fn seeded_group(
     if !style.is_null() {
         request["deploymentStyle"] = style.clone();
     }
+    crate::codedeploy_lifecycle::require_platform_members(platform, &mut request);
     emulator.ok("CreateDeploymentGroup", request).await;
     group
 }

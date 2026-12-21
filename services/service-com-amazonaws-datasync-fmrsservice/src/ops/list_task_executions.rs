@@ -200,20 +200,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
         drop(store);
 
-        let truncated = matching.len() > page_size;
         matching.truncate(page_size);
         let page_ended_after = matching.last().map(|(seq, _)| *seq);
         let task_executions: Vec<TaskExecutionListEntry> =
             matching.into_iter().map(|(_, entry)| entry).collect();
 
         Ok(ListTaskExecutionsOutput {
+            // A page filled to the size asked for carries a token, and the page that token
+            // names is the remainder ([`crate::state::listing::next_token`]).
+            next_token: crate::state::listing::next_token(
+                task_executions.len(),
+                page_size,
+                page_ended_after,
+            ),
             task_executions: Some(task_executions),
-            // Only a truncated page has a next one; the final page carries no token.
-            next_token: if truncated {
-                page_ended_after.map(crate::state::listing::encode_cursor)
-            } else {
-                None
-            },
         })
     }
 }

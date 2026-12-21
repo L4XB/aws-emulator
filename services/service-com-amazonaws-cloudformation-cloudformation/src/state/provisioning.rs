@@ -300,6 +300,11 @@ pub(in crate::state) mod ecs_scalars;
 /// the arms that provision them (the return-value rules name all three, the model validation the
 /// properties each one requires).
 pub(in crate::state) mod sagemaker_studio;
+/// The custom SageMaker AI IMAGE a stack declares, created in that same control plane
+/// ([`sagemaker_image`]). Visible to the rest of this service's state for the reason the Studio
+/// types above are: the type's own name and the ARN its identity is built from live here, beside
+/// the arms that provision it.
+pub(in crate::state) mod sagemaker_image;
 /// The five `AWS::ServiceDiscovery::*` types a Cloud Map namespace's estate is declared with —
 /// an HTTP, a public DNS and a private DNS namespace, a service of one, and an instance
 /// registered in a service: created in AWS Cloud Map itself ([`service_discovery`]).

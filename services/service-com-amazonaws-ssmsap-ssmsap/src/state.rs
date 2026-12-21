@@ -149,7 +149,7 @@
 //! [`RegionState::resource_policy`] — so a grant is observable by every later read in
 //! that Region, a revocation disappears from every later read at once, and no handler
 //! writes a policy document of its own. The target of a
-//! grant is a SAP HANA DATABASE this Region holds ([`RegionState::holds_database`]):
+//! grant is a SAP HANA DATABASE this Region holds ([`RegionState::permission_target`]):
 //! these permissions are database-scoped, which is where the ARN-keyed calls of this
 //! service deliberately differ in WHAT they resolve — the tagging calls take every
 //! resource a registration brought into being ([`RegionState::holds_resource`]), the
@@ -1492,7 +1492,7 @@ impl StoredApplication {
     /// the ARNs of its components ([`component_arn`]) — each one a resource this service
     /// reports an ARN for and keeps tags under, keyed by exactly that spelling, and the
     /// databases among them the resources a permission is also keyed by
-    /// ([`RegionState::holds_database`], the narrower resolution the resource-permission
+    /// ([`RegionState::permission_target`], the narrower resolution the resource-permission
     /// calls run).
     ///
     /// This is the ONE enumeration of a registration's resources, so the resolver that
@@ -2652,7 +2652,21 @@ impl RegionState {
         })
     }
 
-    /// Whether `arn` names a SAP HANA DATABASE this Region holds.
+    /// Admit `arn` as a resource-permission TARGET: `Ok(())` when it names a SAP HANA
+    /// DATABASE this Region holds, or the modelled `ValidationException` (HTTP 400,
+    /// [`invalid_database_arn`]) when it names anything else.
+    ///
+    /// The same convention [`Self::registered_application`] holds for the application
+    /// rule: ONE place decides whether a reference names a resource of this Region AND
+    /// words the refusal, while the error channel stays the handler's — the three
+    /// resource-permission calls (`PutResourcePermission`, `GetResourcePermission`,
+    /// `DeleteResourcePermission`) each ask HERE and lift what comes back into their own
+    /// modelled `ValidationException` variant. So no one of them can come to resolve a
+    /// target through a different predicate, nor to word its refusal differently: what
+    /// resolves for one resolves for all. The only thing the three differ by is the input
+    /// member the refusal attributes the value to, which is what `member_name` carries
+    /// (the grant tags its target member; the read and the revocation state the condition
+    /// alone), spelled as the model spells it.
     ///
     /// Narrower than [`Self::holds_resource`] on purpose: the resource-permission calls
     /// are database-scoped, so the ARN they take has to name one of the databases the
@@ -2665,9 +2679,19 @@ impl RegionState {
     /// so a database of another Region resolves to nothing here — whether its ARN was
     /// minted from the ids of a registration of this Region or supplied by one
     /// ([`arn_names_a_database`], which is where a supplied ARN's Region is read).
-    pub fn holds_database(&self, region: &str, arn: &str) -> bool {
-        self.resolve_database(region, None, None, None, Some(arn))
+    pub fn permission_target(
+        &self,
+        region: &str,
+        arn: &str,
+        member_name: Option<&str>,
+    ) -> Result<(), ValidationException> {
+        if self
+            .resolve_database(region, None, None, None, Some(arn))
             .is_some()
+        {
+            return Ok(());
+        }
+        Err(invalid_database_arn(member_name, arn))
     }
 
     /// The SAP HANA database a request names, resolved to the application it belongs to
@@ -4156,7 +4180,7 @@ pub const RESOURCE_NOT_FOUND_MESSAGE: &str = "Resource was not found";
 
 /// The modelled `ValidationException` (HTTP 400) a call carrying the ARN of a SAP HANA
 /// database is refused with when that ARN names no such database of this account and
-/// Region ([`RegionState::holds_database`] for a call that acts on a database already
+/// Region ([`RegionState::permission_target`] for a call that acts on a database already
 /// derived, [`arn_names_a_database`] for one that names the database to connect to).
 ///
 /// The permissions this service holds are DATABASE-scoped — a restore permission is

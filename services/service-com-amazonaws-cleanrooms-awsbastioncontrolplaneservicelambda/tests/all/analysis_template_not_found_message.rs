@@ -216,8 +216,9 @@ async fn analysis_template_not_found_refusals_state_the_requested_id_and_members
     }
 
     // Every row refused, and nothing the test created (and did not delete itself) moved:
-    // each template still reads back through the membership that holds it, carrying no
-    // description — none was created with one, and a refused update writes nothing.
+    // each template still reads back through the membership that holds it, carrying the
+    // EMPTY description it was created with — none was created with one, and a refused
+    // update writes nothing.
     for (membership_of, template) in [(&membership, &kept), (&other_membership, &elsewhere)] {
         let (status, fetched) = get_analysis_template(&emulator, membership_of, template).await;
         assert_eq!(
@@ -225,8 +226,8 @@ async fn analysis_template_not_found_refusals_state_the_requested_id_and_members
             "the template {template} must survive every refusal, got {status} with {fetched}"
         );
         assert_eq!(
-            fetched["analysisTemplate"].get("description"),
-            None,
+            fetched["analysisTemplate"]["description"].as_str(),
+            Some(""),
             "the template {template} must carry no description a refused update wrote, got \
              {fetched}"
         );
@@ -267,8 +268,8 @@ async fn an_unknown_membership_is_refused_about_the_membership_not_the_template(
         "the template must survive every refusal, got {status} with {fetched}"
     );
     assert_eq!(
-        fetched["analysisTemplate"].get("description"),
-        None,
+        fetched["analysisTemplate"]["description"].as_str(),
+        Some(""),
         "the template must carry no description a refused update wrote, got {fetched}"
     );
 }

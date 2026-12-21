@@ -499,8 +499,8 @@ async fn an_object_encryption_payload_naming_no_method_is_malformed_xml() {
         text(&stored)
     );
 
-    // The rows differ along HOW the union names no member: an empty container, a
-    // self-closing one, and one carrying an element the union does not declare.
+    // The rows differ along HOW the union names no member S3 could read a target encryption
+    // type out of: an empty container and a self-closing one.
     for (case, payload) in [
         (
             "an empty container",
@@ -509,10 +509,6 @@ async fn an_object_encryption_payload_naming_no_method_is_malformed_xml() {
         (
             "a self-closing container",
             format!("<ObjectEncryption xmlns=\"{XMLNS}\"/>"),
-        ),
-        (
-            "a member the union does not declare",
-            format!("<ObjectEncryption xmlns=\"{XMLNS}\"><SSE-S3></SSE-S3></ObjectEncryption>"),
         ),
     ] {
         let refused = send(
@@ -544,6 +540,43 @@ async fn an_object_encryption_payload_naming_no_method_is_malformed_xml() {
             refused.error_message()
         );
     }
+
+    // A container that DOES name a target encryption type the API publishes is a different
+    // refusal: the document says which type was asked for, so S3 answers about that type
+    // rather than about the shape of the document. SSE-S3 is the one the payload's own
+    // documentation publishes beside SSE-KMS ("Valid Values: SSES3 | SSEKMS",
+    // `smithy_query(query="shape",shape="ObjectEncryption")`) and the one the operation
+    // states it will not update to.
+    let unsupported = send(
+        &router,
+        "PUT",
+        &format!("/{name}/{key}?encryption"),
+        &[],
+        &format!("<ObjectEncryption xmlns=\"{XMLNS}\"><SSE-S3></SSE-S3></ObjectEncryption>"),
+    )
+    .await;
+    assert_eq!(
+        unsupported.status, 400,
+        "case \"a target type the operation does not update to\": expected HTTP 400, got {} \
+         with body {:?}",
+        unsupported.status,
+        text(&unsupported)
+    );
+    assert_eq!(
+        unsupported.error_code(),
+        "InvalidRequest",
+        "case \"a target type the operation does not update to\": expected the code of a \
+         request S3 cannot carry out, got {:?} with body {:?}",
+        unsupported.error_code(),
+        text(&unsupported)
+    );
+    assert_eq!(
+        unsupported.error_message(),
+        "Target encryption type 'SSE-S3' is not supported.",
+        "case \"a target type the operation does not update to\": expected the sentence that \
+         names the type asked for, got {:?}",
+        unsupported.error_message()
+    );
 }
 
 /// One row of the numeric-argument table: the case, the request, the argument the refusal

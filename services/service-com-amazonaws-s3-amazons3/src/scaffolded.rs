@@ -2621,6 +2621,10 @@ impl<E: std::error::Error + 'static> std::error::Error for Scaffolded<E> {
 ///
 /// It is also what names a resource that is not a bucket at all ([`ErrorDetail`]).
 impl<E: OperationError> SerializableStruct for Scaffolded<E> {
+    /// Per error type this is a SHIM and nothing more: the notes, the member rule and the
+    /// writes below are one body for every operation of this service
+    /// ([`addressed_resources`] and [`serialize_addressed_members`]), because an operation
+    /// count is not what this crate's share of a binary should be.
     fn serialize_members(&self, s: &mut dyn ShapeSerializer) -> Result<(), SerdeError> {
         // The request-scoped notes are spent HERE, at the top, whether or not this refusal
         // ends up using them: a refusal that names its own resource, and one whose code is
@@ -2628,32 +2632,66 @@ impl<E: OperationError> SerializableStruct for Scaffolded<E> {
         // this thread to name itself by. A wrapped refusal is serialized through
         // [`Scaffolded::serialize_refusal`], which writes no member from a note at all, so a
         // `Naming` document cannot carry a second `<BucketName>`.
-        let addressed = crate::state::addressed_bucket::addressed();
-        let addressed_object = crate::state::addressed_bucket::addressed_object();
-        let addressed_upload = crate::state::addressed_bucket::addressed_upload();
+        let addressed = addressed_resources();
         // The SURFACE that is answering, resolved from that same address while it is in hand
         // and carried into a wrapped refusal, whose notes are already spent by the time it is
         // serialized.
-        self.serialize_refusal(s, addressed.as_deref())?;
+        self.serialize_refusal(s, addressed.bucket.as_deref())?;
         if let Self::Naming(..) = self {
             // The resource this document is about is the wrapper's own detail, already
             // written: the notes taken above are spent rather than read.
             return Ok(());
         }
-        if let Some(bucket) = addressed.filter(|_| names_its_bucket(self.shape_name())) {
-            s.write_string(&BUCKET_NAME, bucket.as_str())?;
-        }
-        if let Some(object) = addressed_object.filter(|_| names_its_object(self.shape_name())) {
-            s.write_string(&OBJECT_KEY, object.key.as_str())?;
-            if let Some(version_id) = object.version_id.as_deref() {
-                s.write_string(&OBJECT_VERSION_ID, version_id)?;
-            }
-        }
-        if let Some(upload_id) = addressed_upload.filter(|_| names_its_upload(self.shape_name())) {
-            s.write_string(&UPLOAD_ID, upload_id.as_str())?;
-        }
-        Ok(())
+        serialize_addressed_members(s, self.shape_name(), addressed)
     }
+}
+
+/// The resources the request being answered ADDRESSED, all three taken at once — the bucket,
+/// the object and the multipart upload (`crate::state::addressed_bucket`).
+#[derive(Debug, Default)]
+struct AddressedResources {
+    /// The bucket the request addressed, for a request that addressed one.
+    bucket: Option<String>,
+    /// The object it addressed: its key, and the version id the request named.
+    object: Option<crate::state::addressed_bucket::AddressedObject>,
+    /// The multipart upload it addressed.
+    upload: Option<String>,
+}
+
+/// Take all three notes, which is what spends them — see
+/// [`SerializableStruct::serialize_members`] for why they are spent together and at the top.
+fn addressed_resources() -> AddressedResources {
+    AddressedResources {
+        bucket: crate::state::addressed_bucket::addressed(),
+        object: crate::state::addressed_bucket::addressed_object(),
+        upload: crate::state::addressed_bucket::addressed_upload(),
+    }
+}
+
+/// Write the members an error document carrying `shape_name` names the resource the REQUEST
+/// addressed by — the ones its class is about, and nothing else.
+///
+/// ONE body for every operation of this service: which members a code carries is a property of
+/// the code ([`BUCKET_SCOPED_ERROR_CODES`], [`OBJECT_SCOPED_ERROR_CODES`],
+/// [`UPLOAD_SCOPED_ERROR_CODES`]) rather than of the error type the refusal travelled on.
+fn serialize_addressed_members(
+    s: &mut dyn ShapeSerializer,
+    shape_name: &str,
+    addressed: AddressedResources,
+) -> Result<(), SerdeError> {
+    if let Some(bucket) = addressed.bucket.filter(|_| names_its_bucket(shape_name)) {
+        s.write_string(&BUCKET_NAME, bucket.as_str())?;
+    }
+    if let Some(object) = addressed.object.filter(|_| names_its_object(shape_name)) {
+        s.write_string(&OBJECT_KEY, object.key.as_str())?;
+        if let Some(version_id) = object.version_id.as_deref() {
+            s.write_string(&OBJECT_VERSION_ID, version_id)?;
+        }
+    }
+    if let Some(upload_id) = addressed.upload.filter(|_| names_its_upload(shape_name)) {
+        s.write_string(&UPLOAD_ID, upload_id.as_str())?;
+    }
+    Ok(())
 }
 
 impl<E: OperationError> Scaffolded<E> {

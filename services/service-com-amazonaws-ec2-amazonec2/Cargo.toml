@@ -27,9 +27,6 @@ tracing = { workspace = true }
 # Opaque pagination cursors: hex makes a `NextToken` this service did not mint
 # detectable, which is what lets a paginating describe refuse a malformed one.
 hex = { workspace = true }
-# JPEG codec for the instance console screen `GetConsoleScreenshot` reports: the
-# operation documents its image as a JPG, so the bytes have to be one.
-jpeg-encoder = "0.6"
 # The 8x8 monochrome console font that screen's text is drawn with.
 font8x8 = "0.3"
 # `GetConsoleScreenshotResult$ImageData` carries the image as base64 text, and the body of

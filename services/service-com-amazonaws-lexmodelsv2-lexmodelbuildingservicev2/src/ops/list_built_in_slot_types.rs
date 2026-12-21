@@ -1,15 +1,14 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListBuiltInSlotTypes
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListBuiltInSlotTypes`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListBuiltInSlotTypes::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Reads back the catalogue of built-in slot types Amazon Lex V2 publishes
+//! ([`crate::state::BUILT_IN_SLOT_TYPE_SIGNATURES`]), scoped to the language and locale the
+//! URI names: the listing of a locale holds exactly the signatures Amazon Lex publishes for
+//! that locale ([`crate::state::built_in_slot_types_in_locale`]), ordered by signature in the
+//! direction `sortBy` asks for and paged by `nextToken`. Nothing of this catalogue belongs to
+//! an account, so nothing is read out of or written to this service's store. This is the
+//! ONLY file to touch for this operation.
 //!
 //! ## Shape of an operation
 //!
@@ -164,18 +163,102 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListBuiltInSlotTypes` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListBuiltInSlotTypesErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListBuiltInSlotTypes"))
+        // Neither the store nor the request's metadata takes part in the answer: the
+        // built-in slot types are published by Amazon Lex itself, so they are the same in
+        // every account and Region and no API of this service can change them. This
+        // listing therefore reads nothing of the store and writes nothing to it.
+        let _ = (ctx, &self.engine);
+
+        // `localeId` "must match one of the supported locales", so a value outside that
+        // set names no locale to list the built-ins of — refused the way every operation
+        // of this service taking a `localeId` refuses one.
+        if crate::state::locale_name(&input.locale_id).is_none() {
+            return Err(invalid(crate::state::unsupported_locale_message(
+                &input.locale_id,
+            )));
+        }
+
+        // `sortBy` carries modelled enums, so schema validation refuses a value outside
+        // either enum before this handler runs: reaching here, the only attribute the
+        // model names is the signature the catalogue is already ordered by, and the order
+        // is the one thing the member decides.
+        let descending = input
+            .sort_by
+            .as_ref()
+            .is_some_and(|sort_by| sort_by.order == crate::state::SORT_ORDERS[1]);
+
+        // `maxResults` is modelled with the range 20..20
+        // ([`crate::state::BUILT_INS_PAGE_SIZE`]), so schema validation refuses any other
+        // value before this handler runs; a request that asks for no page size is served
+        // that same page, which keeps every response bounded.
+        let page_size = input
+            .max_results
+            .and_then(|max_results| usize::try_from(max_results).ok())
+            .filter(|size| *size > 0)
+            .unwrap_or(crate::state::BUILT_INS_PAGE_SIZE);
+
+        // The catalogue is held in signature order, which is the ascending order the one
+        // modelled sort attribute names; a descending listing is that order reversed.
+        let mut page = crate::state::built_in_slot_types_in_locale(&input.locale_id);
+        if descending {
+            page.reverse();
+        }
+
+        // The cursor a `nextToken` carries is the signature of the first entry of the page
+        // it opens, so the remainder is resolved against the same total order whichever
+        // direction that order runs in.
+        if let Some(token) = input.next_token.as_deref() {
+            let Some(cursor) = crate::state::decode_page_token(token) else {
+                return Err(invalid(
+                    crate::state::INVALID_NEXT_TOKEN_MESSAGE.to_string(),
+                ));
+            };
+            let resume_at = page
+                .iter()
+                .position(|signature| {
+                    if descending {
+                        *signature <= cursor.as_str()
+                    } else {
+                        *signature >= cursor.as_str()
+                    }
+                })
+                .unwrap_or(page.len());
+            page.drain(..resume_at);
+        }
+
+        // Whatever is left over is handed back as an opaque token, so the page itself is
+        // always within `page_size`; the last page carries no token at all.
+        let next_token = if page.len() > page_size {
+            let remainder = page.split_off(page_size);
+            remainder
+                .first()
+                .map(|signature| crate::state::encode_page_token(signature))
+        } else {
+            None
+        };
+
+        Ok(ListBuiltInSlotTypesOutput {
+            built_in_slot_type_summaries: Some(
+                page.into_iter()
+                    .map(|signature| BuiltInSlotTypeSummary {
+                        slot_type_signature: Some(signature.to_string()),
+                        // Amazon Lex publishes no description for a built-in slot type, so
+                        // the optional member is absent rather than carrying text this
+                        // emulator made up.
+                        description: None,
+                    })
+                    .collect(),
+            ),
+            locale_id: Some(input.locale_id),
+            next_token,
+        })
     }
+}
+
+/// Refuse the request with the modelled `ValidationException` (HTTP 400).
+fn invalid(message: String) -> ListBuiltInSlotTypesError {
+    ListBuiltInSlotTypesErrorModeled::ValidationException(ValidationException {
+        message: Some(message),
+    })
+    .into()
 }

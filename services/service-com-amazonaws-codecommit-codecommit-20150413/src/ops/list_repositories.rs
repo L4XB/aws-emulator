@@ -177,9 +177,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if order != ORDER_ASCENDING && order != ORDER_DESCENDING {
             return Err(ListRepositoriesErrorModeled::InvalidOrderException(
                 InvalidOrderException {
-                    message: Some(format!(
-                        "the order value {order} is not valid: expected {ORDER_ASCENDING} or {ORDER_DESCENDING}"
-                    )),
+                    // The one place this crate words that code
+                    // (`crate::state::invalid_order_message`), so this check and the
+                    // request boundary's own refusal of a value outside the enum state
+                    // it alike.
+                    message: Some(crate::state::invalid_order_message()),
                 },
             )
             .into());

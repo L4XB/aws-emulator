@@ -34,6 +34,24 @@
 //! A job's mapping therefore runs under exactly what a `TestMapping` request's does, and
 //! what that evaluation refuses becomes this job's `failed` message.
 //!
+//! ## What one run produces
+//!
+//! A run writes ONE output document per document it transformed: the whole input file is one
+//! document, unless the transformer's `inputConversion.advancedOptions.x12.splitOptions`
+//! names `TRANSACTION`, in which case each transaction set of the file is transformed on its
+//! own and written as a file of its own ([`document_name`]). Beside them it writes the X12
+//! acknowledgments an inbound file is answered with — the functional one (`997`) and the
+//! technical one (`TA1`), under the job's own `ACK/` prefix ([`acknowledgment_key`]) and
+//! generated from the envelopes the file declared ([`acknowledgements`]) — unless a
+//! partnership trading under a capability that names this transformer configures them away
+//! ([`crate::state::ComAmazonawsB2biB2biState::inbound_acknowledgment_options`]).
+//!
+//! Each of those outcomes is also ANNOUNCED on the account's default event bus
+//! ([`events`]): one completion per document transformed, one announcement per
+//! acknowledgment generated, or — for a run that could not transform its input — the failure
+//! and no completion at all. The announcement is made after the job record is visible and
+//! with no store guard held, so a rule's target may read the job it is about.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -120,8 +138,29 @@ use super::types::*;
 
 /// The X12 reader and the document tree live with `TestParsing`, the operation whose whole
 /// job is parsing an EDI file: a transformer's `inputConversion` reads the SAME document
-/// through its [`parse_x12`](super::test_parsing::parse_x12) seam.
-use super::test_parsing::parse_x12;
+/// through its [`read_x12`](super::test_parsing::read_x12) seam — the whole-file document, the
+/// one-per-transaction-set documents a splitting transformer writes, and the envelopes an
+/// acknowledgment is written against, all out of one read.
+use super::test_parsing::{
+    element_requirement_rules, read_x12, requirement_messages_for, ReadInterchange, MAX_SPLIT_FILES,
+};
+
+/// The X12 acknowledgment documents a job generates for the file it read, and the lifecycle
+/// events it publishes for what it did with that file.
+///
+/// Both carry an explicit `#[path]` for the same reason every operation module does: this
+/// file is reached through a `#[path]` declaration of its own, so a bare `mod` item in it
+/// resolves against `ops/` rather than against this operation's own directory.
+#[path = "start_transformer_job/acknowledgements.rs"]
+mod acknowledgements;
+#[path = "start_transformer_job/events.rs"]
+mod events;
+
+/// What a job announces, over the whole class of runs it can make: the table that drives
+/// this service beside EventBridge and Amazon SQS on one engine.
+#[cfg(test)]
+#[path = "start_transformer_job/job_events.rs"]
+mod job_events;
 
 /// The `fromFormat` / `toFormat` value naming EDI: `X12` is the only one the model
 /// declares (`FROM_FORMAT_VALUES` / `TO_FORMAT_VALUES`).
@@ -148,6 +187,70 @@ const OUTPUT_EXTENSION: &str = ".json";
 /// are the ones `super::test_mapping` states, because that is where this service's one
 /// JSONata evaluation lives.
 const MAX_OUTPUT_CHARS: usize = 8 * crate::state::MAX_EDI_OBJECT_BYTES;
+
+/// The most wall-clock time one job may spend EVALUATING its transformer's mapping,
+/// whatever the input file asks for.
+///
+/// `super::test_mapping` bounds ONE evaluation; a transformer that splits by transaction set
+/// asks for one evaluation per transaction set, and the number of those comes from the
+/// caller's own file — so without a ceiling over the whole run a single request could chain
+/// [`MAX_SPLIT_FILES`] evaluations, each taking one of this service's process-wide
+/// evaluation permits for the whole of that one evaluation's own deadline. Past this a job
+/// reaches its modelled `failed` state with a message that says how far it got, and nothing
+/// further is written.
+const MAX_JOB_MAPPING_SECONDS: u64 = 10;
+const MAX_JOB_MAPPING_TIME: ::std::time::Duration =
+    ::std::time::Duration::from_secs(MAX_JOB_MAPPING_SECONDS);
+
+/// The prefix an acknowledgment file is written under, INSIDE the job's own output prefix:
+/// the acknowledgments of a job sit beside the documents it transformed rather than among
+/// them, so a consumer listing the output prefix for transformed documents does not read an
+/// acknowledgment as one.
+const ACKNOWLEDGMENT_PREFIX: &str = "ACK/";
+
+/// The `X12SplitBy` value that asks for one output document per transaction set
+/// (`smithy_query(query="shape",shape="X12SplitBy")` -> `NONE | TRANSACTION`).
+const SPLIT_BY_TRANSACTION: &str = "TRANSACTION";
+
+/// Whether `transformer`'s input conversion asks for the input file to be SPLIT into one
+/// document per transaction set.
+///
+/// `X12SplitOptions$splitBy` is "the method used to split X12 EDI files … `TRANSACTION`
+/// (split by individual transaction sets), or `NONE` (no splitting)", so a transformer
+/// configured for `TRANSACTION` transforms each transaction set of the file on its own and
+/// writes one output file for each; every other configuration transforms the file as one
+/// document. The same member `TestParsing` reads, on the same `advancedOptions`.
+fn splits_by_transaction(transformer: &crate::state::Transformer) -> bool {
+    transformer
+        .input_conversion
+        .as_ref()
+        .and_then(|conversion| conversion.advanced_options.as_ref())
+        .and_then(|advanced| advanced.x12.as_ref())
+        .and_then(|x12| x12.split_options.as_ref())
+        .is_some_and(|options| options.split_by == SPLIT_BY_TRANSACTION)
+}
+
+/// The member a transformer's validation rules arrive in, which is how a rule this emulator
+/// cannot apply is named back to the caller.
+const VALIDATION_RULES_MEMBER: &str =
+    "inputConversion.advancedOptions.x12.validationOptions.validationRules";
+
+/// The validation rules `transformer`'s input conversion configures, which a job evaluates
+/// over the file it read.
+///
+/// The SAME rules `TestParsing` applies, read through the same seam, so a rule reports the
+/// same finding in the same words whether a caller tested the file or a job transformed it.
+fn configured_validation_rules(transformer: &crate::state::Transformer) -> Vec<X12ValidationRule> {
+    transformer
+        .input_conversion
+        .as_ref()
+        .and_then(|conversion| conversion.advanced_options.as_ref())
+        .and_then(|advanced| advanced.x12.as_ref())
+        .and_then(|x12| x12.validation_options.as_ref())
+        .and_then(|options| options.validation_rules.as_ref())
+        .cloned()
+        .unwrap_or_default()
+}
 
 /// How a transformer's configuration says its job turns the input file into the output
 /// file.
@@ -363,39 +466,75 @@ fn request_digest(input: &StartTransformerJobInput) -> String {
     ))
 }
 
-/// The key the output file of job `job_id` is written under, inside the prefix
-/// `outputLocation` names.
+/// `prefix` and `name` joined as one Amazon S3 key: a prefix is a directory, so the two are
+/// separated by exactly one `/` whether or not the prefix already ends in one, and a key is
+/// never rooted.
+fn under(prefix: &str, name: &str) -> String {
+    let prefix = prefix.trim_start_matches('/');
+    if prefix.is_empty() {
+        return name.to_string();
+    }
+    if prefix.ends_with('/') {
+        return format!("{prefix}{name}");
+    }
+    format!("{prefix}/{name}")
+}
+
+/// The name the transformed document of job `job_id` carries.
 ///
 /// `outputLocation` names "an Amazon S3 bucket and prefix", and the caller reads the full
 /// path back from `GetTransformerJob$outputFiles`: "if the caller specified a directory
 /// for the output, then this contains the full path to the output file, including the file
 /// name generated by the service". The generated name is the job's own id, so two runs
 /// into one prefix never overwrite each other.
-fn output_key(prefix: &str, job_id: &str) -> String {
-    let prefix = prefix.trim_start_matches('/');
-    if prefix.is_empty() {
-        return format!("{job_id}{OUTPUT_EXTENSION}");
+///
+/// `part` names the document within the job for a run that transforms MORE than one — a
+/// transformer splitting its input by transaction set transforms each transaction set on its
+/// own — so each of them is a distinct object under the one prefix.
+fn document_name(job_id: &str, part: Option<&str>) -> String {
+    match part {
+        Some(part) => format!("{job_id}-{part}{OUTPUT_EXTENSION}"),
+        None => format!("{job_id}{OUTPUT_EXTENSION}"),
     }
-    if prefix.ends_with('/') {
-        return format!("{prefix}{job_id}{OUTPUT_EXTENSION}");
-    }
-    format!("{prefix}/{job_id}{OUTPUT_EXTENSION}")
 }
 
-/// What a run reported: the output file it wrote, or why it could not.
+/// The key the acknowledgment `document` (`997`, `TA1`) of the job whose transformed document
+/// is named `document_name` is written under: the acknowledgment prefix inside the job's own
+/// output prefix, and that name with the acknowledgment's own suffix.
+///
+/// An acknowledgment answers the FILE, not one of the documents the file was transformed into
+/// — a run that splits by transaction set writes one pair for the whole input file — so the
+/// name it is built from is the job's own output document name rather than any one
+/// transaction set's.
+fn acknowledgment_key(prefix: &str, document_name: &str, document: &str) -> String {
+    under(
+        &under(prefix, ACKNOWLEDGMENT_PREFIX),
+        &format!("{document_name}.{document}"),
+    )
+}
+
+/// What a run reported: the output files it wrote, the acknowledgments it generated, and
+/// what the configured validation rules found — or why it could not run at all.
+#[derive(Default)]
 struct Outcome {
     status: &'static str,
     output_files: Vec<S3Location>,
+    /// The acknowledgments the run generated, each as the document it is (`997`, `TA1`) and
+    /// the file it was written to.
+    acknowledgments: Vec<(&'static str, S3Location)>,
+    /// What the transformer's configured validation rules reported about the input file.
+    validation_messages: Vec<String>,
     message: Option<String>,
 }
 
 impl Outcome {
-    /// The run wrote `location`.
-    fn succeeded(location: S3Location) -> Self {
+    /// The run wrote `files`, with `validation_messages` reported about the input it read.
+    fn succeeded(files: Vec<S3Location>, validation_messages: Vec<String>) -> Self {
         Self {
             status: crate::state::TRANSFORMER_JOB_SUCCEEDED,
-            output_files: vec![location],
-            message: None,
+            output_files: files,
+            validation_messages,
+            ..Self::default()
         }
     }
 
@@ -405,15 +544,133 @@ impl Outcome {
     fn failed(message: impl Into<String>) -> Self {
         Self {
             status: crate::state::TRANSFORMER_JOB_FAILED,
-            output_files: Vec::new(),
             message: Some(message.into()),
+            ..Self::default()
         }
+    }
+
+    /// Every announcement this outcome owes on the account's default event bus: one
+    /// completion per document the run transformed, one per acknowledgment it generated —
+    /// or, for a run that could not transform its input, the FAILURE and no completion at
+    /// all.
+    fn announcements(
+        &self,
+        job_id: &str,
+        transformer_id: &str,
+        input_file: &S3Location,
+    ) -> Vec<events::JobEvent> {
+        if let Some(message) = &self.message {
+            return vec![events::JobEvent::failed(
+                job_id,
+                transformer_id,
+                input_file,
+                message,
+            )];
+        }
+        let mut announced: Vec<events::JobEvent> = self
+            .output_files
+            .iter()
+            .map(|output| {
+                events::JobEvent::completed(
+                    job_id,
+                    transformer_id,
+                    input_file,
+                    output,
+                    &self.validation_messages,
+                )
+            })
+            .collect();
+        announced.extend(self.acknowledgments.iter().map(|(document, file)| {
+            events::JobEvent::acknowledged(job_id, transformer_id, input_file, document, file)
+        }));
+        announced
     }
 }
 
+/// What reading the input file produced, computed off the request thread: the documents the
+/// job transforms, the envelopes an acknowledgment is written against, the file's own
+/// delimiters and what the configured validation rules reported.
+struct ReadInput {
+    /// One rendered document per output file the run owes: the whole file as one document,
+    /// or one per transaction set for a transformer that splits by transaction set.
+    documents: Vec<String>,
+    envelopes: Vec<ReadInterchange>,
+    delimiters: (char, char, char),
+    validation_messages: Vec<String>,
+}
+
+/// Read `text` as the transformer's input conversion says to: parse the X12 interchange,
+/// render the document (or one document per transaction set), and evaluate the configured
+/// validation rules over it.
+///
+/// Synchronous CPU work over a caller-supplied document, so the caller runs it on a blocking
+/// thread; the rendered documents are held to the same bound as the files the job writes,
+/// which is what keeps the amplification from a 250 KiB file bounded.
+fn read_input(
+    text: &str,
+    rules: &[X12ValidationRule],
+    split: bool,
+) -> Result<ReadInput, String> {
+    // A rule this emulator cannot apply is refused for the reason `TestParsing` refuses it:
+    // reported as no finding at all, it would claim a validation that never ran.
+    let applicable = element_requirement_rules(rules, VALIDATION_RULES_MEMBER)?;
+    // A transformer that configures no rule has nothing to report, and the file is read once
+    // rather than twice for it.
+    let validation_messages = if applicable.is_empty() {
+        Vec::new()
+    } else {
+        requirement_messages_for(text, &applicable)?
+    };
+    let file = read_x12(text)?;
+    let transaction_sets = file.transaction_count();
+    if split && transaction_sets > MAX_SPLIT_FILES {
+        return Err(format!(
+            "The input file holds {transaction_sets} transaction sets, more than the \
+             {MAX_SPLIT_FILES} files this emulator writes for one job. Configure \
+             inputConversion.advancedOptions.x12.splitOptions.splitBy NONE, or split the input \
+             file first."
+        ));
+    }
+    if split && transaction_sets == 0 {
+        return Err(
+            "The input file holds no transaction set, so a transformer splitting by \
+             transaction set has nothing to transform and no output file was written."
+                .to_string(),
+        );
+    }
+    let trees = if split {
+        file.transaction_documents()
+    } else {
+        vec![file.document()]
+    };
+    let mut documents: Vec<String> = Vec::with_capacity(trees.len());
+    let mut rendered = 0usize;
+    for tree in &trees {
+        // The reader's tree serialises to the same JSON document `TestParsing` answers
+        // with, which is what a transformer's JSONATA mapping is written against.
+        let document = ::serde_json::to_string_pretty(tree)
+            .map_err(|failure| format!("The parsed input could not be rendered: {failure}"))?;
+        rendered = rendered.saturating_add(document.len());
+        if rendered > MAX_OUTPUT_CHARS {
+            return Err(format!(
+                "The parsed input is more than the {MAX_OUTPUT_CHARS} characters this emulator \
+                 transforms in one job."
+            ));
+        }
+        documents.push(document);
+    }
+    Ok(ReadInput {
+        documents,
+        envelopes: file.envelopes(),
+        delimiters: file.delimiters(),
+        validation_messages,
+    })
+}
+
 /// Run one transformer job over `text`, the input file the request's precondition already
-/// resolved: perform the transformation the transformer is configured for, and write the
-/// output file.
+/// resolved: perform the transformation the transformer is configured for, write the output
+/// file (one per transaction set when the transformer splits by transaction set), and
+/// generate whatever acknowledgment the inbound options ask for.
 ///
 /// The work is done by the call that starts the job — nothing is deferred to a task that
 /// could outlive the request — and what it REPORTS is what `GetTransformerJob` answers for
@@ -422,6 +679,7 @@ async fn run_job(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
     transformer: &crate::state::Transformer,
+    acknowledgment: Option<X12AcknowledgmentOptions>,
     text: String,
     output: &S3Location,
     job_id: &str,
@@ -431,74 +689,170 @@ async fn run_job(
         JobPlan::Parse => None,
         JobPlan::ParseThenJsonata(template) => Some(template),
     };
-    // Parsing and rendering the input are synchronous CPU work over a caller-supplied
-    // document, so they run on a blocking thread, leaving the request interruptible; the
-    // rendered document is held to the same bound as the one the job writes, which is what
-    // keeps the amplification from a 250 KiB file bounded.
-    let parsed = match ::tokio::task::spawn_blocking(move || {
-        let document = parse_x12(&text)?;
-        // The reader's tree serialises to the same JSON document `TestParsing` answers
-        // with, which is what a transformer's JSONATA mapping is written against.
-        let parsed = ::serde_json::to_string_pretty(&document)
-            .map_err(|failure| format!("The parsed input could not be rendered: {failure}"))?;
-        if parsed.len() > MAX_OUTPUT_CHARS {
-            return Err(format!(
-                "The parsed input is {} characters, more than the {MAX_OUTPUT_CHARS} this \
-                 emulator transforms in one job.",
-                parsed.len()
-            ));
-        }
-        Ok(parsed)
-    })
-    .await
-    {
-        Ok(Ok(parsed)) => parsed,
+    let rules = configured_validation_rules(transformer);
+    let split = splits_by_transaction(transformer);
+    let read = match ::tokio::task::spawn_blocking(move || read_input(&text, &rules, split)).await {
+        Ok(Ok(read)) => read,
         Ok(Err(failure)) => return Outcome::failed(failure),
         Err(error) => {
             return Outcome::failed(format!("The input file could not be parsed: {error}"))
         }
     };
-    let body = match template {
-        None => parsed,
-        // The one JSONata evaluation this service has, with the whole containment it
-        // states — the permit and live-thread ceiling, the thread with its own stack, the
-        // arena's allocation limit, the time box and depth bound, the unwind guard and the
-        // size ceilings — so a job's mapping runs under exactly what a `TestMapping`
-        // request's does.
-        Some(template) => {
-            match super::test_mapping::evaluate_mapping_template(template, parsed).await {
-                Ok(body) => body,
-                Err(failure) => {
-                    return Outcome::failed(format!(
-                        "The transformer's JSONATA mapping could not be evaluated: {failure}"
-                    ))
-                }
-            }
-        }
-    };
-    if body.len() > MAX_OUTPUT_CHARS {
-        return Outcome::failed(format!(
-            "The transformed document is {} characters, more than the {MAX_OUTPUT_CHARS} \
-             this emulator writes in one job.",
-            body.len()
-        ));
-    }
 
     let bucket = output.bucket_name.as_deref().unwrap_or_default();
     if bucket.is_empty() {
         return Outcome::failed("outputLocation names no Amazon S3 bucketName.");
     }
     let prefix = output.key.as_deref().unwrap_or_default();
-    let key = output_key(prefix, job_id);
-    if let Err(failure) =
-        crate::state::write_object(ctx, region, bucket, &key, OUTPUT_CONTENT_TYPE, body).await
-    {
-        return Outcome::failed(format!("The output file could not be written: {failure}"));
+
+    let documents = read.documents.len();
+    let mut written: Vec<S3Location> = Vec::with_capacity(documents);
+    // The two factors of what one job writes and spends — HOW MANY documents it transforms
+    // and how large, and how long, each one is — are bounded SEPARATELY above (the document
+    // count by [`MAX_SPLIT_FILES`], one evaluation by `super::test_mapping`'s own deadline),
+    // so their PRODUCT is bounded here: the bytes every document of this job holds together
+    // against [`MAX_OUTPUT_CHARS`], the way the parsed input is accumulated against it, and
+    // the wall clock the whole run may spend evaluating the mapping against
+    // [`MAX_JOB_MAPPING_TIME`]. Without both, one 250 KiB request could drive a thousand
+    // mapped documents of two megabytes each.
+    let mut held = 0usize;
+    let started = ::std::time::Instant::now();
+    for (at, parsed) in read.documents.into_iter().enumerate() {
+        let body = match &template {
+            None => parsed,
+            // The one JSONata evaluation this service has, with the whole containment it
+            // states — the permit and live-thread ceiling, the thread with its own stack, the
+            // arena's allocation limit, the time box and depth bound, the unwind guard and the
+            // size ceilings — so a job's mapping runs under exactly what a `TestMapping`
+            // request's does.
+            Some(template) => {
+                if started.elapsed() > MAX_JOB_MAPPING_TIME {
+                    return Outcome::failed(format!(
+                        "The transformer's JSONATA mapping had transformed {at} of the input \
+                         file's {documents} documents when this job reached the \
+                         {MAX_JOB_MAPPING_SECONDS} seconds this emulator evaluates one job's \
+                         mapping for, so no further output file was written."
+                    ));
+                }
+                match super::test_mapping::evaluate_mapping_template(template.clone(), parsed).await
+                {
+                    Ok(body) => body,
+                    Err(failure) => {
+                        return Outcome::failed(format!(
+                            "The transformer's JSONATA mapping could not be evaluated: {failure}"
+                        ))
+                    }
+                }
+            }
+        };
+        held = held.saturating_add(body.len());
+        if held > MAX_OUTPUT_CHARS {
+            return Outcome::failed(format!(
+                "The documents this job transformed hold more than the {MAX_OUTPUT_CHARS} \
+                 characters this emulator writes in one job. Configure \
+                 inputConversion.advancedOptions.x12.splitOptions.splitBy NONE, or split the \
+                 input file first."
+            ));
+        }
+        // A job writing ONE document names its file by the job alone, which is the name a
+        // caller already reads back; a job writing one per transaction set numbers them.
+        let part = (documents > 1).then(|| (at + 1).to_string());
+        let key = under(prefix, &document_name(job_id, part.as_deref()));
+        if let Err(failure) =
+            crate::state::write_object(ctx, region, bucket, &key, OUTPUT_CONTENT_TYPE, body).await
+        {
+            return Outcome::failed(format!("The output file could not be written: {failure}"));
+        }
+        written.push(S3Location {
+            bucket_name: Some(bucket.to_string()),
+            key: Some(key),
+        });
     }
-    Outcome::succeeded(S3Location {
-        bucket_name: Some(bucket.to_string()),
-        key: Some(key),
-    })
+
+    let mut outcome = Outcome::succeeded(written, read.validation_messages);
+    // Every file an inbound job transformed is acknowledged, which is what an EDI partner
+    // waiting on the functional acknowledgment to confirm receipt reads; a partnership
+    // trading under a capability that names this transformer can configure that away.
+    for (document, content) in generated_acknowledgments(
+        acknowledgment.as_ref(),
+        &read.envelopes,
+        read.delimiters,
+    ) {
+        let key = acknowledgment_key(prefix, &document_name(job_id, None), document);
+        // The documents this run transformed are already written and reported: an
+        // acknowledgment that could not be written is left UNANNOUNCED rather than turned
+        // into a failure of the whole run, so the record and the store cannot disagree about
+        // files that really exist.
+        if let Err(failure) = crate::state::write_object(
+            ctx,
+            region,
+            bucket,
+            &key,
+            acknowledgements::CONTENT_TYPE,
+            content,
+        )
+        .await
+        {
+            ::tracing::warn!(
+                job = %job_id,
+                acknowledgment = %document,
+                %failure,
+                "a transformer job's X12 acknowledgment could not be written"
+            );
+            continue;
+        }
+        outcome.acknowledgments.push((
+            document,
+            S3Location {
+                bucket_name: Some(bucket.to_string()),
+                key: Some(key),
+            },
+        ));
+    }
+    outcome
+}
+
+/// The acknowledgment documents `options` asks for, over the envelopes the input file
+/// declared: each as the document it is (`997`, `TA1`) and its content.
+///
+/// `options` is the configuration of the partnership trading under a capability that names
+/// the transformer, or `None` when no partnership configures one — in which case BOTH
+/// acknowledgments are generated: a run of a transformer no partnership has been created for
+/// at all is recorded answering the file it transformed with both documents beside the
+/// transformed output, so generating neither would leave an EDI partner waiting on the
+/// functional acknowledgment with nothing. A partnership that configures the options is what
+/// says otherwise.
+fn generated_acknowledgments(
+    options: Option<&X12AcknowledgmentOptions>,
+    envelopes: &[ReadInterchange],
+    delimiters: (char, char, char),
+) -> Vec<(&'static str, String)> {
+    let functional = options
+        .map(|options| options.functional_acknowledgment.as_str())
+        .unwrap_or(acknowledgements::GENERATE_ALL_SEGMENTS);
+    let technical = options
+        .map(|options| options.technical_acknowledgment.as_str())
+        .unwrap_or(acknowledgements::GENERATE_ALL_SEGMENTS);
+    let writer = acknowledgements::Writer::new(
+        delimiters,
+        acknowledgements::Stamp::at(crate::state::now()),
+    );
+    let mut generated: Vec<(&'static str, String)> = Vec::new();
+    if functional != acknowledgements::DO_NOT_GENERATE {
+        let with_loop =
+            functional != acknowledgements::GENERATE_WITHOUT_TRANSACTION_SET_RESPONSE_LOOP;
+        if let Some(content) =
+            acknowledgements::functional_acknowledgment(envelopes, &writer, with_loop)
+        {
+            generated.push((acknowledgements::FUNCTIONAL_ACKNOWLEDGMENT, content));
+        }
+    }
+    if technical != acknowledgements::DO_NOT_GENERATE {
+        if let Some(content) = acknowledgements::technical_acknowledgment(envelopes, &writer) {
+            generated.push((acknowledgements::TECHNICAL_ACKNOWLEDGMENT, content));
+        }
+    }
+    generated
 }
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
@@ -678,7 +1032,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // PHASE 2, under the lock: enforce the transformer's status precondition. The job
         // id is minted only once every precondition the CALLER owns has been met, and the
         // run itself takes in-process calls to Amazon S3, so no state lock may span it.
-        let transformer = {
+        let (transformer, acknowledgment) = {
             let state = store.lock();
 
             // The transformer the job runs has to resolve, and has to be ACTIVE: "for the
@@ -701,7 +1055,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     input.transformer_id
                 )));
             }
-            transformer.clone()
+            // Whether a file this transformer reads is answered with an acknowledgment is
+            // the inbound X12 option of a partnership that trades under a capability naming
+            // it, read in the same hold as the transformer itself so the two cannot
+            // disagree.
+            (
+                transformer.clone(),
+                state
+                    .inbound_acknowledgment_options(&input.transformer_id)
+                    .cloned(),
+            )
         };
 
         // PHASE 3, with no lock held: both of the job's locations have to be in the Region
@@ -753,6 +1116,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     ctx,
                     &region,
                     &transformer,
+                    acknowledgment,
                     text,
                     &input.output_location,
                     &job_id,
@@ -773,13 +1137,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 transformer_id: input.transformer_id,
                 request_digest: digest,
                 status: outcome.status.to_string(),
-                output_files: outcome.output_files,
-                message: outcome.message,
+                output_files: outcome.output_files.clone(),
+                message: outcome.message.clone(),
             });
             if let Some(claim) = claim.as_mut() {
                 claim.settle(&mut state, &job_id);
             }
         }
+
+        // PHASE 8, with no lock held again: announce what the run did on the account's
+        // default event bus — one completion per document it transformed, one per
+        // acknowledgment it generated, or the failure. AFTER the job record is visible,
+        // because a rule's target may read the job the announcement is about, and with
+        // nothing held, because the publication reaches EventBridge's own handler in
+        // process.
+        let announcements =
+            outcome.announcements(&job_id, &transformer.transformer_id, &input.input_file);
+        events::publish(
+            ctx,
+            &region,
+            &transformer.transformer_arn,
+            &announcements,
+        )
+        .await;
 
         Ok(StartTransformerJobOutput {
             transformer_job_id: job_id,

@@ -185,20 +185,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
         drop(store);
 
-        let truncated = matching.len() > page_size;
         matching.truncate(page_size);
         let page_ended_after = matching.last().map(|(seq, _)| *seq);
         let locations: Vec<LocationListEntry> =
             matching.into_iter().map(|(_, entry)| entry).collect();
 
         Ok(ListLocationsOutput {
+            // A page filled to the size asked for carries a token, and the page that token
+            // names is the remainder ([`crate::state::listing::next_token`]).
+            next_token: crate::state::listing::next_token(
+                locations.len(),
+                page_size,
+                page_ended_after,
+            ),
             locations: Some(locations),
-            // Only a truncated page has a next one; the final page carries no token.
-            next_token: if truncated {
-                page_ended_after.map(crate::state::listing::encode_cursor)
-            } else {
-                None
-            },
         })
     }
 }
@@ -238,22 +238,13 @@ fn matches_filter(
     match filter.name.as_str() {
         "LocationUri" => {
             listing::text_matches_signed(&filter.operator, &location.location_uri, &filter.values)
-                .ok_or_else(|| {
-                    refused(listing::FilterRefusal::unsupported_operator(
-                        &filter.operator,
-                        &filter.name,
-                    ))
-                })
+                .ok_or_else(|| refused(listing::FilterRefusal::unsupported_operator()))
         }
         "LocationType" => {
             let kind = normalized_type(location.config.kind().type_name());
             let values: Vec<String> = filter.values.iter().map(|v| normalized_type(v)).collect();
-            listing::text_matches_signed(&filter.operator, &kind, &values).ok_or_else(|| {
-                refused(listing::FilterRefusal::unsupported_operator(
-                    &filter.operator,
-                    &filter.name,
-                ))
-            })
+            listing::text_matches_signed(&filter.operator, &kind, &values)
+                .ok_or_else(|| refused(listing::FilterRefusal::unsupported_operator()))
         }
         "CreationTime" => listing::creation_time_matches(
             &filter.name,

@@ -10,6 +10,15 @@
 //! and its tags — because a version is not addressable once the parameter it belongs to is
 //! gone.
 //!
+//! WHO may delete is decided before any of that: this operation's own action on the ARN of
+//! the parameter the request names, against the documents in force on the calling principal
+//! and on that parameter ([`crate::state::identity_authorization::parameter_refusal`]), the
+//! way AWS settles a signed call at the IAM layer ahead of the service's own code. A caller
+//! an explicit `Deny` covers is refused whatever else it is allowed, a caller no document
+//! allows `ssm:DeleteParameter` is refused too, and either refusal is
+//! `AccessDeniedException` leaving the parameter — its value, its versions and its tags —
+//! exactly as it was.
+//!
 //! A name the store does not hold is the modelled `ParameterNotFound` rather than a
 //! success: "the parameter couldn't be found. Verify the name and try again."
 //!
@@ -107,8 +116,9 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-ssm-amazonssm.json");
 //
 // `AccessDeniedException` is widened in through `extra_errors`: this SERVICE models it
 // ("The requester doesn't have permissions to perform the requested operation") and other
-// operations of this slice declare it, and it is the refusal a delete addressing the
-// hierarchy AWS reserves for its own published parameters answers with.
+// operations of this slice declare it, and it is the refusal both a delete the documents in
+// force do not authorize and a delete addressing the hierarchy AWS reserves for its own
+// published parameters answer with.
 #[smithy_macros::operation_error(
     "com.amazonaws.ssm#DeleteParameter",
     extra_errors = ["AccessDeniedException"]
@@ -223,6 +233,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &region,
         )
         .await;
+
+        // The documents in force decide this delete before anything THIS REQUEST would read or
+        // change, the way AWS settles a signed call at the IAM layer ahead of the service's own
+        // code: the decision is about THIS operation's own action on the ARN the parameter the
+        // request names would carry, so a caller holding no grant — or one an explicit `Deny`
+        // covers, which refuses the call whatever else the principal is allowed — is refused
+        // whether or not the store holds that parameter, and the name keeps its value, its
+        // versions and its tags. Asked AFTER the clock's own work above and BEFORE everything
+        // below, which is where the other changing calls of this slice ask it: what the clock
+        // already owed was owed whoever called, so it is not this request's doing and the
+        // refusal must not withhold it, while everything after this point IS this request's.
+        if let Some(message) = crate::state::identity_authorization::parameter_refusal(
+            &*self.engine,
+            ctx,
+            Self::NAME,
+            &region,
+            query.name,
+        ) {
+            return Err(DeleteParameterErrorModeled::AccessDeniedException(
+                AccessDeniedException { message },
+            )
+            .into());
+        }
 
         // The `/aws` hierarchy holds AWS's own published parameters and no parameter of
         // this account ([`crate::state::public_parameters`]), so a delete addressing a name

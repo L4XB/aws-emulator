@@ -123,9 +123,11 @@ async fn v1_call(ses: &Ses, action: &str, fields: &[(&str, String)]) -> (u16, St
 /// the serializer escapes decoded back, or `None` when the answer carries no such element.
 ///
 /// A reader, not an XML parser, and only for documents this emulator itself produced: this
-/// crate's own wire harness answers JSON, so the classic surface's XML is read here, where
-/// the one suite that reads it lives.
-fn element(text: &str, name: &str) -> Option<String> {
+/// crate's own wire harness answers JSON, so the XML of the classic surface — and of the IAM
+/// and token-service setup legs the authorization suite signs its principals with
+/// ([`super::identity_authorization`]) — is read here, through this one reader rather than a
+/// copy per suite.
+pub(crate) fn element(text: &str, name: &str) -> Option<String> {
     let open = format!("<{name}>");
     let close = format!("</{name}>");
     let start = text.find(&open)? + open.len();

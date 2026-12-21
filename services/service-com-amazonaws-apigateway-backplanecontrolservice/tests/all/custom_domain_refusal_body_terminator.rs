@@ -6,19 +6,19 @@
 //! THE RULE UNDER TEST, one level above any one record:
 //!
 //! > A refusal body the endpoint rendered ITSELF — the document a gateway RESPONSE TYPE's own
-//! > default template produces for the class — is sent as that document terminated by exactly
-//! > one LF, and the `Content-Length` the answer announces counts that byte. WHICH HOST the
+//! > default template produces for the class — is sent as that document and no byte more, and
+//! > the `Content-Length` the answer announces is that document's own length. WHICH HOST the
 //! > request arrived on is no part of it: a request to a custom domain name of the account is
 //! > answered the same bytes, the same status and the same exception class as the same
 //! > refusal on the api's own `execute-api` endpoint, whether the refusal was taken by the
 //! > data plane behind the record's base path mappings or by the record's own front door
 //! > turning the request away. An answer a METHOD served is the integration's own and carries
-//! > no terminator of this endpoint's.
+//! > no byte of this endpoint's either.
 //!
 //! Why it matters: a client that compares a refusal body byte for byte, hashes it, or reads
-//! `Content-Length` (or the stage's own `$context.responseLength`) sees one byte fewer than
-//! AWS serves for every terminator dropped — and a renderer per host would answer two
-//! different lengths for one refusal, so the host a client happened to use would decide
+//! `Content-Length` (or the stage's own `$context.responseLength`) sees one byte more than
+//! AWS serves for every byte appended past the document — and a renderer per host would answer
+//! two different lengths for one refusal, so the host a client happened to use would decide
 //! whether its fixture matched.
 //!
 //! The rows span what the rule generalises over: the HOST the request arrived on (the record's
@@ -42,7 +42,7 @@ use crate::rest_api_lifecycle::Gateway;
 
 /// The custom domain name the api is fronted by, and a name no record of the account is
 /// reached at — which is what the front door's own refusal is read on.
-const DOMAIN_NAME: &str = "terminator.frontdoor.example.com";
+const DOMAIN_NAME: &str = "framing.frontdoor.example.com";
 const UNFRONTED_NAME: &str = "elsewhere.frontdoor.example.com";
 
 /// The base paths the record maps to the deployed stage: a named one, and the spelling that
@@ -50,9 +50,6 @@ const UNFRONTED_NAME: &str = "elsewhere.frontdoor.example.com";
 /// specify any base path name after the domain name", `BasePathMapping$basePath`).
 const BASE_PATH: &str = "shop";
 const UNCLAIMED_BASE_PATH: &str = "(none)";
-
-/// What the endpoint sends after a body it rendered itself: one LF, and nothing else.
-const TERMINATOR: &str = "\n";
 
 /// The status every refusal of this suite is answered under, and the documents and exception
 /// classes the two classes carry.
@@ -88,7 +85,7 @@ struct Row {
     stated: Stated,
     /// The path asked for under the host.
     path: &'static str,
-    /// The document the answer is owed, which the endpoint terminates.
+    /// The document the answer is owed, which is the whole body.
     document: &'static str,
     /// The exception class it names.
     class: &'static str,
@@ -140,14 +137,14 @@ const ROWS: &[Row] = &[
 ];
 
 /// RULE: every refusal a request on a custom domain name earns carries the rendered document
-/// terminated by exactly one LF, under the length the answer announces and beside the
+/// and no byte more, under the length the answer announces and beside the
 /// exception class of its own gateway response — and those are the same bytes the api's own
 /// `execute-api` endpoint answers the same refusal with, while the method that IS served
 /// answers the integration's own body with nothing appended to it.
 #[tokio::test]
-async fn a_refusal_on_a_custom_domain_name_is_terminated_by_one_line_feed() {
+async fn a_refusal_on_a_custom_domain_name_ends_at_its_document() {
     let gateway = Gateway::new();
-    let api = deployed_api(&gateway, "custom-domain-refusal-terminator", false).await;
+    let api = deployed_api(&gateway, "custom-domain-refusal-framing", false).await;
     let published = fronted_by(
         &gateway,
         DOMAIN_NAME,
@@ -167,7 +164,7 @@ async fn a_refusal_on_a_custom_domain_name_is_terminated_by_one_line_feed() {
     }
 
     // The control: the method the stage DOES serve answers the integration's own document, so
-    // the terminator above is the refusal renderer's and not a byte appended to every answer.
+    // the framing above is the refusal renderer's and not a rule of every answer.
     let served_path = format!("/{RESOURCE}");
     let served = exchange(
         "the method the mapped stage serves",
@@ -191,20 +188,19 @@ async fn a_refusal_on_a_custom_domain_name_is_terminated_by_one_line_feed() {
     // And the SAME refusal on the api's own `execute-api` endpoint: one renderer answers both
     // hosts, so the bytes and the announced length are the ones every row above read.
     let case = "the same route miss on the api's own execute-api endpoint";
-    let terminated = format!("{MISSING_TOKEN_DOCUMENT}{TERMINATOR}");
     let on_the_api = invoke(&gateway, &api, "GET", &format!("/{STAGE}/nowhere"), &[]).await;
     assert_eq!(
         (on_the_api.status, on_the_api.body.as_str()),
-        (REFUSED_STATUS, terminated.as_str()),
-        "case {case:?}: expected {REFUSED_STATUS} {terminated:?}, got {} with {:?}",
+        (REFUSED_STATUS, MISSING_TOKEN_DOCUMENT),
+        "case {case:?}: expected {REFUSED_STATUS} {MISSING_TOKEN_DOCUMENT:?}, got {} with {:?}",
         on_the_api.status,
         on_the_api.body
     );
     assert_eq!(
         on_the_api.header("content-length"),
-        Some(terminated.len().to_string().as_str()),
+        Some(MISSING_TOKEN_DOCUMENT.len().to_string().as_str()),
         "case {case:?}: expected the announced length {}, got {:?}",
-        terminated.len(),
+        MISSING_TOKEN_DOCUMENT.len(),
         on_the_api.header("content-length")
     );
     assert_eq!(
@@ -216,10 +212,10 @@ async fn a_refusal_on_a_custom_domain_name_is_terminated_by_one_line_feed() {
 }
 
 /// Assert one refused answer read off the wire: its status, the exception class it names, the
-/// body byte for byte — the document and its one terminator — and that the length the answer
-/// announces counts that byte, which a renderer that dropped it would understate.
+/// body byte for byte — the document, which is where it ends — and that the length the answer
+/// announces is that document's own, which a renderer appending a byte would overstate.
 fn assert_refused(case: &str, answer: &str, document: &str, class: &str) {
-    let expected = format!("{document}{TERMINATOR}");
+    let expected = document;
     assert!(
         answer.starts_with(&format!("HTTP/1.1 {REFUSED_STATUS}")),
         "case {case:?}: expected HTTP {REFUSED_STATUS}, got {answer:?}"

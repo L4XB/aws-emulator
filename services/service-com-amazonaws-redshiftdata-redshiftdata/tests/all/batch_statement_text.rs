@@ -3,17 +3,23 @@
 //! WHERE the SQL text of a submission is reported, driven over the wire through
 //! the shared harness in [`super::emulator`].
 //!
-//! The rule under test: **a submission reports a single `QueryString` only when
-//! it submitted a single statement — a batch submitted several, so no record of
-//! a batch carries a `QueryString` of its own, and each submitted text is
-//! reported in the member that holds ONE statement's text: the `QueryString` of
-//! its own `SubStatements` entry (`DescribeStatement`) and its own position in
-//! `QueryStrings` (`ListStatements`), both in submission order.** The members
+//! The rule under test: **a submission's text is reported per RECORD KIND — a
+//! record that carries per-statement records of its own reports no text of its
+//! own, and one that carries none reports the whole text the submission sent.**
+//! So `DescribeStatement` answers a batch with `SubStatements`, each entry
+//! carrying one submitted text in submission order and the record itself no
+//! `QueryString`, while a `ListStatements` entry — `StatementData` models no
+//! per-statement records — reports the submission's whole text as `QueryString`:
+//! for a batch, its statements' texts in submission order concatenated with no
+//! separator, beside the same texts one by one in `QueryStrings`. A single
+//! submission sent one statement, so that text is its `QueryString` in either
+//! record and it carries neither `QueryStrings` nor `SubStatements`. The members
 //! are the modelled ones: `DescribeStatementResponse$QueryString` is "the SQL
 //! statement text" and `SubStatementData$QueryString` is "the SQL statement
-//! text", while `StatementData$QueryStrings` is "one or more SQL statements[,]
-//! each query string in the array corresponds to one of the queries in a batch
-//! query request" (smithy_query query=shape
+//! text", while `StatementData$QueryString` is "the SQL statement" and
+//! `StatementData$QueryStrings` is "one or more SQL statements[,] each query
+//! string in the array corresponds to one of the queries in a batch query
+//! request" (smithy_query query=shape
 //! shape=DescribeStatementResponse,SubStatementData,StatementData).
 //!
 //! The table spans what the rule generalises over: HOW MANY statements the batch
@@ -80,8 +86,9 @@ fn sub_statement_texts(record: &Value) -> Vec<String> {
         .collect()
 }
 
-/// Every row: the batch record carries no `QueryString` at any address, and each
-/// submitted text is reported as its own statement's.
+/// Every row: the batch's own record carries no `QueryString` at any address and
+/// reports each submitted text as its own statement's, while the listing reports
+/// the whole text the batch submitted.
 #[tokio::test]
 async fn a_batch_reports_each_submitted_text_as_its_own_statements() {
     let emulator = Emulator::new();
@@ -150,8 +157,8 @@ async fn a_batch_reports_each_submitted_text_as_its_own_statements() {
             );
         }
 
-        // The listing reports the same submission: no `QueryString`, and the
-        // texts one by one as `QueryStrings`.
+        // The listing reports the same submission: the whole text it sent, and
+        // the texts one by one as `QueryStrings`.
         let page = emulator.ok("ListStatements", &json!({})).await;
         let listed = list(&page, "Statements")
             .into_iter()
@@ -159,9 +166,11 @@ async fn a_batch_reports_each_submitted_text_as_its_own_statements() {
             .unwrap_or_else(|| panic!("case {}: the batch must be listed, got {page}", row.case));
         assert_eq!(
             query_string(&listed),
-            None,
-            "case {}: a listed batch carries no QueryString, got {:?} in {listed}",
+            Some(row.sqls.concat().as_str()),
+            "case {}: expected the listed batch to report the whole text it submitted — its {} \
+             statements in submission order, concatenated — got {:?} in {listed}",
             row.case,
+            row.sqls.len(),
             query_string(&listed)
         );
         assert_eq!(
@@ -170,6 +179,57 @@ async fn a_batch_reports_each_submitted_text_as_its_own_statements() {
             "case {}: expected the listed batch to carry its statements' texts in submission \
              order, got {listed}",
             row.case
+        );
+        assert_eq!(
+            listed["IsBatchStatement"],
+            json!(true),
+            "case {}: the listed submission is a batch query request, got {listed}",
+            row.case
+        );
+    }
+}
+
+/// The ORDER the listing joins a batch's texts in is submission order, not any
+/// other: a batch whose statements differ only in their position reports them
+/// concatenated in the order they were submitted, so a reversed submission of the
+/// same texts reports the reversed join.
+#[tokio::test]
+async fn a_listed_batch_joins_its_texts_in_submission_order() {
+    let emulator = Emulator::new();
+
+    // The same three texts in two orders: the join is the only thing that can
+    // tell the two submissions apart.
+    let orders: [[&str; 3]; 2] = [
+        ["SELECT 1 AS a", "SELECT 2 AS b", "SELECT 3 AS c"],
+        ["SELECT 3 AS c", "SELECT 2 AS b", "SELECT 1 AS a"],
+    ];
+
+    for sqls in orders {
+        let submitted = emulator
+            .batch_and_wait(&json!({
+                "ClusterIdentifier": "my-cluster",
+                "Database": "dev",
+                "DbUser": "awsuser",
+                "Sqls": sqls,
+            }))
+            .await;
+        let id = id_of(&submitted);
+
+        let page = emulator.ok("ListStatements", &json!({})).await;
+        let listed = list(&page, "Statements")
+            .into_iter()
+            .find(|statement| statement["Id"] == json!(id))
+            .unwrap_or_else(|| panic!("case {sqls:?}: the batch must be listed, got {page}"));
+        assert_eq!(
+            query_string(&listed),
+            Some(sqls.concat().as_str()),
+            "case {sqls:?}: expected the texts joined in submission order, got {:?} in {listed}",
+            query_string(&listed)
+        );
+        assert_eq!(
+            listed["QueryStrings"],
+            json!(sqls),
+            "case {sqls:?}: expected QueryStrings in submission order, got {listed}"
         );
     }
 }

@@ -31,6 +31,13 @@
 //! words on the resource that failed, never as the template-format refusal, which no row of
 //! any table here may ever see.
 //!
+//! What that service's own LISTINGS report is the same claim read from the other side: a
+//! listing answers the entities that service holds at that instant and nothing else, so each
+//! entity a stack created is listed while the stack holds it and absent once the stack took it
+//! away, while an entity no stack created stays listed throughout. Those rows differ along how
+//! the stack takes its entities away (a rollback, a delete) and along which collection the
+//! entity was declared in.
+//!
 //! Everything goes over the wire each service speaks through the one router `harness.rs`
 //! builds — the CloudFormation calls over its awsQuery wire, the Network Security Manager
 //! calls over that service's own `restJson1` wire — so what is asserted is what a client that
@@ -162,18 +169,80 @@ async fn get_entity(
     .await
 }
 
+/// One of that service's entity listings: the collection the `List…` is bound to, the member
+/// it carries its entries in, and the member a summary states the declared name in.
+struct Listing {
+    collection: &'static str,
+    items: &'static str,
+    name_member: &'static str,
+}
+
+/// The listings the entities of this suite are reported by.
+static RULES: Listing = Listing {
+    collection: "/rules",
+    items: "rules",
+    name_member: "ruleName",
+};
+static TEMPLATES: Listing = Listing {
+    collection: "/templates",
+    items: "templates",
+    name_member: "templateName",
+};
+static POLICIES: Listing = Listing {
+    collection: "/policies",
+    items: "policies",
+    name_member: "policyName",
+};
+
+/// Every entity that service lists in one collection, following `nextToken` to the end.
+///
+/// Each of those listings is `@paginated` with its entries in a `@required` member, so a
+/// listing of an empty store answers that member as an empty list rather than omitting it,
+/// and carries a `nextToken` only while a further page exists.
+async fn list_entities(router: &MultiServiceRouter, listing: &Listing) -> Vec<Value> {
+    let mut collected: Vec<Value> = Vec::new();
+    let mut next: Option<String> = None;
+    // Generous: a page that continues carries at least one entry, so the walk ends long
+    // before this bound, and a listing that never terminates fails instead of hanging.
+    for _ in 0..64 {
+        let uri = match &next {
+            None => listing.collection.to_string(),
+            Some(token) => format!("{}?nextToken={}", listing.collection, form_encode(token)),
+        };
+        let (status, _, answered) = nsm(router, "GET", &uri, None).await;
+        assert_eq!(
+            status, 200,
+            "listing {uri}: expected HTTP 200, got {status} with {answered}"
+        );
+        let page = answered
+            .get(listing.items)
+            .and_then(Value::as_array)
+            .unwrap_or_else(|| {
+                panic!(
+                    "listing {uri}: {} is required, got {answered}",
+                    listing.items
+                )
+            })
+            .clone();
+        collected.extend(page);
+        match answered.get("nextToken").and_then(Value::as_str) {
+            None => return collected,
+            Some(token) => next = Some(token.to_string()),
+        }
+    }
+    panic!("listing {}: the listing never ended", listing.collection)
+}
+
+/// Whether any entry of `listed` states `name` under the listing's own name member.
+fn names(listed: &[Value], listing: &Listing, name: &str) -> bool {
+    listed
+        .iter()
+        .any(|entry| entry.get(listing.name_member).and_then(Value::as_str) == Some(name))
+}
+
 /// Every policy that service lists for the account.
 async fn list_policies(router: &MultiServiceRouter) -> Vec<Value> {
-    let (status, _, answered) = nsm(router, "GET", "/policies", None).await;
-    assert_eq!(
-        status, 200,
-        "expected HTTP 200 from ListPolicies, got {status} with {answered}"
-    );
-    answered
-        .get("policies")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default()
+    list_entities(router, &POLICIES).await
 }
 
 /// Submit `template` as `stack_name`, carrying the stack's own tag, and answer the
@@ -995,6 +1064,254 @@ async fn an_ambiguous_policy_association_fails_the_resource_with_the_handlers_ow
         assert!(
             list_policies(&router).await.is_empty(),
             "case {case:?}: expected no policy to be left once the resource failed"
+        );
+    }
+}
+
+/// HOW a row's stack takes the entities it created away again.
+#[derive(Debug, Clone, Copy)]
+enum TakenAway {
+    /// A resource the owning service's own handler refuses fails the create, so CloudFormation
+    /// rolls the stack back and removes the entities it had already created.
+    ByRollingBack,
+    /// The stack completes and is then deleted, which deletes what it created.
+    ByDeletingTheStack,
+}
+
+/// One row of the listing table: a stack, the entities it declares, and how they are taken
+/// away.
+struct ListingRow {
+    case: &'static str,
+    stack_name: &'static str,
+    taken: TakenAway,
+    template: String,
+    /// The listing each declared entity is reported by, and the name it was declared under.
+    declared: Vec<(&'static Listing, &'static str)>,
+}
+
+/// Create one rule directly in that service, outside any stack — the row every listing must
+/// keep reporting whatever a stack does, so an answer that reports nothing cannot pass.
+async fn create_a_rule(router: &MultiServiceRouter, case: &str, name: &str) -> Value {
+    let (status, _, created) = nsm(
+        router,
+        "POST",
+        RULES.collection,
+        Some(&json!({
+            "ruleName": name,
+            "firewallType": WAF,
+            "ruleType": CONFIGURATION,
+            "configuration": waf_configuration(),
+        })),
+    )
+    .await;
+    assert_eq!(
+        status, 201,
+        "case {case:?}: expected HTTP 201 from CreateRule, got {status} with {created}"
+    );
+    created
+}
+
+/// Wait until `listing` no longer reports an entity named `name`, and answer the listing it
+/// settled on.
+///
+/// Waits for the CONDITION under the harness's own generous deadline, so what decides the case
+/// is the listing's content and never how fast the host ran.
+async fn settle_the_absence(
+    router: &MultiServiceRouter,
+    case: &str,
+    listing: &Listing,
+    name: &str,
+) -> Vec<Value> {
+    let deadline = std::time::Instant::now() + SETTLE_DEADLINE;
+    loop {
+        let listed = list_entities(router, listing).await;
+        if !names(&listed, listing, name) {
+            return listed;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "case {case:?}: {} still reports {name:?} after the deadline: {listed:?}",
+            listing.collection
+        );
+        tokio::time::sleep(SETTLE_POLL_INTERVAL).await;
+    }
+}
+
+/// A listing REPORTS the owning service's own store: it answers the entities that service holds
+/// at that instant and nothing else, so a client can reconcile a stack against the service by
+/// reading it.
+///
+/// So each entity a stack created is listed while the stack holds it, and is absent from the
+/// listing once the stack took it away — whether a failed resource rolled the create back or
+/// the completed stack was deleted — while an entity no stack created stays listed throughout.
+///
+/// The rows differ along HOW the stack takes its entities away (a rollback, a delete) and along
+/// WHICH of that service's collections the stack declared an entity in.
+#[tokio::test]
+async fn the_listings_report_only_the_entities_the_owning_service_still_holds() {
+    let rows = vec![
+        ListingRow {
+            case: "a create rolled back by the policy handler's own refusal",
+            stack_name: "nsm-listing-rolled-back",
+            taken: TakenAway::ByRollingBack,
+            // The rule and the template are created before the policy — whose association
+            // entry names BOTH ARNs, which its handler refuses — so the rollback has entities
+            // of two collections to take away.
+            template: json!({
+                "Resources": {
+                    "Rule": {
+                        "Type": RULE,
+                        "Properties": {
+                            "RuleName": "nsm-listing-rolled-back-rule",
+                            "FirewallType": WAF,
+                            "RuleType": CONFIGURATION,
+                            "Configuration": waf_configuration(),
+                        }
+                    },
+                    "Template": {
+                        "Type": TEMPLATE,
+                        "Properties": {
+                            "TemplateName": "nsm-listing-rolled-back-template",
+                            "FirewallType": WAF,
+                            "AssociatedRuleList": [
+                                {"RuleArn": {"Fn::GetAtt": ["Rule", "RuleArn"]}}
+                            ],
+                        }
+                    },
+                    "Policy": {
+                        "Type": POLICY,
+                        "Properties": {
+                            "PolicyName": "nsm-listing-rolled-back-policy",
+                            "FirewallType": WAF,
+                            "Priority": 1000,
+                            "AssociatedTemplateAndRuleList": [{
+                                "TemplateArn": {"Fn::GetAtt": ["Template", "TemplateArn"]},
+                                "RuleArn": {"Fn::GetAtt": ["Rule", "RuleArn"]},
+                            }],
+                            "PolicyConfiguration": policy_configuration(),
+                        }
+                    }
+                }
+            })
+            .to_string(),
+            declared: vec![
+                (&RULES, "nsm-listing-rolled-back-rule"),
+                (&TEMPLATES, "nsm-listing-rolled-back-template"),
+                (&POLICIES, "nsm-listing-rolled-back-policy"),
+            ],
+        },
+        ListingRow {
+            case: "a completed stack that is then deleted",
+            stack_name: "nsm-listing-deleted",
+            taken: TakenAway::ByDeletingTheStack,
+            template: json!({
+                "Resources": {
+                    "Rule": {
+                        "Type": RULE,
+                        "Properties": {
+                            "RuleName": "nsm-listing-deleted-rule",
+                            "FirewallType": WAF,
+                            "RuleType": INSPECTION,
+                            "Configuration": waf_configuration(),
+                        }
+                    },
+                    "Template": {
+                        "Type": TEMPLATE,
+                        "Properties": {
+                            "TemplateName": "nsm-listing-deleted-template",
+                            "FirewallType": WAF,
+                            "AssociatedRuleList": [
+                                {"RuleArn": {"Fn::GetAtt": ["Rule", "RuleArn"]}}
+                            ],
+                        }
+                    }
+                }
+            })
+            .to_string(),
+            declared: vec![
+                (&RULES, "nsm-listing-deleted-rule"),
+                (&TEMPLATES, "nsm-listing-deleted-template"),
+            ],
+        },
+    ];
+
+    // The rule no stack created, which every listing of the rules must keep reporting.
+    const UNMANAGED_RULE: &str = "nsm-listing-unmanaged-rule";
+
+    for row in rows {
+        let case = row.case;
+        let router = router();
+        let unmanaged = create_a_rule(&router, case, UNMANAGED_RULE).await;
+
+        match row.taken {
+            TakenAway::ByRollingBack => {
+                submitted(&router, case, row.stack_name, &row.template).await;
+                let reached = settled_stack_status(case, &router, REGION, row.stack_name).await;
+                assert_eq!(
+                    reached, "ROLLBACK_COMPLETE",
+                    "case {case:?}: expected the refused policy to roll the create back, got \
+                     {reached} with failure reasons {:?}",
+                    stack_event_reasons(&router, REGION, row.stack_name).await
+                );
+            }
+            TakenAway::ByDeletingTheStack => {
+                let described = deployed(&router, case, row.stack_name, &row.template).await;
+                assert!(
+                    described.contains("<StackStatus>CREATE_COMPLETE</StackStatus>"),
+                    "case {case:?}: expected the deploy to complete, got {described}"
+                );
+                // While the stack holds them, each entity it created IS what the listing
+                // reports — the listing is the store, so what a create persisted is in it.
+                for (listing, name) in &row.declared {
+                    let listed = list_entities(&router, listing).await;
+                    assert!(
+                        names(&listed, listing, name),
+                        "case {case:?}: expected {} to report the created {name:?}, got \
+                         {listed:?}",
+                        listing.collection
+                    );
+                }
+                let (status, deleted) =
+                    call(&router, "DeleteStack", &[member("StackName", row.stack_name)]).await;
+                assert_eq!(
+                    status, 200,
+                    "case {case:?}: expected HTTP 200 from DeleteStack, got {status} with \
+                     {deleted}"
+                );
+            }
+        }
+
+        // Once the stack has taken its entities away, no listing reports one of them any
+        // more — which is how a client confirms a rolled-back or deleted stack left no orphan
+        // behind.
+        for (listing, name) in &row.declared {
+            let settled = settle_the_absence(&router, case, listing, name).await;
+            assert!(
+                !names(&settled, listing, name),
+                "case {case:?}: expected {} to report no {name:?}, got {settled:?}",
+                listing.collection
+            );
+        }
+
+        // The rule no stack created is untouched by any of that: a listing answers the store,
+        // so it never answers an empty list for a store that holds something.
+        let rules = list_entities(&router, &RULES).await;
+        assert!(
+            names(&rules, &RULES, UNMANAGED_RULE),
+            "case {case:?}: expected the rules listing to keep reporting {UNMANAGED_RULE:?}, \
+             got {rules:?}"
+        );
+        assert_eq!(
+            rules.len(),
+            1,
+            "case {case:?}: expected the one rule no stack created to be all that is left, got \
+             {rules:?}"
+        );
+        assert_eq!(
+            rules[0].get("ruleId"),
+            unmanaged.get("ruleId"),
+            "case {case:?}: expected the listed rule to be the created one, got {:?}",
+            rules[0]
         );
     }
 }

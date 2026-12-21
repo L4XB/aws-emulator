@@ -774,10 +774,14 @@ async fn an_unknown_cluster_is_refused_naming_the_requested_identifier() {
         for (operation, body) in cluster_readers(&identifier) {
             let case = format!("{case}/{operation}");
             let (status, refused) = emulator.call_in(region, operation, &body).await;
-            let expected = if identifier.starts_with("arn:") {
-                "ClusterNotExistsException: Specified cluster not found".to_string()
-            } else {
+            let expected = if !identifier.starts_with("arn:") {
                 format!("Cluster with name {identifier} not found")
+            } else if operation == "ListClusterNodes" {
+                // The listing's subject is the node inventory, so its refusal states the
+                // condition alone.
+                "Specified cluster not found".to_string()
+            } else {
+                "ClusterNotExistsException: Specified cluster not found".to_string()
             };
             assert_refusal(&case, status, &refused, "ResourceNotFound", &expected);
             assert!(

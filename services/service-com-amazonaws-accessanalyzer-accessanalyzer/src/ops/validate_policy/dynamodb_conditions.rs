@@ -1,15 +1,16 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The policy checks over DynamoDB's attribute-level condition keys.
+//! The policy checks over DynamoDB's own condition keys.
 //!
 //! A condition key narrows a request only where that request CARRIES a value for the key,
 //! and only to the values the key can hold — so a statement is read against the ACTIONS it
 //! names, not on its own. These checks are that reading for the condition keys DynamoDB's
-//! fine-grained access control defines over an item's attributes: `dynamodb:Attributes`
-//! (the attribute names a call touches), `dynamodb:Select` (which attributes a READ asks
-//! for) and `dynamodb:ReturnValues` (what a WRITE hands back).
+//! fine-grained access control defines: `dynamodb:Attributes` (the attribute names a call
+//! touches), `dynamodb:Select` (which attributes a READ asks for), `dynamodb:ReturnValues`
+//! (what a WRITE hands back), `dynamodb:ReturnConsumedCapacity` (the capacity report a call
+//! asks for) and `dynamodb:LeadingKeys` (the partitions a call addresses).
 //!
-//! Four checks, each decided from [`FINE_GRAINED_ACTIONS`] and the statement's own text:
+//! Five checks, each decided from [`FINE_GRAINED_ACTIONS`] and the statement's own text:
 //!
 //! * a key tested against a value OUTSIDE the set it can hold matches no request at all,
 //!   so the statement is dead — reported as an `ERROR`;
@@ -17,19 +18,22 @@
 //!   — a `WARNING`;
 //! * an attribute list written about an action that replaces the WHOLE item cannot narrow
 //!   what that action touches — a `WARNING`;
+//! * a GRANT of an action that reads every partition, beside a restriction on the leading
+//!   keys, reaches every item the condition meant to keep out — a `WARNING`;
 //! * a GRANT that restricts the attributes without bounding what the operation RETURNS
 //!   hands back attributes outside the list — a `SECURITY_WARNING`.
 //!
 //! What these checks deliberately do NOT cover, so that silence here is not read as a
-//! pass: the other DynamoDB condition keys (`dynamodb:LeadingKeys`,
-//! `dynamodb:EnclosingOperation`, `dynamodb:FullTableScan`, the `Return*` keys that are
-//! not about attributes) draw no finding, and no check decides whether the attribute NAMES
-//! a statement lists exist in a table — a policy is validated without reading any table.
+//! pass: the other DynamoDB condition keys (`dynamodb:EnclosingOperation`,
+//! `dynamodb:FullTableScan`, the `Return*` keys that are not about attributes or capacity)
+//! draw no finding, and no check decides whether the attribute NAMES a statement lists
+//! exist in a table — a policy is validated without reading any table.
 //!
 //! The table below is the same reading of DynamoDB's fine-grained access control that this
 //! emulator's own DynamoDB data plane publishes its request context from (see that crate's
 //! `state::authorization`): a read states the selection it asks for and the attributes it
-//! projects, a write states the attributes it stores and asks for no selection.
+//! projects, a write states the attributes it stores and asks for no selection, and every
+//! call that addresses items by their key states the partition it addresses.
 
 use super::*;
 
@@ -38,6 +42,11 @@ use crate::ops::check_no_new_access::policy::Operator;
 /// The condition key whose values are the top-level attribute names a DynamoDB call
 /// touches — what a statement restricting access to some of an item's attributes tests.
 const ATTRIBUTES_KEY: &str = "dynamodb:Attributes";
+
+/// The condition key whose values are the partition-key values a DynamoDB call addresses —
+/// what a statement restricting access to one tenant's items tests. An action that reads
+/// every partition carries no value for it.
+const LEADING_KEYS_KEY: &str = "dynamodb:LeadingKeys";
 
 // ---------------------------------------------------------------------------
 // The issue codes these checks report, each named after the check that reports it.
@@ -56,6 +65,14 @@ const DYNAMODB_WRONG_CONDITION_FOR_ACTION: &str = "DYNAMODB_WRONG_CONDITION_FOR_
 /// attribute list cannot narrow.
 const DYNAMODB_REPLACE_OPERATION_WITH_ATTRIBUTES: &str =
     "DYNAMODB_REPLACE_OPERATION_WITH_ATTRIBUTES";
+/// `dynamodb:ReturnConsumedCapacity` is compared against something that is not one of the
+/// two values the condition key takes, reported under its own code for the same reason as
+/// the two above: the finding names the key whose value list the value is outside of.
+const DYNAMODB_INVALID_RETURN_CONSUMED_CAPACITY: &str =
+    "DYNAMODB_INVALID_RETURN_CONSUMED_CAPACITY";
+/// An action that reads every partition of the table is granted beside a
+/// `dynamodb:LeadingKeys` restriction, which does not bound it.
+const DYNAMODB_SCAN_BYPASSES_LEADING_KEYS: &str = "DYNAMODB_SCAN_BYPASSES_LEADING_KEYS";
 /// An attribute-restricted READ grant leaves `dynamodb:Select` unrestricted, so the read
 /// may still ask for the whole item.
 const DYNAMODB_ATTRIBUTES_WITHOUT_SELECT: &str = "DYNAMODB_ATTRIBUTES_WITHOUT_SELECT";
@@ -70,7 +87,9 @@ const DYNAMODB_ATTRIBUTES_WITHOUT_RETURN_VALUES: &str = "DYNAMODB_ATTRIBUTES_WIT
 /// operation the condition keys it supports: a read states the selection it asks for
 /// (`Select`) and the attributes it projects (`Attributes`), a single-item write states the
 /// attributes it stores (`Attributes`) and what it hands back (`ReturnValues`), and a batch
-/// write states its attributes but has no `ReturnValues` member at all.
+/// write states its attributes but has no `ReturnValues` member at all. Every one of them
+/// addresses the items it touches by their key — so it states the partition it addresses
+/// (`LeadingKeys`) — except the scan, which reads the whole table.
 #[derive(Debug)]
 struct FineGrainedAction {
     /// The IAM action, `dynamodb:` prefix included.
@@ -81,6 +100,10 @@ struct FineGrainedAction {
     attributes: bool,
     /// Whether the request carries `dynamodb:ReturnValues`.
     return_values: bool,
+    /// Whether the request carries `dynamodb:LeadingKeys`: a call that addresses items by
+    /// their key states the partition-key values it addresses, and a call that reads every
+    /// partition states none, so no leading-keys condition bounds it.
+    leading_keys: bool,
     /// Whether the action writes the WHOLE item, so an attribute list cannot narrow what
     /// it touches: a put replaces the item it stores, attributes outside the list
     /// included. An update, which writes only the attributes its expression names, does
@@ -95,6 +118,7 @@ const FINE_GRAINED_ACTIONS: &[FineGrainedAction] = &[
         select: true,
         attributes: true,
         return_values: false,
+        leading_keys: true,
         replaces_item: false,
     },
     FineGrainedAction {
@@ -102,6 +126,7 @@ const FINE_GRAINED_ACTIONS: &[FineGrainedAction] = &[
         select: false,
         attributes: true,
         return_values: false,
+        leading_keys: true,
         replaces_item: true,
     },
     FineGrainedAction {
@@ -114,6 +139,7 @@ const FINE_GRAINED_ACTIONS: &[FineGrainedAction] = &[
         select: false,
         attributes: true,
         return_values: true,
+        leading_keys: true,
         replaces_item: false,
     },
     FineGrainedAction {
@@ -121,6 +147,7 @@ const FINE_GRAINED_ACTIONS: &[FineGrainedAction] = &[
         select: true,
         attributes: true,
         return_values: false,
+        leading_keys: true,
         replaces_item: false,
     },
     FineGrainedAction {
@@ -128,6 +155,7 @@ const FINE_GRAINED_ACTIONS: &[FineGrainedAction] = &[
         select: false,
         attributes: true,
         return_values: true,
+        leading_keys: true,
         replaces_item: true,
     },
     FineGrainedAction {
@@ -135,13 +163,17 @@ const FINE_GRAINED_ACTIONS: &[FineGrainedAction] = &[
         select: true,
         attributes: true,
         return_values: false,
+        leading_keys: true,
         replaces_item: false,
     },
     FineGrainedAction {
+        // A scan reads every item of the table rather than addressing a partition, so its
+        // request carries no leading keys at all and no condition on them bounds it.
         action: "dynamodb:Scan",
         select: true,
         attributes: true,
         return_values: false,
+        leading_keys: false,
         replaces_item: false,
     },
     FineGrainedAction {
@@ -149,13 +181,87 @@ const FINE_GRAINED_ACTIONS: &[FineGrainedAction] = &[
         select: false,
         attributes: true,
         return_values: true,
+        leading_keys: true,
         replaces_item: false,
     },
 ];
 
+/// One DynamoDB condition key whose values are an ENUM the service defines, with the
+/// values it can hold and the check that reports one outside them.
+///
+/// A key compared against a value it cannot hold matches no request at all, whichever key
+/// it is — so the keys are read from one table and the finding is one sentence, with the
+/// key and its value set filled in.
+#[derive(Debug)]
+struct EnumeratedKey {
+    /// The condition key's name.
+    key: &'static str,
+    /// The values it can hold, in the order the API declares them.
+    values: &'static [&'static str],
+    /// The check reporting a value outside that set.
+    invalid_value_code: &'static str,
+}
+
+/// The values `dynamodb:Select` can hold, from DynamoDB's own `Select` enum: the selection
+/// a read asks for.
+const SELECT_VALUES: &[&str] = &[
+    "ALL_ATTRIBUTES",
+    "ALL_PROJECTED_ATTRIBUTES",
+    "SPECIFIC_ATTRIBUTES",
+    "COUNT",
+];
+
+/// The values `dynamodb:ReturnValues` can hold, from DynamoDB's own `ReturnValue` enum:
+/// what a write hands back.
+const RETURN_VALUES_VALUES: &[&str] = &[
+    "NONE",
+    "ALL_OLD",
+    "UPDATED_OLD",
+    "ALL_NEW",
+    "UPDATED_NEW",
+];
+
+/// The values `dynamodb:ReturnConsumedCapacity` can hold, from DynamoDB's documentation of
+/// the condition key: the two the key takes. The API member of the same name also accepts
+/// the per-index detail, which the CONDITION key does not, so a statement naming it there
+/// matches no request.
+const RETURN_CONSUMED_CAPACITY_VALUES: &[&str] = &["TOTAL", "NONE"];
+
+/// What the scan check tells the author: ONE fixed sentence pair — the action does not
+/// carry the key the condition beside it tests, so the condition does not bound what the
+/// grant reads, and the action that does carry it is the one to write instead.
+const SCAN_ADVICE: &str = "The dynamodb:Scan action does not support the dynamodb:LeadingKeys condition key, so this statement allows access to every item in the table. Use dynamodb:Query with dynamodb:LeadingKeys to limit access to the items in a partition.";
+
+/// The condition keys whose values these checks read against the set the service defines.
+const ENUMERATED_KEYS: &[EnumeratedKey] = &[
+    EnumeratedKey {
+        key: "dynamodb:Select",
+        values: SELECT_VALUES,
+        invalid_value_code: DYNAMODB_INVALID_SELECT_VALUE,
+    },
+    EnumeratedKey {
+        key: "dynamodb:ReturnValues",
+        values: RETURN_VALUES_VALUES,
+        invalid_value_code: DYNAMODB_INVALID_RETURN_VALUES_VALUE,
+    },
+    EnumeratedKey {
+        key: "dynamodb:ReturnConsumedCapacity",
+        values: RETURN_CONSUMED_CAPACITY_VALUES,
+        invalid_value_code: DYNAMODB_INVALID_RETURN_CONSUMED_CAPACITY,
+    },
+];
+
+/// Whether a condition key is one these checks read: the attribute key, the leading-keys
+/// key, or one of the enumerated ones.
+fn is_checked_key(name: &str) -> bool {
+    [ATTRIBUTES_KEY, LEADING_KEYS_KEY]
+        .into_iter()
+        .chain(ENUMERATED_KEYS.iter().map(|enumerated| enumerated.key))
+        .any(|known| name.eq_ignore_ascii_case(known))
+}
+
 /// The two condition keys that bound WHAT a call hands back: one for the reads, one for the
-/// writes. They are the keys an attribute restriction has to be paired with, and the keys
-/// whose values are an enum.
+/// writes. They are the keys an attribute restriction has to be paired with.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ProjectionKey {
     /// `dynamodb:Select`: which attributes a READ asks for.
@@ -176,40 +282,11 @@ impl ProjectionKey {
         }
     }
 
-    /// The values the key can hold, in the order the API enum that supplies them declares
-    /// them: DynamoDB's own `Select` enum for the selection a read asks for, and its
-    /// `ReturnValue` enum for what a write hands back.
-    fn values(self) -> &'static [&'static str] {
-        match self {
-            Self::Select => &[
-                "ALL_ATTRIBUTES",
-                "ALL_PROJECTED_ATTRIBUTES",
-                "SPECIFIC_ATTRIBUTES",
-                "COUNT",
-            ],
-            Self::ReturnValues => &[
-                "NONE",
-                "ALL_OLD",
-                "UPDATED_OLD",
-                "ALL_NEW",
-                "UPDATED_NEW",
-            ],
-        }
-    }
-
     /// Whether `action`'s request carries this key.
     fn carried_by(self, action: &FineGrainedAction) -> bool {
         match self {
             Self::Select => action.select,
             Self::ReturnValues => action.return_values,
-        }
-    }
-
-    /// The check reporting a value outside [`ProjectionKey::values`].
-    fn invalid_value_code(self) -> &'static str {
-        match self {
-            Self::Select => DYNAMODB_INVALID_SELECT_VALUE,
-            Self::ReturnValues => DYNAMODB_INVALID_RETURN_VALUES_VALUE,
         }
     }
 
@@ -258,15 +335,6 @@ impl ProjectionKey {
     }
 }
 
-/// A condition operator, parsed by the crate's own policy engine
-/// ([`crate::ops::check_no_new_access::policy::parse_operator`]) rather than by a second
-/// list of operator names here: the comparison it performs, whether it is negated and
-/// whether it carries the `IfExists` suffix. The set qualifier is removed first, which that
-/// engine does not model.
-fn parsed_operator(operator: &str) -> Option<(Operator, bool, bool)> {
-    crate::ops::check_no_new_access::policy::parse_operator(condition_operator(operator))
-}
-
 /// Whether the operator compares the key against the VALUES the clause lists, as opposed
 /// to reading whether the key is present at all: only a string comparison can name a value
 /// outside the key's set. The comparison ITSELF is the policy engine's
@@ -291,15 +359,13 @@ fn bounds_the_key(operator: &str, value: &JsonValue<'_>) -> bool {
     !negated && !matches!(operator, Operator::Null) && narrows_the_value(value)
 }
 
-/// A list of values as a sentence names them: `a`, `a or b`, `a, b, or c`.
-fn or_list(values: &[&str]) -> String {
-    let Some((last, head)) = values.split_last() else {
-        return String::new();
-    };
-    match head {
-        [] => (*last).to_string(),
-        [only] => format!("{only} or {last}"),
-        _ => format!("{}, or {last}", head.join(", ")),
+/// How the invalid-value sentence names the values a key can hold: a pair of them reads
+/// "either A or B", a longer set "one of A, B, or C". One formatter for every enumerated
+/// key, so the sentence is the same one whichever key it is about.
+fn allowed_values(values: &[&str]) -> String {
+    match values {
+        [first, second] => format!("either {first} or {second}"),
+        _ => format!("one of {}", or_list(values)),
     }
 }
 
@@ -392,15 +458,14 @@ fn named_actions(entry: &Entry) -> Vec<&'static FineGrainedAction> {
 }
 
 impl Linter<'_> {
-    /// Every check over the DynamoDB attribute-level condition keys, for one statement.
+    /// Every check over the DynamoDB condition keys, for one statement.
     pub(super) fn lint_dynamodb_conditions(
         &mut self,
-        statement: &JsonObject<'_>,
-        path: &[PathElement],
+        clauses: &[Clause<'_>],
         effect: Option<&str>,
         actions: &[Entry],
     ) {
-        let tests = self.dynamodb_condition_tests(statement, path);
+        let tests = self.dynamodb_condition_tests(clauses);
         if tests.is_empty() {
             return;
         }
@@ -408,56 +473,31 @@ impl Linter<'_> {
         self.lint_dynamodb_condition_actions(&tests, actions);
         self.lint_dynamodb_replace_with_attributes(&tests, actions);
         self.lint_dynamodb_attribute_pairing(&tests, actions, effect);
+        self.lint_dynamodb_scan_with_leading_keys(&tests, actions, effect);
     }
 
     /// The statement's condition clauses over the keys these checks are about, each with
     /// its location and the values it lists.
     ///
-    /// Only the DynamoDB keys the checks read are collected, so a statement conditioned on
-    /// anything else costs one pass over its `Condition` and nothing more. The walk is
-    /// held to the same budget as every other loop over the document.
-    fn dynamodb_condition_tests(
-        &mut self,
-        statement: &JsonObject<'_>,
-        path: &[PathElement],
-    ) -> Vec<ConditionTest> {
-        let Some(property) = element(statement, "Condition") else {
-            return Vec::new();
-        };
-        let JsonValue::Object(condition) = &property.value else {
-            return Vec::new();
-        };
-        let doc = self.doc;
-        let condition_path = child(path, key("Condition"));
+    /// Only the DynamoDB keys the checks read are kept, so a statement conditioned on
+    /// anything else costs one pass over the clauses the linter already walked and nothing
+    /// more. The walk is held to the same budget as every other loop over the document.
+    fn dynamodb_condition_tests(&mut self, clauses: &[Clause<'_>]) -> Vec<ConditionTest> {
         let mut tests = Vec::new();
-        for operator in &condition.properties {
+        for clause in clauses {
             if !self.keep_going() {
                 break;
             }
-            let JsonValue::Object(keys) = &operator.value else {
+            if !is_checked_key(clause.key) {
                 continue;
-            };
-            let operator_path = child(&condition_path, key(operator.name.as_str()));
-            for clause in &keys.properties {
-                if !self.keep_going() {
-                    break;
-                }
-                let name = clause.name.as_str();
-                let checked = std::iter::once(ATTRIBUTES_KEY)
-                    .chain(ProjectionKey::ALL.iter().map(|pair| pair.key()))
-                    .any(|known| name.eq_ignore_ascii_case(known));
-                if !checked {
-                    continue;
-                }
-                let clause_path = child(&operator_path, key(name));
-                tests.push(ConditionTest {
-                    key: name.to_string(),
-                    operator: operator.name.as_str().to_string(),
-                    location: doc.location(clause_path.clone(), clause.range()),
-                    values: self.listed_values(&clause.value, &clause_path),
-                    bounds: bounds_the_key(operator.name.as_str(), &clause.value),
-                });
             }
+            tests.push(ConditionTest {
+                key: clause.key.to_string(),
+                operator: clause.operator.to_string(),
+                location: clause.location.clone(),
+                values: self.listed_values(clause.value, &clause.path),
+                bounds: bounds_the_key(clause.operator, clause.value),
+            });
         }
         tests
     }
@@ -497,10 +537,9 @@ impl Linter<'_> {
             if !self.keep_going() {
                 return;
             }
-            let Some(pair) = ProjectionKey::ALL
+            let Some(enumerated) = ENUMERATED_KEYS
                 .iter()
-                .find(|pair| test.tests(pair.key()))
-                .copied()
+                .find(|enumerated| test.tests(enumerated.key))
             else {
                 continue;
             };
@@ -520,8 +559,8 @@ impl Linter<'_> {
                 // value, which is not one the key can hold, so no request can carry it —
                 // naming it in an allow list admits nothing and naming it in a deny list
                 // excludes nothing. The typo is the defect either way.
-                if pair
-                    .values()
+                if enumerated
+                    .values
                     .iter()
                     .any(|known| operator.satisfied_by(&listed.value, known))
                 {
@@ -529,12 +568,12 @@ impl Linter<'_> {
                 }
                 self.flag(
                     FINDING_TYPE_ERROR,
-                    pair.invalid_value_code(),
+                    enumerated.invalid_value_code,
                     format!(
-                        "The value for {} is not valid. Update {} to one of {}.",
-                        pair.key(),
+                        "The value for {} is not valid. Update {} to {}.",
+                        enumerated.key,
                         listed.value,
-                        or_list(pair.values())
+                        allowed_values(enumerated.values)
                     ),
                     vec![listed.location.clone()],
                 );
@@ -672,6 +711,46 @@ impl Linter<'_> {
                 pair.pairing_code(),
                 pair.pairing_details(),
                 locations,
+            );
+        }
+    }
+
+    /// A GRANT of an action that reads every partition, beside a restriction on the
+    /// partitions the statement means to allow: the action's request carries no leading
+    /// keys, so the condition does not bound it and the grant reaches every item.
+    fn lint_dynamodb_scan_with_leading_keys(
+        &mut self,
+        tests: &[ConditionTest],
+        actions: &[Entry],
+        effect: Option<&str>,
+    ) {
+        let doc = self.doc;
+        if effect != Some(EFFECT_ALLOW) {
+            // Only a grant can reach further than the condition beside it suggests; a deny
+            // whose condition does not apply is the other check's subject.
+            return;
+        }
+        let Some(test) = restriction(tests, LEADING_KEYS_KEY) else {
+            return;
+        };
+        for action in actions {
+            if !self.keep_going() {
+                return;
+            }
+            if !named_actions(action)
+                .iter()
+                .any(|named| !named.leading_keys)
+            {
+                continue;
+            }
+            self.flag(
+                FINDING_TYPE_WARNING,
+                DYNAMODB_SCAN_BYPASSES_LEADING_KEYS,
+                SCAN_ADVICE.to_string(),
+                vec![
+                    test.location.clone(),
+                    doc.location(action.path.clone(), action.range),
+                ],
             );
         }
     }

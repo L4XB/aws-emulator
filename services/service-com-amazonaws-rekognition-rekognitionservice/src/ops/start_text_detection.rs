@@ -222,11 +222,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 client_request_token: input.client_request_token.as_deref(),
                 job_tag: input.job_tag.as_deref(),
                 notification_channel: input.notification_channel.as_ref(),
-                // Which words a frame shows, and which lines they belong to, is the reading of
-                // the text-detection MODEL — which is why a reported detection carries the
-                // version of the model that read it — and no such model runs in this process,
-                // so what the start measures off the media is its own properties.
-                measurement: crate::state::video_media::Measurement::Properties,
+                // Which words a frame shows, and which lines they belong to, is READ off the
+                // pictures of the media: this analysis measures the text its sampled frames
+                // carry, with the criteria a word must meet and the areas of the frame the
+                // start asked for applied to that reading.
+                measurement: crate::state::video_media::Measurement::Text {
+                    word_filter: input
+                        .filters
+                        .as_ref()
+                        .and_then(|filters| filters.word_filter.clone()),
+                    regions: input
+                        .filters
+                        .as_ref()
+                        .and_then(|filters| filters.regions_of_interest.clone()),
+                },
                 parameters: analysis_parameters(&input),
             },
         )
@@ -256,9 +265,9 @@ const REGIONS_OF_INTEREST_MEMBER: &str = "Filters.RegionsOfInterest";
 /// They are what the job records beyond the video, the channel and the tag, and together with
 /// those they are also "the other input parameters" a reused `ClientRequestToken` is compared
 /// against. A member the request left out is stated as absent rather than as the value the
-/// analysis would apply for it: the documented floor of 80 percent a word filter that states
-/// none leaves the words at is a property of the ANALYSIS, which nothing in this process runs,
-/// so recording it would report a request the caller did not make.
+/// analysis applies for it: what the caller asked for is what the record is of, and the
+/// documented floor of 80 percent a word filter that states none leaves the words at is the
+/// analysis's own default rather than a request the caller made.
 fn analysis_parameters(
     input: &StartTextDetectionInput,
 ) -> Vec<crate::state::video_analysis::StatedMember> {

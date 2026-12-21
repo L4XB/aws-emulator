@@ -11,7 +11,9 @@
 //!
 //! * a worker is given work only from a queue its own fleet is associated with, through an
 //!   association that is scheduling (`QueueFleetAssociationStatus=ACTIVE`): the association
-//!   is what puts a queue's work on a fleet;
+//!   is what puts a queue's work on a fleet, and the queue hands work over exactly while it
+//!   reads `SCHEDULING` — a queue whose `defaultBudgetAction` stops scheduling while no
+//!   budget of its farm tracks it withholds its jobs until a budget does;
 //! * among those queues' jobs, the one scheduled first is the highest priority, and the
 //!   oldest of equal priority — `CreateJob` documents `priority` as "the highest priority
 //!   (first scheduled) is 100. When two jobs have the same priority, the oldest job is
@@ -57,7 +59,8 @@ use super::{
     ENVIRONMENT_SCOPE_STEP, QUEUE_FLEET_ASSOCIATION_STATUS_ACTIVE,
     SESSION_ACTION_STATUS_RUNNING, TASK_RUN_STATUS_ASSIGNED,
     TASK_RUN_STATUS_CANCELED, TASK_RUN_STATUS_FAILED, TASK_RUN_STATUS_READY,
-    TASK_RUN_STATUS_RUNNING, TASK_RUN_STATUS_SUCCEEDED, WORKER_STATUS_IDLE,
+    TASK_RUN_STATUS_RUNNING, TASK_RUN_STATUS_SUCCEEDED, QUEUE_STATUS_SCHEDULING,
+    WORKER_STATUS_IDLE,
     WORKER_STATUS_RUNNING, WORKER_STATUS_STARTED, WORKER_STATUS_STOPPED,
 };
 use crate::ops::types::{AssignedSession, TaskParameterValue, UpdatedSessionActionInfo};
@@ -183,11 +186,14 @@ impl ComAmazonawsDeadlineDeadlineState {
 
         // Materialise what the clock already owed the resources this schedule reads: the
         // associations that have finished draining, and the jobs whose creation or
-        // reconciliation has come due.
-        let scheduling_queues = self.scheduling_queues(farm_id, fleet_id);
-        for queue_id in &scheduling_queues {
+        // reconciliation has come due. The work is then placed out of the queues that are
+        // handing it over, which is not every associated queue: one whose scheduling is
+        // blocked keeps its jobs ([`ComAmazonawsDeadlineDeadlineState::unblocked_queues`]).
+        let associated_queues = self.scheduling_queues(farm_id, fleet_id);
+        for queue_id in &associated_queues {
             self.settle_jobs(farm_id, queue_id);
         }
+        let scheduling_queues = self.unblocked_queues(farm_id, &associated_queues);
 
         self.settle_worker_sessions(farm_id, worker_id);
         if !stopping {
@@ -251,6 +257,30 @@ impl ComAmazonawsDeadlineDeadlineState {
         }
         queues.sort();
         queues
+    }
+
+    /// The queues of `associated` that are handing their work over right now.
+    ///
+    /// A queue hands work over exactly while it READS as scheduling
+    /// ([`super::Queue::reported_status`]): an association is what puts the queue's work on
+    /// the fleet, and a queue whose `defaultBudgetAction` stops scheduling while no budget of
+    /// its farm tracks it withholds its jobs until a budget does — which is the whole of what
+    /// `SCHEDULING_BLOCKED` says about the queue. Its jobs are left exactly where they are, so
+    /// the queue hands them over once it reads as scheduling again.
+    fn unblocked_queues(&self, farm_id: &str, associated: &[String]) -> Vec<String> {
+        let Some(farm) = self.farms.get(farm_id) else {
+            return Vec::new();
+        };
+        associated
+            .iter()
+            .filter(|queue_id| {
+                farm.queues.get(*queue_id).is_some_and(|queue| {
+                    let (status, _) = farm.reported_queue_status(queue);
+                    status == QUEUE_STATUS_SCHEDULING
+                })
+            })
+            .cloned()
+            .collect()
     }
 
     /// Every session of `worker_id` under `farm_id`, wherever it hangs.

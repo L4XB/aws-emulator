@@ -1006,6 +1006,16 @@ impl ComAmazonawsEksAwswesleyfrontendState {
             if let Some(cluster) = self.clusters.get_mut(&(key.0.clone(), key.1.clone())) {
                 cluster.bootstrapped_addons.remove(&key.2);
             }
+            // And the workloads that install applied go with it
+            // ([`Self::remove_addon_software`]).
+            self.remove_addon_software(key);
+        } else {
+            // "Specifying this option preserves the add-on software on your cluster
+            // but Amazon EKS stops managing any settings for the add-on"
+            // (`DeleteAddonRequest$preserve`): what the install applied in the
+            // cluster stays there, running what it was configured with, with nothing
+            // reconciling or removing it ([`Self::preserve_addon_software`]).
+            self.preserve_addon_software(key, at);
         }
         let pending = self.addons.get_mut(key)?.pending_update.take();
         if let Some(pending) = pending {
@@ -1027,6 +1037,48 @@ impl ComAmazonawsEksAwswesleyfrontendState {
         record.removed_at = Some(at + ADDON_DELETION_DELAY);
         record.modified_at = at;
         Some(record.clone())
+    }
+
+    /// Take the software of add-on `key` OFF its cluster, which is what a removal that
+    /// preserves nothing does to it.
+    ///
+    /// The workloads that install applied go as the removal is ACCEPTED, with the pods
+    /// they run ([`kubernetes_workloads::ClusterObjects::remove_managed_workloads`]):
+    /// software an earlier preserved removal released is no longer swept with its add-on
+    /// record, so what takes it off the cluster is the removal that asked for it to go
+    /// rather than the convergence that drops the workloads of an add-on the cluster no
+    /// longer holds.
+    fn remove_addon_software(&mut self, key: &(String, String, String)) {
+        let cluster_key = (key.0.clone(), key.1.clone());
+        let Some(plane) = self.kubernetes_api.get_mut(&cluster_key) else {
+            return;
+        };
+        plane.objects.remove_managed_workloads(&key.2);
+    }
+
+    /// Leave the software add-on `key` installed in its cluster, with Amazon EKS no
+    /// longer managing its settings.
+    ///
+    /// What a removal PRESERVES is what the install APPLIED, so the workloads that
+    /// install owns are materialised as of `at` — an install applies them at the
+    /// instant the control plane records it rather than at the instant a client first
+    /// reads the cluster ([`kubernetes_workloads::ManagedWorkload::applied_at`]), so a
+    /// cluster nobody had dialled yet holds exactly the same software as one that had
+    /// been read — and then RELEASED
+    /// ([`kubernetes_workloads::ClusterObjects::release_managed_workloads`]): they stay
+    /// in the cluster running what they were configured with, and nothing reconciles
+    /// or removes them once the add-on record is gone.
+    ///
+    /// Called from [`Self::start_addon_removal`] BEFORE the removal is recorded, while
+    /// the add-on is still one the cluster runs.
+    fn preserve_addon_software(&mut self, key: &(String, String, String), at: SystemTime) {
+        let cluster_key = (key.0.clone(), key.1.clone());
+        let managed = kubernetes_workloads::managed_workloads(self, &key.0, &key.1, at);
+        let Some(plane) = self.kubernetes_api.get_mut(&cluster_key) else {
+            return;
+        };
+        plane.objects.materialize_managed_workloads(&managed, at);
+        plane.objects.release_managed_workloads(&key.2);
     }
 
     /// The next value to mix into a minted update id, counted from this store's

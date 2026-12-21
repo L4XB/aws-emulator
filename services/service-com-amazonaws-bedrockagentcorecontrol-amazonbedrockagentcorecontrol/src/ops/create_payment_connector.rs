@@ -230,14 +230,35 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         store.expire_deleted_payment_managers(now);
         store.expire_deleted_payment_connectors(now);
 
+        // The resource the PATH addresses is resolved before this operation judges any
+        // value the BODY carries: a connector belongs TO a payment manager, this route
+        // carries that manager's id, and an id this account holds no manager under names
+        // nothing to create a connector on, whatever else the body carries or references.
+        // This route addresses the manager's connector COLLECTION and carries no connector
+        // id, so the manager is the resource reported missing, in the labelled form this
+        // surface names it by.
+        if !store
+            .payment_managers
+            .contains_key(&input.payment_manager_id)
+        {
+            return Err(
+                CreatePaymentConnectorErrorModeled::ResourceNotFoundException(
+                    crate::state::connector_parent_payment_manager_not_found(
+                        &input.payment_manager_id,
+                    ),
+                )
+                .into(),
+            );
+        }
+
         // A configuration names the credential provider the connector authenticates
-        // through, and that provider is a resource of this account's TOKEN VAULT, resolved
-        // before the payment manager the path addresses: an ARN that is not one a payment
-        // credential provider of this vault reports is a `credentialProviderArn` this
-        // service refuses, in the sentence that names that member, and the refusal is the
-        // modelled `ValidationException` (HTTP 400) because what is wrong is a value of the
-        // request rather than the resource it addresses. Nothing is written for it, so no
-        // connector reports credentials that are not there.
+        // through, and that provider is a resource of this account's TOKEN VAULT: an ARN
+        // that is not one a payment credential provider of this vault reports is a
+        // `credentialProviderArn` this service refuses, in the sentence that names that
+        // member, and the refusal is the modelled `ValidationException` (HTTP 400) because
+        // what is wrong is a value of the request rather than the resource it addresses.
+        // Nothing is written for it, so no connector reports credentials that are not
+        // there.
         let credential_provider_configurations =
             input.credential_provider_configurations.unwrap_or_default();
         for configuration in &credential_provider_configurations {
@@ -256,26 +277,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
                 .into());
             }
-        }
-
-        // The resource the PATH addresses is resolved before this operation's own judgement
-        // of the body's FORM: a connector belongs TO a payment manager, this route carries
-        // that manager's id, and an id this account holds no manager under names nothing to
-        // create a connector on, whatever else the body carries. This route addresses the
-        // manager's connector COLLECTION and carries no connector id, so the manager is
-        // the resource reported missing, in the labelled form this surface names it by.
-        if !store
-            .payment_managers
-            .contains_key(&input.payment_manager_id)
-        {
-            return Err(
-                CreatePaymentConnectorErrorModeled::ResourceNotFoundException(
-                    crate::state::connector_parent_payment_manager_not_found(
-                        &input.payment_manager_id,
-                    ),
-                )
-                .into(),
-            );
         }
 
         // The configuration a `MANUAL` connector authenticates with is the caller's to

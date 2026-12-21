@@ -17,12 +17,11 @@
 //!
 //! The rows below span what the rule generalises over rather than one recorded response:
 //! four service codes; limits from 1 to 25 000; rows published both ways round on
-//! `Adjustable`; rows whose own sentence the recording states, a row that carries the
-//! sentence of its class and a row that carries none; planes counted per account, per
-//! pipeline object, per job, per IPAM, per resource discovery and per Region; and the two
-//! CLASSES these catalogs publish per member of a family — the contiguous blocks of an
-//! address family and the UTF-8 byte size of a part of a pipeline definition — which are
-//! asserted family by family and part by part rather than row by row.
+//! `Adjustable`; a row measured in gigabytes beside unitless counts; planes counted per
+//! account, per pipeline object, per job, per IPAM, per resource discovery and per Region;
+//! and the two CLASSES these catalogs publish per member of a family — the contiguous blocks
+//! of an address family and the UTF-8 byte size of a part of a pipeline definition — which
+//! are asserted family by family and part by part rather than row by row.
 //!
 //! SOURCE for every expectation: the recorded `ListAWSDefaultServiceQuotas` response of each
 //! of these four service codes — AWS's published default-quota data for the code (what
@@ -184,6 +183,49 @@ fn rows() -> Vec<PublishedRow> {
             "L-CD416D24",
             "Organizational unit exclusions per resource discovery",
             10.0,
+        )
+        .describe(
+            "The maximum number of organizational unit exclusions you can add per resource \
+             discovery.",
+        ),
+        // dataexchange — the two further job-CONCURRENCY planes whose own sentence the
+        // recorded listing states, the SIZE of one asset (the one row of these catalogs
+        // measured in gigabytes) and the grants one data owner may have active and pending.
+        published_row(
+            "dataexchange",
+            "L-37C425C6",
+            "Concurrent in progress jobs to export assets to Amazon S3",
+            10.0,
+        )
+        .fixed()
+        .describe(
+            "The maximum number of concurrently running jobs (i.e. jobs with IN_PROGRESS \
+             state) to export assets to Amazon S3.",
+        ),
+        published_row(
+            "dataexchange",
+            "L-340ED0B2",
+            "Concurrent in progress jobs to delete data grants",
+            5.0,
+        )
+        .fixed()
+        .describe(
+            "The maximum number of concurrently running jobs (i.e jobs IN_PROGRESS) to \
+             delete data grants.",
+        ),
+        published_row("dataexchange", "L-514CB613", "Asset size in GB", 100.0)
+            .unit("Gigabytes")
+            .fixed()
+            .describe("The maximum size in GB of a single asset."),
+        published_row(
+            "dataexchange",
+            "L-4F23AFE3",
+            "Active and pending data grants",
+            25_000.0,
+        )
+        .fixed()
+        .describe(
+            "The maximum number of active and pending data grants from a single data owner.",
         ),
     ]
 }
@@ -446,8 +488,8 @@ async fn the_utf8_byte_size_class_is_published_once_per_part() {
 }
 
 /// The pinned table spans the class it asserts rather than one recorded row: all four
-/// service codes, both adjustabilities, limits across three orders of magnitude, and rows
-/// that publish a sentence beside rows that publish none.
+/// service codes, both adjustabilities, limits across four orders of magnitude, and a row
+/// measured in gigabytes beside the unitless counts.
 #[test]
 fn the_pinned_table_spans_the_class() {
     let rows = rows();
@@ -469,10 +511,18 @@ fn the_pinned_table_spans_the_class() {
         .iter()
         .filter(|row| pinned_sentence(row).is_some())
         .count();
-    assert!(
-        described >= 10 && described < rows.len(),
-        "expected rows publishing a sentence beside rows publishing none, got {described} of {}",
+    assert_eq!(
+        described,
+        rows.len(),
+        "expected every pinned row to publish the sentence AWS words it with, got {described} \
+         of {}",
         rows.len()
+    );
+
+    let units: std::collections::BTreeSet<&str> = rows.iter().map(|row| row.unit).collect();
+    assert!(
+        units.len() >= 2 && units.contains("Gigabytes"),
+        "expected the table to span the units these catalogs publish, got {units:?}"
     );
 
     let limits: std::collections::BTreeSet<u64> = rows.iter().map(|row| row.value as u64).collect();

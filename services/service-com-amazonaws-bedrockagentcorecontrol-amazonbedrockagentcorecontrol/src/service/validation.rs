@@ -81,8 +81,8 @@
 //! 8. the value a clause quotes for a member the model types as `float` or `double` is
 //!    written the way a service writes a floating-point value — with a fractional part or
 //!    an exponent — rather than as the integer digits the framework's numeric rendering
-//!    produces for a whole one ([`float_values`]). The REQUIREMENT's bound is untouched:
-//!    only the submitted value is re-rendered.
+//!    produces for a whole one ([`float_values`]). The REQUIREMENT's bound is rule 12's:
+//!    only the submitted value is re-rendered here.
 //!
 //! Rule 4's constraint set is read off the MODEL, not off the refusal: the structured
 //! refusal carries only the constraints that failed, so the ones a value satisfied would
@@ -126,6 +126,12 @@
 //!     rendering in place of the summary ([`quoting_the_collection`]). A collection the walk
 //!     could not render in full keeps the summary, which is the fail-safe direction.
 //!
+//! 12. the BOUND a `@range` requirement states is the decimal the MODEL DECLARES for it, so a
+//!     bound declared with a fractional part keeps it and one declared whole prints without
+//!     one ([`range_bounds`]) — two members of this model state a numerically equal bound
+//!     differently, and a compiled schema keeps no record of which. Only the bound's text
+//!     moves; which values the walk refuses is still the model's.
+//!
 //! The status (400) and the error code ([`VALIDATION_EXCEPTION`]) are what the framework
 //! already answers a constraint failure with on this `restJson1` service, and what every
 //! operation of this service models for one; they are restated, not changed, because a
@@ -149,6 +155,7 @@ pub(super) mod pointer_form;
 pub(super) mod policy_form;
 mod published_patterns;
 mod published_value_sets;
+mod range_bounds;
 mod windows;
 
 /// The error code a constraint failure is named by: the shape
@@ -483,10 +490,11 @@ fn stated(
     for (violation, echo) in violations.iter().zip(echoes) {
         echo_at.entry(violation.path.as_str()).or_insert(echo);
     }
-    // Rules 3, 7 and 8: the expression a `@pattern` clause names and the values an enum
-    // clause enumerates are the ones this endpoint publishes for the type, and a
-    // floating-point member's submitted value is written the way this service writes one —
-    // all before anything is read off the violations, so the
+    // Rules 3, 7, 8 and 12: the expression a `@pattern` clause names and the values an enum
+    // clause enumerates are the ones this endpoint publishes for the type, a
+    // floating-point member's submitted value is written the way this service writes one,
+    // and a `@range` bound is stated as the model declares it — all before anything is read
+    // off the violations, so the
     // clauses and the element sets below are built from one statement of each rather than
     // from two.
     let violations: Vec<Violation> = violations
@@ -494,6 +502,7 @@ fn stated(
         .map(published_value_sets::enumerated)
         .map(|violation| published_patterns::restated(&violation))
         .map(|violation| float_values::restated(&violation))
+        .map(|violation| range_bounds::restated(&violation))
         .map(|violation| quoting_the_collection(violation, lists))
         .collect();
     // Rule 1's ORDER, taken before the clauses are built so the element sets, the clauses
@@ -687,7 +696,7 @@ fn modelled_element_requirements(input_schema: &Schema, path: &str) -> Option<Ve
         member.traits()?,
         &ElementConstraintsTrait::TRAIT_ID,
     )?;
-    let requirements = element_requirements(wrapper.inner());
+    let requirements = element_requirements(wrapper.inner(), range_bounds::element_range(path).as_ref());
     (!requirements.is_empty()).then_some(requirements)
 }
 
@@ -707,7 +716,11 @@ fn constraint_trait<'map, T: 'static>(traits: &'map TraitMap, id: &ShapeId) -> O
 /// `0`, the smallest length a Smithy `@length` can bound.
 ///
 /// Empty when the element shape declares no constraint this module words.
-fn element_requirements(traits: &TraitMap) -> Vec<String> {
+///
+/// `declared` is the `@range` the MODEL declares on that element shape, whose bounds a
+/// requirement states as the model wrote them (rule 12); a compiled schema keeps no record
+/// of the decimal, so without it a bound falls back to the framework's own rendering.
+fn element_requirements(traits: &TraitMap, declared: Option<&range_bounds::DeclaredRange>) -> Vec<String> {
     let mut requirements: Vec<String> = Vec::new();
     if let Some(length) = constraint_trait::<LengthTrait>(traits, &LengthTrait::TRAIT_ID) {
         if let Some(max) = length.max {
@@ -717,10 +730,10 @@ fn element_requirements(traits: &TraitMap) -> Vec<String> {
     }
     if let Some(range) = constraint_trait::<RangeTrait>(traits, &RangeTrait::TRAIT_ID) {
         if let Some(max) = range.max {
-            requirements.push(max_value(&render_bound(max)));
+            requirements.push(max_value(&range_bounds::stated_max(declared, max)));
         }
         if let Some(min) = range.min {
-            requirements.push(min_value(&render_bound(min)));
+            requirements.push(min_value(&range_bounds::stated_min(declared, min)));
         }
     }
     if let Some(pattern) = constraint_trait::<PatternTrait>(traits, &PatternTrait::TRAIT_ID) {

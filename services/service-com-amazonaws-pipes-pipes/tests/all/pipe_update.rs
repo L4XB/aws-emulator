@@ -17,7 +17,8 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::pipe_lifecycle::{
-    call, create, describe, list, listed_names, minimal_body, router, Reply, PAST_SETTLE, REGION,
+    call, create, describe, list, listed_names, minimal_body, resting, router,
+    with_batch_size_in_force, Reply, PAST_SETTLE, REGION,
 };
 
 const ROLE_A: &str = "arn:aws:iam::000000000000:role/pipes-role";
@@ -64,9 +65,9 @@ struct Case {
 }
 
 /// RULE: `UpdatePipe` applies to the stored pipe exactly the members the request carries
-/// and leaves every member it omits unchanged; the source configuration it carries is
-/// merged over the stored one member by member, keeping the members the update shape
-/// cannot express as well as the ones it can but this request left out.
+/// and leaves every member it omits unchanged; a parameters object it names is written
+/// WHOLE, so a field that object omits returns to its system default while the create-only
+/// members no request can restate are kept.
 ///
 /// The rows differ along what that rule generalises over: which members the request
 /// carries, their value (text, unicode text, the empty string, an ARN, numbers, nested
@@ -209,7 +210,7 @@ async fn update_pipe_changes_only_the_members_the_request_carries() {
             absent: vec![],
         },
         Case {
-            name: "source-parameters-merged-member-by-member".to_string(),
+            name: "source-parameters-object-replaced-whole".to_string(),
             create: create_body(
                 SOURCE_SQS,
                 TARGET_A,
@@ -227,15 +228,13 @@ async fn update_pipe_changes_only_the_members_the_request_carries() {
                 "RoleArn": ROLE_A,
                 "SourceParameters": {"SqsQueueParameters": {"BatchSize": 9}},
             }),
-            // Neither the filter criteria nor the batching window was re-specified, so
-            // both are left as the pipe holds them: only `BatchSize` moves.
+            // The parameters object the update NAMES is written whole, so the batching
+            // window it leaves out returns to its default (absent); `FilterCriteria` is a
+            // member of its own that this request does not name at all, so it stays.
             expected: json!({
                 "SourceParameters": {
                     "FilterCriteria": {"Filters": [{"Pattern": "{\"source\":[\"demo\"]}"}]},
-                    "SqsQueueParameters": {
-                        "BatchSize": 9,
-                        "MaximumBatchingWindowInSeconds": 3,
-                    },
+                    "SqsQueueParameters": {"BatchSize": 9},
                 },
             }),
             absent: vec![],
@@ -259,15 +258,14 @@ async fn update_pipe_changes_only_the_members_the_request_carries() {
                 "RoleArn": ROLE_A,
                 "SourceParameters": {"KinesisStreamParameters": {"BatchSize": 11}},
             }),
-            // `UpdatePipeSourceKinesisStreamParameters` has no `StartingPosition`, so the
-            // created one is kept; `MaximumRetryAttempts` it CAN express, and an update
-            // that does not restate it asks for no change to it either.
+            // `UpdatePipeSourceKinesisStreamParameters` has no `StartingPosition`, so no
+            // request can restate it and the created one is kept; `MaximumRetryAttempts` it
+            // CAN express, so leaving it out puts it back at its default (absent).
             expected: json!({
                 "SourceParameters": {
                     "KinesisStreamParameters": {
                         "StartingPosition": "LATEST",
                         "BatchSize": 11,
-                        "MaximumRetryAttempts": 4,
                     },
                 },
             }),
@@ -854,7 +852,7 @@ const SOURCE_RABBIT_MQ: &str = "arn:aws:mq:us-west-2:000000000000:broker:orders:
 /// admits.
 const SOURCE_SELF_MANAGED_KAFKA: &str = "smk://b-1.broker.kafka.us-west-2.amazonaws.com:9092";
 
-/// One row of the source-parameter merge table.
+/// One row of the source-parameter replacement table.
 struct Merge {
     case: &'static str,
     source: &'static str,
@@ -862,48 +860,49 @@ struct Merge {
     created: Value,
     /// The `SourceParameters` the update carries.
     sent: Value,
-    /// What `DescribePipe` must report under `SourceParameters` afterwards.
+    /// The `SourceParameters` the pipe is left STORED with; the read reports them with the
+    /// batch size in force (`with_batch_size_in_force`), because a read reports the
+    /// configuration the pipe is polled under.
     reported: Value,
 }
 
-/// RULE: an `UpdatePipe` carrying `SourceParameters` is MERGED over the pipe's stored source
-/// configuration member by member — a member it carries takes the value it carries, a member
-/// it omits keeps the value the pipe already holds — because no member of
-/// `UpdatePipeSourceParameters` or of the shapes it targets is `@required` or carries a
-/// modelled `@default`, so an omitted one asks for no change rather than for a value this
-/// service picked.
+/// RULE: a service-specific parameters object an `UpdatePipe` NAMES REPLACES the stored one
+/// of that member in full — "EventBridge updates the fields in these objects atomically as
+/// one and overrides existing values … if you don't specify an optional field in one of
+/// these Parameters objects, EventBridge sets that field to its system-default value during
+/// the update" (the operation's own documentation) — while the members of
+/// `SourceParameters` the request does not name at all, and the create-only members
+/// `UpdatePipeSourceParameters` cannot express, are left exactly as the pipe holds them.
 ///
 /// The rows differ along what that rule generalises over: the source type (a queue, both
 /// stream types, a broker, a self-managed Kafka cluster), which member the update restates
 /// and which it leaves out, whether the parameters object itself is mentioned at all, and the
-/// type of the values carried over (integers, an enum, text, a list, a union, a nested
-/// structure). The recorded case — a queue source whose `BatchSize` an update does not
-/// restate — is the first row.
+/// type of the values dropped or carried over (integers, an enum, text, a list, a union, a
+/// nested structure). The recorded case — a queue source whose batching window an update
+/// does not restate — is the first row.
 #[tokio::test]
-async fn update_pipe_merges_source_parameters_over_the_stored_ones() {
+async fn update_pipe_replaces_the_source_parameters_object_it_names() {
     // The event pattern the filtered rows are created with, kept as one value so the row
     // that leaves `FilterCriteria` out can state that the pipe still reports it.
     let pattern = json!({"Filters": [{"Pattern": "{\"source\":[\"demo\"]}"}]});
     let cases = [
         Merge {
-            case: "queue-batch-size-left-out",
+            case: "queue-batching-window-dropped",
+            source: SOURCE_SQS,
+            created: json!({
+                "SqsQueueParameters": {"BatchSize": 1, "MaximumBatchingWindowInSeconds": 25},
+            }),
+            sent: json!({"SqsQueueParameters": {"BatchSize": 4}}),
+            reported: json!({"SqsQueueParameters": {"BatchSize": 4}}),
+        },
+        Merge {
+            case: "queue-batch-size-dropped",
             source: SOURCE_SQS,
             created: json!({"SqsQueueParameters": {"BatchSize": 4}}),
             sent: json!({"SqsQueueParameters": {"MaximumBatchingWindowInSeconds": 30}}),
-            reported: json!({
-                "SqsQueueParameters": {"BatchSize": 4, "MaximumBatchingWindowInSeconds": 30},
-            }),
-        },
-        Merge {
-            case: "queue-batching-window-left-out",
-            source: SOURCE_SQS,
-            created: json!({
-                "SqsQueueParameters": {"BatchSize": 4, "MaximumBatchingWindowInSeconds": 30},
-            }),
-            sent: json!({"SqsQueueParameters": {"BatchSize": 1}}),
-            reported: json!({
-                "SqsQueueParameters": {"BatchSize": 1, "MaximumBatchingWindowInSeconds": 30},
-            }),
+            // `BatchSize` is gone from the stored object, so the read reports the one the
+            // pipe polls the queue with instead.
+            reported: json!({"SqsQueueParameters": {"MaximumBatchingWindowInSeconds": 30}}),
         },
         Merge {
             case: "queue-parameters-not-mentioned-at-all",
@@ -916,10 +915,7 @@ async fn update_pipe_merges_source_parameters_over_the_stored_ones() {
             // Filter objects" (`UpdatePipeSourceParameters$FilterCriteria`) — the one member
             // this request carries, so the queue parameters are left alone.
             sent: json!({"FilterCriteria": {"Filters": []}}),
-            reported: json!({
-                "FilterCriteria": {"Filters": []},
-                "SqsQueueParameters": {"BatchSize": 2},
-            }),
+            reported: json!({"SqsQueueParameters": {"BatchSize": 2}}),
         },
         Merge {
             case: "filter-criteria-left-out",
@@ -935,7 +931,7 @@ async fn update_pipe_merges_source_parameters_over_the_stored_ones() {
             }),
         },
         Merge {
-            case: "kinesis-stream-members-left-out",
+            case: "kinesis-stream-members-dropped",
             source: SOURCE_KINESIS,
             created: json!({
                 "KinesisStreamParameters": {
@@ -948,20 +944,18 @@ async fn update_pipe_merges_source_parameters_over_the_stored_ones() {
                 },
             }),
             sent: json!({"KinesisStreamParameters": {"MaximumBatchingWindowInSeconds": 7}}),
+            // Only `StartingPosition` survives: the update shape cannot express it, so no
+            // request can restate it. Everything else the object named is back at its
+            // default.
             reported: json!({
                 "KinesisStreamParameters": {
                     "StartingPosition": "LATEST",
-                    "BatchSize": 5,
-                    "MaximumRetryAttempts": 4,
-                    "MaximumRecordAgeInSeconds": 120,
-                    "ParallelizationFactor": 2,
-                    "OnPartialBatchItemFailure": "AUTOMATIC_BISECT",
                     "MaximumBatchingWindowInSeconds": 7,
                 },
             }),
         },
         Merge {
-            case: "dynamodb-stream-batch-size-restated",
+            case: "dynamodb-stream-retry-bound-dropped",
             source: SOURCE_DYNAMODB,
             created: json!({
                 "DynamoDBStreamParameters": {
@@ -975,12 +969,11 @@ async fn update_pipe_merges_source_parameters_over_the_stored_ones() {
                 "DynamoDBStreamParameters": {
                     "StartingPosition": "TRIM_HORIZON",
                     "BatchSize": 6,
-                    "MaximumRetryAttempts": 2,
                 },
             }),
         },
         Merge {
-            case: "broker-credentials-restated-queue-and-batch-left-out",
+            case: "broker-credentials-restated-queue-kept-batch-dropped",
             source: SOURCE_RABBIT_MQ,
             created: json!({
                 "RabbitMQBrokerParameters": {
@@ -1004,6 +997,8 @@ async fn update_pipe_merges_source_parameters_over_the_stored_ones() {
                     "MaximumBatchingWindowInSeconds": 9,
                 },
             }),
+            // The queue and the virtual host are create-only, so they are kept; the batch
+            // size the update shape CAN express and this request left out is gone.
             reported: json!({
                 "RabbitMQBrokerParameters": {
                     "Credentials": {
@@ -1012,13 +1007,12 @@ async fn update_pipe_merges_source_parameters_over_the_stored_ones() {
                     },
                     "QueueName": "orders",
                     "VirtualHost": "prod",
-                    "BatchSize": 3,
                     "MaximumBatchingWindowInSeconds": 9,
                 },
             }),
         },
         Merge {
-            case: "self-managed-kafka-credentials-left-out",
+            case: "self-managed-kafka-credentials-dropped",
             source: SOURCE_SELF_MANAGED_KAFKA,
             created: json!({
                 "SelfManagedKafkaParameters": {
@@ -1034,17 +1028,14 @@ async fn update_pipe_merges_source_parameters_over_the_stored_ones() {
                 },
             }),
             sent: json!({"SelfManagedKafkaParameters": {"MaximumBatchingWindowInSeconds": 12}}),
+            // The topic, the starting position, the extra bootstrap servers and the consumer
+            // group are create-only; the credentials this object omits are not, so they go.
             reported: json!({
                 "SelfManagedKafkaParameters": {
                     "TopicName": "orders",
                     "StartingPosition": "LATEST",
                     "AdditionalBootstrapServers": ["b-2.broker.example.com:9092"],
                     "ConsumerGroupID": "group-1",
-                    "BatchSize": 3,
-                    "Credentials": {
-                        "BasicAuth":
-                            "arn:aws:secretsmanager:us-west-2:000000000000:secret:kafka-abc",
-                    },
                     "MaximumBatchingWindowInSeconds": 12,
                 },
             }),
@@ -1068,7 +1059,7 @@ async fn update_pipe_merges_source_parameters_over_the_stored_ones() {
             "case {:?}: CreatePipe must succeed, got {created:?}",
             case.case
         );
-        tokio::time::sleep(PAST_SETTLE).await;
+        resting(&router, &name).await;
 
         let updated = update(
             &router,
@@ -1081,21 +1072,226 @@ async fn update_pipe_merges_source_parameters_over_the_stored_ones() {
             "case {:?}: UpdatePipe must succeed, got {updated:?}",
             case.case
         );
-        tokio::time::sleep(PAST_SETTLE).await;
 
-        let described = describe(&router, &name).await;
+        let described = resting(&router, &name).await;
         assert_eq!(
             described.status, 200,
             "case {:?}: DescribePipe must find the pipe, got {described:?}",
             case.case
         );
+        let expected = with_batch_size_in_force(&case.reported);
         assert_eq!(
             described.member("SourceParameters"),
-            &case.reported,
-            "case {:?}: DescribePipe must report SourceParameters as {}, got {:?}",
+            &expected,
+            "case {:?}: DescribePipe must report SourceParameters as {expected}, got {:?}",
             case.case,
-            case.reported,
             described.member("SourceParameters")
+        );
+    }
+}
+
+/// One row of the cleared-member table.
+struct Cleared {
+    case: &'static str,
+    /// The members the pipe is CREATED with, beside the three required ones.
+    created: Value,
+    /// The members the update carries, beside `RoleArn`.
+    sent: Value,
+    /// The member `DescribePipe` must report the container of, and the member inside that
+    /// container the read must report NOTHING for.
+    container: &'static str,
+    cleared: &'static str,
+}
+
+/// RULE: a member whose EMPTY value is how a caller says "none" — an `InputTemplate` that is
+/// the empty string, a `FilterCriteria` carrying an empty array of filters, the documented
+/// way to remove a filter (`UpdatePipeSourceParameters$FilterCriteria`) — is stored exactly
+/// as an omitted one, so a read afterwards reports no such member at all and the pipe is
+/// left passing the raw source record on and admitting every record.
+///
+/// The rows differ along what that rule generalises over: which member is cleared (the
+/// target's template, the enrichment's, the source's filter), which write clears it
+/// (`CreatePipe` as well as `UpdatePipe`), and whether the container keeps other members
+/// beside the cleared one.
+#[tokio::test]
+async fn an_empty_value_clears_the_member_it_is_sent_on() {
+    let pattern = json!({"Filters": [{"Pattern": "{\"source\":[\"demo\"]}"}]});
+    let cases = [
+        Cleared {
+            case: "target-template-cleared-by-an-update",
+            created: json!({"TargetParameters": {"InputTemplate": "{\"id\": <$.id>}"}}),
+            sent: json!({"TargetParameters": {"InputTemplate": ""}}),
+            container: "TargetParameters",
+            cleared: "InputTemplate",
+        },
+        Cleared {
+            case: "enrichment-template-cleared-by-an-update",
+            created: json!({
+                "Enrichment": ENRICHMENT,
+                "EnrichmentParameters": {"InputTemplate": "{\"id\": <$.id>}"},
+            }),
+            sent: json!({"EnrichmentParameters": {"InputTemplate": ""}}),
+            container: "EnrichmentParameters",
+            cleared: "InputTemplate",
+        },
+        Cleared {
+            case: "filter-cleared-by-an-update",
+            created: json!({
+                "SourceParameters": {
+                    "FilterCriteria": pattern.clone(),
+                    "SqsQueueParameters": {"BatchSize": 1},
+                },
+            }),
+            sent: json!({"SourceParameters": {"FilterCriteria": {"Filters": []}}}),
+            container: "SourceParameters",
+            cleared: "FilterCriteria",
+        },
+        Cleared {
+            case: "target-template-never-installed",
+            created: json!({"TargetParameters": {"InputTemplate": ""}}),
+            // The update moves another member, so the empty template the create carried is
+            // the only thing that could have put one on the record.
+            sent: json!({"Description": "unrelated"}),
+            container: "TargetParameters",
+            cleared: "InputTemplate",
+        },
+        Cleared {
+            case: "filter-never-installed",
+            created: json!({
+                "SourceParameters": {
+                    "FilterCriteria": {"Filters": []},
+                    "SqsQueueParameters": {"BatchSize": 1},
+                },
+            }),
+            sent: json!({"Description": "unrelated"}),
+            container: "SourceParameters",
+            cleared: "FilterCriteria",
+        },
+    ];
+
+    for case in cases {
+        let router = router();
+        let name = case.case;
+        let mut body = create_body(SOURCE_SQS, TARGET_A, case.created.clone());
+        body["DesiredState"] = json!("STOPPED");
+        let created = create(&router, name, body).await;
+        assert_eq!(
+            created.status, 200,
+            "case {name:?}: CreatePipe must succeed, got {created:?}"
+        );
+        resting(&router, name).await;
+
+        let mut update_body = json!({"RoleArn": ROLE_A});
+        for (member, value) in case
+            .sent
+            .as_object()
+            .expect("the sent members are an object")
+        {
+            update_body[member.clone()] = value.clone();
+        }
+        let updated = update(&router, name, update_body).await;
+        assert_eq!(
+            updated.status, 200,
+            "case {name:?}: UpdatePipe must succeed, got {updated:?}"
+        );
+
+        let described = resting(&router, name).await;
+        let container = described.member(case.container).clone();
+        assert_eq!(
+            container.get(case.cleared),
+            None,
+            "case {name:?}: {} must carry no {} once it was sent empty, got {container}",
+            case.container,
+            case.cleared
+        );
+    }
+}
+
+/// RULE: an Amazon S3 log destination is stored with the format its records are written in
+/// — the one the configuration names, or `json` where it names none, since "EventBridge
+/// currently only supports json formatting" (`S3LogDestinationParameters$OutputFormat`) — so
+/// a read reports the format in force beside the bucket rather than nothing.
+///
+/// The rows differ along what that rule generalises over: whether the configuration names a
+/// format and which of the modelled ones it names (`S3OutputFormat`: json | plain | w3c),
+/// whether a prefix is given, and which write installed the configuration.
+#[tokio::test]
+async fn an_s3_log_destination_reports_the_format_its_records_are_written_in() {
+    const BUCKET: &str = "pipe-logs";
+    // (the case and pipe name, the OutputFormat the configuration names, the format the read
+    // must report)
+    let rows: Vec<(&str, Option<&str>, &str)> = vec![
+        ("s3formatomitted", None, "json"),
+        ("s3formatjson", Some("json"), "json"),
+        // The other two values `S3OutputFormat` declares, which a configuration may name.
+        ("s3formatplain", Some("plain"), "plain"),
+        ("s3formatw3c", Some("w3c"), "w3c"),
+    ];
+
+    for (case, named, expected) in rows {
+        let router = router();
+        let mut destination = json!({
+            "BucketName": BUCKET,
+            "BucketOwner": "000000000000",
+            "Prefix": "pipe-logs",
+        });
+        if let Some(named) = named {
+            destination["OutputFormat"] = json!(named);
+        }
+        let mut body = create_body(
+            SOURCE_SQS,
+            TARGET_A,
+            json!({
+                "LogConfiguration": {"Level": "INFO", "S3LogDestination": destination},
+            }),
+        );
+        body["DesiredState"] = json!("STOPPED");
+        let created = create(&router, case, body).await;
+        assert_eq!(
+            created.status, 200,
+            "case {case:?}: CreatePipe must succeed, got {created:?}"
+        );
+
+        let described = describe(&router, case).await;
+        let reported = described.member("LogConfiguration")["S3LogDestination"].clone();
+        assert_eq!(
+            reported,
+            json!({
+                "BucketName": BUCKET,
+                "BucketOwner": "000000000000",
+                "Prefix": "pipe-logs",
+                "OutputFormat": expected,
+            }),
+            "case {case:?}: DescribePipe must report the destination with OutputFormat \
+             {expected:?}, got {reported}"
+        );
+
+        // The same rule on the write that REPLACES a log configuration: the destination an
+        // update installs without a format is stored with the format in force too.
+        resting(&router, case).await;
+        let updated = update(
+            &router,
+            case,
+            json!({
+                "RoleArn": ROLE_A,
+                "LogConfiguration": {
+                    "Level": "ERROR",
+                    "S3LogDestination": {"BucketName": BUCKET, "BucketOwner": "000000000000"},
+                },
+            }),
+        )
+        .await;
+        assert_eq!(
+            updated.status, 200,
+            "case {case:?}: UpdatePipe must succeed, got {updated:?}"
+        );
+        let described = resting(&router, case).await;
+        let reported = described.member("LogConfiguration")["S3LogDestination"].clone();
+        assert_eq!(
+            reported["OutputFormat"],
+            json!("json"),
+            "case {case:?}: an update that names no OutputFormat must store the format in \
+             force, got {reported}"
         );
     }
 }

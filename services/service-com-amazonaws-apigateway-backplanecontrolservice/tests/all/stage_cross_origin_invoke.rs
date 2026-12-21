@@ -81,8 +81,8 @@ fn body_of(resource: &str) -> String {
 
 /// What API Gateway answers a request to a resource path whose method is not deployed:
 /// `403` `{"message":"Missing Authentication Token"}` — the body rendered from the response
-/// type's own default template, terminated by its one LF.
-const NO_SUCH_METHOD_BODY: &str = "{\"message\":\"Missing Authentication Token\"}\n";
+/// type's own default template, which is where the body ends.
+const NO_SUCH_METHOD_BODY: &str = "{\"message\":\"Missing Authentication Token\"}";
 
 /// What the emulator's front door answers a request a browser sent from another site that the
 /// stage does not serve: `403`, and no answer of the api's own.

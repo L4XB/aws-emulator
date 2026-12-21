@@ -162,42 +162,67 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         let region = st::request_region(ctx.parts());
-        let store = state.lock();
         let caller = st::caller_account_id();
 
-        // The collaboration is resolved first, the same way every other
-        // collaboration-scoped read resolves it: a caller that is not part of the
-        // collaboration learns nothing about the relations it holds.
-        let Some(record) = store.visible_collaboration(&input.collaboration_identifier, caller)
-        else {
-            return Err(GetSchemaErrorModeled::AccessDeniedException(
-                AccessDeniedException {
-                    message: Some(st::authorization_denied_message(
-                        Self::NAME,
-                        &st::collaboration_arn(&region, &input.collaboration_identifier),
-                    )),
-                    reason: Some(st::ACCESS_DENIED_REASON_INSUFFICIENT_PERMISSIONS.to_string()),
-                },
-            )
-            .into());
+        // What this read answers from THIS service's store — the collaboration, the
+        // association that contributes the relation, and the configured table it refers to
+        // — is resolved under this store's guard, and the guard is released before the
+        // dataset behind that table is reached, so no guard of another service's store is
+        // ever taken while this one is held.
+        let (record, association, table_reference) = {
+            let store = state.lock();
+
+            // The collaboration is resolved first, the same way every other
+            // collaboration-scoped read resolves it: a caller that is not part of the
+            // collaboration learns nothing about the relations it holds.
+            let Some(record) = store.visible_collaboration(&input.collaboration_identifier, caller)
+            else {
+                return Err(GetSchemaErrorModeled::AccessDeniedException(
+                    AccessDeniedException {
+                        message: Some(st::authorization_denied_message(
+                            Self::NAME,
+                            &st::collaboration_arn(&region, &input.collaboration_identifier),
+                        )),
+                        reason: Some(
+                            st::ACCESS_DENIED_REASON_INSUFFICIENT_PERMISSIONS.to_string(),
+                        ),
+                    },
+                )
+                .into());
+            };
+            let record = record.clone();
+
+            let Some(association) = store.schema_source(&record.id, &input.name).cloned() else {
+                return Err(GetSchemaErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: st::schema_not_found_message(
+                            &input.name,
+                            &input.collaboration_identifier,
+                        ),
+                        resource_id: input.name.clone(),
+                        resource_type: st::RESOURCE_TYPE_SCHEMA.to_string(),
+                    },
+                )
+                .into());
+            };
+
+            let table_reference = store
+                .configured_tables
+                .get(&association.configured_table_id)
+                .map(|table| table.table_reference.clone());
+            (record, association, table_reference)
         };
 
-        let Some(association) = store.schema_source(&record.id, &input.name) else {
-            return Err(GetSchemaErrorModeled::ResourceNotFoundException(
-                ResourceNotFoundException {
-                    message: st::schema_not_found_message(
-                        &input.name,
-                        &input.collaboration_identifier,
-                    ),
-                    resource_id: input.name.clone(),
-                    resource_type: st::RESOURCE_TYPE_SCHEMA.to_string(),
-                },
-            )
-            .into());
+        // The type each column of the relation reports is the type the dataset behind the
+        // configured table declares for it, resolved where that dataset's schema lives.
+        let column_types = match table_reference.as_ref() {
+            Some(reference) => st::underlying_column_types(&*self.engine, reference),
+            None => ::std::collections::HashMap::new(),
         };
 
-        Ok(GetSchemaOutput {
-            schema: store.schema_view(record, association, &region),
-        })
+        let schema = state
+            .lock()
+            .schema_view(&record, &association, &region, &column_types);
+        Ok(GetSchemaOutput { schema })
     }
 }

@@ -66,6 +66,7 @@
 //! document — an object carrying no document this service reads refuses the submit too, and
 //! no job is created for either.
 
+use std::collections::HashSet;
 use std::time::SystemTime;
 
 use ::serde_json::{json, Map, Value};
@@ -118,12 +119,6 @@ pub const TEXT_FORMAT_CSV: &str = "CSV";
 /// the `TABLE` and its `CELL`s of a run of rows — the structural blocks this service
 /// derives (`super::blocks`).
 const ELEMENT_BLOCK_TYPES: &[&str] = &["KEY_VALUE_SET", "TABLE", "CELL", "MERGED_CELL"];
-
-/// The media type of the primary output object.
-const JSON_MEDIA_TYPE: &str = "application/json";
-
-/// The media type of the additional plain-text object.
-const TEXT_MEDIA_TYPE: &str = "text/plain; charset=utf-8";
 
 /// The message a job carries when the service itself could not finish it — the document
 /// was read and the result could not be stored.
@@ -342,6 +337,24 @@ pub const STANDARD_TEXT_OBJECT: &str = "standard_output/0/result.txt";
 /// fields the blueprints in play asked for.
 pub const CUSTOM_OUTPUT_OBJECT: &str = "custom_output/0/result.json";
 
+/// The `job_status` a job's own metadata document records.
+///
+/// The metadata document is not a modelled shape, so its vocabulary is its own rather than
+/// the modelled `JobStatus`'s: it is written only once the outputs it names are all stored,
+/// so what it records is that the job's asset was processed. A job that produced no output
+/// writes no metadata document at all, and what part of a project's configuration was not
+/// carried out is reported by `GetDocumentInsights` as the job's `ErrorType` /
+/// `ErrorMessage`, not here.
+pub const JOB_METADATA_STATUS_PROCESSED: &str = "PROCESSED";
+
+/// The `custom_status` a segment carries when a blueprint extracted it: the segment's
+/// custom output was produced, and `custom_path` names where it was written.
+pub const CUSTOM_STATUS_MATCH: &str = "MATCH";
+
+/// The `custom_status` a segment carries when no blueprint extracted it — none was in play,
+/// or none matched — so the segment names no custom output.
+pub const CUSTOM_STATUS_NO_MATCH: &str = "NO_MATCH";
+
 /// The key one of a job's output objects takes under the location its `OutputConfiguration`
 /// named.
 ///
@@ -437,20 +450,6 @@ pub enum RunOutcome {
     DidNotComplete,
 }
 
-impl RunOutcome {
-    /// The modelled `JobStatus` a job that was taken on reached, which is what its own
-    /// metadata records. An outcome that refused the submit created no job and so reports
-    /// the status of none.
-    #[must_use]
-    pub fn job_status(&self) -> &'static str {
-        match self {
-            Self::Succeeded => super::intelligence::JOB_STATUS_SUCCEEDED,
-            Self::PartiallySucceeded { .. } => super::intelligence::JOB_STATUS_PARTIAL_SUCCESS,
-            _ => super::intelligence::JOB_STATUS_FAILED,
-        }
-    }
-}
-
 /// Read the document `input` names, extract it under `plan`, and write the result under
 /// `output`.
 ///
@@ -535,27 +534,21 @@ pub async fn run_job(
     // standard extraction the project's configuration asked for, the custom extraction the
     // blueprints asked for, and the additional plain-text rendering when one was asked for.
     let custom = custom_output_document(&identity, &content, plan);
-    let mut written: Vec<(&'static str, Vec<u8>, &'static str)> = vec![(
+    let mut written: Vec<(&'static str, Vec<u8>)> = vec![(
         STANDARD_OUTPUT_OBJECT,
         ::serde_json::to_vec_pretty(&standard_output_document(&identity, &content, plan))
             .unwrap_or_default(),
-        JSON_MEDIA_TYPE,
     )];
     if let Some(custom) = &custom {
         written.push((
             CUSTOM_OUTPUT_OBJECT,
             ::serde_json::to_vec_pretty(custom).unwrap_or_default(),
-            JSON_MEDIA_TYPE,
         ));
     }
     // `AdditionalFileFormat` "[c]ontrols whether an additional file format is produced
     // alongside the primary output": the additional file is the document's text, as text.
     if plan.extraction.output_format.additional_file_format.state == STATE_ENABLED {
-        written.push((
-            STANDARD_TEXT_OBJECT,
-            plain_text(&content).into_bytes(),
-            TEXT_MEDIA_TYPE,
-        ));
+        written.push((STANDARD_TEXT_OBJECT, plain_text(&content).into_bytes()));
     }
     // The extraction this emulator CAN derive is written either way; what part of the
     // project it could not carry out is reported as the job's own reason.
@@ -567,28 +560,20 @@ pub async fn run_job(
             error_message: unapplied_message(&plan.unapplied),
         }
     };
-    // The metadata is written LAST, and names the status the job reached: it is the record
-    // that the outputs it points at are all there.
+    // The metadata is written LAST: it is the record that the outputs it points at are all
+    // there, and it names where each of them was written.
     written.push((
         JOB_METADATA_OBJECT,
         ::serde_json::to_vec_pretty(&job_metadata_document(
             job_id,
+            input,
             output,
-            outcome.job_status(),
             custom.is_some(),
         ))
         .unwrap_or_default(),
-        JSON_MEDIA_TYPE,
     ));
-    for (object, body, media_type) in written {
-        if let Err(reason) = put_object(
-            ctx,
-            output,
-            &output_key(output, job_id, object),
-            body,
-            media_type,
-        )
-        .await
+    for (object, body) in written {
+        if let Err(reason) = put_object(ctx, output, &output_key(output, job_id, object), body).await
         {
             ::tracing::warn!(
                 object = object,
@@ -646,19 +631,21 @@ pub async fn probe_output_prefix(
 /// ([`super::s3_source::s3_client`]), so the object store a job writes to is the one this
 /// emulator serves and the one a caller's `GetObject` reads: no socket, no outbound
 /// request, no host resolution.
+///
+/// The write declares no `Content-Type`: a job's output is stored as the bytes it is,
+/// so a caller reading one back is served the media type the object store reports for an
+/// object written without one rather than a type this service picked for it.
 async fn put_object(
     ctx: &::smithy_server_runtime::OperationContext<'_>,
     location: &S3Location,
     key: &str,
     body: Vec<u8>,
-    content_type: &str,
 ) -> Result<(), String> {
     let region = super::request_region(ctx.parts());
     super::s3_source::s3_client(ctx, &region)
         .put_object()
         .bucket(&location.bucket)
         .key(key)
-        .content_type(content_type)
         .body(::aws_sdk_s3::primitives::ByteStream::from(body))
         .send()
         .await
@@ -676,15 +663,17 @@ async fn put_object(
 /// holding only the `JobArn` reads first.
 ///
 /// `output_metadata` carries one entry per ASSET the job analyzed — a submit names one
-/// input object, so one asset — and each asset's `segment_metadata` one entry per segment of
-/// it, which is the one segment `0` here (see [`STANDARD_OUTPUT_OBJECT`]). Each segment names
-/// where its standard and custom extractions were written, so every path in this document is
-/// an object the job really wrote.
+/// input object, so one asset, reported with the location that object was READ from
+/// (`asset_input_path`) — and each asset's `segment_metadata` one entry per segment of it,
+/// which is the one segment `0` here (see [`STANDARD_OUTPUT_OBJECT`]). Each segment names
+/// where its standard extraction was written and whether a blueprint extracted it
+/// (`custom_status`), naming the custom extraction's own location where one did, so every
+/// path in this document is an object that really exists.
 #[must_use]
 pub fn job_metadata_document(
     job_id: &str,
+    input: &S3Location,
     output: &S3Location,
-    job_status: &str,
     has_custom_output: bool,
 ) -> Value {
     let mut segment = ::serde_json::Map::new();
@@ -692,21 +681,32 @@ pub fn job_metadata_document(
         "standard_path".to_string(),
         json!(output_s3_uri(output, job_id, STANDARD_OUTPUT_OBJECT)),
     );
-    // Named only where blueprints were in play: a job that ran under none asked for no
-    // custom extraction, so there is no custom output to point at.
+    // The segment reports whether a blueprint extracted it either way; the path is named
+    // only where one did, because only then is there a custom output object to point at.
+    // Whether a blueprint that extracted NO field of its schema should report no match
+    // instead is the blueprint-inference path's own question, not this index's.
     if has_custom_output {
         segment.insert(
             "custom_path".to_string(),
             json!(output_s3_uri(output, job_id, CUSTOM_OUTPUT_OBJECT)),
         );
+        segment.insert("custom_status".to_string(), json!(CUSTOM_STATUS_MATCH));
+    } else {
+        segment.insert("custom_status".to_string(), json!(CUSTOM_STATUS_NO_MATCH));
     }
     json!({
         "job_id": job_id,
-        "job_status": job_status,
+        "job_status": JOB_METADATA_STATUS_PROCESSED,
         "s3_bucket": output.bucket,
         "s3_prefix": output_key(output, job_id, "").trim_end_matches('/'),
         "output_metadata": [{
             "asset_id": 0,
+            // Where the asset was read from, as the two parts of that location: the job's
+            // own `InputConfiguration`, resolved to the object it named.
+            "asset_input_path": {
+                "s3_bucket": input.bucket,
+                "s3_key": input.key,
+            },
             "segment_metadata": [Value::Object(segment)],
         }],
     })
@@ -763,14 +763,34 @@ pub fn custom_output_document(
 /// extracts content, from the whole document down to individual lines of text"; a
 /// configuration that names none chooses no narrower set, so every level the model declares
 /// is extracted.
+///
+/// The levels a request DID name are taken as a set ([`distinct`]): a level is a level,
+/// however many times it is listed, so the content is extracted at each one once and the
+/// work one job can ask for is bounded by the number of levels the model declares rather
+/// than by the length of the list the request sent.
 fn granularity_levels(granularity: &ExtractionGranularity) -> Vec<String> {
     match &granularity.types {
-        Some(types) if !types.is_empty() => types.clone(),
+        Some(types) if !types.is_empty() => distinct(types),
         _ => default_extraction()
             .granularity
             .types
             .unwrap_or_default(),
     }
+}
+
+/// The values of `requested`, each once, in the order they were first named.
+///
+/// Every member of one of these lists is a value of a modelled enum — the boundary validator
+/// refuses any other before a handler runs — so a list taken as a set holds at most as many
+/// members as that enum declares, whatever the length of the list the request carried.
+/// Each value then drives its own pass over the document exactly once.
+fn distinct(requested: &[String]) -> Vec<String> {
+    let mut seen: HashSet<&str> = HashSet::new();
+    requested
+        .iter()
+        .filter(|value| seen.insert(value.as_str()))
+        .cloned()
+        .collect()
 }
 
 /// One entry per item the document carries at each requested level.
@@ -790,7 +810,9 @@ fn elements(
             "Confidence": content.confidence,
         }));
     }
-    let wanted: Vec<&str> = levels
+    // The block types the requested levels name, as a SET: the membership test below runs
+    // once per derived block, so it is a lookup rather than a scan of the caller's list.
+    let wanted: HashSet<&str> = levels
         .iter()
         .filter(|level| *level != GRANULARITY_DOCUMENT)
         .flat_map(|level| match level.as_str() {
@@ -810,7 +832,7 @@ fn elements(
     };
     for block in super::blocks(key, content, features) {
         let block_type = block.block_type.clone().unwrap_or_default();
-        if !wanted.contains(&block_type.as_str()) {
+        if !wanted.contains(block_type.as_str()) {
             continue;
         }
         let mut item = Map::new();
@@ -878,9 +900,14 @@ fn geometry_value(geometry: &crate::ops::types::Geometry) -> Value {
 /// `OutputTextFormat$Types` are "[t]he text formats produced in the extraction output"; a
 /// format naming none produces the document's plain text, which is what its text is when
 /// nothing else was asked for.
+///
+/// The formats a request named are taken as a set ([`distinct`]): each rendering is a pass
+/// over the whole document, and one format names one rendering however many times it is
+/// listed, so the work is bounded by the number of formats the model declares rather than by
+/// the length of the list the request carried.
 fn text_renderings(content: &DocumentContent, text_format: &OutputTextFormat) -> Value {
     let requested = match &text_format.types {
-        Some(types) if !types.is_empty() => types.clone(),
+        Some(types) if !types.is_empty() => distinct(types),
         _ => vec![TEXT_FORMAT_PLAIN_TEXT.to_string()],
     };
     let mut out = Map::new();
@@ -1211,4 +1238,115 @@ fn best_field<'a>(name: &str, fields: &'a [super::Field]) -> Option<(&'a super::
 #[must_use]
 pub fn settles_at(now: SystemTime) -> SystemTime {
     now + super::JOB_COMPLETION_DELAY
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// RULE: a list of modelled enum values a request carried names each of its values ONCE,
+    /// in the order it first named them — so one value drives one pass over the document
+    /// however many times the request repeated it, and the passes a job makes are bounded by
+    /// the enum rather than by the length of the list.
+    #[test]
+    fn a_requested_value_list_names_each_value_once() {
+        // Rows differ along what the rule generalises over: how many repeats, where they
+        // sit, whether every value is the same one, and a list with none.
+        let rows: &[(&str, &[&str], &[&str])] = &[
+            (
+                "no repeat at all",
+                &[TEXT_FORMAT_PLAIN_TEXT, TEXT_FORMAT_MARKDOWN],
+                &[TEXT_FORMAT_PLAIN_TEXT, TEXT_FORMAT_MARKDOWN],
+            ),
+            (
+                "one value repeated beside others",
+                &[
+                    TEXT_FORMAT_MARKDOWN,
+                    TEXT_FORMAT_PLAIN_TEXT,
+                    TEXT_FORMAT_MARKDOWN,
+                    TEXT_FORMAT_HTML,
+                ],
+                &[TEXT_FORMAT_MARKDOWN, TEXT_FORMAT_PLAIN_TEXT, TEXT_FORMAT_HTML],
+            ),
+            (
+                "the same value many times over",
+                &[
+                    GRANULARITY_LINE,
+                    GRANULARITY_LINE,
+                    GRANULARITY_LINE,
+                    GRANULARITY_LINE,
+                ],
+                &[GRANULARITY_LINE],
+            ),
+            (
+                "every level the model declares, each twice",
+                &[
+                    GRANULARITY_DOCUMENT,
+                    GRANULARITY_DOCUMENT,
+                    GRANULARITY_PAGE,
+                    GRANULARITY_PAGE,
+                    GRANULARITY_ELEMENT,
+                    GRANULARITY_ELEMENT,
+                    GRANULARITY_LINE,
+                    GRANULARITY_LINE,
+                    GRANULARITY_WORD,
+                    GRANULARITY_WORD,
+                ],
+                &[
+                    GRANULARITY_DOCUMENT,
+                    GRANULARITY_PAGE,
+                    GRANULARITY_ELEMENT,
+                    GRANULARITY_LINE,
+                    GRANULARITY_WORD,
+                ],
+            ),
+            ("a list that names nothing", &[], &[]),
+        ];
+        for (case, requested, expected) in rows {
+            let requested: Vec<String> =
+                requested.iter().map(|value| (*value).to_string()).collect();
+            let actual = distinct(&requested);
+            let expected: Vec<String> = expected.iter().map(|value| (*value).to_string()).collect();
+            assert_eq!(
+                actual, expected,
+                "case {case:?}: expected {expected:?}, got {actual:?}"
+            );
+        }
+    }
+
+    /// RULE: the levels a configuration names are what the extraction reports, each once; a
+    /// configuration naming none chooses no narrower set, so every level the model declares
+    /// is extracted.
+    #[test]
+    fn the_granularity_levels_are_the_ones_the_configuration_names() {
+        let every_level = default_extraction()
+            .granularity
+            .types
+            .unwrap_or_default();
+        /// One row: the case, the levels the configuration names, and the levels extracted.
+        type Row = (&'static str, Option<Vec<String>>, Vec<String>);
+        let rows: Vec<Row> = vec![
+            ("a configuration naming no levels", None, every_level.clone()),
+            (
+                "a configuration naming an empty list",
+                Some(Vec::new()),
+                every_level,
+            ),
+            (
+                "a configuration naming one level twice",
+                Some(vec![
+                    GRANULARITY_PAGE.to_string(),
+                    GRANULARITY_PAGE.to_string(),
+                ]),
+                vec![GRANULARITY_PAGE.to_string()],
+            ),
+        ];
+        for (case, types, expected) in rows {
+            let actual = granularity_levels(&ExtractionGranularity { types });
+            assert_eq!(
+                actual, expected,
+                "case {case:?}: expected {expected:?}, got {actual:?}"
+            );
+        }
+    }
 }

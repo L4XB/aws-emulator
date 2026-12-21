@@ -751,9 +751,11 @@ async fn list_statements_reports_a_batch_once_with_its_query_strings() {
         json!(sqls),
         "the batch reports its statements' texts in order: {batch_entry}"
     );
-    assert!(
-        batch_entry.get("QueryString").is_none(),
-        "the batch carries no single QueryString: {batch_entry}"
+    assert_eq!(
+        batch_entry["QueryString"],
+        json!(sqls.concat()),
+        "and reports the whole text it submitted, those statements joined in submission order: \
+         {batch_entry}"
     );
 
     let single_entry = statements

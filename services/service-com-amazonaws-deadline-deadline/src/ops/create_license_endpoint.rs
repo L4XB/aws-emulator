@@ -169,15 +169,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `clientToken` is `@idempotencyToken`: a retry of the same create must answer
         // with the resource the first call made, not make a second one. A license endpoint
         // hangs off nothing, so the token is scoped to this operation alone — the same
-        // scoping `CreateFarm`, the other parentless create of this API, uses.
+        // scoping `CreateFarm`, the other parentless create of this API, uses; what it
+        // identifies is that endpoint, so every later call under it is answered with the
+        // endpoint (`crate::state::ComAmazonawsDeadlineDeadlineState::remembered_resource`).
         let token = input
             .client_token
             .as_deref()
             .map(|token| crate::state::idempotency_key(Self::NAME, "", token));
         if let Some(key) = token.as_deref() {
-            if let Some(license_endpoint_id) = store.remembered_resource(key) {
-                if store.license_endpoints.contains_key(license_endpoint_id) {
-                    let license_endpoint_id = license_endpoint_id.to_string();
+            if let Some(license_endpoint_id) = store.remembered_resource(key).map(str::to_string) {
+                if store.license_endpoints.contains_key(&license_endpoint_id) {
                     return Ok(CreateLicenseEndpointOutput {
                         arn: crate::state::license_endpoint_arn(&region, &license_endpoint_id),
                         license_endpoint_id,

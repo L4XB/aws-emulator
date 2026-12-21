@@ -12,9 +12,10 @@
 //!   other S3 resource kinds — is refused 403 `AccessDenied` with the sentence naming which end
 //!   is reserved: the name is spelled the way a bucket name is spelled and what the caller may
 //!   not do is HOLD it, which is a different branch from "the name is malformed, fix it"
-//!   (`InvalidBucketName`, 400) — the refusal the `xn--` punycode prefix and the spelling rules
-//!   earn — and from "the body is missing the document this create needs" (`MalformedXML`, 400),
-//!   which the directory bucket's own suffix earns;
+//!   (`InvalidBucketName`, 400) — the refusal the `xn--` punycode prefix, the spelling rules and
+//!   the directory bucket's own suffix earn, that last one because the published
+//!   directory-bucket naming rules require the zone the bucket is placed in to be stated before
+//!   that suffix, so a name carrying the suffix alone is one S3 can hold no bucket under;
 //! * `PutBucketReplication` validates the rule's DESTINATION before the configuration is
 //!   stored: a destination bucket that does not exist, or that exists without versioning
 //!   enabled, could never receive a replica, so the configuration is refused rather than
@@ -259,14 +260,12 @@ const RESERVED_SUFFIX_REFUSAL: (u16, &str, &str) = (
 );
 
 /// The refusal a name ending in the DIRECTORY bucket suffix earns: such a name is a directory
-/// bucket's, and S3 creates one only from a request carrying the `CreateBucketConfiguration`
-/// that places it in its zone — so a create without that document is refused for the BODY.
-const NOT_A_DIRECTORY_CREATE: (u16, &str, &str) = (
-    400,
-    "MalformedXML",
-    "The XML you provided was not well-formed or did not validate against our published \
-     schema",
-);
+/// bucket's, and the published directory-bucket naming rules require it to state the zone the
+/// bucket is placed in before that suffix (Amazon S3 User Guide, *Directory bucket naming
+/// rules*) — so a name carrying the suffix and no zone is one S3 can hold no bucket under at
+/// all, neither a directory bucket (those rules refuse it) nor a general purpose one (those
+/// rules reserve the suffix), which is the name refusal.
+const NOT_A_DIRECTORY_NAME: (u16, &str, &str) = MISSPELLED_NAME_REFUSAL;
 
 /// The refusal a name the rules refuse for its SPELLING earns, with the sentence S3's published
 /// error list states for that code.
@@ -339,9 +338,10 @@ async fn a_reserved_bucket_namespace_is_denied_and_a_misspelled_name_is_invalid(
             format!("the reserved suffix {suffix:?}"),
             format!("namespace-probe{suffix}"),
             match suffix {
-                // The directory bucket's own suffix: the name is one this call creates a bucket
-                // under, from a request carrying the document that places it.
-                "--x-s3" => Some(NOT_A_DIRECTORY_CREATE),
+                // The directory bucket's own suffix: the name here states no zone before it, so
+                // no bucket of either kind can come into being under it — it is refused for the
+                // NAME.
+                "--x-s3" => Some(NOT_A_DIRECTORY_NAME),
                 _ => Some(RESERVED_SUFFIX_REFUSAL),
             },
         ));

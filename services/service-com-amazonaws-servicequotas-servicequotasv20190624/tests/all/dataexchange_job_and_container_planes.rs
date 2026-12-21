@@ -188,7 +188,7 @@ const PER_CONTAINER_COUNTS: &[(&str, &str, &str, f64)] = &[
         "L-A15CB065",
         "revisions",
         "AWS Lake Formation data permission data set",
-        5.0,
+        20.0,
     ),
 ];
 

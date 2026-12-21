@@ -2572,16 +2572,6 @@ mod tests {
         ran_package(&[("index.js", source)], handler, event)
     }
 
-    /// How long this module waits for a run's own thread to end before it reports the run as
-    /// one that did not end at all.
-    ///
-    /// NOT a bound on the run: every bound a run has is the host's own, read inside the run
-    /// ([`Bounds`]). This is the backstop that keeps a run which will not end from wedging
-    /// the suite — the host gives such a run up and answers its caller anyway
-    /// ([`super::super::run_invocation`]), and so does this module. It is far above any span
-    /// a row's own bound takes, so no row is ever answered by it.
-    const RUN_ANSWER_CEILING: Duration = Duration::from_secs(240);
-
     /// [`ran_package`] with an environment and a budget of its own.
     ///
     /// Judged against a clock that does NOT advance ([`Clock::still`]), because a row that
@@ -2616,8 +2606,13 @@ mod tests {
     /// a row that names a bound other than the deadline is judged against a clock that does
     /// not advance, so no span of this host's time can answer it instead.
     ///
-    /// The run's answer is waited for rather than joined on, so a run that will not end
-    /// fails the row that asked for it ([`RUN_ANSWER_CEILING`]) instead of holding the suite.
+    /// The run's answer is waited for until the run's own thread has produced it, with NO span
+    /// of this host's time bounding the wait: every bound a row's run has is read inside the run
+    /// ([`Bounds`]) and against a clock this host's speed does not move, so a wait cut off after
+    /// a span of host time would be the one reading of a row this host's speed decides — a row
+    /// whose run really reached its own bound would be reported, on a host loaded enough, as a
+    /// run that never ended at all. A thread that ends without answering fails the row that
+    /// asked for it, which is what a run that panicked comes to.
     fn ran_against(
         entries: &[(&str, &str)],
         handler: &str,
@@ -2669,8 +2664,11 @@ mod tests {
                 let _ = answered.send(finished);
             })
             .expect("a run thread");
-        answer.recv_timeout(RUN_ANSWER_CEILING).unwrap_or_else(|_| {
-            panic!("case {case}: the run did not end, so no bound of it ended it")
+        answer.recv().unwrap_or_else(|_| {
+            panic!(
+                "case {case}: the run's own thread ended without answering, so there is no run \
+                 to report on"
+            )
         })
     }
 
@@ -3331,8 +3329,7 @@ mod tests {
     /// These rows ARE about the deadline, so they name this host's own clock — the clock every
     /// invocation this emulator serves is bounded against — rather than the one a row about any
     /// other bound is judged against ([`ran_with`]). A host slower than this one spends that
-    /// deadline sooner and is answered by it just the same, and a run that will not end at all
-    /// fails the row that asked for it ([`RUN_ANSWER_CEILING`]) instead of holding the suite.
+    /// deadline sooner and is answered by it just the same.
     #[test]
     fn a_handler_that_never_stops_is_stopped_by_its_deadline() {
         let cases: &[(&str, &str)] = &[
@@ -3370,8 +3367,7 @@ mod tests {
     /// run: a timer far in the future does not hold the caller open.
     ///
     /// About the deadline and about a wait that really passes, so it names this host's own clock
-    /// for the same reason the row above does; a run the timer did hold open would be given up on
-    /// and fail the row ([`RUN_ANSWER_CEILING`]) rather than hold the suite for it.
+    /// for the same reason the row above does.
     #[test]
     fn a_timer_past_the_deadline_does_not_outlast_the_run() {
         let mut tight = budget();

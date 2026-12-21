@@ -211,11 +211,6 @@ fn policy_concurrent_modification_message(policy_id: &str) -> String {
     )
 }
 
-/// The sentence this plane words a missing engine with.
-fn engine_not_found_message(policy_engine_id: &str) -> String {
-    format!("Policy engine with ID {policy_engine_id} not found")
-}
-
 /// The sentence this plane words a missing policy with.
 fn policy_not_found_message(policy_id: &str) -> String {
     format!("Policy with ID {policy_id} not found")
@@ -867,8 +862,8 @@ async fn an_unknown_engine_or_policy_is_refused() {
         ("an empty body", json!({})),
     ];
 
-    // An id naming no engine of this account: the engine is reported missing in its own
-    // sentence, before the policy is looked at.
+    // An id naming no engine of this account: the route is addressed to the POLICY, so the
+    // policy the path carried is what the refusal names.
     for policy_engine_id in unknown {
         for (case, change) in &changes {
             let refused =
@@ -882,10 +877,10 @@ async fn an_unknown_engine_or_policy_is_refused() {
                 (
                     404,
                     "ResourceNotFoundException".to_string(),
-                    engine_not_found_message(policy_engine_id)
+                    policy_not_found_message("AnyPolicy-0123456789")
                 ),
                 "case {policy_engine_id:?}/{case}: expected HTTP 404 \
-                 ResourceNotFoundException naming the engine the path carried, got {} ({})",
+                 ResourceNotFoundException naming the policy the path carried, got {} ({})",
                 refused.status,
                 refused.body
             );

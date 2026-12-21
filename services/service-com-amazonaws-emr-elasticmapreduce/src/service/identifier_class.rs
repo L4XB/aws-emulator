@@ -15,12 +15,16 @@
 //! modelled enum, a value inside a nested structure the model bounds.
 //!
 //! The class is applied to a member the operation RESOLVES — the member that names the
-//! resource the call is about. A member an operation carries but reads nothing for is not
-//! judged by it: the `ClusterId` of a tag operation only "scopes the tag operation"
-//! (`AddTags$ClusterId` / `RemoveTags$ClusterId` doc) beside the `ResourceId` that names the
-//! resource being tagged, and such a call is recorded being ACCEPTED with a scoping value at
-//! the member's bound and past it, the tags landing on the resource `ResourceId` named. Those
-//! pairs are listed in [`SCOPING_MEMBERS`].
+//! resource the call is about. A member an operation carries to SCOPE another member by is
+//! not judged WHILE it scopes one: the `ClusterId` of a tag operation only "scopes the tag
+//! operation" (`AddTags$ClusterId` / `RemoveTags$ClusterId` doc) beside the `ResourceId` that
+//! names the resource being tagged, and such a call is recorded being ACCEPTED with a scoping
+//! value at the member's bound and past it, the tags landing on the resource `ResourceId`
+//! named. A call that names NO resource scopes nothing, so the scoping member is the only
+//! resource id it carries and is judged by the class like any other value of that member —
+//! which is the refusal recorded for a tag call naming a scoping cluster id past the bound and
+//! no resource at all. Those pairs are listed in [`SCOPING_MEMBERS`], each beside the member
+//! it scopes.
 //!
 //! A value of that class the service merely holds no resource under is the other half of the
 //! division, and stays where it is: the resource refusal the surface that owns an id of that
@@ -199,17 +203,61 @@ const IDENTIFIER_MEMBERS: &[IdentifierMember] = &[
     },
 ];
 
-/// Every `(operation, member)` pair where the operation carries an identifier member it does
-/// not RESOLVE, so no value of it is judged against the class.
+/// One identifier member an operation carries to SCOPE another member by rather than to
+/// resolve: the operation, the scoping member, and the member whose target it scopes.
+struct ScopingMember {
+    /// The operation the request was routed to, as the routing table names it.
+    operation: &'static str,
+    /// The scoping member, as this service's one protocol (awsJson1_1) spells it in the body.
+    member: &'static str,
+    /// The member that names the resource the call is ABOUT, which this one only scopes the
+    /// resolution of. While the request carries it, nothing of the scoping value is judged;
+    /// with no value of it, the scoping member is the only resource id the call carries.
+    scopes: &'static str,
+}
+
+/// The member a tag operation names the resource being tagged by, as the wire spells it.
+///
+/// Named here, beside the scoping rows that are conditioned on it, so the two seams that read
+/// it name the member once ([`super::unenforced_lengths`]).
+pub const RESOURCE_ID: &str = "ResourceId";
+
+/// Every identifier member an operation carries but does not RESOLVE, beside the member it
+/// scopes the resolution of.
 ///
 /// Source: `smithy_query(query="operation", operation="AddTags,RemoveTags")` — both take
 /// `ResourceId` (required, "the Amazon EMR resource identifier to which tags will be added")
-/// beside an OPTIONAL `ClusterId` that only "scopes the tag operation", and a tag call is
-/// recorded being accepted with a scoping value at that member's bound and past it. The
-/// length the bound would refuse never reaches the walk either
+/// beside an OPTIONAL `ClusterId` that only "scopes the tag operation", and a tag call naming
+/// a resource is recorded being accepted with a scoping value at that member's bound and past
+/// it. The length the bound would refuse never reaches the walk on such a call either
 /// ([`super::unenforced_lengths`]), so the member is served exactly as it was sent and the
 /// handler decides what to scope by.
-const SCOPING_MEMBERS: &[(&str, &str)] = &[("AddTags", "ClusterId"), ("RemoveTags", "ClusterId")];
+const SCOPING_MEMBERS: &[ScopingMember] = &[
+    ScopingMember {
+        operation: "AddTags",
+        member: "ClusterId",
+        scopes: RESOURCE_ID,
+    },
+    ScopingMember {
+        operation: "RemoveTags",
+        member: "ClusterId",
+        scopes: RESOURCE_ID,
+    },
+];
+
+/// Whether `member` is carried by `key` only to scope the member that names the resource the
+/// call is about, and `object` names that resource — the one case no value of the scoping
+/// member is judged in ([`SCOPING_MEMBERS`]).
+fn only_scopes_a_named_resource(key: &str, member: &str, object: &::serde_json::Value) -> bool {
+    SCOPING_MEMBERS.iter().any(|scoping| {
+        scoping.operation == key
+            && scoping.member == member
+            && object
+                .get(scoping.scopes)
+                .and_then(::serde_json::Value::as_str)
+                .is_some()
+    })
+}
 
 /// A member as a validator member path spells it: the wire spelling with its first letter
 /// lower cased (`PersistentAppUIId` -> `persistentAppUIId`), which is how Amazon EMR names
@@ -227,9 +275,10 @@ fn as_a_member_path(member: &str) -> String {
 /// are drawn from.
 ///
 /// `None` for every other request: an operation carrying no such member, a request carrying
-/// none of them, an identifier of the class, a member the operation only SCOPES by
-/// ([`SCOPING_MEMBERS`]), a value the member's modelled type cannot be read from as a string
-/// at all (which stays the layer that refuses it), and a body that is not a JSON object.
+/// none of them, an identifier of the class, a member the operation only SCOPES the resource
+/// the request names by ([`SCOPING_MEMBERS`]), a value the member's modelled type cannot be
+/// read from as a string at all (which stays the layer that refuses it), and a body that is
+/// not a JSON object.
 #[must_use]
 pub fn refusal_of_an_unusable_identifier(key: &str, req: &RtRequest) -> Option<String> {
     let body = req.body().bytes()?;
@@ -244,11 +293,7 @@ pub fn refusal_of_an_unusable_identifier(key: &str, req: &RtRequest) -> Option<S
 fn unusable_identifier(key: &str, object: &::serde_json::Value) -> Option<String> {
     IDENTIFIER_MEMBERS
         .iter()
-        .filter(|identifier| {
-            !SCOPING_MEMBERS
-                .iter()
-                .any(|(operation, member)| *operation == key && *member == identifier.member)
-        })
+        .filter(|identifier| !only_scopes_a_named_resource(key, identifier.member, object))
         .find_map(|identifier| {
             let value = object.get(identifier.member)?.as_str()?;
             let outside_the_class = value.chars().count() > identifier.longest
@@ -267,9 +312,10 @@ mod tests {
     use super::*;
 
     /// The sentence a refusal of `member` carrying `value` on `operation` states, read
-    /// through the whole reading rather than through its parts.
+    /// through the whole reading rather than through its parts. The resource a tag operation
+    /// is ABOUT is named beside it, which is what leaves its scoping member unjudged.
     fn refusal(operation: &str, member: &str, value: &str) -> Option<String> {
-        let object = ::serde_json::json!({ member: value });
+        let object = ::serde_json::json!({ member: value, RESOURCE_ID: "j-ABCDEFGHIJKLM" });
         unusable_identifier(operation, &object)
     }
 
@@ -363,21 +409,22 @@ mod tests {
                 Some("notebookExecutionId 'ex-ABCDEF\u{ffff}GHIJ' is not valid.".to_string()),
             ),
             (
-                "a scoping cluster id at the bound on a tag add",
+                "a scoping cluster id at the bound on a tag add that names a resource",
                 "AddTags",
                 "ClusterId",
                 at_bound.clone(),
                 None,
             ),
             (
-                "a scoping cluster id past the bound on a tag add",
+                "a scoping cluster id past the bound on a tag add that names a resource",
                 "AddTags",
                 "ClusterId",
                 past_bound.clone(),
                 None,
             ),
             (
-                "a scoping cluster id far past the bound on a tag removal",
+                "a scoping cluster id far past the bound on a tag removal that names a \
+                 resource",
                 "RemoveTags",
                 "ClusterId",
                 far_past.clone(),
@@ -511,6 +558,110 @@ mod tests {
             assert!(
                 said.is_none(),
                 "case {case:?}: expected no refusal, got {said:?}"
+            );
+        }
+    }
+
+    /// One row of the scoping table: the case, the operation, the resource the call names
+    /// when it names one, the scoping value, and the sentence the refusal states.
+    type ScopingRow = (
+        &'static str,
+        &'static str,
+        Option<&'static str>,
+        String,
+        Option<String>,
+    );
+
+    /// RULE: a member an operation carries only to SCOPE the resolution of the member that
+    /// names the resource the call is about is judged by nothing WHILE the request names that
+    /// resource; a call naming none scopes nothing, so the scoping member is the only
+    /// resource id it carries and is judged by the class like any other value of that member.
+    ///
+    /// The rows span both tag operations, a resource named and none named, the published
+    /// bound, one below it, one past it and far past it, and a value of the class.
+    #[test]
+    fn a_scoping_identifier_is_judged_only_when_the_call_names_no_resource() {
+        let at_bound = "Q".repeat(256);
+        let below_bound = "Q".repeat(255);
+        let past_bound = "Q".repeat(257);
+        let far_past = "Q".repeat(4_096);
+        let minted = "j-ABCDEFGHIJKLM".to_string();
+        // (case, the operation, the resource the call names, the scoping value, the sentence)
+        let rows: Vec<ScopingRow> = vec![
+            (
+                "a tag add naming a resource, scoped at the bound",
+                "AddTags",
+                Some("j-ABCDEFGHIJKLM"),
+                at_bound.clone(),
+                None,
+            ),
+            (
+                "a tag add naming a resource, scoped past the bound",
+                "AddTags",
+                Some("j-ABCDEFGHIJKLM"),
+                past_bound.clone(),
+                None,
+            ),
+            (
+                "a tag removal naming a resource, scoped far past the bound",
+                "RemoveTags",
+                Some("j-ABCDEFGHIJKLM"),
+                far_past.clone(),
+                None,
+            ),
+            (
+                "a tag add naming no resource, scoped at the bound",
+                "AddTags",
+                None,
+                at_bound.clone(),
+                Some(format!("clusterId '{at_bound}' is not valid.")),
+            ),
+            (
+                "a tag add naming no resource, scoped past the bound",
+                "AddTags",
+                None,
+                past_bound.clone(),
+                Some(format!("clusterId '{past_bound}' is not valid.")),
+            ),
+            (
+                "a tag add naming no resource, scoped far past the bound",
+                "AddTags",
+                None,
+                far_past.clone(),
+                Some(format!("clusterId '{far_past}' is not valid.")),
+            ),
+            (
+                "a tag removal naming no resource, scoped past the bound",
+                "RemoveTags",
+                None,
+                past_bound.clone(),
+                Some(format!("clusterId '{past_bound}' is not valid.")),
+            ),
+            (
+                "a tag add naming no resource, scoped one below the bound",
+                "AddTags",
+                None,
+                below_bound.clone(),
+                None,
+            ),
+            (
+                "a tag add naming no resource, scoped by an id Amazon EMR could have minted",
+                "AddTags",
+                None,
+                minted.clone(),
+                None,
+            ),
+        ];
+
+        for (case, operation, resource, scoping, expected) in rows {
+            let mut object = ::serde_json::json!({ "ClusterId": scoping });
+            if let Some(resource) = resource {
+                object[RESOURCE_ID] = ::serde_json::json!(resource);
+            }
+            let said = unusable_identifier(operation, &object);
+            assert_eq!(
+                said, expected,
+                "case {case:?}: expected {expected:?}, got {said:?}"
             );
         }
     }

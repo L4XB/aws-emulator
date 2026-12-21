@@ -65,6 +65,10 @@ async fn create_then_get_reports_the_stored_guardrail() {
                 "blockedInputMessaging": "no",
                 "blockedOutputsMessaging": "also no",
                 "kmsKeyId": kms_key_id,
+                // The opt-in policy tier is served only for a guardrail using cross-Region
+                // inference, so this row names a guardrail profile beside it
+                // (`src/state/guardrail_policy_tiers.rs`).
+                "crossRegionConfig": { "guardrailProfileIdentifier": "us.guardrail.v1:0" },
                 "topicPolicyConfig": {
                     "topicsConfig": [ {
                         "name": "Politics",
@@ -640,9 +644,10 @@ async fn versions_are_snapshots_the_draft_cannot_change() {
         second_snapshot.get("wordPolicy")
     );
     assert_eq!(
-        second_snapshot.text("description"),
-        "the second configuration",
-        "case version 2 with no description: it inherits the DRAFT's, got {:?}",
+        second_snapshot.get("description"),
+        Value::Null,
+        "case version 2 with no description: a version holds the description its own cut \
+         carried, so one cut with none holds none, got {:?}",
         second_snapshot.get("description")
     );
 

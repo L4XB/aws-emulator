@@ -18,8 +18,14 @@
 //!   only ever MOVED between versions: a call that asks to take it off the
 //!   version holding it, naming no version to move it to, is refused and leaves
 //!   every label where it was, while any other label does come off;
-//! * one version carries a bounded number of the caller's own staging labels, and
-//!   the labels the service moves itself do not take a slot;
+//! * a secret carries a bounded number of staging labels of the caller's own,
+//!   counted across every version it holds, and the attachment that would take it
+//!   past the bound is refused and attaches nothing;
+//! * a version that `AWSCURRENT` is moved OFF takes `AWSPREVIOUS` and stops
+//!   carrying `AWSPENDING`: the candidate that label marked is not the one in
+//!   flight any more;
+//! * a label that is already attached to a version of the secret can only be
+//!   attached by a call that names its current holder in `RemoveFromVersionId`;
 //! * `UpdateSecret` applies the metadata a call names, stores a value as a new
 //!   current version, and is refused by state or reported missing exactly as every
 //!   other operation that resolves a `SecretId` is.
@@ -34,7 +40,7 @@ use std::time::Instant;
 
 use serde_json::{json, Value};
 use service_com_amazonaws_secretsmanager_secretsmanager::state::{
-    value_version_not_found_message, FORCE_DELETE_PURGE_DELAY, STAGES_PER_VERSION,
+    value_version_not_found_message, FORCE_DELETE_PURGE_DELAY, STAGING_LABELS_PER_SECRET,
 };
 use service_com_amazonaws_secretsmanager_secretsmanager::EmulatedService;
 use smithy_server_runtime::MultiServiceRouter;
@@ -166,6 +172,19 @@ async fn stages(router: &MultiServiceRouter, secret_id: &str, case: &str) -> Vec
     rows
 }
 
+/// How many staging labels of the caller's OWN the secret carries, counted
+/// across every version it holds — the count the per-secret cap bounds. The
+/// three labels the service moves itself are left out, as the cap leaves them
+/// out.
+async fn label_count(router: &MultiServiceRouter, secret_id: &str, case: &str) -> usize {
+    stages(router, secret_id, case)
+        .await
+        .iter()
+        .flat_map(|(_, labels)| labels.iter())
+        .filter(|label| !["AWSCURRENT", "AWSPENDING", "AWSPREVIOUS"].contains(&label.as_str()))
+        .count()
+}
+
 /// The version id carrying `label` in a staging map, if any version does.
 fn holder_of(rows: &[(String, Vec<String>)], label: &str) -> Option<String> {
     rows.iter()
@@ -237,7 +256,9 @@ async fn a_staging_label_moves_to_one_version_and_leaves_the_other() {
             )
             .await;
 
-            // Where the label sits before the move, so the call can name it.
+            // Where the label sits before the move, so the call can name it: a
+            // label some version already carries is attached only by a call that
+            // states which version that is, the target version included.
             let holder = match label {
                 "AWSCURRENT" => Some(v0.clone()),
                 "AWSPENDING" => Some(v1.clone()),
@@ -248,10 +269,10 @@ async fn a_staging_label_moves_to_one_version_and_leaves_the_other() {
                 "VersionStage": label,
                 "MoveToVersionId": v0.clone(),
             });
-            if label == "AWSPENDING" {
+            if let Some(holder) = &holder {
                 body.as_object_mut()
                     .expect("a request body is an object")
-                    .insert("RemoveFromVersionId".to_string(), json!(v1.clone()));
+                    .insert("RemoveFromVersionId".to_string(), json!(holder.clone()));
             }
             // Moving a label that is already on the target version is the move
             // the caller asked for and changes nothing; every other row moves it.
@@ -375,6 +396,210 @@ async fn moving_awscurrent_leaves_awsprevious_behind_it() {
 }
 
 #[tokio::test]
+async fn a_version_awscurrent_moves_off_stops_carrying_awspending() {
+    // "Whenever you move AWSCURRENT, Secrets Manager automatically moves the
+    // label AWSPREVIOUS to the version that AWSCURRENT was removed from"
+    // (`UpdateSecretVersionStage`, this service's Smithy model), and a version
+    // can carry the current and the pending label at once — "when rotation is
+    // successful, the AWSPENDING staging label might be attached to the same
+    // version as the AWSCURRENT version" (`RotateSecret`). The version
+    // AWSCURRENT is moved OFF is the secret's superseded value, so it takes
+    // AWSPREVIOUS and stops carrying AWSPENDING: the candidate that label marked
+    // is not the one in flight any more. The rows run over how AWSPENDING got
+    // onto the current version — staked by the write that stored it, or moved
+    // onto it afterwards — and over how many labels of the caller's own that
+    // version also carries, which stay where they are.
+    const NO_PENDING_VALUE: &str =
+        "Secrets Manager can't find the specified secret value for staging label: AWSPENDING";
+    for extra_labels in [0usize, 1, 3] {
+        for staged_by_put in [true, false] {
+            let case = format!(
+                "{extra_labels} labels of the caller's own, pending staked by a put: \
+                 {staged_by_put}"
+            );
+            let router = emulator();
+            let name = "stage-supersede";
+            let (_, v0) = create(&router, name, &case).await;
+            // The version the secret currently serves, carrying AWSPENDING
+            // beside AWSCURRENT — the shape a finished rotation leaves.
+            let current = if staged_by_put {
+                put(
+                    &router,
+                    name,
+                    &version_id("staged"),
+                    json!(["AWSCURRENT", "AWSPENDING"]),
+                    &case,
+                )
+                .await
+            } else {
+                ok(
+                    &router,
+                    "UpdateSecretVersionStage",
+                    json!({
+                        "SecretId": name,
+                        "VersionStage": "AWSPENDING",
+                        "MoveToVersionId": v0.clone(),
+                    }),
+                    &case,
+                )
+                .await;
+                v0.clone()
+            };
+            for index in 0..extra_labels {
+                ok(
+                    &router,
+                    "UpdateSecretVersionStage",
+                    json!({
+                        "SecretId": name,
+                        "VersionStage": format!("extra-{index}"),
+                        "MoveToVersionId": current.clone(),
+                    }),
+                    &case,
+                )
+                .await;
+            }
+            // A version carries both labels at once, which is what the move then
+            // has to resolve.
+            let before = stages(&router, name, &case).await;
+            let held_before: Vec<String> = before
+                .iter()
+                .find(|(version, _)| *version == current)
+                .map(|(_, labels)| labels.clone())
+                .unwrap_or_default();
+            for label in ["AWSCURRENT", "AWSPENDING"] {
+                assert!(
+                    held_before.iter().any(|held| held == label),
+                    "case {case:?}: expected {label:?} on version {current} before the move, got \
+                     {before:?}"
+                );
+            }
+
+            // The successor carries a label of its own, so storing it moves
+            // nothing: AWSCURRENT is moved onto it by the call under test.
+            let successor = put(
+                &router,
+                name,
+                &version_id("successor"),
+                json!(["spare"]),
+                &case,
+            )
+            .await;
+            ok(
+                &router,
+                "UpdateSecretVersionStage",
+                json!({
+                    "SecretId": name,
+                    "VersionStage": "AWSCURRENT",
+                    "MoveToVersionId": successor.clone(),
+                    "RemoveFromVersionId": current.clone(),
+                }),
+                &case,
+            )
+            .await;
+
+            let rows = stages(&router, name, &case).await;
+            let labels_of = |version: &str| -> Vec<String> {
+                rows.iter()
+                    .find(|(held, _)| held == version)
+                    .map(|(_, labels)| labels.clone())
+                    .unwrap_or_default()
+            };
+            let superseded = labels_of(&current);
+            assert!(
+                superseded.iter().any(|held| held == "AWSPREVIOUS"),
+                "case {case:?}: expected AWSPREVIOUS on version {current}, got {rows:?}"
+            );
+            assert!(
+                !superseded.iter().any(|held| held == "AWSPENDING"),
+                "case {case:?}: expected AWSPENDING off the superseded version {current}, got \
+                 {rows:?}"
+            );
+            assert!(
+                labels_of(&successor).iter().any(|held| held == "AWSCURRENT"),
+                "case {case:?}: expected AWSCURRENT on version {successor}, got {rows:?}"
+            );
+            // The pending label was not moved somewhere else either: no version
+            // of the secret is a candidate any more.
+            assert_eq!(
+                holder_of(&rows, "AWSPENDING"),
+                None,
+                "case {case:?}: expected no pending version at all, got {rows:?}"
+            );
+            // The labels the caller attached to the superseded version are its
+            // own and stay on it.
+            for index in 0..extra_labels {
+                let own = format!("extra-{index}");
+                assert!(
+                    superseded.contains(&own),
+                    "case {case:?}: expected {own:?} to stay on version {current}, got {rows:?}"
+                );
+            }
+
+            // Both readers of the staging map report that same set: the metadata
+            // view and the value read agree about which labels the version holds.
+            let read = ok(
+                &router,
+                "GetSecretValue",
+                json!({"SecretId": name, "VersionId": current.clone()}),
+                &case,
+            )
+            .await;
+            let mut reported: Vec<String> = read
+                .get("VersionStages")
+                .and_then(Value::as_array)
+                .unwrap_or_else(|| panic!("case {case:?}: no VersionStages in {read}"))
+                .iter()
+                .map(|label| label.as_str().unwrap_or_default().to_string())
+                .collect();
+            reported.sort();
+            assert_eq!(
+                reported, superseded,
+                "case {case:?}: expected GetSecretValue to report the same labels as \
+                 DescribeSecret, got {read}"
+            );
+            // A caller cleaning up after the move is told the label is not there:
+            // the same rule, read back through the refusal it causes.
+            let (code, message) = err(
+                &router,
+                "UpdateSecretVersionStage",
+                json!({
+                    "SecretId": name,
+                    "VersionStage": "AWSPENDING",
+                    "RemoveFromVersionId": current.clone(),
+                }),
+                &case,
+            )
+            .await;
+            let expected =
+                format!("Staging label AWSPENDING isn't currently attached to version {current}.");
+            assert_eq!(
+                (code.as_str(), message.as_str()),
+                ("InvalidParameterException", expected.as_str()),
+                "case {case:?}: expected {expected:?}, got {code:?} with message {message:?}"
+            );
+            // And a read routed to the pending label resolves no value at all,
+            // rather than the live one.
+            let (code, message) = err(
+                &router,
+                "GetSecretValue",
+                json!({"SecretId": name, "VersionStage": "AWSPENDING"}),
+                &case,
+            )
+            .await;
+            assert_eq!(
+                code, "ResourceNotFoundException",
+                "case {case:?}: expected the pending read to resolve nothing, got {code:?} with \
+                 message {message:?}"
+            );
+            assert_eq!(
+                message, NO_PENDING_VALUE,
+                "case {case:?}: expected {NO_PENDING_VALUE:?}, got {message:?}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
 async fn an_attached_label_moves_only_for_the_version_that_holds_it() {
     // "If the staging label you are trying to attach to one version is already
     // attached to a different version, then you must include this parameter and
@@ -489,6 +714,110 @@ async fn an_attached_label_moves_only_for_the_version_that_holds_it() {
 }
 
 #[tokio::test]
+async fn attaching_a_label_to_the_version_that_holds_it_still_names_that_version() {
+    // "If the label is attached and you either do not specify this parameter, or
+    // the version ID does not match, then the operation fails."
+    // (`UpdateSecretVersionStageRequest$RemoveFromVersionId`, this service's
+    // Smithy model.) The precondition stands on the label being ATTACHED, so a
+    // call that aims a label at the version ALREADY carrying it has to state
+    // where the label is just the same: without `RemoveFromVersionId` it is
+    // refused, and nothing moves. The rows run over the label — each of the
+    // reserved ones the service moves itself, and labels a caller named — and
+    // over how many other versions the secret holds.
+    for label in ["AWSCURRENT", "AWSPENDING", "blue", "release/2024-05"] {
+        for others in [0usize, 2] {
+            let case = format!("label {label:?} with {others} other versions");
+            let router = emulator();
+            let name = "stage-same-version";
+            let (_, v0) = create(&router, name, &case).await;
+            for index in 0..others {
+                put(
+                    &router,
+                    name,
+                    &version_id(&format!("other{index}")),
+                    json!([format!("other-{index}")]),
+                    &case,
+                )
+                .await;
+            }
+            // Every row has the label on v0: AWSCURRENT is staked there by the
+            // create, and any other label is attached by a call of its own —
+            // which, with the label on no version yet, needs no precondition.
+            if label != "AWSCURRENT" {
+                ok(
+                    &router,
+                    "UpdateSecretVersionStage",
+                    json!({
+                        "SecretId": name,
+                        "VersionStage": label,
+                        "MoveToVersionId": v0.clone(),
+                    }),
+                    &case,
+                )
+                .await;
+            }
+            let before = stages(&router, name, &case).await;
+            assert_eq!(
+                holder_of(&before, label).as_deref(),
+                Some(v0.as_str()),
+                "case {case:?}: expected {label:?} on version {v0}, got {before:?}"
+            );
+
+            let (code, message) = err(
+                &router,
+                "UpdateSecretVersionStage",
+                json!({
+                    "SecretId": name,
+                    "VersionStage": label,
+                    "MoveToVersionId": v0.clone(),
+                }),
+                &case,
+            )
+            .await;
+            let expected = format!(
+                "The parameter RemoveFromVersionId can't be empty. Staging label {label} is \
+                 currently attached to version {v0}, so you must explicitly reference that \
+                 version in RemoveFromVersionId."
+            );
+            assert_eq!(
+                code, "InvalidParameterException",
+                "case {case:?}: expected InvalidParameterException, got {code:?} with message \
+                 {message:?}"
+            );
+            assert_eq!(
+                message, expected,
+                "case {case:?}: expected {expected:?}, got {message:?}"
+            );
+            assert_eq!(
+                stages(&router, name, &case).await,
+                before,
+                "case {case:?}: expected the refused call to leave the staging map untouched"
+            );
+
+            // Naming that version is what the call was missing: the same request
+            // with it is served, and the label is where it was.
+            ok(
+                &router,
+                "UpdateSecretVersionStage",
+                json!({
+                    "SecretId": name,
+                    "VersionStage": label,
+                    "MoveToVersionId": v0.clone(),
+                    "RemoveFromVersionId": v0.clone(),
+                }),
+                &case,
+            )
+            .await;
+            assert_eq!(
+                stages(&router, name, &case).await,
+                before,
+                "case {case:?}: expected the served call to leave {label:?} where it was"
+            );
+        }
+    }
+}
+
+#[tokio::test]
 async fn two_moves_of_one_label_from_the_same_version_leave_a_single_winner() {
     // A label names one version at a time, and the `RemoveFromVersionId`
     // precondition is what resolves a race for it: whichever call lands second
@@ -578,81 +907,156 @@ async fn two_moves_of_one_label_from_the_same_version_leave_a_single_winner() {
 }
 
 #[tokio::test]
-async fn a_version_carries_a_bounded_number_of_caller_named_labels() {
-    // `SecretVersionStagesType` — "a list of all of the staging labels currently
-    // attached to this version of the secret" — is modelled with a maximum length
-    // of 20, and the labels the service moves itself do not take a slot. Over the
-    // bound, "the request failed because it would exceed one of the Secrets
-    // Manager quotas." The rows run over whether the version also carries the
-    // reserved labels, which must not consume the caller's slots.
+async fn a_secret_carries_a_bounded_number_of_staging_labels_across_its_versions() {
+    // A staging label of the caller's own names a version OF A SECRET, and a
+    // secret carries a bounded number of them counted across every version it
+    // holds (`STAGING_LABELS_PER_SECRET`); the attachment that would take it past
+    // the bound is refused with "the request failed because it would exceed one
+    // of the Secrets Manager quotas." and attaches nothing. The rows run over how
+    // many versions the secret's labels are spread over, which is what makes the
+    // count a per-SECRET one rather than a per-version one.
     let expected = "You exceeded the maximum number of staging labels allowed on a secret.";
-    for reserved in [true, false] {
-        let case = format!("the version also holds the reserved labels: {reserved}");
+    for versions in [1usize, 2, 4] {
+        let case = format!("labels spread over {versions} version(s)");
         let router = emulator();
         let name = "stage-cap";
+        // The version the create staked `AWSCURRENT` on carries none of the
+        // caller's labels to begin with, so it is a version the refusal can be
+        // aimed at as well.
         let (_, v0) = create(&router, name, &case).await;
-        // A version that carries no reserved label at all: AWSCURRENT is moved
-        // off it onto a later version.
-        let target = if reserved {
-            v0.clone()
-        } else {
-            let v1 = put(&router, name, &version_id("v1"), json!(["AWSCURRENT"]), &case).await;
-            assert_ne!(v1, v0, "case {case:?}: the later version has its own id");
-            put(&router, name, &version_id("v2"), json!(["spare"]), &case).await
-        };
+        let mut targets: Vec<String> = Vec::new();
+        for index in 0..versions {
+            let stored = put(
+                &router,
+                name,
+                &version_id(&format!("cap{index}")),
+                json!([format!("seed-{index}")]),
+                &case,
+            )
+            .await;
+            assert!(
+                !targets.contains(&stored) && stored != v0,
+                "case {case:?}: every version of the secret has its own id, got {stored}"
+            );
+            targets.push(stored);
+        }
 
-        // Every slot the caller owns is filled, one call at a time.
-        let filled = if reserved { 0 } else { 1 };
-        for index in filled..STAGES_PER_VERSION {
+        // Fill the secret's remaining slots one call at a time, spreading the
+        // labels over every version it holds.
+        let carried = label_count(&router, name, &case).await;
+        for index in carried..STAGING_LABELS_PER_SECRET {
+            let target = targets[index % targets.len()].clone();
             ok(
                 &router,
                 "UpdateSecretVersionStage",
                 json!({
                     "SecretId": name,
                     "VersionStage": format!("label-{index:02}"),
-                    "MoveToVersionId": target.clone(),
+                    "MoveToVersionId": target,
                 }),
                 &case,
             )
             .await;
         }
+        let filled = label_count(&router, name, &case).await;
+        assert_eq!(
+            filled,
+            STAGING_LABELS_PER_SECRET,
+            "case {case:?}: expected the secret to carry its full set of labels, got {:?}",
+            stages(&router, name, &case).await
+        );
         let before = stages(&router, name, &case).await;
 
-        let (code, message) = err(
-            &router,
-            "UpdateSecretVersionStage",
-            json!({
-                "SecretId": name,
-                "VersionStage": "one-too-many",
-                "MoveToVersionId": target.clone(),
-            }),
-            &case,
-        )
-        .await;
-        assert_eq!(
-            code, "LimitExceededException",
-            "case {case:?}: expected LimitExceededException over the cap, got {code:?} with \
-             message {message:?}"
-        );
-        assert_eq!(
-            message, expected,
-            "case {case:?}: expected {expected:?}, got {message:?}"
-        );
+        // One more label is refused whichever of the secret's versions it is
+        // aimed at — including the one carrying none of the caller's labels: the
+        // slot it needs belongs to the secret, not to a version.
+        for target in targets.iter().chain(::std::iter::once(&v0)) {
+            let case = format!("{case}, one too many aimed at version {target}");
+            let (code, message) = err(
+                &router,
+                "UpdateSecretVersionStage",
+                json!({
+                    "SecretId": name,
+                    "VersionStage": "one-too-many",
+                    "MoveToVersionId": target.clone(),
+                }),
+                &case,
+            )
+            .await;
+            assert_eq!(
+                code, "LimitExceededException",
+                "case {case:?}: expected LimitExceededException over the cap, got {code:?} with \
+                 message {message:?}"
+            );
+            assert_eq!(
+                message, expected,
+                "case {case:?}: expected {expected:?}, got {message:?}"
+            );
+        }
         assert_eq!(
             stages(&router, name, &case).await,
             before,
             "case {case:?}: expected the refused attachment to change nothing"
         );
+        // The refused label is absorbed by no reader of the staging map: the
+        // version listing reports the labels that were accepted and no others.
+        let listed = ok(
+            &router,
+            "ListSecretVersionIds",
+            json!({"SecretId": name}),
+            &case,
+        )
+        .await;
+        assert!(
+            !listed.to_string().contains("one-too-many"),
+            "case {case:?}: expected the refused label on no version, got {listed}"
+        );
 
-        // A reserved label still moves onto the same version: the cap is on the
-        // caller's labels only.
+        // A label the secret ALREADY carries still moves at the cap: a move
+        // leaves the count where it is.
+        if let Some((held_by, label)) = before.iter().find_map(|(version, labels)| {
+            labels
+                .iter()
+                .find(|label| label.starts_with("label-"))
+                .map(|label| (version.clone(), label.clone()))
+        }) {
+            let elsewhere = targets
+                .iter()
+                .chain(::std::iter::once(&v0))
+                .find(|target| **target != held_by)
+                .cloned()
+                .unwrap_or_else(|| held_by.clone());
+            ok(
+                &router,
+                "UpdateSecretVersionStage",
+                json!({
+                    "SecretId": name,
+                    "VersionStage": label.clone(),
+                    "MoveToVersionId": elsewhere,
+                    "RemoveFromVersionId": held_by.clone(),
+                }),
+                &case,
+            )
+            .await;
+            assert_eq!(
+                label_count(&router, name, &case).await,
+                filled,
+                "case {case:?}: expected moving {label:?} to leave the count where it was, got \
+                 {:?}",
+                stages(&router, name, &case).await
+            );
+        }
+
+        // A label the service moves ITSELF is never refused by the quota: it is
+        // attached by rotation and by every write of a value, which a caller's
+        // labels must not be able to block.
         ok(
             &router,
             "UpdateSecretVersionStage",
             json!({
                 "SecretId": name,
                 "VersionStage": "AWSPENDING",
-                "MoveToVersionId": target.clone(),
+                "MoveToVersionId": targets[0].clone(),
             }),
             &case,
         )
@@ -660,7 +1064,7 @@ async fn a_version_carries_a_bounded_number_of_caller_named_labels() {
         let rows = stages(&router, name, &case).await;
         let labels: Vec<String> = rows
             .iter()
-            .find(|(version, _)| *version == target)
+            .find(|(version, _)| *version == targets[0])
             .map(|(_, labels)| labels.clone())
             .unwrap_or_default();
         assert!(
@@ -756,7 +1160,7 @@ async fn removing_the_last_label_deprecates_a_version_without_deleting_it() {
             "case {case:?}: expected InvalidParameterException for a label that is not attached, \
              got {code:?} with message {message:?}"
         );
-        let expected = format!("Staging label blue is not attached to version {v1}.");
+        let expected = format!("Staging label blue isn't currently attached to version {v1}.");
         assert_eq!(
             message, expected,
             "case {case:?}: expected {expected:?}, got {message:?}"

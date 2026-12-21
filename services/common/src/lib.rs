@@ -1145,6 +1145,9 @@ pub mod query_value_coercion;
 /// resolve with: `400` `InvalidAction`, naming the action it could not find and the API
 /// version it looked for it in.
 pub mod query_unresolved_action;
+/// The ONE baseline-JPEG encode call every service that answers a photographic raster drives,
+/// so the codec's per-colour-arrangement copies are compiled once for the workspace.
+pub mod raster_jpeg;
 /// The IMAGE a service serves at an address it published for a record whose own image bytes
 /// it does not hold, derived from that record's identifier — one renderer for every service
 /// that publishes such an address.

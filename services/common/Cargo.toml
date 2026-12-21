@@ -433,6 +433,11 @@ quick-xml = "0.41"
 # PNGs with, so the one renderer every such service shares writes a real image rather than
 # hand-assembled bytes.
 png = "0.18"
+# `raster_jpeg`: the JPEG encoder every service that answers a photographic raster (a map
+# image, a console screen) writes it with. Declared here so the codec's copies — it compiles
+# the whole encoder once per colour arrangement it supports, in each crate that calls it —
+# are compiled ONCE for the workspace instead of once per such service.
+jpeg-encoder = "0.6"
 # `aws_cloudwatch_cli`: the in-process Amazon CloudWatch client a service PUBLISHING metric
 # data on another principal's behalf drives — a container's own program publishing as the task
 # role among them — built once here for every such service. Only the generated client is

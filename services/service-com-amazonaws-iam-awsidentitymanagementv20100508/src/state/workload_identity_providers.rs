@@ -302,6 +302,70 @@ pub fn workload_identity_domain_refusal(scheme: &str, domain: Option<&str>) -> O
     }
 }
 
+/// How long after the submit a workload identity provider deletion is due.
+///
+/// AWS publishes no duration for it — `DeleteWorkloadIdentityProvider` says only that the
+/// response "carries a DeletionTaskId … Pass it to
+/// GetWorkloadIdentityProviderDeletionStatus to read the status of the deletion" — so the
+/// span is the emulator's own, the same one this service gives the other deletion it records
+/// a task for ([`SERVICE_LINKED_ROLE_DELETION_SECONDS`]): short enough for a caller to poll
+/// through, and long enough that a caller reading straight after the submit still sees the
+/// deletion `IN_PROGRESS`.
+pub const WORKLOAD_IDENTITY_PROVIDER_DELETION_SECONDS: i64 = 3;
+
+/// How long a workload identity provider deletion's `DeletionTaskId` can be read back: "a
+/// unique token that expires 24 hours after the call" (`DeleteWorkloadIdentityProvider`), and
+/// the status of a deletion is readable "only until the identifier expires"
+/// (`GetWorkloadIdentityProviderDeletionStatus`).
+///
+/// AWS's own published duration, so it is stated as the 24 hours the sentence names rather
+/// than chosen.
+pub const WORKLOAD_IDENTITY_PROVIDER_DELETION_TASK_VALIDITY_SECONDS: i64 = 24 * 60 * 60;
+
+/// One workload identity provider deletion the account has submitted, keyed in
+/// [`ComAmazonawsIamAwsidentitymanagementv20100508State::workload_identity_provider_deletions`]
+/// by the `DeletionTaskId` the submit answered with.
+///
+/// The record says WHICH provider the deletion applied to — the ARN
+/// `GetWorkloadIdentityProviderDeletionStatus` reports back — and WHEN the deletion is due,
+/// so the status a read reports is read off the clock rather than invented per read.
+#[derive(Debug, Clone)]
+pub struct WorkloadIdentityProviderDeletionTask {
+    /// "The Amazon Resource Name (ARN) of the provider the deletion applied to"
+    /// (`GetWorkloadIdentityProviderDeletionStatusResponse$WorkloadIdentityProviderArn`),
+    /// kept because the provider record itself is gone by the time anything reads the task.
+    pub provider_arn: String,
+    /// The instant the deletion was submitted, which the identifier's 24-hour validity is
+    /// measured from ([`WORKLOAD_IDENTITY_PROVIDER_DELETION_TASK_VALIDITY_SECONDS`]) and
+    /// which orders the tasks by age.
+    pub created: ::aws_smithy_types::DateTime,
+    /// The instant the deletion is DUE: until it, a read reports the task `IN_PROGRESS`;
+    /// from it, `SUCCEEDED`. Stored rather than slept for, so a caller that polls straight
+    /// after the submit still sees the deletion in flight.
+    pub completes: ::aws_smithy_types::DateTime,
+}
+
+impl WorkloadIdentityProviderDeletionTask {
+    /// Whether the `DeletionTaskId` this task is held under has EXPIRED at `now` — "a unique
+    /// token that expires 24 hours after the call".
+    ///
+    /// An expired identifier names no deletion a caller can read any more, which is why the
+    /// status read reports the absence of a task for it.
+    #[must_use]
+    pub fn has_expired(&self, now: ::aws_smithy_types::DateTime) -> bool {
+        now.as_secs_f64()
+            >= (self.created.secs() + WORKLOAD_IDENTITY_PROVIDER_DELETION_TASK_VALIDITY_SECONDS)
+                as f64
+    }
+
+    /// The `Status` this deletion is in at `now`, read through the one reading of a deletion
+    /// clock this crate holds ([`deletion_task_status`]).
+    #[must_use]
+    pub fn status(&self, now: ::aws_smithy_types::DateTime) -> &'static str {
+        deletion_task_status(self.completes, now)
+    }
+}
+
 impl ComAmazonawsIamAwsidentitymanagementv20100508State {
     /// The id the NEXT workload identity provider created at `resource_scope` carries: the
     /// account's counter, spelled with the prefix that scope's providers carry
@@ -319,6 +383,69 @@ impl ComAmazonawsIamAwsidentitymanagementv20100508State {
             ACCOUNT_PROVIDER_ID_PREFIX
         };
         unique_id(prefix, self.workload_identity_provider_id_seq)
+    }
+
+    /// Mint the `DeletionTaskId` of a workload identity provider deletion.
+    ///
+    /// `DeleteWorkloadIdentityProvider` publishes no format for it — only "a unique token"
+    /// carried through `DeletionTaskIdType` (len 1..1000) — so the id is minted in the
+    /// uuid spelling every identifier of that shape in this account is spelled in
+    /// ([`uuid_from_counter`]), off this family's own counter, with no prefix naming the
+    /// operation that minted it. Unique for the same reason every other counter-minted id
+    /// of this account is: the counter is bijectively mixed into the value and never wound
+    /// back, so a name deleted and created again mints a new token. Minted once, then
+    /// stored with the task.
+    pub fn next_workload_identity_provider_deletion_task_id(&mut self) -> String {
+        self.workload_identity_provider_deletion_seq += 1;
+        uuid_from_counter(self.workload_identity_provider_deletion_seq)
+    }
+
+    /// Record the deletion of the provider at `provider_arn`, submitted at `now`, and answer
+    /// the `DeletionTaskId` a caller reads its status by.
+    ///
+    /// The deletion is due [`WORKLOAD_IDENTITY_PROVIDER_DELETION_SECONDS`] after the submit,
+    /// stored rather than slept for. Tasks whose identifier has already expired are dropped
+    /// here — they name no deletion anything can read any more
+    /// ([`WorkloadIdentityProviderDeletionTask::has_expired`]) — so repeated submits cannot
+    /// grow the store without end.
+    pub fn record_workload_identity_provider_deletion(
+        &mut self,
+        provider_arn: &str,
+        now: ::aws_smithy_types::DateTime,
+    ) -> String {
+        self.workload_identity_provider_deletions
+            .retain(|_, task| !task.has_expired(now));
+        let deletion_task_id = self.next_workload_identity_provider_deletion_task_id();
+        self.workload_identity_provider_deletions.insert(
+            deletion_task_id.clone(),
+            WorkloadIdentityProviderDeletionTask {
+                provider_arn: provider_arn.to_string(),
+                created: now,
+                completes: ::aws_smithy_types::DateTime::from_secs(
+                    now.secs() + WORKLOAD_IDENTITY_PROVIDER_DELETION_SECONDS,
+                ),
+            },
+        );
+        deletion_task_id
+    }
+
+    /// The workload identity provider deletion `deletion_task_id` names at `now`, or `None`
+    /// when the account holds none under it or the identifier has expired.
+    ///
+    /// The status of a deletion is readable by the account that submitted it "and only until
+    /// the identifier expires" (`GetWorkloadIdentityProviderDeletionStatus`), so an expired
+    /// token resolves to nothing here exactly as an unheld one does.
+    ///
+    /// A READ: nothing is written whichever way it answers.
+    #[must_use]
+    pub fn workload_identity_provider_deletion(
+        &self,
+        deletion_task_id: &str,
+        now: ::aws_smithy_types::DateTime,
+    ) -> Option<&WorkloadIdentityProviderDeletionTask> {
+        self.workload_identity_provider_deletions
+            .get(deletion_task_id)
+            .filter(|task| !task.has_expired(now))
     }
 
     /// The provider that already roots its identifiers at `domain`, or `None` when no provider
@@ -473,5 +600,89 @@ mod tests {
                 holder.map(|provider| provider.provider_name.clone())
             );
         }
+    }
+
+    /// RULE: a submitted deletion is read off its own stored clock — `IN_PROGRESS` until the
+    /// instant it is due and `SUCCEEDED` from then on — and the token it is held under
+    /// resolves to it for the 24 hours the token is valid and not after.
+    #[test]
+    fn a_submitted_deletion_is_read_off_its_own_clock() {
+        let mut account = ComAmazonawsIamAwsidentitymanagementv20100508State::default();
+        let arn = workload_identity_provider_arn(::engine::emulator_account_id(), "Payments");
+        // A fixed instant, so the rows below are offsets from the submit rather than from a
+        // clock the test reads.
+        let submitted = ::aws_smithy_types::DateTime::from_secs(1_700_000_000);
+        let deletion_task_id = account.record_workload_identity_provider_deletion(&arn, submitted);
+        // `DeletionTaskIdType` is modelled len 1..1000.
+        assert!(
+            (1..=1000).contains(&deletion_task_id.chars().count()),
+            "expected a token of 1..1000 characters, got {deletion_task_id:?}"
+        );
+
+        let due = WORKLOAD_IDENTITY_PROVIDER_DELETION_SECONDS;
+        let validity = WORKLOAD_IDENTITY_PROVIDER_DELETION_TASK_VALIDITY_SECONDS;
+        // The rows span what the rule generalises over: the instant of the submit, either
+        // side of the instant the deletion is due, and either side of the instant the token
+        // expires — each bound and one past it.
+        let rows = [
+            ("the instant of the submit", 0, Some(DELETION_TASK_STATUS_IN_PROGRESS)),
+            ("a second before it is due", due - 1, Some(DELETION_TASK_STATUS_IN_PROGRESS)),
+            ("the instant it is due", due, Some(DELETION_TASK_STATUS_SUCCEEDED)),
+            ("a second after it is due", due + 1, Some(DELETION_TASK_STATUS_SUCCEEDED)),
+            ("a second before it expires", validity - 1, Some(DELETION_TASK_STATUS_SUCCEEDED)),
+            ("the instant it expires", validity, None),
+            ("a second after it expires", validity + 1, None),
+        ];
+        for (case, offset, expected) in rows {
+            let now = ::aws_smithy_types::DateTime::from_secs(submitted.secs() + offset);
+            let reported = account
+                .workload_identity_provider_deletion(&deletion_task_id, now)
+                .map(|task| {
+                    assert_eq!(
+                        task.provider_arn, arn,
+                        "case {case:?}: expected the deletion to name the provider it applied \
+                         to, got {:?}",
+                        task.provider_arn
+                    );
+                    task.status(now)
+                });
+            assert_eq!(
+                reported, expected,
+                "case {case:?}: expected {expected:?}, got {reported:?}"
+            );
+        }
+    }
+
+    /// RULE: every submit mints its own token, so two deletions — of two providers, or of one
+    /// name deleted, created again and deleted again — are never read as one.
+    #[test]
+    fn every_submitted_deletion_is_minted_its_own_token() {
+        let mut account = ComAmazonawsIamAwsidentitymanagementv20100508State::default();
+        let now = ::aws_smithy_types::DateTime::from_secs(1_700_000_000);
+        // The rows span what the rule generalises over: two providers, and one provider whose
+        // deletion is submitted once per lifetime of the name.
+        let rows = [
+            ("the first provider", "Payments"),
+            ("another provider", "Ledger"),
+            ("the first provider again", "Payments"),
+        ];
+        let mut minted: Vec<String> = Vec::new();
+        for (case, provider_name) in rows {
+            let arn =
+                workload_identity_provider_arn(::engine::emulator_account_id(), provider_name);
+            let token = account.record_workload_identity_provider_deletion(&arn, now);
+            assert!(
+                !minted.contains(&token),
+                "case {case:?}: expected a token no earlier submit answered, got the held \
+                 {token:?}"
+            );
+            minted.push(token);
+        }
+        assert_eq!(
+            account.workload_identity_provider_deletions.len(),
+            minted.len(),
+            "expected every submitted deletion to be held, got {:?}",
+            account.workload_identity_provider_deletions
+        );
     }
 }

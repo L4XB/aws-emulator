@@ -264,9 +264,9 @@ async fn a_directory_bucket_is_placed_in_the_zone_its_location_names() {
             "InvalidRequest",
         ),
         (
-            // The suffix is what decides which surface serves the create, so a document
-            // placing a directory bucket under a name without it is a body the general
-            // purpose surface publishes no schema for. The suite
+            // A name the published directory-bucket naming rules do not admit is a name S3
+            // can hold no bucket under at all, so it is refused as the NAME before anything
+            // about the document that places the bucket. The suite
             // [`super::directory_bucket_zone_placement`] holds the table of that rule.
             "a name without the directory-bucket suffix",
             "no-suffix--use1-az4",
@@ -277,7 +277,7 @@ async fn a_directory_bucket_is_placed_in_the_zone_its_location_names() {
                 Some("Directory"),
             ),
             400,
-            "MalformedXML",
+            "InvalidBucketName",
         ),
         (
             "a directory bucket that names no zone",

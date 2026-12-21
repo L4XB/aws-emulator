@@ -11,6 +11,8 @@ use std::sync::Arc;
 
 use smithy_server_runtime::MultiServiceRouter;
 
+use super::list_filter_validation::UNSUPPORTED_OPERATOR_MESSAGE;
+
 /// The region every request in this suite signs for. It is deliberately NOT the
 /// emulator's default, so an ARN that carries it proves the region came from the
 /// request's SigV4 credential scope.
@@ -358,7 +360,7 @@ async fn list_locations_reports_every_stored_location() {
 }
 
 /// `ListLocations` pages over every location in creation order, resuming exactly where
-/// the previous page ended and omitting the token on the last page.
+/// the previous page ended and ending the walk on the page that could not be filled.
 ///
 /// The rows are every page size from 1 to one past the number of locations, which
 /// exhausts the sizes that can split them, plus the modelled maximum.
@@ -408,7 +410,9 @@ async fn list_locations_pages_in_creation_order_without_gaps_or_repeats() {
             seen, created,
             "case {case:?}: paging must yield every location in creation order"
         );
-        let expected_pages = created.len().div_ceil(page_size);
+        // A page filled exactly to `MaxResults` still carries a token, so a walk whose
+        // last full page exhausts the store takes one more — an empty page — to end.
+        let expected_pages = created.len() / page_size + 1;
         assert_eq!(
             pages, expected_pages,
             "case {case:?}: expected {expected_pages} pages, walked {pages}"
@@ -667,8 +671,9 @@ async fn list_locations_applies_modelled_filters() {
     }
 }
 
-/// A filter `ListLocations` cannot evaluate is refused, with the message naming what
-/// could not be evaluated.
+/// A filter `ListLocations` cannot evaluate is refused: an operator the filtered
+/// attribute cannot be compared with earns the service's filter-validation message, and a
+/// value that had to be an instant earns the one naming it.
 #[tokio::test]
 async fn list_locations_refuses_filters_it_cannot_evaluate() {
     let router = service();
@@ -681,14 +686,14 @@ async fn list_locations_refuses_filters_it_cannot_evaluate() {
             serde_json::json!(
                 { "Name": "LocationUri", "Values": ["s3://alpha-bucket/in/"], "Operator": "GreaterThan" }
             ),
-            "Operator GreaterThan cannot be used with filter name LocationUri.",
+            UNSUPPORTED_OPERATOR_MESSAGE,
         ),
         (
             "an operator that only compares text, on an instant",
             serde_json::json!(
                 { "Name": "CreationTime", "Values": ["1700000000"], "Operator": "BeginsWith" }
             ),
-            "Operator BeginsWith cannot be used with filter name CreationTime.",
+            UNSUPPORTED_OPERATOR_MESSAGE,
         ),
         (
             "a CreationTime value that is not an instant",

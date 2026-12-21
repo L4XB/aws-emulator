@@ -434,6 +434,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let group_config = group.deployment_config_name.clone();
             let group_style = group.deployment_style.clone();
             let group_id = group.deployment_group_id.clone();
+            // The Auto Scaling groups the deployment's own suspensions would act
+            // on, which are the group's.
+            let group_auto_scaling_groups = group.auto_scaling_groups.clone();
             // A deployment group runs ONE deployment at a time: while a
             // deployment of this group has not reached an outcome, a second one
             // is refused rather than started beside it. `with_state` has brought
@@ -502,10 +505,87 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // deployment group that does not exist is answered for that resource,
             // not for a member it also got wrong.
             //
+            // The MODE comes first of them: a restart deployment runs the revision
+            // the deployment group last deployed successfully rather than one the
+            // caller supplies, so it is a different deployment from a standard one
+            // and the members it excludes are refused for the mode rather than read
+            // ([`crate::state::restart_mode`]).
+            let restarts =
+                crate::state::restart_mode::is_restart(input.deployment_mode.as_deref());
+            if let Some(refusal) = crate::state::restart_mode::restart_refusal(
+                input.deployment_mode.as_deref(),
+                &compute_platform,
+                group_style
+                    .as_ref()
+                    .and_then(|style| style.deployment_type.as_deref()),
+                requested_revision.is_some(),
+                input.update_outdated_instances_only,
+            ) {
+                return Err(match refusal {
+                    crate::state::restart_mode::RestartRefusal::Revision(message) => {
+                        CreateDeploymentErrorModeled::InvalidRevisionException(
+                            InvalidRevisionException {
+                                message: Some(message.to_string()),
+                            },
+                        )
+                    }
+                    crate::state::restart_mode::RestartRefusal::UpdateOutdatedInstancesOnly(
+                        message,
+                    ) => CreateDeploymentErrorModeled::InvalidUpdateOutdatedInstancesOnlyValueException(
+                        InvalidUpdateOutdatedInstancesOnlyValueException {
+                            message: Some(message.to_string()),
+                        },
+                    ),
+                    crate::state::restart_mode::RestartRefusal::Unsupported(message) => {
+                        CreateDeploymentErrorModeled::InvalidInputException(InvalidInputException {
+                            message: Some(message),
+                        })
+                    }
+                });
+            }
+            // And the Auto Scaling PROCESSES this deployment asks to have
+            // suspended while it runs: they are suspended on the deployment group's
+            // own Auto Scaling groups, so a deployment naming processes for a group
+            // that has none asks for nothing that could happen — the same reading
+            // the operations that WRITE the group apply to the same member, from
+            // the one place it lives ([`crate::state::auto_scaling_processes`]).
+            // The process NAMES, and how many of them a request may name, carry
+            // modelled constraints the boundary has already enforced
+            // (`crate::service`).
+            if crate::state::auto_scaling_processes::no_group_to_suspend_on(
+                input
+                    .ec2_deployment_options
+                    .as_ref()
+                    .and_then(|options| options.auto_scaling_group_processes_to_suspend.as_deref()),
+                &group_auto_scaling_groups,
+            ) {
+                return Err(
+                    CreateDeploymentErrorModeled::InvalidAutoScalingGroupProcessToSuspendException(
+                        InvalidAutoScalingGroupProcessToSuspendException {
+                            message: Some(
+                                crate::state::auto_scaling_processes::NO_AUTO_SCALING_GROUP
+                                    .to_string(),
+                            ),
+                        },
+                    ),
+                );
+            }
             // A deployment needs something to deploy. The revision is STORED
             // VERBATIM — nothing about it is inferred into the record — so it is
-            // only inspected far enough to tell an empty one from a usable one.
-            let Some(revision) = requested_revision else {
+            // only inspected far enough to tell an empty one from a usable one. A
+            // restart deployment supplies none, so the one it deploys is RESOLVED
+            // from the deployment group's own history, and a group that never
+            // deployed anything successfully leaves it with nothing to restart.
+            let restart_revision = restarts
+                .then(|| {
+                    crate::state::restart_mode::restart_revision(
+                        state,
+                        &application_name,
+                        &deployment_group_name,
+                    )
+                })
+                .flatten();
+            let Some(revision) = requested_revision.or(restart_revision) else {
                 return Err(CreateDeploymentErrorModeled::RevisionRequiredException(
                     RevisionRequiredException {
                         message: Some(crate::state::REVISION_LOCATION_MISSING.to_string()),

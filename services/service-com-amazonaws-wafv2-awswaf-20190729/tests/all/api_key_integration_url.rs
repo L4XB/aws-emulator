@@ -26,7 +26,7 @@ use serde_json::{json, Value};
 use service_com_amazonaws_wafv2_awswaf_20190729::state::{SCOPE_CLOUDFRONT, SCOPE_REGIONAL};
 
 use crate::captcha_integration_endpoint::asserted_published_form;
-use crate::web_acl_lifecycle::{endpoint_region, Waf};
+use crate::web_acl_lifecycle::Waf;
 
 /// How many lowercase hex characters the integration id WAF publishes the CAPTCHA
 /// integration under carries: the recorded `ApplicationIntegrationURL` carries a
@@ -36,8 +36,8 @@ use crate::web_acl_lifecycle::{endpoint_region, Waf};
 const INTEGRATION_ID_LENGTH: usize = 12;
 
 /// The address the emulator of every row here is served at — which the published integration
-/// URL must NOT be composed from, since the integration is WAF's own rather than this
-/// process's.
+/// URL carries, because the integration is loaded from the process that answers for this
+/// account.
 const SERVED_BASE: &str = "https://127.0.0.1:38103";
 
 /// The bounds `PaginationLimit` allows
@@ -69,9 +69,9 @@ fn integration_url(page: &Value, case: &str) -> String {
 }
 
 /// The integration id a URL of the published form carries, asserting that form through
-/// the sibling suite's reading of it for a call answered in `region`.
-fn asserted_integration_id(url: &str, region: &str, case: &str) -> String {
-    let id = asserted_published_form(url, region, case);
+/// the sibling suite's reading of it for a call answered at `base`.
+fn asserted_integration_id(url: &str, base: &str, case: &str) -> String {
+    let id = asserted_published_form(url, base, case);
     assert_eq!(
         id.chars().count(),
         INTEGRATION_ID_LENGTH,
@@ -92,9 +92,8 @@ async fn mint_keys(waf: &Waf, scope: &str, count: usize) {
     }
 }
 
-/// Every listing carries the integration URL, composed on WAF's own integration address for
-/// the Region the call was answered in, for every scope and whatever the scope holds: no
-/// keys, one, or several.
+/// Every listing carries the integration URL, addressing the emulator the call was answered
+/// at, for every scope and whatever the scope holds: no keys, one, or several.
 #[tokio::test]
 async fn every_listing_reports_the_integration_url() {
     for scope in [SCOPE_REGIONAL, SCOPE_CLOUDFRONT] {
@@ -111,7 +110,7 @@ async fn every_listing_reports_the_integration_url() {
                 "case {case:?}: the listing must report the scope's keys, got {page}"
             );
             let url = integration_url(&page, &case);
-            let id = asserted_integration_id(&url, endpoint_region(scope), &case);
+            let id = asserted_integration_id(&url, SERVED_BASE, &case);
 
             // The URL is the account's, not the listing's: the same value on every
             // call, and the same integration id on the listing of the other scope,
@@ -128,7 +127,7 @@ async fn every_listing_reports_the_integration_url() {
                 SCOPE_REGIONAL
             };
             let other_url = integration_url(&list(&waf, other, None, None).await, &case);
-            let other_id = asserted_integration_id(&other_url, endpoint_region(other), &case);
+            let other_id = asserted_integration_id(&other_url, SERVED_BASE, &case);
             assert_eq!(
                 other_id, id,
                 "case {case:?}: the integration id is the account's, so both scopes \
@@ -161,7 +160,7 @@ async fn every_page_of_a_listing_reports_the_integration_url() {
                 expected,
                 "case {case:?}: every page must carry the account's integration URL"
             );
-            asserted_integration_id(&expected, endpoint_region(scope), &case);
+            asserted_integration_id(&expected, SERVED_BASE, &case);
             pages += 1;
             assert!(
                 pages <= 5,

@@ -297,7 +297,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         let id = st::new_uuid();
-        let arn = st::privacy_budget_template_arn(&region, &id);
+        let arn = st::privacy_budget_template_arn(&region, &membership.id, &id);
         let created_at = st::now();
         let privacy_budget_type = input.privacy_budget_type;
         let template = PrivacyBudgetTemplate {

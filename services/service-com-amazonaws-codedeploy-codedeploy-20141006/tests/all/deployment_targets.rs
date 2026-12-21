@@ -291,8 +291,9 @@ async fn a_resolved_target_reads_back_the_same_way_from_both_readers() {
     }
 }
 
-/// RULE: the batch answers one entry per id the request named, in THAT order —
-/// not in resolution order — however many times an id is named.
+/// RULE: the batch answers one entry per TARGET the request's ids name, in the
+/// order they name them — not in resolution order — and a target named twice is
+/// answered once, since the answer is the targets of the deployment.
 #[tokio::test]
 async fn the_batch_answers_the_ids_in_the_order_the_request_named_them() {
     let emulator = Emulator::new();
@@ -306,16 +307,29 @@ async fn the_batch_answers_the_ids_in_the_order_the_request_named_them() {
     terminal_deployment(&emulator, &deployment_id, "order").await;
 
     // Rows differ along the order the ids are named in, along how many of them
-    // are named, and along whether one is named twice.
-    let cases: &[(&str, &[&str])] = &[
-        ("resolution order", &["host-a", "host-b", "host-c"]),
-        ("reverse resolution order", &["host-c", "host-b", "host-a"]),
-        ("a single id", &["host-b"]),
-        ("a subset, out of order", &["host-c", "host-a"]),
-        ("the same id twice", &["host-b", "host-b"]),
+    // are named, and along whether one is named twice: (case, the ids named, the
+    // targets answered).
+    let cases: &[(&str, &[&str], &[&str])] = &[
+        (
+            "resolution order",
+            &["host-a", "host-b", "host-c"],
+            &["host-a", "host-b", "host-c"],
+        ),
+        (
+            "reverse resolution order",
+            &["host-c", "host-b", "host-a"],
+            &["host-c", "host-b", "host-a"],
+        ),
+        ("a single id", &["host-b"], &["host-b"]),
+        (
+            "a subset, out of order",
+            &["host-c", "host-a"],
+            &["host-c", "host-a"],
+        ),
+        ("the same id twice", &["host-b", "host-b"], &["host-b"]),
     ];
 
-    for (case, requested) in cases {
+    for (case, requested, expected) in cases {
         let answered = batch(&emulator, &deployment_id, requested).await;
         let got: Vec<String> = answered
             .iter()
@@ -327,8 +341,9 @@ async fn the_batch_answers_the_ids_in_the_order_the_request_named_them() {
             })
             .collect();
         assert_eq!(
-            got, *requested,
-            "case {case:?}: expected the ids in the order requested {requested:?}, got {got:?}"
+            got, *expected,
+            "case {case:?}: expected the targets {expected:?} for the ids {requested:?}, got \
+             {got:?}"
         );
     }
 }
@@ -648,15 +663,16 @@ async fn a_target_id_outside_its_platforms_form_is_refused_as_malformed() {
     }
 }
 
-/// RULE: a deployment of a compute platform whose deployment has exactly one
-/// target is batch-read one target id at a time —
-/// `DeploymentTargetListSizeExceededException` ("The target list of both types
-/// of deployments must have exactly one item") — while an EC2/on-premises
-/// deployment is bounded only by the 25 ids the operation publishes.
+/// RULE: a batch read of a deployment's targets is bounded by the ids the
+/// operation itself publishes ("the maximum number of deployment target IDs you
+/// can specify is 25") whatever the deployment's compute platform, and every id
+/// inside that bound is resolved against the deployment's own targets — so a
+/// Lambda or an Amazon ECS deployment, whose own target list holds one item, is
+/// read with as many ids as any other.
 #[tokio::test]
-async fn an_ecs_or_lambda_deployment_is_batch_read_one_target_at_a_time() {
-    // Rows differ along the compute platform and along how many ids are named:
-    // the two platforms the error names, and the one it explicitly excludes.
+async fn a_batch_read_is_bounded_by_the_ids_the_operation_publishes() {
+    // Rows differ along the compute platform, how many ids are named, and whether
+    // each id names a target the deployment resolved.
     struct Case<'a> {
         case: &'a str,
         application: &'a str,
@@ -666,6 +682,9 @@ async fn an_ecs_or_lambda_deployment_is_batch_read_one_target_at_a_time() {
         /// The ids to batch, and the error code expected — `None` for an answer.
         attempts: &'a [(&'a [&'a str], Option<&'a str>)],
     }
+    // 26 ids: one past the maximum the operation publishes, which is a property of
+    // the REQUEST and so is answered before any id in it is examined.
+    let past_the_bound: Vec<&str> = vec!["prod:web"; 26];
     let cases: &[Case] = &[
         Case {
             case: "an Amazon ECS deployment of two services",
@@ -679,8 +698,16 @@ async fn an_ecs_or_lambda_deployment_is_batch_read_one_target_at_a_time() {
             attempts: &[
                 (&["prod:web"], None),
                 (&["prod:api"], None),
+                (&["prod:web", "prod:api"], None),
+                // The same target twice is two ids the deployment holds a target
+                // under, so the call is answered.
+                (&["prod:web", "prod:web"], None),
                 (
-                    &["prod:web", "prod:api"],
+                    &["prod:web", "prod:nothing"],
+                    Some("DeploymentTargetDoesNotExistException"),
+                ),
+                (
+                    &past_the_bound,
                     Some("DeploymentTargetListSizeExceededException"),
                 ),
             ],
@@ -698,17 +725,23 @@ async fn an_ecs_or_lambda_deployment_is_batch_read_one_target_at_a_time() {
                 (&["handler"], Some("DeploymentTargetDoesNotExistException")),
                 (
                     &["handler", "other"],
-                    Some("DeploymentTargetListSizeExceededException"),
+                    Some("DeploymentTargetDoesNotExistException"),
                 ),
             ],
         },
         Case {
-            case: "an EC2/on-premises deployment, which the bound excludes",
+            case: "an EC2/on-premises deployment",
             application: "server-pair-app",
             platform: "Server",
             extras: deployable(),
             fleet: &["host-a", "host-b"],
-            attempts: &[(&["host-a", "host-b"], None)],
+            attempts: &[
+                (&["host-a", "host-b"], None),
+                (
+                    &past_the_bound,
+                    Some("DeploymentTargetListSizeExceededException"),
+                ),
+            ],
         },
     ];
 

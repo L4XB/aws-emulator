@@ -410,6 +410,19 @@ pub use guardrail_publication::*;
 mod guardrail_content_filters;
 pub use guardrail_content_filters::*;
 
+/// The cross-member rule a guardrail's policy TIER is held to: the opt-in tier and the
+/// cross-Region guardrail profile it requires. Here rather than in one operation's file for
+/// the reason [`guardrail_content_filters`] is: the two write paths
+/// ([`crate::ops::create_guardrail`], [`crate::ops::update_guardrail`]) are held to the same
+/// rule.
+mod guardrail_policy_tiers;
+pub use guardrail_policy_tiers::*;
+
+/// The sentence each paginated listing refuses a `nextToken` it never issued with, which
+/// Amazon Bedrock states per API.
+mod pagination_tokens;
+pub use pagination_tokens::*;
+
 /// The projection of a stored application inference profile onto the model the inference
 /// plane resolves it to, written across on the create of a profile and withdrawn on its
 /// delete.

@@ -15,9 +15,10 @@
 //! * the columns, the analysis methods and the analysis rule types come from the
 //!   CONFIGURED TABLE: one column per column it allows "within collaborations", in the
 //!   order it declares them, each typed as the stored `TableReference` declares it;
-//! * each analysis rule type is READY only once BOTH halves of that rule exist — the data
-//!   provider's rule on the configured table and the association's own rule of the same
-//!   type — and the missing half is the reason it is NOT_READY;
+//! * each analysis rule type the configured table holds a rule for is READY for the
+//!   DIRECT analysis of the relation — "based on the schema analysis rule, queries of the
+//!   given analysis rule type are properly configured" — and a table holding no analysis
+//!   rule at all is the NOT_READY the ANALYSIS_RULE_MISSING reason explains;
 //! * a name the collaboration holds no relation under is the modelled 404, and a
 //!   collaboration the caller is no party to is the 403 every collaboration-scoped read
 //!   answers with;
@@ -590,8 +591,8 @@ async fn a_schema_reports_the_relation_its_association_contributes() {
             schema["selectedAnalysisMethods"]
         );
 
-        // The status details: one entry per rule type the table holds, READY only once
-        // the association holds its own rule of that type too.
+        // The status details: one entry per rule type the table holds, READY because the
+        // schema analysis rule of that type is configured on the table behind the relation.
         let details = schema["schemaStatusDetails"]
             .as_array()
             .unwrap_or_else(|| panic!("case {label:?}: no schemaStatusDetails in {schema}"));
@@ -607,8 +608,8 @@ async fn a_schema_reports_the_relation_its_association_contributes() {
             Some("DIRECT_ANALYSIS"),
             "case {label:?}: a relation of an association is analysed directly, got {detail}"
         );
-        match (case.table_rule, case.association_rule) {
-            (None, _) => {
+        match case.table_rule {
+            None => {
                 assert_eq!(
                     detail["status"].as_str(),
                     Some("NOT_READY"),
@@ -625,28 +626,12 @@ async fn a_schema_reports_the_relation_its_association_contributes() {
                     "case {label:?}: no rule type has been evaluated, got {detail}"
                 );
             }
-            (Some(rule_type), false) => {
-                assert_eq!(
-                    detail["status"].as_str(),
-                    Some("NOT_READY"),
-                    "case {label:?}: the collaboration-side rule is missing, got {detail}"
-                );
-                assert_eq!(
-                    detail["reasons"][0]["code"].as_str(),
-                    Some("COLLABORATION_ANALYSIS_RULE_NOT_CONFIGURED"),
-                    "case {label:?}: expected the collaboration-rule reason, got {detail}"
-                );
-                assert_eq!(
-                    detail["analysisRuleType"].as_str(),
-                    Some(rule_type),
-                    "case {label:?}: expected the evaluated rule type, got {detail}"
-                );
-            }
-            (Some(rule_type), true) => {
+            Some(rule_type) => {
                 assert_eq!(
                     detail["status"].as_str(),
                     Some("READY"),
-                    "case {label:?}: both halves of the rule exist, got {detail}"
+                    "case {label:?}: the schema analysis rule of this type is configured, \
+                     got {detail}"
                 );
                 assert_eq!(
                     detail["reasons"],

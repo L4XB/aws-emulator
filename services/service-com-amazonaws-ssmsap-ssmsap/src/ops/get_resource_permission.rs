@@ -10,7 +10,8 @@
 //! A database nobody has granted anything on carries NO policy, which is an absent
 //! `Policy` member rather than an invented document; an ARN that names no SAP HANA
 //! database of this account and Region is refused with the modelled `ValidationException`
-//! instead ([`crate::state::invalid_database_arn`]), so an empty policy is only ever
+//! the one place that rule lives words
+//! ([`crate::state::RegionState::permission_target`]), so an empty policy is only ever
 //! reported for a database that exists.
 //!
 //! ## Shape of an operation
@@ -161,20 +162,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // so reaching here means the reference is well formed. What the model cannot
         // state is WHICH resource it may name: this service's permissions are
         // database-scoped, so the policy reported belongs to a SAP HANA database of one
-        // of this Region's registrations, resolved the one way this crate resolves a
-        // database named by ARN ([`crate::state::RegionState::holds_database`]) — the
-        // same resolution `PutResourcePermission` grants against, so what resolves for
-        // one resolves for both. An ARN naming anything else is an input to correct, and
-        // is refused as the `ValidationException` this operation declares. Reading a
+        // of this Region's registrations, admitted through the ONE place that rule lives
+        // and words its refusal ([`crate::state::RegionState::permission_target`]) — the
+        // same place `PutResourcePermission` grants through, so what resolves for one
+        // resolves for both. An ARN naming anything else is an input to correct, and what
+        // comes back is lifted into the `ValidationException` this operation declares,
+        // which states the condition without attributing it to an input member. Reading a
         // Region that holds nothing mints no partition for it (`region`, not
         // `region_entry`).
         let region_state = state.region(&region);
-        if !region_state.holds_database(&region, &input.resource_arn) {
-            return Err(GetResourcePermissionErrorModeled::ValidationException(
-                crate::state::invalid_database_arn(None, &input.resource_arn),
-            )
-            .into());
-        }
+        region_state
+            .permission_target(&region, &input.resource_arn, None)
+            .map_err(GetResourcePermissionErrorModeled::ValidationException)?;
 
         // An `ActionType` narrows the document to that action's statements; without one
         // the whole policy held for the database is reported. A database that exists but

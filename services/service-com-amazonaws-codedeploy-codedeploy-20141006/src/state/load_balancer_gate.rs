@@ -12,14 +12,18 @@
 //! (`smithy_query(query="doc",shape="CreateDeploymentGroupInput",member="deploymentStyle")`),
 //! and its `deploymentOption` is the half that answers the second question
 //! (`smithy_query(query="shape",shape="DeploymentOption")`:
-//! WITHOUT_TRAFFIC_CONTROL | WITH_TRAFFIC_CONTROL). An Amazon ECS deployment moves
-//! production traffic BETWEEN TASK SETS and has nothing else to move it with: the
-//! route it rewrites is the one `loadBalancerInfo` names
+//! WITHOUT_TRAFFIC_CONTROL | WITH_TRAFFIC_CONTROL). The load balancer that option
+//! puts in front of the deployment is the one `loadBalancerInfo` names — "information
+//! about the load balancer used in a deployment"
+//! (`smithy_query(query="doc",shape="CreateDeploymentGroupInput",member="loadBalancerInfo")`)
+//! — so a group whose style routes traffic behind a load balancer while naming NO
+//! load balancer and NO target group at all describes a deployment that could never
+//! be performed: an EC2/on-premises deployment with traffic control registers and
+//! deregisters its instances with that load balancer, and an Amazon ECS deployment
+//! moves production traffic BETWEEN TASK SETS over the route it names
 //! (`targetGroupPairInfoList`'s `prodTrafficRoute` is "the path used by a load
 //! balancer to route production traffic when an Amazon ECS deployment is
-//! complete"), so a group on that compute platform whose style routes traffic
-//! behind a load balancer and that names NO load balancer at all describes a
-//! deployment that could never be performed.
+//! complete").
 //!
 //! Such a group is therefore refused rather than stored —
 //! `InvalidLoadBalancerInfoException` (HTTP 400), "an invalid load balancer name,
@@ -28,11 +32,14 @@
 //! however they were written. The refusal is judged from the configuration the
 //! group would HAVE (the compute platform of the application it belongs to, its
 //! materialised deployment style, and the load balancer it would end up with),
-//! never from which members one request happened to carry.
+//! never from which members one request happened to carry; AWS words it per
+//! platform, so the platform decides the SENTENCE ([`load_balancer_refusal`]).
 //!
-//! A group that routes no traffic behind a load balancer, and one on any other
-//! compute platform, is unaffected: the condition is about the deployment this
-//! platform's traffic control performs, not about `loadBalancerInfo` being
+//! A group that routes no traffic behind a load balancer is unaffected, and so is a
+//! group on the compute platform whose traffic a load balancer does not move: a
+//! Lambda deployment shifts traffic on a function ALIAS, so a Lambda group states
+//! the traffic-controlled option with no `loadBalancerInfo` at all. The condition is
+//! about the traffic the deployment moves, not about `loadBalancerInfo` being
 //! required in general.
 //!
 //! # The second question this module answers
@@ -85,6 +92,7 @@ use ::service_com_amazonaws_elasticloadbalancingv2_elasticloadbalancing_v10 as e
 
 use crate::ops::types::{DeploymentStyle, LoadBalancerInfo};
 
+use super::appspec::COMPUTE_PLATFORM_LAMBDA;
 use super::ecs_blue_green::COMPUTE_PLATFORM_ECS;
 use super::DEPLOYMENT_OPTION_WITH_TRAFFIC_CONTROL;
 
@@ -96,6 +104,24 @@ use super::DEPLOYMENT_OPTION_WITH_TRAFFIC_CONTROL;
 pub const ECS_LOAD_BALANCER_INFO_REQUIRED: &str =
     "For ECS deployment group, loadBalancerInfo must be specified";
 
+/// `InvalidLoadBalancerInfoException` (HTTP 400): the sentence a deployment group
+/// whose style routes traffic behind a load balancer, on a platform that moves
+/// that traffic BY the load balancer, and that names none, is refused with.
+///
+/// Recorded behaviour. The whole sentence is fixed text — it names the member that
+/// holds no load balancer and both forms one may be named in — and the single
+/// interpolated token is the `deploymentOption` value the group states, the member
+/// the condition is read off. It is the sentence AWS states this family of refusals
+/// in: [`ELB_INFO_NAME_REQUIRED`], the one for an `elbInfoList` ENTRY that carries
+/// no name, is the same clause naming that member instead.
+fn load_balancer_or_target_group_required(deployment_option: &str) -> String {
+    format!(
+        "The specification for load balancing in the deployment group is invalid. The \
+         deploymentOption value is set to {deployment_option}, but no load balancer or target \
+         group has been specified in loadBalancerInfo."
+    )
+}
+
 /// The refusal a deployment group of this configuration earns, or `None` when the
 /// group describes a deployment that can be performed.
 ///
@@ -104,6 +130,18 @@ pub const ECS_LOAD_BALANCER_INFO_REQUIRED: &str =
 /// [`super::effective_deployment_style`], so the server-side default decides for a
 /// request that named neither member), and `load_balancer_info` the load balancer
 /// configuration it would end up with.
+///
+/// The condition is read off the style's `deploymentOption` — "whether to route
+/// deployment traffic behind a load balancer" — so it holds for every platform
+/// whose traffic a load balancer is what moves, and the sentence differs only in
+/// how AWS words it per platform: an Amazon ECS group is told the member is
+/// required of its platform ([`ECS_LOAD_BALANCER_INFO_REQUIRED`]), while an
+/// EC2/on-premises group — whose traffic control registers and deregisters its
+/// INSTANCES with the load balancer it names — is told which option it set and what
+/// that option needs ([`load_balancer_or_target_group_required`]). A Lambda
+/// deployment shifts traffic on a function ALIAS and reaches no load balancer to
+/// shift it with, so a Lambda group states the traffic-controlled option with no
+/// `loadBalancerInfo` at all and is left alone.
 ///
 /// Call it from every operation that writes a deployment group, BEFORE anything is
 /// stored and ahead of the gates that resolve the group's targets against the
@@ -114,24 +152,28 @@ pub fn load_balancer_refusal(
     compute_platform: &str,
     deployment_style: Option<&DeploymentStyle>,
     load_balancer_info: Option<&LoadBalancerInfo>,
-) -> Option<&'static str> {
-    if compute_platform != COMPUTE_PLATFORM_ECS
-        || !routes_traffic_behind_a_load_balancer(deployment_style)
-    {
-        return None;
-    }
+) -> Option<String> {
+    let deployment_option = traffic_controlled_option(deployment_style)?;
     if load_balancer_info.is_some_and(names_a_load_balancer) {
         return None;
     }
-    Some(ECS_LOAD_BALANCER_INFO_REQUIRED)
+    match compute_platform {
+        COMPUTE_PLATFORM_ECS => Some(ECS_LOAD_BALANCER_INFO_REQUIRED.to_string()),
+        COMPUTE_PLATFORM_LAMBDA => None,
+        // Server (EC2/on-premises), as everywhere else in this crate: the platform
+        // `compute_platform` holds when it is neither of the two above.
+        _ => Some(load_balancer_or_target_group_required(deployment_option)),
+    }
 }
 
-/// Whether `deployment_style` routes the deployment's traffic behind a load
-/// balancer, which is what its `deploymentOption` states.
-fn routes_traffic_behind_a_load_balancer(deployment_style: Option<&DeploymentStyle>) -> bool {
+/// The `deploymentOption` of a style that routes the deployment's traffic behind a
+/// load balancer, and `None` for one that routes none: the member states which of
+/// the two it is, and the value is what the refusal recites.
+fn traffic_controlled_option(deployment_style: Option<&DeploymentStyle>) -> Option<&str> {
     deployment_style
         .and_then(|style| style.deployment_option.as_deref())
-        .is_some_and(|option| option.trim() == DEPLOYMENT_OPTION_WITH_TRAFFIC_CONTROL)
+        .map(str::trim)
+        .filter(|option| *option == DEPLOYMENT_OPTION_WITH_TRAFFIC_CONTROL)
 }
 
 /// Whether a load balancer is named by a VALUE that is a name at all: a member that
@@ -421,8 +463,8 @@ pub fn target_group_name_refusal(load_balancer_info: Option<&LoadBalancerInfo>) 
 #[cfg(test)]
 mod tests {
     use super::{
-        elb_info_name_refusal, load_balancer_refusal, ECS_LOAD_BALANCER_INFO_REQUIRED,
-        ELB_INFO_NAME_REQUIRED,
+        elb_info_name_refusal, load_balancer_or_target_group_required, load_balancer_refusal,
+        ECS_LOAD_BALANCER_INFO_REQUIRED, ELB_INFO_NAME_REQUIRED,
     };
     use crate::ops::types::{
         DeploymentStyle, ELBInfo, LoadBalancerInfo, TargetGroupInfo, TargetGroupPairInfo,
@@ -471,36 +513,45 @@ mod tests {
     }
 
     /// One row: the case, the application's compute platform, the style the request
-    /// named, the load balancer configuration it carried, and whether the group is
-    /// refused.
+    /// named, the load balancer configuration it carried, and the sentence the group
+    /// is refused with — `None` where it is admissible.
     type Row = (
         &'static str,
         &'static str,
         Option<DeploymentStyle>,
         Option<LoadBalancerInfo>,
-        bool,
+        Option<String>,
     );
 
-    /// RULE: a deployment group on the Amazon ECS compute platform whose style
-    /// routes traffic behind a load balancer must name one; every other
-    /// combination is left alone.
+    /// RULE: a deployment group whose style routes traffic behind a load balancer,
+    /// on a platform whose traffic a load balancer moves, must name a load balancer
+    /// or a target group; every other combination is left alone, and the platform
+    /// decides which sentence the refusal is stated in.
+    ///
+    /// The platforms are `ComputePlatform`'s own values
+    /// (`smithy_query(query="shape",shape="ComputePlatform")`: Server | Lambda |
+    /// ECS); the rows differ along the platform, both halves of the style, and the
+    /// form the absent load balancer takes (no member, an all-absent one, present
+    /// but empty lists) and each form one may be named in.
     #[test]
-    fn only_an_ecs_group_that_routes_traffic_and_names_no_load_balancer_is_refused() {
+    fn a_group_routing_traffic_that_names_no_load_balancer_is_refused() {
         let traffic_control = || style(Some("BLUE_GREEN"), Some("WITH_TRAFFIC_CONTROL"));
+        let ecs_required = || Some(ECS_LOAD_BALANCER_INFO_REQUIRED.to_string());
+        let required = |option: &str| Some(load_balancer_or_target_group_required(option));
         let rows: Vec<Row> = vec![
             (
                 "an ECS group routing traffic with no loadBalancerInfo",
                 "ECS",
                 traffic_control(),
                 None,
-                true,
+                ecs_required(),
             ),
             (
                 "an ECS group routing traffic with an all-empty loadBalancerInfo",
                 "ECS",
                 traffic_control(),
                 Some(LoadBalancerInfo::default()),
-                true,
+                ecs_required(),
             ),
             (
                 "an ECS group routing traffic whose lists are present but empty",
@@ -511,73 +562,134 @@ mod tests {
                     target_group_info_list: Some(Vec::new()),
                     target_group_pair_info_list: Some(Vec::new()),
                 }),
-                true,
+                ecs_required(),
             ),
             (
                 "an ECS group routing traffic, in-place, with no loadBalancerInfo",
                 "ECS",
                 style(Some("IN_PLACE"), Some("WITH_TRAFFIC_CONTROL")),
                 None,
-                true,
+                ecs_required(),
             ),
             (
                 "an ECS group naming the target group pair",
                 "ECS",
                 traffic_control(),
                 Some(pair()),
-                false,
+                None,
             ),
             (
                 "an ECS group naming a target group",
                 "ECS",
                 traffic_control(),
                 Some(target_group()),
-                false,
+                None,
             ),
             (
                 "an ECS group naming a Classic Load Balancer",
                 "ECS",
                 traffic_control(),
                 Some(classic()),
-                false,
+                None,
             ),
             (
                 "an ECS group that routes no traffic behind a load balancer",
                 "ECS",
                 style(Some("BLUE_GREEN"), Some("WITHOUT_TRAFFIC_CONTROL")),
                 None,
-                false,
+                None,
             ),
             (
                 "an ECS group whose request named no style at all",
                 "ECS",
                 effective_deployment_style(None),
                 None,
-                false,
+                None,
             ),
             (
                 "a Server group routing traffic with no loadBalancerInfo",
                 "Server",
                 traffic_control(),
                 None,
-                false,
+                required("WITH_TRAFFIC_CONTROL"),
             ),
             (
+                "a Server group routing traffic, in-place, with no loadBalancerInfo",
+                "Server",
+                style(Some("IN_PLACE"), Some("WITH_TRAFFIC_CONTROL")),
+                None,
+                required("WITH_TRAFFIC_CONTROL"),
+            ),
+            (
+                "a Server group routing traffic whose lists are present but empty",
+                "Server",
+                traffic_control(),
+                Some(LoadBalancerInfo {
+                    elb_info_list: Some(Vec::new()),
+                    target_group_info_list: Some(Vec::new()),
+                    target_group_pair_info_list: Some(Vec::new()),
+                }),
+                required("WITH_TRAFFIC_CONTROL"),
+            ),
+            (
+                "a Server group routing traffic behind a Classic Load Balancer",
+                "Server",
+                traffic_control(),
+                Some(classic()),
+                None,
+            ),
+            (
+                "a Server group routing traffic to a target group",
+                "Server",
+                traffic_control(),
+                Some(target_group()),
+                None,
+            ),
+            (
+                "a Server group that routes no traffic behind a load balancer",
+                "Server",
+                style(Some("IN_PLACE"), Some("WITHOUT_TRAFFIC_CONTROL")),
+                None,
+                None,
+            ),
+            (
+                "a Server group whose request named no style at all",
+                "Server",
+                effective_deployment_style(None),
+                None,
+                None,
+            ),
+            (
+                "a Server group holding no style",
+                "Server",
+                None,
+                None,
+                None,
+            ),
+            (
+                // A Lambda deployment shifts traffic on a function alias, so it
+                // reaches no load balancer to name.
                 "a Lambda group routing traffic with no loadBalancerInfo",
                 "Lambda",
                 traffic_control(),
                 None,
-                false,
+                None,
+            ),
+            (
+                "a Lambda group routing traffic, in-place, with no loadBalancerInfo",
+                "Lambda",
+                style(Some("IN_PLACE"), Some("WITH_TRAFFIC_CONTROL")),
+                None,
+                None,
             ),
         ];
 
-        for (case, compute_platform, deployment_style, load_balancer_info, refused) in rows {
+        for (case, compute_platform, deployment_style, load_balancer_info, expected) in rows {
             let answered = load_balancer_refusal(
                 compute_platform,
                 deployment_style.as_ref(),
                 load_balancer_info.as_ref(),
             );
-            let expected = refused.then_some(ECS_LOAD_BALANCER_INFO_REQUIRED);
             assert_eq!(
                 answered, expected,
                 "case {case:?}: expected {expected:?}, got {answered:?}"

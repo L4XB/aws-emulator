@@ -30,8 +30,19 @@
 //! `DomainArn` and its `Url` are built around that id, and a member's ARN and address carry it
 //! too — so each of those stands in ([`service_assigned_document`]) until the create has
 //! answered and `super::super::provisioning` re-points it at what that service really reported.
+//!
+//! The custom IMAGE [`crate::state::provisioning::sagemaker_image`] creates is in the FIRST
+//! group's position — its identity is the ARN of the image of that name, which that service
+//! mints from the same account and name — with the one difference that the attribute it
+//! publishes carries that ARN rather than a name: "Ref returns the image ARN", and `ImageArn` is
+//! the one `Fn::GetAtt` its type publishes.
 
 use super::*;
+
+// The custom IMAGE's own type name, published attribute and ARN builder, which live beside the
+// arms that provision it, for the reason the module docs give: the identity this catalogue
+// computes before the create and the one those arms address the image by are built in one place.
+use crate::state::provisioning::sagemaker_image;
 
 /// What `Ref` returns for a resource of one of these types, and what `Fn::GetAtt` reads off it.
 ///
@@ -69,6 +80,18 @@ pub(super) fn sagemaker_return_values(
             sagemaker::sagemaker_resource_arn(region, arn_segment, name),
             attributes,
         );
+    }
+    // A custom IMAGE is in the same position with ONE difference: the attribute it publishes
+    // carries the ARN rather than the name ("Ref returns the image ARN", and `Fn::GetAtt`
+    // reads `ImageArn`), so the one value it answers is the identity itself. The ARN is the
+    // one SageMaker mints for the image of that name, built where the whole family's are.
+    if resource_type == sagemaker_image::SAGEMAKER_IMAGE {
+        let arn = sagemaker_image::image_arn(region, name);
+        attributes.insert(
+            sagemaker_image::IMAGE_ARN_ATTRIBUTE.to_string(),
+            arn.clone(),
+        );
+        return (arn, attributes);
     }
     match resource_type {
         // A STUDIO DOMAIN's `DomainId` is the exception among the three, and it is the

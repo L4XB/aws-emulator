@@ -3,7 +3,11 @@
 //! @op UpdatePipe
 //! IMPLEMENTED: applies the members the request carries to the pipe record persisted in
 //! [`crate::state`], leaves every member it omits unchanged, and answers from the record
-//! it just wrote. An unknown name is `NotFoundException` (404); a pipe already
+//! it just wrote. A `SourceParameters`/`EnrichmentParameters`/`TargetParameters` object the
+//! request NAMES replaces the stored one of that member in full, so a field it omits returns
+//! to its system default, and a value sent EMPTY — an `InputTemplate` that is the empty
+//! string, `FilterCriteria` carrying no pattern — clears the member rather than being stored.
+//! An unknown name is `NotFoundException` (404); a pipe already
 //! mid-transition is `ConflictException` (409); `SourceParameters` the pipe's source
 //! cannot have, and a configuration the resources it names cannot hold (a `Target` naming a
 //! kind of resource that is not a pipe target, a parameters member that configures a kind of
@@ -370,8 +374,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if let Some(target_parameters) = input.target_parameters.clone() {
             // A service-specific parameters object is overridden atomically as one, so
             // the request's object REPLACES the stored one rather than being merged into
-            // it: a field it omits returns to its system default (absent).
-            pipe.target_parameters = Some(target_parameters);
+            // it: a field it omits returns to its system default (absent). An
+            // `InputTemplate` the request carries EMPTY is the caller clearing it, so it
+            // too is stored as absent and the target is handed the source record itself
+            // (`crate::state::stored_target_parameters`).
+            pipe.target_parameters = Some(crate::state::stored_target_parameters(
+                target_parameters,
+            ));
         }
         if let Some(enrichment) = input.enrichment.clone() {
             // `OptionalArn` admits the empty string (`^$|arn:…`), which is how a caller
@@ -383,12 +392,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             };
         }
         if let Some(enrichment_parameters) = input.enrichment_parameters.clone() {
-            pipe.enrichment_parameters = Some(enrichment_parameters);
+            // The target's rule above, on the enrichment's own template.
+            pipe.enrichment_parameters = Some(crate::state::stored_enrichment_parameters(
+                enrichment_parameters,
+            ));
         }
         if let Some(source_parameters) = source_parameters {
-            // The stored source configuration with the members this request carries moved
-            // onto it ([`updated_source_parameters`]): an update never has to restate the
-            // configuration it is not changing.
+            // The stored source configuration with the members this request NAMES replaced
+            // ([`updated_source_parameters`]): an update never has to restate the
+            // configuration it is not changing, and the object it does name is written
+            // whole.
             pipe.source_parameters = Some(source_parameters);
         }
         if let Some(log_configuration) = input.log_configuration.as_ref() {
@@ -463,19 +476,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// member at all, and `UpdatePipeSourceParameters` has exactly one member per source type
 /// — so parameters belonging to any other type are REFUSED rather than applied.
 ///
-/// For the pipe's own type, the request is MERGED over the stored configuration member by
-/// member: a member the request carries takes the value it carries, and a member it omits
-/// keeps the value the pipe already holds. No member of `UpdatePipeSourceParameters` or of
-/// the shapes it targets is `@required` or carries a modelled `@default`, so an omitted one
-/// asks for no change rather than for a value this service picked — which is also why
-/// removing the event patterns takes a `FilterCriteria` carrying an empty array of filters
-/// (`UpdatePipeSourceParameters$FilterCriteria`) instead of simply leaving the member out.
+/// A parameters OBJECT the request names REPLACES the stored one of that member in full:
+/// "EventBridge updates the fields in these objects atomically as one and overrides existing
+/// values … if you don't specify an optional field in one of these `Parameters` objects,
+/// EventBridge sets that field to its system-default value during the update" (the
+/// operation's own documentation), so a member the request's object omits returns to its
+/// default — absent — rather than keeping the value an earlier call set. A member of
+/// `SourceParameters` the request does not name at all is a different thing and is left
+/// exactly as the pipe holds it, which is why removing the event patterns takes a
+/// `FilterCriteria` carrying an empty array of filters
+/// (`UpdatePipeSourceParameters$FilterCriteria`) instead of simply leaving the member out —
+/// and an empty array is the caller CLEARING it, so it is stored as absent
+/// ([`crate::state::stored_filter_criteria`]).
 ///
 /// The members `UpdatePipeSourceParameters` cannot express are exactly those fixed when the
 /// pipe was created — a stream's starting position, a queue or topic name, a consumer group
-/// id — and they too are carried over from the stored object of the same source type; an
-/// update that has no stored object to carry them from is REFUSED, because the source cannot
-/// hold the parameters as sent.
+/// id — and they too are carried over from the stored object of the same source type, because
+/// no request can restate them; an update that has no stored object to carry them from is
+/// REFUSED, because the source cannot hold the parameters as sent.
 fn updated_source_parameters(
     update: &UpdatePipeSourceParameters,
     stored: Option<&PipeSourceParameters>,
@@ -487,35 +505,26 @@ fn updated_source_parameters(
         }
     }
 
-    // Everything the pipe already holds, with only the members this request carries moved:
-    // a member — and a whole parameters object — the request omits is left exactly as the
+    // Everything the pipe already holds, with the members this request NAMES replaced: a
+    // member — and a whole parameters object — the request omits is left exactly as the
     // pipe holds it.
     let mut merged = stored.cloned().unwrap_or_default();
 
-    if let Some(filter_criteria) = update.filter_criteria.clone() {
-        merged.filter_criteria = Some(filter_criteria);
+    if update.filter_criteria.is_some() {
+        merged.filter_criteria =
+            crate::state::stored_filter_criteria(update.filter_criteria.clone());
     }
     if let Some(new) = update.kinesis_stream_parameters.as_ref() {
         let old = stored_kinesis(stored)
             .ok_or_else(|| invalid_source_parameter("KinesisStreamParameters", source_type))?;
         merged.kinesis_stream_parameters = Some(PipeSourceKinesisStreamParameters {
-            batch_size: new.batch_size.or(old.batch_size),
-            dead_letter_config: new
-                .dead_letter_config
-                .clone()
-                .or_else(|| old.dead_letter_config.clone()),
-            on_partial_batch_item_failure: new
-                .on_partial_batch_item_failure
-                .clone()
-                .or_else(|| old.on_partial_batch_item_failure.clone()),
-            maximum_batching_window_in_seconds: new
-                .maximum_batching_window_in_seconds
-                .or(old.maximum_batching_window_in_seconds),
-            maximum_record_age_in_seconds: new
-                .maximum_record_age_in_seconds
-                .or(old.maximum_record_age_in_seconds),
-            maximum_retry_attempts: new.maximum_retry_attempts.or(old.maximum_retry_attempts),
-            parallelization_factor: new.parallelization_factor.or(old.parallelization_factor),
+            batch_size: new.batch_size,
+            dead_letter_config: new.dead_letter_config.clone(),
+            on_partial_batch_item_failure: new.on_partial_batch_item_failure.clone(),
+            maximum_batching_window_in_seconds: new.maximum_batching_window_in_seconds,
+            maximum_record_age_in_seconds: new.maximum_record_age_in_seconds,
+            maximum_retry_attempts: new.maximum_retry_attempts,
+            parallelization_factor: new.parallelization_factor,
             starting_position: old.starting_position.clone(),
             starting_position_timestamp: old.starting_position_timestamp,
         });
@@ -524,39 +533,24 @@ fn updated_source_parameters(
         let old = stored_dynamo_db(stored)
             .ok_or_else(|| invalid_source_parameter("DynamoDBStreamParameters", source_type))?;
         merged.dynamo_db_stream_parameters = Some(PipeSourceDynamoDBStreamParameters {
-            batch_size: new.batch_size.or(old.batch_size),
-            dead_letter_config: new
-                .dead_letter_config
-                .clone()
-                .or_else(|| old.dead_letter_config.clone()),
-            on_partial_batch_item_failure: new
-                .on_partial_batch_item_failure
-                .clone()
-                .or_else(|| old.on_partial_batch_item_failure.clone()),
-            maximum_batching_window_in_seconds: new
-                .maximum_batching_window_in_seconds
-                .or(old.maximum_batching_window_in_seconds),
-            maximum_record_age_in_seconds: new
-                .maximum_record_age_in_seconds
-                .or(old.maximum_record_age_in_seconds),
-            maximum_retry_attempts: new.maximum_retry_attempts.or(old.maximum_retry_attempts),
-            parallelization_factor: new.parallelization_factor.or(old.parallelization_factor),
+            batch_size: new.batch_size,
+            dead_letter_config: new.dead_letter_config.clone(),
+            on_partial_batch_item_failure: new.on_partial_batch_item_failure.clone(),
+            maximum_batching_window_in_seconds: new.maximum_batching_window_in_seconds,
+            maximum_record_age_in_seconds: new.maximum_record_age_in_seconds,
+            maximum_retry_attempts: new.maximum_retry_attempts,
+            parallelization_factor: new.parallelization_factor,
             starting_position: old.starting_position.clone(),
         });
     }
     if let Some(new) = update.sqs_queue_parameters.as_ref() {
         // `SqsQueueParameters` is the one branch whose read shape has no member the update
-        // shape lacks, so it needs nothing carried over beyond the members this request
-        // leaves out — and a queue source has a legal configuration with none of them, so an
-        // update is free to install the object where the pipe holds none.
-        let old = stored_sqs(stored);
+        // shape lacks, so it carries nothing over at all — and a queue source has a legal
+        // configuration with none of its members, so an update is free to install the object
+        // where the pipe holds none.
         merged.sqs_queue_parameters = Some(PipeSourceSqsQueueParameters {
-            batch_size: new
-                .batch_size
-                .or_else(|| old.and_then(|old| old.batch_size)),
-            maximum_batching_window_in_seconds: new
-                .maximum_batching_window_in_seconds
-                .or_else(|| old.and_then(|old| old.maximum_batching_window_in_seconds)),
+            batch_size: new.batch_size,
+            maximum_batching_window_in_seconds: new.maximum_batching_window_in_seconds,
         });
     }
     if let Some(new) = update.active_mq_broker_parameters.as_ref() {
@@ -567,10 +561,8 @@ fn updated_source_parameters(
             // carries this object carries the credentials the broker is read under.
             credentials: new.credentials.clone(),
             queue_name: old.queue_name.clone(),
-            batch_size: new.batch_size.or(old.batch_size),
-            maximum_batching_window_in_seconds: new
-                .maximum_batching_window_in_seconds
-                .or(old.maximum_batching_window_in_seconds),
+            batch_size: new.batch_size,
+            maximum_batching_window_in_seconds: new.maximum_batching_window_in_seconds,
         });
     }
     if let Some(new) = update.rabbit_mq_broker_parameters.as_ref() {
@@ -580,10 +572,8 @@ fn updated_source_parameters(
             credentials: new.credentials.clone(),
             queue_name: old.queue_name.clone(),
             virtual_host: old.virtual_host.clone(),
-            batch_size: new.batch_size.or(old.batch_size),
-            maximum_batching_window_in_seconds: new
-                .maximum_batching_window_in_seconds
-                .or(old.maximum_batching_window_in_seconds),
+            batch_size: new.batch_size,
+            maximum_batching_window_in_seconds: new.maximum_batching_window_in_seconds,
         });
     }
     if let Some(new) = update.managed_streaming_kafka_parameters.as_ref() {
@@ -594,12 +584,10 @@ fn updated_source_parameters(
             Some(PipeSourceManagedStreamingKafkaParameters {
                 topic_name: old.topic_name.clone(),
                 starting_position: old.starting_position.clone(),
-                batch_size: new.batch_size.or(old.batch_size),
-                maximum_batching_window_in_seconds: new
-                    .maximum_batching_window_in_seconds
-                    .or(old.maximum_batching_window_in_seconds),
+                batch_size: new.batch_size,
+                maximum_batching_window_in_seconds: new.maximum_batching_window_in_seconds,
                 consumer_group_id: old.consumer_group_id.clone(),
-                credentials: new.credentials.clone().or_else(|| old.credentials.clone()),
+                credentials: new.credentials.clone(),
             });
     }
     if let Some(new) = update.self_managed_kafka_parameters.as_ref() {
@@ -609,17 +597,12 @@ fn updated_source_parameters(
             topic_name: old.topic_name.clone(),
             starting_position: old.starting_position.clone(),
             additional_bootstrap_servers: old.additional_bootstrap_servers.clone(),
-            batch_size: new.batch_size.or(old.batch_size),
-            maximum_batching_window_in_seconds: new
-                .maximum_batching_window_in_seconds
-                .or(old.maximum_batching_window_in_seconds),
+            batch_size: new.batch_size,
+            maximum_batching_window_in_seconds: new.maximum_batching_window_in_seconds,
             consumer_group_id: old.consumer_group_id.clone(),
-            credentials: new.credentials.clone().or_else(|| old.credentials.clone()),
-            server_root_ca_certificate: new
-                .server_root_ca_certificate
-                .clone()
-                .or_else(|| old.server_root_ca_certificate.clone()),
-            vpc: new.vpc.clone().or_else(|| old.vpc.clone()),
+            credentials: new.credentials.clone(),
+            server_root_ca_certificate: new.server_root_ca_certificate.clone(),
+            vpc: new.vpc.clone(),
         });
     }
 
@@ -685,10 +668,6 @@ fn stored_dynamo_db(
     stored: Option<&PipeSourceParameters>,
 ) -> Option<&PipeSourceDynamoDBStreamParameters> {
     stored?.dynamo_db_stream_parameters.as_ref()
-}
-
-fn stored_sqs(stored: Option<&PipeSourceParameters>) -> Option<&PipeSourceSqsQueueParameters> {
-    stored?.sqs_queue_parameters.as_ref()
 }
 
 fn stored_active_mq(

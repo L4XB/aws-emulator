@@ -31,8 +31,12 @@
 //! holds for every refusal of every operation of it, at whatever depth and through whatever
 //! shapes the traversal ran. It lives here rather than in one service crate because every
 //! service whose model nests a `@required` member under a union states the same rule.
-
-use std::collections::BTreeSet;
+//!
+//! The traversal is also what a refusal has to read a MEMBER's own declaration off — the
+//! `@range` bounds a clause states as the model declares them, for one — so the same reading
+//! answers [`ModelledPaths::declared_trait`]: the trait node the model declares at the member
+//! a reported path names, on the member itself or on the shape it targets. One traversal, one
+//! parse of the shape map, and one rule about an ambiguous path for both answers.
 
 use aws_smithy_schema_server::constraints::path;
 use serde_json::{Map, Value};
@@ -45,6 +49,18 @@ const MAX_VARIANTS_CROSSED: usize = 8;
 /// How many readings of one path are collected before it is left alone. A path the model
 /// reads two ways is already ambiguous, so nothing past the second decides anything.
 const MAX_READINGS: usize = 4;
+
+/// One reading of a reported member path: the traversal the model admits for it, and the
+/// MEMBER NODE that traversal ends at (`None` only for a reading that ends where it started,
+/// which no reported path does).
+#[derive(Debug)]
+struct Reading<'graph> {
+    /// The path as the model traverses it, which is what [`ModelledPaths::modelled`] answers.
+    path: String,
+    /// The member the path ends at, as the model declares it — the node a member's own
+    /// traits are read off.
+    member: Option<&'graph Value>,
+}
 
 /// One Smithy model's shape graph, as the paths of its operations' inputs are read against
 /// it.
@@ -91,34 +107,75 @@ impl ModelledPaths {
     /// or `reported` itself when the graph admits none or several.
     #[must_use]
     pub fn modelled(&self, reported: &str) -> String {
+        // One reading per distinct traversal, so a single entry IS the one reading the graph
+        // admits.
+        match self.readings(reported).as_slice() {
+            [only] => only.path.clone(),
+            _ => reported.to_string(),
+        }
+    }
+
+    /// The trait `trait_id` names, as the model declares it at the member `reported` names:
+    /// the one on that member, else the one on the shape it targets.
+    ///
+    /// `None` when the graph places no such member, places several whose declarations
+    /// disagree, or places one that declares the trait nowhere — the same rule
+    /// [`Self::modelled`] follows, so a path the model reads two ways decides nothing here
+    /// either.
+    #[must_use]
+    pub fn declared_trait(&self, reported: &str, trait_id: &str) -> Option<&Value> {
+        let readings = self.readings(reported);
+        let mut declared = readings
+            .iter()
+            .map(|reading| reading.member.and_then(|member| self.at(member, trait_id)));
+        let first = declared.next()?;
+        if declared.any(|other| other != first) {
+            return None;
+        }
+        first
+    }
+
+    /// The trait `trait_id` names on `member` itself, else on the shape `member` targets.
+    ///
+    /// Both live as long as the graph the member was placed in, which is what lets a reading
+    /// hand its member node back.
+    fn at<'graph>(&'graph self, member: &'graph Value, trait_id: &str) -> Option<&'graph Value> {
+        if let Some(declared) = traits_of(Some(member)).and_then(|traits| traits.get(trait_id)) {
+            return Some(declared);
+        }
+        let shape = self.shapes.get(target_of(Some(member))?)?;
+        traits_of(Some(shape))?.get(trait_id)
+    }
+
+    /// Every reading of `reported` this shape graph admits, bounded by [`MAX_READINGS`].
+    fn readings(&self, reported: &str) -> Vec<Reading<'_>> {
         let segments: Vec<&str> = reported.split('.').collect();
-        let mut readings: BTreeSet<String> = BTreeSet::new();
+        let mut readings: Vec<Reading<'_>> = Vec::new();
         for input in &self.inputs {
             self.read(
                 input,
                 &segments,
                 &mut Vec::new(),
+                None,
                 MAX_VARIANTS_CROSSED,
                 &mut readings,
             );
         }
-        let mut readings = readings.into_iter();
-        match (readings.next(), readings.next()) {
-            (Some(only), None) => only,
-            _ => reported.to_string(),
-        }
+        readings
     }
 
     /// Read `segments` against the shape `shape_id` names, collecting into `readings` the
     /// full path of every traversal that consumes all of them. `walked` is the traversal so
-    /// far, and `variants` the budget of [`MAX_VARIANTS_CROSSED`].
-    fn read(
-        &self,
+    /// far, `entered` the member node it came through, and `variants` the budget of
+    /// [`MAX_VARIANTS_CROSSED`].
+    fn read<'graph>(
+        &'graph self,
         shape_id: &str,
         segments: &[&str],
         walked: &mut Vec<String>,
+        entered: Option<&'graph Value>,
         variants: usize,
-        readings: &mut BTreeSet<String>,
+        readings: &mut Vec<Reading<'graph>>,
     ) {
         if readings.len() >= MAX_READINGS {
             return;
@@ -130,7 +187,13 @@ impl ModelledPaths {
         // own) names a shape no model's own `shapes` map holds, and a reading that ends at
         // one is as complete as any other.
         if segments.is_empty() {
-            readings.insert(path::join(walked));
+            let path = path::join(walked);
+            if !readings.iter().any(|reading| reading.path == path) {
+                readings.push(Reading {
+                    path,
+                    member: entered,
+                });
+            }
             return;
         }
         let Some(shape) = self.shapes.get(shape_id) else {
@@ -149,14 +212,21 @@ impl ModelledPaths {
                     // The member the next segment names.
                     if named == segments[0] {
                         walked.push(named.clone());
-                        self.read(target, &segments[1..], walked, variants, readings);
+                        self.read(
+                            target,
+                            &segments[1..],
+                            walked,
+                            Some(member),
+                            variants,
+                            readings,
+                        );
                         walked.pop();
                     }
                     // A union crossed with no segment of its own: this variant is the
                     // segment the read dropped, so it is placed without consuming one.
                     if kind == "union" && variants > 0 {
                         walked.push(named);
-                        self.read(target, segments, walked, variants - 1, readings);
+                        self.read(target, segments, walked, Some(member), variants - 1, readings);
                         walked.pop();
                     }
                 }
@@ -199,16 +269,18 @@ impl ModelledPaths {
 
     /// Read `segments` on from a collection whose step into its element or value is `step`,
     /// a two-segment spelling the framework owns.
-    fn read_collection(
-        &self,
-        element: Option<&Value>,
+    fn read_collection<'graph>(
+        &'graph self,
+        element: Option<&'graph Value>,
         step: &str,
         segments: &[&str],
         walked: &mut Vec<String>,
         variants: usize,
-        readings: &mut BTreeSet<String>,
+        readings: &mut Vec<Reading<'graph>>,
     ) {
-        let (Some(target), [first, second, rest @ ..]) = (target_of(element), segments) else {
+        let (Some(element), Some(target), [first, second, rest @ ..]) =
+            (element, target_of(element), segments)
+        else {
             return;
         };
         if step != path::join(&[(*first).to_string(), (*second).to_string()]) {
@@ -216,10 +288,15 @@ impl ModelledPaths {
         }
         walked.push((*first).to_string());
         walked.push((*second).to_string());
-        self.read(target, rest, walked, variants, readings);
+        self.read(target, rest, walked, Some(element), variants, readings);
         walked.pop();
         walked.pop();
     }
+}
+
+/// The trait map a shape or a member node declares.
+fn traits_of(node: Option<&Value>) -> Option<&Map<String, Value>> {
+    node?.get("traits")?.as_object()
 }
 
 /// The shape id a member or an operation's input node targets.
@@ -432,6 +509,107 @@ mod tests {
             assert_eq!(
                 actual, "body.items.1.member.deep",
                 "case {case:?}: expected the reported path, got {actual:?}"
+            );
+        }
+    }
+
+    /// A model declaring one constraint trait on a member itself, one on the shape a member
+    /// targets, and two union variants that bound the same member name differently.
+    const BOUNDED: &str = r#"{
+        "smithy": "2.0",
+        "shapes": {
+            "example#Put": {
+                "type": "operation",
+                "input": { "target": "example#PutRequest" }
+            },
+            "example#PutRequest": {
+                "type": "structure",
+                "members": {
+                    "ratio": { "target": "example#Ratio" },
+                    "count": {
+                        "target": "smithy.api#Integer",
+                        "traits": { "smithy.api#range": { "min": 1, "max": 100 } }
+                    },
+                    "plain": { "target": "smithy.api#String" },
+                    "body": { "target": "example#Body" },
+                    "entries": { "target": "example#Entries" }
+                }
+            },
+            "example#Ratio": {
+                "type": "float",
+                "traits": { "smithy.api#range": { "min": 0.0, "max": 2.0 } }
+            },
+            "example#Other": {
+                "type": "float",
+                "traits": { "smithy.api#range": { "min": 0.0, "max": 1.0 } }
+            },
+            "example#Body": {
+                "type": "union",
+                "members": {
+                    "first": { "target": "example#First" },
+                    "second": { "target": "example#Second" }
+                }
+            },
+            "example#First": {
+                "type": "structure",
+                "members": { "ratio": { "target": "example#Ratio" } }
+            },
+            "example#Second": {
+                "type": "structure",
+                "members": { "ratio": { "target": "example#Other" } }
+            },
+            "example#Entries": {
+                "type": "list",
+                "member": { "target": "example#Ratio" }
+            }
+        }
+    }"#;
+
+    /// RULE: the trait a refusal reads off a member is the one the MODEL declares at the
+    /// member the reported path names — on the member itself, else on the shape it targets —
+    /// and a path the graph reads two ways with different declarations declares nothing, the
+    /// same rule [`ModelledPaths::modelled`] follows.
+    #[test]
+    fn a_declared_trait_is_read_off_the_member_the_path_names() {
+        let paths = ModelledPaths::from_model(BOUNDED);
+        // (case, the path the walk reports, the trait the model declares there)
+        let rows: [(&str, &str, Option<&str>); 7] = [
+            (
+                "a member whose target shape declares it",
+                "ratio",
+                Some(r#"{"min":0.0,"max":2.0}"#),
+            ),
+            (
+                "a member that declares it itself",
+                "count",
+                Some(r#"{"min":1,"max":100}"#),
+            ),
+            (
+                "a member under a named union variant",
+                "body.first.ratio",
+                Some(r#"{"min":0.0,"max":2.0}"#),
+            ),
+            (
+                "an element of a bounded list",
+                "entries.2.member",
+                Some(r#"{"min":0.0,"max":2.0}"#),
+            ),
+            (
+                "a path two variants bound differently",
+                "body.ratio",
+                None,
+            ),
+            ("a member declaring no such trait", "plain", None),
+            ("a member no shape of this model declares", "nothing", None),
+        ];
+        for (case, reported, expected) in rows {
+            let actual = paths.declared_trait(reported, "smithy.api#range").cloned();
+            let expected: Option<Value> = expected.map(|declared| {
+                serde_json::from_str(declared).expect("the expected trait is JSON")
+            });
+            assert_eq!(
+                actual, expected,
+                "case {case:?}: expected {expected:?}, got {actual:?}"
             );
         }
     }

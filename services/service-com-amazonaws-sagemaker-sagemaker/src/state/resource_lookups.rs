@@ -53,10 +53,17 @@ impl ComAmazonawsSagemakerSagemakerState {
     /// [`cluster_not_found`] over `identifier`.
     ///
     /// The one way a handler states this fact, so the cluster readers, the delete, the
-    /// node-inventory, the node-batch and the node-volume operations cannot disagree about
-    /// either half of the wording.
+    /// node-batch and the node-volume operations cannot disagree about
+    /// either half of the wording. The node-inventory LISTING states the ARN form's
+    /// condition alone ([`Self::listed_nodes_cluster_not_found`]).
     pub fn cluster_not_found(&self, identifier: &str) -> String {
         cluster_not_found(identifier)
+    }
+
+    /// How the node-inventory listing words a cluster reference that resolved to nothing:
+    /// [`listed_nodes_cluster_not_found`] over `identifier`.
+    pub fn listed_nodes_cluster_not_found(&self, identifier: &str) -> String {
+        listed_nodes_cluster_not_found(identifier)
     }
 
     /// The partner app whose ARN is `value`.

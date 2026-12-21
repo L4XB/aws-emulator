@@ -17,6 +17,13 @@
 //! miss, the one that says the guardrail came from the request; it is pinned here beside the
 //! lookup's so the two stay distinct.
 //!
+//! A request carrying a `guardrailVersion` names TWO things to resolve — the guardrail, and
+//! beside it one of its revisions — and WHICH of them a miss is reported as follows the
+//! operation: `DeleteGuardrail` addresses the version as the thing it removes, so a version
+//! the guardrail does not carry is reported as the missing VERSION in its own fixed sentence,
+//! while a READ addresses the guardrail and reports a revision of it, so a revision it cannot
+//! report is reported as the guardrail not being there.
+//!
 //! # What the table below generalises over
 //!
 //! The rows differ along what the rule spans: which operation resolves the identifier (a
@@ -38,6 +45,10 @@ const GUARDRAIL_NOT_FOUND: &str = "This guardrail does not exist.";
 /// The sentence Amazon Bedrock answers when the guardrail the REQUEST BODY provided is not
 /// there, written out here for the reason the one above is.
 const REQUEST_GUARDRAIL_NOT_FOUND: &str = "The guardrail provided in the request does not exist.";
+
+/// The sentence Amazon Bedrock answers when the guardrail is held but the VERSION named
+/// beside it is not one it carries, written out here for the reason the two above are.
+const GUARDRAIL_VERSION_NOT_FOUND: &str = "This guardrail version does not exist.";
 
 /// A `guardrailId` nothing created: `GuardrailId` is `^[a-z0-9]+$`.
 const UNKNOWN_ID: &str = "zzzzzzzzzzzz";
@@ -144,13 +155,22 @@ async fn every_guardrail_lookup_reports_a_missing_guardrail_in_one_sentence() {
     ];
 
     for (case, identifier, version) in identifiers {
+        // A row that resolves the guardrail and fails only on the VERSION is reported as the
+        // missing version by the DELETE, which addresses that version, and as the missing
+        // guardrail by the READ, which addresses the guardrail.
+        let addressed = if version.is_some() && identifier == live {
+            GUARDRAIL_VERSION_NOT_FOUND
+        } else {
+            GUARDRAIL_NOT_FOUND
+        };
         assert_not_found(
             &format!("GetGuardrail / {case}"),
             &emu.get(&identifier, version).await,
         );
-        assert_not_found(
+        assert_sentence(
             &format!("DeleteGuardrail / {case}"),
             &emu.delete(&identifier, version).await,
+            addressed,
         );
         assert_sentence(
             &format!("PutEnforcedGuardrailConfiguration / {case}"),

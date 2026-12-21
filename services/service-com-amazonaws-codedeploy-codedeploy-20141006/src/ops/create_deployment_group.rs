@@ -611,7 +611,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 return Err(
                     CreateDeploymentGroupErrorModeled::InvalidLoadBalancerInfoException(
                         InvalidLoadBalancerInfoException {
-                            message: Some(message.to_string()),
+                            message: Some(message),
                         },
                     ),
                 );

@@ -478,16 +478,21 @@ async fn an_arn_naming_no_resource_of_this_account_is_refused_and_attaches_nothi
 
     for (case, resource_arn) in rows {
         let put = put_policy(&emu, &resource_arn, &document).await;
+        // A policy is attached TO a resource, so an ARN naming none is reported as the
+        // missing RESOURCE rather than as a malformed request: 404
+        // `ResourceNotFoundException`, in the words of the family the ARN named — the same
+        // answer the read and the delete of that ARN give, which
+        // `tests/all/resource_policy_not_found_wording.rs` pins per family.
         assert_eq!(
-            put.status, 400,
-            "case {case:?}: an ARN naming no resource of this account is refused 400, got \
+            put.status, 404,
+            "case {case:?}: an ARN naming no resource of this account is refused 404, got \
              {} {:?}",
             put.status, put.body
         );
         assert_eq!(
             put.error.as_deref(),
-            Some("ValidationException"),
-            "case {case:?}: the refusal is the modelled ValidationException, got {:?}",
+            Some("ResourceNotFoundException"),
+            "case {case:?}: the refusal reports the missing resource, got {:?}",
             put.error
         );
         let read = get_policy(&emu, &resource_arn).await;
@@ -725,8 +730,10 @@ async fn a_policy_is_reported_no_longer_once_its_resource_is_deleted() {
 // ---------------------------------------------------------------------------------------
 
 /// The sentence the model writes for `ResourceNotFoundException`
-/// (`smithy_query(query="doc",shape="ResourceNotFoundException")`), which is what the
-/// delete and the read both state for an ARN naming no resource of this account.
+/// (`smithy_query(query="doc",shape="ResourceNotFoundException")`), which the delete and the
+/// read both state for a value naming no resource FAMILY of this service. An ARN of a family
+/// this service words its own misses for states that family's sentence instead — the rule of
+/// `tests/all/resource_policy_not_found_wording.rs`, which pins it per family.
 const NO_SUCH_RESOURCE: &str = "The specified resource Amazon Resource Name (ARN) was not \
                                 found. Check the Amazon Resource Name (ARN) and try your \
                                 request again.";
@@ -979,6 +986,33 @@ async fn a_delete_under_either_arn_spelling_removes_the_one_policy() {
     }
 }
 
+/// The sentence a resource-policy call states for `resource_arn` naming no resource of this
+/// account: the one the resource FAMILY the ARN names words its own misses with, and the
+/// model's own ARN sentence for a value naming no family of this service. Written out here
+/// rather than read off the crate, so a re-wording fails this suite instead of following it;
+/// `tests/all/resource_policy_not_found_wording.rs` is the suite whose RULE this is.
+fn expected_not_found_sentence(resource_arn: &str) -> String {
+    if resource_arn.contains(":guardrail/") {
+        return "This guardrail does not exist.".to_string();
+    }
+    if resource_arn.contains(":custom-model/") {
+        return "Custom model not found.".to_string();
+    }
+    if resource_arn.contains(":prompt-router/") || resource_arn.contains(":default-prompt-router/")
+    {
+        return format!("Cannot find prompt router {resource_arn}.");
+    }
+    if resource_arn.contains(":provisioned-model/") {
+        return format!("Provisioned model with the provided name {resource_arn} was not found.");
+    }
+    if resource_arn.contains(":inference-profile/")
+        || resource_arn.contains(":application-inference-profile/")
+    {
+        return "Inference profile not found.".to_string();
+    }
+    NO_SUCH_RESOURCE.to_string()
+}
+
 #[tokio::test]
 async fn an_arn_naming_no_resource_of_this_account_is_not_found_on_the_delete() {
     let emu = emulator();
@@ -1036,9 +1070,12 @@ async fn an_arn_naming_no_resource_of_this_account_is_not_found_on_the_delete() 
             removed.error
         );
         let stated = removed.text("message");
+        // The sentence is the one the resource FAMILY the ARN named states, and the model's
+        // own for a value naming no family of this service.
+        let expected = expected_not_found_sentence(&resource_arn);
         assert_eq!(
-            stated, NO_SUCH_RESOURCE,
-            "case {case:?}: expected {NO_SUCH_RESOURCE:?}, got {stated:?}"
+            stated, expected,
+            "case {case:?}: expected {expected:?}, got {stated:?}"
         );
     }
 

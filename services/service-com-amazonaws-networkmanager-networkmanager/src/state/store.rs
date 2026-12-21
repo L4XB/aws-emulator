@@ -825,7 +825,11 @@ impl ComAmazonawsNetworkmanagerNetworkmanagerState {
         // no owning account and no tags, exactly as the recorded listing of an associated
         // gateway carries none. A tie still `PENDING` has not taken effect, so a client
         // that polls the inventory after associating sees the gateway appear when the
-        // association does.
+        // association does. A gateway in the account and Region a REGISTRATION of this
+        // global network covers is reported too, out of the record Amazon EC2 holds for it
+        // rather than out of a tie this service keeps, so that half is resolved against
+        // that service by the reader ([`discovered_customer_gateway`]) and the one gateway
+        // both halves report is listed once ([`merged_inventory`]).
         for record in self.customer_gateway_associations.values().filter(|record| {
             record.global_network_id == global_network_id && record.state_at(now) == STATE_AVAILABLE
         }) {

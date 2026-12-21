@@ -1,15 +1,20 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DeleteWorkloadIdentityProvider
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DeleteWorkloadIdentityProvider`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DeleteWorkloadIdentityProvider::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Deleting the provider FREES both identities a collection holds at most one provider
+//! under — its name, which "becomes the resource name segment of the provider's ARN", and
+//! the domain it claimed — because the record keyed by its ARN is what held them
+//! (`crate::state::ComAmazonawsIamAwsidentitymanagementv20100508State::workload_identity_providers`).
+//! A provider created again under a freed name is a NEW provider: the id "does not change
+//! for the life of the provider" (`$ProviderId`), and that life ended here, so the account's
+//! counter mints the next one its own id.
+//!
+//! The submit RECORDS the deletion
+//! ([`crate::state::ComAmazonawsIamAwsidentitymanagementv20100508State::workload_identity_provider_deletions`]),
+//! because "the response carries a DeletionTaskId … Pass it to
+//! GetWorkloadIdentityProviderDeletionStatus to read the status of the deletion": the token
+//! a caller is handed resolves to a task the account holds, for the 24 hours it is valid.
 //!
 //! ## Shape of an operation
 //!
@@ -157,18 +162,86 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DeleteWorkloadIdentityProvider` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DeleteWorkloadIdentityProviderErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(
+                DeleteWorkloadIdentityProviderErrorModeled::ServiceFailureException(
+                    ServiceFailureException {
+                        message: Some("the IAM store is unavailable".to_string()),
+                    },
+                )
+                .into(),
+            );
+        };
+        let mut store = state.lock();
+        let now = crate::state::now();
+
+        // IAM authorizes its own API: the caller's identity-based policies are evaluated
+        // before anything is forgotten, and before the store is consulted for the provider,
+        // so a caller that may not delete one learns that it may not rather than whether the
+        // collection holds it. The decision is made on the ARN the request addresses, while
+        // the refusal NAMES the entity that ARN identifies, exactly as this provider's read
+        // words it.
+        crate::state::authorization::authorize_named(
+            &store,
+            ctx,
+            crate::state::authorization::DELETE_WORKLOAD_IDENTITY_PROVIDER,
+            &input.workload_identity_provider_arn,
+            &format!(
+                "{} {}",
+                crate::state::WORKLOAD_IDENTITY_PROVIDER_RESOURCE_TYPE,
+                input.workload_identity_provider_arn
+            ),
+        )?;
+
+        // "A provider that does not exist returns NoSuchEntityException rather than success,
+        // so a mis-addressed ARN cannot read as a completed delete": the provider is held
+        // under its ARN, so the ARN the request carries resolves it directly, and an ARN the
+        // collection holds no provider under names no provider at all. Nothing is recorded
+        // for such a call, so it hands back no deletion token either.
         //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DeleteWorkloadIdentityProvider"))
+        // The subordinate entities whose presence AWS refuses a delete for — "a workload
+        // identity template that still references it" and the X.509 outbound signers on the
+        // provider — are recorded by operations this emulator does not serve yet, so the
+        // account holds none of either and no delete can conflict with one. The
+        // `DeleteConflictException` those two states are answered with belongs beside the
+        // records that hold them, in the operations that create them.
+        if store
+            .workload_identity_providers
+            .remove(&input.workload_identity_provider_arn)
+            .is_none()
+        {
+            return Err(
+                DeleteWorkloadIdentityProviderErrorModeled::NoSuchEntityException(
+                    NoSuchEntityException {
+                        message: Some(crate::state::workload_identity_provider_not_found(
+                            &input.workload_identity_provider_arn,
+                        )),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        // The deletion is work a caller polls: the submit answers a token, so the instant the
+        // deletion is due is STORED rather than slept for, and a caller reading straight
+        // after the submit still sees it in flight.
+        let deletion_task_id = store
+            .record_workload_identity_provider_deletion(&input.workload_identity_provider_arn, now);
+        drop(store);
+
+        // Audit record for the change: the acting principal, the operation and the task it
+        // recorded, so a state-changing call leaves a local record.
+        ::tracing::info!(
+            audit = true,
+            operation = "DeleteWorkloadIdentityProvider",
+            outcome = "recorded",
+            caller_akid = %::engine::extract_akid(&ctx.parts().headers),
+            workload_identity_provider_arn = %input.workload_identity_provider_arn,
+            deletion_task_id = %deletion_task_id,
+            "a workload identity provider deletion was submitted"
+        );
+        Ok(DeleteWorkloadIdentityProviderOutput {
+            deletion_task_id: Some(deletion_task_id),
+        })
     }
 }

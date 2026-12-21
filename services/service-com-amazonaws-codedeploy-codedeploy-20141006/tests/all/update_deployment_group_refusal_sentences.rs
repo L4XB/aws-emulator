@@ -204,6 +204,10 @@ async fn a_value_inside_the_published_bounds_is_taken() {
                     "deploymentType": "IN_PLACE",
                     "deploymentOption": "WITH_TRAFFIC_CONTROL",
                 },
+                // The style this update names routes the deployment's traffic
+                // behind a load balancer, so it names one: a group routing traffic
+                // behind a load balancer it does not name is refused.
+                "loadBalancerInfo": crate::codedeploy_lifecycle::traffic_control_load_balancer(),
             }),
         )
         .await;

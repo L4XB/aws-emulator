@@ -9,9 +9,15 @@
 //! restore a resource. For example, you might need to provide a new resource name if the
 //! original already exists" (the model's own doc for the member). For a resource type whose
 //! restore cannot be performed without such a value, metadata that carries no entry for it
-//! is a value AWS Backup REFUSES synchronously, with the parameter-value class and the
-//! sentence for that key: the restore is not started, so nothing is stored and no restore job
-//! is listed for the recovery point.
+//! is a value AWS Backup REFUSES synchronously, with the parameter-value class: the restore is
+//! not started, so nothing is stored and no restore job is listed for the recovery point.
+//!
+//! WHICH refusal sentence the service states is owned by the validation that took the
+//! decision. A restore's metadata is checked by AWS Backup's own required-key check, which
+//! names every key the request omitted and nothing else ([`missing_keys_message`]); a resource
+//! type whose restore brings a validation of its own states that validation's sentence about
+//! the first key it found missing, inside its own frame
+//! ([`RESOURCE_TYPES_VALIDATING_PER_KEY`], [`validation_failure_message`]).
 //!
 //! The refusal is taken BEFORE the job is stored, which is what keeps it a refusal rather
 //! than a failed restore: a start the service accepts stores a job every read answers from,
@@ -40,9 +46,9 @@ const MESSAGE_INVALID_RESTORE_METADATA: &str = "Invalid restore metadata.";
 /// whether the recovery point's own read REPORTS that key, filled with the backed-up
 /// resource's name.
 ///
-/// A type may require more than one key, and then a start is refused for the FIRST of them its
-/// metadata does not carry. The sentence each refusal states is not recorded per row: it is
-/// the one rule every row follows ([`required_key_sentence`]).
+/// A type may require more than one key, and then a start that carries none of them is refused
+/// for ALL of them at once. The wording each refusal states is not recorded per row: it is the
+/// one rule every row follows ([`rejected_restore_metadata`]).
 ///
 /// SOURCE: the per-resource metadata AWS publishes for a restore (AWS Backup, *Metadata for
 /// Amazon DynamoDB* and *Metadata for CloudFormation*, which the model's doc for
@@ -73,8 +79,55 @@ const REQUIRED_RESTORE_METADATA: &[(&str, &str, bool)] = &[
     ),
 ];
 
-/// The sentence this validation states for a metadata key a start did not carry: the key named
-/// as PROSE, then the fixed requirement.
+/// The resource types whose restore validates its own metadata, and therefore words the
+/// refusal as a SENTENCE about the key it wanted inside its own validation frame, rather than
+/// as the list of keys the request omitted.
+///
+/// The key-list wording ([`missing_keys_message`]) is AWS Backup's own check and so the
+/// DEFAULT for every type; this list is the recorded exception.
+///
+/// SOURCE: the two recorded refusals. A DynamoDB restore whose metadata names no target table
+/// is answered "Invalid restore metadata. Target table name must be provided with restore
+/// metadata. Restore metadata validation failed for DynamoDB with recoveryPoint <the request's
+/// RecoveryPointArn>." — that type's own restore validation, naming the key as prose and the
+/// type and point it was validating. A CloudFormation template restore whose metadata names no
+/// change set is answered "Invalid restore metadata. Required metadata key(s) 'changesetname'
+/// are missing." — the required-key check, which names the omitted key and nothing else.
+const RESOURCE_TYPES_VALIDATING_PER_KEY: &[&str] = &[super::RESOURCE_TYPE_DYNAMODB];
+
+/// What a restore-metadata refusal of the DEFAULT wording states: the keys the request left
+/// out, lower-cased, inside the one fixed sentence.
+///
+/// The whole message is fixed text apart from the quoted list; the keys are stated
+/// lower-cased whatever casing the catalog spells them in, because the check reports the
+/// metadata keys as the service holds them rather than as the request or the catalog writes
+/// them. A refusal names EVERY key the request omitted, which is what the plural the sentence
+/// is worded for admits.
+fn missing_keys_message(missing: &[&str]) -> String {
+    let keys = missing
+        .iter()
+        .map(|key| key.to_ascii_lowercase())
+        .collect::<Vec<String>>()
+        .join(MISSING_KEY_SEPARATOR);
+    format!("{MESSAGE_INVALID_RESTORE_METADATA} Required metadata key(s) '{keys}' are missing.")
+}
+
+/// What separates two key names inside that quoted list. Only a refusal naming ONE key is
+/// recorded, so this is the separator a list of names takes.
+const MISSING_KEY_SEPARATOR: &str = ", ";
+
+/// What a refusal taken by a resource type's OWN restore validation states: the sentence for
+/// the key it wanted, then the frame naming what was being validated.
+fn validation_failure_message(resource_type: &str, key: &str, recovery_point_arn: &str) -> String {
+    format!(
+        "{MESSAGE_INVALID_RESTORE_METADATA} {} Restore metadata validation failed \
+         for {resource_type} with recoveryPoint {recovery_point_arn}.",
+        required_key_sentence(key)
+    )
+}
+
+/// The sentence a type's own restore validation states for a metadata key a start did not
+/// carry: the key named as PROSE, then the fixed requirement.
 ///
 /// ONE rule for every key rather than a sentence written out per row, so no row carries
 /// wording of its own. SOURCE: the recorded refusal of a DynamoDB restore whose metadata names
@@ -177,6 +230,10 @@ fn required_restore_metadata_of(
 /// The keys are read through the same case-insensitive step the restore itself reads them
 /// with ([`super::metadata_value`]), so a request this accepts is one the restore can perform
 /// and a request it refuses is one the restore could not.
+///
+/// The refusal is worded by whichever validation took it: the required-key check names every
+/// key the request left out ([`missing_keys_message`]), while a type that validates its own
+/// metadata states its sentence for the first one ([`validation_failure_message`]).
 #[must_use]
 pub fn rejected_restore_metadata(
     resource_type: Option<&str>,
@@ -184,16 +241,20 @@ pub fn rejected_restore_metadata(
     metadata: &BTreeMap<String, String>,
 ) -> Option<InvalidParameterValueException> {
     let resource_type = resource_type?;
-    let (_, key, _) = REQUIRED_RESTORE_METADATA
+    let missing: Vec<&str> = REQUIRED_RESTORE_METADATA
         .iter()
         .filter(|(named, _, _)| *named == resource_type)
-        .find(|(_, key, _)| super::metadata_value(metadata, key).is_none())?;
+        .map(|(_, key, _)| *key)
+        .filter(|key| super::metadata_value(metadata, key).is_none())
+        .collect();
+    let first = *missing.first()?;
+    let message = if RESOURCE_TYPES_VALIDATING_PER_KEY.contains(&resource_type) {
+        validation_failure_message(resource_type, first, recovery_point_arn)
+    } else {
+        missing_keys_message(&missing)
+    };
     Some(InvalidParameterValueException {
-        message: Some(format!(
-            "{MESSAGE_INVALID_RESTORE_METADATA} {} Restore metadata validation failed \
-             for {resource_type} with recoveryPoint {recovery_point_arn}.",
-            required_key_sentence(key)
-        )),
+        message: Some(message),
         ..Default::default()
     })
 }
@@ -206,23 +267,25 @@ mod tests {
     /// what the metadata must carry.
     const POINT: &str = "arn:aws:backup:us-east-1:000000000000:recovery-point:a-point";
 
-    /// A start carrying every required key of the type is accepted, and one missing any of
-    /// them is refused — stating the sentence for the key that is missing, in the frame AWS's
-    /// restore-metadata validation words.
+    /// A start carrying every required key of the type is accepted, and one leaving any of them
+    /// out is refused with the WHOLE message the validation that took the decision words: the
+    /// required-key check names every omitted key lower-cased, while a type that validates its
+    /// own metadata states its sentence for the first one inside its own frame.
     ///
-    /// The rows span what the rule generalises over: a type that requires ONE key, a type that
-    /// requires TWO (so either one missing is its own refusal), a type that requires none, and
-    /// a start whose type is unknown. The keys are matched case-insensitively, so a client
+    /// The rows span what the rule generalises over: a type that requires ONE key and a type
+    /// that requires TWO (either one missing, and both missing, which is one refusal naming
+    /// both), each of the two wordings, a key carried empty, a type that requires none, and a
+    /// start whose type is unknown. The keys are matched case-insensitively, so a client
     /// handing the metadata back in another spelling is accepted too.
     #[test]
-    fn a_start_is_refused_for_the_first_required_key_it_leaves_out() {
+    fn a_start_is_refused_for_the_required_keys_it_leaves_out() {
         let metadata = |pairs: &[(&str, &str)]| -> BTreeMap<String, String> {
             pairs
                 .iter()
                 .map(|(key, value)| ((*key).to_string(), (*value).to_string()))
                 .collect()
         };
-        for (case, resource_type, carried, missing) in [
+        for (case, resource_type, carried, expected) in [
             (
                 "a table restore carrying its target",
                 Some(super::super::RESOURCE_TYPE_DYNAMODB),
@@ -239,7 +302,11 @@ mod tests {
                 "a table restore carrying nothing it needs",
                 Some(super::super::RESOURCE_TYPE_DYNAMODB),
                 &[("NotAKey", "x")][..],
-                Some("Target table name must be provided with restore metadata."),
+                Some(format!(
+                    "Invalid restore metadata. Target table name must be provided with restore \
+                     metadata. Restore metadata validation failed for DynamoDB with \
+                     recoveryPoint {POINT}."
+                )),
             ),
             (
                 "a template restore carrying both the stack and the change set",
@@ -251,19 +318,40 @@ mod tests {
                 "a template restore carrying no change set",
                 Some(super::super::RESOURCE_TYPE_CLOUDFORMATION),
                 &[("StackName", "a-stack")][..],
-                Some("Change set name must be provided with restore metadata."),
+                Some(
+                    "Invalid restore metadata. Required metadata key(s) 'changesetname' are \
+                     missing."
+                        .to_string(),
+                ),
             ),
             (
                 "a template restore carrying no stack",
                 Some(super::super::RESOURCE_TYPE_CLOUDFORMATION),
                 &[("ChangeSetName", "a-change-set")][..],
-                Some("Stack name must be provided with restore metadata."),
+                Some(
+                    "Invalid restore metadata. Required metadata key(s) 'stackname' are missing."
+                        .to_string(),
+                ),
+            ),
+            (
+                "a template restore carrying neither",
+                Some(super::super::RESOURCE_TYPE_CLOUDFORMATION),
+                &[("NotAKey", "x")][..],
+                Some(
+                    "Invalid restore metadata. Required metadata key(s) 'changesetname, \
+                     stackname' are missing."
+                        .to_string(),
+                ),
             ),
             (
                 "a template restore carrying an empty change set name",
                 Some(super::super::RESOURCE_TYPE_CLOUDFORMATION),
                 &[("StackName", "a-stack"), ("ChangeSetName", "")][..],
-                Some("Change set name must be provided with restore metadata."),
+                Some(
+                    "Invalid restore metadata. Required metadata key(s) 'changesetname' are \
+                     missing."
+                        .to_string(),
+                ),
             ),
             (
                 "a type that requires no key at all",
@@ -274,36 +362,27 @@ mod tests {
             ("a start whose type is unknown", None, &[][..], None),
         ] {
             let refusal = rejected_restore_metadata(resource_type, POINT, &metadata(carried));
-            match missing {
+            match expected {
                 None => assert!(
                     refusal.is_none(),
                     "case {case:?}: expected the start to be accepted, got {refusal:?}"
                 ),
-                Some(sentence) => {
+                Some(expected) => {
                     let message = refusal
                         .as_ref()
                         .and_then(|refusal| refusal.message.as_deref())
                         .unwrap_or_default();
-                    assert!(
-                        message.contains(sentence),
-                        "case {case:?}: expected the refusal to state {sentence:?}, got \
-                         {message:?}"
-                    );
-                    assert!(
-                        message.starts_with(MESSAGE_INVALID_RESTORE_METADATA)
-                            && message.ends_with(&format!(
-                                "Restore metadata validation failed for {} with recoveryPoint \
-                                 {POINT}.",
-                                resource_type.unwrap_or_default()
-                            )),
-                        "case {case:?}: expected the validation's own frame, got {message:?}"
+                    assert_eq!(
+                        message, expected,
+                        "case {case:?}: expected {expected:?}, got {message:?}"
                     );
                 }
             }
         }
     }
 
-    /// The sentence a refused start states for the key it left out is the one rule every key
+    /// The sentence a type that validates its OWN restore metadata states for the key a start
+    /// left out is the one rule every key
     /// follows, pinned against the RECORDED one: the message AWS answered a DynamoDB restore
     /// whose metadata named no target table states "Target table name must be provided with
     /// restore metadata." for the `targetTableName` key
@@ -333,6 +412,55 @@ mod tests {
             ("a one-word key", "Stack", "Stack must be provided with restore metadata."),
         ] {
             let stated = required_key_sentence(key);
+            assert_eq!(
+                stated, expected,
+                "case {case:?}: expected {expected:?}, got {stated:?}"
+            );
+        }
+    }
+
+    /// The required-key check names the keys the request left out LOWER-CASED, whatever casing
+    /// the catalog spells them in, inside one fixed sentence that is the whole of the rest of
+    /// the message — no resource type, no recovery point.
+    ///
+    /// The rows span what the rule generalises over: how MANY keys are missing (one, two,
+    /// three) and how each is spelled (upper-camel as the stack's keys are, lower-camel as the
+    /// table's is, and one already lower-case).
+    #[test]
+    fn the_required_key_check_names_the_omitted_keys_lower_cased() {
+        for (case, missing, expected) in [
+            (
+                "one upper-camel key",
+                &[super::super::METADATA_CHANGE_SET_NAME][..],
+                "Invalid restore metadata. Required metadata key(s) 'changesetname' are missing.",
+            ),
+            (
+                "one lower-camel key",
+                &[super::super::METADATA_TARGET_TABLE_NAME][..],
+                "Invalid restore metadata. Required metadata key(s) 'targettablename' are \
+                 missing.",
+            ),
+            (
+                "two keys",
+                &[
+                    super::super::METADATA_CHANGE_SET_NAME,
+                    super::super::METADATA_STACK_NAME,
+                ][..],
+                "Invalid restore metadata. Required metadata key(s) 'changesetname, stackname' \
+                 are missing.",
+            ),
+            (
+                "three keys, one already lower-case",
+                &[
+                    super::super::METADATA_CHANGE_SET_NAME,
+                    super::super::METADATA_CHANGE_SET_DESCRIPTION,
+                    "stackname",
+                ][..],
+                "Invalid restore metadata. Required metadata key(s) 'changesetname, \
+                 changesetdescription, stackname' are missing.",
+            ),
+        ] {
+            let stated = missing_keys_message(missing);
             assert_eq!(
                 stated, expected,
                 "case {case:?}: expected {expected:?}, got {stated:?}"

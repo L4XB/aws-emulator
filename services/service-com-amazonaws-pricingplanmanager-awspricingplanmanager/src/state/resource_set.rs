@@ -20,13 +20,20 @@
 //! would otherwise disagree about which lists name the same request, and so about which
 //! calls are retries.
 //!
-//! Entries are compared as the values they are: an ARN names one resource, and two ARNs
-//! that differ at all name different resources ([`super::requested_resources`]), so the
-//! stable order is over the entries exactly as the caller wrote them.
+//! Entries are compared as the RESOURCES they name rather than as the text they are: a
+//! resource field writes its type and its id with either separator AWS uses, so the two
+//! spellings name one resource, and the stable order below is over that one reading of each
+//! entry ([`super::resource_identity`]) — the same reading the set rules on a request's own
+//! list and on a stored subscription's set are answered by.
+
+use super::resource_identity::identity;
 
 /// The resources `resources` names, each once, in a stable order.
-pub fn distinct(resources: &[String]) -> Vec<&str> {
-    let mut names: Vec<&str> = resources.iter().map(String::as_str).collect();
+pub fn distinct(resources: &[String]) -> Vec<String> {
+    let mut names: Vec<String> = resources
+        .iter()
+        .map(|resource| identity(resource).into_owned())
+        .collect();
     names.sort_unstable();
     names.dedup();
     names
@@ -36,9 +43,6 @@ pub fn distinct(resources: &[String]) -> Vec<&str> {
 /// as it answers for that request.
 pub fn owned(resources: &[String]) -> Vec<String> {
     distinct(resources)
-        .into_iter()
-        .map(str::to_string)
-        .collect()
 }
 
 /// Whether `left` and `right` name the same resources, whatever order either list is in and
@@ -56,6 +60,9 @@ mod tests {
     const WEB_ACL: &str =
         "arn:aws:wafv2:us-east-1:000000000000:global/webacl/acl/11111111-2222-3333-4444-555555555555";
     const HOSTED_ZONE: &str = "arn:aws:route53:::hostedzone/Z1EXAMPLE";
+    /// The same hosted zone, written with the other separator AWS writes between a resource
+    /// type and its id.
+    const HOSTED_ZONE_COLON_FORM: &str = "arn:aws:route53:::hostedzone:Z1EXAMPLE";
 
     /// `entries`, as the member carries them.
     fn list(entries: &[&str]) -> Vec<String> {
@@ -97,6 +104,18 @@ mod tests {
                 &[DISTRIBUTION, HOSTED_ZONE],
                 false,
             ),
+            (
+                "one entry written with the other separator",
+                &[DISTRIBUTION, HOSTED_ZONE],
+                &[DISTRIBUTION, HOSTED_ZONE_COLON_FORM],
+                true,
+            ),
+            (
+                "one resource named in both separators against that resource once",
+                &[HOSTED_ZONE, HOSTED_ZONE_COLON_FORM],
+                &[HOSTED_ZONE_COLON_FORM],
+                true,
+            ),
         ];
 
         for (case, left, right, expected) in rows {
@@ -119,7 +138,7 @@ mod tests {
     }
 
     /// RULE: the set a list names holds each resource once, in a stable order, whatever
-    /// order and repetition the list arrived in.
+    /// order, repetition and separator spelling the list arrived in.
     #[test]
     fn the_set_holds_each_resource_once_in_a_stable_order() {
         // (case, the entries)
@@ -132,12 +151,19 @@ mod tests {
                 "entries out of order and repeated",
                 &[WEB_ACL, HOSTED_ZONE, WEB_ACL, DISTRIBUTION, WEB_ACL],
             ),
+            (
+                "one resource repeated in both separators",
+                &[HOSTED_ZONE_COLON_FORM, WEB_ACL, HOSTED_ZONE],
+            ),
         ];
 
         for (case, entries) in rows {
             let entries = list(entries);
             let actual = distinct(&entries);
-            let mut expected: Vec<&str> = entries.iter().map(String::as_str).collect();
+            let mut expected: Vec<String> = entries
+                .iter()
+                .map(|entry| super::super::resource_identity::identity(entry).into_owned())
+                .collect();
             expected.sort_unstable();
             expected.dedup();
             assert_eq!(

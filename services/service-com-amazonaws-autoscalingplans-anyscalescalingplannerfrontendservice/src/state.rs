@@ -289,8 +289,8 @@ pub struct ScalingPlanRecord {
     pub name: String,
     /// `ScalingPlanVersion`; always [`ONLY_VERSION`].
     pub version: i64,
-    /// `ApplicationSource` in force — the one the plan has APPLIED, stored as the caller
-    /// supplied it.
+    /// `ApplicationSource` in force — the one the plan has APPLIED, as the caller supplied
+    /// it, in the normal form a plan holds a source in ([`held_application_source`]).
     pub application_source: ApplicationSource,
     /// `ScalingInstructions` in force — the ones the plan has APPLIED to the resources it
     /// covers, stored as the caller supplied them. What a later update asks for waits in
@@ -329,7 +329,7 @@ impl ScalingPlanRecord {
         Self {
             name,
             version: ONLY_VERSION,
-            application_source,
+            application_source: held_application_source(application_source),
             scaling_instructions,
             status_code: STATUS_CREATION_IN_PROGRESS.to_string(),
             status_start_time: now,
@@ -388,11 +388,13 @@ impl ScalingPlanRecord {
     ) {
         let superseded = self.staged.take();
         self.staged = Some(StagedConfiguration {
-            application_source: application_source.or_else(|| {
-                superseded
-                    .as_ref()
-                    .and_then(|staged| staged.application_source.clone())
-            }),
+            application_source: application_source
+                .map(held_application_source)
+                .or_else(|| {
+                    superseded
+                        .as_ref()
+                        .and_then(|staged| staged.application_source.clone())
+                }),
             scaling_instructions: scaling_instructions.or_else(|| {
                 superseded
                     .as_ref()
@@ -956,6 +958,30 @@ pub fn application_source_key(source: &ApplicationSource) -> Option<String> {
         return None;
     }
     Some(format!("tags:{}", rendered.join(";")))
+}
+
+/// The `ApplicationSource` a plan HOLDS for the one a caller wrote: the same source, with
+/// its tag-filter list present.
+///
+/// `ApplicationSource$TagFilters` targets a LIST ("A set of tags (up to 50)"), and the set
+/// of tags a source names none of is the EMPTY set rather than no set at all — so a plan's
+/// source carries that list however the request spelled it, and every read of the plan
+/// reports it rather than leaving the member out of the structure. A client comparing the
+/// source it submitted against the one the service answers, or deciding from the list
+/// whether a plan is covered by tags, therefore reads a list in either case. The string
+/// member beside it is left exactly as written: a source that names no stack names none,
+/// and no empty string stands in for one.
+///
+/// Applied where a caller's source becomes a plan's — the create, and the configuration a
+/// staged update is converging on — so the source in force, the staged source and the one
+/// every read projects are the one normal form, and whether an update CHANGED what the
+/// plan applies ([`ScalingPlanRecord::apply_staged`]) is decided on the values rather than
+/// on how a request spelled them.
+pub fn held_application_source(mut source: ApplicationSource) -> ApplicationSource {
+    if source.tag_filters.is_none() {
+        source.tag_filters = Some(Vec::new());
+    }
+    source
 }
 
 /// Whether a tag-filter list identifies anything: a list that is absent, empty, or holds

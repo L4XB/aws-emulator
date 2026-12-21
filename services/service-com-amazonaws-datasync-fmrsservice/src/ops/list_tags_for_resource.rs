@@ -170,26 +170,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let mut store = state.lock();
         store.advance_clock(crate::state::clock_now(&*self.engine));
-        // One entry past the page, so a final page is told from a truncated one.
-        let mut tags: Vec<TagListEntry> = store
+        // Only the page itself: a page filled to the size asked for carries a token
+        // whether or not anything is left after it
+        // ([`crate::state::listing::next_token`]).
+        let tags: Vec<TagListEntry> = store
             .resource_tags(&input.resource_arn)
             .map_err(refused)?
             .iter()
             .skip(already_returned)
-            .take(page_size.saturating_add(1))
+            .take(page_size)
             .cloned()
             .collect();
         drop(store);
 
-        let truncated = tags.len() > page_size;
-        tags.truncate(page_size);
         let returned_through = already_returned.saturating_add(tags.len());
 
         Ok(ListTagsForResourceOutput {
+            next_token: crate::state::listing::next_token(
+                tags.len(),
+                page_size,
+                Some(returned_through as u64),
+            ),
             tags: Some(tags),
-            // Only a truncated page has a next one; the final page carries no token.
-            next_token: truncated
-                .then(|| crate::state::listing::encode_cursor(returned_through as u64)),
         })
     }
 }

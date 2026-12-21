@@ -181,27 +181,32 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         let store = state.lock();
 
-        if store.farm(&input.farm_id).is_none() {
+        let Some(farm) = store.farm(&input.farm_id) else {
             return Err(GetQueueErrorModeled::ResourceNotFoundException(
                 crate::state::not_found(crate::state::RESOURCE_TYPE_FARM, &input.farm_id),
             )
             .into());
-        }
+        };
         // A queue of another farm is not reachable through this farm's path.
-        let Some(queue) = store.queue(&input.farm_id, &input.queue_id) else {
+        let Some(queue) = farm.queues.get(&input.queue_id) else {
             return Err(GetQueueErrorModeled::ResourceNotFoundException(
                 crate::state::not_found(crate::state::RESOURCE_TYPE_QUEUE, &input.queue_id),
             )
             .into());
         };
+        // `status` and `blockedReason` are a projection of what the queue can schedule onto
+        // and of the budgets tracking it, never a value a call stored
+        // (`crate::state::Farm::reported_queue_status`), so a read of the queue answers from
+        // the same derivation a listing of the farm's queues does.
+        let (status, blocked_reason) = farm.reported_queue_status(queue);
 
         Ok(GetQueueOutput {
             farm_id: queue.farm_id.clone(),
             queue_id: queue.queue_id.clone(),
             display_name: queue.display_name.clone(),
-            status: queue.status.clone(),
+            status,
             default_budget_action: queue.default_budget_action.clone(),
-            blocked_reason: queue.blocked_reason.clone(),
+            blocked_reason,
             created_at: crate::state::timestamp(queue.created_at),
             created_by: queue.created_by.clone(),
             updated_at: queue.updated_at.map(crate::state::timestamp),

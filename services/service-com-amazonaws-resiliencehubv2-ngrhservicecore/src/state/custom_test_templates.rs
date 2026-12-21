@@ -458,6 +458,12 @@ pub const NO_TARGET_RESOURCE_TYPE: &str = "None";
 /// The FIS actions a test template may run — see [`FisActionSpec`]. Kept sorted by id.
 pub const FIS_ACTION_CATALOG: &[FisActionSpec] = &[
     FisActionSpec {
+        id: "aws:arc:start-zonal-autoshift",
+        // Application Recovery Controller shifts traffic away from an Availability Zone for
+        // the resources registered with it as managed resources, which are load balancers.
+        resource_type: "AWS::ElasticLoadBalancingV2::LoadBalancer",
+    },
+    FisActionSpec {
         id: "aws:az:power-interruption",
         resource_type: "AWS::EC2::Subnet",
     },
@@ -476,6 +482,16 @@ pub const FIS_ACTION_CATALOG: &[FisActionSpec] = &[
     FisActionSpec {
         id: "aws:ebs:volume-io-latency",
         resource_type: "AWS::EC2::Volume",
+    },
+    FisActionSpec {
+        id: "aws:ec2:api-insufficient-instance-capacity-error",
+        // The API fault is injected into the calls a ROLE makes, so the action targets the
+        // IAM roles whose EC2 API calls are answered with the error.
+        resource_type: "AWS::IAM::Role",
+    },
+    FisActionSpec {
+        id: "aws:ec2:asg-insufficient-instance-capacity-error",
+        resource_type: "AWS::AutoScaling::AutoScalingGroup",
     },
     FisActionSpec {
         id: "aws:ec2:reboot-instances",
@@ -558,8 +574,16 @@ pub const FIS_ACTION_CATALOG: &[FisActionSpec] = &[
         resource_type: "AWS::Lambda::Function",
     },
     FisActionSpec {
+        id: "aws:memorydb:multi-region-cluster-pause-replication",
+        resource_type: "AWS::MemoryDB::MultiRegionCluster",
+    },
+    FisActionSpec {
         id: "aws:network:disrupt-connectivity",
         resource_type: "AWS::EC2::Subnet",
+    },
+    FisActionSpec {
+        id: "aws:network:disrupt-vpc-endpoint",
+        resource_type: "AWS::EC2::VPCEndpoint",
     },
     FisActionSpec {
         id: "aws:network:route-table-disrupt-cross-region-connectivity",

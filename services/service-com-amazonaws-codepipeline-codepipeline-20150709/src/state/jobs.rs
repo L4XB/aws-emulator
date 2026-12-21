@@ -44,11 +44,15 @@
 //!   so it is the validation failure the operation models for exactly that
 //!   (`ValidationException`);
 //! * a job whose ACTION is no longer running — abandoned by a stop, or finished without
-//!   the job reporting it — is not work any more, so it is swept away ([`super::ComAmazonawsCodepipelineCodepipeline20150709State::retire_finished_jobs`])
-//!   and a call naming it is answered `JobNotFoundException`, exactly as `PollForJobs`
-//!   and `GetJobDetails` answer it. A job the worker itself carried to a terminal
-//!   status is KEPT, so the late result above is the state error and
-//!   `JobNotFoundException` stays what an id that was never issued is answered with.
+//!   the job reporting it — carries no work any more
+//!   ([`super::ComAmazonawsCodepipelineCodepipeline20150709State::retire_finished_jobs`]),
+//!   so a worker that asks to take it on is answered `JobNotFoundException`, exactly as
+//!   `PollForJobs` and `GetJobDetails` answer it. Its RESULT is another matter: the id
+//!   was issued to that worker, so a result reported for it is accepted as the no-op it
+//!   is — there is nothing left for it to move — rather than refused. A job the worker
+//!   itself carried to a terminal status keeps that status, so a later, different result
+//!   for it is the state error above, and `JobNotFoundException` stays what an id that
+//!   was never issued is answered with.
 
 use std::collections::HashMap;
 use std::time::SystemTime;
@@ -370,7 +374,14 @@ pub fn record_success(
     );
     let mut still_running = false;
     let (execution_id, stage, action, pipeline_name, stage_name, action_name) = {
-        let job = job_mut(state, job_id, super::job_result_not_found_message)?;
+        let job = held_job_mut(state, job_id, super::job_result_not_found_message)?;
+        // The work this job was issued for is no longer wanted: the action it belonged
+        // to was abandoned by a stop, or reached an outcome nobody reported through this
+        // job. The worker's report is about a job this account really was issued, so it
+        // is ACCEPTED, and there is nothing of it to apply — nothing it could move.
+        if job.withdrawn {
+            return Ok(());
+        }
         if job.status != JOB_STATUS_IN_PROGRESS {
             if restates_result(job, JOB_STATUS_SUCCEEDED, &reported) {
                 return Ok(());
@@ -521,7 +532,12 @@ pub fn record_failure(
     state.retire_finished_jobs();
     let reported = super::ReportedJobResult::failure(failure);
     let (execution_id, stage, action) = {
-        let job = job_mut(state, job_id, super::job_result_not_found_message)?;
+        let job = held_job_mut(state, job_id, super::job_result_not_found_message)?;
+        // See [`record_success`]: a report for work that was withdrawn is accepted and
+        // moves nothing.
+        if job.withdrawn {
+            return Ok(());
+        }
         if job.status != JOB_STATUS_IN_PROGRESS {
             if restates_result(job, JOB_STATUS_FAILED, &reported) {
                 return Ok(());
@@ -606,15 +622,15 @@ fn record_reported_details(run: &mut super::ActionRun, details: &ExecutionDetail
     }
 }
 
-/// The job queued under `job_id`, or the refusal a call naming no job answers, worded
-/// as `not_found` states it.
+/// The job held under `job_id` whatever state it is in, or the refusal a call naming no
+/// job answers, worded as `not_found` states it.
 ///
 /// The lookup is one rule for every job-worker operation; which words its refusal
 /// carries belongs to the CALLING operation's family
 /// ([`super::job_not_found_message`] for the acknowledge/details family,
 /// [`super::job_result_not_found_message`] for the put-result family), so the wording
 /// travels in rather than being fixed here.
-fn job_mut<'a>(
+fn held_job_mut<'a>(
     state: &'a mut State,
     job_id: &str,
     not_found: fn(&str) -> String,
@@ -625,6 +641,25 @@ fn job_mut<'a>(
         .flatten()
         .find(|job| job.job_id == job_id)
         .ok_or_else(|| JobProblem::NotFound(not_found(job_id)))
+}
+
+/// The job under `job_id` that still carries WORK — the lookup of an operation that
+/// asks a worker to take a job on.
+///
+/// A job whose work was withdrawn ([`super::JobRecord::withdrawn`]) is no job to claim:
+/// the action it belonged to is no longer running, so there is nothing to confirm a
+/// receipt of, which is what `JobNotFoundException` states here — the same answer
+/// `PollForJobs` and `GetJobDetails` give for it.
+fn job_mut<'a>(
+    state: &'a mut State,
+    job_id: &str,
+    not_found: fn(&str) -> String,
+) -> Result<&'a mut super::JobRecord, JobProblem> {
+    let job = held_job_mut(state, job_id, not_found)?;
+    if job.withdrawn {
+        return Err(JobProblem::NotFound(not_found(job_id)));
+    }
+    Ok(job)
 }
 
 /// Whether `job` already holds exactly the result being reported: it reached `desired`
@@ -647,7 +682,7 @@ fn restates_result(
 /// The most characters a message of this service carries: `Message` — the member every
 /// one of its errors states its message in — is modelled `@length(min: 1, max: 5000)`
 /// (`smithy_query query="shape" shape="Message"`).
-const MAX_MESSAGE_LENGTH: usize = 5_000;
+pub(super) const MAX_MESSAGE_LENGTH: usize = 5_000;
 
 /// What `OutputVariablesSizeExceededException` states: the limit the result went past,
 /// and what each variable of THIS result measured.

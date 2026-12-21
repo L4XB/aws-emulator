@@ -66,11 +66,12 @@
 //!
 //! The TEXT of a submitted image is answered by the same rule, in [`text_detection`]: the
 //! image is read and decoded, so what the operation's own ceilings, dimensions and formats
-//! admit is established about the very image the caller submitted, while WHICH words its
-//! pixels spell is a text-detection model's reading and no such model runs here — so the
-//! words reported are none rather than a string, a box and a confidence nothing read. The
-//! regions of the frame such an analysis can be narrowed to are one rule for both text
-//! operations and live there too.
+//! admit is established about the very image the caller submitted, and WHICH words its pixels
+//! spell is then READ off that frame by the one character recogniser of this workspace — one
+//! detection per line of text and one per word of a line, each spelling the ink it was named
+//! from, at the score it was named at and over the extent it was measured on. The regions of
+//! the frame such an analysis can be narrowed to, and the criteria a word must meet to be
+//! reported, are one rule for both text operations and live there too.
 //!
 //! The same rule governs a video, over media this process really reads: a `Start…` operation
 //! establishes with this emulator's own Amazon S3 that the object it was given is served and

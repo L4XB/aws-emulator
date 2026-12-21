@@ -844,10 +844,12 @@ mod tests {
                 Some(longest.clone()),
             ),
             (
+                // A template created without a description carries the EMPTY description
+                // the service substitutes, so an update that carries none keeps it.
                 "no description, then an update carrying none",
                 None,
                 json!({}),
-                None,
+                Some(String::new()),
             ),
         ];
 

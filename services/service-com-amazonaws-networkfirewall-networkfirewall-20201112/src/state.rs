@@ -24,6 +24,7 @@ pub mod firewall_policies_v2;
 pub mod log_destinations;
 pub mod managed_rule_groups;
 pub mod packet_inspection;
+pub mod peer_answers;
 pub mod policy_errors;
 pub mod stateful_rules;
 

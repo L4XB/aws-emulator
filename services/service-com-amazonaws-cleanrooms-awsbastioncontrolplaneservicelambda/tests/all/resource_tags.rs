@@ -271,8 +271,10 @@ async fn taggable_resources(emulator: &Emulator) -> Vec<Taggable> {
         removed: vec!["app/name+1".to_string(), "absent".to_string()],
     });
 
-    // A privacy budget template of that membership, created WITH tags. Its ARN is the
-    // longest this service mints that still fits `CleanroomsArn`.
+    // A privacy budget template of that membership, created WITH tags. Like every other
+    // membership-scoped child, its ARN runs past the `@length` maximum `CleanroomsArn`
+    // declares, which the tagging plane serves all the same (see
+    // [`every_tagging_operation_serves_a_membership_scoped_child_arn_past_the_declared_maximum`]).
     let (status, template) = emulator
         .call(
             "POST",
@@ -300,11 +302,11 @@ async fn taggable_resources(emulator: &Emulator) -> Vec<Taggable> {
     });
 
     for resource in &resources {
+        let prefix = format!("arn:aws:cleanrooms:{REGION}:{}:", account_id());
         assert!(
-            resource.arn.len() <= MAX_CLEANROOMS_ARN_LEN,
-            "setup: the {} ARN must fit CleanroomsArn's {MAX_CLEANROOMS_ARN_LEN}-character bound, got {} for {:?}",
+            resource.arn.starts_with(&prefix),
+            "setup: the {} ARN must be a Clean Rooms ARN of this account and region, got {:?}",
             resource.kind,
-            resource.arn.len(),
             resource.arn
         );
     }

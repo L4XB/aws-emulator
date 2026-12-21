@@ -53,6 +53,7 @@
 //! such name.
 
 use super::resource_arn_syntax::{invalid_resource_arn, malformed_resource_arn};
+use super::resource_identity::names_the_same_resource;
 use crate::ops::types::ValidationException;
 
 /// How every operation that takes resources to include in a subscription refuses a list
@@ -84,13 +85,16 @@ pub fn malformed_refusal(resource_arns: &[String]) -> Option<ValidationException
 
 /// Whether `resource_arns` names any one resource more than once.
 ///
-/// Compared as the values they are: an ARN names one resource, and two ARNs that differ at
-/// all name different resources, so equality is exact.
+/// Compared as the RESOURCES they name rather than as the text they are: an ARN written
+/// `…:<type>:<id>` names the resource one written `…:<type>/<id>` names, so a list carrying
+/// both spellings names that resource twice — the one reading of which resource an entry
+/// names ([`super::resource_identity`]), the same one the plan rules place a resource by.
 fn names_a_resource_more_than_once(resource_arns: &[String]) -> bool {
-    resource_arns
-        .iter()
-        .enumerate()
-        .any(|(index, entry)| resource_arns[..index].contains(entry))
+    resource_arns.iter().enumerate().any(|(index, entry)| {
+        resource_arns[..index]
+            .iter()
+            .any(|earlier| names_the_same_resource(earlier, entry))
+    })
 }
 
 #[cfg(test)]
@@ -104,6 +108,11 @@ mod tests {
                            11111111-2222-3333-4444-555555555555";
     const HOSTED_ZONE: &str = "arn:aws:route53:::hostedzone/Z1D633PJN98FT9";
     const OTHER_HOSTED_ZONE: &str = "arn:aws:route53:::hostedzone/Z2D633PJN98FT9";
+    /// The same hosted zone and the same distribution, written with the other separator
+    /// AWS writes between a resource type and its id.
+    const HOSTED_ZONE_COLON_FORM: &str = "arn:aws:route53:::hostedzone:Z1D633PJN98FT9";
+    const DISTRIBUTION_COLON_FORM: &str =
+        "arn:aws:cloudfront::000000000000:distribution:E1A2B3C4D5E6F7";
     /// A CloudFront ARN whose distribution id is not one CloudFront writes.
     const MALFORMED: &str = "arn:aws:cloudfront::000000000000:distribution/not-a-distribution-id";
 
@@ -146,6 +155,21 @@ mod tests {
                 "a malformed entry named twice is still the set's refusal",
                 &[MALFORMED, MALFORMED],
                 true,
+            ),
+            (
+                "one hosted zone named in both separators",
+                &[HOSTED_ZONE, HOSTED_ZONE_COLON_FORM],
+                true,
+            ),
+            (
+                "one distribution named in both separators around another resource",
+                &[DISTRIBUTION_COLON_FORM, HOSTED_ZONE, DISTRIBUTION],
+                true,
+            ),
+            (
+                "two hosted zones written with different separators",
+                &[HOSTED_ZONE_COLON_FORM, OTHER_HOSTED_ZONE],
+                false,
             ),
         ];
 

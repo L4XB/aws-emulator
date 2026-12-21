@@ -359,13 +359,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let mut store = state.lock();
 
-        // The reference resolved above, read through the ONE reading of an answered resolution
-        // this crate has ([`crate::state::resolved_image_alias_id`]) — the same reading the
-        // launch takes, so a reference this create admits is one a launch can resolve, and one
-        // it refuses is refused in the same words wherever it is read. The AMI id it answers is
-        // not stored: the template keeps the reference.
+        // The reference resolved above, ADMITTED through the one reading a writer that keeps
+        // the reference makes ([`crate::state::admitted_image_alias_reference`]) — what the
+        // launch can resolve, including a build of a published ECS-optimized variant, which
+        // the LAUNCH publishes when it runs. So a reference this create admits is one a launch
+        // can resolve, one it refuses is refused in the same words wherever it is read, and
+        // creating a template adds no image to the catalog. The AMI id is not stored either:
+        // the template keeps the reference.
         if let (Some(reference), Some(resolution)) = (image_alias.as_deref(), resolved_alias) {
-            crate::state::resolved_image_alias_id(&store, reference, resolution)?;
+            crate::state::admitted_image_alias_reference(&store, reference, resolution)?;
         }
 
         // Idempotency: one ClientToken names the one template it created, so a repeat of

@@ -1,15 +1,13 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op PutIdentityProviderConfig
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `PutIdentityProviderConfig`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! Updates the identity provider configuration for a Gen 3 app.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`PutIdentityProviderConfig::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! The configuration is addressed by the APP alone (`PUT
+//! /apps/{AppName}/identity-provider-config`), so this write REPLACES whatever the app
+//! held. What is stored, and where an OpenID Connect endpoint the request leaves out comes
+//! from, is [`crate::state::identity_provider`]; `GetIdentityProviderConfig` reports the
+//! record this write leaves behind.
 //!
 //! ## Shape of an operation
 //!
@@ -154,20 +152,120 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        ctx: &smithy_server_runtime::OperationContext<'_>,
+        _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `PutIdentityProviderConfig` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(PutIdentityProviderConfigErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("PutIdentityProviderConfig"))
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(internal_failure());
+        };
+
+        let now = crate::state::now();
+        let mut store = state.lock();
+        let Some(app) = store.app_mut(&input.app_name) else {
+            return Err(not_found(crate::state::app_not_found_message(
+                &input.app_name,
+            )));
+        };
+
+        // A `ClientToken` makes a REPEAT of one request the same request: "a unique,
+        // case-sensitive identifier that you provide to ensure the idempotency of the
+        // request". A retry carrying the token the stored configuration was written under
+        // is that write arriving twice, so the configuration is left exactly as it is —
+        // its `UpdatedAt` and the instant it comes into force included — and the status it
+        // already carries is reported again.
+        if let Some(held) = app.identity_provider.as_ref() {
+            if replays(held.client_token.as_deref(), input.client_token.as_deref()) {
+                return Ok(reported(held.reported_status(now)));
+            }
+        }
+
+        // The configuration is resolved BEFORE anything is written, so a request this
+        // service cannot complete leaves the app with the configuration it had.
+        // LOCK ORDER: this service's guard is held and the issuer's publisher is read
+        // under it, the order `crate::state::identity_provider` states.
+        let config = match &input.identity_provider_config {
+            IdentityProviderConfigRequest::Oidc(oidc) => {
+                let Some(endpoints) = crate::state::discovered_oidc_endpoints(&*self.engine, oidc)
+                else {
+                    return Err(invalid(crate::state::issuer_not_discoverable_message(
+                        &oidc.issuer_url,
+                    )));
+                };
+                crate::state::StoredIdentityProviderConfig::Oidc(crate::state::stored_oidc_config(
+                    oidc, endpoints,
+                ))
+            }
+            IdentityProviderConfigRequest::IamIdentityCenter(config) => {
+                crate::state::StoredIdentityProviderConfig::IamIdentityCenter(config.clone())
+            }
+        };
+
+        // Replacing the configuration UPDATES the app's one identity provider
+        // configuration rather than creating another, so the instant it was first set
+        // stands and only the instant it last changed advances.
+        let created_at = app
+            .identity_provider
+            .as_ref()
+            .map_or(now, |held| held.created_at);
+        let stored = crate::state::IdentityProvider {
+            identity_provider_name: input.identity_provider_name,
+            config,
+            client_token: input.client_token,
+            created_at,
+            updated_at: now,
+            // The written configuration comes into force after the span this service
+            // takes to apply it, which is why this call answers a status at all.
+            active_at: now + crate::state::IDENTITY_PROVIDER_ACTIVATION_SPAN,
+        };
+        let status = stored.reported_status(now);
+        app.identity_provider = Some(stored);
+
+        Ok(reported(status))
     }
+}
+
+/// Whether a request carrying `submitted` is a RETRY of the write that stored a
+/// configuration under `stored`: both name a token, and it is the same one.
+///
+/// A request carrying no token names no earlier request to be a retry of, and a stored
+/// configuration written without one was not written under any token a retry could repeat.
+fn replays(stored: Option<&str>, submitted: Option<&str>) -> bool {
+    match (stored, submitted) {
+        (Some(stored), Some(submitted)) => stored == submitted,
+        _ => false,
+    }
+}
+
+/// The response for a configuration reporting `status`.
+///
+/// `StatusReason` is "the reason for the status", which a configuration that is applying or
+/// in force has none of: it is what a configuration that was rolled back carries.
+fn reported(status: String) -> PutIdentityProviderConfigOutput {
+    PutIdentityProviderConfigOutput {
+        status,
+        status_reason: None,
+    }
+}
+
+/// A 400 `ValidationException` carrying `message` — the MODELED error, so a client
+/// deserializes the shape the model gives it.
+fn invalid(message: String) -> PutIdentityProviderConfigError {
+    PutIdentityProviderConfigErrorModeled::ValidationException(ValidationException { message })
+        .into()
+}
+
+/// The 404 for an app this service holds none of.
+fn not_found(message: String) -> PutIdentityProviderConfigError {
+    PutIdentityProviderConfigErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+        message,
+    })
+    .into()
+}
+
+/// The 500 for a service mounted on an engine that holds no state for it.
+fn internal_failure() -> PutIdentityProviderConfigError {
+    PutIdentityProviderConfigErrorModeled::InternalServerException(InternalServerException {
+        message: crate::state::state_unavailable_message(),
+        retry_after_seconds: None,
+    })
+    .into()
 }

@@ -20,9 +20,14 @@
 //! ([`TRANSIT_GATEWAY_CONNECT_PEER_TYPE`]) and the VPN CONNECTIONS terminating on it
 //! ([`VPN_CONNECTION_TYPE`]) — five of the six Amazon VPC types
 //! `GetNetworkResourcesRequest$ResourceType` enumerates, the gateway itself included. The
-//! sixth, a customer gateway, names no transit gateway of its own: this service reports one
-//! through the customer gateway ASSOCIATION a client makes with a device
-//! ([`ComAmazonawsNetworkmanagerNetworkmanagerState::network_resources_of`]).
+//! sixth, a CUSTOMER GATEWAY ([`CUSTOMER_GATEWAY_KIND`]), names no transit gateway of its
+//! own, so it hangs off none: a registration is what puts the account and Region its gateway
+//! sits in inside the global network, and every customer gateway Amazon EC2 holds there is
+//! discovered with it ([`discovered_customer_gateway`]) — which is how a client sees the
+//! gateway it is about to associate before any association exists. The customer gateway
+//! ASSOCIATION a client later makes with a device reports the same gateway out of the tie this
+//! service holds ([`ComAmazonawsNetworkmanagerNetworkmanagerState::network_resources_of`]), and
+//! the reader lists the one gateway once ([`merged_inventory`]).
 //!
 //! Nothing is cached and nothing is stored here: the registration this service holds is the
 //! only record it keeps, and every read resolves it against Amazon EC2 again, so a resource
@@ -246,7 +251,10 @@ pub fn registered_gateway_resources<Eng: Send + Sync + 'static>(
 ///
 /// FAIL-CLOSED: a gateway that store does not hold contributes nothing, so a gateway this
 /// service cannot show to exist is never reported as a resource of the global network, and
-/// neither is anything that would hang off it. This writes nothing, to either store.
+/// neither is anything that would hang off it. The customer gateways a registration covers hang
+/// off no gateway and are that store's OWN records, so they are reported out of it whatever it
+/// holds for the gateway itself ([`discovered_customer_gateways`]). This writes nothing, to
+/// either store.
 pub fn registered_gateway_inventory<Eng: Send + Sync + 'static>(
     engine: &Eng,
     gateways: &[RegisteredGateway],
@@ -275,6 +283,9 @@ pub fn registered_gateway_inventory<Eng: Send + Sync + 'static>(
     for registration in gateways {
         reached_through(&held, registration, now, settled, &mut inventory);
     }
+    // The customer gateways the registrations cover hang off no gateway of their own, so they
+    // are discovered beside what the gateways reach rather than through one of them.
+    discovered_customer_gateways(&held, gateways, settled, &mut inventory);
     inventory
 }
 
@@ -283,7 +294,8 @@ pub fn registered_gateway_inventory<Eng: Send + Sync + 'static>(
 /// Everything whose own record names this gateway: the gateway, its attachments, its route
 /// tables with the routes each holds, the Connect peers of its Connect attachments, and the
 /// VPN connections terminating on it. A gateway the owning store does not hold reaches
-/// nothing at all.
+/// nothing at all. The customer gateways the registration covers name no gateway, so they are
+/// not reached here ([`discovered_customer_gateways`]).
 fn reached_through(
     held: &ec2_state::ComAmazonawsEc2Amazonec2State,
     registration: &RegisteredGateway,
@@ -450,6 +462,141 @@ fn reached_through(
                 now,
             ),
         );
+    }
+}
+
+/// Merge the CUSTOMER GATEWAYS the registrations `gateways` cover into `inventory`.
+///
+/// A customer gateway is Amazon EC2's record of a device the CUSTOMER operates: it names no
+/// transit gateway at all, so it hangs off none and is reached through none
+/// ([`reached_through`]). What a live registration brings into a global network is the account
+/// and Region its ARN names, and every customer gateway the owning store holds there is part of
+/// that global network's inventory until the last registration goes — which is why these are
+/// resolved per REGISTRATION and not per gateway record: whether that service still holds the
+/// gateway a registration names bears on the gateway and on what hangs off it, not on the
+/// customer's own devices, and every entry here IS a record that service answers for.
+///
+/// A gateway it reports [`ec2_state::VPN_STATE_DELETED`] is the record of one that is gone, so
+/// it is reported no more — the same reading the VPN connections of a gateway are selected by.
+/// Where two registrations cover the same gateway, the first of them states it: a resource is
+/// listed once, and its ARN reads the same either way.
+fn discovered_customer_gateways(
+    held: &ec2_state::ComAmazonawsEc2Amazonec2State,
+    gateways: &[RegisteredGateway],
+    settled: Instant,
+    inventory: &mut RegisteredGatewayInventory,
+) {
+    for registration in gateways {
+        for customer_gateway_id in held
+            .customer_gateways
+            .iter()
+            .filter(|(_, gateway)| {
+                reported_state(
+                    gateway.view.state.as_deref(),
+                    gateway.pending.as_ref(),
+                    settled,
+                )
+                .as_deref()
+                    != Some(ec2_state::VPN_STATE_DELETED)
+            })
+            .map(|(customer_gateway_id, _)| customer_gateway_id)
+        {
+            inventory
+                .resources
+                .entry(network_resource_key(
+                    CUSTOMER_GATEWAY_KIND,
+                    customer_gateway_id,
+                ))
+                .or_insert_with(|| {
+                    discovered_customer_gateway(customer_gateway_id, registration)
+                });
+        }
+    }
+}
+
+/// The modelled `NetworkResource` for the customer gateway `customer_gateway_id` the
+/// registration `registration` covers: its type, its id and its ARN, beside the registration it
+/// is discovered through and the account and Region that registration's ARN names.
+///
+/// Those three reference members are what make a discovered gateway reachable through the
+/// `RegisteredGatewayArn`, `AccountId` and `AwsRegion` filters of a read, which select on the
+/// member the answer itself reports. What the gateway's own record holds — the customer device's
+/// outside address, its ASN, its name, its tags — is NOT reported: a recorded listing of a
+/// customer gateway carries its `ResourceArn`, `ResourceId` and `ResourceType` and no
+/// description of the device at all, the same three members the gateway an ASSOCIATION reports
+/// carries ([`ComAmazonawsNetworkmanagerNetworkmanagerState::network_resources_of`]). The ARN is
+/// the one Amazon VPC publishes for that id in the partition, Region and account the
+/// registration's own ARN names ([`reached_resource_arn`]).
+fn discovered_customer_gateway(
+    customer_gateway_id: &str,
+    registration: &RegisteredGateway,
+) -> NetworkResource {
+    NetworkResource {
+        registered_gateway_arn: Some(registration.arn.clone()),
+        aws_region: Some(registration.region.clone()),
+        account_id: Some(
+            arn_account_id(&registration.arn)
+                .unwrap_or(::engine::emulator_account_id())
+                .to_string(),
+        ),
+        resource_type: Some(CUSTOMER_GATEWAY_KIND.to_string()),
+        resource_id: Some(customer_gateway_id.to_string()),
+        resource_arn: Some(reached_resource_arn(
+            &registration.arn,
+            CUSTOMER_GATEWAY_KIND,
+            customer_gateway_id,
+        )),
+        ..NetworkResource::default()
+    }
+}
+
+/// The WHOLE network-resource inventory of one global network: the resources it holds itself
+/// (`held`) merged with the ones it reaches through its registrations (`reached`), as one
+/// listing in [`network_resource_key`] order holding one entry per resource.
+///
+/// A resource BOTH halves report is ONE resource of the global network and is listed, and
+/// counted, once: a customer gateway sits in the account a registration covers and may carry an
+/// association with a device of the same global network, and either way the global network holds
+/// that one gateway. Its entry is what the two halves together know of it
+/// ([`stated_by_both`]), so a client polling across an association sees one record gain members
+/// rather than two records, or one that loses them.
+pub fn merged_inventory(
+    held: Vec<(String, NetworkResource)>,
+    reached: Vec<(String, NetworkResource)>,
+) -> Vec<(String, NetworkResource)> {
+    let mut merged: BTreeMap<String, NetworkResource> = held.into_iter().collect();
+    for (key, resource) in reached {
+        match merged.remove(&key) {
+            Some(stated) => merged.insert(key, stated_by_both(stated, resource)),
+            None => merged.insert(key, resource),
+        };
+    }
+    merged.into_iter().collect()
+}
+
+/// One network resource as the two halves of the inventory together state it: every member the
+/// half this service holds the tie for (`held`) states, and for each member it states none, the
+/// one the half resolved against the service that OWNS the resource (`reached`) states.
+///
+/// The tie's own members win because they are what this service was ASKED to hold — the ARN a
+/// client named a gateway by, and the metadata stored under it — while everything only the
+/// owning service knows (the Region, the owning account, the registration it is reached through,
+/// its description and its tags) comes from the half that read that service.
+fn stated_by_both(held: NetworkResource, reached: NetworkResource) -> NetworkResource {
+    NetworkResource {
+        registered_gateway_arn: held
+            .registered_gateway_arn
+            .or(reached.registered_gateway_arn),
+        core_network_id: held.core_network_id.or(reached.core_network_id),
+        aws_region: held.aws_region.or(reached.aws_region),
+        account_id: held.account_id.or(reached.account_id),
+        resource_type: held.resource_type.or(reached.resource_type),
+        resource_id: held.resource_id.or(reached.resource_id),
+        resource_arn: held.resource_arn.or(reached.resource_arn),
+        definition: held.definition.or(reached.definition),
+        definition_timestamp: held.definition_timestamp.or(reached.definition_timestamp),
+        tags: held.tags.or(reached.tags),
+        metadata: held.metadata.or(reached.metadata),
     }
 }
 

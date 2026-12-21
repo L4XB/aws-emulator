@@ -135,7 +135,7 @@ pub(super) fn requirement(path: &str, kind: &ViolationKind) -> Option<String> {
     if let ViolationKind::Pattern(pattern) = kind {
         return Some(super::pattern_requirement_as_written(pattern));
     }
-    windows::requirement(WINDOWS.at(path), kind)
+    windows::requirement(path, WINDOWS.at(path), kind)
 }
 
 /// Every bounded member of the shapes a [`FAMILIES`] operation's input reaches, under the

@@ -261,18 +261,41 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // `clientToken` is `@idempotencyToken` — the token the server recognizes retries of
         // the same request by. An update is addressed at ONE environment, so the token is
-        // scoped to the environment rather than to its queue.
+        // scoped to the environment rather than to its queue. A token identifies one
+        // REQUEST, so the parameters it was spent on are remembered beside it
+        // (`crate::state::request_fingerprint`): only a call repeating them is that retry, and
+        // the same token carrying any other parameter is refused instead of applying a
+        // second, different update.
         let token = input.client_token.as_deref().map(|token| {
             crate::state::idempotency_key(Self::NAME, &input.queue_environment_id, token)
         });
-        let remembered = token
-            .as_deref()
-            .and_then(|key| store.remembered_resource(key).map(str::to_string));
+        let fingerprint = crate::state::request_fingerprint(&UpdateQueueEnvironmentInput {
+            client_token: None,
+            ..input.clone()
+        });
         // A retry of an update already applied to this very environment answers as that
         // update did and writes nothing again, so the environment keeps the `updatedAt` of
         // the call the caller actually made.
-        if remembered.as_deref() == Some(input.queue_environment_id.as_str()) {
-            return Ok(UpdateQueueEnvironmentOutput {});
+        if let Some(key) = token.as_deref() {
+            match store.remembered_request(key, &fingerprint) {
+                crate::state::TokenReplay::SameRequest(ref queue_environment_id)
+                    if queue_environment_id == &input.queue_environment_id =>
+                {
+                    return Ok(UpdateQueueEnvironmentOutput {});
+                }
+                crate::state::TokenReplay::OtherRequest => {
+                    return Err(
+                        UpdateQueueEnvironmentErrorModeled::ValidationException(
+                            crate::state::client_token_reused(
+                                Self::NAME,
+                                input.client_token.as_deref().unwrap_or_default(),
+                            ),
+                        )
+                        .into(),
+                    );
+                }
+                _ => {}
+            }
         }
 
         // The stored templates share one byte budget with the job templates, so a template
@@ -348,7 +371,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         store.release_template_bytes(released);
         store.charge_template_bytes(charged);
         if let Some(key) = token {
-            store.remember_resource(key, &input.queue_environment_id);
+            store.remember_request(key, &input.queue_environment_id, &fingerprint);
         }
 
         Ok(UpdateQueueEnvironmentOutput {})

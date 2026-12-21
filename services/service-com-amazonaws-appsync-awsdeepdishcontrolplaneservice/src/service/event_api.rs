@@ -199,16 +199,23 @@ pub async fn negotiated(
 ///
 /// AppSync authorizes a connection, a publish and a subscribe by the `authProviders` the
 /// API configured (`EventConfig`), and the material travels in the request's own fields: an
-/// `x-api-key` for the `API_KEY` provider, an `Authorization` field for the others. A
-/// WebSocket client cannot set fields on an opening handshake, so it carries the same
-/// object base64url-encoded in a subprotocol token instead
-/// ([`Self::from_subprotocols`]).
+/// `x-api-key` for the `API_KEY` provider, an `Authorization` field for the others, and —
+/// for a call signed with a TEMPORARY credential — the session token that credential is
+/// served with, which is as much a part of it as the signature. A WebSocket client cannot
+/// set fields on an opening handshake, so it carries the same object base64url-encoded in a
+/// subprotocol token instead ([`Self::from_subprotocols`]).
 #[derive(Debug, Default, Clone)]
 pub struct PresentedAuth {
     /// The API key presented, when one was.
     pub api_key: Option<String>,
     /// The `Authorization` field presented, when one was.
     pub authorization: Option<String>,
+    /// Whether a SESSION TOKEN was presented beside a signature: the other half of a temporary
+    /// credential, which AWS serves such a credential's requests only with
+    /// ([`super::presented_material`] decides a signed call's credential on it). Only WHETHER
+    /// one was presented is kept — that is the whole of what this plane decides on — so no
+    /// value a caller presented in that field is held or printed anywhere.
+    pub presents_session_token: bool,
     /// EVERY field the call carried, under the lowercase name HTTP gives each one — the
     /// fields a request sent, and for a real-time client the object it encodes them in,
     /// since that object IS the fields such a client would have sent.
@@ -224,6 +231,11 @@ pub const API_KEY_FIELD: &str = "x-api-key";
 
 /// The field every other authorization material is presented in.
 const AUTHORIZATION_FIELD: &str = "authorization";
+
+/// The field the SESSION TOKEN of a temporary credential travels in, beside the signature in
+/// [`AUTHORIZATION_FIELD`] — the field AWS's own signer writes it to, and the one a real-time
+/// client that cannot set a request's fields writes into its authorization object.
+pub const SESSION_TOKEN_FIELD: &str = "x-amz-security-token";
 
 /// The subprotocol token the real-time endpoint carries its authorization object in:
 /// `header-<base64url of the authorization object>`.
@@ -242,6 +254,7 @@ impl PresentedAuth {
         Self {
             api_key: field(API_KEY_FIELD),
             authorization: field(AUTHORIZATION_FIELD),
+            presents_session_token: field(SESSION_TOKEN_FIELD).is_some(),
             fields: headers
                 .iter()
                 .filter_map(|(name, value)| {
@@ -313,6 +326,7 @@ impl PresentedAuth {
         Self {
             api_key: member(API_KEY_FIELD),
             authorization: member(AUTHORIZATION_FIELD),
+            presents_session_token: member(SESSION_TOKEN_FIELD).is_some(),
             fields: object
                 .as_object()
                 .map(|members| {
@@ -470,24 +484,30 @@ pub fn served_from_this_machine(origin: &str) -> bool {
 ///   modes that decide one and of a Lambda authorizer. Material no configured provider could
 ///   have issued authorizes nothing, whatever else the API set up;
 /// * a SIGNED call's credential has to be one this emulator VENDED, and one that still stands
-///   for a principal ([`super::presented_material`]). What a TOKEN claims is not decided here:
+///   for a principal, presented WHOLE: a temporary credential's session token travels beside
+///   its signature, so a call naming a session without it holds half a credential
+///   ([`super::presented_material`]). What a TOKEN claims is not decided here:
 ///   it is the secret of a provider this service does not hold, so such material is taken as
 ///   presented once a configured provider could have issued it.
 ///
-/// `false` is what every endpoint of this plane answers its own unauthorized refusal for.
-pub fn authorized(
+/// `None` is what every endpoint of this plane serves; a refusal carries WHICH of the two
+/// stages turned the call away ([`super::presented_material::Unauthorized`]), each answered as
+/// that stage words it.
+pub fn refused(
     store: &ServiceStore,
     engine: &::engine::InMemoryEngine,
     api_id: &str,
     call: PlaneCall,
     namespace: Option<&str>,
     auth: &PresentedAuth,
-) -> bool {
+) -> Option<super::presented_material::Unauthorized> {
+    use super::presented_material::Unauthorized;
+
     if !auth.is_present() {
-        return false;
+        return Some(Unauthorized::Material);
     }
     let Some(api) = store.event_apis.get(api_id) else {
-        return false;
+        return Some(Unauthorized::Material);
     };
     let namespace_record = namespace.and_then(|name| api.channel_namespaces.get(name));
     let modes = authorized_modes(
@@ -500,18 +520,25 @@ pub fn authorized(
     );
     let configured = |auth_type: &str| modes.iter().any(|mode| mode.auth_type == auth_type);
     if let Some(presented) = auth.api_key.as_deref() {
-        return configured(API_KEY_AUTH_TYPE)
+        let live = configured(API_KEY_AUTH_TYPE)
             && store
                 .api_keys_of(api_id)
                 .and_then(|keys| keys.get(presented))
                 .is_some_and(|key| key.expires > crate::state::unix_seconds());
+        return (!live).then_some(Unauthorized::Material);
     }
     // Material of every provider but `API_KEY`: authorized where its own form is one a
     // provider the API configured for this call could have issued, and — for a signed call —
     // where the credential it names is one this emulator vended.
-    auth.authorization.as_deref().is_some_and(|presented| {
-        super::presented_material::authorizes(engine, presented, configured)
-    })
+    let Some(presented) = auth.authorization.as_deref() else {
+        return Some(Unauthorized::Material);
+    };
+    super::presented_material::refusal(
+        engine,
+        presented,
+        auth.presents_session_token,
+        configured,
+    )
 }
 
 /// The authorization modes that apply to `call`: the namespace's own list when it carries
@@ -554,8 +581,11 @@ pub enum CallDecision {
         /// See [`CallDecision::Admitted`].
         identity: Option<::serde_json::Value>,
     },
-    /// Nothing authorizes the call.
-    Unauthorized,
+    /// Nothing authorizes the call, carrying WHICH stage turned it away
+    /// ([`super::presented_material::Unauthorized`]): the API's own refusal for material no
+    /// provider it set up could have issued, and the credential-resolution failure of AWS's
+    /// SigV4 stage for a signed call naming a credential this emulator will not act on.
+    Unauthorized(super::presented_material::Unauthorized),
     /// The API's Lambda authorizer DENIED it.
     Denied,
     /// The API's Lambda authorizer could not be invoked, so NO decision was taken.
@@ -563,7 +593,7 @@ pub enum CallDecision {
 }
 
 /// Whether `call` is served, by the WHOLE of this plane's decision: the floor every call is
-/// judged on ([`authorized`]) and then, where the API set one up for this call, the client's own
+/// judged on ([`refused`]) and then, where the API set one up for this call, the client's own
 /// Lambda authorizer ([`authorizer::decided`]).
 ///
 /// The floor comes first because it is what says the material presented belongs to a provider
@@ -578,7 +608,7 @@ pub async fn decided_call(
 ) -> CallDecision {
     let on_the_floor = {
         let store = context.state.lock();
-        authorized(
+        refused(
             &store,
             &context.calls.engine,
             &context.api_id,
@@ -587,8 +617,8 @@ pub async fn decided_call(
             auth,
         )
     };
-    if !on_the_floor {
-        return CallDecision::Unauthorized;
+    if let Some(refused) = on_the_floor {
+        return CallDecision::Unauthorized(refused);
     }
     match authorizer::decided(context, call, scope, auth).await {
         authorizer::Decided::NotApplicable => CallDecision::Admitted { identity: None },
@@ -619,63 +649,116 @@ mod tests {
     #[test]
     fn a_handshakes_subprotocols_carry_the_material_its_object_holds() {
         // The rows span what the reading generalises over: an API key, an `Authorization`
-        // field, the field names spelled in another case, both spellings of base64url, a
-        // token that is not base64 at all, and a handshake offering no auth token.
-        let cases: &[(&str, String, Option<&str>, Option<&str>)] = &[
-            (
-                "an api key, unpadded",
-                subprotocols(
+        // field, a signature with the session token a temporary credential is served with and
+        // one without it, the field names spelled in another case, both spellings of
+        // base64url, a token that is not base64 at all, and a handshake offering no auth
+        // token.
+        /// One row: the subprotocol list offered, and the material its object holds.
+        struct Row {
+            case: &'static str,
+            offered: String,
+            api_key: Option<&'static str>,
+            authorization: Option<&'static str>,
+            presents_token: bool,
+        }
+        let cases: Vec<Row> = vec![
+            Row {
+                case: "an api key, unpadded",
+                offered: subprotocols(
                     &::serde_json::json!({"host": "h", "x-api-key": "da2-key"}),
                     false,
                 ),
-                Some("da2-key"),
-                None,
-            ),
-            (
-                "an api key, padded",
-                subprotocols(
+                api_key: Some("da2-key"),
+                authorization: None,
+                presents_token: false,
+            },
+            Row {
+                case: "an api key, padded",
+                offered: subprotocols(
                     &::serde_json::json!({"host": "h", "x-api-key": "da2-key"}),
                     true,
                 ),
-                Some("da2-key"),
-                None,
-            ),
-            (
-                "the field names in another case",
-                subprotocols(&::serde_json::json!({"X-Api-Key": "da2-key"}), false),
-                Some("da2-key"),
-                None,
-            ),
-            (
-                "an Authorization field",
-                subprotocols(&::serde_json::json!({"Authorization": "AWS4-HMAC-SHA256 x"}), false),
-                None,
-                Some("AWS4-HMAC-SHA256 x"),
-            ),
-            (
-                "a token that is not base64",
-                format!("{}, header-not!base64", realtime::SUBPROTOCOL),
-                None,
-                None,
-            ),
-            (
-                "no auth token at all",
-                realtime::SUBPROTOCOL.to_string(),
-                None,
-                None,
-            ),
+                api_key: Some("da2-key"),
+                authorization: None,
+                presents_token: false,
+            },
+            Row {
+                case: "the field names in another case",
+                offered: subprotocols(&::serde_json::json!({"X-Api-Key": "da2-key"}), false),
+                api_key: Some("da2-key"),
+                authorization: None,
+                presents_token: false,
+            },
+            Row {
+                case: "an Authorization field",
+                offered: subprotocols(
+                    &::serde_json::json!({"Authorization": "AWS4-HMAC-SHA256 x"}),
+                    false,
+                ),
+                api_key: None,
+                authorization: Some("AWS4-HMAC-SHA256 x"),
+                presents_token: false,
+            },
+            Row {
+                case: "a signature and the session token it was vended with",
+                offered: subprotocols(
+                    &::serde_json::json!({
+                        "Authorization": "AWS4-HMAC-SHA256 x",
+                        "X-Amz-Security-Token": "the-token-of-the-session",
+                    }),
+                    false,
+                ),
+                api_key: None,
+                authorization: Some("AWS4-HMAC-SHA256 x"),
+                presents_token: true,
+            },
+            Row {
+                case: "a signature whose token field carries nothing",
+                offered: subprotocols(
+                    &::serde_json::json!({
+                        "Authorization": "AWS4-HMAC-SHA256 x",
+                        "x-amz-security-token": "",
+                    }),
+                    false,
+                ),
+                api_key: None,
+                authorization: Some("AWS4-HMAC-SHA256 x"),
+                presents_token: false,
+            },
+            Row {
+                case: "a token that is not base64",
+                offered: format!("{}, header-not!base64", realtime::SUBPROTOCOL),
+                api_key: None,
+                authorization: None,
+                presents_token: false,
+            },
+            Row {
+                case: "no auth token at all",
+                offered: realtime::SUBPROTOCOL.to_string(),
+                api_key: None,
+                authorization: None,
+                presents_token: false,
+            },
         ];
-        for (case, offered, api_key, authorization) in cases {
-            let read = PresentedAuth::from_subprotocols(offered);
+        for row in &cases {
+            let case = row.case;
+            let read = PresentedAuth::from_subprotocols(&row.offered);
             assert_eq!(
                 read.api_key.as_deref(),
-                *api_key,
-                "case {case:?}: expected the api key {api_key:?}, got {read:?}"
+                row.api_key,
+                "case {case:?}: expected the api key {:?}, got {read:?}",
+                row.api_key
             );
             assert_eq!(
                 read.authorization.as_deref(),
-                *authorization,
-                "case {case:?}: expected the authorization {authorization:?}, got {read:?}"
+                row.authorization,
+                "case {case:?}: expected the authorization {:?}, got {read:?}",
+                row.authorization
+            );
+            assert_eq!(
+                read.presents_session_token, row.presents_token,
+                "case {case:?}: expected a session token to be presented {}, got {read:?}",
+                row.presents_token
             );
         }
     }

@@ -295,11 +295,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(crate::scaffolded::Scaffolded::unmodeled(
                 crate::state::INVALID_REQUEST_CODE,
                 crate::state::INVALID_REQUEST_STATUS,
-                format!(
-                    "Versioning must be '{}' on the bucket to apply a replication \
-                     configuration",
-                    crate::state::VERSIONING_ENABLED_STATUS
-                ),
+                crate::state::replication_requires_versioning_message(),
             ));
         }
 
@@ -375,27 +371,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 }
             }
 
-            // "When you add the Filter element in the configuration, you must also add the
-            // following elements: DeleteMarkerReplication, Status, and Priority" (this
-            // operation's own documentation): a rule carrying a `Filter` is written in the
-            // V2 schema of the configuration, and that schema requires those three elements
-            // of every rule. `Status` is already `@required` on `ReplicationRule`, so the
-            // boundary refuses a rule without it; the other two are optional members of the
-            // shape and so are required HERE, for a V2 rule alone — a rule written in the
-            // earlier schema (one carrying `Prefix` rather than `Filter`) names neither, and
-            // is accepted exactly as before. A configuration the schema does not admit is a
-            // request S3 cannot carry out rather than a payload it cannot parse, which is
-            // what `InvalidRequest` reports, and it is refused before anything is written.
-            if rule.filter.is_some() {
-                if let Some(element) = v2_element_missing(rule) {
-                    return Err(crate::scaffolded::Scaffolded::unmodeled(
-                        crate::state::INVALID_REQUEST_CODE,
-                        crate::state::INVALID_REQUEST_STATUS,
-                        missing_v2_element_message(element),
-                    ));
-                }
-            }
-
             // "The Amazon Resource Name (ARN) of the bucket where you want Amazon S3 to
             // store the results" (`Destination$Bucket`): the destination travels as a
             // bucket ARN, so a value that is not one — a bare bucket name, say — is
@@ -419,8 +394,33 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // configuration S3 cannot apply rather than a payload it cannot parse — the same
             // judgement the SOURCE bucket's versioning is made by above, so one rule is not
             // applied to one end of a replication and not the other.
+            //
+            // Judged BEFORE the elements the rule's own SCHEMA owes below: recorded behaviour
+            // answers a rule naming a destination that is not there about that destination,
+            // whichever of those elements the rule also leaves out.
             if let Some(refusal) = destination_refusal(&store, &input.bucket, &rule.destination) {
                 return Err(refusal);
+            }
+
+            // "When you add the Filter element in the configuration, you must also add the
+            // following elements: DeleteMarkerReplication, Status, and Priority" (this
+            // operation's own documentation): a rule carrying a `Filter` is written in the
+            // V2 schema of the configuration, and that schema requires those three elements
+            // of every rule. `Status` is already `@required` on `ReplicationRule`, so the
+            // boundary refuses a rule without it; the other two are optional members of the
+            // shape and so are required HERE, for a V2 rule alone — a rule written in the
+            // earlier schema (one carrying `Prefix` rather than `Filter`) names neither, and
+            // is accepted exactly as before. A configuration the schema does not admit is a
+            // request S3 cannot carry out rather than a payload it cannot parse, which is
+            // what `InvalidRequest` reports, and it is refused before anything is written.
+            if rule.filter.is_some() {
+                if let Some(element) = v2_element_missing(rule) {
+                    return Err(crate::scaffolded::Scaffolded::unmodeled(
+                        crate::state::INVALID_REQUEST_CODE,
+                        crate::state::INVALID_REQUEST_STATUS,
+                        missing_v2_element_message(element),
+                    ));
+                }
             }
 
             // And the destination's own MEMBERS have to describe a destination S3 can write:

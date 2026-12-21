@@ -379,8 +379,14 @@ fn changes() -> Vec<Change> {
         ),
         ("RestoreSecret", json!({}), Wording::Lifecycle, Vec::new()),
         (
+            // Moving a label that is attached names the version it is on, which
+            // for AWSCURRENT is the version the secret currently serves.
             "UpdateSecretVersionStage",
-            json!({"VersionStage": "AWSCURRENT", "MoveToVersionId": initial_version()}),
+            json!({
+                "VersionStage": "AWSCURRENT",
+                "MoveToVersionId": initial_version(),
+                "RemoveFromVersionId": initial_version(),
+            }),
             Wording::Change,
             Vec::new(),
         ),

@@ -53,6 +53,7 @@ async fn given_group(
     for (member, value) in extra.as_object().into_iter().flatten() {
         request[member] = value.clone();
     }
+    crate::codedeploy_lifecycle::require_platform_members(platform, &mut request);
     emulator.ok("CreateDeploymentGroup", request).await;
     group
 }

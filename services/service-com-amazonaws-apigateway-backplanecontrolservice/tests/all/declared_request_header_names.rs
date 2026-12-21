@@ -59,10 +59,9 @@ const SERVED: u16 = 200;
 const DENIED: u16 = 403;
 
 /// The body a call the authorizer's own policy DENIES is answered with: the gateway's wording
-/// for that class, all of it fixed text, terminated by the one LF the endpoint ends a body it
-/// rendered itself with.
+/// for that class, all of it fixed text, and the body ends at that document.
 const DENIED_BODY: &str = "{\"Message\":\"User is not authorized to access this resource with an \
-                           explicit deny in an identity-based policy\"}\n";
+                           explicit deny in an identity-based policy\"}";
 
 /// The authorizer's function. It looks its identity source up by the EXACT name the row expects
 /// — the lookup a handler written against AWS performs, with no case folding of its own — and

@@ -54,13 +54,13 @@ const EXPRESSION: &str = "^Bearer [A-Za-z0-9]+$";
 
 /// The status and body an uncustomized `UNAUTHORIZED` gateway response carries, which is what
 /// a request refused before the authorizer is invoked is answered with — the rendered
-/// document terminated by its one LF.
-const UNAUTHORIZED: (u16, &str) = (401, "{\"message\":\"Unauthorized\"}\n");
+/// document, which is where the body ends.
+const UNAUTHORIZED: (u16, &str) = (401, "{\"message\":\"Unauthorized\"}");
 
 /// The status and body an authorizer that produced no policy earns: AWS sets no error message
 /// for that class, so the gateway response's own default template renders the `message` member
 /// as the JSON literal `null` ([`crate::stage_authorizer_failure_body`] pins the whole class).
-const AUTHORIZER_FAILED: (u16, &str) = (500, "{\"message\":null}\n");
+const AUTHORIZER_FAILED: (u16, &str) = (500, "{\"message\":null}");
 
 /// The ONE authorizer function every row is decided by: it fails for a token that ends in
 /// `raise` — which is what makes an invocation observable — and otherwise allows the method

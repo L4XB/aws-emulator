@@ -557,16 +557,10 @@ pub const INVALID_RESOURCE_ARN_MESSAGE: Option<String> = None;
 /// The message a refusal carries for a tag write that would leave the resource holding
 /// more tags than one tag set may have ([`MAX_TAGS_PER_RESOURCE`]).
 ///
-/// Derived from the request, like this crate's other refusals whose wording no recording
-/// or doc states: it names how many tags the write would leave and the bound it passes.
-/// What is pinned is the behaviour — 400 with `InvalidInputException`, and nothing
-/// stored.
-pub fn tag_limit_exceeded_message(would_hold: usize) -> String {
-    format!(
-        "TagsToAdd would leave the resource holding {would_hold} tags, more than the \
-         {MAX_TAGS_PER_RESOURCE} allowed per resource"
-    )
-}
+/// RECORDED constant, and the whole message: it states neither how many tags the write would
+/// leave nor the bound it passes, so one wording answers every such write whatever the
+/// resource held.
+pub const TOO_MANY_TAGS: &str = "Too many Tags";
 
 /// The ONE table from a resolved [`TaggedResource`] to the tag set of the record that holds
 /// it, written once and expanded for the shared accessor and the mutable one alike — so a

@@ -60,10 +60,14 @@ pub struct PublicSsmParameterValue {
 /// The leaf an image's id is published under in a metadata hierarchy, and the one the
 /// hierarchy is reached through: it is the `Image$PublicSsmParameterName` of the image the
 /// hierarchy describes.
-const IMAGE_ID_LEAF: &str = "image_id";
+pub(super) const IMAGE_ID_LEAF: &str = "image_id";
 
 /// The leaf the image's own name is published under.
-const IMAGE_NAME_LEAF: &str = "image_name";
+pub(super) const IMAGE_NAME_LEAF: &str = "image_name";
+
+/// The leaf the RELEASE of the build a hierarchy describes is published under — the release
+/// that build's own name carries.
+pub(super) const IMAGE_VERSION_LEAF: &str = "image_version";
 
 /// The leaf the schema version of a published hierarchy is carried under — the one member a
 /// manifest carries as a JSON NUMBER, a document's own version being a number in it while
@@ -183,7 +187,7 @@ const fn ecs_optimized_facts(
     [
         ("ecs_agent_version", ECS_AGENT_VERSION),
         ("ecs_runtime_version", ECS_RUNTIME_VERSION),
-        ("image_version", release),
+        (IMAGE_VERSION_LEAF, release),
         ("os", os),
         (SCHEMA_VERSION_LEAF, ECS_SCHEMA_VERSION),
         ("source_image_name", source_image),
@@ -693,6 +697,36 @@ impl ComAmazonawsEc2Amazonec2State {
             }
             if hierarchy.publishes_manifest {
                 publish(hierarchy.path.to_string(), manifest(&leaves));
+            }
+        }
+        // A variant of the ECS-optimized namespace publishes its hierarchy per BUILD as well
+        // as under the `recommended` alias of its current one, so every build of such a
+        // variant this catalog holds publishes the same leaves under its own name
+        // ([`super::published_ecs_optimized_builds`]) — the current build included, which is
+        // how one build is reachable both ways.
+        for build in super::published_ecs_optimized_builds::published_build_hierarchies(
+            self, account,
+        ) {
+            for (leaf, value) in &build.leaves {
+                if *leaf == IMAGE_ID_LEAF {
+                    continue;
+                }
+                published.insert(
+                    format!("{}/{leaf}", build.path),
+                    PublicSsmParameterValue {
+                        value: value.clone(),
+                        published_at: build.published_at.clone(),
+                    },
+                );
+            }
+            if build.publishes_manifest {
+                published.insert(
+                    build.path.clone(),
+                    PublicSsmParameterValue {
+                        value: manifest(&build.leaves),
+                        published_at: build.published_at.clone(),
+                    },
+                );
             }
         }
         published

@@ -7,10 +7,12 @@
 //! lookup that answered words it in, under the modelled not-found code (`ResourceNotFound`,
 //! HTTP 400, the only error these operations model: smithy_query query="operation"
 //! operation="DescribeCluster,AttachClusterNodeVolume"). WHICH lookup answered is decided by
-//! the FORM the identifier arrived in: an ARN, which carries the minted cluster id rather than
-//! a name anyone chose, is resolved by the cluster lookup that states its own class in front
-//! of the condition — `ClusterNotExistsException: Specified cluster not found`, echoing the
-//! ARN nowhere; a NAME is resolved in the control plane's own directory, which answers
+//! the FORM the identifier arrived in and by WHAT the operation's subject is: an ARN handed to
+//! an operation addressed to the cluster resource is resolved by the cluster lookup that states
+//! its own class in front of the condition — `ClusterNotExistsException: Specified cluster not
+//! found`, echoing the ARN nowhere; the node-inventory LISTING, whose subject is the nodes and
+//! which resolves the identifier only to reach them, states the condition alone; and a NAME is
+//! resolved in the control plane's own directory, which answers
 //! `Cluster with name <identifier> not found`, the identifier as the request sent it and no
 //! class at all. Neither sentence varies with what else the account holds, which is the
 //! `cluster_directory_refusal_class` suite's table.
@@ -51,8 +53,24 @@ pub(crate) const ARN_CLUSTER_NOT_FOUND: &str =
     "ClusterNotExistsException: Specified cluster not found";
 
 /// The condition alone, which is the whole message where the cluster is merely a request
-/// PARAMETER of an operation that models no not-found of its own.
+/// PARAMETER of an operation that models no not-found of its own, and the sentence the
+/// node-inventory listing states for the ARN form
+/// ([`NODE_INVENTORY_LISTING`], [`arn_cluster_sentence`]).
 pub(crate) const CLUSTER_NOT_FOUND: &str = "Specified cluster not found";
+
+/// The operation whose subject is a cluster's NODE INVENTORY rather than the cluster resource:
+/// it resolves the identifier only to reach the nodes it reports.
+pub(crate) const NODE_INVENTORY_LISTING: &str = "ListClusterNodes";
+
+/// The sentence `operation` states for an ARN this account holds no cluster for: the condition
+/// alone from the node-inventory listing, and the ARN lookup's own class in front of it from
+/// every operation addressed to the cluster resource itself.
+pub(crate) fn arn_cluster_sentence(operation: &str) -> &'static str {
+    match operation == NODE_INVENTORY_LISTING {
+        true => CLUSTER_NOT_FOUND,
+        false => ARN_CLUSTER_NOT_FOUND,
+    }
+}
 
 /// The sentence the NODE lookup states, which the cluster sentence has to stay distinct from.
 pub(crate) const CLUSTER_NODE_NOT_FOUND: &str = "Specified cluster node not found";
@@ -173,7 +191,14 @@ async fn an_arn_naming_no_cluster_is_refused_the_arn_lookups_sentence() {
 
     for (case, identifier) in rows {
         for (operation, body) in cluster_operations(&identifier) {
-            assert_refused(&emulator, case, operation, &body, ARN_CLUSTER_NOT_FOUND).await;
+            assert_refused(
+                &emulator,
+                case,
+                operation,
+                &body,
+                arn_cluster_sentence(operation),
+            )
+            .await;
         }
     }
 

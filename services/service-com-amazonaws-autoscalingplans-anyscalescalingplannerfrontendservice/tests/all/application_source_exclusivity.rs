@@ -25,7 +25,7 @@
 use serde_json::{json, Value};
 
 use crate::scaling_plan_lifecycle::{
-    error_code, error_message, simple_instructions, stack_source, Emulator,
+    error_code, error_message, reported_source, simple_instructions, stack_source, Emulator,
 };
 
 /// The plan that claims the row's application source first.
@@ -186,7 +186,7 @@ async fn an_update_cannot_claim_an_application_source_another_plan_covers() {
         let challenger = describe_one(&emulator, CHALLENGER).await;
         assert_eq!(
             challenger.get("ApplicationSource"),
-            Some(&challenger_source),
+            Some(&reported_source(&challenger_source)),
             "case {label}: the refused update must leave the stored source alone, \
              got {challenger:?}"
         );
@@ -240,7 +240,7 @@ async fn an_update_accepts_every_source_no_other_plan_covers() {
             let owner = describe_one(&emulator, OWNER).await;
             assert_eq!(
                 owner.get("ApplicationSource"),
-                Some(source),
+                Some(&reported_source(source)),
                 "case {label}/{spelling}: a plan re-claiming its own source must keep it, \
                  got {owner:?}"
             );
@@ -261,7 +261,7 @@ async fn an_update_accepts_every_source_no_other_plan_covers() {
         let owner = describe_one(&emulator, OWNER).await;
         assert_eq!(
             owner.get("ApplicationSource"),
-            Some(&case.unclaimed),
+            Some(&reported_source(&case.unclaimed)),
             "case {label}: an update onto an uncovered source must be stored, got {owner:?}"
         );
 

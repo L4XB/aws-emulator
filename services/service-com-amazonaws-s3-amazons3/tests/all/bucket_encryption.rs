@@ -650,18 +650,19 @@ async fn a_refused_encryption_payload_changes_nothing() {
         );
     }
 
-    // Payloads no `Rule` can express: a container naming no rule, a rule naming nothing at
-    // all, and a KMS key with no algorithm beside it (`SSEAlgorithm` is REQUIRED inside
-    // `ApplyServerSideEncryptionByDefault`). Each is outside the published schema, so each
+    // Payloads no `Rule` can express: a container naming no rule, a KMS key with no algorithm
+    // beside it (`SSEAlgorithm` is REQUIRED inside `ApplyServerSideEncryptionByDefault`), and
+    // a body that is not the container at all. Each is outside the published schema, so each
     // is refused with HTTP 400 and leaves the configuration alone.
-    let raw_rows: [(&str, &str); 4] = [
+    //
+    // A `Rule` naming NONE of its members is not among them: all three of its members are
+    // optional (`smithy_query(query="shape",shape="ServerSideEncryptionRule")`), so such a
+    // rule validates against the published schema and is stored as given — the row below pins
+    // that.
+    let raw_rows: [(&str, &str); 3] = [
         (
             "a container naming no Rule",
             "<ServerSideEncryptionConfiguration/>",
-        ),
-        (
-            "a Rule naming none of its members",
-            "<ServerSideEncryptionConfiguration><Rule></Rule></ServerSideEncryptionConfiguration>",
         ),
         (
             "a KMS key with no SSEAlgorithm beside it",
@@ -694,6 +695,29 @@ async fn a_refused_encryption_payload_changes_nothing() {
             reported_rules(&read)
         );
     }
+
+    // And the element form the published schema DOES admit: every member of a
+    // `ServerSideEncryptionRule` is optional, so a rule naming none of them is stored rather
+    // than refused — a configuration S3 accepts must be settable.
+    let accepted = put_encryption_payload(
+        &router,
+        bucket,
+        "<ServerSideEncryptionConfiguration><Rule></Rule></ServerSideEncryptionConfiguration>",
+        &[],
+    )
+    .await;
+    assert_eq!(
+        accepted.status, 200,
+        "case \"a Rule naming none of its members\": expected the put to be served with HTTP \
+         200, got {} with body {:?}",
+        accepted.status,
+        String::from_utf8_lossy(&accepted.body)
+    );
+    assert!(
+        accepted.body.is_empty(),
+        "case \"a Rule naming none of its members\": expected an empty body, got {:?}",
+        String::from_utf8_lossy(&accepted.body)
+    );
 }
 
 #[tokio::test]

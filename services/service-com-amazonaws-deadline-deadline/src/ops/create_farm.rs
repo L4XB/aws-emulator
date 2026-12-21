@@ -174,17 +174,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let region = crate::state::request_region(ctx.parts());
 
         // `clientToken` is `@idempotencyToken`: a retry of the same create must answer
-        // with the resource the first call made, not make a second one.
+        // with the resource the first call made, not make a second one. What this token
+        // identifies is that farm, so every later call under it is answered with the farm
+        // (`crate::state::ComAmazonawsDeadlineDeadlineState::remembered_resource`).
         let token = input
             .client_token
             .as_deref()
             .map(|token| crate::state::idempotency_key(Self::NAME, "", token));
         if let Some(key) = token.as_deref() {
-            if let Some(farm_id) = store.remembered_resource(key) {
-                if store.farms.contains_key(farm_id) {
+            if let Some(farm_id) = store.remembered_resource(key).map(str::to_string) {
+                if store.farms.contains_key(&farm_id) {
                     return Ok(CreateFarmOutput {
-                        arn: crate::state::farm_arn(&region, farm_id),
-                        farm_id: farm_id.to_string(),
+                        arn: crate::state::farm_arn(&region, &farm_id),
+                        farm_id,
                     });
                 }
             }

@@ -62,7 +62,7 @@ async fn update_addon(router: &MultiServiceRouter, cluster: &str, body: &Value) 
 
 /// The replica count the published document declares as the one the build SHIPS,
 /// read the way a client reads it: the integer key of the schema carrying a default.
-fn shipped_replicas(case: &str, document: &Value) -> (String, u64) {
+pub(crate) fn shipped_replicas(case: &str, document: &Value) -> (String, u64) {
     let properties = schema_root(document)["properties"]
         .as_object()
         .cloned()

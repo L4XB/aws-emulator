@@ -524,7 +524,8 @@ fn forbidden_subject_characters() -> &'static ::regex::Regex {
 /// The VALUES themselves are the model's to constrain — `scopeType` is
 /// `@length 1..256` over `^[\x21\x23-\x2B\x2D-\x5B\x5D-\x7E]+( …)*$`, which already refuses a
 /// leading or trailing space, a double quotation mark, a comma and a backslash — so what is
-/// left here are the three rules that are about the REQUEST as a whole.
+/// left here are the three rules that are about the REQUEST as a whole, each decided from the
+/// members it carries and nothing else.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ScopeRefusal {
     /// The token's subject is not the origin identity.
@@ -562,16 +563,20 @@ impl ScopeRefusal {
 /// are case sensitive… You can specify `Scope` only when `SubjectMode` is `OriginIdentity` and
 /// you request exactly one audience" (`GetWebIdentityTokenRequest$Scope`, this service's
 /// model). So the value is carried VERBATIM — nothing is reordered, folded or de-duplicated —
-/// and the three conditions it may be sent under are decided before anything is signed.
+/// and the three conditions it may be sent under are read off the REQUEST alone: the mode it
+/// NAMES (or, naming none, the default `AWSIdentity`) and the audiences it names, so the rule
+/// is decided before anything the account or the calling session holds is consulted. Whether
+/// the calling session can ANSWER for the mode it named is a separate question, asked of the
+/// session ([`token_subject`]) once the request itself is admitted.
 pub fn requested_scope<'a>(
     scope: Option<&'a str>,
-    subject: &TokenSubject,
+    subject_mode: Option<&str>,
     audiences: &[String],
 ) -> Result<Option<&'a str>, ScopeRefusal> {
     let Some(scope) = scope else {
         return Ok(None);
     };
-    if subject.stated_mode != Some(ORIGIN_IDENTITY_SUBJECT_MODE) {
+    if subject_mode.unwrap_or(DEFAULT_SUBJECT_MODE) != ORIGIN_IDENTITY_SUBJECT_MODE {
         return Err(ScopeRefusal::NotOriginIdentity);
     }
     if audiences.len() != 1 {

@@ -202,11 +202,26 @@ async fn a_created_harness_reports_the_defaults_the_service_applies() {
                         "/memory/managedMemoryConfiguration/eventExpiryDuration",
                         json!(30),
                     ),
+                    // `model` is `@required` on the resource and optional on the request, so
+                    // a harness created without one is stored with the model the service
+                    // RESOLVES for it: a Bedrock configuration naming a cross-region
+                    // inference profile the published Bedrock catalog offers in this Region
+                    // (`tests/all/harness_default_model.rs` resolves that id through the
+                    // service that owns models), called through the format a Bedrock model
+                    // with no `apiFormat` of its own is called through.
+                    (
+                        "/model/bedrockModelConfig/apiFormat",
+                        json!("converse_stream"),
+                    ),
                 ]
             },
-            // AWS publishes no default model id, so a harness configured without one
-            // reports no model rather than one this emulator invented.
-            absent: &["/model"],
+            // The service defaults no sampling parameter inside the model it resolved: those
+            // are the caller's to tune.
+            absent: &[
+                "/model/bedrockModelConfig/temperature",
+                "/model/bedrockModelConfig/topP",
+                "/model/bedrockModelConfig/maxTokens",
+            ],
             default_truncation: true,
         },
         Row {

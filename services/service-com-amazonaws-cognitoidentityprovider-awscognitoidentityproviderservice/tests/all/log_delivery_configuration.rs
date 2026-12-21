@@ -170,6 +170,19 @@ fn request_validation_message(clause: &str, event_sources: &[&str]) -> String {
     )
 }
 
+/// What a request-validation refusal says for a collection naming a destination
+/// its event source may not be exported to, which Amazon Cognito words with its
+/// own sentence (its "an invalid info destinations" disagreement included)
+/// rather than with the clause frame about the sources in the request: only the
+/// bracketed list of failing event sources varies.
+fn invalid_destinations_message(event_sources: &[&str]) -> String {
+    format!(
+        "Request validation Failed. Following event sources have an invalid info \
+         destinations: [{}].",
+        event_sources.join(", ")
+    )
+}
+
 /// What a request-validation refusal says for a collection that configures one
 /// event source more than once, which Amazon Cognito words with its own
 /// sentence (its "more then once" spelling included) rather than with the
@@ -346,7 +359,7 @@ async fn a_refused_set_leaves_the_stored_collection_unchanged() {
                 "EventSource": "userNotification",
                 "S3Configuration": { "BucketArn": BUCKET_ARN },
             }]),
-            request_validation_message("have an unsupported destination", &["userNotification"]),
+            invalid_destinations_message(&["userNotification"]),
         ),
         (
             "userNotification exported to Firehose",
@@ -355,7 +368,31 @@ async fn a_refused_set_leaves_the_stored_collection_unchanged() {
                 "EventSource": "userNotification",
                 "FirehoseConfiguration": { "StreamArn": STREAM_ARN },
             }]),
-            request_validation_message("have an unsupported destination", &["userNotification"]),
+            invalid_destinations_message(&["userNotification"]),
+        ),
+        (
+            "userNotification exported to Amazon S3 at the INFO level",
+            json!([{
+                "LogLevel": "INFO",
+                "EventSource": "userNotification",
+                "S3Configuration": { "BucketArn": BUCKET_ARN },
+            }]),
+            invalid_destinations_message(&["userNotification"]),
+        ),
+        (
+            // The list is of the event sources that FAILED the condition, so the
+            // entry naming a destination its source may be exported to — the same
+            // bucket, for the source that accepts it — is not in it.
+            "userNotification exported to Amazon S3 beside an accepted userAuthEvents entry",
+            json!([
+                {
+                    "LogLevel": "ERROR",
+                    "EventSource": "userNotification",
+                    "S3Configuration": { "BucketArn": BUCKET_ARN },
+                },
+                user_auth_events(json!({ "S3Configuration": { "BucketArn": BUCKET_ARN } })),
+            ]),
+            invalid_destinations_message(&["userNotification"]),
         ),
         (
             "userAuthEvents exported to two destinations at once",

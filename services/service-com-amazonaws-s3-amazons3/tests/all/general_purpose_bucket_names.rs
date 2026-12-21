@@ -14,10 +14,10 @@
 //!   the authorization one: HTTP 403 `AccessDenied` with the sentence naming which end of the
 //!   name is reserved, which is the only thing that tells a caller to rename the bucket rather
 //!   than to retry with other credentials;
-//! * a name ending in the DIRECTORY bucket suffix is a directory bucket's, and such a bucket is
-//!   created by this same call from a request carrying the `CreateBucketConfiguration` that
-//!   places it in its zone — so a create that carries no such document is refused for the BODY:
-//!   HTTP 400 `MalformedXML`;
+//! * a name ending in the DIRECTORY bucket suffix is a directory bucket's, and such a name has
+//!   to state the zone the bucket is placed in before that suffix (Amazon S3 User Guide,
+//!   *Directory bucket naming rules*) — so a name carrying the suffix and no zone is one no
+//!   bucket can come into being under at all, which is the name refusal below;
 //! * every other sentence is about how the name is SPELLED — the `xn--` prefix, which is the
 //!   ASCII form of a punycode-encoded label, included — which is HTTP 400 `InvalidBucketName`
 //!   with the sentence S3's published error list states for that code and the rejected name in
@@ -57,15 +57,6 @@ const INVALID_BUCKET_NAME: &str = "InvalidBucketName";
 
 /// See [`INVALID_BUCKET_NAME`] — the fixed text of that error class.
 const INVALID_BUCKET_NAME_MESSAGE: &str = "The specified bucket is not valid.";
-
-/// The code S3 answers a request whose BODY does not validate against the schema it publishes
-/// for the call, and the sentence that code publishes.
-const MALFORMED_XML: &str = "MalformedXML";
-
-/// See [`MALFORMED_XML`].
-const MALFORMED_XML_MESSAGE: &str =
-    "The XML you provided was not well-formed or did not validate against our published \
-     schema";
 
 /// The code S3 refuses a name in a namespace the rules reserve with: the name is not the
 /// caller's to have.
@@ -130,16 +121,14 @@ const RESERVED_SUFFIX: Refusal = Refusal {
     names_the_bucket: false,
 };
 
-/// The refusal a name ending in the DIRECTORY bucket suffix earns: such a name is a directory
-/// bucket's, and S3 creates one only from a request carrying the `CreateBucketConfiguration`
-/// that places it in its zone — so a create that carries no such document is refused for the
-/// BODY rather than for the name.
-const NOT_A_DIRECTORY_CREATE: Refusal = Refusal {
-    status: 400,
-    code: MALFORMED_XML,
-    message: MALFORMED_XML_MESSAGE,
-    names_the_bucket: false,
-};
+/// The refusal a name ending in the DIRECTORY bucket suffix that the published
+/// directory-bucket naming rules do not admit earns: no bucket can come into being under it —
+/// no directory bucket, because those rules refuse it, and no general purpose bucket, because
+/// they reserve the suffix — so what is at fault is the NAME, and the name refusal is what
+/// says so. A name that IS a well-formed directory bucket's is the other case, and the suite
+/// [`super::directory_bucket_zone_placement`] holds it: there the name is fine and the
+/// placement DOCUMENT is what the create owes.
+const NOT_A_DIRECTORY_NAME: Refusal = MALFORMED;
 
 impl Row {
     /// A row whose name the published rules ADMIT.
@@ -239,11 +228,12 @@ fn rows() -> Vec<Row> {
         let case = format!("the reserved suffix {suffix:?}");
         let name = format!("quarterly-logs{suffix}");
         // The DIRECTORY bucket's suffix is not a name the caller may not hold: it is the name
-        // of a bucket this same call creates, from a request that carries the document placing
-        // it — so a create without that document is refused for the body. Every other published
-        // suffix belongs to a resource kind `CreateBucket` creates none of.
+        // of a bucket this same call creates. The name here states no zone before the suffix,
+        // so no directory bucket can come into being under it either — it is refused for the
+        // NAME. Every other published suffix belongs to a resource kind `CreateBucket` creates
+        // none of.
         rows.push(match suffix {
-            "--x-s3" => Row::reserved(&case, name, NOT_A_DIRECTORY_CREATE),
+            "--x-s3" => Row::reserved(&case, name, NOT_A_DIRECTORY_NAME),
             _ => Row::reserved(&case, name, RESERVED_SUFFIX),
         });
     }

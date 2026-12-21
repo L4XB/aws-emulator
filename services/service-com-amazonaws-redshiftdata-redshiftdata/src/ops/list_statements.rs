@@ -313,10 +313,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 fn statement_data(statement: &Statement) -> StatementData {
     StatementData {
         id: statement.id.clone(),
-        // "The SQL statement": the text of the one statement a single
-        // submission ran. A BATCH ran several and reports none here, carrying
-        // them one by one as `QueryStrings` instead.
-        query_string: statement.query_string(),
+        // "The SQL statement": the text this submission sent to the warehouse.
+        query_string: listed_query_string(statement),
         // `QueryStrings` carries a batch request's statements one by one —
         // "each query string in the array corresponds to one of the queries in
         // a batch query request"; a single `ExecuteStatement` submits exactly
@@ -333,6 +331,28 @@ fn statement_data(statement: &Statement) -> StatementData {
         is_batch_statement: Some(statement.is_batch),
         result_format: Some(statement.reported_result_format()),
         session_id: statement.session_id.clone(),
+    }
+}
+
+/// `StatementData.QueryString` — "The SQL statement" — for one listed
+/// submission: the SQL text the submission sent to the warehouse.
+///
+/// A single submission sent the one statement it was given. A MULTIPLE-statement
+/// submission sent all of them, one after another, and that whole text is what
+/// the listing reports: its statements' texts in submission order, concatenated
+/// with no separator, with the per-statement texts reported alongside it one by
+/// one as `QueryStrings` ("each query string in the array corresponds to one of
+/// the queries in a batch query request"). `StatementData` models no
+/// per-statement records of its own, so this is where a client reading the
+/// listing finds what a batch ran.
+///
+/// This is the LISTING's projection only: `DescribeStatement` reports a batch's
+/// statements as `SubStatements`, each with its own `QueryString`, and carries no
+/// `QueryString` of its own ([`crate::ops::describe_statement`]).
+fn listed_query_string(statement: &Statement) -> Option<String> {
+    match statement.query_strings() {
+        Some(texts) => Some(texts.concat()),
+        None => statement.query_string(),
     }
 }
 

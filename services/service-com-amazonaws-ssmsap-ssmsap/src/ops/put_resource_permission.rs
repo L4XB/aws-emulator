@@ -6,11 +6,12 @@
 //!
 //! The target is a SAP HANA DATABASE of this account and Region — the permissions this
 //! service holds are database-scoped ("Adds permissions to the target database"), so the
-//! ARN is resolved as one of the databases this Region's registrations named
-//! ([`crate::state::RegionState::holds_database`]) — and an ARN naming anything else,
-//! including a registered application or a component of one, is refused with the modelled
-//! `ValidationException` ([`crate::state::invalid_database_arn`]) rather than granted a
-//! permission nothing could use.
+//! ARN is resolved as one of the databases this Region's registrations named, in the one
+//! place that rule lives ([`crate::state::RegionState::permission_target`]) — and an ARN
+//! naming anything else, including a registered application or a component of one, is
+//! refused with the modelled `ValidationException` that place words
+//! ([`crate::state::invalid_database_arn`]) rather than granted a permission nothing
+//! could use.
 //!
 //! The grant is the (target resource ARN, action type, source resource ARN) triple
 //! held in [`crate::state::ComAmazonawsSsmsapSsmsapState::resource_permissions`], so
@@ -188,31 +189,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `@required` with their own constraints, so reaching here means each is
         // present and well formed. What the model cannot state is WHICH resource the
         // target may be: the permissions this service holds are database-scoped, so the
-        // ARN has to name a SAP HANA database of one of this Region's registrations
-        // ([`crate::state::RegionState::holds_database`], the one resolution this crate
-        // does for a database named by ARN), and an ARN naming anything else — a
-        // registered application, a component of one, another service's resource — is an
-        // input to correct rather than a resource that has gone, so it is refused as the
-        // `ValidationException` this operation declares, tagged with the input member it
-        // is about.
+        // ARN has to name a SAP HANA database of one of this Region's registrations —
+        // asked through the ONE place that rule lives and words its refusal
+        // ([`crate::state::RegionState::permission_target`], which the read and the
+        // revocation ask through too, so what resolves for one resolves for all), and an
+        // ARN naming anything else — a registered application, a component of one,
+        // another service's resource — is an input to correct rather than a resource that
+        // has gone, so what comes back is lifted into the `ValidationException` this
+        // operation declares, tagged with the input member it is about.
         //
         // `SourceResourceArn` is NOT resolved against this store: it names the
         // counterparty the grant permits to act on the target, which for a restore
         // permission is ordinarily a resource of another account or Region — that is
         // what granting it is for — so nothing this partition holds decides whether it
         // exists.
-        if !state
+        state
             .region(&region)
-            .holds_database(&region, &input.resource_arn)
-        {
-            return Err(PutResourcePermissionErrorModeled::ValidationException(
-                crate::state::invalid_database_arn(
-                    Some(RESOURCE_ARN_MEMBER),
-                    &input.resource_arn,
-                ),
-            )
-            .into());
-        }
+            .permission_target(&region, &input.resource_arn, Some(RESOURCE_ARN_MEMBER))
+            .map_err(PutResourcePermissionErrorModeled::ValidationException)?;
 
         // The target resolved in THIS Region, so the partition already holds the
         // registration it came from: reaching for it to write the grant mints no

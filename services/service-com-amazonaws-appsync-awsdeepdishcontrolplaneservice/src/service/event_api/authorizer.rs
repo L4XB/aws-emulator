@@ -467,6 +467,7 @@ mod tests {
             let auth = PresentedAuth {
                 api_key: None,
                 authorization: Some("a-token".to_string()),
+                presents_session_token: false,
                 fields: [(
                     "authorization".to_string(),
                     Json::String("a-token".to_string()),

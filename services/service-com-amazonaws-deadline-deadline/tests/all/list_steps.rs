@@ -493,7 +493,9 @@ async fn list_steps_pages_over_every_step_exactly_once() {
         "ValidationException",
         "unknown nextToken: expected a ValidationException, got {body}"
     );
-    let expected = format!("The nextToken {unknown} isn't valid.");
+    // The refusal of a token the service never issued is fixed text with no variable part:
+    // the rejected token is caller input and is not echoed back.
+    let expected = "The provided next token is not valid.";
     assert_eq!(
         string_at(&body, "message"),
         expected,

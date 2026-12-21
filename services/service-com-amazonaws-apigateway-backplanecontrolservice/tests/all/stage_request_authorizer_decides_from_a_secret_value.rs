@@ -775,9 +775,8 @@ async fn staked(router: &MultiServiceRouter, case: &str, index: usize) {
 async fn an_authorizer_decides_each_request_against_the_held_key() {
     let router = emulator();
     let api = deployed(&router).await;
-    // The document the refusal's own gateway response renders, under the one LF the endpoint
-    // terminates a body it rendered itself with.
-    let refused_body = format!("{}\n", json!({ MESSAGE_MEMBER: EXPLICIT_DENY }));
+    // The document the refusal's own gateway response renders, which is where the body ends.
+    let refused_body = json!({ MESSAGE_MEMBER: EXPLICIT_DENY }).to_string();
 
     // The values staked so far, oldest first: the create staked the first, and each writing beat
     // stakes the next.

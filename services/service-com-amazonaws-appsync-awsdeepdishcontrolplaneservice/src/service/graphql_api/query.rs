@@ -20,7 +20,7 @@
 //!    `403` AppSync's own edge answers, carrying the one error AppSync words it with
 //!    ([`WAF_FORBIDDEN_ERROR_TYPE`], [`WAF_FORBIDDEN_MESSAGE`]).
 //! 2. The AUTHORIZATION the request presents, by the rule AppSync applies to a call on a
-//!    GraphQL API ([`super::authorized`]): the same rule the API's real-time endpoint
+//!    GraphQL API ([`super::refused`]): the same rule the API's real-time endpoint
 //!    applies to a connection, over the same members.
 //!
 //! The transport-safety decisions the core makes for its own HTTP listeners are applied here
@@ -471,19 +471,24 @@ async fn served_request(
     // ([`checkable_material`]).
     let material = checkable_material(&parts.headers);
     let auth = PresentedAuth::from_fields(&material);
-    let authorized = {
+    // WHY this call authorizes nothing, where it does not: the two refusals are refusals of
+    // different stages, and each is answered as that stage words it
+    // ([`crate::service::presented_material::Unauthorized`]) — a credential this emulator will
+    // not act on resolved no principal at all, so it is answered AWS's credential-resolution
+    // failure rather than the API's authorization refusal.
+    let refused = {
         let store = context.state.lock();
-        super::authorized(&store, &context.engine, &context.api_id, &auth)
+        super::refused(&store, &context.engine, &context.api_id, &auth)
     };
-    if !authorized {
+    if let Some(refused) = refused {
         return refusal_logged(
             context,
             request_id,
             started,
             clock,
-            401,
-            event_api::UNAUTHORIZED_ERROR_TYPE,
-            event_api::UNAUTHORIZED_MESSAGE,
+            refused.status(),
+            refused.error_type(),
+            refused.message(),
         )
         .await;
     }
@@ -870,7 +875,7 @@ fn judged_fields(
 /// its front door and never on one of these sockets ([`caller`]), so a PAGE could author it
 /// for itself: a page of a site the developer merely visited would otherwise name a principal
 /// of their account by writing the field. It presents no material this endpoint can check, so
-/// the API's own rule ([`super::authorized`]) refuses the call exactly as it refuses one that
+/// the API's own rule ([`super::refused`]) refuses the call exactly as it refuses one that
 /// presents nothing — the `401` AppSync answers material it does not accept — and the modes
 /// that read that field decide nothing about it.
 fn checkable_material(headers: &::http::HeaderMap) -> ::http::HeaderMap {

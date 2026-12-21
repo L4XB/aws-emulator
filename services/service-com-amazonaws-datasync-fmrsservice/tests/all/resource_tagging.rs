@@ -471,8 +471,8 @@ async fn tag_mutations_are_visible_on_every_taggable_resource() {
 }
 
 /// RULE: `ListTagsForResource` pages over the resource's tags in the order they were
-/// applied, resuming exactly where the previous page ended and omitting the token on the
-/// last page; a `NextToken` this service never issued is refused.
+/// applied, resuming exactly where the previous page ended and ending the walk on the page
+/// that could not be filled; a `NextToken` this service never issued is refused.
 ///
 /// The rows are every page size from 1 to one past the number of tags held, which exhausts
 /// the sizes that can split them, plus the modelled maximum `MaxResults` admits.
@@ -536,7 +536,9 @@ async fn list_tags_for_resource_pages_in_application_order() {
             seen, applied,
             "case {case:?}: paging must yield every tag in the order they were applied"
         );
-        let expected_pages = applied.len().div_ceil(page_size);
+        // A page filled exactly to `MaxResults` still carries a token, so a walk whose
+        // last full page exhausts the tag set takes one more — an empty page — to end.
+        let expected_pages = applied.len() / page_size + 1;
         assert_eq!(
             pages, expected_pages,
             "case {case:?}: expected {expected_pages} pages, walked {pages}"

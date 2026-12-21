@@ -5,7 +5,7 @@
 //! socket rather than from a dispatched response value.
 //!
 //! THE RULE UNDER TEST: a refusal the `execute-api` data plane serves is sent as the rendered
-//! document terminated by exactly one LF, whichever response type it is answered through
+//! document and no byte more, whichever response type it is answered through
 //! (`crate::default_gateway_response_body_terminator` spans that rule) — under the
 //! `Content-Length` the answer announces, and the response
 //! NAMES the exception class the refusal is the wire form of in the error-type field, for every
@@ -101,18 +101,15 @@ fn method_arn(api: &str, resource: &str) -> String {
 }
 
 /// The body an authorization refusal carries: the sentence under the `Message` member API
-/// Gateway answers an authorization failure with, compact and terminated by its one LF.
+/// Gateway answers an authorization failure with, compact and ending at that document.
 fn authorization_body(sentence: &str) -> String {
-    format!(
-        "{{\"Message\":{}}}\n",
-        Value::String(sentence.to_owned())
-    )
+    format!("{{\"Message\":{}}}", Value::String(sentence.to_owned()))
 }
 
 /// The body every gateway response's own default template renders: the sentence under
-/// `message`, compact and terminated by its one LF.
+/// `message`, compact and ending at that document.
 fn gateway_body(sentence: &str) -> String {
-    format!("{{\"message\":{}}}\n", Value::String(sentence.to_owned()))
+    format!("{{\"message\":{}}}", Value::String(sentence.to_owned()))
 }
 
 /// A `MOCK` `GET` route under `root` at `route` whose method REQUIRES AN API KEY: the one shape
@@ -237,7 +234,7 @@ struct Row {
     /// The path within the invoke host, stage segment included.
     path: String,
     status: u16,
-    /// The body VERBATIM — every byte of it, so an appended terminator fails the row.
+    /// The body VERBATIM — every byte of it, so an appended byte fails the row.
     body: String,
     /// The exception class the answer must name.
     class: &'static str,

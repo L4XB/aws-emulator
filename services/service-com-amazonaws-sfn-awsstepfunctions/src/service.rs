@@ -123,6 +123,12 @@ pub mod management_events;
 /// checked by this crate's tests.
 pub mod data_events;
 
+/// Whether the REGIONAL endpoint a request reached serves this account at all: the Region
+/// admission in front of every operation, ahead of the identity decision below.
+///
+/// Public: the code and the sentence it refuses with are read back by this crate's tests.
+pub mod region_admission;
+
 /// Where that identity-based decision is TAKEN: in front of every modelled operation,
 /// through [`identity_authorization::IamAuthorized`].
 ///
@@ -197,9 +203,12 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     protocol: wire::SwfJsonProtocol,
     /// Serves every modelled operation to a caller IAM allows to perform it, so each
     /// response an operation produced names the request it answers and no request IAM
-    /// refuses reaches a handler at all. Held, not built per request:
+    /// refuses reaches a handler at all — and only once the Region the request addresses
+    /// serves this account at all ([`region_admission`]), which is decided in front of that
+    /// identity decision because AWS refuses such a request while resolving the credential
+    /// rather than when deciding what it may do. Held, not built per request:
     /// `override_operation` hands back a borrow of it.
-    authorized: identity_authorization::IamAuthorized<Eng>,
+    authorized: region_admission::RegionAdmitted<Eng, identity_authorization::IamAuthorized<Eng>>,
 }
 
 impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
@@ -230,7 +239,10 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
                 ),
             ),
             protocol: wire::SwfJsonProtocol::new(),
-            authorized: identity_authorization::IamAuthorized::new(engine),
+            authorized: region_admission::RegionAdmitted::new(
+                Arc::clone(&engine),
+                identity_authorization::IamAuthorized::new(engine),
+            ),
         }
     }
 }
@@ -271,7 +283,10 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // so no operation can answer without naming the request it answered — and behind
         // the IAM decision [`identity_authorization`] takes in front of every one of
         // them, so no handler can be reached by a caller whose policies do not allow the
-        // action it asked for. A request the table does not answer declines here exactly
+        // action it asked for, which is itself behind the Region admission
+        // [`region_admission`] takes in front of that decision, so no handler can be
+        // reached at all through an endpoint this account cannot use. A request the
+        // table does not answer declines here exactly
         // as it would there, leaving the router's routing-error path (which names the
         // request itself, through the definition wrapper) unchanged.
         self.entry

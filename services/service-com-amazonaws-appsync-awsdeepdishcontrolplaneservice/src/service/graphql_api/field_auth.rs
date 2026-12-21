@@ -83,7 +83,7 @@ pub struct Presented<'a> {
 /// claims the material it presented.
 ///
 /// Read in the order the modes claim material, which is the order the plane's own
-/// authorization rule reads it in ([`super::authorized`]): an API key belongs to the
+/// authorization rule reads it in ([`super::refused`]): an API key belongs to the
 /// `API_KEY` mode, SigV4 material to `AWS_IAM`, and a token to whichever token mode decided
 /// it — the user pool mode or the API's Lambda authorizer, each answered where that decision
 /// was taken, and `OPENID_CONNECT` for a token an API that set that mode up presented when
@@ -128,7 +128,7 @@ pub fn resolved_mode(
 /// run. A call that resolved NO mode is judged as a call of the API's own
 /// `authenticationType` — the one mode every call may use — so it reaches exactly what a call
 /// of that mode reaches and never more, whatever material the plane's own authorization rule
-/// admitted it on ([`super::authorized`]). No field of an API that set up a SINGLE mode is
+/// admitted it on ([`super::refused`]). No field of an API that set up a SINGLE mode is
 /// refused here: such a schema states no directives of this kind at all.
 #[must_use]
 pub fn refuses_field(

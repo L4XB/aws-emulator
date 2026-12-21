@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListProxyVersions
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListProxyVersions`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListProxyVersions::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: see the handler at the bottom of this file.
+//! A READ of the versions this SERVICE offers for the proxy type the request names — the
+//! versions a caller may name when it creates a proxy or updates the version of one — one
+//! `ProxyVersionSummary` per offered version, in version order. No call of this API adds or
+//! removes one, so the offered versions are a fact of the service rather than of the
+//! account ([`PROXY_VERSIONS`]), and a type the service offers nothing for lists nothing. A
+//! page carries at most `maxResults` of them and a `nextToken` that resumes exactly where it
+//! stopped; the last page carries none, and a `nextToken` this service did not mint is
+//! refused rather than treated as a start key.
 //!
 //! ## Shape of an operation
 //!
@@ -110,6 +110,11 @@ impl From<ListProxyVersionsErrorModeled> for ListProxyVersionsError {
 /// crate names no concrete engine type: a migrated service that needs state picks a
 /// concrete engine where it mounts the service, not here.
 pub struct ListProxyVersions<Eng> {
+    /// The shared engine every operation of this service is constructed from. The versions
+    /// this operation reports belong to the SERVICE rather than to the account
+    /// ([`PROXY_VERSIONS`]), so nothing stored reaches it; the field stays because the
+    /// generated constructor hands every operation the engine.
+    #[allow(dead_code)]
     engine: ::std::sync::Arc<Eng>,
 }
 
@@ -137,20 +142,227 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        ctx: &smithy_server_runtime::OperationContext<'_>,
+        _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListProxyVersions` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListProxyVersionsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListProxyVersions"))
+        // A `nextToken` is opaque and only ever travels back unchanged, so one this
+        // service did not mint names no page to resume: it is refused rather than read as
+        // a start key, which would silently answer from the beginning of the catalogue.
+        let start = match input.next_token.as_deref() {
+            Some(token) => match crate::state::decode_cursor(token) {
+                Some(start) => Some(start),
+                None => {
+                    return Err(ListProxyVersionsErrorModeled::ValidationException(
+                        ValidationException {
+                            message: Some(
+                                "The nextToken is not a pagination token this service issued."
+                                    .to_string(),
+                            ),
+                        },
+                    )
+                    .into());
+                }
+            },
+            None => None,
+        };
+
+        let page = versions_page(&input.r#type, start.as_deref(), input.max_results);
+        Ok(ListProxyVersionsOutput {
+            items: page.items,
+            next_token: page.next_token,
+        })
+    }
+}
+
+/// One page of the versions offered for `proxy_type`, resuming at `start` and carrying at
+/// most `max_results` of them — paged by [`crate::state::page`], the one pager every list
+/// operation of this service shares.
+///
+/// The resumption path is reached through this function rather than over the wire: the model
+/// bounds this operation's `maxResults` at `50..100`, which is more versions than the service
+/// offers, so a request always takes the whole catalogue in one page and the unit tests below
+/// are what drive a page that stops and resumes.
+fn versions_page(
+    proxy_type: &str,
+    start: Option<&str>,
+    max_results: Option<i32>,
+) -> crate::state::Page<ProxyVersionSummary> {
+    let offered: ::std::collections::BTreeMap<String, ProxyVersionSummary> = PROXY_VERSIONS
+        .iter()
+        .filter(|(offered_for, _)| *offered_for == proxy_type)
+        .map(|(offered_for, version)| {
+            (
+                page_key(version),
+                ProxyVersionSummary {
+                    r#type: (*offered_for).to_string(),
+                    version: (*version).to_string(),
+                },
+            )
+        })
+        .collect();
+
+    crate::state::page(&offered, start, max_results, Clone::clone)
+}
+
+/// The key a version is paged — and so ordered, and resumed — by.
+///
+/// A page resumes from a KEY, so the order the keys sort in is the order the versions come
+/// back in. `ProxyVersion` is `^\d+\.\d+$`
+/// (`smithy_query(query="shape",shape="ProxyVersion")`), whose text does not sort the way its
+/// number does — `1.10` precedes `1.9` as text — so each dotted component is left-padded with
+/// zeros to [`VERSION_COMPONENT_WIDTH`] here, which makes the byte order of the keys the
+/// numeric order of the versions.
+fn page_key(version: &str) -> String {
+    let mut key = String::new();
+    for (index, component) in version.split('.').enumerate() {
+        if index > 0 {
+            key.push('.');
+        }
+        for _ in component.len()..VERSION_COMPONENT_WIDTH {
+            key.push('0');
+        }
+        key.push_str(component);
+    }
+    key
+}
+
+/// How wide each dotted component of a version is padded to in a page key: wider than any
+/// component of a version this service offers, so the padding never has to truncate one.
+const VERSION_COMPONENT_WIDTH: usize = 10;
+
+/// Every proxy version this service offers, as `(ProxyType, ProxyVersion)` pairs, in version
+/// order.
+///
+/// "Lists the available proxy versions" — the versions a caller may name when it creates a
+/// proxy or updates the version of one. They belong to the SERVICE rather than to the
+/// account: no operation of this API creates or deletes one, which is why they are held here
+/// rather than in the account's store, and why this operation only ever reads.
+///
+/// The pairs are the ones this service's own model publishes for this operation
+/// (`smithy_query(query="operation",operation="ListProxyVersions")` names the example they
+/// are taken from), under the one type `ProxyType` carries.
+const PROXY_VERSIONS: &[(&str, &str)] = &[("envoy", "1.40"), ("envoy", "1.41")];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// RULE: the offered versions are ordered by the version NUMBER, however their text
+    /// sorts — so a page resumed by key can neither skip one nor repeat one.
+    #[test]
+    fn page_keys_sort_in_version_order() {
+        // Versions spanning the shape's `^\d+\.\d+$` form, including the pair whose text
+        // order is the reverse of its numeric order.
+        let ascending = ["1.0", "1.9", "1.10", "1.40", "1.41", "2.0", "10.1"];
+        for pair in ascending.windows(2) {
+            let (lower, higher) = (pair[0], pair[1]);
+            assert!(
+                page_key(lower) < page_key(higher),
+                "case {lower:?} before {higher:?}: expected the key of {lower:?} to sort \
+                 first, got {:?} and {:?}",
+                page_key(lower),
+                page_key(higher)
+            );
+        }
+    }
+
+    /// RULE: every offered version is offered for a type the model carries, has the modelled
+    /// `^\d+\.\d+$` form, and is offered once.
+    #[test]
+    fn every_offered_version_is_well_formed() {
+        let mut seen = ::std::collections::BTreeSet::new();
+        for (proxy_type, version) in PROXY_VERSIONS {
+            assert!(
+                PROXY_TYPE_VALUES.contains(proxy_type),
+                "case {proxy_type:?}/{version:?}: expected a type the model carries, got \
+                 {proxy_type:?}, which is not one of {PROXY_TYPE_VALUES:?}"
+            );
+            let components: Vec<&str> = version.split('.').collect();
+            assert!(
+                components.len() == 2
+                    && components.iter().all(|component| {
+                        !component.is_empty()
+                            && component.chars().all(|digit| digit.is_ascii_digit())
+                    }),
+                "case {proxy_type:?}/{version:?}: expected the modelled ^\\d+\\.\\d+$ form, \
+                 got {version:?}"
+            );
+            assert!(
+                seen.insert((proxy_type, version)),
+                "case {proxy_type:?}/{version:?}: expected each version offered once, got it \
+                 twice"
+            );
+        }
+    }
+
+    /// RULE: a page carries at most `maxResults` versions and a `nextToken` that resumes
+    /// exactly where it stopped; the last page carries none, and following the tokens walks
+    /// every offered version once, in order.
+    #[test]
+    fn pages_resume_exactly_where_they_stopped() {
+        let offered: Vec<String> = PROXY_VERSIONS
+            .iter()
+            .filter(|(proxy_type, _)| *proxy_type == "envoy")
+            .map(|(_, version)| (*version).to_string())
+            .collect();
+
+        for cap in [1, 2, 3, i32::from(u8::MAX)] {
+            let mut walked = Vec::new();
+            let mut start = None;
+            loop {
+                let page = versions_page("envoy", start.as_deref(), Some(cap));
+                assert!(
+                    i32::try_from(page.items.len()).unwrap_or(i32::MAX) <= cap,
+                    "case \"maxResults {cap}\": expected at most {cap} versions in a page, \
+                     got {}",
+                    page.items.len()
+                );
+                walked.extend(page.items.iter().map(|summary| summary.version.clone()));
+                match page.next_token {
+                    Some(token) => {
+                        start = Some(crate::state::decode_cursor(&token).unwrap_or_else(|| {
+                            panic!(
+                                "case \"maxResults {cap}\": expected a token this service can \
+                                 decode, got {token:?}"
+                            )
+                        }));
+                    }
+                    None => break,
+                }
+            }
+            assert_eq!(
+                walked, offered,
+                "case \"maxResults {cap}\": expected every offered version once in order, \
+                 got {walked:?}"
+            );
+        }
+    }
+
+    /// RULE: the versions reported are the ones offered for the type the request names, and
+    /// a type this service offers nothing for lists nothing.
+    #[test]
+    fn only_the_requested_types_versions_are_reported() {
+        for proxy_type in ["envoy", "nginx", ""] {
+            let expected: Vec<String> = PROXY_VERSIONS
+                .iter()
+                .filter(|(offered_for, _)| *offered_for == proxy_type)
+                .map(|(_, version)| (*version).to_string())
+                .collect();
+            let page = versions_page(proxy_type, None, None);
+            assert_eq!(
+                page.items
+                    .iter()
+                    .map(|summary| summary.version.clone())
+                    .collect::<Vec<String>>(),
+                expected,
+                "case {proxy_type:?}: expected exactly the versions offered for that type, \
+                 got {:?}",
+                page.items
+            );
+            assert!(
+                page.items.iter().all(|summary| summary.r#type == proxy_type),
+                "case {proxy_type:?}: every summary names the type asked for, got {:?}",
+                page.items
+            );
+        }
     }
 }

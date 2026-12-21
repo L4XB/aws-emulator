@@ -94,9 +94,8 @@ const DENIED_STATUS: u16 = 403;
 /// The status and the fixed body API Gateway answers when it cannot invoke the authorizer at
 /// all. No variable part: the envelope names neither the authorizer nor the role, and no error
 /// message is set for that class — so the response type's own default template renders the
-/// `message` member as the JSON literal `null`, terminated by the one LF the endpoint ends a
-/// body it rendered itself with.
-const CONFIGURATION_ERROR: (u16, &str) = (500, "{\"message\":null}\n");
+/// `message` member as the JSON literal `null`, and the body ends at that document.
+const CONFIGURATION_ERROR: (u16, &str) = (500, "{\"message\":null}");
 
 /// The logical ids every template below declares its function, its api-side role and its api
 /// under.

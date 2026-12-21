@@ -1880,6 +1880,10 @@ pub mod gateway_lifecycle;
 /// a handler names `crate::state::timestamp` for it as it always has.
 pub mod wire_timestamps;
 mod gateway_target_record;
+/// The model a harness created WITHOUT one runs, resolved out of the published
+/// catalog of the service that owns models. Re-exported, so a handler names
+/// `crate::state::…` for it exactly as it does for the other harness defaults.
+pub mod harness_default_model;
 /// The defaults the SERVICE applies to a harness's configuration at create time, and
 /// the naming of the resources it manages for a harness. Re-exported, so a handler
 /// names `crate::state::…` for them exactly as it does for the harness record.
@@ -1893,6 +1897,7 @@ mod harness_managed_memory;
 /// memory record itself.
 mod memories;
 pub use gateway_target_record::*;
+pub use harness_default_model::*;
 pub use harness_defaults::*;
 pub use harness_managed_memory::*;
 pub use memories::*;

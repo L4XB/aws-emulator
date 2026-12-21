@@ -29,7 +29,7 @@ use serde_json::{json, Value};
 
 use crate::applied_policies_and_status_narratives::resources;
 use crate::scaling_plan_lifecycle::{
-    error_code, error_message, simple_instructions, stack_source, Emulator,
+    error_code, error_message, reported_source, simple_instructions, stack_source, Emulator,
 };
 
 /// The plan that claims a source first.
@@ -220,7 +220,7 @@ async fn an_update_accepts_a_source_that_only_looks_like_a_covered_one() {
         let challenger = describe_one(&emulator, CHALLENGER).await;
         assert_eq!(
             challenger.get("ApplicationSource"),
-            Some(&other),
+            Some(&reported_source(&other)),
             "case {case:?}: the updated source must be stored as sent, got {challenger:?}"
         );
     }

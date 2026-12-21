@@ -308,6 +308,20 @@ pub struct WorkloadObject {
     /// created. A managed workload follows its add-on: it is installed with it,
     /// re-rolled when the add-on's version changes and removed with it.
     pub managed_by: Option<String>,
+    /// Whether Amazon EKS still manages the SETTINGS of the add-on software this
+    /// workload runs.
+    ///
+    /// It is `managed_by`'s other half, and the two are not one answer: the add-on
+    /// whose software a workload runs decides what its containers run
+    /// ([`ClusterObjects::pod_runs_shipped_software`]), while THIS decides whether the
+    /// control plane still reconciles the object and takes it away with its add-on. A
+    /// removal that preserves the add-on software leaves the software on the cluster
+    /// with Amazon EKS no longer managing it ([`ClusterObjects::release_managed_workloads`]),
+    /// so such a workload goes on running exactly what the install applied while
+    /// nothing reconciles or removes it; an install of the same add-on takes it over
+    /// again. A workload a client created itself manages its own settings and is
+    /// never this.
+    pub managed: bool,
     /// The Deployment this ReplicaSet belongs to, for a ReplicaSet the rollout of a
     /// Deployment created ([`super::kubernetes_deployment_rollout`]), and `None` for
     /// a workload a client created itself. An owned ReplicaSet follows its
@@ -591,6 +605,8 @@ impl ClusterObjects {
                 spec,
                 pods: BTreeSet::new(),
                 managed_by: None,
+                // A workload a client applied is the client's to manage.
+                managed: false,
                 owned_by: None,
             },
         );
@@ -1161,6 +1177,13 @@ impl ClusterObjects {
                         if workload.owned_by.is_some() {
                             return None;
                         }
+                        // Software Amazon EKS no longer manages the settings of is not
+                        // taken away with the add-on whose install applied it: a removal
+                        // that preserved it left it running on the cluster
+                        // ([`WorkloadObject::managed`]).
+                        if !workload.managed {
+                            return None;
+                        }
                         let still_owned = managed.iter().any(|workload| {
                             workload.addon == owner
                                 && workload.resource == *resource
@@ -1201,6 +1224,12 @@ impl ClusterObjects {
                 Some(held) => {
                     let rolled = held.spec != spec;
                     held.spec = spec;
+                    // An install TAKES OVER the workload it finds: software a
+                    // preserved removal left running on the cluster, and the workload
+                    // of a bootstrapped add-on, are managed again by the add-on that
+                    // was just installed.
+                    held.managed_by = Some(workload.addon.clone());
+                    held.managed = true;
                     // A write of the workload, so it stands at a new revision;
                     // an add-on whose workload has not changed leaves the one it
                     // already stood at, which is what makes converging again
@@ -1235,6 +1264,7 @@ impl ClusterObjects {
                             spec,
                             pods: BTreeSet::new(),
                             managed_by: Some(workload.addon.clone()),
+                            managed: true,
                             owned_by: None,
                         },
                     );
@@ -1244,6 +1274,51 @@ impl ClusterObjects {
             if rolled && workload.resource.runs_pods_itself() {
                 self.retire_workload_pods(workload.resource, &workload.namespace, &workload.name);
             }
+        }
+    }
+
+    /// Stop managing the settings of the workloads the add-on `addon` applied: they
+    /// stay in the cluster, running exactly what that install applied, and nothing
+    /// reconciles or removes them any more ([`WorkloadObject::managed`]).
+    ///
+    /// It is what a removal that PRESERVES an add-on's software leaves behind, and the
+    /// revisions of a released Deployment are released with it: a ReplicaSet is managed
+    /// where the Deployment it is a revision of is.
+    pub(super) fn release_managed_workloads(&mut self, addon: &str) {
+        for held in self.namespaces.values_mut() {
+            for workload in held.workloads.values_mut() {
+                if workload.managed_by.as_deref() == Some(addon) {
+                    workload.managed = false;
+                }
+            }
+        }
+    }
+
+    /// Take the workloads the add-on `addon` applied OFF this cluster, with the pods
+    /// they run — what a removal that preserves NOTHING does to the add-on's software.
+    ///
+    /// Taken as the removal is accepted rather than left to the convergence that drops
+    /// the workloads of an add-on the cluster no longer holds
+    /// ([`Self::materialize_managed_workloads`]), because software a preserved removal
+    /// released is no longer swept with its add-on at all: what decides it then is the
+    /// removal that asked for it to go. A Deployment's revisions go with it
+    /// ([`Self::remove_workload`]).
+    pub(super) fn remove_managed_workloads(&mut self, addon: &str) {
+        let applied: Vec<(String, WorkloadResource, String)> = self
+            .namespaces
+            .iter()
+            .flat_map(|(namespace, held)| {
+                held.workloads
+                    .iter()
+                    .filter(|(_, workload)| workload.owned_by.is_none())
+                    .filter(|(_, workload)| workload.managed_by.as_deref() == Some(addon))
+                    .map(move |((resource, name), _)| {
+                        (namespace.clone(), *resource, name.clone())
+                    })
+            })
+            .collect();
+        for (namespace, resource, name) in applied {
+            self.remove_workload(resource, &namespace, &name);
         }
     }
 }

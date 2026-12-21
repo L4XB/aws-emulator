@@ -90,12 +90,12 @@ const SERVER_FAULT_ENVELOPE: &str = r#"{"message": "Internal server error"}"#;
 /// member is the JSON literal `null` — pinned whole by
 /// [`crate::stage_authorizer_failure_body`]; here it is what the class rows read, so the
 /// header rule is asserted over an answer whose body is NOT the fixed envelope.
-const NO_AUTHORIZER_DECISION: &str = "{\"message\":null}\n";
+const NO_AUTHORIZER_DECISION: &str = "{\"message\":null}";
 
 /// The body the `4xx` control carries: the same member, rendered by that gateway response's
 /// own default template, which is COMPACT — so the two serializations are told apart here
-/// rather than assumed — and terminated by its one LF.
-const MISSING_TOKEN_BODY: &str = "{\"message\":\"Missing Authentication Token\"}\n";
+/// rather than assumed — and ends at that document.
+const MISSING_TOKEN_BODY: &str = "{\"message\":\"Missing Authentication Token\"}";
 
 /// The body the function returns for a call it serves, which is what an admitted,
 /// well-answered call is served and therefore what no refusal may carry.

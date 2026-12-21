@@ -698,6 +698,7 @@ mod tests {
     /// utterance names a slot, and a slot type declaring three values.
     fn locale() -> BotLocaleModel {
         BotLocaleModel {
+            locale_id: "en_US".to_string(),
             nlu_intent_confidence_threshold: 0.4,
             voice: None,
             intents: vec![ModelIntent {

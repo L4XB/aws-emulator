@@ -19,11 +19,14 @@
 //!   minted id, which is every value past this bound — is refused as the identifier it is
 //!   not ([`crate::state::malformed_editor_id_message`]), recorded naming the member and
 //!   quoting the value, which is the refusal the handler answers once the value reaches it;
-//! * an identifier member an operation carries but does not RESOLVE: the `ClusterId` that
-//!   "scopes the tag operation" is not the resource being tagged — `ResourceId` is — and a
-//!   tag call is recorded being ACCEPTED with a scoping value at that bound and past it, the
-//!   tags landing on the resource `ResourceId` names, so nothing of its length is answered
-//!   for either ([`super::identifier_class`] leaves such a member alone as well).
+//! * an identifier member an operation carries to SCOPE another member by: the `ClusterId`
+//!   that "scopes the tag operation" is not the resource being tagged — `ResourceId` is — and
+//!   a tag call NAMING a resource is recorded being ACCEPTED with a scoping value at that
+//!   bound and past it, the tags landing on the resource `ResourceId` names, so nothing of its
+//!   length is answered for either ([`super::identifier_class`] leaves such a member alone as
+//!   well). A call that names no resource scopes nothing, so that member is the only resource
+//!   id it carries and keeps its bound, judged as the identifier it is by the class the ids of
+//!   that member are drawn from.
 //!
 //! Every other member of this service keeps its bound as the boundary states it: a value past
 //! it is refused by the framework's own walk, in this service's wording — and a member that
@@ -52,7 +55,8 @@ use ::aws_smithy_types::body::SdkBody;
 use ::smithy_server_runtime::ServerHttpProtocol;
 
 /// One member whose modelled `@length` this service does not enforce: the operation that
-/// carries it, the member as the wire spells it, and the longest value the bound admits.
+/// carries it, the member as the wire spells it, the longest value the bound admits, and the
+/// member whose presence the rule is conditioned on.
 struct UnenforcedLength {
     /// The operation the request was routed to, as the routing table names it.
     operation: &'static str,
@@ -62,6 +66,12 @@ struct UnenforcedLength {
     /// CHARACTERS the way that constraint counts them, and so the bound past which the
     /// framework's walk would refuse the request.
     longest: usize,
+    /// The member this one is carried past its bound FOR, when the rule holds only while the
+    /// request names it: a scoping member goes unbounded while it scopes the resolution of the
+    /// member that names the resource the call is about, and keeps its bound on a call that
+    /// names none ([`super::identifier_class`]). `None` for a member whose bound is never
+    /// answered for.
+    scopes: Option<&'static str>,
 }
 
 /// The member `CreateStudio` carries "the name that your identity provider (IdP) uses for
@@ -91,26 +101,31 @@ const UNENFORCED_LENGTHS: &[UnenforcedLength] = &[
         operation: "CreateStudio",
         member: IDP_RELAY_STATE_PARAMETER_NAME,
         longest: 256,
+        scopes: None,
     },
     UnenforcedLength {
         operation: "ListNotebookExecutions",
         member: EDITOR_ID,
         longest: 256,
+        scopes: None,
     },
     UnenforcedLength {
         operation: "StartNotebookExecution",
         member: EDITOR_ID,
         longest: 256,
+        scopes: None,
     },
     UnenforcedLength {
         operation: "AddTags",
         member: CLUSTER_ID,
         longest: 256,
+        scopes: Some(super::identifier_class::RESOURCE_ID),
     },
     UnenforcedLength {
         operation: "RemoveTags",
         member: CLUSTER_ID,
         longest: 256,
+        scopes: Some(super::identifier_class::RESOURCE_ID),
     },
 ];
 
@@ -198,8 +213,10 @@ pub fn without_values_past_an_unenforced_length(
 /// admits is never rebuilt.
 ///
 /// The value is read exactly as the member is deserialized: a number, an object or a list is
-/// no string at all and is left to the layer that refuses it. Every member that stays is
-/// carried over as the request spelled it.
+/// no string at all and is left to the layer that refuses it. A member whose rule holds only
+/// while the request names another ([`UnenforcedLength::scopes`]) is left in the body on a
+/// request that names none, so the value reaches the layer that judges it as the identifier
+/// it is. Every member that stays is carried over as the request spelled it.
 fn body_without_the_unenforced_members(
     body: &[u8],
     unenforced: &[&UnenforcedLength],
@@ -210,6 +227,14 @@ fn body_without_the_unenforced_members(
     };
     let mut carried: Vec<(&'static str, String)> = Vec::new();
     for unenforced in unenforced {
+        if unenforced.scopes.is_some_and(|scoped| {
+            object
+                .get(scoped)
+                .and_then(::serde_json::Value::as_str)
+                .is_none()
+        }) {
+            continue;
+        }
         let past = object
             .get(unenforced.member)
             .and_then(::serde_json::Value::as_str)
@@ -237,10 +262,12 @@ mod tests {
     }
 
     /// RULE: the member is taken out of the body exactly for a value its own bound would
-    /// refuse, the value is carried as sent, and every other member is carried over. The
-    /// rows span the published bound, one past it, far past it, a multi-byte value counted
-    /// in characters rather than bytes, a value no string member can be read from and a body
-    /// carrying no such member at all.
+    /// refuse, the value is carried as sent, and every other member is carried over — except
+    /// a member whose rule holds only while the request names the member it scopes, which
+    /// keeps its bound on a call that names none. The rows span the published bound, one past
+    /// it, far past it, a multi-byte value counted in characters rather than bytes, a scoping
+    /// value with and without the resource it scopes, a value no string member can be read
+    /// from and a body carrying no such member at all.
     #[test]
     fn only_a_value_past_the_bound_is_taken_out_of_the_body() {
         let at_bound = "R".repeat(256);
@@ -316,6 +343,19 @@ mod tests {
                 "RemoveTags",
                 format!(r#"{{"ResourceId":"j-ABCDEFGHIJKLM","ClusterId":"{far_past}"}}"#),
                 Some(far_past.clone()),
+            ),
+            (
+                "a scoping cluster id past the bound on a tag add that names no resource",
+                "AddTags",
+                format!(r#"{{"ClusterId":"{past_bound}"}}"#),
+                None,
+            ),
+            (
+                "a scoping cluster id far past the bound on a tag removal that names no \
+                 resource",
+                "RemoveTags",
+                format!(r#"{{"TagKeys":["env"],"ClusterId":"{far_past}"}}"#),
+                None,
             ),
             (
                 "a relay state no string member can be read from",

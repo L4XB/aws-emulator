@@ -2121,21 +2121,34 @@ pub const SERVICE_LINKED_ROLE_DELETION_SECONDS: i64 = 3;
 /// report job; AWS publishes no retention for a deletion task.
 pub const MAX_RETAINED_SERVICE_LINKED_ROLE_DELETION_TASKS: usize = 100;
 
-/// The `Status` the deletion due at `task.completes` is in at `now`: `IN_PROGRESS` until
-/// that instant, `SUCCEEDED` from it on.
+/// The `Status` a submitted deletion due at `completes` is in at `now`: `IN_PROGRESS`
+/// until that instant, `SUCCEEDED` from it on.
 ///
-/// The ONE reading of that clock, shared by the submit (which asks whether an earlier
-/// task for the same role is still in flight) and the read that reports the status, so
-/// the two cannot disagree about one task.
-pub fn service_linked_role_deletion_status(
-    task: &ServiceLinkedRoleDeletionTask,
+/// The ONE reading of that clock, shared by every deletion this service records a task
+/// for, so two kinds of deletion cannot report one clock differently — and so a caller
+/// polling straight after a submit sees the deletion in flight rather than a status that
+/// was never transient.
+pub fn deletion_task_status(
+    completes: ::aws_smithy_types::DateTime,
     now: ::aws_smithy_types::DateTime,
 ) -> &'static str {
-    if now.as_secs_f64() < task.completes.as_secs_f64() {
+    if now.as_secs_f64() < completes.as_secs_f64() {
         DELETION_TASK_STATUS_IN_PROGRESS
     } else {
         DELETION_TASK_STATUS_SUCCEEDED
     }
+}
+
+/// The `Status` the deletion due at `task.completes` is in at `now`, read through
+/// [`deletion_task_status`].
+///
+/// Shared by the submit (which asks whether an earlier task for the same role is still in
+/// flight) and the read that reports the status, so the two cannot disagree about one task.
+pub fn service_linked_role_deletion_status(
+    task: &ServiceLinkedRoleDeletionTask,
+    now: ::aws_smithy_types::DateTime,
+) -> &'static str {
+    deletion_task_status(task.completes, now)
 }
 
 /// The message a read of a deletion task the account holds nothing under is refused

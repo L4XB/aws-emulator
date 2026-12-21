@@ -1187,9 +1187,8 @@ pub const ANNOUNCED_SCHEME: &str = "https";
 ///
 /// Services still carrying their own copy of this composition, to be MIGRATED onto it (they
 /// predate it):
-/// `services/service-com-amazonaws-marketplacediscovery-awsmarketplacediscovery/src/state/announced_address.rs`,
-/// `services/service-com-amazonaws-geomaps-mapsservice/src/state/assets.rs` and
-/// `services/service-com-amazonaws-wafv2-awswaf-20190729/src/state/captcha_integration.rs`.
+/// `services/service-com-amazonaws-marketplacediscovery-awsmarketplacediscovery/src/state/announced_address.rs`
+/// and `services/service-com-amazonaws-geomaps-mapsservice/src/state/assets.rs`.
 /// Nothing new inlines it again — call this module.
 #[must_use]
 pub fn announced_emulator_base(parts: &::http::request::Parts, served_base: &str) -> String {

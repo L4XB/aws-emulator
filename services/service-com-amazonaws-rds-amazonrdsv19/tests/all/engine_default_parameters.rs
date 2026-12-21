@@ -74,7 +74,7 @@ pub(crate) const DATA_TYPES: [&str; 4] = ["boolean", "float", "integer", "string
 /// published parameter must report the value its engine runs with — or, where the managed
 /// service supplies that value, the value it supplies ([`SERVICE_SUPPLIED_PARAMETERS`]); these
 /// are the NAMED exceptions, not a licence to omit one.
-pub(crate) const NO_PUBLISHED_VALUE: [&str; 17] = [
+pub(crate) const NO_PUBLISHED_VALUE: [&str; 19] = [
     "aurora_max_alter_table_log_entries",
     "auto_increment_increment",
     "auto_increment_offset",
@@ -84,6 +84,8 @@ pub(crate) const NO_PUBLISHED_VALUE: [&str; 17] = [
     "character_set_database",
     "character_set_filesystem",
     "character_set_results",
+    "collation_connection",
+    "collation_database",
     "completion_type",
     "concurrent_insert",
     "host_cache_size",
@@ -185,6 +187,14 @@ pub(crate) struct Reported {
     pub(crate) is_modifiable: Option<String>,
     pub(crate) minimum_engine_version: Option<String>,
     pub(crate) apply_method: Option<String>,
+}
+
+/// The reported row named `name`, or `None` where the report carries no such row.
+///
+/// `pub(crate)` beside the projection it reads: a suite that asks a report for one parameter
+/// reads the row through this finder rather than growing a copy of it.
+pub(crate) fn row_of<'a>(rows: &'a [Reported], name: &str) -> Option<&'a Reported> {
+    rows.iter().find(|row| row.name == name)
 }
 
 /// Every `<Parameter>` in a response body, in the order it was reported.

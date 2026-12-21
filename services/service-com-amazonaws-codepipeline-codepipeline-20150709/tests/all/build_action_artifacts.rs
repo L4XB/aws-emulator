@@ -59,7 +59,10 @@ const TERMINAL: [&str; 5] = [
 ///
 /// The only value read through it is an IAM role's `Arn`, which carries no XML entity, so the
 /// reading is the element's text as it stands.
-fn element(body: &str, name: &str) -> String {
+///
+/// `pub(crate)` because the execution-controls suite beside this one reads the same element of
+/// the same answer, and a second copy of this reading could drift from it.
+pub(crate) fn element(body: &str, name: &str) -> String {
     let open = format!("<{name}>");
     let close = format!("</{name}>");
     let Some(start) = body.find(&open) else {

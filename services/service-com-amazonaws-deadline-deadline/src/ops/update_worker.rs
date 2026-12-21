@@ -219,13 +219,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 return Err(UpdateWorkerErrorModeled::ValidationException(refusal).into());
             }
         }
-        if input.status.as_deref() == Some(crate::state::WORKER_STATUS_STARTED)
-            && input.capabilities.is_none()
-        {
-            return Err(UpdateWorkerErrorModeled::ValidationException(
-                crate::state::missing_required_parameter(CAPABILITIES_MEMBER),
-            )
-            .into());
+        if input.status.as_deref() == Some(crate::state::WORKER_STATUS_STARTED) {
+            let Some(capabilities) = input.capabilities.as_ref() else {
+                return Err(UpdateWorkerErrorModeled::ValidationException(
+                    crate::state::missing_required_parameter(CAPABILITIES_MEMBER),
+                )
+                .into());
+            };
+            // Carrying the member is not the whole of the requirement: the scheduler sizes a
+            // host by the capability NAMES every worker of this service declares, so a report
+            // that satisfies the modeled list lengths with other names still has to be told
+            // what it left out (`crate::state::missing_worker_capability_names`).
+            let missing = crate::state::missing_worker_capability_names(capabilities);
+            if !missing.is_empty() {
+                return Err(UpdateWorkerErrorModeled::ValidationException(
+                    crate::state::missing_required_capability_names(&missing),
+                )
+                .into());
+            }
         }
 
         // Every member the request carries is applied and every member it leaves out keeps

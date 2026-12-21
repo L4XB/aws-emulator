@@ -90,6 +90,24 @@ pub fn repository_description_too_long_message(max_characters: i64) -> String {
     format!("The repository description cannot exceed {max_characters} characters.")
 }
 
+/// `InvalidApprovalRuleTemplateDescriptionException`'s message for a description LONGER
+/// than the maximum `ApprovalRuleTemplateDescription` declares: that the description is
+/// not valid, and then the number of characters an approval rule description may not
+/// exceed.
+///
+/// The bound in the sentence is the MODELLED maximum, handed in by whoever rejected the
+/// description (the request boundary reads it off the violated `@length`), so the text
+/// cannot state a limit the model does not declare. The one place this crate words a
+/// template description past that bound, for the operation that creates a template with
+/// one and the operation that replaces it alike.
+#[must_use]
+pub fn approval_rule_template_description_too_long_message(max_characters: i64) -> String {
+    format!(
+        "The description of the approval rule template is not valid. Approval rule descriptions \
+         cannot exceed following number of characters: {max_characters}"
+    )
+}
+
 /// `InvalidTitleException`'s message: the sentence pair the service answers that code
 /// with — that the title is not valid, and then the rule a title has to satisfy: at
 /// least one valid character, and no more than the maximum `Title` declares.

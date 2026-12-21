@@ -84,6 +84,19 @@ pub(super) fn is_resource_name(value: &str) -> bool {
 /// deployment, whatever the fleet looks like now. A target this emulator
 /// resolved but cannot NAME ([`DeploymentTargetSnapshot::target_id`]) is reached
 /// by no id.
+///
+/// A LAMBDA target is matched on the FUNCTION the deployment deploys: "for
+/// deployments that use the Lambda compute platform, the target IDs are the names
+/// of Lambda functions"
+/// (`smithy_query(query="doc",shape="BatchGetDeploymentTargetsInput",member="targetIds")`),
+/// so the function name is what names the target, while the alias qualifier such an
+/// id may also carry states the alias the deployment shifts traffic on (see
+/// [`check_deployment_target_id`]) and is not part of the match. A deployment of a
+/// function therefore answers for every id naming that function — recorded
+/// behaviour, an alias-qualified id of another alias of the deployed function being
+/// answered rather than refused — and reports its one target under the id the
+/// deployment itself resolved ([`deployment_target_view`]), so what the batch
+/// reader, the single reader and the listing report for one target is one record.
 pub fn find_deployment_target<'a>(
     deployment: &'a Deployment,
     target_id: &str,
@@ -91,7 +104,29 @@ pub fn find_deployment_target<'a>(
     deployment
         .targets
         .iter()
-        .find(|target| target.target_id.as_deref() == Some(target_id))
+        .find(|target| target_is_named_by(target, target_id))
+}
+
+/// Whether `target_id` names `target`: the id the target was resolved under, and —
+/// for a Lambda target — any id naming the same function; see
+/// [`find_deployment_target`].
+fn target_is_named_by(target: &DeploymentTargetSnapshot, target_id: &str) -> bool {
+    let Some(resolved) = target.target_id.as_deref() else {
+        return false;
+    };
+    if resolved == target_id {
+        return true;
+    }
+    target.target_type == DEPLOYMENT_TARGET_TYPE_LAMBDA
+        && lambda_function_of(resolved) == lambda_function_of(target_id)
+}
+
+/// The FUNCTION half of a Lambda deployment target id: the whole id for a bare
+/// function name, and the part ahead of the qualifier for an alias-qualified one.
+fn lambda_function_of(target_id: &str) -> &str {
+    target_id
+        .split_once(':')
+        .map_or(target_id, |(function, _)| function)
 }
 
 /// The target of `deployment` a reader of ONE target can answer under

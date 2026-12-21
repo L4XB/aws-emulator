@@ -22,6 +22,11 @@
 //! modelled `ValidationException` (HTTP 400) before an id is minted
 //! ([`crate::state::invalid_content_filter_strength`]).
 //!
+//! A policy TIER the request cannot be served at is refused the same way again: the opt-in
+//! tier routes guardrail inference across Regions, so a request configuring it on any policy
+//! block while naming no guardrail profile earns that same `ValidationException` before an id
+//! is minted ([`crate::state::policy_tier_without_cross_region`]).
+//!
 //! `TagList` admits up to 200 entries while one RESOURCE may carry at most
 //! [`crate::state::MAX_TAGS_PER_RESOURCE`], so a request whose own `tags` list is longer is
 //! refused with the modelled `TooManyTagsException` (HTTP 400) — the service's one quota
@@ -210,13 +215,37 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
         let region = crate::state::request_region(ctx.parts());
+        // The whole policy set the request carries, read as one: the two cross-member rules
+        // below are about members of DIFFERENT policy blocks, so they are asked of the set
+        // rather than of one block.
+        let policies = crate::state::GuardrailPolicyConfigs {
+            topic: input.topic_policy_config,
+            content: input.content_policy_config,
+            word: input.word_policy_config,
+            sensitive_information: input.sensitive_information_policy_config,
+            contextual_grounding: input.contextual_grounding_policy_config,
+            automated_reasoning: input.automated_reasoning_policy_config,
+            cross_region: input.cross_region_config,
+        };
         // A content filter for a harmful category Guardrails evaluates on PROMPTS alone has
         // no response side to apply a strength on, so a request configuring one is refused
         // here — ahead of every mutation, so a refused create mints no id and the name it
         // carried names no guardrail ([`crate::state::invalid_content_filter_strength`]).
         if let Some(refusal) =
-            crate::state::invalid_content_filter_strength(input.content_policy_config.as_ref())
+            crate::state::invalid_content_filter_strength(policies.content.as_ref())
         {
+            return Err(
+                CreateGuardrailErrorModeled::ValidationException(ValidationException {
+                    message: Some(refusal.to_string()),
+                })
+                .into(),
+            );
+        }
+        // The opt-in policy tier routes guardrail inference across Regions, so a request
+        // configuring it on any policy block has to name a guardrail profile on that same
+        // request; one that does not is refused here, ahead of every mutation
+        // ([`crate::state::policy_tier_without_cross_region`]).
+        if let Some(refusal) = crate::state::policy_tier_without_cross_region(&policies) {
             return Err(
                 CreateGuardrailErrorModeled::ValidationException(ValidationException {
                     message: Some(refusal.to_string()),
@@ -310,18 +339,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             now,
         );
         draft.description = input.description;
-        draft.set_policies(
-            crate::state::GuardrailPolicyConfigs {
-                topic: input.topic_policy_config,
-                content: input.content_policy_config,
-                word: input.word_policy_config,
-                sensitive_information: input.sensitive_information_policy_config,
-                contextual_grounding: input.contextual_grounding_policy_config,
-                automated_reasoning: input.automated_reasoning_policy_config,
-                cross_region: input.cross_region_config,
-            },
-            &region,
-        );
+        draft.set_policies(policies, &region);
 
         let guardrail = crate::state::Guardrail {
             id: id.clone(),

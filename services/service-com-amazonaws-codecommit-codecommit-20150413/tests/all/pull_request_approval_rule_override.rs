@@ -32,8 +32,8 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::harness::{
-    empty_pull_request_id, invalid_pull_request_id, EMPTY_REVISION_ID, INVALID_REVISION_ID,
-    PULL_REQUEST_DOES_NOT_EXIST,
+    empty_pull_request_id, invalid_pull_request_id, pull_request_does_not_exist,
+    revision_not_current, EMPTY_REVISION_ID, INVALID_REVISION_ID,
 };
 use crate::repository_lifecycle::{base64, ok, string_at};
 use crate::wire::{
@@ -97,9 +97,6 @@ const SECOND_RULE: &str = "needs-another-review";
 const PULL_REQUEST_ID_REQUIRED: &str =
     "A pull request ID is required, but no pull request ID was specified.";
 const REVISION_ID_REQUIRED: &str = "A revision ID is required, but was not provided.";
-const REVISION_NOT_CURRENT: &str = "The revision ID provided in the request does not match the \
-                                    current revision ID. Use GetPullRequest to retrieve the \
-                                    current revision ID.";
 const OVERRIDE_STATUS_REQUIRED: &str = "An override status is required, but no value was \
                                         provided. Valid values include OVERRIDE and REVOKE.";
 const INVALID_OVERRIDE_STATUS: &str =
@@ -751,7 +748,7 @@ async fn a_request_naming_no_pull_request_revision_or_status_overrides_nothing()
             revision_id: Some("{revision}"),
             override_status: Some(OVERRIDE),
             code: "PullRequestDoesNotExistException",
-            message: PULL_REQUEST_DOES_NOT_EXIST.to_string(),
+            message: pull_request_does_not_exist("99999"),
         },
         Refusal {
             case: "no revisionId at all",
@@ -791,7 +788,7 @@ async fn a_request_naming_no_pull_request_revision_or_status_overrides_nothing()
             revision_id: Some("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"),
             override_status: Some(OVERRIDE),
             code: "RevisionNotCurrentException",
-            message: REVISION_NOT_CURRENT.to_string(),
+            message: revision_not_current(&revision),
         },
         Refusal {
             case: "the current revision of ANOTHER pull request",
@@ -799,7 +796,7 @@ async fn a_request_naming_no_pull_request_revision_or_status_overrides_nothing()
             revision_id: Some("{other}"),
             override_status: Some(OVERRIDE),
             code: "RevisionNotCurrentException",
-            message: REVISION_NOT_CURRENT.to_string(),
+            message: revision_not_current(&revision),
         },
         Refusal {
             case: "no overrideStatus at all",
@@ -1124,7 +1121,7 @@ async fn a_read_of_the_override_state_names_a_pull_request_and_a_revision() {
             pull_request_id: Some("99999"),
             revision_id: Some("{revision}"),
             code: "PullRequestDoesNotExistException",
-            message: PULL_REQUEST_DOES_NOT_EXIST.to_string(),
+            message: pull_request_does_not_exist("99999"),
         },
         ReadRefusal {
             case: "no revisionId at all",

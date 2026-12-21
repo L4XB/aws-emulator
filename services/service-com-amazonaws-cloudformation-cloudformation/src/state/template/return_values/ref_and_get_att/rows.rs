@@ -148,6 +148,7 @@ pub(crate) fn return_values(
         | sagemaker::SAGEMAKER_ENDPOINT
         | sagemaker::SAGEMAKER_NOTEBOOK_INSTANCE
         | sagemaker::SAGEMAKER_NOTEBOOK_INSTANCE_LIFECYCLE_CONFIG
+        | crate::state::provisioning::sagemaker_image::SAGEMAKER_IMAGE
         | crate::state::provisioning::sagemaker_studio::SAGEMAKER_DOMAIN
         | crate::state::provisioning::sagemaker_studio::SAGEMAKER_USER_PROFILE
         | crate::state::provisioning::sagemaker_studio::SAGEMAKER_SPACE => {

@@ -20,7 +20,7 @@ use serde_json::{json, Value};
 
 use crate::test_configuration::{
     create_policy, create_service_in, create_test, emulator, get_test, published_templates,
-    test_of, REGION,
+    required_parameters_for_arn, test_of, REGION,
 };
 use crate::test_parameter_contract::{get_test_template, update_test};
 
@@ -61,7 +61,7 @@ async fn created_test(
     let mut body = json!({
         "serviceArn": service_arn,
         "testTemplateArn": template_arn,
-        "parameters": {"region": [REGION]},
+        "parameters": required_parameters_for_arn(template_arn),
     });
     if let Some(role_name) = role_name {
         body["roleName"] = json!(role_name);
@@ -189,7 +189,7 @@ async fn an_update_that_states_no_role_keeps_the_resolved_one() {
     let patches: Vec<(&str, Value)> = vec![
         (
             "a patch that states only parameters",
-            json!({"parameters": {"region": [REGION]}}),
+            json!({"parameters": required_parameters_for_arn(&arn)}),
         ),
         (
             "a patch that states only stop conditions",

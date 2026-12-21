@@ -20,14 +20,13 @@
 //! schemas (`service_common::validation_message::floating_point_member_paths`) rather than
 //! named by hand, and keyed by the member path the validating walk reports a violation at.
 //! A member schema carries none of its target's own members, so a NESTED shape is listed
-//! under the path that binds it, with each collection step written [`ANY_POSITION`]: which
-//! members are floating point is a property of the model, never of one request's element
-//! count.
+//! under the path that binds it, with each collection step written [`ANY_POSITION`] and each
+//! union variant under its own name: which members are floating point is a property of the
+//! model, never of one request's element count or of the variant it configured.
 //!
-//! THE BOUND IS NOT RE-RENDERED. A `@range` requirement states the bound as the model
-//! declares it (`… greater than or equal to 0`, `… less than or equal to 10000000`), which
-//! is what this service's recorded clauses show and what the framework already writes:
-//! only the submitted VALUE is the service's own floating-point rendering.
+//! THE BOUND IS NOT THIS MODULE'S. A `@range` requirement states its bound as the MODEL
+//! declares it, which is a rule of its own ([`super::range_bounds`]); what moves here is the
+//! submitted VALUE alone.
 
 use std::collections::BTreeSet;
 use std::sync::LazyLock;
@@ -92,9 +91,10 @@ static FLOATING_POINT_MEMBERS: LazyLock<BTreeSet<String>> = LazyLock::new(|| {
 /// Every shape of this model that declares a floating-point member, under each path that
 /// binds it in an operation's input.
 ///
-/// The two families this model constrains a floating-point member in
+/// The families this model constrains a floating-point member in
 /// (`smithy_query(query="shape", shape="RateConfig,LimitEntry,BatchPutLimitEntry,\
-/// CreateGatewayRateLimitRequest,BatchPutGatewayRateLimitsRequest,SamplingConfig,Rule")`):
+/// CreateGatewayRateLimitRequest,BatchPutGatewayRateLimitsRequest,SamplingConfig,Rule,\
+/// HarnessModelConfiguration")`):
 ///
 /// * `RateConfig.rate`, a `double` under `@range(0, 10000000)`, reached from
 ///   `CreateGatewayRateLimit` and `UpdateGatewayRateLimit` through
@@ -102,7 +102,11 @@ static FLOATING_POINT_MEMBERS: LazyLock<BTreeSet<String>> = LazyLock::new(|| {
 ///   `BatchPutGatewayRateLimits` one collection deeper, through
 ///   `rateLimits -> BatchPutLimitEntry -> entries`;
 /// * `SamplingConfig.samplingPercentage`, a `double` under `@range(0.01, 100.0)`, reached
-///   from the online-evaluation configuration requests through `rule -> Rule`.
+///   from the online-evaluation configuration requests through `rule -> Rule`;
+/// * the `temperature` and `topP` of each provider `HarnessModelConfiguration` carries, both
+///   `float`s, reached from `CreateHarness` and `UpdateHarness` through `model` and the
+///   union variant the request configured — one entry per variant, because a member schema
+///   carries none of its target's own members.
 fn floating_point_shapes() -> Vec<(String, &'static Schema)> {
     let entries = element_of(RATE_LIMIT_ENTRIES);
     let batched = format!("{}.{entries}", element_of(BATCH_PUT_RATE_LIMITS));
@@ -123,8 +127,41 @@ fn floating_point_shapes() -> Vec<(String, &'static Schema)> {
         ),
         crate::ops::types::SAMPLING_CONFIG_SCHEMA,
     ));
+    for (variant, schema) in MODEL_PROVIDER_CONFIGS {
+        shapes.push((
+            format!(
+                "{}.{}",
+                constraints::path::member(HARNESS_MODEL),
+                constraints::path::member(variant)
+            ),
+            *schema,
+        ));
+    }
     shapes
 }
+
+/// The member a harness's model configuration travels in, and the four providers that
+/// configuration's union names, each with the schema of the shape it targets
+/// (`smithy_query(query="shape", shape="HarnessModelConfiguration")`).
+const HARNESS_MODEL: &str = "model";
+const MODEL_PROVIDER_CONFIGS: &[(&str, &&Schema)] = &[
+    (
+        "bedrockModelConfig",
+        &crate::ops::types_local::harness_types::HARNESS_BEDROCK_MODEL_CONFIG_SCHEMA,
+    ),
+    (
+        "openAiModelConfig",
+        &crate::ops::types_local::harness_types::HARNESS_OPEN_AI_MODEL_CONFIG_SCHEMA,
+    ),
+    (
+        "geminiModelConfig",
+        &crate::ops::types_local::harness_types::HARNESS_GEMINI_MODEL_CONFIG_SCHEMA,
+    ),
+    (
+        "liteLlmModelConfig",
+        &crate::ops::types_local::harness_types::HARNESS_LITE_LLM_MODEL_CONFIG_SCHEMA,
+    ),
+];
 
 /// The path an ELEMENT of the list member `member` is reported under, at any position.
 fn element_of(member: &str) -> String {

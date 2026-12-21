@@ -32,8 +32,8 @@ use smithy_server_runtime::MultiServiceRouter;
 use service_com_amazonaws_codecommit_codecommit_20150413::state::ComAmazonawsCodecommitCodecommit20150413State as CodeCommitState;
 
 use crate::harness::{
-    empty_pull_request_id, error_with_message, invalid_pull_request_id, EMPTY_REVISION_ID,
-    INVALID_REVISION_ID, PULL_REQUEST_DOES_NOT_EXIST,
+    empty_pull_request_id, error_with_message, invalid_pull_request_id,
+    pull_request_does_not_exist, revision_not_current, EMPTY_REVISION_ID, INVALID_REVISION_ID,
 };
 use crate::repository_lifecycle::{base64, ok, string_at};
 use crate::wire::{caller_arn, emulator_with_callers, fresh_client_request_token, ok_as};
@@ -67,15 +67,6 @@ const AUTHOR: &str = "AKIDAUTHOR";
 const ONE: &str = "AKIDONE";
 const TWO: &str = "AKIDTWO";
 const THREE: &str = "AKIDTHREE";
-
-/// The sentences the refused calls carry, written out here rather than read from the
-/// service, so each refusal is checked against the words CodeCommit answers that
-/// error class with.
-/// The wording for a `pullRequestId` or a `revisionId` naming nothing is
-/// `crate::harness`'s, so every suite checks the same words.
-const REVISION_NOT_CURRENT: &str = "The revision ID provided in the request does not match the \
-                                    current revision ID. Use GetPullRequest to retrieve the \
-                                    current revision ID.";
 
 /// One `Approvers` statement: how many approvals it asks for and, where it names
 /// one, the pool the approvals must come from.
@@ -612,7 +603,7 @@ async fn a_request_naming_no_pull_request_or_no_current_revision_is_refused() {
             pull_request_id: Some(unknown_pull_request),
             revision_id: None,
             code: "PullRequestDoesNotExistException",
-            message: PULL_REQUEST_DOES_NOT_EXIST.to_string(),
+            message: pull_request_does_not_exist(unknown_pull_request),
         },
         Refusal {
             label: "an empty revision id",
@@ -676,8 +667,9 @@ async fn a_request_naming_no_pull_request_or_no_current_revision_is_refused() {
         "a well-formed revision id of no revision of this pull request"
     );
     assert_eq!(
-        message, REVISION_NOT_CURRENT,
-        "case {:?}: expected the message {REVISION_NOT_CURRENT:?}, got {message:?}",
+        message,
+        revision_not_current(&current),
+        "case {:?}: expected the message CodeCommit words that code with, got {message:?}",
         "a well-formed revision id of no revision of this pull request"
     );
 }

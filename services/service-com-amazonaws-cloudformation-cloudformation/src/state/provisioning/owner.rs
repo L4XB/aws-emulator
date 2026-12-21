@@ -407,6 +407,10 @@ impl Owner {
             Self::SageMakerStudio(kind) => {
                 sagemaker_studio::create(ctx, region, kind, resource, propagated).await
             }
+            // A custom image is taggable too: `CreateImage` takes the `Tags` list its type
+            // publishes, so the image a stack creates carries the tags CloudFormation gives it
+            // beside the declared ones ([`sagemaker_image::create`]).
+            Self::SageMakerImage => sagemaker_image::create(ctx, region, resource, propagated).await,
         }
     }
 
@@ -711,6 +715,13 @@ impl Owner {
             Self::SageMakerStudio(kind) => {
                 sagemaker_studio::readiness(ctx, region, kind, physical_resource_id).await
             }
+            // A new image is answered `CREATING` while SageMaker builds it under the declared
+            // role, so that arm asks until it reports the image `CREATED` — and an image it
+            // settles into `CREATE_FAILED` fails the resource with the reason it gave
+            // ([`sagemaker_image::readiness`]).
+            Self::SageMakerImage => {
+                sagemaker_image::readiness(ctx, region, physical_resource_id).await
+            }
         }
     }
 
@@ -867,6 +878,9 @@ impl Owner {
             Self::SageMakerStudio(kind) => {
                 sagemaker_studio::ready_attributes(ctx, region, kind, physical_resource_id).await
             }
+            // An image publishes the one ARN its own create answered with, so there is nothing
+            // left to read once that service reports it up.
+            Self::SageMakerImage => Ok(BTreeMap::new()),
             // A task-definition revision's `TaskDefinitionArn` is the one its own
             // registration answered with, so there is nothing left to read once it is up.
             Self::EcsTaskDefinition => Ok(BTreeMap::new()),
@@ -1256,6 +1270,11 @@ impl Owner {
             Self::SageMakerStudio(kind) => {
                 sagemaker_studio::removal(ctx, region, kind, physical_resource_id).await
             }
+            // `DeleteImage` releases the image and every version of it, so that arm asks until
+            // SageMaker no longer holds it ([`sagemaker_image::removal`]).
+            Self::SageMakerImage => {
+                sagemaker_image::removal(ctx, region, physical_resource_id).await
+            }
         }
     }
 
@@ -1627,6 +1646,11 @@ impl Owner {
             // exists — and the deployment reports the change as NOT APPLIED rather than as a
             // success that left the caller's change nowhere.
             Self::SageMakerStudio(_) => Ok(None),
+            // An IMAGE of that same control plane is the one type here that IS changed in
+            // place: `UpdateImage` takes the three members an image that exists can take anew,
+            // and takes a property a revision no longer states away
+            // ([`sagemaker_image::update`]).
+            Self::SageMakerImage => sagemaker_image::update(ctx, region, resource, declared).await,
         }
     }
 
@@ -1974,6 +1998,9 @@ impl Owner {
             // created, and that service's `AddTags`/`DeleteTags` are not asked here — so nothing
             // is asked about them.
             Self::SageMakerStudio(_) => Ok(()),
+            // And so are a custom image's: `CreateImage`'s tag list applies to the image that
+            // call creates, and that service's `AddTags`/`DeleteTags` are not asked here.
+            Self::SageMakerImage => Ok(()),
         }
     }
 
@@ -2283,6 +2310,10 @@ impl Owner {
             Self::SageMakerStudio(kind) => {
                 sagemaker_studio::delete(ctx, region, kind, resource).await
             }
+            // Nor of a custom image: there is no such call, so a `Snapshot` deletion policy on
+            // one deletes the image with no snapshot invented for it
+            // ([`sagemaker_image::delete`]).
+            Self::SageMakerImage => sagemaker_image::delete(ctx, region, resource).await,
         }
     }
 
@@ -2530,6 +2561,12 @@ impl Owner {
             Self::SageMakerStudio(kind) => {
                 sagemaker_studio::actual_configuration(ctx, region, kind, resource).await?
             }
+            // `DescribeImage` answers the create's own members, which the arm reads back into
+            // the property vocabulary the declaration states them in
+            // ([`sagemaker_image::actual_configuration`]).
+            Self::SageMakerImage => {
+                sagemaker_image::actual_configuration(ctx, region, resource).await?
+            }
         };
         Ok(ActualConfiguration::read(reported))
     }
@@ -2678,6 +2715,8 @@ impl Owner {
             Self::S3FilesResource(_) => message.to_string(),
             // And so do Amazon SageMaker AI's three Studio providers.
             Self::SageMakerStudio(_) => message.to_string(),
+            // And so does that service's custom-image provider.
+            Self::SageMakerImage => message.to_string(),
         }
     }
 
@@ -3108,6 +3147,10 @@ pub(in crate::state) enum Owner {
     /// in one. Which of them it is travels with the owner, so the algorithm resolves the type
     /// once.
     SageMakerStudio(sagemaker_studio::Kind),
+    /// `AWS::SageMaker::Image`, whose arms are [`sagemaker_image`]'s: the custom image that same
+    /// control plane builds under the role the declaration names, which every later call about
+    /// the image resolves by the name inside the ARN the stack publishes.
+    SageMakerImage,
     /// One of the three `AWS::EFS::*` types [`efs_resources`] creates in Amazon EFS: the file
     /// system, an access point of one, and the mount target a VPC's subnet reaches it through.
     /// Which of them it is travels with the owner, so the algorithm resolves the type once.
@@ -3292,6 +3335,9 @@ pub(in crate::state) fn owner_for(resource_type: &str) -> Option<Owner> {
     }
     if let Some(kind) = sagemaker_studio::kind_of(resource_type) {
         return Some(Owner::SageMakerStudio(kind));
+    }
+    if resource_type == sagemaker_image::SAGEMAKER_IMAGE {
+        return Some(Owner::SageMakerImage);
     }
     if resource_type == rum_app_monitor::RUM_APP_MONITOR {
         return Some(Owner::RumAppMonitor);

@@ -81,7 +81,7 @@ pub(super) fn clause(path: &str, requirement: &str) -> String {
 /// [`super`] has no wording for — the window this family's model declares at that member,
 /// through the reading both window forms share ([`super::windows::requirement`]).
 pub(super) fn requirement(path: &str, kind: &ViolationKind) -> Option<String> {
-    windows::requirement(WINDOWS.at(path), kind)
+    windows::requirement(path, WINDOWS.at(path), kind)
 }
 
 /// Every bounded member of the shapes a [`FAMILIES`] operation's input reaches, under the

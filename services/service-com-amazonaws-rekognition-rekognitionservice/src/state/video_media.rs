@@ -23,9 +23,11 @@
 //!    pictures before it, exactly as the media itself was coded.
 //! 3. **What a frame carries** — the frames the analysis SAMPLES ([`FRAME_SAMPLE_INTERVAL`])
 //!    are measured by the same detectors this service runs over a still image: the labels of
-//!    the entities in them ([`super::label_detection::labels_in_decoded_frame`]) and the faces
-//!    located in them ([`super::face_detection::measured_faces_in_decoded_image`]). A label or
-//!    a face reported for a frame of a video is therefore the one that frame would be reported
+//!    the entities in them ([`super::label_detection::labels_in_decoded_frame`]), the faces
+//!    located in them ([`super::face_detection::measured_faces_in_decoded_image`]) and the words
+//!    and lines of text read off them ([`super::text_detection::text_in_decoded_frame`]). A
+//!    label, a face or a word reported for a frame of a video is therefore the one that frame
+//!    would be reported
 //!    with as an image, and a measured face is kept with the appearance of its own pixels, so
 //!    an analysis that resolves a face against an identity this service holds resolves the face
 //!    that was measured. An analysis of the video's own SEGMENTS measures how each sampled frame is
@@ -35,7 +37,8 @@
 //!    `Timestamp` is.
 //!
 //! Each analysis asks for the measurement its own results ARE ([`Measurement`]): a label
-//! analysis for the labels, a face analysis for the faces, a segment analysis for how the
+//! analysis for the labels, a face analysis for the faces, a text analysis for the text, a
+//! segment analysis for how the
 //! frames are lit, and an analysis whose detections would be a trained classifier's judgement
 //! for none of them, since no such classifier runs in this process — that one measures the
 //! media's properties and reports no detection nothing measured.
@@ -62,7 +65,9 @@ use std::time::{Duration, Instant};
 use ::openh264::formats::YUVSource;
 use ::service_common::h264_mp4;
 
-use crate::ops::types::{GeneralLabelsSettings, Label, VideoMetadata};
+use crate::ops::types::{
+    DetectionFilter, GeneralLabelsSettings, Label, RegionOfInterest, TextDetection, VideoMetadata,
+};
 
 /// The most frames one analysis measures labels in.
 ///
@@ -153,6 +158,15 @@ pub enum Measurement {
     /// video measures — the one that reports the faces themselves, and the one that resolves
     /// each of them against an identity this service holds.
     Faces,
+    /// The media's properties and the TEXT its sampled frames carry, read off each frame's own
+    /// pixels and narrowed the way the start asked for it — `Filters.WordFilter` ("a word's
+    /// height, width and minimum confidence") and `Filters.RegionsOfInterest`.
+    Text {
+        /// `Filters.WordFilter`, when the start stated one.
+        word_filter: Option<DetectionFilter>,
+        /// `Filters.RegionsOfInterest`, when the start stated any region.
+        regions: Option<Vec<RegionOfInterest>>,
+    },
     /// The media's properties and how each of its sampled frames is LIT, which is what a
     /// segment analysis reads its shots and its black stretches off
     /// ([`super::video_segments`]).
@@ -177,6 +191,7 @@ impl Measurement {
             timestamp_millis: at,
             labels: Vec::new(),
             faces: Vec::new(),
+            text: Vec::new(),
             appearance: None,
         };
         match self {
@@ -195,6 +210,21 @@ impl Measurement {
             }
             Self::Faces => {
                 measured.faces = super::face_detection::measured_faces_in_decoded_image(frame);
+            }
+            Self::Text {
+                word_filter,
+                regions,
+            } => {
+                // The words and lines read off THIS frame's own pixels, by the same reader
+                // `DetectText` reads a submitted image with, so a word reported for a frame of a
+                // video and a word reported for a still image are the same reading. A frame this
+                // process could not read to the end carries no detection rather than one
+                // nothing measured.
+                measured.text = super::text_detection::detections(
+                    &super::text_detection::text_in_decoded_frame(frame).unwrap_or_default(),
+                    word_filter.as_ref(),
+                    regions.as_deref(),
+                );
             }
             Self::Segments {
                 max_pixel_threshold,
@@ -233,6 +263,9 @@ pub struct MeasuredFrame {
     /// by, which is how a face of a frame is resolved against an identity this service holds.
     /// Empty for an analysis that measures something else off a frame.
     pub faces: Vec<super::face_detection::MeasuredFace>,
+    /// The words and lines of text read off this frame, as `DetectText` reports them for a
+    /// still image. Empty for an analysis that measures something else off a frame.
+    pub text: Vec<TextDetection>,
     /// How this frame is LIT, for the analysis that reads a video's segments off its pictures.
     /// `None` for an analysis that measures something else off a frame.
     pub appearance: Option<super::video_segments::FrameAppearance>,

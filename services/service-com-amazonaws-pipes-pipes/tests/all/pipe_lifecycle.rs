@@ -1102,7 +1102,9 @@ fn record_timestamps(case: &str, operation: &str, record: &Value) -> (i64, i64) 
 ///
 /// The CONDITION is polled — the pipe is looked at again until it holds — rather than a span
 /// being waited out, and the deadline it is given is far longer than the move needs.
-async fn resting(router: &MultiServiceRouter, name: &str) -> Reply {
+/// `pub(crate)` so every suite that has to wait for a write to land reaches the SAME poll
+/// loop rather than copying it.
+pub(crate) async fn resting(router: &MultiServiceRouter, name: &str) -> Reply {
     let deadline = std::time::Instant::now() + MOVE_BUDGET;
     loop {
         let read = describe(router, name).await;

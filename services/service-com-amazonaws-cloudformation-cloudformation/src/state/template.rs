@@ -3838,6 +3838,9 @@ pub const IMPLEMENTED_RESOURCE_TYPES: &[&str] = &[
     crate::state::provisioner::sagemaker_resources::SAGEMAKER_MODEL,
     crate::state::provisioner::sagemaker_resources::SAGEMAKER_NOTEBOOK_INSTANCE,
     crate::state::provisioner::sagemaker_resources::SAGEMAKER_NOTEBOOK_INSTANCE_LIFECYCLE_CONFIG,
+    // The custom image that same control plane builds, publishing the ARN its own create
+    // answered with — which is also what its `Ref` returns.
+    crate::state::provisioning::sagemaker_image::SAGEMAKER_IMAGE,
     SCHEDULER_SCHEDULE,
     SCHEDULER_SCHEDULE_GROUP,
     SNS_TOPIC,

@@ -200,14 +200,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the same request by. An update is addressed at ONE queue, so the token is scoped
         // to the queue rather than to its farm: the same token spent on two queues of one
         // farm is two updates, and a later retry of either is still recognized as the retry
-        // it is.
+        // it is. A token identifies one REQUEST, so the parameters it was spent on are
+        // remembered beside it (`crate::state::request_fingerprint`): only a call repeating
+        // them is that retry, and the same token carrying any other parameter is refused
+        // instead of applying a second, different update.
         let token = input
             .client_token
             .as_deref()
             .map(|token| crate::state::idempotency_key(Self::NAME, &input.queue_id, token));
-        let remembered = token
+        let fingerprint = crate::state::request_fingerprint(&UpdateQueueInput {
+            client_token: None,
+            ..input.clone()
+        });
+        let replay = token
             .as_deref()
-            .and_then(|key| store.remembered_resource(key).map(str::to_string));
+            .map(|key| store.remembered_request(key, &fingerprint));
 
         // A queue is reached only through its own farm, so each missing level of the path
         // is a 404 naming that level and nothing is written.
@@ -227,9 +234,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // A retry of an update already applied to this very queue answers as that update
         // did and writes nothing again, so the queue keeps the `updatedAt` of the call the
-        // caller actually made.
-        if remembered.as_deref() == Some(input.queue_id.as_str()) {
-            return Ok(UpdateQueueOutput {});
+        // caller actually made; the same token carrying other parameters is no retry and is
+        // refused with the queue left exactly as it was.
+        match replay {
+            Some(crate::state::TokenReplay::SameRequest(ref queue_id))
+                if queue_id == &input.queue_id =>
+            {
+                return Ok(UpdateQueueOutput {});
+            }
+            Some(crate::state::TokenReplay::OtherRequest) => {
+                return Err(UpdateQueueErrorModeled::ValidationException(
+                    crate::state::client_token_reused(
+                        Self::NAME,
+                        input.client_token.as_deref().unwrap_or_default(),
+                    ),
+                )
+                .into());
+            }
+            _ => {}
         }
 
         // A patch changes what the queue's list members HOLD, so the list each one would be
@@ -368,7 +390,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         queue.updated_by = Some(updated_by);
 
         if let Some(key) = token {
-            store.remember_resource(key, &input.queue_id);
+            store.remember_request(key, &input.queue_id, &fingerprint);
         }
 
         Ok(UpdateQueueOutput {})

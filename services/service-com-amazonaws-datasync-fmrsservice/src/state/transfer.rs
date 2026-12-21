@@ -101,6 +101,19 @@ const VERIFICATION_ERROR_DETAIL: &str =
      files with mismatches in CloudWatch logs, provide a log group when creating or editing a \
      task.";
 
+/// The `ErrorCode` an execution reports when the transfer itself hit errors on part of
+/// what it was asked to move and the verification that followed found nothing else wrong:
+/// the same partial-failure class as [`VERIFICATION_ERROR_CODE`] over the other outcome
+/// of the verify step.
+const PARTIAL_TRANSFER_ERROR_CODE: &str = "CompleteWithErrorNoLogsWithNoVerificationError";
+
+/// That error's `ErrorDetail`: the run finished, some of its work failed, and WHICH files
+/// failed is in a task log this task publishes none of.
+const PARTIAL_TRANSFER_ERROR_DETAIL: &str =
+    "Transfer and verification completed. There were some errors in your task execution. To \
+     see a list of affected files in CloudWatch logs, provide a log group when creating or \
+     editing a task.";
+
 /// The `TransferMode` that copies everything without comparing the two sides.
 const TRANSFER_MODE_ALL: &str = "ALL";
 
@@ -282,6 +295,11 @@ pub struct S3Endpoint {
     pub prefix: String,
     /// `S3Config.BucketAccessRoleArn`: the role DataSync acts under here.
     pub role_arn: String,
+    /// `S3StorageClass`: the class the objects a transfer writes HERE are stored under,
+    /// "the storage class that you want your objects to use when Amazon S3 is a transfer
+    /// destination" (`CreateLocationS3$S3StorageClass`). It says nothing about reading a
+    /// location, so it is read only off the destination side.
+    pub storage_class: String,
 }
 
 /// One phase of one execution that is due to run, with everything its work needs read
@@ -312,6 +330,9 @@ pub struct PhaseOutcome {
     error_code: Option<String>,
     error_detail: Option<String>,
     counters: ExecutionCounters,
+    /// Whether a failure here ENDS the run, leaving the phases after it unrun. See
+    /// [`ExecutionProgress::halted_phase`](super::ExecutionProgress::halted_phase).
+    halts: bool,
 }
 
 impl PhaseOutcome {
@@ -322,17 +343,36 @@ impl PhaseOutcome {
             error_code: None,
             error_detail: None,
             counters,
+            halts: false,
         }
     }
 
-    /// The phase failed, which ends the execution: the code and detail are what
-    /// `Result.ErrorCode`/`Result.ErrorDetail` then report.
+    /// The phase could not do its work, which ends the execution: the code and detail are
+    /// what `Result.ErrorCode`/`Result.ErrorDetail` then report.
     fn failed(counters: ExecutionCounters, error_code: &str, error_detail: String) -> Self {
         Self {
             status: PhaseStatus::Error,
             error_code: Some(error_code.to_string()),
             error_detail: Some(error_detail),
             counters,
+            halts: true,
+        }
+    }
+
+    /// The phase did its work and part of that work failed: the phase reports `ERROR` and
+    /// the run goes ON — the phases after it run over what succeeded, and the run as a
+    /// whole ends in `ERROR` because a phase of it failed.
+    fn completed_with_errors(
+        counters: ExecutionCounters,
+        error_code: &str,
+        error_detail: &str,
+    ) -> Self {
+        Self {
+            status: PhaseStatus::Error,
+            error_code: Some(error_code.to_string()),
+            error_detail: Some(error_detail.to_string()),
+            counters,
+            halts: false,
         }
     }
 }
@@ -350,7 +390,7 @@ impl ComAmazonawsDatasyncFmrsserviceState {
             // A run a caller asked to stop does no more work: the phases it had not
             // reached when the stop was recorded never run.
             execution.cancellation.is_none()
-                && execution.progress.failed_phase().is_none()
+                && execution.progress.halted_phase.is_none()
                 && execution.progress.settled() < execution.phases_due(now)
         })?;
         let task = self.tasks.get(&execution.task_arn);
@@ -385,6 +425,9 @@ impl ComAmazonawsDatasyncFmrsserviceState {
         if outcome.status == PhaseStatus::Error {
             execution.progress.error_code = outcome.error_code;
             execution.progress.error_detail = outcome.error_detail;
+            if outcome.halts {
+                execution.progress.halted_phase = Some(due.phase);
+            }
         }
     }
 
@@ -406,6 +449,7 @@ impl ComAmazonawsDatasyncFmrsserviceState {
                 format!("{prefix}/")
             },
             role_arn: config.s3_config.bucket_access_role_arn.clone(),
+            storage_class: config.storage_class.clone(),
         })
     }
 }
@@ -517,6 +561,12 @@ async fn prepare(callback: &EmbeddedEmulator, due: &DuePhase) -> PhaseOutcome {
 /// one the destination already holds identically, or one the task's `OverwriteMode`
 /// protects — is counted as skipped and not written, and a task configured not to preserve
 /// deleted files deletes the destination objects its source no longer holds.
+///
+/// Each destination object is written in the storage class its LOCATION asks for
+/// ([`destination_storage_class`]). A source object the object store will not serve
+/// because of the class IT sits in is one the transfer could not move at all: those are
+/// the errors this phase reports ([`PARTIAL_TRANSFER_ERROR_CODE`]), with the rest of the
+/// work done and counted.
 async fn transfer(callback: &EmbeddedEmulator, due: &DuePhase) -> PhaseOutcome {
     let mut counters = due.counters;
     let (source, destination) = listings(callback, due).await;
@@ -535,13 +585,21 @@ async fn transfer(callback: &EmbeddedEmulator, due: &DuePhase) -> PhaseOutcome {
     let mut bytes_transferred = 0;
     let mut bytes_written = 0;
     let mut files_deleted = 0;
+    // The objects this pass was asked to move and could NOT, because the source side
+    // refused to serve them for the storage class they are in.
+    let mut unreadable = 0;
 
     let client = ::service_common::s3_client::s3_client(callback, &due.region);
     for object in &writable {
-        let Some(read) = source_object(&client, due, source_endpoint, object).await else {
+        let read = match source_object(&client, due, source_endpoint, object).await {
+            Ok(read) => read,
+            Err(SourceUnreadable::Archived) => {
+                unreadable += 1;
+                continue;
+            }
             // An object the source would not answer about is one this transfer did not
             // move, and nothing here reports bytes it did not move.
-            continue;
+            Err(SourceUnreadable::NoAnswer) => continue,
         };
         let SourceObject {
             body,
@@ -561,7 +619,8 @@ async fn transfer(callback: &EmbeddedEmulator, due: &DuePhase) -> PhaseOutcome {
         // The one request that moves the object: a WRITE of the bytes this transfer read,
         // stating in full the metadata it carries across — the content type and the user
         // metadata where the task preserves object metadata, the last-modified entry
-        // whatever it says, and the tag set only where the task preserves object tags.
+        // whatever it says, and the tag set only where the task preserves object tags —
+        // into the storage class the destination location asks its objects to use.
         let written = client
             .put_object()
             .bucket(&destination_endpoint.bucket)
@@ -570,6 +629,10 @@ async fn transfer(callback: &EmbeddedEmulator, due: &DuePhase) -> PhaseOutcome {
             .set_content_type(declared_content_type)
             .set_metadata(Some(metadata))
             .set_tagging(tagging_header(&tags))
+            .set_storage_class(
+                destination_storage_class(&destination_endpoint.storage_class, moved)
+                    .map(::aws_sdk_s3::types::StorageClass::from),
+            )
             .customize()
             // The transport would otherwise declare a media type of its own for the bytes
             // of any write carrying a payload, so a write that declares NONE has to send
@@ -620,6 +683,17 @@ async fn transfer(callback: &EmbeddedEmulator, due: &DuePhase) -> PhaseOutcome {
     counters.bytes_transferred = bytes_transferred;
     counters.bytes_written = bytes_written;
     counters.files_deleted = files_deleted;
+    // A file the source could not serve at all is a file this phase was asked to move and
+    // did not: the phase DID its work — everything readable moved and is counted — and
+    // reports the errors in it, which is what ends the run in failure once the phases after
+    // it have run over what did move.
+    if unreadable > 0 {
+        return PhaseOutcome::completed_with_errors(
+            counters,
+            PARTIAL_TRANSFER_ERROR_CODE,
+            PARTIAL_TRANSFER_ERROR_DETAIL,
+        );
+    }
     PhaseOutcome::succeeded(counters)
 }
 
@@ -757,19 +831,37 @@ struct SourceObject {
     tags: Vec<(String, String)>,
 }
 
-/// The source object at `object`, read off the source side, or `None` when the object
-/// store would not ANSWER about it.
+/// Why a source object the transfer was asked to move was not read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SourceUnreadable {
+    /// The object store refused to serve the object because of the storage class the
+    /// object is IN: its bytes are archived and no copy of them has been restored, so
+    /// there is nothing a transfer could read. That is a failure OF the transfer — the
+    /// object exists and was selected, and the run was asked to move it.
+    Archived,
+    /// The object store did not answer about the object at all. That establishes nothing
+    /// about it (the module docs state the rule), so nothing is written for it and no
+    /// counter reports it.
+    NoAnswer,
+}
+
+/// The `Code` the object store answers a read of an object whose storage class holds no
+/// copy a read can serve: "Before you can retrieve the object you must first restore a
+/// copy using RestoreObject. Otherwise, this operation returns an InvalidObjectState
+/// error" (Amazon S3's `GetObject`). It is the owning store that decides this, so it is
+/// read off its answer rather than guessed from a class name here.
+const ARCHIVED_OBJECT_CODE: &str = "InvalidObjectState";
+
+/// The source object at `object`, read off the source side, or why it could not be read.
 ///
-/// Such an object is one this transfer does not move: what the store did not answer
-/// establishes nothing about the object, so nothing is written for it and no counter
-/// reports it (the module docs state the rule). ONE read carries the bytes and the metadata
-/// the destination write needs, since a read of an object reports both.
+/// ONE read carries the bytes and the metadata the destination write needs, since a read
+/// of an object reports both.
 async fn source_object(
     client: &::aws_sdk_s3::Client,
     due: &DuePhase,
     endpoint: &S3Endpoint,
     object: &ListedObject,
-) -> Option<SourceObject> {
+) -> Result<SourceObject, SourceUnreadable> {
     let read = client
         .get_object()
         .bucket(&endpoint.bucket)
@@ -779,12 +871,19 @@ async fn source_object(
     let read = match read {
         Ok(read) => read,
         Err(error) => {
+            let archived = ::aws_sdk_s3::error::ProvideErrorMetadata::code(&error)
+                == Some(ARCHIVED_OBJECT_CODE);
             ::tracing::debug!(
                 error = ?error,
                 key = %object.key,
+                archived,
                 "a transfer could not read a source object"
             );
-            return None;
+            return Err(if archived {
+                SourceUnreadable::Archived
+            } else {
+                SourceUnreadable::NoAnswer
+            });
         }
     };
     let content_type = read.content_type().map(ToString::to_string);
@@ -808,14 +907,16 @@ async fn source_object(
                 key = %object.key,
                 "a transfer could not read a source object's bytes"
             );
-            return None;
+            return Err(SourceUnreadable::NoAnswer);
         }
     };
     let tags = match preserves_object_tags(due) {
-        true => source_tags(client, endpoint, object).await?,
+        true => source_tags(client, endpoint, object)
+            .await
+            .ok_or(SourceUnreadable::NoAnswer)?,
         false => Vec::new(),
     };
-    Some(SourceObject {
+    Ok(SourceObject {
         body,
         content_type,
         user_metadata,
@@ -911,6 +1012,61 @@ fn destination_metadata(
             .or_insert(last_modified);
     }
     metadata
+}
+
+/// The per-object minimum billable size the Amazon S3 storage classes that charge one
+/// apply: 128 KB.
+///
+/// An object smaller than this costs the same in such a class as an object of this size,
+/// so a transfer gains nothing by storing it there — which is why DataSync keeps the
+/// objects below the minimum in S3 Standard whatever class its destination location asks
+/// for ("Storage class considerations with Amazon S3 transfers", the page
+/// `CreateLocationS3$S3StorageClass` cites for exactly this).
+const MINIMUM_CHARGED_OBJECT_SIZE: i64 = 128 * 1024;
+
+/// The Amazon S3 storage class a write that names NONE leaves the object in, and so the
+/// one this module names no class for.
+const STANDARD_STORAGE_CLASS: &str = "STANDARD";
+
+/// Every value of the modelled `S3StorageClass`
+/// ([`crate::ops::types::S3_STORAGE_CLASS_VALUES`]), with the Amazon S3 `StorageClass` a
+/// write names it by and whether that class charges the per-object minimum above.
+///
+/// The two catalogs spell one class differently — DataSync's Glacier Instant Retrieval is
+/// Amazon S3's `GLACIER_IR` — so the write names the class by the value the object store's
+/// own enum publishes rather than by the one a location was created with. The classes
+/// charging the minimum are the infrequent-access and archive ones; S3 Standard charges no
+/// minimum because it IS the floor, Intelligent-Tiering charges none, and Outposts storage
+/// is billed by the Outpost's own capacity.
+const DESTINATION_STORAGE_CLASSES: &[(&str, &str, bool)] = &[
+    ("STANDARD", STANDARD_STORAGE_CLASS, false),
+    ("STANDARD_IA", "STANDARD_IA", true),
+    ("ONEZONE_IA", "ONEZONE_IA", true),
+    ("INTELLIGENT_TIERING", "INTELLIGENT_TIERING", false),
+    ("GLACIER", "GLACIER", true),
+    ("DEEP_ARCHIVE", "DEEP_ARCHIVE", true),
+    ("OUTPOSTS", "OUTPOSTS", false),
+    ("GLACIER_INSTANT_RETRIEVAL", "GLACIER_IR", true),
+];
+
+/// The Amazon S3 storage class a destination write of `size` bytes NAMES for a location
+/// whose `S3StorageClass` is `location_class`, or `None` for a write that names none.
+///
+/// The location's class is what its objects are stored under — "the storage class that you
+/// want your objects to use when Amazon S3 is a transfer destination"
+/// (`CreateLocationS3$S3StorageClass`) — except that an object under
+/// [`MINIMUM_CHARGED_OBJECT_SIZE`] stays in S3 Standard where the class charges that
+/// minimum. S3 Standard itself, and a class this catalog does not publish, are written as a
+/// write naming no class at all, which leaves the object in the destination bucket's own
+/// default.
+fn destination_storage_class(location_class: &str, size: i64) -> Option<&'static str> {
+    let (_, s3_class, charges_minimum) = DESTINATION_STORAGE_CLASSES
+        .iter()
+        .find(|(value, _, _)| *value == location_class)?;
+    if *charges_minimum && size < MINIMUM_CHARGED_OBJECT_SIZE {
+        return None;
+    }
+    (*s3_class != STANDARD_STORAGE_CLASS).then_some(*s3_class)
 }
 
 /// The modification time `at` as the destination object's [`LAST_MODIFIED_METADATA_KEY`]

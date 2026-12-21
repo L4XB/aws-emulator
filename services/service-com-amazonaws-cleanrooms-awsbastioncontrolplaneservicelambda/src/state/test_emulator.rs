@@ -11,7 +11,11 @@
 //! Entity Resolution is mounted BESIDE Clean Rooms on the one shared engine, because an ID
 //! namespace association references a namespace that service owns: the reference a create
 //! resolves has to be answerable by the service that holds it, and a test that seeded a copy
-//! of that namespace here would prove nothing about the reference resolving.
+//! of that namespace here would prove nothing about the reference resolving. Amazon S3 and
+//! the Glue Data Catalog are mounted for the same reason: the artifacts an analysis template
+//! points at are OBJECTS of that store and the columns behind a configured table are a
+//! CATALOG table's, so a test stages each with that service's own write
+//! ([`Emulator::s3`], [`Emulator::glue`]) rather than reaching into its state.
 
 use std::sync::Arc;
 
@@ -26,6 +30,12 @@ pub(crate) const CLEANROOMS: &str = "cleanrooms";
 
 /// The SigV4 signing name Entity Resolution claims its requests by.
 pub(crate) const ENTITY_RESOLUTION: &str = "entityresolution";
+
+/// The SigV4 signing name Amazon S3 claims its requests by.
+pub(crate) const S3: &str = "s3";
+
+/// The SigV4 signing name the Glue Data Catalog claims its requests by.
+pub(crate) const GLUE: &str = "glue";
 
 /// One emulator: the single shared engine behind the router, as the production router
 /// builds it.
@@ -47,6 +57,12 @@ impl Emulator {
             ::service_com_amazonaws_entityresolution_awsveniceservice::EmulatedService::new(
                 Arc::clone(&engine),
             ),
+        );
+        router.register_service(
+            ::service_com_amazonaws_s3_amazons3::EmulatedService::new(Arc::clone(&engine)),
+        );
+        router.register_service(
+            ::service_com_amazonaws_glue_awsglue::EmulatedService::new(Arc::clone(&engine)),
         );
         Self { router, engine }
     }
@@ -121,6 +137,60 @@ impl Emulator {
         body: Option<Value>,
     ) -> (u16, Value) {
         self.call(ENTITY_RESOLUTION, method, path, body).await
+    }
+
+    /// One raw request to the emulator's Amazon S3 front door: path-style, so the bucket and
+    /// the key live in the URI and the body is the payload the store keeps.
+    pub(crate) async fn s3(&self, method: &str, path: &str, body: &[u8]) -> (u16, Vec<u8>) {
+        let host = format!("{S3}.{REGION}.amazonaws.com");
+        let request = ::http::Request::builder()
+            .method(method)
+            .uri(format!("https://{host}{path}"))
+            .header("host", host)
+            .header(
+                "authorization",
+                format!(
+                    "AWS4-HMAC-SHA256 Credential=AKIDTESTCLEANROOM/20260101/{REGION}/{S3}/\
+                     aws4_request, SignedHeaders=host, \
+                     Signature=0000000000000000000000000000000000000000000000000000000000000000"
+                ),
+            )
+            .body(::bytes::Bytes::copy_from_slice(body))
+            .expect("build request");
+        let response = self.router.dispatch(request).await;
+        let status = response.status().as_u16();
+        (status, response.into_body().to_vec())
+    }
+
+    /// One Glue Data Catalog call (`awsJson1_1` under the target prefix `AWSGlue`), as its
+    /// status and JSON body.
+    pub(crate) async fn glue(&self, operation: &str, body: Value) -> (u16, Value) {
+        let host = format!("{GLUE}.{REGION}.amazonaws.com");
+        let request = ::http::Request::builder()
+            .method("POST")
+            .uri(format!("https://{host}/"))
+            .header("host", host)
+            .header("content-type", "application/x-amz-json-1.1")
+            .header("x-amz-target", format!("AWSGlue.{operation}"))
+            .header(
+                "authorization",
+                format!(
+                    "AWS4-HMAC-SHA256 Credential=AKIDTESTCLEANROOM/20260101/{REGION}/{GLUE}/\
+                     aws4_request, SignedHeaders=host, \
+                     Signature=0000000000000000000000000000000000000000000000000000000000000000"
+                ),
+            )
+            .body(::bytes::Bytes::from(body.to_string()))
+            .expect("build request");
+        let response = self.router.dispatch(request).await;
+        let status = response.status().as_u16();
+        let body = response.into_body();
+        let json = if body.is_empty() {
+            Value::Null
+        } else {
+            serde_json::from_slice(&body).unwrap_or(Value::Null)
+        };
+        (status, json)
     }
 }
 

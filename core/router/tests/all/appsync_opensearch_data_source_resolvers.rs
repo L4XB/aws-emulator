@@ -37,8 +37,6 @@ use std::time::{Duration, Instant};
 use bytes::Bytes;
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpStream;
 
 /// The Region every call here is made in.
 const REGION: &str = "us-east-1";
@@ -78,9 +76,6 @@ const GRAPHQL_PATH: &str = "/graphql";
 /// transition.
 const BUDGET: Duration = Duration::from_secs(120);
 const LOOK_AGAIN: Duration = Duration::from_millis(50);
-
-/// How long a case waits for one answer from the API's own socket.
-const ANSWER_DEADLINE: Duration = Duration::from_secs(30);
 
 /// The class AppSync reports a request object its data source cannot act on under, when the half
 /// that produced it is a mapping template.
@@ -421,51 +416,19 @@ async fn create_resolver(router: &MultiServiceRouter, api_id: &str, row: &Row) {
 
 /// POST one GraphQL document to the URL the API PUBLISHED, as a client does: the host, the port
 /// and the path all come from `uris.GRAPHQL` rather than from anything this suite knows.
+///
+/// The socket client itself is this target's ONE reading of how a client reaches a published
+/// GraphQL endpoint
+/// ([`crate::appsync_lambda_data_source_and_authorizer::post_published_uri`]), rather than a copy
+/// of it per suite.
 async fn post_published(case: &str, api: &Api, body: &Value) -> (u16, Value) {
-    let authority = api
-        .graphql_uri
-        .split("://")
-        .nth(1)
-        .and_then(|rest| rest.split('/').next())
-        .unwrap_or_else(|| panic!("case {case:?}: {:?} must name an authority", api.graphql_uri))
-        .to_string();
-    let port: u16 = authority
-        .rsplit_once(':')
-        .and_then(|(_, port)| port.parse().ok())
-        .unwrap_or_else(|| panic!("case {case:?}: {authority:?} must name a port"));
-    let mut stream = tokio::time::timeout(ANSWER_DEADLINE, TcpStream::connect(("127.0.0.1", port)))
-        .await
-        .unwrap_or_else(|_| panic!("case {case:?}: {authority:?} must accept a connection"))
-        .unwrap_or_else(|error| {
-            panic!("case {case:?}: {authority:?} must accept a connection, got {error}")
-        });
-    let payload = body.to_string();
-    let request = format!(
-        "POST {GRAPHQL_PATH} HTTP/1.1\r\nhost: {authority}\r\ncontent-type: application/json\r\n\
-         authorization: {}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{payload}",
-        authorization(AMBIENT_KEY, "appsync"),
-        payload.len()
-    );
-    stream
-        .write_all(request.as_bytes())
-        .await
-        .unwrap_or_else(|error| panic!("case {case:?}: the request must be written: {error}"));
-    let mut answered = Vec::new();
-    tokio::time::timeout(ANSWER_DEADLINE, stream.read_to_end(&mut answered))
-        .await
-        .unwrap_or_else(|_| panic!("case {case:?}: the endpoint must answer"))
-        .unwrap_or_else(|error| panic!("case {case:?}: the endpoint must answer: {error}"));
-    let text = String::from_utf8_lossy(&answered).to_string();
-    let (head, payload) = text
-        .split_once("\r\n\r\n")
-        .unwrap_or_else(|| panic!("case {case:?}: expected an HTTP response, got {text:?}"));
-    let status: u16 = head
-        .split_whitespace()
-        .nth(1)
-        .and_then(|code| code.parse().ok())
-        .unwrap_or_else(|| panic!("case {case:?}: expected a status line, got {head:?}"));
-    let body: Value = serde_json::from_str(payload.trim()).unwrap_or(Value::Null);
-    (status, body)
+    crate::appsync_lambda_data_source_and_authorizer::post_published_uri(
+        case,
+        &api.graphql_uri,
+        body,
+        &[("authorization", authorization(AMBIENT_KEY, "appsync"))],
+    )
+    .await
 }
 
 /// What a row expects of its field: the answer the domain produced, or the refusal the request

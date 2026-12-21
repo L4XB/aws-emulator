@@ -20,8 +20,11 @@
 //!   resource carries no policy" is a reportable state of a resource that WAS found, and
 //!   the member is the only thing this operation reports, so a caller reading, diffing or
 //!   backing a policy up always gets a document to compare against;
-//! * an ARN naming no resource of this account is 404 `ResourceNotFoundException`, with
-//!   the sentence the model writes for that error ([`NO_SUCH_RESOURCE`]).
+//! * an ARN naming no resource of this account is 404 `ResourceNotFoundException`, worded
+//!   for the resource FAMILY the ARN named — a guardrail ARN resolving to nothing answers the
+//!   guardrail's own fixed sentence, as every operation addressing a guardrail does — and
+//!   otherwise with the sentence the model writes for that error
+//!   ([`crate::state::policy_resource_not_found_message`]).
 //!
 //! ## Shape of an operation
 //!
@@ -125,15 +128,6 @@ impl From<GetResourcePolicyErrorModeled> for GetResourcePolicyError {
     }
 }
 
-/// What this operation's 404 states for an ARN naming no resource of this account: the
-/// sentence the MODEL writes for `ResourceNotFoundException`
-/// (`smithy_query(query="doc",shape="ResourceNotFoundException")`), word for word. Fixed
-/// text with no variable part — the error names the ARN class, and the ARN the request
-/// carried is already the one the caller sent.
-const NO_SUCH_RESOURCE: &str = "The specified resource Amazon Resource Name (ARN) was not \
-                                found. Check the Amazon Resource Name (ARN) and try your \
-                                request again.";
-
 /// What this operation reports for a resource that holds no policy: the EMPTY policy
 /// document — a JSON object with no statements, which is what "no policy is attached"
 /// reads as in the document form the member carries.
@@ -202,7 +196,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         {
             return Err(GetResourcePolicyErrorModeled::ResourceNotFoundException(
                 ResourceNotFoundException {
-                    message: Some(NO_SUCH_RESOURCE.to_string()),
+                    message: Some(crate::state::policy_resource_not_found_message(
+                        &input.resource_arn,
+                    )),
                 },
             )
             .into());

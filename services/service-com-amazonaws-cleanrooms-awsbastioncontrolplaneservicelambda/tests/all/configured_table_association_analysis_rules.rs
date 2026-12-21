@@ -1387,3 +1387,114 @@ async fn an_update_of_a_triple_holding_no_rule_is_not_found() {
         "expected ValidationException for the mismatched policy member, got {response}"
     );
 }
+
+/// The resources an `allowedAdditionalAnalyses` entry names, spanning the forms the model's
+/// `AdditionalAnalysesResourceArn` pattern admits: a Clean Rooms configured-audience-model
+/// association of the membership, and a Clean Rooms ML configured-model-algorithm
+/// association — a different service namespace (`cleanrooms-ml`) and a hyphenated resource
+/// type — each named with the wildcard an entry may carry and in full.
+///
+/// Source: model member `ConfiguredTableAssociationAnalysisRuleList$allowedAdditionalAnalyses`
+/// -> `AdditionalAnalysesResourceArn`, whose pattern is the alternation of exactly those two
+/// resource paths.
+fn additional_analysis_forms(membership_id: &str) -> Vec<(&'static str, String)> {
+    let account = account_id();
+    vec![
+        (
+            "every configured-audience-model association of the membership",
+            additional_analysis_arn(membership_id, "*"),
+        ),
+        (
+            "one configured-audience-model association",
+            additional_analysis_arn(membership_id, ABSENT_UUID),
+        ),
+        (
+            "every Clean Rooms ML configured-model-algorithm association of the membership",
+            format!(
+                "arn:aws:cleanrooms-ml:{REGION}:{account}:membership/{membership_id}\
+                 /configured-model-algorithm-association/*"
+            ),
+        ),
+        (
+            "one Clean Rooms ML configured-model-algorithm association",
+            format!(
+                "arn:aws:cleanrooms-ml:{REGION}:{account}:membership/{membership_id}\
+                 /configured-model-algorithm-association/{ABSENT_UUID}"
+            ),
+        ),
+    ]
+}
+
+/// RULE: the policy of a configured table association's analysis rule is a value the CALLER
+/// writes — "the list of collaboration members who are allowed to receive results of
+/// queries run with this configured table" and the additional analyses those queries may
+/// run — so every read of the rule serves it exactly as it was written: the receivers it
+/// names, and the resources its additional-analyses entries name in whatever service
+/// namespace and resource spelling they were written in, neither dropped nor re-derived
+/// from anything this service mints.
+///
+/// The rows differ along what the rule generalises over: how many members may receive
+/// results (the caller's own account, another account, both), and which resource an
+/// additional-analyses entry names ([`additional_analysis_forms`] — two service namespaces,
+/// three resource types, wildcard and fully qualified). Each row is written through the
+/// create or the update and read back through `GetConfiguredTableAssociationAnalysisRule`.
+#[tokio::test]
+async fn an_association_analysis_rule_policy_is_served_exactly_as_it_was_written() {
+    let emulator = Emulator::new();
+    let held = association(&emulator, "verbatim-policy").await;
+    let membership_id = held.membership_id.as_str();
+    let mine = account_id();
+
+    // (the receivers the policy names, the additional analyses it allows).
+    let receivers: [Option<Vec<&str>>; 4] = [
+        None,
+        Some(vec![mine]),
+        Some(vec![OTHER_RESULT_RECEIVER]),
+        Some(vec![mine, OTHER_RESULT_RECEIVER]),
+    ];
+    let forms = additional_analysis_forms(membership_id);
+
+    let mut written = 0usize;
+    for receiving in &receivers {
+        for (analyses_case, analysis) in &forms {
+            let case = format!("{analyses_case} for {receiving:?}");
+            let policy = association_policy(
+                "LIST",
+                receiving.as_deref(),
+                Some(::std::slice::from_ref(analysis)),
+            );
+            // The first write mints the rule; every later one replaces its policy.
+            let (status, answered) = if written == 0 {
+                emulator
+                    .create_association_analysis_rule(membership_id, &held.id, "LIST", policy.clone())
+                    .await
+            } else {
+                emulator
+                    .update_association_analysis_rule(membership_id, &held.id, "LIST", policy.clone())
+                    .await
+            };
+            written += 1;
+            assert_eq!(
+                status, 200,
+                "case {case:?}: expected the policy to be accepted, got {status} with {answered}"
+            );
+            assert_eq!(
+                answered["analysisRule"]["policy"], policy,
+                "case {case:?}: expected the written policy, got {answered}"
+            );
+
+            let (status, read) = emulator
+                .get_association_analysis_rule(membership_id, &held.id, "LIST")
+                .await;
+            assert_eq!(
+                status, 200,
+                "case {case:?}: expected GetConfiguredTableAssociationAnalysisRule 200, got \
+                 {status} with {read}"
+            );
+            assert_eq!(
+                read["analysisRule"]["policy"], policy,
+                "case {case:?}: expected the stored policy to be served as written, got {read}"
+            );
+        }
+    }
+}

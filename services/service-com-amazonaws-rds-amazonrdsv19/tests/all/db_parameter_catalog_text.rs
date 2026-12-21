@@ -64,8 +64,10 @@ type Row = (&'static str, &'static str, &'static str, &'static str);
 /// (`innodb_lock_wait_timeout`), a long multi-clause sentence
 /// (`innodb_compression_pad_pct_max`), and an entry whose published text is the sentence a
 /// neighbouring entry of the list also carries (`innodb_compression_level`, which the list
-/// describes with the padding-threshold sentence).
-const NAMED_ROWS: [Row; 12] = [
+/// describes with the padding-threshold sentence) — and an entry whose published text is not
+/// a summary of the setting at all but the GUIDANCE the engine distributes with it, three
+/// sentences long (`max_allowed_packet`).
+const NAMED_ROWS: [Row; 13] = [
     (
         "completion_type",
         "0-2",
@@ -149,6 +151,13 @@ const NAMED_ROWS: [Row; 12] = [
         "Defines the percentage of space on each B-tree page that is filled during a sorted \
          index build, with the remaining space reserved for future index growth.",
         "90",
+    ),
+    (
+        "max_allowed_packet",
+        "16777216-1073741824",
+        "This value by default is small, to catch large (possibly incorrect) packets. Must be \
+         increased if using large BLOB columns or long strings. As big as largest BLOB.",
+        "134217728",
     ),
 ];
 

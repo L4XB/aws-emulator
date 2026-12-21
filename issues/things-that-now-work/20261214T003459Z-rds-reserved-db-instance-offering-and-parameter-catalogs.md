@@ -16,6 +16,45 @@ Issue-Commit: c0386d625f40f04d286ba5ee312c889689880a89
 
 # rds: reserved-DB-instance offering and parameter catalogs are emulator-minted, and the engine-defaults page marker is dropped
 
+## Resolution
+
+Cause 4 is FIXED. A published parameter's `Description` is the ENGINE's own published
+documentation of the setting, carried verbatim — for the packet-size setting that is the guidance
+the engine distributes with it, three sentences on sizing a packet, not a one-line summary of what
+the variable is. The MySQL-compatible vocabulary now carries that text, so every door that reports
+a published record (`DescribeDBParameters`, `DescribeEngineDefaultParameters` and the cluster-level
+readers of the same table) reports it. The replay key
+`rds|DescribeDBParameters|…|Parameters.Parameter.Description` replays clean and that whole fixture
+now passes.
+
+Cause 3's `EngineDefaults.Marker` is FIXED, and by the catalogue rather than by the paginator: the
+paginator already handed a token back exactly while rows remained, and the filtered page was short
+because the published list carried the six character-set settings of the MySQL-compatible
+vocabulary and NONE of the three collation settings that pair with them. A character set is stored
+as one thing and ordered and compared by a collation OF that set, so a list that publishes a
+character-set setting publishes the collation setting beside it; the three are now published
+(`collation_connection`, `collation_database`, `collation_server`), each with the engine's own
+collation table as the values it admits — the same published table the character-set settings
+carry, one level down — the page fills, and the report hands back the same continuation token
+the recording carries. Two rows of that page still differ
+from the recording in a column the replay withholds; that is the `…EngineDefaults.Parameters.
+Parameter[*]` key, which this issue does not carry and which the open issues
+20261219T075126Z-rds-read-only-describe-catalogs-serve-emulator-authored.md (its causes 2, 3 and 8)
+and 20261216T232132Z-rds-read-only-reference-catalogs-serve-emulator-authored.md own.
+
+Causes 1 and 2 are DECLINED, on the grounds the same key was declined on before
+(20261209T113110Z-rds-catalog-and-parameter-read-paths-serve-synthetic-data.md,
+20261205T211429Z-rds-3-net-new-catalog-and-parameter-read.md): the model fixes the SHAPE of
+`ReservedDBInstancesOffering`'s members and states no values; AWS's reserved-instance price list is
+published outside this API and moves by Region and by date, and each recorded
+`ReservedDBInstancesOfferingId` is a service-minted UUID no rule produces, so the only way to carry
+the recorded ids and prices is to write one run's values into the handler. The catalogue is instead
+held to being reference data derived once, with stable ids that resolve back to their own row, over
+both published terms (`31536000` and `94608000`) crossed with all three `OfferingType` values and
+both deployment shapes, with the `Duration` filter selecting on the row's own term — so cause 2's
+"publishes no 3-year term" reading is a positional artifact of the recorded order; the term is
+published and the filter selects it.
+
 > _Note: this issue was identified against the code base at commit `c0386d625f40f04d286ba5ee312c889689880a89`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
 
 ## Operation

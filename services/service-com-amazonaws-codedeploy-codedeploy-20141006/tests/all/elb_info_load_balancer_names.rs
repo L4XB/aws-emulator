@@ -160,8 +160,12 @@ async fn an_entry_that_carries_no_load_balancer_name_is_refused_before_anything_
             false,
         ),
         (
+            // An empty list carries no entry to read, so this row states the option
+            // that needs no load balancer: a group that DOES route traffic behind
+            // one and names none at all is refused for naming none, which is
+            // `deployment_style_precondition`'s and the gate's own case.
             "a list with no entry to read",
-            json!({"deploymentType": "IN_PLACE", "deploymentOption": "WITH_TRAFFIC_CONTROL"}),
+            json!({"deploymentType": "IN_PLACE", "deploymentOption": "WITHOUT_TRAFFIC_CONTROL"}),
             json!({"elbInfoList": elbs(&[])}),
             false,
         ),

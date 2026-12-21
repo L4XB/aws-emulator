@@ -19,9 +19,9 @@ use service_com_amazonaws_resiliencehubv2_ngrhservicecore::state::TEST_NOT_FOUND
 
 use crate::test_configuration::{
     assert_refusal, call, create_policy, create_service_in, create_test, emulator, get_test,
-    list_tests, template_arn, test_of, AZ_RECOVERY_TEMPLATE, DEPENDENCY_VALIDATION_TEMPLATE,
-    MULTI_REGION_ISOLATION_TEMPLATE, MULTI_REGION_RECOVERY_TEMPLATE, REGION,
-    UNSTORED_SERVICE_ARN,
+    list_tests, required_parameters, template_arn, test_of, AZ_RECOVERY_TEMPLATE,
+    DEPENDENCY_VALIDATION_TEMPLATE, MULTI_REGION_ISOLATION_TEMPLATE,
+    MULTI_REGION_RECOVERY_TEMPLATE, REGION, UNSTORED_SERVICE_ARN,
 };
 
 /// The modelled route this suite drives beside the ones `test_configuration` names.
@@ -74,11 +74,9 @@ async fn configure(
 ) -> String {
     let arn = template_arn(router, template).await;
     let mut body = json!({"serviceArn": service_arn, "testTemplateArn": arn});
-    if template == DEPENDENCY_VALIDATION_TEMPLATE {
-        // The template declares `region` as a required parameter, so a create for it states
-        // one; the other templates in the catalog require none.
-        body["parameters"] = json!({"region": [REGION]});
-    }
+    // Each published template requires the parameters of the capability it validates, so the
+    // create states them (see `test_configuration::required_parameters`).
+    body["parameters"] = required_parameters(template);
     let (status, answered) = create_test(router, body).await;
     test_of(case, status, &answered)["testId"]
         .as_str()

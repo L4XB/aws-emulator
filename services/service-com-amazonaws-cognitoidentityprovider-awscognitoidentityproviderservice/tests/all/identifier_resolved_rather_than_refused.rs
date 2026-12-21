@@ -77,7 +77,7 @@ const POOL_ID_PATTERN: &str = r"[\w-]+_[0-9a-zA-Z]+";
 const CLIENT_ID_PATTERN: &str = r"[\w+]+";
 
 /// And the hyphen-admitting class this API PUBLISHES for that member on the operations that
-/// resolve an app client, and for the self-service password reset's clause alone.
+/// resolve an app client, the self-service password reset among them.
 const CLIENT_ID_CLASS_PUBLISHED: &str = r"[\w+-]+";
 
 /// The one sentence the self-service password reset words for a `Username`/`ClientId` pair
@@ -334,28 +334,22 @@ async fn a_client_id_the_published_class_admits_fails_the_app_client_lookup() {
             });
         }
         rows.push(Row {
-            // The self-service reset publishes the same hyphen-admitting class, but what that
-            // publication decides there is the TEXT a clause quotes and not the request: the
-            // reset holds the member to the modelled class, so each of these values is refused
-            // for its form with that class quoted, before the lookup of the username and the
-            // client id together.
+            // The self-service reset publishes the same hyphen-admitting class, and that
+            // publication decides its requests too: each of these values reaches the lookup of
+            // the username and the client id together, which no stored pair resolves, so the
+            // reset answers its one fixed sentence rather than refusing the value's form.
             case: format!("ForgotPassword on the client id {asked_client:?}"),
             operation: "ForgotPassword",
             body: json!({ "ClientId": &asked_client, "Username": "alice" }),
-            class: INVALID_PARAMETER,
-            expected: format!(
-                "1 validation error detected: Value '{asked_client}' at 'clientId' failed to \
-                 satisfy constraint: Member must satisfy regular expression pattern: \
-                 {CLIENT_ID_PATTERN}"
-            ),
+            class: NOT_FOUND,
+            expected: PAIR_NOT_FOUND.to_string(),
         });
     }
     // The reset's other side: a client id the published class refuses for its FORM is refused
-    // with the clause quoting THAT class, and one the modelled class admits reaches the lookup
-    // of the username and the client id together, so the rows above are about the form these
-    // two classes disagree on.
+    // with the clause quoting THAT class, and one it admits reaches the lookup of the username
+    // and the client id together, so the rows above are about the characters of the value.
     rows.push(Row {
-        case: "ForgotPassword on a client id the modelled class admits".to_string(),
+        case: "ForgotPassword on a client id the published class admits".to_string(),
         operation: "ForgotPassword",
         body: json!({ "ClientId": "1h57kf5cpq17m0eml12EXAMPLE", "Username": "alice" }),
         class: NOT_FOUND,

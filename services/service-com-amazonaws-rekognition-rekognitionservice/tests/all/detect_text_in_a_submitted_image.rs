@@ -9,12 +9,15 @@
 //! content ceiling, the formats and the dimensions AWS publishes for the general image
 //! surface — and answers an image outside any of them with the modelled error for the
 //! condition it is outside, while an image it CAN read is answered with the array of text
-//! detected in it, beside the version of the detector that read it. What it reads a word off
-//! is a text-detection model's reading, which no model of this process makes, so a read image
-//! reports the EMPTY array — and still the `TextModelVersion`: "the model version used to
-//! detect text" (`smithy_query(query="operation",operation="DetectText")`) names the detector
+//! detected in it, beside the version of the detector that read it. The words and lines that
+//! array carries are read off the image's own pixels, so an image drawing no text — a drawn
+//! portrait, an even field — is answered with the EMPTY array, and still with the
+//! `TextModelVersion`: "the model version used to detect text"
+//! (`smithy_query(query="operation",operation="DetectText")`) names the detector
 //! this service deploys, not what that detector found, so it is the same string for every
-//! image and is never absent from an answer about one. The request's own `Filters` are settled BEFORE the image is
+//! image and is never absent from an answer about one. What a page of words reads back as is
+//! the subject of its own suite ([`crate::detect_text_reads_a_page_of_words`]).
+//! The request's own `Filters` are settled BEFORE the image is
 //! resolved: a region of interest is a RECTANGLE ("uses a `BoundingBox` object to set the
 //! region of the image", `smithy_query(query="shape",shape="DetectTextFilters")`), so a region
 //! stated by a polygon or stating no box at all is refused as the parameter it is, with the
@@ -168,8 +171,7 @@ async fn seeded() -> MultiServiceRouter {
 }
 
 /// What an answer about an image this operation READ carries: the status, the array of text
-/// detected in it — empty, because reading a word off pixels is a model's work and no such
-/// model ran — and the version of the detector that went over the frame.
+/// detected in it, and the version of the detector that went over the frame.
 fn assert_read(case: &str, reply: &Reply) {
     assert_eq!(
         reply.status, 200,
@@ -185,16 +187,29 @@ fn assert_read(case: &str, reply: &Reply) {
     let detections = detections
         .as_array()
         .unwrap_or_else(|| panic!("case {case:?}: TextDetections is an array, got {detections:?}"));
-    assert!(
-        detections.is_empty(),
-        "case {case:?}: no text-detection model runs here, so no word is reported, got \
-         {detections:?}"
-    );
+    for detection in detections {
+        let kind = detection.get("Type").and_then(Value::as_str).unwrap_or("");
+        assert!(
+            kind == "LINE" || kind == "WORD",
+            "case {case:?}: every detection is a line or a word of text, got {detection:?}"
+        );
+    }
     assert_eq!(
         reply.string("TextModelVersion").as_deref(),
         Some(TEXT_MODEL_VERSION),
         "case {case:?}: an answer about a frame this detector read names the detector, got {:?}",
         reply.body
+    );
+}
+
+/// The same for an image drawing NO text: its array is the empty one, which is the answer for
+/// an image that carries no text.
+fn assert_read_without_text(case: &str, reply: &Reply) {
+    assert_read(case, reply);
+    let detections = reply.list("TextDetections");
+    assert!(
+        detections.is_empty(),
+        "case {case:?}: an image carrying no text reports no word, got {detections:?}"
     );
 }
 
@@ -238,8 +253,8 @@ fn assert_refused(case: &str, reply: &Reply, code: &str, message: &str) {
 
 /// RULE: every image this operation can read is answered with the array of text detected in
 /// it, whatever its format, its size, its dimensions and whichever way it was submitted — the
-/// array empty, because no text-detection model runs in this process, and the version of the
-/// detector that went over the frame beside it either way.
+/// array empty for these images, which draw no text, and the version of the detector that went
+/// over the frame beside it either way.
 #[tokio::test]
 async fn every_image_this_operation_reads_is_answered_with_the_text_detected_in_it() {
     let router = seeded().await;
@@ -272,7 +287,7 @@ async fn every_image_this_operation_reads_is_answered_with_the_text_detected_in_
 
     for (case, image) in rows {
         let reply = detect_text_in(&router, image).await;
-        assert_read(case, &reply);
+        assert_read_without_text(case, &reply);
     }
 }
 
@@ -284,7 +299,7 @@ async fn every_image_this_operation_reads_is_answered_with_the_text_detected_in_
 async fn inline_content_is_bounded_by_the_models_own_constraint() {
     let router = seeded().await;
 
-    assert_read(
+    assert_read_without_text(
         "a readable image of over a megabyte",
         &detect_text_in(&router, bytes_image(&megabyte_png())).await,
     );
@@ -490,7 +505,9 @@ async fn a_region_of_interest_that_is_no_rectangle_is_refused_before_the_image_i
 /// every `Filters` the model admits beside that — no filters at all, the empty region list, one
 /// box, as many boxes as the model admits, and a word filter at either end of its range — is
 /// answered with the text read off the image, which is the same answer as for a request
-/// carrying no filter at all.
+/// carrying no filter at all. A filter that lowers the confidence a word is reported at below
+/// the floor of its own default reports the marks of the frame that were named at that lower
+/// score, so what these rows assert of the answer is the array, not its length.
 #[tokio::test]
 async fn every_filter_the_model_admits_is_answered_with_the_text_read_off_the_image() {
     let router = seeded().await;

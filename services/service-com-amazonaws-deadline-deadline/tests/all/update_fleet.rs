@@ -17,8 +17,13 @@
 //! * the worker-count window the update would LEAVE the fleet with has to be a window: a
 //!   minimum above the maximum — whichever of the two the request carries — is refused with
 //!   `ValidationException` and applies nothing, and so is an inverted capability range;
-//! * `clientToken` is `@idempotencyToken`, so an update retried with the same token on the
-//!   same fleet answers the first call's success and writes nothing a second time.
+//! * `clientToken` is `@idempotencyToken`, so an update retried with the same token and the
+//!   same parameters on the same fleet answers the first call's success and writes nothing a
+//!   second time, while the same token carrying other parameters is refused with the modeled
+//!   400;
+//! * a persistent volume's throughput is at most a quarter of a MiB/s per provisioned IOPS,
+//!   and a configuration above that bound is refused with `ValidationException` and applies
+//!   nothing.
 //!
 //! The harness (`Emulator`) and the fleet helpers are the ones the `fleet` suite drives the
 //! service with, so these tests go through routing, deserialization, constraint validation,
@@ -957,38 +962,46 @@ async fn one_client_token_updates_one_fleet_once() {
     );
     let first = read_fleet(&emulator, &farm_id, &fleet_id, "the first update").await;
 
-    // The rule: `clientToken` lets the server recognize a retry of the SAME request, so a
-    // call naming that token AND that fleet answers the first call's success without writing
-    // again, while any other call is an update of its own. The rows differ along what changes
-    // between the two calls: nothing, the token, or the fleet the update names.
-    let cases: Vec<(&str, Option<&str>, &str, bool)> = vec![
+    // The rule: a client token identifies ONE request, so a call naming that token AND that
+    // fleet with the same parameters answers the first call's success without writing again,
+    // the same token carrying any other parameter is refused with the modeled 400, and any
+    // other call is an update of its own. The rows differ along what changes between the two
+    // calls: nothing, the parameters, or the token.
+    let cases: Vec<(&str, Option<&str>, &str, Outcome)> = vec![
         (
-            "the same token on the same fleet",
+            "the same token and the same name",
             Some("update-one"),
-            "renamed by a retry",
-            false,
+            "named by the first call",
+            Outcome::Retry,
         ),
         (
-            "the same token again",
+            "the same token and the same name again",
             Some("update-one"),
-            "renamed by another retry",
-            false,
+            "named by the first call",
+            Outcome::Retry,
+        ),
+        (
+            "the same token with another name",
+            Some("update-one"),
+            "renamed under the spent token",
+            Outcome::Refused,
         ),
         (
             "another token on the same fleet",
             Some("update-two"),
             "renamed by a new token",
-            true,
+            Outcome::Applied,
         ),
         (
             "no token on the same fleet",
             None,
             "renamed with no token",
-            true,
+            Outcome::Applied,
         ),
     ];
 
-    for (case, token, display_name, applied) in cases {
+    let mut standing = first.clone();
+    for (case, token, display_name, outcome) in cases {
         let (status, body) = update_fleet(
             &emulator,
             &farm_id,
@@ -997,31 +1010,45 @@ async fn one_client_token_updates_one_fleet_once() {
             token,
         )
         .await;
-        assert_eq!(
-            status, 200,
-            "case {case:?}: expected UpdateFleet to answer 200, got {status} with {body}"
-        );
+        match outcome {
+            Outcome::Refused => {
+                let expected = "Request of UpdateFleet with client token update-one is not \
+                                valid. Either specify the request with the original parameters \
+                                or use a different client token.";
+                assert_eq!(
+                    (status, error_code(&body), string_at(&body, "message")),
+                    (400, "ValidationException".to_string(), expected.to_string()),
+                    "case {case:?}: expected a 400 ValidationException saying {expected:?}, got \
+                     {status} with {body}"
+                );
+            }
+            Outcome::Retry | Outcome::Applied => assert_eq!(
+                status, 200,
+                "case {case:?}: expected UpdateFleet to answer 200, got {status} with {body}"
+            ),
+        }
 
         let fleet = read_fleet(&emulator, &farm_id, &fleet_id, case).await;
-        let expected_name = if applied {
-            display_name.to_string()
-        } else {
-            string_at(&first, "displayName")
+        let expected_name = match outcome {
+            Outcome::Applied => display_name.to_string(),
+            _ => string_at(&standing, "displayName"),
         };
         assert_eq!(
             string_at(&fleet, "displayName"),
             expected_name,
             "case {case:?}: expected the fleet to be named {expected_name:?}, got {fleet}"
         );
-        if !applied {
-            // A recognized retry writes nothing again, so the fleet keeps the `updatedAt` of
-            // the call the caller actually made.
+        if matches!(outcome, Outcome::Retry | Outcome::Refused) {
+            // A recognized retry — and a refusal — writes nothing, so the fleet keeps the
+            // `updatedAt` of the call the caller actually made.
             assert_eq!(
                 fleet.get("updatedAt"),
-                first.get("updatedAt"),
-                "case {case:?}: expected a recognized retry to leave updatedAt alone, got {fleet}"
+                standing.get("updatedAt"),
+                "case {case:?}: expected a call that applies nothing to leave updatedAt alone, \
+                 got {fleet}"
             );
         }
+        standing = fleet;
     }
 
     // The token is scoped to the fleet it was used on: the same token on another fleet is an
@@ -1052,7 +1079,7 @@ async fn one_client_token_updates_one_fleet_once() {
         &emulator,
         &farm_id,
         &fleet_id,
-        json!({"displayName": "renamed by a late retry"}),
+        json!({"displayName": "named by the first call"}),
         Some("update-one"),
     )
     .await;
@@ -1072,4 +1099,15 @@ async fn one_client_token_updates_one_fleet_once() {
         ),
         "after the shared token: expected the late retry to write nothing, got {late}"
     );
+}
+
+/// What one call under a client token already spent does to the fleet it names.
+#[derive(Debug, Clone, Copy)]
+enum Outcome {
+    /// Recognized as the retry it is: answered as the first call was, writing nothing.
+    Retry,
+    /// Refused as a reuse of the token with other parameters, writing nothing.
+    Refused,
+    /// An update of its own, applied to the fleet.
+    Applied,
 }

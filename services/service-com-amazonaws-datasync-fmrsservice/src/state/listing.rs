@@ -14,6 +14,17 @@ use crate::ops::types::InvalidRequestException;
 /// than misread.
 const CURSOR_VERSION: &str = "v1";
 
+/// What a list refuses an operator the filtered attribute cannot be compared with with.
+///
+/// The service validates a request's filters before it reads anything, and reports a
+/// filter it will not apply by relaying the failure its own filter validation raised —
+/// the qualified name of that failure followed by what it says, which is why the
+/// statement appears twice in the one sentence. It names neither the filter nor the
+/// operator, so it is fixed text.
+const UNSUPPORTED_OPERATOR_MESSAGE: &str = "Filter validation failed for \
+     com.amazonaws.fmrs.commons.exception.FmrsFilterValidationException: Unsupported \
+     operator Unknown for the filter: Unsupported operator Unknown for the filter";
+
 /// The opaque `NextToken` for a page that ended after creation sequence `seq`.
 ///
 /// Hex-encoded, so the token matches the member's modelled `^[a-zA-Z0-9=_-]+$`
@@ -32,6 +43,21 @@ pub fn decode_cursor(token: &str) -> Option<u64> {
         .strip_prefix(':')?
         .parse()
         .ok()
+}
+
+/// The `NextToken` the page just served carries, if any.
+///
+/// A page FILLED to its page size carries one, whether or not anything is left after it:
+/// the token names the position a walk resumes at, so the page it leads to is the
+/// remainder — which is an EMPTY page, ending the walk, when the filled page had already
+/// exhausted the store. Only a page SHORTER than the size asked for ends the walk itself,
+/// since a page the store could not fill has nothing behind it. `ended_after` is the
+/// position the page ended at, which an empty page has none of.
+pub fn next_token(page_len: usize, page_size: usize, ended_after: Option<u64>) -> Option<String> {
+    if page_len < page_size {
+        return None;
+    }
+    ended_after.map(encode_cursor)
 }
 
 /// The creation sequence a request's `NextToken` resumes after: 0 for a first page,
@@ -78,9 +104,14 @@ impl FilterRefusal {
     }
 
     /// The refusal an operator the filtered attribute cannot be compared with earns.
-    pub fn unsupported_operator(operator: &str, name: &str) -> Self {
+    ///
+    /// The message is this service's filter-validation failure, reported in full: the
+    /// wording states that the filter does not support the operator and names neither the
+    /// filter nor the operator, so it is the same sentence for every filter and every
+    /// operator one of them cannot be compared with.
+    pub fn unsupported_operator() -> Self {
         Self {
-            message: format!("Operator {operator} cannot be used with filter name {name}."),
+            message: UNSUPPORTED_OPERATOR_MESSAGE.to_string(),
         }
     }
 
@@ -184,5 +215,5 @@ pub fn creation_time_matches(
     let bounds = instants(name, values)?;
     let created = super::as_timestamp(created).as_secs_f64();
     number_matches(operator, created, &bounds)
-        .ok_or_else(|| FilterRefusal::unsupported_operator(operator, name))
+        .ok_or_else(FilterRefusal::unsupported_operator)
 }

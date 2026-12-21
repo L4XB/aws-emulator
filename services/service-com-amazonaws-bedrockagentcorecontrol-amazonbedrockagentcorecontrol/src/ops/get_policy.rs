@@ -193,26 +193,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // materialises it rather than reporting a policy that no longer exists.
         store.expire_deleted_policy_engines_and_policies(now);
 
-        // A policy is READ THROUGH the engine that evaluates it: the path names
-        // the pair, and this read resolves the engine first, so an engine id
-        // this account holds nothing under is reported as the missing POLICY
-        // ENGINE — the resource whose absence the caller has to remedy first —
-        // before the policy inside it is looked at. Only once the engine
-        // resolves is an id it holds no policy under the modelled 404 for the
-        // POLICY, named by the `policyId` the request asked for.
-        let engine = store
+        // This route is addressed to the POLICY; the engine id in the path only
+        // routes the lookup to the engine that evaluates it. So a path that does
+        // not resolve is the modelled 404 for the POLICY, named by the `policyId`
+        // the request asked for — including when the path's engine id names no
+        // engine either, where reporting the engine instead would name a resource
+        // this route was not asked about.
+        let record = store
             .policy_engines
             .get(&input.policy_engine_id)
+            .and_then(|engine| engine.policies.get(&input.policy_id))
             .ok_or_else(|| {
-                GetPolicyErrorModeled::ResourceNotFoundException(
-                    crate::state::policy_engine_not_found(&input.policy_engine_id),
-                )
+                GetPolicyErrorModeled::ResourceNotFoundException(crate::state::policy_not_found(
+                    &input.policy_id,
+                ))
             })?;
-        let record = engine.policies.get(&input.policy_id).ok_or_else(|| {
-            GetPolicyErrorModeled::ResourceNotFoundException(crate::state::policy_not_found(
-                &input.policy_id,
-            ))
-        })?;
 
         Ok(record.get_output(now))
     }

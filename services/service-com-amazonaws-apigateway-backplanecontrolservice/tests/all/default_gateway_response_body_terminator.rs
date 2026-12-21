@@ -6,16 +6,16 @@
 //! THE RULE UNDER TEST, one level above any one api:
 //!
 //! > The body of a refusal the endpoint rendered ITSELF from a gateway RESPONSE TYPE's own
-//! > default template is that document terminated by exactly one LF, whichever type the refusal
-//! > is answered through and whatever status the api answers that type under — while a body a
-//! > `responseTemplates` entry the api declared rendered, and an integration's own answer, are
-//! > sent exactly as written. The `Content-Length` the answer announces is the body's own byte
-//! > count, terminator included, so a client that compares the bytes, hashes them or reads the
+//! > default template is that document and nothing more — no byte terminates it — whichever
+//! > type the refusal is answered through and whatever status the api answers that type under;
+//! > a body a `responseTemplates` entry the api declared rendered, and an integration's own
+//! > answer, are likewise sent exactly as written. The `Content-Length` the answer announces is
+//! > the body's own byte count, so a client that compares the bytes, hashes them or reads the
 //! > length off the response sees what the endpoint sent.
 //!
 //! Why it matters: a refusal body is a requirement, and a client that compares it byte for
-//! byte, appends to it, or trusts the length it announced cannot put back a byte the service
-//! sent — and the stage's own access log reports that same byte count as
+//! byte, appends to it, or trusts the length it announced cannot take back a byte the service
+//! never sent — and the stage's own access log reports that same byte count as
 //! `$context.responseLength`.
 //!
 //! The rows span what the rule generalises over: HOW a refusal of the type a call carrying no
@@ -53,26 +53,22 @@ const STAGE: &str = "term";
 /// is answered through.
 const REFUSED_TYPE: &str = "MISSING_AUTHENTICATION_TOKEN";
 
-/// The document that response type's own default template renders, which the endpoint serves
-/// terminated by its one LF ([`TERMINATOR`]). Recorded behaviour of the `execute-api` data
+/// The document that response type's own default template renders, which the endpoint serves as
+/// the whole body. Recorded behaviour of the `execute-api` data
 /// plane, which no Smithy model covers (`smithy_query(query="shape",
 /// shape="com.amazonaws.apigateway#GatewayResponseType")` carries the type's values only, and
 /// nothing of any body).
 const REFUSED_DOCUMENT: &str = "{\"message\":\"Missing Authentication Token\"}";
 
-/// What the endpoint sends AFTER a body it rendered from a response type's own default
-/// template: one LF, and nothing else.
-const TERMINATOR: &str = "\n";
-
 /// The document the endpoint answers the OTHER 403s of this suite with — a key-required method
 /// reached with no key (`INVALID_API_KEY`) and a stage the api does not hold (`ACCESS_DENIED`)
-/// — under the same compact rendering and the same terminator.
+/// — under the same compact rendering, ending at the document just as that one does.
 const FORBIDDEN_DOCUMENT: &str = "{\"message\":\"Forbidden\"}";
 
 /// The body the served `MOCK` routes answer from their own response template.
 const SERVED_DOCUMENT: &str = "{\"served\":\"open\"}";
 
-/// The document a developer's own response template for the terminated type renders, which
+/// The document a developer's own response template for the refused type renders, which
 /// reaches the caller as the template wrote it.
 const CUSTOM_DOCUMENT: &str = "{\"refused\":\"no route\"}";
 
@@ -122,19 +118,13 @@ impl Declared {
     /// The status and body the refusals of that type earn under this declaration.
     fn refusal(self) -> (u16, String) {
         match self {
-            Self::Nothing => (DEFAULT_STATUS, terminated(REFUSED_DOCUMENT)),
+            Self::Nothing => (DEFAULT_STATUS, REFUSED_DOCUMENT.to_string()),
             // A developer's own template is rendered and NOTHING is appended to it.
             Self::Template => (TEMPLATED_STATUS, CUSTOM_DOCUMENT.to_string()),
             // A status alone leaves the type's own default body in force.
-            Self::StatusOnly => (STATUS_ONLY_STATUS, terminated(REFUSED_DOCUMENT)),
+            Self::StatusOnly => (STATUS_ONLY_STATUS, REFUSED_DOCUMENT.to_string()),
         }
     }
-}
-
-/// `document` as the endpoint SENDS it where it rendered the body itself: the document and its
-/// one terminator.
-fn terminated(document: &str) -> String {
-    format!("{document}{TERMINATOR}")
 }
 
 /// What a row expects.
@@ -143,7 +133,7 @@ enum Answer {
     /// declaration decides ([`Declared::refusal`]).
     RefusedType,
     /// A refusal of a status and DEFAULT document of this row's own, which no declaration of
-    /// that type changes: the endpoint renders it and terminates it.
+    /// that type changes: the endpoint renders it and appends nothing.
     Refused(u16, &'static str),
     /// The answer of a method that is SERVED, which is the integration's own and reaches the
     /// caller exactly as it answered.
@@ -187,7 +177,7 @@ const ROWS: &[Row] = &[
 ];
 
 #[tokio::test]
-async fn a_default_gateway_response_body_is_terminated_by_one_line_feed() {
+async fn a_default_gateway_response_body_ends_at_the_document() {
     let gateway = Gateway::new();
     for declared in [Declared::Nothing, Declared::Template, Declared::StatusOnly] {
         let api = deployed_api(&gateway, declared).await;
@@ -195,7 +185,7 @@ async fn a_default_gateway_response_body_is_terminated_by_one_line_feed() {
             let case = format!("{} under a {} api", row.case, declared.name());
             let (status, expected) = match row.answer {
                 Answer::RefusedType => declared.refusal(),
-                Answer::Refused(status, document) => (status, terminated(document)),
+                Answer::Refused(status, document) => (status, document.to_string()),
                 Answer::Served(status, body) => (status, body.to_string()),
             };
             let answered = invoke_bytes(
@@ -225,7 +215,7 @@ async fn a_default_gateway_response_body_is_terminated_by_one_line_feed() {
             &format!("a stage the api does not hold, under a {} api", declared.name()),
             &answered,
             403,
-            &terminated(FORBIDDEN_DOCUMENT),
+            FORBIDDEN_DOCUMENT,
         );
     }
 }

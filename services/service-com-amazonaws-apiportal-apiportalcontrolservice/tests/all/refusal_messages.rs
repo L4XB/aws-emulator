@@ -220,8 +220,10 @@ fn constraint_cases() -> Vec<ConstraintCase> {
             uri: format!("/products/{}", encode("ABCDEFGHIJ")),
             body: Value::Null,
             member: "productId",
-            // The expression is quoted as the model declares it, anchors included.
-            requirement: "Member must satisfy regular expression pattern: ^[a-z0-9]+$"
+            // The expression is quoted WITHOUT the `^`/`$` pair the model writes around it:
+            // that pair is how a model demands a whole-string match, and what this service
+            // publishes is the character grammar itself.
+            requirement: "Member must satisfy regular expression pattern: [a-z0-9]+"
                 .to_string(),
         },
         ConstraintCase {

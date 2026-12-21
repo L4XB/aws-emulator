@@ -130,6 +130,9 @@ pub mod request_authorization;
 // The integrity value a request declares over its own PAYLOAD, and the refusal a value that
 // does not describe that payload earns — see `service/request_checksum.rs`.
 pub mod request_checksum;
+// What a call is refused for AHEAD of its request document, for the operations that publish
+// such a refusal — see `service/ahead_of_the_document.rs`.
+pub mod ahead_of_the_document;
 // The refusal a request DOCUMENT this service's published schema cannot READ earns, ahead of
 // the framework's own sequence — see `service/readable_document.rs`.
 pub mod readable_document;
@@ -858,7 +861,9 @@ fn s3_refusal(violation: &Violation) -> Refused {
     // A body that did not arrive at all is reported against the BODY, before anything about
     // the document it would have carried: S3 publishes one code for a request that sends
     // none where the operation requires one, and no member of a document nobody sent can be
-    // named.
+    // named. That holds for every operation of this service, the ones whose API family words a
+    // document it cannot carry out itself included ([`METADATA_CONFIGURATION_DOCUMENTS`]): the
+    // family's refusal is about a DOCUMENT, and this request sent none.
     if violation_is_the_absent_request_document(violation) {
         return Refused {
             code: crate::state::MISSING_REQUEST_BODY_CODE.to_string(),
@@ -879,6 +884,23 @@ fn s3_refusal(violation: &Violation) -> Refused {
         message: violation.message(),
     }
 }
+
+/// The input members that carry a document of the S3 METADATA CONFIGURATION family: the
+/// `MetadataConfiguration` a create settles a configuration with and the three table documents
+/// the updates of one carry.
+///
+/// ONE catalog, because the code and the sentence that family answers a document it cannot carry
+/// out with belong to the family rather than to one of its calls — see the row
+/// [`published_refusal`] words every refusal of those documents by. A request that sent NO
+/// document is not one of them: that refusal is about the BODY rather than about a document, and
+/// every operation of this service answers it alike
+/// ([`violation_is_the_absent_request_document`]).
+const METADATA_CONFIGURATION_DOCUMENTS: [&str; 4] = [
+    "annotationTableConfiguration",
+    "inventoryTableConfiguration",
+    "journalTableConfiguration",
+    "metadataConfiguration",
+];
 
 /// The XML element a member of a request DOCUMENT is spelled with: the member's own
 /// declared name, which a violation path carries with its first character lower-cased (the
@@ -1452,37 +1474,29 @@ fn published_refusal(violation: &Violation) -> Option<Refused> {
         // `CreateBucketMetadataConfiguration`'s `MetadataConfiguration` document and the three
         // table documents the updates of one carry
         // (`AnnotationTableConfigurationUpdates`, `InventoryTableConfigurationUpdates`,
-        // `JournalTableConfigurationUpdates`): every member of them whose value the model
-        // confines to a published set names a STATE the configuration is to be in — which table
-        // is enabled (`AnnotationTableConfiguration$ConfigurationState`,
-        // `InventoryTableConfiguration$ConfigurationState`), whether journal records expire
-        // (`RecordExpiration$Expiration`), and the encryption a table is held under
-        // (`MetadataTableEncryptionConfiguration$SseAlgorithm`). A value outside its set names
-        // no state S3 can put the configuration in, so what is refused is the REQUEST rather
-        // than the shape of the document, which validates as a document: S3 answers it with the
-        // code of a request it cannot carry out ([`crate::state::INVALID_REQUEST_CODE`]) under
-        // that refusal's own terse fixed sentence, where the generic schema refusal would blame
-        // the document's shape and the generic enum clause would quote the modelled member
-        // path. ONE row for the create and the three updates, because the code and the sentence
-        // belong to the metadata-configuration family rather than to one of its calls.
+        // `JournalTableConfigurationUpdates`): recorded behaviour for every one of those calls
+        // is the code of a request S3 cannot carry out ([`crate::state::INVALID_REQUEST_CODE`])
+        // under that refusal's own terse fixed sentence, however the document failed — a value
+        // outside the set a member publishes, a required element the document leaves out, a
+        // value of the wrong shape for the element carrying it, and bytes no XML reader can
+        // walk. The family publishes no schema refusal at all, so the generic schema code would
+        // blame the document's shape where S3 states that the REQUEST, as given, is not one it
+        // can carry out, and the generic enum clause would quote the modelled member path. ONE
+        // row for the create and the three updates, because the code
+        // and the sentence belong to the metadata-configuration family rather than to one of
+        // its calls — the same refusal the wrapper in front of those calls answers a document
+        // the codec could build nothing from
+        // ([`readable_document::unreadable_document_refusal`]), so one family answers one way.
         //
-        // Nothing else in those containers is refused here: every other rule they break is one
-        // the model cannot state, which the handlers refuse themselves — each with
+        // Nothing else about those containers is refused here: every other rule they break is
+        // one the model cannot state, which the handlers refuse themselves — each with
         // [`crate::state::INVALID_REQUEST_CODE`] and that rule's own sentence (the
         // record-expiration range, the KMS key a KMS algorithm needs, and the role an enabled
         // annotation table is filled through).
-        "metadataConfiguration"
-        | "annotationTableConfiguration"
-        | "inventoryTableConfiguration"
-        | "journalTableConfiguration" => {
-            if !matches!(violation.kind, ViolationKind::EnumValue(_)) {
-                return None;
-            }
-            (
-                crate::state::INVALID_REQUEST_CODE,
-                crate::state::METADATA_CONFIGURATION_INVALID_REQUEST_MESSAGE.to_string(),
-            )
-        }
+        member if METADATA_CONFIGURATION_DOCUMENTS.contains(&member) => (
+            crate::state::INVALID_REQUEST_CODE,
+            crate::state::METADATA_CONFIGURATION_INVALID_REQUEST_MESSAGE.to_string(),
+        ),
         _ => {
             // EVERY OTHER member that binds a request HEADER, when the value it carried is
             // outside the set the model publishes for it: S3 reads such a header as naming
@@ -2037,16 +2051,27 @@ fn front_door<Eng: Send + Sync + 'static>(
     // UNION, and a document that names none of its members — `<ObjectEncryption/>` — is one
     // the published schema cannot read at all, which S3 answers with the same refusal as a
     // document it reads and does not validate rather than with the codec's own report of a
-    // union with nothing set.
+    // union with nothing set. What the call is refused for AHEAD of that document — the OBJECT
+    // it addresses, and an encryption type the payload names that this operation does not
+    // update to — answers first
+    // ([`ahead_of_the_document::object_encryption_target`] holds both, and
+    // [`readable_document`] says why a schema refusal never speaks first).
     table.add_operation(
         crate::ops::update_object_encryption::UpdateObjectEncryption::<Eng>::NAME,
-        Box::new(readable_document::ReadableDocument::<
+        Box::new(readable_document::ReadableDocument::in_front_of::<
             crate::ops::update_object_encryption::UpdateObjectEncryption<Eng>,
             _,
-        >::new(FrontDoor::worded(
-            crate::ops::update_object_encryption::UpdateObjectEncryption::new(Arc::clone(engine)),
-            submitted_value_wording,
-        ))),
+            _,
+        >(
+            FrontDoor::worded(
+                crate::ops::update_object_encryption::UpdateObjectEncryption::new(Arc::clone(
+                    engine,
+                )),
+                submitted_value_wording,
+            ),
+            crate::ops::update_object_encryption::UpdateObjectEncryption::<Eng>::NAME,
+            engine,
+        )),
     );
     // The listing of one object's ANNOTATIONS, served behind a door for the same reason the
     // four listings of what a bucket holds are: its page bound is refused by the range the

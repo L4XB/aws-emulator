@@ -126,7 +126,9 @@ pub(crate) mod served_page;
 pub(crate) mod validation;
 
 use aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse};
+use aws_smithy_schema::Schema;
 use aws_smithy_schema_server::ProtocolError;
+use service_common::validation::SubmittedEcho;
 use smithy_server_runtime::{
     http, BoxFuture, ErasedOperation, Operation, OperationContext, OperationRoutingTable, Refusal,
     Refused, ServerHttpProtocol, Service, Violation,
@@ -573,23 +575,81 @@ fn pre_handler<O: Operation, Eng: Send + Sync + 'static>(
             service_common::validation::modelled_instant,
             service_common::validation_message::float_value_text,
         );
-    if let Some(denial) = authorization::refusal(engine, ctx, O::NAME, O::INPUT_SCHEMA, &violations)
-    {
+    // Everything from here on reads the operation only through the two facts a decision
+    // needs — its NAME and its input SCHEMA — so it is compiled ONCE for this service rather
+    // than once per operation: an emulator links every service's whole operation set, and a
+    // body instantiated per operation is paid for in every binary that links it.
+    decided_before_handler(engine, ctx, O::NAME, O::INPUT_SCHEMA, violations, &lists, &echoes)
+}
+
+/// The decisions [`pre_handler`] takes once the request has been read: the authorization
+/// refusal, the account's entitlement, then the wording of every modelled constraint the
+/// request breaks.
+fn decided_before_handler<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    ctx: &OperationContext<'_>,
+    name: &'static str,
+    input_schema: &'static Schema,
+    violations: Vec<Violation>,
+    lists: &HashMap<String, String>,
+    echoes: &[SubmittedEcho],
+) -> Option<PreHandler> {
+    if let Some(denial) = authorization::refusal(engine, ctx, name, input_schema, &violations) {
         return Some(PreHandler::Denied(denial));
     }
     // And the account's own entitlement to the feature the request addresses, which the
     // service decides after IAM has let the call through to it ([`entitlement`]).
-    if let Some(denial) = entitlement::refusal(engine, ctx, O::NAME) {
+    if let Some(denial) = entitlement::refusal(engine, ctx, name) {
         return Some(PreHandler::Denied(denial));
     }
     let stated = validation::refusal(
         &violations,
-        Some(O::INPUT_SCHEMA),
-        validation::echo_of(O::INPUT_SCHEMA),
-        &lists,
-        &echoes,
+        Some(input_schema),
+        validation::echo_of(input_schema),
+        lists,
+        echoes,
     )?;
     Some(PreHandler::Invalid(violations, stated))
+}
+
+/// The response this service answers `req` with when [`pre_handler`] answered it at all, and
+/// `None` when the operation's own handler is to run.
+///
+/// Compiled once for the whole service, like [`decided_before_handler`]: nothing about
+/// rendering a refusal depends on which operation was asked.
+fn answered_before_handler(
+    svc: &dyn Service,
+    req: &RtRequest,
+    refused: Option<PreHandler>,
+) -> Option<RtResponse> {
+    match refused? {
+        // The status and the envelope stay with the protocol, which gives an
+        // authentication/authorization refusal its 403. `Some(denial)` replaces
+        // BOTH the code and the message the error carries
+        // (`protocol_error_response_with`), so the two fields below are a
+        // placeholder the renderer never states: the words and the code a client
+        // branches on are the gate's.
+        PreHandler::Denied(denial) => Some(svc.definition().refusal_response(
+            ProtocolError::Unauthenticated {
+                code: crate::state::ACCESS_DENIED_SHAPE,
+                message: crate::state::ACCESS_DENIED_SHAPE,
+            },
+            Some(denial),
+            req,
+        )),
+        // The per-field list travels beside the words because the framework's
+        // refusal renderer has no channel for it, so it is written onto the body
+        // that renderer produced ([`validation::with_field_list`]) — which leaves
+        // the status, the headers and the message with the renderer that owns them.
+        PreHandler::Invalid(violations, stated) => {
+            let rendered = svc.definition().refusal_response(
+                ProtocolError::Invalid(violations),
+                Some(stated.refused),
+                req,
+            );
+            Some(validation::with_field_list(rendered, &stated.fields))
+        }
+    }
 }
 
 impl<O, Eng> ErasedOperation for StatedPerOperation<O, Eng>
@@ -609,36 +669,8 @@ where
             // below would make this future non-`Send`.
             let refused =
                 pre_handler::<O, Eng>(&*self.engine, svc.definition().protocol(), req, ctx);
-            match refused {
-                // The status and the envelope stay with the protocol, which gives an
-                // authentication/authorization refusal its 403. `Some(denial)` replaces
-                // BOTH the code and the message the error carries
-                // (`protocol_error_response_with`), so the two fields below are a
-                // placeholder the renderer never states: the words and the code a client
-                // branches on are the gate's.
-                Some(PreHandler::Denied(denial)) => {
-                    return svc.definition().refusal_response(
-                        ProtocolError::Unauthenticated {
-                            code: crate::state::ACCESS_DENIED_SHAPE,
-                            message: crate::state::ACCESS_DENIED_SHAPE,
-                        },
-                        Some(denial),
-                        req,
-                    )
-                }
-                // The per-field list travels beside the words because the framework's
-                // refusal renderer has no channel for it, so it is written onto the body
-                // that renderer produced ([`validation::with_field_list`]) — which leaves
-                // the status, the headers and the message with the renderer that owns them.
-                Some(PreHandler::Invalid(violations, stated)) => {
-                    let rendered = svc.definition().refusal_response(
-                        ProtocolError::Invalid(violations),
-                        Some(stated.refused),
-                        req,
-                    );
-                    return validation::with_field_list(rendered, &stated.fields);
-                }
-                None => {}
+            if let Some(answered) = answered_before_handler(svc, req, refused) {
+                return answered;
             }
             self.operation.run(svc, req, ctx).await
         })

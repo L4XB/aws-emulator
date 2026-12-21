@@ -1561,6 +1561,9 @@ pub const AWS_RESOURCE_TYPES: &[&str] = &[
     "AWS::SageMaker::Domain",
     "AWS::SageMaker::Endpoint",
     "AWS::SageMaker::EndpointConfig",
+    // The custom image a Studio app or an app image configuration runs, created in that
+    // control plane (`super::provisioning::sagemaker_image`).
+    crate::state::provisioning::sagemaker_image::SAGEMAKER_IMAGE,
     "AWS::SageMaker::Model",
     "AWS::SageMaker::ModelPackageGroup",
     "AWS::SageMaker::NotebookInstance",

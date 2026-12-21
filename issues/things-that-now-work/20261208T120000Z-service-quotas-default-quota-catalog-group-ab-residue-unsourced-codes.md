@@ -118,3 +118,35 @@ this issue needs.
    `services/service-com-amazonaws-servicequotas-servicequotasv20190624/src/state/quota_rows/{dataexchange,datapipeline,ec2_ipam}.rs`,
    one row per code, each carrying the members AWS publishes under that code; each
    `ServiceCode` is an independent cause.
+
+## Resolution
+
+RESOLVED IN PART, and the rest DECLINED for want of registry data.
+
+Served now, because a sibling report states, member by member, what the recorded listing
+publishes under the code:
+
+* `dataexchange` `L-37C425C6` ("Concurrent in progress jobs to export assets to Amazon S3",
+  10, fixed), `L-340ED0B2` ("Concurrent in progress jobs to delete data grants", 5, fixed),
+  `L-514CB613` ("Asset size in GB", 100, `Gigabytes`, fixed) and `L-4F23AFE3` ("Active and
+  pending data grants", 25 000, fixed), each with the sentence stated under its own code, and
+  `L-A15CB065` republished at the limit the recording states (20) rather than its sibling
+  plane's figure — all from
+  `issues/things-that-do-not-work/20261219T120013Z-service-quotas-dataexchange-default-quota-catalog-omits-sixteen.md`.
+* `ec2-ipam` `L-F0D8E837` ("Resource discoveries per Region", 1), published by the per-Region
+  class the Region's sourced IPAM plane words, and `L-CD416D24`'s own published sentence —
+  both from
+  `issues/things-that-do-not-work/20261217T091354Z-service-quotas-default-quota-catalog-drops-published-quota-rows-for.md`,
+  which also states `L-BE3D23C2` ("Allocations per IPAM pool", 550 000), now published too.
+
+The rule is pinned by
+`services/service-com-amazonaws-servicequotas-servicequotasv20190624/tests/all/catalog_group_ab_residue_rows.rs`.
+
+DECLINED, and left to the default-quota-set gap until the recorded listing itself is
+available: the twelve remaining `dataexchange` codes of cause 1 (`L-09B749AD`, `L-237CFF3D`,
+`L-2BA57A8A`, `L-4F329808`, `L-50515269`, `L-52E2E63A`, `L-60973A49`, `L-7053BE85`,
+`L-8EB7960E`, `L-9961D71E`, `L-9D7AE86C` and `L-A8722A7A`), whose quota — the plane, its limit
+and its adjustability — no Smithy model states and no source in this checkout names, so a row
+for one of them would resolve the code to a quota AWS never published there; and the
+`datapipeline` `L-A7452F9F` sentence of cause 2, which no available source states and which
+the row therefore carries in the form of its own CLASS.

@@ -768,6 +768,35 @@ pub fn published_pool_jwks_uri<Eng: Send + Sync + 'static>(
     Some(pools.pool_publishing_issuer(issuer)?.jwks_uri())
 }
 
+/// The OpenID Connect discovery document the user pool publishing `issuer` publishes, read
+/// out of that pool's own record in `engine` ([`UserPool::openid_configuration`]) — `None`
+/// when this emulator holds no pool publishing that issuer, and so publishes no document
+/// under it.
+///
+/// The one answer to "what does the provider this issuer names announce about itself" for a
+/// service OTHER than this one that has to resolve a provider's endpoints from its issuer:
+/// a relying party configured with an issuer alone reads this document to learn the
+/// authorization, token, user-info and revocation endpoints to drive. The document is
+/// rendered under the base this pool PUBLISHES its documents at
+/// ([`UserPool::served_document_base`]), so the endpoints it announces are the very ones a
+/// party that fetched the document over the wire reads, and a reader cannot announce an
+/// endpoint the pool does not serve.
+///
+/// Only the PUBLISHED document crosses this seam, exactly as the well-known route serves it:
+/// no key material and nothing of the pool's configuration.
+///
+/// LOCK ORDER: this takes THIS service's state lock and nothing else, as
+/// [`published_pool_issuer`] does.
+pub fn published_pool_openid_configuration<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    issuer: &str,
+) -> Option<serde_json::Value> {
+    let pools = service_state(engine)?;
+    let pools = pools.lock();
+    let pool = pools.pool_publishing_issuer(issuer)?;
+    Some(pool.openid_configuration(&pool.served_document_base()))
+}
+
 /// Whether `issuer` and `other` are token issuers of the SAME user pool this emulator
 /// serves — the reading that joins two spellings of one pool's issuer.
 ///

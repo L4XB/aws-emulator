@@ -36,8 +36,6 @@ use std::time::{Duration, Instant};
 use bytes::Bytes;
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpStream;
 
 /// The region every request here signs for.
 const REGION: &str = "us-east-1";
@@ -68,9 +66,6 @@ const GRAPHQL_PATH: &str = "/graphql";
 /// a transition.
 const BUDGET: Duration = Duration::from_secs(60);
 const LOOK_AGAIN: Duration = Duration::from_millis(50);
-
-/// How long a case waits for one answer from the API's own socket.
-const ANSWER_DEADLINE: Duration = Duration::from_secs(30);
 
 /// The schema every API of this suite is created with: the item the table holds, the page a
 /// selection answers, and one field per operation a row drives.
@@ -423,67 +418,24 @@ async fn create_resolver(
 
 /// POST one GraphQL document to the URL the API PUBLISHED, as a client does: the host, the
 /// port and the path all come from `uris.GRAPHQL` rather than from anything this suite knows.
+///
+/// The socket client itself is this target's ONE reading of how a client reaches a published
+/// GraphQL endpoint
+/// ([`crate::appsync_lambda_data_source_and_authorizer::post_published_uri`]), rather than a
+/// copy of it per suite.
 async fn post_published(
     case: &str,
     api: &Api,
     body: &Value,
     fields: &[(&str, String)],
 ) -> (u16, Value) {
-    let (authority, path) = published_parts(case, &api.graphql_uri);
-    let port: u16 = authority
-        .rsplit_once(':')
-        .and_then(|(_, port)| port.parse().ok())
-        .unwrap_or_else(|| panic!("case {case:?}: {authority:?} must name a port"));
-    let mut stream =
-        tokio::time::timeout(ANSWER_DEADLINE, TcpStream::connect(("127.0.0.1", port)))
-            .await
-            .unwrap_or_else(|_| panic!("case {case:?}: {authority:?} must accept a connection"))
-            .unwrap_or_else(|error| {
-                panic!("case {case:?}: {authority:?} must accept a connection, got {error}")
-            });
-    let payload = body.to_string();
-    let mut request = format!(
-        "POST {path} HTTP/1.1\r\nhost: {authority}\r\ncontent-type: application/json\r\n\
-         content-length: {}\r\nconnection: close\r\n",
-        payload.len()
-    );
-    for (field, value) in fields {
-        request.push_str(&format!("{field}: {value}\r\n"));
-    }
-    request.push_str("\r\n");
-    request.push_str(&payload);
-    stream
-        .write_all(request.as_bytes())
-        .await
-        .unwrap_or_else(|error| panic!("case {case:?}: the request must be written: {error}"));
-    let mut answered = Vec::new();
-    tokio::time::timeout(ANSWER_DEADLINE, stream.read_to_end(&mut answered))
-        .await
-        .unwrap_or_else(|_| panic!("case {case:?}: the endpoint must answer"))
-        .unwrap_or_else(|error| panic!("case {case:?}: the endpoint must answer: {error}"));
-    let text = String::from_utf8_lossy(&answered).to_string();
-    let (head, payload) = text
-        .split_once("\r\n\r\n")
-        .unwrap_or_else(|| panic!("case {case:?}: expected an HTTP response, got {text:?}"));
-    let status: u16 = head
-        .split_whitespace()
-        .nth(1)
-        .and_then(|code| code.parse().ok())
-        .unwrap_or_else(|| panic!("case {case:?}: expected a status line, got {head:?}"));
-    let document = serde_json::from_str(payload).unwrap_or(Value::Null);
-    (status, document)
-}
-
-/// The authority and the path of a published URL — what a client dials and what it asks for.
-fn published_parts(case: &str, uri: &str) -> (String, String) {
-    let rest = uri
-        .split_once("://")
-        .map(|(_, rest)| rest)
-        .unwrap_or_else(|| panic!("case {case:?}: {uri:?} must be an absolute URL"));
-    match rest.split_once('/') {
-        Some((authority, path)) => (authority.to_string(), format!("/{path}")),
-        None => (rest.to_string(), "/".to_string()),
-    }
+    crate::appsync_lambda_data_source_and_authorizer::post_published_uri(
+        case,
+        &api.graphql_uri,
+        body,
+        fields,
+    )
+    .await
 }
 
 /// The trust policy a role assumed by `principal` carries, written compactly and free of the
@@ -564,9 +516,10 @@ async fn put_role_policy(router: &MultiServiceRouter, role_name: &str, document:
     .await;
 }
 
-/// Vend a session for a GUEST identity of `pool_id`, answering the access key id a call signs
-/// with.
-async fn vend_guest_session(router: &MultiServiceRouter, pool_id: &str) -> String {
+/// Vend a session for a GUEST identity of `pool_id`, answering BOTH halves of the temporary
+/// credential a call signs with: the access key id its credential scope names, and the session
+/// token such a credential's requests are served with.
+async fn vend_guest_session(router: &MultiServiceRouter, pool_id: &str) -> (String, String) {
     let identity = cognito(router, "GetId", &json!({"IdentityPoolId": pool_id})).await;
     let identity_id = identity["IdentityId"].as_str().unwrap_or_default();
     let vended = cognito(
@@ -575,11 +528,23 @@ async fn vend_guest_session(router: &MultiServiceRouter, pool_id: &str) -> Strin
         &json!({"IdentityId": identity_id}),
     )
     .await;
-    vended["Credentials"]["AccessKeyId"]
-        .as_str()
-        .unwrap_or_default()
-        .to_string()
+    let member = |name: &str| {
+        vended["Credentials"][name]
+            .as_str()
+            .unwrap_or_default()
+            .to_string()
+    };
+    let (access_key_id, session_token) = (member("AccessKeyId"), member("SessionToken"));
+    assert!(
+        !access_key_id.is_empty() && !session_token.is_empty(),
+        "setup: an exchange must vend both halves of a temporary credential, got {vended}"
+    );
+    (access_key_id, session_token)
 }
+
+/// The field the session token of a temporary credential travels in, as AWS's own signer writes
+/// it; the service's own copy is `service::event_api::SESSION_TOKEN_FIELD`.
+const SESSION_TOKEN_FIELD: &str = "x-amz-security-token";
 
 /// The ARN of the table every policy of this suite is written about.
 fn table_arn() -> String {
@@ -975,7 +940,7 @@ async fn caller_credentials_decide_the_call_and_a_refused_one_changes_nothing() 
         }),
     )
     .await;
-    let access_key_id = vend_guest_session(&router, &pool_id).await;
+    let (access_key_id, session_token) = vend_guest_session(&router, &pool_id).await;
     let graphql = (r#""appsync:GraphQL""#, format!("{}/*", api.arn));
 
     /// One row: what the policy in force on the caller says about the DynamoDB action, the
@@ -1060,16 +1025,21 @@ async fn caller_credentials_decide_the_call_and_a_refused_one_changes_nothing() 
         )
         .await;
         let before = held(&router, "caller-read").await;
+        // A call signed with the session presents BOTH halves of that temporary credential;
+        // one made with material of another provider presents that material alone.
         let presented = if row.signed {
-            authorization(&access_key_id, "appsync")
+            vec![
+                ("authorization", authorization(&access_key_id, "appsync")),
+                (SESSION_TOKEN_FIELD, session_token.clone()),
+            ]
         } else {
-            OTHER_PROVIDERS_TOKEN.to_string()
+            vec![("authorization", OTHER_PROVIDERS_TOKEN.to_string())]
         };
         let (status, answered) = post_published(
             row.case,
             &api,
             &json!({"query": row.query}),
-            &[("authorization", presented)],
+            &presented,
         )
         .await;
         assert_eq!(

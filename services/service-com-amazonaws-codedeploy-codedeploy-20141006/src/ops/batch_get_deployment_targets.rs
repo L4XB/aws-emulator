@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op BatchGetDeploymentTargets
-//! Answers one `DeploymentTarget` per target id the request names, in that
-//! order, from the deployment's own record.
+//! Answers the `DeploymentTarget` of each target the request's ids name, in the
+//! order they name them — "an array of one or more targets associated with a
+//! deployment", so a target two of those ids name is answered once.
 //!
 //! The targets are the SNAPSHOT its deployment group resolved when the
 //! deployment was created ([`crate::state::deployment_targets`]), and each one
@@ -125,17 +126,29 @@ use super::types::*;
 /// CodeDeploy's own published bound for THIS operation, not a chosen one.
 const MAX_BATCH_TARGET_IDS: usize = 25;
 
-/// The compute platforms whose deployment has exactly ONE target, so a call
-/// against one of them may name exactly one target id. From
-/// `DeploymentTargetListSizeExceededException`'s own sentence: "The maximum
-/// number of targets that can be associated with an Amazon ECS or Lambda
-/// deployment was exceeded. The target list of both types of deployments must
-/// have exactly one item. This exception does not apply to EC2/On-premises
-/// deployments." (`smithy_query(query="doc",shape="DeploymentTargetListSizeExceededException")`),
-/// which is also why an EC2/on-premises deployment is bounded only by
-/// [`MAX_BATCH_TARGET_IDS`]. The values are members of `ComputePlatform`
-/// (`smithy_query(query="shape",shape="ComputePlatform")`: Server | Lambda | ECS).
-const ONE_TARGET_PLATFORMS: &[&str] = &["Lambda", "ECS"];
+/// How AWS names the list `targetIds` is carried in when it states that bound:
+/// recorded behaviour, in the sentence
+/// `DeploymentTargetListSizeExceededException` states it with — "Number of
+/// targetIds in DeploymentTargetIdList must not exceed max size of 25", whose only
+/// variable part is the bound itself. The service names its list differently from
+/// the model's `TargetIdList`, so the name is recorded here rather than derived
+/// from the shape.
+const TARGET_ID_LIST: &str = "DeploymentTargetIdList";
+
+// Why a Lambda or an Amazon ECS deployment is NOT bounded here to one target id
+// per call: `DeploymentTargetListSizeExceededException` is about the targets such
+// a deployment HAS — "the maximum number of targets that can be associated with an
+// Amazon ECS or Lambda deployment was exceeded. The target list of both types of
+// deployments must have exactly one item. This exception does not apply to
+// EC2/On-premises deployments."
+// (`smithy_query(query="doc",shape="DeploymentTargetListSizeExceededException")`) —
+// and this emulator resolves exactly one target for each of them
+// (`crate::state::deployment_targets`), so no deployment it holds exceeds that
+// bound. What a READ of those targets may name is this operation's own documented
+// maximum (`MAX_BATCH_TARGET_IDS`), whatever the deployment's compute platform:
+// recorded behaviour, a Lambda deployment answering such a call 200. Each named id
+// is resolved against the deployment's own targets below, so an id that names none
+// of them is still refused for itself.
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -253,9 +266,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 BatchGetDeploymentTargetsErrorModeled::DeploymentTargetListSizeExceededException(
                     DeploymentTargetListSizeExceededException {
                         message: Some(format!(
-                            "The maximum number of deployment target IDs you can specify is \
-                             {MAX_BATCH_TARGET_IDS}, but {} were specified",
-                            target_ids.len()
+                            "Number of targetIds in {TARGET_ID_LIST} must not exceed max size of \
+                             {MAX_BATCH_TARGET_IDS}"
                         )),
                     },
                 )
@@ -292,37 +304,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     ),
                 );
             };
-            // How many targets a call may name depends on the deployment it is
-            // against, so this bound is answered once the deployment is
-            // resolved, after the request-wide one above.
-            if ONE_TARGET_PLATFORMS.contains(&deployment.compute_platform.as_str())
-                && target_ids.len() > 1
-            {
-                return Err(
-                    BatchGetDeploymentTargetsErrorModeled::DeploymentTargetListSizeExceededException(
-                        DeploymentTargetListSizeExceededException {
-                            message: Some(format!(
-                                "The target list of an {} or {} deployment must have exactly one \
-                                 item, but {} were specified for the deployment {deployment_id}",
-                                ONE_TARGET_PLATFORMS[1],
-                                ONE_TARGET_PLATFORMS[0],
-                                target_ids.len()
-                            )),
-                        },
-                    ),
-                );
-            }
-            // One entry per id the request named, in that order. Unlike the
-            // other batch readers of this service, this one MODELS a
-            // does-not-exist error for its ids, so an id the deployment does
-            // not hold is refused rather than left out of the answer.
+            // One entry per TARGET the request's ids select, in the order the ids
+            // name them: the answer is "an array of one or more targets associated
+            // with a deployment", so a target two of those ids name — the same id
+            // twice, or two ids that name the one target — is one target and is
+            // answered once, under the id the deployment resolved it under, which
+            // is what tells one target from another here. Unlike the other batch
+            // readers of this service, this one MODELS a does-not-exist error for
+            // its ids, so an id the deployment does not hold is refused rather than
+            // left out of the answer.
             //
             // MEMBERSHIP is resolved before the deployment's own progress, the
             // same order the single-target reader takes: the targets a
             // deployment has are the snapshot its group resolved when it was
             // created, so an id that names none of them belongs to no target of
             // this deployment however far the deployment has got.
-            let mut resolved = Vec::with_capacity(target_ids.len());
+            let mut resolved: Vec<&crate::state::DeploymentTargetSnapshot> =
+                Vec::with_capacity(target_ids.len());
             for target_id in &target_ids {
                 if crate::state::check_deployment_target_id(
                     &deployment.compute_platform,
@@ -355,7 +353,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         ),
                     );
                 };
-                resolved.push(target);
+                if !resolved
+                    .iter()
+                    .any(|already| already.target_id == target.target_id)
+                {
+                    resolved.push(target);
+                }
             }
             // Every id names a target of this deployment; a deployment that has
             // not started has deployed to none of them yet, so it has no target

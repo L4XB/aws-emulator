@@ -318,6 +318,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         }
 
+        // The BODY has to be this operation's document at all: the payload IS the
+        // `ServerSideEncryptionConfiguration` container
+        // (`PutBucketEncryptionRequest$ServerSideEncryptionConfiguration` is the
+        // `@httpPayload`), so a body whose root element names another container of this API is
+        // not a default-encryption configuration, whatever it happens to spell inside — the
+        // codec binds the payload by the schema it is reading rather than by the root's name,
+        // so a `<OwnershipControls>` carrying a `<Rule>` would otherwise read as a
+        // configuration of one empty rule. That is a document that does not validate against
+        // the published schema, which is what `MalformedXML` reports, and the root name is
+        // visible only in the bytes the request carried
+        // ([`crate::state::document_root_element`]).
+        if crate::service::wire::request_document()
+            .as_deref()
+            .and_then(crate::state::document_root_element)
+            .is_some_and(|root| root != ENCRYPTION_DOCUMENT_ROOT)
+        {
+            return Err(crate::scaffolded::Scaffolded::unmodeled(
+                crate::state::MALFORMED_XML_CODE,
+                MALFORMED_XML_STATUS,
+                crate::state::MALFORMED_XML_MESSAGE,
+            ));
+        }
+
         if rules.is_empty() {
             // The invariant this store keeps: a configuration associated with a bucket
             // names at least one rule, because `ServerSideEncryptionConfiguration$Rules`
@@ -381,21 +404,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 ));
             }
 
-            // A rule has to configure SOMETHING: the three members a
-            // `ServerSideEncryptionRule` carries are each optional on their own, so a rule
-            // naming none of them is a container the published schema gives no meaning to,
-            // and recording it would make `GetBucketEncryption` report a rule that says
-            // nothing. Refused the same way as the schema refusals above.
-            if rule.sse_algorithm.is_none()
-                && rule.bucket_key_enabled.is_none()
-                && rule.blocked_encryption_types.is_none()
-            {
-                return Err(crate::scaffolded::Scaffolded::unmodeled(
-                    crate::state::MALFORMED_XML_CODE,
-                    MALFORMED_XML_STATUS,
-                    crate::state::MALFORMED_XML_MESSAGE,
-                ));
-            }
+            // NOTHING is required of the SET of members a rule names. The three a
+            // `ServerSideEncryptionRule` carries — the default encryption to apply
+            // (`$ApplyServerSideEncryptionByDefault`), the S3 Bucket Key setting
+            // (`$BucketKeyEnabled`) and the encryption types the bucket blocks
+            // (`$BlockedEncryptionTypes`) — are each OPTIONAL on their own
+            // (`smithy_query(query="shape",shape="ServerSideEncryptionRule")`), so a rule
+            // naming any subset of them, the empty one included, validates against the schema
+            // this API publishes for the payload and is stored as given; `GetBucketEncryption`
+            // then reports exactly the rule that was set. Recorded behaviour: a container
+            // whose rule names an element form the schema admits is answered 200 with an empty
+            // body, so refusing one here would make a configuration S3 stores unsettable —
+            // and `MalformedXML` is for a document the published schema does NOT admit.
         }
 
         // "This operation configures default encryption and Amazon S3 Bucket Keys for an
@@ -423,6 +443,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// The HTTP status AWS answers `MalformedXML` with: 400, the status S3's error-responses
 /// list carries for it.
 const MALFORMED_XML_STATUS: u16 = 400;
+
+/// The element a `PutBucketEncryption` body names as its root: the container the payload IS
+/// (`PutBucketEncryptionRequest$ServerSideEncryptionConfiguration` targets
+/// `ServerSideEncryptionConfiguration`, `smithy_query(query="operation",operation="PutBucketEncryption")`).
+const ENCRYPTION_DOCUMENT_ROOT: &str = "ServerSideEncryptionConfiguration";
 
 /// The HTTP status AWS answers `InvalidArgument` with: 400, the status S3's
 /// error-responses list carries for it.

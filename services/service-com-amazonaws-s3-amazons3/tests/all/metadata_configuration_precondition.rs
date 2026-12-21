@@ -96,9 +96,6 @@ const MISSING_REQUEST_BODY_CODE: &str = "MissingRequestBodyError";
 /// See [`MISSING_REQUEST_BODY_CODE`].
 const MISSING_REQUEST_BODY_MESSAGE: &str = "Request Body is empty";
 
-/// The code Amazon S3 answers a body that is not the document the published schema declares.
-const MALFORMED_XML_CODE: &str = "MalformedXML";
-
 /// A value no closed enum of this model publishes: `TableSseAlgorithm` publishes
 /// [aws:kms, AES256], and `AnnotationConfigurationState`, `InventoryConfigurationState` and
 /// `ExpirationState` each publish [ENABLED, DISABLED]
@@ -494,6 +491,9 @@ async fn a_virtual_hosted_request_is_judged_by_the_bucket_its_host_names() {
 /// RULE: the BODY of the request is judged before the resource it addresses — a request that
 /// sent no body where the operation requires a document, and one whose body is not that
 /// document, keep the refusal of their body rather than being answered about a configuration.
+/// A body that DID arrive and that this family cannot read is the one refusal it publishes for
+/// a request it cannot carry out as given, whatever is wrong with that body; a body that never
+/// arrived is the refusal every operation of this service answers an absent document with.
 #[tokio::test]
 async fn a_body_the_schema_cannot_read_keeps_its_own_refusal() {
     let router = router();
@@ -541,9 +541,9 @@ async fn a_body_the_schema_cannot_read_keeps_its_own_refusal() {
         );
         assert_eq!(
             unreadable.error_code(),
-            MALFORMED_XML_CODE,
+            INVALID_REQUEST_CODE,
             "case {subresource:?}/\"a body that is not the document\": expected the code \
-             {MALFORMED_XML_CODE:?}, got {:?} in {:?}",
+             {INVALID_REQUEST_CODE:?}, got {:?} in {:?}",
             unreadable.error_code(),
             text(&unreadable)
         );

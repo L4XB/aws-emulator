@@ -885,6 +885,14 @@ pub struct ExecutionProgress {
     pub error_code: Option<String>,
     /// `Result.ErrorDetail`: that error's description.
     pub error_detail: Option<String>,
+    /// The phase whose failure ENDED the run, once one has.
+    ///
+    /// A phase that could not do its work stops the run where it stands, and the phases
+    /// after it never run. A phase that DID its work and found errors in part of it does
+    /// not: it reports `ERROR` for what failed, the phases after it run over what
+    /// succeeded, and the run as a whole still ends in `ERROR` because a phase of it
+    /// failed.
+    pub halted_phase: Option<u8>,
 }
 
 impl ExecutionProgress {
@@ -1078,7 +1086,7 @@ impl TaskExecution {
             return TaskExecutionStatus::Queued;
         }
         let clock = self.clock_index(now);
-        if let Some(failed) = self.progress.failed_phase() {
+        if let Some(failed) = self.progress.halted_phase {
             // A failed phase ends the execution at the end of its own span; before that
             // instant the execution is still in it.
             if clock > failed + 1 {
@@ -1088,7 +1096,14 @@ impl TaskExecution {
         }
         // A phase whose work has not been materialised yet holds the execution at that
         // phase: nothing reports a step as finished before it ran.
-        TaskExecutionStatus::at_index(clock.min(self.progress.settled() + 1))
+        let reached = TaskExecutionStatus::at_index(clock.min(self.progress.settled() + 1));
+        // A run that walked every phase but had one of them report errors in its work ends
+        // in `ERROR`: the run did not do what it was asked to do, whatever the phases after
+        // the failed one established about the part that succeeded.
+        if reached == TaskExecutionStatus::Success && self.progress.failed_phase().is_some() {
+            return TaskExecutionStatus::Error;
+        }
+        reached
     }
 
     /// How many phase boundaries the clock has carried this execution past at `now`: 0
@@ -1125,7 +1140,7 @@ impl TaskExecution {
             return Some(cancellation.stopped_at);
         }
         let schedule = self.schedule?;
-        match self.progress.failed_phase() {
+        match self.progress.halted_phase {
             Some(0) => Some(schedule.transfer_at),
             Some(1) => Some(schedule.verify_at),
             Some(_) => Some(schedule.finished_at),

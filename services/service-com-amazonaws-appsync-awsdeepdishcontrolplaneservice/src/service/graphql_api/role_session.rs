@@ -184,9 +184,10 @@ pub async fn signed(
     .await
 }
 
-/// The field the session token of a TEMPORARY credential travels in, which a signed call made as
-/// a role session carries beside its signature.
-const SESSION_TOKEN_FIELD: &str = "x-amz-security-token";
+// The field the session token of a TEMPORARY credential travels in, which a signed call made as
+// a role session carries beside its signature: the ONE naming of that field this crate keeps,
+// the same one its data planes READ a caller's token from.
+use crate::service::event_api::SESSION_TOKEN_FIELD;
 
 /// Forget the session `access_key_id` names, in both stores that held it: the credential store
 /// (so a request presenting it no longer verifies) and the token service's own registry (so it

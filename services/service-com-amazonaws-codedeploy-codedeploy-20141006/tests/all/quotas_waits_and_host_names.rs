@@ -124,6 +124,7 @@ async fn fleet_group(
     if !blue_green.is_null() {
         request["blueGreenDeploymentConfiguration"] = blue_green;
     }
+    crate::codedeploy_lifecycle::require_platform_members("Server", &mut request);
     emulator.ok("CreateDeploymentGroup", request).await;
     group
 }

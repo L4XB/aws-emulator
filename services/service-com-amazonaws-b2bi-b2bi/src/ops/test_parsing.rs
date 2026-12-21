@@ -1315,6 +1315,28 @@ fn document_node(interchanges: &[Interchange], delimiters: &Delimiters, release:
 /// caller that names a release (this operation's `ediType`) resolves it before building
 /// the tree, which is why this entry takes none.
 pub(crate) fn parse_x12(content: &str) -> Result<Node, String> {
+    read_x12(content).map(|file| file.document())
+}
+
+/// One X12 input file as this service's reader found it: the SEAM for a caller that needs
+/// more of the file than its whole-file document tree.
+///
+/// `StartTransformerJob` reads through this one rather than through [`parse_x12`], because
+/// a transformer configured to split by transaction set owes one output document per
+/// transaction set ([`ReadFile::transaction_documents`]) and an acknowledgment is written
+/// against the envelopes the file declares ([`ReadFile::envelopes`]) — all three views of
+/// ONE read, so the document a job writes and the acknowledgment it generates can never
+/// describe different files.
+pub(crate) struct ReadFile {
+    interchanges: Vec<Interchange>,
+    delimiters: Delimiters,
+    /// The release the first interchange declares in ISA12, which names the elements.
+    release: u32,
+}
+
+/// Read the interchanges `content` holds. The error is the reason it holds none, worded as
+/// [`unsupported_standard`] and [`unparsable`] word it.
+pub(crate) fn read_x12(content: &str) -> Result<ReadFile, String> {
     // Leading whitespace is file formatting, not part of the interchange.
     let content = content.trim_start();
     let delimiters = detect_delimiters(content)?;
@@ -1324,7 +1346,97 @@ pub(crate) fn parse_x12(content: &str) -> Result<Node, String> {
         .first()
         .and_then(|interchange| declared_release(&interchange.isa))
         .unwrap_or_default();
-    Ok(document_node(&interchanges, &delimiters, release))
+    Ok(ReadFile {
+        interchanges,
+        delimiters,
+        release,
+    })
+}
+
+impl ReadFile {
+    /// The document tree of the WHOLE file, the one [`parse_x12`] answers with.
+    pub(crate) fn document(&self) -> Node {
+        document_node(&self.interchanges, &self.delimiters, self.release)
+    }
+
+    /// One document tree per transaction set the file holds, in file order: what a
+    /// transformer splitting by transaction set transforms, one output document each.
+    pub(crate) fn transaction_documents(&self) -> Vec<Node> {
+        let mut documents = Vec::with_capacity(self.transaction_count());
+        for interchange in &self.interchanges {
+            for group in &interchange.groups {
+                for transaction in &group.transactions {
+                    documents.push(split_document_node(
+                        interchange,
+                        group,
+                        transaction,
+                        &self.delimiters,
+                        self.release,
+                    ));
+                }
+            }
+        }
+        documents
+    }
+
+    /// How many transaction sets the file holds.
+    pub(crate) fn transaction_count(&self) -> usize {
+        self.interchanges
+            .iter()
+            .flat_map(|interchange| interchange.groups.iter())
+            .map(|group| group.transactions.len())
+            .sum()
+    }
+
+    /// The three characters this file's own interchange header delimits with, as
+    /// `(element, component, segment)` — what a document WRITTEN against this file is
+    /// delimited with, so the two files read as one exchange.
+    pub(crate) fn delimiters(&self) -> (char, char, char) {
+        (
+            self.delimiters.element,
+            self.delimiters.component,
+            self.delimiters.segment,
+        )
+    }
+
+    /// The envelopes the file declares, which an acknowledgment is written against: each
+    /// interchange's ISA elements, and each of its functional groups' GS elements with the
+    /// ST elements of every transaction set the group held.
+    pub(crate) fn envelopes(&self) -> Vec<ReadInterchange> {
+        self.interchanges
+            .iter()
+            .map(|interchange| ReadInterchange {
+                isa: interchange.isa.elements.clone(),
+                groups: interchange
+                    .groups
+                    .iter()
+                    .map(|group| ReadGroup {
+                        gs: group.gs.elements.clone(),
+                        transactions: group
+                            .transactions
+                            .iter()
+                            .map(|transaction| transaction.st.elements.clone())
+                            .collect(),
+                    })
+                    .collect(),
+            })
+            .collect()
+    }
+}
+
+/// One interchange's envelope, as [`ReadFile::envelopes`] reports it.
+pub(crate) struct ReadInterchange {
+    /// The ISA elements, in positional order.
+    pub(crate) isa: Vec<String>,
+    pub(crate) groups: Vec<ReadGroup>,
+}
+
+/// One functional group's envelope, as [`ReadFile::envelopes`] reports it.
+pub(crate) struct ReadGroup {
+    /// The GS elements, in positional order.
+    pub(crate) gs: Vec<String>,
+    /// The ST elements of each transaction set the group held, in positional order.
+    pub(crate) transactions: Vec<Vec<String>>,
 }
 
 /// The document tree of ONE split file: a single transaction set, inside the functional

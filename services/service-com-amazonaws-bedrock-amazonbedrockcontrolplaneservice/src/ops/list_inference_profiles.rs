@@ -186,6 +186,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let region = crate::state::request_region(ctx.parts());
         let store = state.lock();
 
+        // The listing is scoped to the project `projectIdentifier` names, so that scope has
+        // to resolve before anything is reported: an identifier naming no project of this
+        // account is a request this service cannot serve rather than a resource to report
+        // missing — and this operation models no `ResourceNotFoundException` at all — so it
+        // is the modelled `ValidationException` carrying the project family's own fixed
+        // sentence.
+        if let Some(project) = input.project_identifier.as_deref() {
+            if !store.project_scope_exists(project, &region) {
+                return Err(
+                    ListInferenceProfilesErrorModeled::ValidationException(ValidationException {
+                        message: Some(crate::state::project_not_found_message()),
+                    })
+                    .into(),
+                );
+            }
+        }
+
         // Every profile this listing can report, each with the cursor it pages at.
         //
         // ONE order over both kinds of row: the instant each profile came into being. A
@@ -235,7 +252,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 return Err(ListInferenceProfilesErrorModeled::ValidationException(
                     ValidationException {
                         message: Some(
-                            "nextToken is not a pagination token this service issued".to_string(),
+                            crate::state::invalid_pagination_token_message(Self::NAME).to_string(),
                         ),
                     },
                 )

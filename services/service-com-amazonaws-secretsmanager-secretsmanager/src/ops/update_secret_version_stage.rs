@@ -3,7 +3,8 @@
 //! @op UpdateSecretVersionStage
 //! Moves a staging label between the versions of a secret, and takes one off the
 //! version that holds it — the label moves one version at a time, and moving
-//! `AWSCURRENT` leaves `AWSPREVIOUS` on the version it came from. `AWSCURRENT`
+//! `AWSCURRENT` leaves `AWSPREVIOUS` on the version it came from, which stops
+//! carrying `AWSPENDING` as the superseded value. `AWSCURRENT`
 //! itself only ever MOVES: it names the secret's current value, so it is never
 //! taken off the secret altogether.
 //!
@@ -314,10 +315,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // specify this parameter, or the version ID does not match, then the
             // operation fails."
             // (`UpdateSecretVersionStageRequest$RemoveFromVersionId`, this
-            // service's Smithy model.) The precondition is what makes two
-            // concurrent moves of one label resolve with a single winner: the
-            // loser named the version the label has already left.
-            if let Some(holder) = holder.as_deref().filter(|held| *held != move_to.as_str()) {
+            // service's Smithy model.) The precondition stands on the label
+            // being ATTACHED, so it is asked of every attachment of a label some
+            // version of the secret carries — the version it is being moved to
+            // included: the caller states where it believes the label is, and
+            // being right about that is what makes two concurrent moves of one
+            // label resolve with a single winner, since the loser named the
+            // version the label has already left.
+            if let Some(holder) = holder.as_deref() {
                 match remove_from.as_deref() {
                     None => {
                         return Err(invalid_parameter(format!(
@@ -331,34 +336,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     }
                     Some(_) => {}
                 }
-            } else if let Some(named) = remove_from
-                .as_deref()
-                .filter(|named| holder.as_deref() != Some(*named))
-            {
+            } else if let Some(named) = remove_from.as_deref() {
                 // The label is not where the caller says it is: refusing is what
                 // tells a caller its view of the labels is stale, rather than
                 // silently attaching.
-                return Err(stale_remove_from(&stage, holder.as_deref(), named));
+                return Err(stale_remove_from(&stage, None, named));
             }
 
             let already_there = holder.as_deref() == Some(move_to.as_str());
-            // One version carries at most `STAGES_PER_VERSION` labels of the
-            // caller's own; the labels the service moves itself do not take a
-            // slot. Over that, "the request failed because it would exceed one
-            // of the Secrets Manager quotas."
-            if !already_there && !crate::state::is_reserved_stage(&stage) {
-                let attached = secret
-                    .version(&move_to)
-                    .map(crate::state::SecretVersion::custom_stage_count)
-                    .unwrap_or_default();
-                if attached >= crate::state::STAGES_PER_VERSION {
-                    return Err(UpdateSecretVersionStageErrorModeled::LimitExceededException(
-                        LimitExceededException {
-                            message: Some(crate::state::STAGE_LIMIT_MESSAGE.to_string()),
-                        },
-                    )
-                    .into());
-                }
+            // A secret carries at most `STAGING_LABELS_PER_SECRET` staging
+            // labels, counted across every version it holds; a label the secret
+            // already carries only moves between versions, so what has to fit is
+            // a label new to the secret. Over the quota, "the request failed
+            // because it would exceed one of the Secrets Manager quotas" and
+            // nothing is attached.
+            if !already_there && !secret.has_room_for_stage(&stage) {
+                return Err(UpdateSecretVersionStageErrorModeled::LimitExceededException(
+                    LimitExceededException {
+                        message: Some(crate::state::STAGE_LIMIT_MESSAGE.to_string()),
+                    },
+                )
+                .into());
             }
 
             if !already_there {
@@ -427,7 +425,7 @@ fn stale_remove_from(
             "When you move staging label {stage}, if you specify RemoveFromVersionId, it must \
              be set to the version that currently has the staging label {holder}."
         ),
-        None => format!("Staging label {stage} is not attached to version {named}."),
+        None => format!("Staging label {stage} isn't currently attached to version {named}."),
     };
     invalid_parameter(message)
 }

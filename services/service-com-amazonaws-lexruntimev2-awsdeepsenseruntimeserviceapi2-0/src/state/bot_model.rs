@@ -102,6 +102,11 @@ const CONTENT_TYPE_IMAGE_RESPONSE_CARD: &str = "ImageResponseCard";
 /// One built locale, as a turn reads it.
 #[derive(Debug, Clone)]
 pub struct BotLocaleModel {
+    /// The `localeId` this locale was built for, which is the locale every turn
+    /// against it is held in: what a user says is said in that locale's own
+    /// language, so it is what the built-in slot types read his words with
+    /// ([`super::built_in_slot_types`]).
+    pub locale_id: String,
     /// The locale's own `nluIntentConfidenceThreshold`: "the specified
     /// confidence threshold for inserting the `AMAZON.FallbackIntent`", so an
     /// utterance whose best-matching intent scores below it is the fallback.
@@ -709,15 +714,15 @@ impl ModelSlot {
     /// A type that can REFUSE words is what makes this answerable: a type the bot
     /// declares the values of answers to a value it declares, said alone or
     /// inside a sentence ([`ModelSlotType::canonical_within`]), and a built-in
-    /// type that normalizes its values answers to words it can read
-    /// ([`super::built_in_slot_types`]). A type whose values are the words
-    /// themselves — and a slot that names no type at all — tells nothing from
-    /// anything, so no words are more its value than any others and this is
-    /// false for every input.
-    pub fn reads_as_its_own_value(&self, said: &str) -> bool {
+    /// type that normalizes its values answers to words it can read in the
+    /// locale's own language ([`super::built_in_slot_types`]). A type whose
+    /// values are the words themselves — and a slot that names no type at all —
+    /// tells nothing from anything, so no words are more its value than any
+    /// others and this is false for every input.
+    pub fn reads_as_its_own_value(&self, locale_id: &str, said: &str) -> bool {
         if let Some(built_in) = self.built_in_slot_type.as_deref() {
             if built_in_slot_types::normalizes(built_in) {
-                return built_in_slot_types::interpret(built_in, said).is_some();
+                return built_in_slot_types::interpret(built_in, locale_id, said).is_some();
             }
         }
         self.slot_type.as_ref().is_some_and(|slot_type| {
@@ -856,7 +861,8 @@ fn folded(text: &str) -> String {
 ///   declares one, is reported beside it as a further resolution.
 ///
 /// For a type Amazon Lex SUPPLIES the bot holds no vocabulary at all, and the
-/// meaning is that type's own ([`super::built_in_slot_types`]): a type that
+/// meaning is that type's own, read in the language the conversation is held in
+/// (`locale_id`, [`super::built_in_slot_types`]): a type that
 /// normalizes its values reports the reading it determined as the interpreted
 /// value with the candidate readings beside it — and, where the words name
 /// several readings, it determined none of them, so the candidates are reported
@@ -869,13 +875,13 @@ fn folded(text: &str) -> String {
 /// the user input. The first value matches the `interpretedValue`"
 /// (`Value$resolvedValues`), and the interpreted value, where one was determined,
 /// is its first entry.
-pub fn resolve_slot_value(slot: &ModelSlot, said: &str) -> Option<Value> {
+pub fn resolve_slot_value(slot: &ModelSlot, locale_id: &str, said: &str) -> Option<Value> {
     let said = said.trim();
     if said.is_empty() {
         return None;
     }
     if let Some(built_in) = slot.built_in_slot_type.as_deref() {
-        if let Some(reading) = built_in_slot_types::interpret(built_in, said) {
+        if let Some(reading) = built_in_slot_types::interpret(built_in, locale_id, said) {
             return Some(Value {
                 original_value: Some(said.to_string()),
                 interpreted_value: reading.interpreted,
@@ -1166,6 +1172,7 @@ pub fn built_locale<Eng: Send + Sync + 'static>(
         .collect();
 
     Ok(BotLocaleModel {
+        locale_id: locale_id.to_string(),
         nlu_intent_confidence_threshold,
         voice,
         intents,

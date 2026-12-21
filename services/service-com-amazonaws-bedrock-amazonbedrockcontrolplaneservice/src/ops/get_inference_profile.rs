@@ -167,6 +167,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let region = crate::state::request_region(ctx.parts());
         let store = state.lock();
 
+        // The read is scoped to the project `projectIdentifier` names, so that scope has to
+        // resolve before anything is reported: an identifier naming no project of this
+        // account is a request this service cannot serve rather than a resource to report
+        // missing, so it is the modelled `ValidationException` carrying the project family's
+        // own fixed sentence.
+        if let Some(project) = input.project_identifier.as_deref() {
+            if !store.project_scope_exists(project, &region) {
+                return Err(
+                    GetInferenceProfileErrorModeled::ValidationException(ValidationException {
+                        message: Some(crate::state::project_not_found_message()),
+                    })
+                    .into(),
+                );
+            }
+        }
+
         let Some(profile) = store
             .inference_profile(&input.inference_profile_identifier, &region)
             .map(crate::state::inference_profile_summary)

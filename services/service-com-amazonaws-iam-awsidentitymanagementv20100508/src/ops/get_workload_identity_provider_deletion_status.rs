@@ -1,15 +1,17 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op GetWorkloadIdentityProviderDeletionStatus
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `GetWorkloadIdentityProviderDeletionStatus`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`GetWorkloadIdentityProviderDeletionStatus::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! The reporting half of `DeleteWorkloadIdentityProvider`: that submit records the deletion
+//! under the `DeletionTaskId` it answers with
+//! ([`crate::state::ComAmazonawsIamAwsidentitymanagementv20100508State::workload_identity_provider_deletions`]),
+//! and this read reports which provider the deletion applied to and the status the stored
+//! clock puts it in. A token the account holds no deletion under — including one whose 24
+//! hours are up, since the status is readable "only until the identifier expires" — names no
+//! deletion to report.
+//!
+//! A READ: it consults the store and writes nothing, so reading a status changes nothing a
+//! later caller sees.
 //!
 //! ## Shape of an operation
 //!
@@ -148,18 +150,55 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `GetWorkloadIdentityProviderDeletionStatus` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(GetWorkloadIdentityProviderDeletionStatusErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(
+                GetWorkloadIdentityProviderDeletionStatusErrorModeled::ServiceFailureException(
+                    ServiceFailureException {
+                        message: Some("the IAM store is unavailable".to_string()),
+                    },
+                )
+                .into(),
+            );
+        };
+        let store = state.lock();
+
+        // IAM authorizes its own API: the signing principal's identity-based policies are
+        // evaluated before any status is reported. This call names a deletion TASK rather
+        // than one entity of the account — the provider it applied to is gone — and the
+        // Service Authorization Reference lists no resource type for the action, so a
+        // statement permits it only by covering every resource.
+        crate::state::authorization::authorize(
+            &store,
+            ctx,
+            crate::state::authorization::GET_WORKLOAD_IDENTITY_PROVIDER_DELETION_STATUS,
+            crate::state::authorization::ACCOUNT_WIDE_RESOURCE,
+        )?;
+
+        // "Only the account that sent the delete can read it, and only until the identifier
+        // expires": a token the account holds no deletion under, and one whose 24 hours are
+        // up, both name no deletion to report — the one reading of that pair this crate holds
+        // (`ComAmazonawsIamAwsidentitymanagementv20100508State::workload_identity_provider_deletion`).
         //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("GetWorkloadIdentityProviderDeletionStatus"))
+        // Nothing is refused as INVALID here: `DeleteWorkloadIdentityProvider` publishes no
+        // format for the token it mints, so no value can be told apart from one this account
+        // might have minted, and the modelled length bound is already enforced before this
+        // handler runs.
+        let now = crate::state::now();
+        let Some(task) = store.workload_identity_provider_deletion(&input.deletion_task_id, now)
+        else {
+            return Err(
+                GetWorkloadIdentityProviderDeletionStatusErrorModeled::NoSuchEntityException(
+                    NoSuchEntityException {
+                        message: Some(crate::state::deletion_task_not_found()),
+                    },
+                )
+                .into(),
+            );
+        };
+
+        Ok(GetWorkloadIdentityProviderDeletionStatusOutput {
+            workload_identity_provider_arn: task.provider_arn.clone(),
+            status: task.status(now).to_string(),
+        })
     }
 }

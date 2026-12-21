@@ -133,6 +133,7 @@ impl ClusterObjects {
         let template = held_deployment.template().clone();
         let labels = held_deployment.metadata.clone();
         let managed_by = held_deployment.managed_by.clone();
+        let managed = held_deployment.managed;
         // The instant the Deployment's current revision was APPLIED, which is what the
         // ReplicaSet of that revision — and the pods it runs — are owed from
         // ([`WorkloadObject::applied_at`]).
@@ -151,6 +152,7 @@ impl ClusterObjects {
             &template,
             &labels,
             managed_by.as_deref(),
+            managed,
             applied_at,
         );
         let revisions = self.revisions_of(namespace, deployment);
@@ -177,6 +179,7 @@ impl ClusterObjects {
         template: &::serde_json::Value,
         labels: &ObjectMetadata,
         managed_by: Option<&str>,
+        managed: bool,
         applied_at: SystemTime,
     ) {
         let key = (WorkloadResource::ReplicaSets, name.to_string());
@@ -245,6 +248,9 @@ impl ClusterObjects {
                 spec: replica_set_spec,
                 pods: BTreeSet::new(),
                 managed_by: managed_by.map(str::to_string),
+                // A revision is managed where the Deployment it is a revision of is
+                // ([`WorkloadObject::managed`]).
+                managed,
                 owned_by: Some(deployment.to_string()),
             },
         );

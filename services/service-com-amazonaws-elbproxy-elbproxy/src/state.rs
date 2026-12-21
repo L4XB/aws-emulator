@@ -334,14 +334,17 @@ pub struct Page<T> {
 /// The model paginates `ListProxies` with `@paginated(inputToken: nextToken, outputToken:
 /// nextToken, pageSize: maxResults, items: items)`, so: items come back in key order, at
 /// most `max_results` of them, and the page resumes at `start` — the key a caller's
-/// `nextToken` decoded to, via [`decode_cursor`]. `maxResults` is modelled `1..100` and is
-/// refused outside that range before a handler runs; an absent or larger one is clamped to
-/// [`MAX_PAGE_SIZE`], so no response renders more than one page however large the store is.
+/// `nextToken` decoded to, via [`decode_cursor`]. Each operation's own `maxResults` range is
+/// refused before a handler runs — `1..100` for `ListProxies`, `50..100` for
+/// `ListProxyVersions`
+/// (`smithy_query(query="operation",operation="ListProxies,ListProxyVersions")`) — and an
+/// absent or larger one is clamped to [`MAX_PAGE_SIZE`], so no response renders more than one
+/// page however large the collection is.
 /// The returned token is already encoded, and the last page carries none.
 ///
-/// Shared by every list operation of this service, so the three lists still scaffolded
-/// (`ListCertificateAssociations`, `ListProxyUpdates`, `ListProxyVersions`) page the same
-/// way when they are written.
+/// Shared by every list operation of this service, so the two lists still scaffolded
+/// (`ListCertificateAssociations` and `ListProxyUpdates`) page the same way when they are
+/// written.
 pub fn page<V, T>(
     source: &BTreeMap<String, V>,
     start: Option<&str>,

@@ -28,7 +28,7 @@
 use serde_json::{json, Value};
 
 use crate::applied_policies_and_status_narratives::{applied_plan, described, resources};
-use crate::scaling_plan_lifecycle::{instruction, stack_source, Emulator};
+use crate::scaling_plan_lifecycle::{instruction, reported_source, stack_source, Emulator};
 
 /// The narrative a plan reports once its creation has been applied.
 const CREATED_MESSAGE: &str = "Scaling plan has been created and applied to all resources.";
@@ -263,7 +263,8 @@ async fn a_read_reports_what_is_in_force_until_the_plan_has_applied_the_update()
             Value::Array(case.requested.clone().unwrap_or(case.in_force.clone()));
         let expected_source = case
             .source
-            .clone()
+            .as_ref()
+            .map(reported_source)
             .unwrap_or_else(|| created["ApplicationSource"].clone());
         let expected_message = if case.changes_what_is_applied {
             UPDATED_MESSAGE
@@ -454,7 +455,7 @@ async fn the_plan_converges_on_what_the_latest_request_to_carry_each_member_aske
             ),
             (
                 Some(&Value::Array(row.instructions.clone())),
-                Some(&row.source),
+                Some(&reported_source(&row.source)),
             ),
             "case {label:?}: the plan must converge on what the latest request to carry \
              each member asked for, got {applied:?}"

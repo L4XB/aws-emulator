@@ -397,8 +397,13 @@ const REQUEST_CONDITIONS: &[RequestCondition] = &[
         failed_by: |configuration, _| named_destinations(configuration).len() > 1,
     },
     RequestCondition {
-        sentence: "Following event sources in request have an unsupported destination: \
-                   [{EventSources}].",
+        // Amazon Cognito's own sentence for this condition, which names neither the
+        // request nor the destination member: the destinations beyond the one a
+        // notification export may name are the info-level ones a threat-protection
+        // activity export is delivered to, so Amazon Cognito words a destination a
+        // source may not be exported to as an invalid info destination (its "an
+        // invalid info destinations" disagreement included).
+        sentence: "Following event sources have an invalid info destinations: [{EventSources}].",
         failed_by: |configuration, _| {
             source_rule(&configuration.event_source).is_some_and(|rule| {
                 named_destinations(configuration)

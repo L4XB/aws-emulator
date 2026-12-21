@@ -254,6 +254,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // changed when it was created.
             updated_at: created_at,
             environments,
+            // An identity provider is configured by `PutIdentityProviderConfig`, not by
+            // this one, so an app is created signing nobody in.
+            identity_provider: None,
         };
 
         store.apps.insert(input.app_name, app);

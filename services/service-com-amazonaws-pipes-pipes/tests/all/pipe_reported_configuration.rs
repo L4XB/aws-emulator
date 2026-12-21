@@ -318,8 +318,8 @@ async fn a_lifecycle_call_and_an_update_leave_every_container_reported() {
     }
 }
 
-/// RULE: a parameters object an `UpdatePipe` DOES carry is merged over the stored one, and
-/// the read reports what the pipe is left configured with, with the batch size in force —
+/// RULE: a parameters object an `UpdatePipe` DOES carry REPLACES the stored one, and the
+/// read reports what the pipe is left configured with, with the batch size in force —
 /// the update path writes the same configuration a create does.
 #[tokio::test]
 async fn an_update_that_replaces_a_container_is_reported_with_the_batch_size_in_force() {
@@ -327,12 +327,13 @@ async fn an_update_that_replaces_a_container_is_reported_with_the_batch_size_in_
     let cases = [
         (
             // The update restates the batching window only, so the created batch size is
-            // what the pipe is still configured with: an omitted member asks for no change.
+            // gone with the object it belonged to and the read reports the one the pipe
+            // polls the queue with instead.
             "update-drops-the-batch-size",
             json!({"SqsQueueParameters": {"MaximumBatchingWindowInSeconds": 5}}),
             json!({
                 "SqsQueueParameters": {
-                    "BatchSize": 3,
+                    "BatchSize": DEFAULT_BATCH_SIZE,
                     "MaximumBatchingWindowInSeconds": 5,
                 },
             }),
@@ -343,12 +344,11 @@ async fn an_update_that_replaces_a_container_is_reported_with_the_batch_size_in_
             json!({"SqsQueueParameters": {"BatchSize": 7}}),
         ),
         (
+            // An empty array of filters removes the filter, so no `FilterCriteria` is left
+            // to report; the queue parameters this request does not name are untouched.
             "update-carries-only-filter-criteria",
             json!({"FilterCriteria": {"Filters": []}}),
-            json!({
-                "FilterCriteria": {"Filters": []},
-                "SqsQueueParameters": {"BatchSize": 3},
-            }),
+            json!({"SqsQueueParameters": {"BatchSize": 3}}),
         ),
     ];
 

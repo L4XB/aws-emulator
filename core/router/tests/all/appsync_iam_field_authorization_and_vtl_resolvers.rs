@@ -51,8 +51,6 @@ use std::time::{Duration, Instant};
 use bytes::Bytes;
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpStream;
 
 /// The region every request here signs for.
 const REGION: &str = "us-east-1";
@@ -81,9 +79,6 @@ const PERMISSION_DENIED: &str = "Permission denied";
 /// reaches a transition.
 const BUDGET: Duration = Duration::from_secs(60);
 const LOOK_AGAIN: Duration = Duration::from_millis(50);
-
-/// How long a case waits for one answer from the API's own socket.
-const ANSWER_DEADLINE: Duration = Duration::from_secs(30);
 
 /// The data source every resolver here resolves against: `NONE` is "There is no data
 /// source", so the request template's own `payload` is the result the response template is
@@ -361,63 +356,33 @@ async fn post_published(
 
 /// The same, answering the response FIELDS as well — the lowercase name of each, with its
 /// value — for a case that reads the class off the answer rather than out of its body.
+///
+/// The socket client itself is this target's ONE reading of how a client reaches a published
+/// GraphQL endpoint
+/// ([`crate::appsync_lambda_data_source_and_authorizer::post_published_served`]), rather than a
+/// copy of it per suite; what this adds is the reading of the response HEAD that client
+/// answers.
 async fn post_published_answer(
     case: &str,
     api: &Api,
     body: &Value,
     fields: &[(&str, String)],
 ) -> (u16, Vec<(String, String)>, Value) {
-    let (authority, path) = published_parts(case, &api.graphql_uri);
-    let port: u16 = authority
-        .rsplit_once(':')
-        .and_then(|(_, port)| port.parse().ok())
-        .unwrap_or_else(|| panic!("case {case:?}: {authority:?} must name a port"));
-    let mut stream = tokio::time::timeout(
-        ANSWER_DEADLINE,
-        TcpStream::connect(("127.0.0.1", port)),
+    let served = crate::appsync_lambda_data_source_and_authorizer::post_published_served(
+        case,
+        &api.graphql_uri,
+        body,
+        fields,
     )
-    .await
-    .unwrap_or_else(|_| panic!("case {case:?}: {authority:?} must accept a connection"))
-    .unwrap_or_else(|error| {
-        panic!("case {case:?}: {authority:?} must accept a connection, got {error}")
-    });
-    let payload = body.to_string();
-    let mut request = format!(
-        "POST {path} HTTP/1.1\r\nhost: {authority}\r\ncontent-type: application/json\r\n\
-         content-length: {}\r\nconnection: close\r\n",
-        payload.len()
-    );
-    for (field, value) in fields {
-        request.push_str(&format!("{field}: {value}\r\n"));
-    }
-    request.push_str("\r\n");
-    request.push_str(&payload);
-    stream
-        .write_all(request.as_bytes())
-        .await
-        .unwrap_or_else(|error| panic!("case {case:?}: the request must be written: {error}"));
-    let mut answered = Vec::new();
-    tokio::time::timeout(ANSWER_DEADLINE, stream.read_to_end(&mut answered))
-        .await
-        .unwrap_or_else(|_| panic!("case {case:?}: the endpoint must answer"))
-        .unwrap_or_else(|error| panic!("case {case:?}: the endpoint must answer: {error}"));
-    let text = String::from_utf8_lossy(&answered).to_string();
-    let (head, payload) = text
-        .split_once("\r\n\r\n")
-        .unwrap_or_else(|| panic!("case {case:?}: expected an HTTP response, got {text:?}"));
-    let status: u16 = head
-        .split_whitespace()
-        .nth(1)
-        .and_then(|code| code.parse().ok())
-        .unwrap_or_else(|| panic!("case {case:?}: expected a status line, got {head:?}"));
-    let answered_fields: Vec<(String, String)> = head
+    .await;
+    let answered_fields: Vec<(String, String)> = served
+        .head
         .lines()
         .skip(1)
         .filter_map(|line| line.split_once(':'))
         .map(|(name, value)| (name.trim().to_ascii_lowercase(), value.trim().to_string()))
         .collect();
-    let document = serde_json::from_str(payload).unwrap_or(Value::Null);
-    (status, answered_fields, document)
+    (served.status, answered_fields, served.document)
 }
 
 /// The value one field of an answer carries, or `None` when the answer states none.
@@ -426,18 +391,6 @@ fn answered_field(fields: &[(String, String)], name: &str) -> Option<String> {
         .iter()
         .find(|(field, _)| field == name)
         .map(|(_, value)| value.clone())
-}
-
-/// The authority and the path of a published URL — what a client dials and what it asks for.
-fn published_parts(case: &str, uri: &str) -> (String, String) {
-    let rest = uri
-        .split_once("://")
-        .map(|(_, rest)| rest)
-        .unwrap_or_else(|| panic!("case {case:?}: {uri:?} must be an absolute URL"));
-    match rest.split_once('/') {
-        Some((authority, path)) => (authority.to_string(), format!("/{path}")),
-        None => (rest.to_string(), "/".to_string()),
-    }
 }
 
 #[tokio::test]
@@ -713,9 +666,9 @@ async fn put_role_policy(router: &MultiServiceRouter, pool: &Pool, document: &st
     .await;
 }
 
-/// Vend a session for a GUEST identity of the pool, answering the access key id a call signs
-/// with and the identity id the exchange was made for.
-async fn vend_guest_session(router: &MultiServiceRouter, pool: &Pool) -> (String, String) {
+/// Vend a session for a GUEST identity of the pool, answering the credential a call signs with
+/// and the identity id the exchange was made for.
+async fn vend_guest_session(router: &MultiServiceRouter, pool: &Pool) -> VendedSession {
     let identity = cognito(router, "GetId", &json!({"IdentityPoolId": pool.pool_id})).await;
     let identity_id = identity["IdentityId"]
         .as_str()
@@ -727,18 +680,15 @@ async fn vend_guest_session(router: &MultiServiceRouter, pool: &Pool) -> (String
         &json!({"IdentityId": identity_id}),
     )
     .await;
-    (
-        vended["Credentials"]["AccessKeyId"]
-            .as_str()
-            .unwrap_or_default()
-            .to_string(),
-        identity_id,
-    )
+    VendedSession::of(&vended, identity_id)
 }
 
 /// The same for an AUTHENTICATED identity: a developer login is exchanged for an OpenID token
 /// and that token for the session.
-async fn vend_authenticated_session(router: &MultiServiceRouter, pool: &Pool) -> (String, String) {
+async fn vend_authenticated_session(
+    router: &MultiServiceRouter,
+    pool: &Pool,
+) -> VendedSession {
     let token = cognito(
         router,
         "GetOpenIdTokenForDeveloperIdentity",
@@ -760,14 +710,56 @@ async fn vend_authenticated_session(router: &MultiServiceRouter, pool: &Pool) ->
         }),
     )
     .await;
-    (
-        vended["Credentials"]["AccessKeyId"]
-            .as_str()
-            .unwrap_or_default()
-            .to_string(),
-        identity_id,
-    )
+    VendedSession::of(&vended, identity_id)
 }
+
+/// One session an identity pool's exchange vended, as a client of the API holds it: BOTH halves
+/// of the temporary credential a call presents — the access key id its credential scope names
+/// and the session token that credential's requests are served with — beside the identity the
+/// exchange was made for.
+struct VendedSession {
+    access_key_id: String,
+    session_token: String,
+    identity_id: String,
+}
+
+impl VendedSession {
+    /// The session an exchange answered, read out of its own `Credentials`.
+    fn of(vended: &Value, identity_id: String) -> Self {
+        let member = |name: &str| {
+            vended["Credentials"][name]
+                .as_str()
+                .unwrap_or_default()
+                .to_string()
+        };
+        let session = Self {
+            access_key_id: member("AccessKeyId"),
+            session_token: member("SessionToken"),
+            identity_id,
+        };
+        assert!(
+            !session.access_key_id.is_empty() && !session.session_token.is_empty(),
+            "setup: an exchange must vend both halves of a temporary credential, got {vended}"
+        );
+        session
+    }
+
+    /// The request fields a call made with this session presents: the signature naming its
+    /// access key id, and the session token beside it — the field AWS serves a temporary
+    /// credential's requests only with, so a call presenting the key id alone holds half a
+    /// credential.
+    fn presented(&self) -> Vec<(&'static str, String)> {
+        vec![
+            ("authorization", authorization(&self.access_key_id, "appsync")),
+            (SESSION_TOKEN_FIELD, self.session_token.clone()),
+        ]
+    }
+}
+
+/// The field the session token of a temporary credential travels in, as AWS's own signer writes
+/// it; the service's own copy is
+/// `service::event_api::SESSION_TOKEN_FIELD`.
+const SESSION_TOKEN_FIELD: &str = "x-amz-security-token";
 
 /// A policy allowing `appsync:GraphQL` on `resources`, with `denied` explicitly denied.
 ///
@@ -843,11 +835,12 @@ async fn the_identity_of_a_cognito_vended_session_reaches_the_resolver() {
         },
     ];
     for row in rows {
-        let (access_key_id, identity_id) = if row.authenticated {
+        let session = if row.authenticated {
             vend_authenticated_session(&router, &pool).await
         } else {
             vend_guest_session(&router, &pool).await
         };
+        let identity_id = session.identity_id.clone();
         let (status, answered) = post_published(
             row.case,
             &api,
@@ -856,10 +849,7 @@ async fn the_identity_of_a_cognito_vended_session_reaches_the_resolver() {
                           cognitoIdentityPoolId cognitoIdentityAuthType \
                           cognitoIdentityAuthProvider } }"
             }),
-            &[(
-                "authorization",
-                authorization(&access_key_id, "appsync"),
-            )],
+            &session.presented(),
         )
         .await;
         assert_eq!(
@@ -939,7 +929,7 @@ async fn iam_decides_every_field_an_aws_iam_call_selects() {
         .await;
     }
     let pool = create_pool(&router, "field-authorization-pool").await;
-    let (access_key_id, _) = vend_guest_session(&router, &pool).await;
+    let session = vend_guest_session(&router, &pool).await;
 
     /// One row: the policy in force on the caller, the field the call selects, and what the
     /// endpoint must answer.
@@ -1000,10 +990,7 @@ async fn iam_decides_every_field_an_aws_iam_call_selects() {
             row.case,
             &api,
             &json!({"query": format!("query {{ {} }}", row.field)}),
-            &[(
-                "authorization",
-                authorization(&access_key_id, "appsync"),
-            )],
+            &session.presented(),
         )
         .await;
         if row.served {
@@ -1057,7 +1044,7 @@ async fn a_call_selecting_a_permitted_and_a_refused_field_is_served_in_part() {
         .await;
     }
     let pool = create_pool(&router, "partial-authorization-pool").await;
-    let (access_key_id, _) = vend_guest_session(&router, &pool).await;
+    let session = vend_guest_session(&router, &pool).await;
     // The whole API allowed, one field of it denied: the call below selects both.
     put_role_policy(
         &router,
@@ -1071,7 +1058,7 @@ async fn a_call_selecting_a_permitted_and_a_refused_field_is_served_in_part() {
         case,
         &api,
         &json!({"query": "query { allowed other }"}),
-        &[("authorization", authorization(&access_key_id, "appsync"))],
+        &session.presented(),
     )
     .await;
     assert_eq!(
@@ -1171,16 +1158,17 @@ async fn a_json_scalar_field_resolved_by_templates_answers_the_identity_its_requ
     ];
     for row in rows {
         let case = row.case;
-        let (access_key_id, identity_id) = if row.authenticated {
+        let session = if row.authenticated {
             vend_authenticated_session(&router, &pool).await
         } else {
             vend_guest_session(&router, &pool).await
         };
+        let identity_id = session.identity_id.clone();
         let (status, answered) = post_published(
             case,
             &api,
             &json!({"query": row.query}),
-            &[("authorization", authorization(&access_key_id, "appsync"))],
+            &session.presented(),
         )
         .await;
         assert_eq!(
@@ -1248,7 +1236,7 @@ async fn the_class_of_an_iam_refusal_is_named_in_the_answer_as_well_as_in_its_er
         .await;
     }
     let pool = create_pool(&router, "refusal-class-pool").await;
-    let (access_key_id, _) = vend_guest_session(&router, &pool).await;
+    let session = vend_guest_session(&router, &pool).await;
 
     /// One row: the policy in force on the caller, and whether the call it makes is one the
     /// caller may reach a field of at all.
@@ -1285,7 +1273,7 @@ async fn the_class_of_an_iam_refusal_is_named_in_the_answer_as_well_as_in_its_er
             case,
             &api,
             &json!({"query": "query { identityJson }"}),
-            &[("authorization", authorization(&access_key_id, "appsync"))],
+            &session.presented(),
         )
         .await;
         let named = answered_field(&fields, ERROR_TYPE_FIELD);

@@ -10,10 +10,9 @@
 //! pull request was minted as is refused with `PullRequestDoesNotExistException`
 //! (`errorKind: client`, `httpError: 400` defaulted, a single `message` member —
 //! `smithy_query(query="shape",shape="PullRequestDoesNotExistException")`), and that
-//! error carries the FIXED text CodeCommit words the class with. The text
-//! interpolates nothing: it names neither the id the request carried nor the
-//! repository the call was scoped to, so a caller learns which ids are addressable
-//! only from the operation the sentence points at.
+//! error carries the text CodeCommit words the class with: a fixed head and tail
+//! around ONE variable part, the id the request carried. The repository the call was
+//! scoped to reaches it nowhere, so the wording owes that name nothing.
 //!
 //! The tables span what that rule generalises over rather than one recorded call:
 //! the operation reading the member — every implemented one, reporting and mutating
@@ -33,7 +32,7 @@ use std::collections::BTreeSet;
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::harness::{error_with_message, PULL_REQUEST_DOES_NOT_EXIST};
+use crate::harness::{error_with_message, pull_request_does_not_exist};
 use crate::pull_request_identifier_refusals::{fixture_on, Fixture, PULL_REQUEST_ID_OPERATIONS};
 use crate::repository_lifecycle::ok;
 
@@ -121,15 +120,15 @@ async fn refusal(fixture: &Fixture, operation: &str, pull_request_id: &str) -> S
         "case {case:?}: expected PullRequestDoesNotExistException, got {code:?} saying {message:?}"
     );
     assert_eq!(
-        message, PULL_REQUEST_DOES_NOT_EXIST,
-        "case {case:?}: expected {PULL_REQUEST_DOES_NOT_EXIST:?}, got {message:?}"
+        message,
+        pull_request_does_not_exist(pull_request_id),
+        "case {case:?}: expected the message CodeCommit words that code with, got {message:?}"
     );
-    // The same assertion stated as the property the text has to hold: it interpolates
-    // nothing, so neither the id asked for nor the repository asked about appears in
-    // it.
+    // The same assertion stated as the properties the text has to hold: the id asked
+    // for is named, and the repository asked about is not.
     assert!(
-        !message.contains(pull_request_id),
-        "case {case:?}: the message names the requested id, got {message:?}"
+        message.contains(pull_request_id),
+        "case {case:?}: the message does not name the requested id, got {message:?}"
     );
     assert!(
         !message.contains(&fixture.pr.repository),
@@ -139,7 +138,7 @@ async fn refusal(fixture: &Fixture, operation: &str, pull_request_id: &str) -> S
 }
 
 #[tokio::test]
-async fn every_operation_words_an_unminted_pull_request_id_with_the_same_fixed_text() {
+async fn every_operation_words_an_unminted_pull_request_id_with_the_same_text() {
     let fixture = fixture_on(REPOSITORY).await;
     let before = stored(&fixture.router, &fixture.pr.pull_request_id).await;
 
@@ -161,6 +160,7 @@ async fn every_operation_words_an_unminted_pull_request_id_with_the_same_fixed_t
 #[tokio::test]
 async fn the_wording_owes_nothing_to_the_repository_the_call_was_scoped_to() {
     let mut messages: BTreeSet<String> = BTreeSet::new();
+    let mut expected: BTreeSet<String> = BTreeSet::new();
 
     for repository in REPOSITORIES {
         let fixture = fixture_on(repository).await;
@@ -168,6 +168,7 @@ async fn the_wording_owes_nothing_to_the_repository_the_call_was_scoped_to() {
 
         for operation in REPOSITORY_SCOPED_OPERATIONS {
             for pull_request_id in unminted_ids(&fixture.pr.pull_request_id) {
+                expected.insert(pull_request_does_not_exist(&pull_request_id));
                 messages.insert(refusal(&fixture, operation, &pull_request_id).await);
             }
         }
@@ -179,7 +180,9 @@ async fn the_wording_owes_nothing_to_the_repository_the_call_was_scoped_to() {
         );
     }
 
-    let expected: BTreeSet<String> = [PULL_REQUEST_DOES_NOT_EXIST.to_string()].into();
+    // Every row of both repositories words the refusal the same way: one message per id
+    // asked for, and nothing beyond that set — so the repository the call was scoped to
+    // changes nothing about the wording.
     assert_eq!(
         messages, expected,
         "every repository and operation words the refusal identically, got {messages:?}"

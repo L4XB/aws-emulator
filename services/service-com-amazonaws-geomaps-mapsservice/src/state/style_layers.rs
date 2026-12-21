@@ -1041,7 +1041,11 @@ const PATH_DASH: &[f64] = &[1.0, 1.5];
 /// alignment — the way, its casing, its shadow — is sized from this one
 /// reading, so the three cannot drift apart.
 pub fn way_width(spec: &StyleLayerSpec) -> f64 {
-    if spec.id.contains("motorway") || spec.id.contains("trunk") {
+    if spec.id.contains(TIE_WORD) {
+        // A tie is not an alignment of its own, so its width is the one the
+        // release states for the ties themselves at the zoom they come in at.
+        tie_entry_width()
+    } else if spec.id.contains("motorway") || spec.id.contains("trunk") {
         2.0
     } else if spec.id.contains("primary") {
         1.6
@@ -1049,12 +1053,86 @@ pub fn way_width(spec: &StyleLayerSpec) -> f64 {
         1.3
     } else if spec.id.contains("service") || spec.id.contains("path") {
         0.8
-    } else if spec.id.contains(TIE_WORD) || spec.id.contains("waterway") {
+    } else if spec.id.contains("waterway") {
         0.6
     } else {
         1.0
     }
 }
+
+/// The ZOOM STOPS a published release states a line layer's width with: the
+/// zoom each stop is stated at, and the width stated there for a stroke whose
+/// first stop is the list's own first width.
+///
+/// A published ramp is the release's OWN stop list. It states the zooms the
+/// stroke is authored at and ENDS at the last of them, because a client
+/// interpolates between the stops it is handed and holds the last one from
+/// there on — so a ramp carrying a stop at every integer zoom of the layer's
+/// range both re-values the authored stops and publishes stops the release
+/// does not.
+///
+/// Two lists are published, by what the stroke IS:
+///
+/// * an alignment — a carriageway and the casing, gap and shadow that outline
+///   it, a boundary, a waterway, a contour line — is stated at the detail
+///   zooms the release brings detail in at ([`DETAIL_WIDTH_STOPS`]);
+/// * the TIES of a railway are the sleepers drawn ACROSS a track rather than a
+///   stroke along it, so the release states them whole-pixel wide at every
+///   zoom from [`TIE_DETAIL_ZOOM`] to the top of the style's zoom range
+///   ([`TIE_WIDTH_STOPS`]).
+///
+/// Source: the style documents the Maps style-descriptor endpoint publishes,
+/// the same catalog the layer ids above are read from. The two lists are the
+/// ones those documents state for the families read from them; a family the
+/// release publishes a list of its OWN — a long ramp with nested
+/// sub-expressions, which some boundary families carry — needs that list added
+/// here beside these two, and takes the alignment list until it is.
+pub fn width_stops(spec: &StyleLayerSpec) -> &'static [(f64, f64)] {
+    if spec.id.contains(TIE_WORD) {
+        TIE_WIDTH_STOPS
+    } else {
+        DETAIL_WIDTH_STOPS
+    }
+}
+
+/// The stop list of an alignment's stroke, for a stroke one style pixel wide
+/// at its first stop: half as wide again where the release brings detail in,
+/// and twice as wide at the top of the style's zoom range
+/// ([`crate::state::assets::STYLE_MAX_ZOOM`]).
+const DETAIL_WIDTH_STOPS: &[(f64, f64)] = &[(15.0, 1.0), (17.0, 1.5), (20.0, 2.0)];
+
+/// The stop list of a railway's ties, in the whole style pixels the release
+/// states them in at each zoom it draws them at.
+const TIE_WIDTH_STOPS: &[(f64, f64)] = &[
+    (14.0, 4.0),
+    (15.0, 5.0),
+    (16.0, 5.0),
+    (17.0, 6.0),
+    (18.0, 7.0),
+    (19.0, 8.0),
+    (20.0, 9.0),
+];
+
+/// The width a railway's ties are stated at where they come in: the first stop
+/// of their published ramp, read from that list so the two cannot drift apart.
+fn tie_entry_width() -> f64 {
+    TIE_WIDTH_STOPS.first().map_or(1.0, |(_, width)| *width)
+}
+
+/// Both published lists end at the top of the style's own zoom range, and the
+/// ties' list comes in at the zoom the ties do, so neither can drift from the
+/// constants that state those zooms.
+#[cfg(debug_assertions)]
+const _: () = {
+    assert!(DETAIL_WIDTH_STOPS[DETAIL_WIDTH_STOPS.len() - 1].0 == STYLE_TOP_ZOOM);
+    assert!(TIE_WIDTH_STOPS[TIE_WIDTH_STOPS.len() - 1].0 == STYLE_TOP_ZOOM);
+    assert!(TIE_WIDTH_STOPS[0].0 == TIE_DETAIL_ZOOM as f64);
+};
+
+/// The top of the published style's zoom range as a stop zoom, which is
+/// [`crate::state::assets::STYLE_MAX_ZOOM`] read as the number a stop states.
+#[cfg(debug_assertions)]
+const STYLE_TOP_ZOOM: f64 = super::assets::STYLE_MAX_ZOOM as f64;
 
 /// How wide, in style pixels, the STROKE this layer paints is at its lowest
 /// zoom — which is not the width of the way for the two layers that outline

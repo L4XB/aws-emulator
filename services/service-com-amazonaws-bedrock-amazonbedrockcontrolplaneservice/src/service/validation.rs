@@ -36,8 +36,8 @@
 //!    (`Value at '<path>' failed to satisfy constraint: …`) for a member the service reads
 //!    out of the request BODY. Neither decision is the violation's CLASS, so one
 //!    rule covers a `@length`, a `@range`, a `@pattern` and an enum alike; a member the
-//!    request OMITTED held no value at all and is stated as `Value null` whatever its
-//!    binding.
+//!    request OMITTED held no value at all, so its clause states the position alone whatever
+//!    its binding.
 //!
 //!    What the SHAPE half rests on is the shape being KNOWN, which a violation's path alone
 //!    is not enough for: it is known from the expression a `@pattern` violation carries and
@@ -291,6 +291,15 @@ const VALUE_LISTINGS: &[ValueListing] = &[
         declared: SORT_ORDER,
         published: &["Descending", "Ascending"],
     },
+    // `GuardrailFilterStrength` (the `inputStrength` and `outputStrength` of every content
+    // filter a guardrail's content policy carries). The listing is the one the recorded
+    // refusal of an out-of-set `inputStrength` states, over the membership the model declares
+    // — which is NOT the order the model declares them in (`NONE, LOW, MEDIUM, HIGH`, the
+    // weakest-to-strongest order of the strengths themselves).
+    ValueListing {
+        declared: GUARDRAIL_FILTER_STRENGTH,
+        published: &["HIGH", "LOW", "MEDIUM", "NONE"],
+    },
 ];
 
 /// The set a clause states for the enum `values` were declared by: the one this service
@@ -438,6 +447,12 @@ const AUTOMATED_REASONING_POLICY_BUILD_WORKFLOW_TYPE: &[&str] = &[
 /// shape="SortOrder")`): reached as the `sortOrder` query parameter of every listing of this
 /// service that takes one.
 const SORT_ORDER: &[&str] = &["Ascending", "Descending"];
+
+/// `GuardrailFilterStrength`'s value set as the MODEL declares it: reached as the
+/// `inputStrength` and `outputStrength` of a content filter, inside the `filtersConfig` list
+/// of a guardrail's content policy. Read off the catalogue codegen built from the model, so a
+/// membership change there changes here with it.
+const GUARDRAIL_FILTER_STRENGTH: &[&str] = crate::ops::types::GUARDRAIL_FILTER_STRENGTH_VALUES;
 
 /// The ENUMS whose refusals this service states by the member's position alone — the same
 /// recorded metadata [`VALUE_FREE_SHAPES`] holds, for the shapes that carry no `@pattern` to
@@ -1009,8 +1024,8 @@ struct Clause {
     /// folds into the clause states it the same way.
     quotes_value: bool,
     /// Whether the value this clause is about was WITHHELD rather than absent: the
-    /// framework hands a `@sensitive` member's violation over with no value and says so,
-    /// which is what separates `Value` from the `Value null` an omitted member earns.
+    /// framework hands a `@sensitive` member's violation over with no value and says so.
+    /// Either way the clause states the position alone, there being no value to quote.
     withheld: bool,
     /// The value the COLLECTION member held, as the request carried it, for a clause stated
     /// at one: the whole list, which no violation carries and which the walk that collected
@@ -1037,17 +1052,14 @@ impl Clause {
         if let Some(verbatim) = &self.verbatim {
             return verbatim.clone();
         }
-        // A member the request OMITTED held no value at all, whatever its binding, and is
-        // reported as the `null` it was. Read off what the clause COLLECTED rather than off
-        // the violation that opened it, so a clause that did collect a value is never
-        // reported as an absence.
-        let subject = if self.withheld {
-            // The member carried a value; it is `@sensitive`, so the clause names the
-            // member and the requirement and nothing of what it held.
-            "Value".to_string()
-        } else if self.values.is_empty() {
-            "Value null".to_string()
-        } else if !self.quotes_value {
+        // A member the request OMITTED held no value at all, whatever its binding, so there
+        // is nothing for the clause to quote and it names the member and the requirement
+        // alone. Read off what the clause COLLECTED rather than off the violation that opened
+        // it, so a clause that did collect a value is never reported as an absence.
+        let subject = if self.withheld || self.values.is_empty() || !self.quotes_value {
+            // Either nothing was submitted at that member, or what was submitted is not
+            // stated: a `@sensitive` member's value the walk withheld, and a shape or a
+            // binding this service states by position alone.
             "Value".to_string()
         } else if self.depth == 0 {
             format!(
@@ -1363,10 +1375,45 @@ fn input_schemas() -> Vec<&'static Schema> {
 mod tests {
     use super::*;
 
+    /// The enums this model declares INSIDE an input shape's nested structures, each as the
+    /// value catalogue codegen built from the model for it.
+    ///
+    /// A walk over an input shape's own members reaches the enums bound at the TOP level of a
+    /// request only: a member schema carries the member's own name rather than its target
+    /// shape's members, so an enum reached through a nested structure — every enum of the
+    /// guardrail POLICY configurations, which travel as structures inside a list inside the
+    /// request body — is invisible to it. The catalogue constants below are the same
+    /// generated-from-the-model source the schemas are, so a listing about one of those enums
+    /// is still held to a set this model declares.
+    const NESTED_INPUT_ENUM_SETS: &[&[&str]] = &[
+        crate::ops::types::GUARDRAIL_FILTER_STRENGTH_VALUES,
+        crate::ops::types::GUARDRAIL_CONTENT_FILTER_TYPE_VALUES,
+        crate::ops::types::GUARDRAIL_CONTENT_FILTER_ACTION_VALUES,
+        crate::ops::types::GUARDRAIL_CONTENT_FILTERS_TIER_NAME_VALUES,
+        crate::ops::types::GUARDRAIL_CONTEXTUAL_GROUNDING_FILTER_TYPE_VALUES,
+        crate::ops::types::GUARDRAIL_CONTEXTUAL_GROUNDING_ACTION_VALUES,
+        crate::ops::types::GUARDRAIL_CONTEXTUAL_GROUNDING_TIER_NAME_VALUES,
+        crate::ops::types::GUARDRAIL_MANAGED_WORDS_TYPE_VALUES,
+        crate::ops::types::GUARDRAIL_MODALITY_VALUES,
+        crate::ops::types::GUARDRAIL_PII_ENTITY_TYPE_VALUES,
+        crate::ops::types::GUARDRAIL_SENSITIVE_INFORMATION_ACTION_VALUES,
+        crate::ops::types::GUARDRAIL_TOPIC_ACTION_VALUES,
+        crate::ops::types::GUARDRAIL_TOPIC_TYPE_VALUES,
+        crate::ops::types::GUARDRAIL_TOPICS_TIER_NAME_VALUES,
+        crate::ops::types::GUARDRAIL_WORD_ACTION_VALUES,
+    ];
+
     /// Every enum value set this model declares on an input member, read off the generated
-    /// schemas the same way the element constraint catalog is.
+    /// schemas the same way the element constraint catalog is — and, beside them, the ones it
+    /// declares inside a nested input structure ([`NESTED_INPUT_ENUM_SETS`]).
     fn declared_enum_sets() -> Vec<Vec<&'static str>> {
         let mut sets: Vec<Vec<&'static str>> = Vec::new();
+        for nested in NESTED_INPUT_ENUM_SETS {
+            let set: Vec<&'static str> = nested.to_vec();
+            if !sets.contains(&set) {
+                sets.push(set);
+            }
+        }
         for schema in input_schemas() {
             for member in schema.members() {
                 let Some(traits) = member.traits() else {

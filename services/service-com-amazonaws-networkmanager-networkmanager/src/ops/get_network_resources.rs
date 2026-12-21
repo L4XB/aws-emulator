@@ -233,23 +233,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let resource_arn_filter = crate::state::optional_reference(input.resource_arn.as_deref());
         let gateway_filter =
             crate::state::optional_reference(input.registered_gateway_arn.as_deref());
-        let mut entries: Vec<(String, NetworkResource)> = held
-            .into_iter()
-            .chain(reached)
-            .filter(|(_, resource)| {
-                selects(
-                    input.resource_type.as_deref(),
-                    resource.resource_type.as_deref(),
-                ) && selects(resource_arn_filter, resource.resource_arn.as_deref())
-                    && selects(input.account_id.as_deref(), resource.account_id.as_deref())
-                    && selects(input.aws_region.as_deref(), resource.aws_region.as_deref())
-                    && selects(
-                        input.core_network_id.as_deref(),
-                        resource.core_network_id.as_deref(),
-                    )
-                    && selects(gateway_filter, resource.registered_gateway_arn.as_deref())
-            })
-            .collect();
+        // The two halves are ONE inventory: a resource both of them report — a customer gateway
+        // a registration covers that also carries an association — is one resource of the global
+        // network, so it is listed once ([`crate::state::merged_inventory`]).
+        let mut entries: Vec<(String, NetworkResource)> =
+            crate::state::merged_inventory(held, reached)
+                .into_iter()
+                .filter(|(_, resource)| {
+                    selects(
+                        input.resource_type.as_deref(),
+                        resource.resource_type.as_deref(),
+                    ) && selects(resource_arn_filter, resource.resource_arn.as_deref())
+                        && selects(input.account_id.as_deref(), resource.account_id.as_deref())
+                        && selects(input.aws_region.as_deref(), resource.aws_region.as_deref())
+                        && selects(
+                            input.core_network_id.as_deref(),
+                            resource.core_network_id.as_deref(),
+                        )
+                        && selects(gateway_filter, resource.registered_gateway_arn.as_deref())
+                })
+                .collect();
         // One listing in ONE key order, whichever component the resource came from: the
         // page token a caller follows names a key offset into this list ([`paginate`]).
         entries.sort_by(|(left, _), (right, _)| left.cmp(right));

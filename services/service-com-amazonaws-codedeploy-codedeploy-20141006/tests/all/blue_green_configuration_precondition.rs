@@ -180,6 +180,7 @@ async fn a_blue_green_configuration_is_stored_whatever_style_the_call_states() {
         if !style.is_null() {
             request["deploymentStyle"] = style.clone();
         }
+        crate::codedeploy_lifecycle::require_platform_members("Server", &mut request);
         let (status, body) = emulator.call("CreateDeploymentGroup", request).await;
         assert_eq!(
             status, 200,
@@ -222,6 +223,9 @@ async fn an_update_may_move_the_style_while_the_configuration_stays() {
                     "deploymentType": "BLUE_GREEN",
                     "deploymentOption": "WITH_TRAFFIC_CONTROL",
                 },
+                // The group routes its traffic behind a load balancer, so it names
+                // one: a group that names none is refused rather than stored.
+                "loadBalancerInfo": crate::codedeploy_lifecycle::traffic_control_load_balancer(),
                 "blueGreenDeploymentConfiguration": terminating_config(),
             }),
         )

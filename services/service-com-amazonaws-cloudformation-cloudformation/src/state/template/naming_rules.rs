@@ -144,6 +144,15 @@ pub(super) fn naming_rules(resource_type: &str) -> Option<NameRules> {
         | crate::state::provisioner::sagemaker_resources::SAGEMAKER_NOTEBOOK_INSTANCE_LIFECYCLE_CONFIG => {
             rules(63, Characters::AsGenerated)
         }
+        // The same service's `CreateImage.ImageName`: `@length(min: 1, max: 63)` with pattern
+        // `^[a-zA-Z0-9]([-.]?[a-zA-Z0-9]){0,62}$` (SageMaker's own Smithy model), which admits
+        // letters, digits and single inner hyphens and dots and requires an alphanumeric at each
+        // end — a generated name is already inside it and may only be longer than it. The type
+        // publishes `ImageName` "Required: Yes", so the name a stack's image carries is the
+        // declared one; this bound is what a declaration leaving it out would be held to.
+        crate::state::provisioning::sagemaker_image::SAGEMAKER_IMAGE => {
+            rules(63, Characters::AsGenerated)
+        }
         // The same service's `CreateDomain.DomainName`, `CreateUserProfile.UserProfileName` and
         // `CreateSpace.SpaceName`: each `@length(min: 0, max: 63)` with that same pattern
         // (`^[a-zA-Z0-9](-*[a-zA-Z0-9]){0,62}$`, in SageMaker's own Smithy model), which a

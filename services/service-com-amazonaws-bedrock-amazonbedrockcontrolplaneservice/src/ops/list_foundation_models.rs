@@ -180,6 +180,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         let store = state.lock();
 
+        // The listing is scoped to the project `projectIdentifier` names, so that scope has
+        // to resolve before anything is reported: an identifier naming no project of this
+        // account is a request this service cannot serve rather than a resource to report
+        // missing, so it is the modelled `ValidationException` carrying the project family's
+        // own fixed sentence.
+        if let Some(project) = input.project_identifier.as_deref() {
+            if !store.project_scope_exists(project, &region) {
+                return Err(
+                    ListFoundationModelsErrorModeled::ValidationException(ValidationException {
+                        message: Some(crate::state::project_not_found_message()),
+                    })
+                    .into(),
+                );
+            }
+        }
+
         // Every catalog row the request's filters admit, in the `modelId` order the catalog
         // is keyed in, so two listings agree on it.
         let model_summaries = store

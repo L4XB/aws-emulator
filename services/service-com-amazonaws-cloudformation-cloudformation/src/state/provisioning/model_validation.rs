@@ -342,6 +342,14 @@ pub(super) const REQUIRED_PROPERTIES: &[RequiredProperties] = &[
         resource_type: super::sagemaker_studio::SAGEMAKER_SPACE,
         required: &["DomainId", "SpaceName"],
     },
+    // The custom IMAGE of that same control plane: `CreateImage` declares the image's name and
+    // the role it is built under required, and the type publishes both "Required: Yes" — an
+    // image is built AS a role, so a declaration naming none describes no image that service
+    // could build.
+    RequiredProperties {
+        resource_type: super::sagemaker_image::SAGEMAKER_IMAGE,
+        required: &["ImageName", "ImageRoleArn"],
+    },
     // `AWS::SecretsManager::ResourcePolicy` IS a policy ON a secret: `PutResourcePolicy`
     // declares both the document and the secret required, and the type publishes both
     // "Required: Yes".

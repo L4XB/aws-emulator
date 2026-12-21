@@ -301,7 +301,7 @@ async fn create_privacy_budget_template_persists_and_get_returns_it_unchanged() 
             template["arn"].as_str(),
             Some(
                 format!(
-                    "arn:aws:cleanrooms:{REGION}:{}:privacybudgettemplate/{id}",
+                    "arn:aws:cleanrooms:{REGION}:{}:membership/{membership_id}/privacybudgettemplate/{id}",
                     account_id()
                 )
                 .as_str()

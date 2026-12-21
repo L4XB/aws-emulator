@@ -242,9 +242,10 @@ pub struct HarnessRecord {
     /// slept on: a read materialises the transition the clock already made due.
     pub settles_at: SystemTime,
     pub execution_role_arn: String,
-    /// The model the harness runs with, as the caller configured it. Optional on
-    /// `CreateHarness` and on `UpdateHarness`, and AWS publishes no default model
-    /// id, so a harness created without one holds none.
+    /// The model the harness runs with: the caller's configuration, or the one
+    /// the service resolved for a harness created without one
+    /// ([`created_model_configuration`]). `None` only where no create wrote the
+    /// member, which `Harness` leaves optional.
     pub model: Option<HarnessModelConfiguration>,
     pub system_prompt: Vec<HarnessSystemContentBlock>,
     pub tools: Vec<HarnessTool>,

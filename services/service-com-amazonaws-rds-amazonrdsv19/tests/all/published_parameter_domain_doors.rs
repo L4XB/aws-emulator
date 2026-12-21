@@ -72,16 +72,21 @@ struct Row {
 
 /// The rows: see this module's docs for what each one varies.
 ///
-/// The pinned sentence is the engine's own documentation of the variable, which is what the
-/// published list carries (the MySQL manual's "Server System Variables" states it per
-/// variable, as the catalogue's own entry for this parameter records).
+/// The pinned sentence is the engine's own published documentation of the variable, which is
+/// what the published list carries: for the packet ceiling that is the GUIDANCE the engine
+/// distributes with the setting — three sentences on sizing a packet — rather than a summary
+/// of what the variable is, as the catalogue's own entry for this parameter records.
 const ROWS: [Row; 6] = [
     Row {
         case: "the MySQL packet ceiling, whose published floor is above the engine's own",
         family: "mysql8.0",
         parameter: "max_allowed_packet",
         domain: "16777216-1073741824",
-        sentence: Some("The maximum size of one packet or any generated/intermediate string"),
+        sentence: Some(
+            "This value by default is small, to catch large (possibly incorrect) packets. \
+             Must be increased if using large BLOB columns or long strings. As big as \
+             largest BLOB.",
+        ),
         low: "16777216",
         below: "16777215",
         high: Some(("1073741824", "1073741825")),
@@ -91,7 +96,11 @@ const ROWS: [Row; 6] = [
         family: "aurora-mysql8.0",
         parameter: "max_allowed_packet",
         domain: "16777216-1073741824",
-        sentence: Some("The maximum size of one packet or any generated/intermediate string"),
+        sentence: Some(
+            "This value by default is small, to catch large (possibly incorrect) packets. \
+             Must be increased if using large BLOB columns or long strings. As big as \
+             largest BLOB.",
+        ),
         low: "16777216",
         below: "16777215",
         high: Some(("1073741824", "1073741825")),
@@ -101,7 +110,11 @@ const ROWS: [Row; 6] = [
         family: "mariadb10.11",
         parameter: "max_allowed_packet",
         domain: "16777216-1073741824",
-        sentence: Some("The maximum size of one packet or any generated/intermediate string"),
+        sentence: Some(
+            "This value by default is small, to catch large (possibly incorrect) packets. \
+             Must be increased if using large BLOB columns or long strings. As big as \
+             largest BLOB.",
+        ),
         low: "16777216",
         below: "16777215",
         high: Some(("1073741824", "1073741825")),

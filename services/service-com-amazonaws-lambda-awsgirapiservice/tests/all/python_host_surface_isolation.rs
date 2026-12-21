@@ -42,15 +42,6 @@ const MODULE: &str = "lambda_function.py";
 /// The `Handler` every run here is configured with.
 const HANDLER: &str = "lambda_function.handler";
 
-/// How long a row waits for its run's own thread to end before it reports the run as one that
-/// did not end at all.
-///
-/// NOT a bound on the run: every bound a run has is the host's own, held inside the run. This
-/// is the backstop that keeps a run which will not end from wedging the suite, the way the
-/// service gives such a run up rather than waiting on it for ever. It is far above any span a
-/// row's own work takes, so no row is ever answered by it.
-const RUN_ANSWER_CEILING: Duration = Duration::from_secs(240);
-
 /// A memory ceiling no row here can reach: the largest `MemorySize` a function may have
 /// (`smithy_query(query="shape", shape="MemorySize")`: `@range(min: 128, max: 32768)`), in
 /// bytes.
@@ -185,9 +176,16 @@ fn ran(source: &str, event: Option<&str>, budget: Budget, clock: &Clock, case: &
             let _ = answered.send(finished);
         })
         .expect("a run thread");
-    answer
-        .recv_timeout(RUN_ANSWER_CEILING)
-        .unwrap_or_else(|_| panic!("case {case}: the run did not end, so nothing of it answered"))
+    // The row's answer is waited for until the run's own thread has produced it, with NO span of
+    // this host's time bounding the wait: every bound a row's run has is held inside the run and
+    // read against a clock this host's speed does not move, so a wait cut off after a span of host
+    // time would be the one reading of a row this host's speed decides — a row whose run really
+    // reached its own bound would be reported, on a host loaded enough, as a run that never ended
+    // at all. A thread that ends without sending fails the row, which is what a panicking run
+    // comes to.
+    answer.recv().unwrap_or_else(|_| {
+        panic!("case {case}: the run's own thread ended without answering, so nothing of it answered")
+    })
 }
 
 /// The JSON the handler returned, or a panic naming what the run came to instead.

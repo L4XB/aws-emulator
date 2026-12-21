@@ -136,10 +136,10 @@ const ERROR_TYPE_HEADER: &str = "x-amzn-errortype";
 /// The class and the body a call NO authorizer decided earns: the authorizer is the part of the
 /// configuration its operator has to fix, and the gateway sets no error message of its own for
 /// that class, so the response type's default template (`{"message":$context.error.messageString}`)
-/// renders the quoted value of nothing — the JSON literal `null` — terminated by the one LF
-/// the endpoint ends a body it rendered itself with.
+/// renders the quoted value of nothing — the JSON literal `null` — and the body ends at that
+/// document.
 const AUTHORIZER_CONFIGURATION_EXCEPTION: &str = "AuthorizerConfigurationException";
-const NO_DECISION_BODY: &str = "{\"message\":null}\n";
+const NO_DECISION_BODY: &str = "{\"message\":null}";
 
 /// The class and body of the GENERIC server fault, which is what the rows above must NOT be
 /// answered with: a method whose own integration cannot be performed earns this one, and a

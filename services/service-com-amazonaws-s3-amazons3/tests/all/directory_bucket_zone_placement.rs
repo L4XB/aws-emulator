@@ -14,13 +14,13 @@
 //!   name is well formed and it is the PLACEMENT the request states twice over, so the refusal
 //!   names the location configuration: HTTP 400 `InvalidRequest` with "Invalid Name value for
 //!   Location configuration.";
-//! * the name carries the `--x-s3` suffix but states no zone before it, so S3 can hold no
-//!   directory bucket under it: HTTP 400 `InvalidBucketName` with the sentence that code
-//!   publishes, naming the rejected name in `<BucketName>`;
-//! * the name does not carry the suffix at all, so it addresses the general purpose surface
-//!   rather than the S3 Express One Zone one, and a body placing a directory bucket is one
-//!   that surface publishes no schema for: HTTP 400 `MalformedXML` with the sentence that code
-//!   publishes.
+//! * the name is one the published directory-bucket naming rules do not admit — it carries the
+//!   `--x-s3` suffix but states no zone before it, or it does not carry the suffix at all — so
+//!   S3 can hold no bucket under it, neither a directory bucket (those rules refuse it) nor a
+//!   general purpose one (those rules reserve the suffix): HTTP 400 `InvalidBucketName` with
+//!   the sentence that code publishes, naming the rejected name in `<BucketName>`. The NAME is
+//!   judged before anything about the document that places the bucket, so the refusal says
+//!   which name to change rather than blaming the request's XML.
 //!
 //! A client branching on `InvalidRequest` against `InvalidBucketName` reads "the name is in
 //! the wrong zone" apart from "the name is malformed", and retry logic keyed on one does not
@@ -49,13 +49,6 @@ const INVALID_LOCATION_NAME_MESSAGE: &str = "Invalid Name value for Location con
 const INVALID_BUCKET_NAME: &str = "InvalidBucketName";
 /// See [`INVALID_BUCKET_NAME`].
 const INVALID_BUCKET_NAME_MESSAGE: &str = "The specified bucket is not valid.";
-
-/// The code S3 answers a body that does not validate against the schema published for the
-/// surface the request addressed, and the sentence its published error list states for it.
-const MALFORMED_XML: &str = "MalformedXML";
-/// See [`MALFORMED_XML`].
-const MALFORMED_XML_MESSAGE: &str =
-    "The XML you provided was not well-formed or did not validate against our published schema";
 
 /// One row: the case, the name the create asks for, the location type and zone id its
 /// configuration names, and the refusal it earns (`None` for a create that is served).
@@ -122,11 +115,14 @@ async fn a_directory_bucket_name_states_the_zone_its_location_names() {
             Some((INVALID_REQUEST, INVALID_LOCATION_NAME_MESSAGE)),
         ),
         (
+            // A name the published directory-bucket naming rules do not admit: no bucket can
+            // come into being under it, so it is refused as the NAME whatever document
+            // accompanies it.
             "a name without the directory-bucket suffix",
             "unsuffixed--use1-az4",
             "AvailabilityZone",
             "use1-az4",
-            Some((MALFORMED_XML, MALFORMED_XML_MESSAGE)),
+            Some((INVALID_BUCKET_NAME, INVALID_BUCKET_NAME_MESSAGE)),
         ),
         (
             "a name whose suffix is there but states no zone",

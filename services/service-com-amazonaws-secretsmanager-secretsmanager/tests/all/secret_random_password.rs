@@ -16,11 +16,12 @@
 //! * a request that requires each included type gets at least one character of
 //!   every type it includes, and a request that switches that requirement off is
 //!   bound only by the available characters;
-//! * a request left with no character of any included type to select from is
-//!   refused with `InvalidRequestException`, whatever its other parameters say,
-//!   while a request that still has characters to draw from but needs one of a type
-//!   it has left without any, or whose length falls short of the number of types it
-//!   requires, is refused with `InvalidParameterException`;
+//! * a request no password can satisfy is refused for the VALUE of the parameters
+//!   it carries — `InvalidParameterException`, since the operation names no secret
+//!   and so has no resource whose state could be in conflict — whether it was left
+//!   with no character of any included type to select from, needs one character of
+//!   a type it has left without any, or asks for a password too short to carry one
+//!   character of every type it requires;
 //! * a password is generated, never stored: generating one changes nothing a later
 //!   caller reads, and two calls with one request answer two different passwords.
 //!
@@ -35,8 +36,7 @@ use std::sync::Arc;
 
 use serde_json::{json, Value};
 use service_com_amazonaws_secretsmanager_secretsmanager::ops::get_random_password::{
-    DEFAULT_PASSWORD_LENGTH, EXCLUDED_DESIRED_TYPE_MESSAGE, NO_CHARACTERS_LEFT_MESSAGE,
-    TOO_SHORT_FOR_REQUIRED_TYPES_MESSAGE,
+    DEFAULT_PASSWORD_LENGTH, EXCLUDED_DESIRED_TYPE_MESSAGE, TOO_SHORT_FOR_REQUIRED_TYPES_MESSAGE,
 };
 use service_com_amazonaws_secretsmanager_secretsmanager::EmulatedService;
 use smithy_server_runtime::MultiServiceRouter;
@@ -426,10 +426,10 @@ async fn a_password_satisfies_every_constraint_its_request_states() {
     }
 }
 
-/// A request no password can satisfy is refused: one left with no character of any
-/// included type to select from is refused with `InvalidRequestException`, and one
-/// that still has characters to draw from but cannot meet what it requires with
-/// `InvalidParameterException`.
+/// A request no password can satisfy is refused with `InvalidParameterException` and
+/// the sentence Secrets Manager words for its cause: an exhausted alphabet — every
+/// character of an included type excluded, whether that leaves one type or the whole
+/// selection empty — or a length too short for the types the request requires.
 ///
 /// The rows span the way the characters run out (every type switched off, every
 /// character of the types left on named in `ExcludeCharacters`, or both), whether the
@@ -448,8 +448,8 @@ async fn a_request_no_password_can_satisfy_is_refused() {
                 "ExcludeNumbers": true,
                 "ExcludePunctuation": true,
             }),
-            "InvalidRequestException",
-            NO_CHARACTERS_LEFT_MESSAGE,
+            "InvalidParameterException",
+            EXCLUDED_DESIRED_TYPE_MESSAGE,
         ),
         (
             "every-character-type-switched-off-and-no-type-required",
@@ -461,8 +461,8 @@ async fn a_request_no_password_can_satisfy_is_refused() {
                 "ExcludeNumbers": true,
                 "ExcludePunctuation": true,
             }),
-            "InvalidRequestException",
-            NO_CHARACTERS_LEFT_MESSAGE,
+            "InvalidParameterException",
+            EXCLUDED_DESIRED_TYPE_MESSAGE,
         ),
         (
             // The space widens a selection, it is not one of its own: with every
@@ -475,8 +475,8 @@ async fn a_request_no_password_can_satisfy_is_refused() {
                 "ExcludeNumbers": true,
                 "ExcludePunctuation": true,
             }),
-            "InvalidRequestException",
-            NO_CHARACTERS_LEFT_MESSAGE,
+            "InvalidParameterException",
+            EXCLUDED_DESIRED_TYPE_MESSAGE,
         ),
         (
             "every-character-type-switched-off-with-the-space-included-and-no-type-required",
@@ -489,8 +489,8 @@ async fn a_request_no_password_can_satisfy_is_refused() {
                 "ExcludeNumbers": true,
                 "ExcludePunctuation": true,
             }),
-            "InvalidRequestException",
-            NO_CHARACTERS_LEFT_MESSAGE,
+            "InvalidParameterException",
+            EXCLUDED_DESIRED_TYPE_MESSAGE,
         ),
         (
             "every-character-type-switched-off-and-the-space-excluded-by-name",
@@ -502,8 +502,8 @@ async fn a_request_no_password_can_satisfy_is_refused() {
                 "ExcludePunctuation": true,
                 "ExcludeCharacters": SPACE,
             }),
-            "InvalidRequestException",
-            NO_CHARACTERS_LEFT_MESSAGE,
+            "InvalidParameterException",
+            EXCLUDED_DESIRED_TYPE_MESSAGE,
         ),
         (
             "every-letter-type-switched-off-and-the-rest-excluded-by-name",
@@ -512,8 +512,8 @@ async fn a_request_no_password_can_satisfy_is_refused() {
                 "ExcludeLowercase": true,
                 "ExcludeCharacters": format!("{NUMBERS}{PUNCTUATION}"),
             }),
-            "InvalidRequestException",
-            NO_CHARACTERS_LEFT_MESSAGE,
+            "InvalidParameterException",
+            EXCLUDED_DESIRED_TYPE_MESSAGE,
         ),
         (
             "every-letter-type-switched-off-and-the-rest-excluded-with-no-type-required",
@@ -523,13 +523,14 @@ async fn a_request_no_password_can_satisfy_is_refused() {
                 "ExcludeLowercase": true,
                 "ExcludeCharacters": format!("{NUMBERS}{PUNCTUATION}"),
             }),
-            "InvalidRequestException",
-            NO_CHARACTERS_LEFT_MESSAGE,
+            "InvalidParameterException",
+            EXCLUDED_DESIRED_TYPE_MESSAGE,
         ),
         (
             // The whole punctuation set named while punctuation is the only type left
             // on: the selection is empty, which settles the refusal before the
-            // requirement on that one type is looked at.
+            // requirement on that one type is looked at, and it is still the value of
+            // the exclusions that is refused.
             "the-only-type-left-on-excluded-character-by-character",
             json!({
                 "PasswordLength": 16,
@@ -538,14 +539,14 @@ async fn a_request_no_password_can_satisfy_is_refused() {
                 "ExcludeNumbers": true,
                 "ExcludeCharacters": PUNCTUATION,
             }),
-            "InvalidRequestException",
-            NO_CHARACTERS_LEFT_MESSAGE,
+            "InvalidParameterException",
+            EXCLUDED_DESIRED_TYPE_MESSAGE,
         ),
         (
             "exclude-characters-names-every-character",
             json!({"ExcludeCharacters": &every_character}),
-            "InvalidRequestException",
-            NO_CHARACTERS_LEFT_MESSAGE,
+            "InvalidParameterException",
+            EXCLUDED_DESIRED_TYPE_MESSAGE,
         ),
         (
             "exclude-characters-names-every-character-with-the-space-included",
@@ -554,8 +555,8 @@ async fn a_request_no_password_can_satisfy_is_refused() {
                 "IncludeSpace": true,
                 "ExcludeCharacters": &every_character,
             }),
-            "InvalidRequestException",
-            NO_CHARACTERS_LEFT_MESSAGE,
+            "InvalidParameterException",
+            EXCLUDED_DESIRED_TYPE_MESSAGE,
         ),
         (
             "exclude-characters-names-every-character-including-the-space",
@@ -564,8 +565,8 @@ async fn a_request_no_password_can_satisfy_is_refused() {
                 "IncludeSpace": true,
                 "ExcludeCharacters": format!("{every_character}{SPACE}"),
             }),
-            "InvalidRequestException",
-            NO_CHARACTERS_LEFT_MESSAGE,
+            "InvalidParameterException",
+            EXCLUDED_DESIRED_TYPE_MESSAGE,
         ),
         (
             "exclude-characters-names-every-character-with-no-type-required",
@@ -573,8 +574,8 @@ async fn a_request_no_password_can_satisfy_is_refused() {
                 "RequireEachIncludedType": false,
                 "ExcludeCharacters": &every_character,
             }),
-            "InvalidRequestException",
-            NO_CHARACTERS_LEFT_MESSAGE,
+            "InvalidParameterException",
+            EXCLUDED_DESIRED_TYPE_MESSAGE,
         ),
         (
             "every-number-excluded-while-numbers-are-required",
@@ -799,4 +800,88 @@ async fn generating_a_password_changes_nothing_a_later_caller_reads() {
         "generating passwords must leave a secret's value untouched: {read_before} became \
          {read_after}"
     );
+}
+
+/// Every refusal this operation answers is an invalid PARAMETER VALUE, never a
+/// resource-state conflict: `GetRandomPassword` names no secret, so there is no
+/// resource whose state a parameter value could be invalid for, and the only refusals
+/// it can raise are about the values the request carries.
+///
+/// The rows vary the FORM of the exclusion set that exhausts the alphabet — the order
+/// its characters are written in, characters repeated inside it, characters outside
+/// the alphabet carried alongside them, how many types are left on while every one of
+/// their characters is named — and close with the two other refusals of this
+/// operation, so the class holds across every way a request is refused rather than for
+/// the one exclusion string that was reported.
+#[tokio::test]
+async fn every_refusal_names_the_parameter_value_and_never_the_resource_state() {
+    let alphabet = format!("{UPPERCASE}{LOWERCASE}{NUMBERS}{PUNCTUATION}");
+    let reversed: String = alphabet.chars().rev().collect();
+    let doubled: String = alphabet.chars().flat_map(|c| [c, c]).collect();
+    // Characters no character type of this operation contributes, carried alongside the
+    // ones that do: they narrow nothing, so the refusal is the same.
+    let with_strangers = format!("{alphabet} \t\u{00e9}\u{4e2d}");
+
+    let rows: Vec<(&str, Value, &str)> = vec![
+        (
+            "the-whole-alphabet-written-backwards",
+            json!({"PasswordLength": 10, "ExcludeCharacters": &reversed}),
+            EXCLUDED_DESIRED_TYPE_MESSAGE,
+        ),
+        (
+            "every-character-of-the-alphabet-named-twice",
+            json!({"PasswordLength": 32, "ExcludeCharacters": &doubled}),
+            EXCLUDED_DESIRED_TYPE_MESSAGE,
+        ),
+        (
+            "the-whole-alphabet-and-characters-outside-it",
+            json!({"ExcludeCharacters": &with_strangers, "IncludeSpace": true}),
+            EXCLUDED_DESIRED_TYPE_MESSAGE,
+        ),
+        (
+            "the-whole-alphabet-excluded-at-the-longest-length",
+            json!({
+                "PasswordLength": 4096,
+                "RequireEachIncludedType": false,
+                "ExcludeCharacters": &alphabet,
+            }),
+            EXCLUDED_DESIRED_TYPE_MESSAGE,
+        ),
+        (
+            "the-one-type-left-on-excluded-while-no-type-is-required",
+            json!({
+                "PasswordLength": 4,
+                "RequireEachIncludedType": false,
+                "ExcludeUppercase": true,
+                "ExcludeNumbers": true,
+                "ExcludePunctuation": true,
+                "ExcludeCharacters": LOWERCASE,
+            }),
+            EXCLUDED_DESIRED_TYPE_MESSAGE,
+        ),
+        (
+            "one-of-four-types-left-without-a-character-while-each-type-is-required",
+            json!({"PasswordLength": 40, "ExcludeCharacters": LOWERCASE}),
+            EXCLUDED_DESIRED_TYPE_MESSAGE,
+        ),
+        (
+            "two-characters-for-the-four-types-the-request-requires",
+            json!({"PasswordLength": 2}),
+            TOO_SHORT_FOR_REQUIRED_TYPES_MESSAGE,
+        ),
+    ];
+
+    let router = emulator();
+
+    for (case, request, expected_message) in rows {
+        let (code, message) = err(&router, "GetRandomPassword", request, case).await;
+        assert_eq!(
+            code, "InvalidParameterException",
+            "case {case:?}: expected InvalidParameterException, got {code} with {message:?}"
+        );
+        assert_eq!(
+            message, expected_message,
+            "case {case:?}: expected {expected_message:?}, got {message:?}"
+        );
+    }
 }

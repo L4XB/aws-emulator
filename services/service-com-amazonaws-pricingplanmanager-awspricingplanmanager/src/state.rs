@@ -34,6 +34,10 @@ pub mod resource_arn_syntax;
 /// looked up.
 pub mod requested_resources;
 
+/// WHICH resource an entry of a `resourceArns` member names, so the set rules and the plan
+/// rules of this service place a resource ARN the same way.
+pub mod resource_identity;
+
 /// How a `resourceArns` member is COMPARED — as the set of resources it names — stated
 /// once for every member of this service that is one.
 pub mod resource_set;
@@ -72,6 +76,8 @@ pub use requested_resources::{
     duplicate_refusal as duplicate_resource_refusal,
     malformed_refusal as malformed_resource_refusal,
 };
+
+pub use resource_identity::names_the_same_resource;
 
 pub use subscription_resources::{
     composition_refusal as plan_composition_refusal, is_required_resource, plan_resource_addition,

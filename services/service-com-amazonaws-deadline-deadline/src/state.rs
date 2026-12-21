@@ -111,12 +111,38 @@ pub use search::*;
 mod queue_storage_profiles;
 pub use queue_storage_profiles::*;
 
-/// `QueueStatus` value a freshly created queue carries.
+/// `QueueStatus` a queue nothing schedules onto reads.
 ///
 /// From `smithy_query(query="shape", shape="QueueStatus")`: `IDLE`, `SCHEDULING`,
 /// `SCHEDULING_BLOCKED`. A queue with no fleet associated to it is scheduling nothing,
-/// so it stays `IDLE` until something schedules on it.
+/// so it reads `IDLE` until a fleet association serves it.
 pub const QUEUE_STATUS_IDLE: &str = "IDLE";
+
+/// `QueueStatus` a queue a fleet association serves reads.
+pub const QUEUE_STATUS_SCHEDULING: &str = "SCHEDULING";
+
+/// `QueueStatus` a served queue whose scheduling the service is holding back reads.
+///
+/// The queue has somewhere to schedule onto, and something about the queue itself stops it
+/// doing so — which is what `blockedReason` ([`QueueBlockedReason`]) then states.
+pub const QUEUE_STATUS_SCHEDULING_BLOCKED: &str = "SCHEDULING_BLOCKED";
+
+/// `QueueBlockedReason` a served queue that no budget tracks reads.
+///
+/// From `smithy_query(query="shape", shape="QueueBlockedReason")`: `NO_BUDGET_CONFIGURED`,
+/// `BUDGET_THRESHOLD_REACHED`. The second is a budget that has spent its limit, and nothing
+/// in this emulator meters rendering usage against a budget ([`Budget::approximate_dollar_usage`]),
+/// so no queue this store holds is ever blocked for it.
+pub const QUEUE_BLOCKED_REASON_NO_BUDGET_CONFIGURED: &str = "NO_BUDGET_CONFIGURED";
+
+/// The `DefaultQueueBudgetAction` that takes NO action on a queue no budget was configured
+/// for.
+///
+/// From `smithy_query(query="shape", shape="DefaultQueueBudgetAction")`: `NONE`,
+/// `STOP_SCHEDULING_AND_COMPLETE_TASKS`, `STOP_SCHEDULING_AND_CANCEL_TASKS`. The member is
+/// "the default action taken on a queue if a budget wasn't configured", so this value is the
+/// one under which an uncovered queue keeps scheduling and either other value stops it.
+pub const DEFAULT_QUEUE_BUDGET_ACTION_NONE: &str = "NONE";
 
 /// `FleetStatus` a fleet carries while the service is still standing it up.
 ///
@@ -765,6 +791,34 @@ pub struct Farm {
     pub members: ::std::collections::BTreeMap<String, crate::ops::types::FarmMember>,
 }
 
+impl Farm {
+    /// Whether a budget of this farm tracks the usage of the queue `queue_id`.
+    ///
+    /// `UsageTrackingResource` names the resource a budget tracks and holds a `queueId`
+    /// alone (`smithy_query(query="shape", shape="UsageTrackingResource")`), so a queue is
+    /// covered exactly while a budget of its farm names it. A budget that is no longer
+    /// [`BUDGET_STATUS_ACTIVE`] covers nothing: `INACTIVE` is the expired, cancelled or
+    /// deleted budget, which is not evaluated against the queue's spend any more.
+    pub fn budget_covers_queue(&self, queue_id: &str) -> bool {
+        self.budgets.values().any(|budget| {
+            budget.status == BUDGET_STATUS_ACTIVE
+                && match &budget.usage_tracking_resource {
+                    crate::ops::types::UsageTrackingResource::queueId(tracked) => {
+                        tracked == queue_id
+                    }
+                }
+        })
+    }
+
+    /// The `status`/`blockedReason` pair the queue `queue` of this farm reads, projected
+    /// from the queue's fleet associations and this farm's budgets
+    /// ([`Queue::reported_status`]). Every reader of a queue answers from here, so a listing
+    /// and a read of one queue cannot disagree about its status.
+    pub fn reported_queue_status(&self, queue: &Queue) -> (String, Option<String>) {
+        queue.reported_status(self.budget_covers_queue(&queue.queue_id))
+    }
+}
+
 /// A persisted limit, as `CreateLimit` stored it under its farm.
 ///
 /// A limit is a counter of shared resources — it is created holding everything it will
@@ -1246,9 +1300,7 @@ pub struct Queue {
     pub farm_id: String,
     pub display_name: String,
     pub description: String,
-    pub status: String,
     pub default_budget_action: String,
-    pub blocked_reason: Option<String>,
     pub role_arn: Option<String>,
     pub job_attachment_settings: Option<crate::ops::types::JobAttachmentSettings>,
     pub job_run_as_user: Option<crate::ops::types::JobRunAsUser>,
@@ -1300,6 +1352,29 @@ impl Queue {
         self.fleet_associations
             .values()
             .any(|association| association.status == QUEUE_FLEET_ASSOCIATION_STATUS_ACTIVE)
+    }
+
+    /// The `status` and `blockedReason` this queue reads, given whether a budget of its farm
+    /// tracks its usage ([`Farm::budget_covers_queue`]).
+    ///
+    /// Both members are a PROJECTION of the queue's own state rather than a value a call
+    /// stored: `status` is `IDLE` while nothing serves the queue, and a queue a fleet
+    /// association serves is `SCHEDULING` — unless the queue's `defaultBudgetAction` stops
+    /// scheduling when no budget was configured for it and none is, which is the
+    /// `SCHEDULING_BLOCKED` the reason [`QUEUE_BLOCKED_REASON_NO_BUDGET_CONFIGURED`] states.
+    /// `blockedReason` is reported only in that one status, because it is "the reason the
+    /// queue was blocked" and a queue that is not blocked has none.
+    pub fn reported_status(&self, budget_covered: bool) -> (String, Option<String>) {
+        if !self.schedules_jobs() {
+            return (QUEUE_STATUS_IDLE.to_string(), None);
+        }
+        if !budget_covered && self.default_budget_action != DEFAULT_QUEUE_BUDGET_ACTION_NONE {
+            return (
+                QUEUE_STATUS_SCHEDULING_BLOCKED.to_string(),
+                Some(QUEUE_BLOCKED_REASON_NO_BUDGET_CONFIGURED.to_string()),
+            );
+        }
+        (QUEUE_STATUS_SCHEDULING.to_string(), None)
     }
 }
 
@@ -1760,8 +1835,8 @@ pub struct ComAmazonawsDeadlineDeadlineState {
     pub farms: HashMap<String, Farm>,
     /// `X-Amz-Client-Token` -> the id the first call with that token created, so a retry
     /// of the same create answers with the same resource instead of making a second one.
-    /// Reach it only through [`remembered_resource`](Self::remembered_resource) /
-    /// [`remember_resource`](Self::remember_resource) / [`forget_resources`](Self::forget_resources),
+    /// Reach it only through [`remembered_request`](Self::remembered_request) /
+    /// [`remember_request`](Self::remember_request) / [`forget_resources`](Self::forget_resources),
     /// which are what keep it BOUNDED: deleting a resource forgets its tokens, and the map
     /// never holds more than [`MAX_REMEMBERED_CLIENT_TOKENS`] entries.
     idempotency: HashMap<String, RememberedCreate>,
@@ -1787,12 +1862,33 @@ pub struct ComAmazonawsDeadlineDeadlineState {
     stored_task_bytes: usize,
 }
 
-/// What one client token created, and when (in `id_sequence` order) it was recorded, so
-/// the oldest entry is the one evicted at the cap.
+/// What one client token created, the parameters it was spent on, and when (in
+/// `id_sequence` order) it was recorded, so the oldest entry is the one evicted at the cap.
 #[derive(Debug, Clone)]
 struct RememberedCreate {
     resource_id: String,
+    /// A fingerprint of the parameters the call that spent this token carried
+    /// ([`request_fingerprint`]), so a later call under the same token can be told apart
+    /// from the retry it claims to be.
+    fingerprint: String,
     recorded: u64,
+}
+
+/// The fingerprint stored for an operation whose client token identifies the RESOURCE the
+/// first call made rather than the parameters it carried (see
+/// [`ComAmazonawsDeadlineDeadlineState::remembered_resource`]). Nothing compares it.
+const NO_REQUEST_FINGERPRINT: &str = "";
+
+/// What a client token already spent means for the request presenting it again.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TokenReplay {
+    /// No call has spent this token on this operation and resource yet.
+    Unspent,
+    /// Spent on a request carrying exactly these parameters: the retry the token exists for,
+    /// naming the resource the first call answered with.
+    SameRequest(String),
+    /// Spent on a request carrying DIFFERENT parameters, which is not a retry at all.
+    OtherRequest,
 }
 
 impl ComAmazonawsDeadlineDeadlineState {
@@ -1812,27 +1908,57 @@ impl ComAmazonawsDeadlineDeadlineState {
         format!("{prefix}-{}", hex::encode(&digest[..16]))
     }
 
-    /// The resource the earlier create with this client-token key made, if the store still
-    /// remembers it.
+    /// The resource the earlier call that spent this client-token key made, whatever
+    /// parameters that call carried.
+    ///
+    /// What a CREATE's token identifies is the resource the first call made, which is the
+    /// answer every later call under that token is given. An operation that CHANGES a
+    /// resource the request already names has no such answer to hand back, so it compares the
+    /// parameters instead ([`remembered_request`](Self::remembered_request)).
     pub fn remembered_resource(&self, key: &str) -> Option<&str> {
         self.idempotency
             .get(key)
             .map(|remembered| remembered.resource_id.as_str())
     }
 
-    /// Remember what a create with this client-token key made.
+    /// Remember what a call with this client-token key made, for an operation whose token
+    /// identifies the resource rather than the parameters (see
+    /// [`remembered_resource`](Self::remembered_resource)).
+    pub fn remember_resource(&mut self, key: String, resource_id: &str) {
+        self.remember_request(key, resource_id, NO_REQUEST_FINGERPRINT);
+    }
+
+    /// What the earlier call that spent this client-token key did, and whether the request
+    /// presenting the key now is the retry it claims to be.
+    ///
+    /// `fingerprint` is [`request_fingerprint`] of the parameters the request carries: a
+    /// token identifies ONE request, so the same token presented with other parameters is
+    /// [`TokenReplay::OtherRequest`] and the operation refuses it
+    /// ([`client_token_reused`]) rather than applying a second, different change.
+    pub fn remembered_request(&self, key: &str, fingerprint: &str) -> TokenReplay {
+        match self.idempotency.get(key) {
+            None => TokenReplay::Unspent,
+            Some(remembered) if remembered.fingerprint == fingerprint => {
+                TokenReplay::SameRequest(remembered.resource_id.clone())
+            }
+            Some(_) => TokenReplay::OtherRequest,
+        }
+    }
+
+    /// Remember what a call with this client-token key did, and the parameters it carried.
     ///
     /// Bounded on purpose: a caller that loops creates with a fresh token each time must
     /// not be able to grow this map without limit, so at the cap the OLDEST entry is
     /// evicted. Eviction only costs that caller the retry-deduplication of a create it
     /// made thousands of creates ago; it never affects a stored resource.
-    pub fn remember_resource(&mut self, key: String, resource_id: &str) {
+    pub fn remember_request(&mut self, key: String, resource_id: &str, fingerprint: &str) {
         self.id_sequence += 1;
         let recorded = self.id_sequence;
         self.idempotency.insert(
             key,
             RememberedCreate {
                 resource_id: resource_id.to_string(),
+                fingerprint: fingerprint.to_string(),
                 recorded,
             },
         );
@@ -2246,6 +2372,43 @@ impl ComAmazonawsDeadlineDeadlineState {
 /// same token replayed on two different creates cannot collide.
 pub fn idempotency_key(operation: &str, parent: &str, client_token: &str) -> String {
     format!("{operation}/{parent}/{client_token}")
+}
+
+/// A fingerprint of the parameters one call carried, as the store remembers them beside the
+/// client token it spent ([`ComAmazonawsDeadlineDeadlineState::remember_request`]).
+///
+/// Two calls fingerprint alike exactly when every parameter they carry is equal, so the
+/// comparison is one of VALUES and not of the order a request happened to be written in. It is
+/// a DIGEST of those values rather than the values themselves, so what one remembered token
+/// costs the store is fixed however large a request was — a body carrying a whole template is
+/// remembered in the same handful of bytes as one carrying a number. The text never leaves the
+/// store: it is compared with another fingerprint and nothing else. Hand it no HASH MAP: a
+/// hash map has no order of its own, so two equal maps can print differently and an honest
+/// retry would be read as another request — a request that carries one is fingerprinted with
+/// its entries taken in key order (a `BTreeMap`) instead. No shape fingerprinted today
+/// carries a map.
+pub fn request_fingerprint(parameters: &impl ::std::fmt::Debug) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(format!("{parameters:?}").as_bytes());
+    hex::encode(hasher.finalize())
+}
+
+/// The modeled 400 an operation refuses a client token it has already spent on a DIFFERENT
+/// request with.
+///
+/// `clientToken` is `@idempotencyToken` — the token the server recognizes retries of THE
+/// SAME request by — so a token presented again with any parameter changed is not a retry,
+/// and the first call's change stands rather than a second one being applied beside it. The
+/// variable parts are the operation the token was spent on and the token read from the
+/// request.
+pub fn client_token_reused(
+    operation: &str,
+    client_token: &str,
+) -> crate::ops::types::ValidationException {
+    field_validation_failed_message(&format!(
+        "Request of {operation} with client token {client_token} is not valid. Either specify \
+         the request with the original parameters or use a different client token."
+    ))
 }
 
 /// The principal this request speaks for, as `sts:GetCallerIdentity` reports it for the
@@ -3138,6 +3301,14 @@ pub fn budget_body_invalid(findings: &[BudgetFinding]) -> crate::ops::types::Val
     }
 }
 
+/// The sentence this service refuses a `nextToken` it never issued with.
+///
+/// Fixed text with NO variable part: the token is caller input, and the refusal states the
+/// class of fault rather than echoing what was sent, so a client matching this refusal to
+/// tell a forged or expired cursor from another field fault reads the same sentence
+/// whatever it sent.
+pub const INVALID_NEXT_TOKEN_MESSAGE: &str = "The provided next token is not valid.";
+
 /// One page of a key list, plus the token the next page starts at.
 ///
 /// The list is in whatever order its caller reports its resources in — sorted, or the order
@@ -3145,7 +3316,8 @@ pub fn budget_body_invalid(findings: &[BudgetFinding]) -> crate::ops::types::Val
 /// is what makes a token name one place in it.
 ///
 /// `next_token` is the key the page starts at (the token a previous page handed back);
-/// an unknown token is a client error, so this answers `Err(message)` for it.
+/// a token this service never issued is a client error, so this answers
+/// `Err(INVALID_NEXT_TOKEN_MESSAGE)` for it.
 pub fn page_keys(
     sorted: &[String],
     next_token: Option<&str>,
@@ -3156,7 +3328,7 @@ pub fn page_keys(
         Some(token) => sorted
             .iter()
             .position(|key| key == token)
-            .ok_or_else(|| format!("The nextToken {token} isn't valid."))?,
+            .ok_or_else(|| INVALID_NEXT_TOKEN_MESSAGE.to_string())?,
     };
     let page_size = max_results.clamp(1, MAX_PAGE_SIZE) as usize;
     let page: Vec<String> = sorted.iter().skip(start).take(page_size).cloned().collect();

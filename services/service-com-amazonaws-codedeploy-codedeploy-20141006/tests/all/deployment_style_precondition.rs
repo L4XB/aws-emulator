@@ -265,8 +265,13 @@ async fn a_group_is_created_only_with_a_style_its_platform_and_its_pair_support(
         if *platform == "ECS" {
             // The load balancer an Amazon ECS group's traffic-controlled style
             // routes traffic behind is a precondition of its own, so every row of
-            // this table carries one: what is under test here is the style.
+            // this table carries one: what is under test here is the style, so the
+            // style itself is left exactly as the row states it.
             request["loadBalancerInfo"] = json!({"targetGroupInfoList": [{"name": "tg-blue"}]});
+        } else {
+            // And so is the load balancer an EC2/on-premises group's
+            // traffic-controlled style routes traffic behind, for the same reason.
+            crate::codedeploy_lifecycle::require_platform_members(platform, &mut request);
         }
 
         let (status, body) = emulator.call("CreateDeploymentGroup", request).await;
@@ -444,6 +449,10 @@ async fn an_update_moves_a_group_of_another_platform_onto_any_supported_style() 
                 "applicationName": APPLICATION,
                 "deploymentGroupName": GROUP,
                 "serviceRoleArn": ROLE,
+                // The rows below move the group onto traffic-controlled styles, so
+                // it names a load balancer from the start: routing traffic behind
+                // one it does not name is a precondition of its own.
+                "loadBalancerInfo": crate::codedeploy_lifecycle::traffic_control_load_balancer(),
             }),
         )
         .await;

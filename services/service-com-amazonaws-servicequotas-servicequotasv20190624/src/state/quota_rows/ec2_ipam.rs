@@ -66,6 +66,25 @@ fn per_ipam_plane(code: &str, name: &str, counted: &str, limit: f64) -> QuotaRow
         ))
 }
 
+/// One plane of ONE REGION: how many of a resource this service admits in a Region at all.
+///
+/// The class is published as NOT adjustable and unitless, named `<Resource> per Region` as
+/// AWS words that resource, and described with the sentence this service publishes for the
+/// class — the counted resource, lower-cased as the sentence words it, created per AWS
+/// Region.
+///
+/// SOURCE: the recorded default-quota listing of this service code, which states that
+/// sentence for the IPAM plane of a Region in exactly this form, with only the counted
+/// resource differing between the rows of the class.
+fn per_region_plane(code: &str, name: &str, counted: &str, limit: f64) -> QuotaRow {
+    quota(name, limit)
+        .code(code)
+        .fixed()
+        .describe(&format!(
+            "The maximum number of {counted} you can create per AWS Region."
+        ))
+}
+
 /// Amazon VPC IP Address Manager's published default-quota catalog.
 ///
 /// SOURCE: the recorded default-quota listing of the `ec2-ipam` service code, which states
@@ -75,10 +94,9 @@ fn per_ipam_plane(code: &str, name: &str, counted: &str, limit: f64) -> QuotaRow
 /// Every row is published under the `L-` code AWS mints for it, with the members that
 /// listing states for it; a row whose own published sentence that listing does not state
 /// carries the sentence of its own CLASS where this service's sourced rows of that shape
-/// agree on one form (the two classes above), and none at all where no sourced row of its
-/// shape states one. The other quotas that listing carries — the ones under a code whose
-/// published name and limit no source available here states — are left to the
-/// default-quota-set gap rather than published under a guessed fact.
+/// agree on one form (the classes above). The other quotas that listing carries — the ones
+/// under a code whose published name and limit no source available here states — are left to
+/// the default-quota-set gap rather than published under a guessed fact.
 pub(in crate::state) fn ec2_ipam_quotas() -> Vec<QuotaRow> {
     vec![
         // The CONTIGUOUS-BLOCK planes of the two address families, the first of them the row
@@ -127,22 +145,39 @@ pub(in crate::state) fn ec2_ipam_quotas() -> Vec<QuotaRow> {
             10.0,
         ),
         // The RESOURCE-DISCOVERY planes: the discoveries one IPAM may be associated with,
-        // published as adjustable, and the IPAMs a Region admits at all, which AWS publishes
-        // as NOT adjustable — each with the sentence the recorded listing states under its
-        // own code, worded around what the plane bounds.
+        // published as adjustable, and the two planes of the Region itself — the IPAMs it
+        // admits and the resource discoveries it admits — which AWS publishes as NOT
+        // adjustable, both built by the one per-Region class constructor, the first with the
+        // sentence the recorded listing states under its code, which is where that class's
+        // form comes from.
         quota("Resource discovery associations per IPAM", 5.0)
             .code("L-037D1B6C")
             .describe("The maximum number of resource discoveries you can associate per IPAM."),
-        quota("IPAMs per Region", 1.0)
-            .code("L-F8B4A9E6")
-            .fixed()
-            .describe("The maximum number of IPAMs you can create per AWS Region."),
+        per_region_plane("L-F8B4A9E6", "IPAMs per Region", "IPAMs", 1.0),
+        per_region_plane(
+            "L-F0D8E837",
+            "Resource discoveries per Region",
+            "resource discoveries",
+            1.0,
+        ),
+        // The ALLOCATION plane of ONE POOL: how many allocations one IPAM pool may hold,
+        // published as adjustable the way this service publishes the other planes counted
+        // per pool (the CIDRs above). Its own published sentence is not among the data
+        // available here, so the row carries the form this service's sourced per-container
+        // rows are worded in — the counted resource held per the container that holds it,
+        // as the per-IPAM class above words it — and it is replaced the moment the sentence
+        // published under this code can be sourced.
+        quota("Allocations per IPAM pool", 550_000.0)
+            .code("L-BE3D23C2")
+            .describe("The maximum number of allocations you can have per IPAM pool."),
         // The ORGANIZATIONAL-UNIT EXCLUSION plane of ONE resource discovery, published as
-        // adjustable. Its own published sentence is not among the data available here, and
-        // no sourced row of this service states one for a plane counted per resource
-        // discovery — the per-IPAM class above words its sentences around the IPAM the
-        // resources are held by — so the row carries none rather than a form taken from a
-        // plane counted on something else.
-        quota("Organizational unit exclusions per resource discovery", 10.0).code("L-CD416D24"),
+        // adjustable, with the sentence the recorded listing states under its own code —
+        // worded around the resource discovery the exclusions are added to.
+        quota("Organizational unit exclusions per resource discovery", 10.0)
+            .code("L-CD416D24")
+            .describe(
+                "The maximum number of organizational unit exclusions you can add per \
+                 resource discovery.",
+            ),
     ]
 }

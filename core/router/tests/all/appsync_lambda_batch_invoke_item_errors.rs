@@ -34,34 +34,18 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use bytes::Bytes;
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
-/// The Region every request here signs for.
-const REGION: &str = "us-east-1";
-
-/// The long-term key every emulator publishes, which every setup call is signed with.
-const AMBIENT_KEY: &str = "AKIAIOSFODNN7EXAMPLE";
+// How a suite of this target drives those services, how a handler written out here comes to be
+// invocable, and how a data source's service role comes to exist: this target's ONE reading of
+// each, asked rather than copied.
+use crate::appsync_lambda_data_source_and_authorizer::{
+    allowing, appsync_ok, create_function, create_role,
+};
 
 /// The path a GraphQL API's `GRAPHQL` endpoint serves.
 const GRAPHQL_PATH: &str = "/graphql";
-
-/// Where `GetFunctionConfiguration` is bound (`GET /2015-03-31/functions/<name>/configuration`).
-const FUNCTIONS_URI: &str = "/2015-03-31/functions";
-
-/// The `State` a function reports once it can be invoked, and the status a stack settles at.
-const FUNCTION_ACTIVE: &str = "Active";
-const STACK_CREATE_COMPLETE: &str = "CREATE_COMPLETE";
-
-/// The runtime and the handler entry point of the package below.
-const RUNTIME: &str = "python3.12";
-const HANDLER: &str = "index.handler";
-
-/// How long one invocation is given, as the function's own `Timeout`: well past what a run needs
-/// on any host, because what is under test is what the handler computed and not how fast an
-/// interpreter got through it.
-const FUNCTION_TIMEOUT: u64 = 120;
 
 /// How long a case waits for a transition the clock owes, and how often it looks again. Both are
 /// generous: what is under test is the transition, never how fast this host reaches it.
@@ -177,14 +161,6 @@ const CHILD_CODE: &str = "export function request(ctx) {\n  \
 const CHILD_REQUEST_TEMPLATE: &str = r#"{"version": "2018-05-29", "operation": "BatchInvoke", "payload": {"forId": $util.toJson($ctx.source.id)}}"#;
 const CHILD_RESPONSE_TEMPLATE: &str = "$util.toJson($ctx.result.data)";
 
-/// The trust policy a function's EXECUTION role carries, which `CreateFunction` checks: the role
-/// has to be assumable by the Lambda service principal. Written compactly and free of the
-/// characters an `application/x-www-form-urlencoded` body treats specially.
-const LAMBDA_TRUST_POLICY: &str = "{\"Version\":\"2012-10-17\",\"Statement\":\
-                                   [{\"Effect\":\"Allow\",\"Principal\":\
-                                   {\"Service\":\"lambda.amazonaws.com\"},\
-                                   \"Action\":\"sts:AssumeRole\"}]}";
-
 /// The whole emulator over ONE engine, exactly as `core/router/src/lib.rs` assembles it.
 fn build_router() -> MultiServiceRouter {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
@@ -193,250 +169,6 @@ fn build_router() -> MultiServiceRouter {
     // ANSWERS, never signature verification.
     router.set_request_authentication(false);
     router
-}
-
-/// A SigV4 `Authorization` header whose credential is the ambient key. The signature is never
-/// checked here.
-fn authorization(signing_name: &str) -> String {
-    format!(
-        "AWS4-HMAC-SHA256 Credential={AMBIENT_KEY}/20260101/{REGION}/{signing_name}/\
-         aws4_request, SignedHeaders=host, Signature=0000"
-    )
-}
-
-/// One AppSync control-plane call (restJson1), as its status and parsed body.
-async fn appsync(
-    router: &MultiServiceRouter,
-    method: &str,
-    path: &str,
-    body: Option<Value>,
-) -> (u16, Value) {
-    let payload = body.map_or_else(Vec::new, |body| {
-        serde_json::to_vec(&body).expect("the test body serializes")
-    });
-    let request = http::Request::builder()
-        .method(method)
-        .uri(format!("https://appsync.{REGION}.amazonaws.com{path}"))
-        .header("host", format!("appsync.{REGION}.amazonaws.com"))
-        .header("content-type", "application/json")
-        .header("authorization", authorization("appsync"))
-        .body(Bytes::from(payload))
-        .expect("the test request builds");
-    let response = router.dispatch(request).await;
-    let status = response.status().as_u16();
-    let parsed = if response.body().is_empty() {
-        Value::Null
-    } else {
-        serde_json::from_slice(response.body()).unwrap_or(Value::Null)
-    };
-    (status, parsed)
-}
-
-/// The same, asserting the call was served.
-async fn appsync_ok(
-    router: &MultiServiceRouter,
-    method: &str,
-    path: &str,
-    body: Option<Value>,
-) -> Value {
-    let (status, answered) = appsync(router, method, path, body).await;
-    assert_eq!(
-        status, 200,
-        "setup: {method} {path} expected 200, got {status} {answered}"
-    );
-    answered
-}
-
-/// One Lambda call (restJson1), as its status and parsed body.
-async fn lambda(
-    router: &MultiServiceRouter,
-    method: &str,
-    path: &str,
-    body: Option<Value>,
-) -> (u16, Value) {
-    let payload = body.map_or_else(Vec::new, |body| {
-        serde_json::to_vec(&body).expect("the test body serializes")
-    });
-    let request = http::Request::builder()
-        .method(method)
-        .uri(format!("https://lambda.{REGION}.amazonaws.com{path}"))
-        .header("host", format!("lambda.{REGION}.amazonaws.com"))
-        .header("content-type", "application/json")
-        .header("authorization", authorization("lambda"))
-        .body(Bytes::from(payload))
-        .expect("the test request builds");
-    let response = router.dispatch(request).await;
-    let status = response.status().as_u16();
-    let parsed = if response.body().is_empty() {
-        Value::Null
-    } else {
-        serde_json::from_slice(response.body()).unwrap_or(Value::Null)
-    };
-    (status, parsed)
-}
-
-/// One IAM call (awsQuery), answering the response body.
-async fn iam(router: &MultiServiceRouter, body: String) -> String {
-    let request = http::Request::builder()
-        .method("POST")
-        .uri("/")
-        .header("host", format!("iam.{REGION}.amazonaws.com"))
-        .header("content-type", "application/x-www-form-urlencoded")
-        .header("authorization", authorization("iam"))
-        .body(Bytes::from(body.clone()))
-        .expect("the test request builds");
-    let response = router.dispatch(request).await;
-    let status = response.status().as_u16();
-    let text = String::from_utf8_lossy(response.body()).to_string();
-    assert_eq!(
-        status, 200,
-        "setup: iam {body} expected 200, got {status} {text}"
-    );
-    text
-}
-
-/// One CloudFormation call (awsQuery), answering the response body.
-async fn cloudformation(
-    router: &MultiServiceRouter,
-    action: &str,
-    params: &[(&str, &str)],
-) -> String {
-    let mut body = format!("Action={action}&Version=2010-05-15");
-    for (name, value) in params {
-        body.push('&');
-        body.push_str(&crate::query_wire::form_encode(name));
-        body.push('=');
-        body.push_str(&crate::query_wire::form_encode(value));
-    }
-    let host = format!("cloudformation.{REGION}.amazonaws.com");
-    let request = http::Request::builder()
-        .method("POST")
-        .uri(format!("https://{host}/"))
-        .header("host", host)
-        .header("content-type", "application/x-www-form-urlencoded")
-        .header("authorization", authorization("cloudformation"))
-        .body(Bytes::from(body))
-        .expect("the test request builds");
-    let response = router.dispatch(request).await;
-    let status = response.status().as_u16();
-    let text = String::from_utf8_lossy(response.body()).to_string();
-    assert_eq!(
-        status, 200,
-        "setup: cloudformation {action} expected 200, got {status} {text}"
-    );
-    text
-}
-
-/// Deploy the function `name` from `source` and answer the ARN Lambda reports for it, once that
-/// service reports it `Active`.
-///
-/// The handler is declared as a stack's INLINE source, which CloudFormation archives into the
-/// deployment package a function is created from. Both the stack's completion and the function's
-/// own provisioning window are owed by the clock, so this looks until each holds rather than
-/// sleeping a span on either service's behalf.
-async fn create_function(router: &MultiServiceRouter, name: &str, source: &str) -> String {
-    let execution_role = iam(
-        router,
-        format!(
-            "Action=CreateRole&Version=2010-05-08&RoleName={name}-exec\
-             &AssumeRolePolicyDocument={LAMBDA_TRUST_POLICY}"
-        ),
-    )
-    .await;
-    let execution_role = crate::query_wire::opt_element(&execution_role, "Arn")
-        .unwrap_or_else(|| panic!("setup: CreateRole reports no <Arn>: {execution_role}"));
-    let template = json!({
-        "AWSTemplateFormatVersion": "2010-09-09",
-        "Resources": {
-            "Batched": {
-                "Type": "AWS::Lambda::Function",
-                "Properties": {
-                    "FunctionName": name,
-                    "Runtime": RUNTIME,
-                    "Handler": HANDLER,
-                    "Role": execution_role,
-                    "Timeout": FUNCTION_TIMEOUT,
-                    "Code": {"ZipFile": source},
-                },
-            },
-        },
-    })
-    .to_string();
-    let stack = format!("{name}-stack");
-    cloudformation(
-        router,
-        "CreateStack",
-        &[("StackName", &stack), ("TemplateBody", &template)],
-    )
-    .await;
-    let deadline = Instant::now() + BUDGET;
-    let described = loop {
-        let described = cloudformation(router, "DescribeStacks", &[("StackName", &stack)]).await;
-        if crate::query_wire::opt_element(&described, "StackStatus").as_deref()
-            == Some(STACK_CREATE_COMPLETE)
-            || Instant::now() >= deadline
-        {
-            break described;
-        }
-        tokio::time::sleep(LOOK_AGAIN).await;
-    };
-    assert_eq!(
-        crate::query_wire::opt_element(&described, "StackStatus").as_deref(),
-        Some(STACK_CREATE_COMPLETE),
-        "setup: the stack of {name} must reach {STACK_CREATE_COMPLETE}, last saw {described}"
-    );
-    let configuration = loop {
-        let (_, reported) = lambda(
-            router,
-            "GET",
-            &format!("{FUNCTIONS_URI}/{name}/configuration"),
-            None,
-        )
-        .await;
-        if reported["State"].as_str() == Some(FUNCTION_ACTIVE) || Instant::now() >= deadline {
-            break reported;
-        }
-        tokio::time::sleep(LOOK_AGAIN).await;
-    };
-    assert_eq!(
-        configuration["State"].as_str(),
-        Some(FUNCTION_ACTIVE),
-        "setup: Lambda must report {name} {FUNCTION_ACTIVE}, got {configuration}"
-    );
-    configuration["FunctionArn"]
-        .as_str()
-        .unwrap_or_else(|| panic!("setup: GetFunctionConfiguration reports no FunctionArn"))
-        .to_string()
-}
-
-/// Create the role `name`, trusted by AppSync and allowed to invoke any function, and answer its
-/// ARN: the invocation is made under the data source's own service role, so the role has to allow
-/// it for any field to resolve at all.
-async fn create_role(router: &MultiServiceRouter, name: &str) -> String {
-    let trust = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\
-                 \"Principal\":{\"Service\":\"appsync.amazonaws.com\"},\
-                 \"Action\":\"sts:AssumeRole\"}]}";
-    let created = iam(
-        router,
-        format!(
-            "Action=CreateRole&Version=2010-05-08&RoleName={name}\
-             &AssumeRolePolicyDocument={trust}"
-        ),
-    )
-    .await;
-    let role_arn = crate::query_wire::opt_element(&created, "Arn")
-        .unwrap_or_else(|| panic!("setup: CreateRole reports no <Arn>: {created}"));
-    let document = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\
-                    \"Action\":\"lambda:InvokeFunction\",\"Resource\":\"*\"}]}";
-    iam(
-        router,
-        format!(
-            "Action=PutRolePolicy&Version=2010-05-08&RoleName={name}\
-             &PolicyName=data-source-access&PolicyDocument={document}"
-        ),
-    )
-    .await;
-    role_arn
 }
 
 /// One created GraphQL API: where it is served, and a live API key.
@@ -656,7 +388,12 @@ const FORMS: [(&str, &str); 3] = [
 async fn a_batch_item_error_isolates_the_sibling_whose_element_reported_it() {
     let router = build_router();
     let function = create_function(&router, "batch-item-errors-handler", BATCH_HANDLER).await;
-    let role = create_role(&router, "appsync-batch-item-errors").await;
+    let role = create_role(
+        &router,
+        "appsync-batch-item-errors",
+        &allowing("lambda:InvokeFunction"),
+    )
+    .await;
     let api = create_api(&router, "batch-item-errors", &function, &role).await;
 
     for (form, field) in FORMS {
@@ -758,7 +495,12 @@ fn size_and_order_message(expected: usize, answered: usize) -> String {
 async fn a_batched_answer_of_the_wrong_length_fails_every_sibling_with_both_sizes() {
     let router = build_router();
     let function = create_function(&router, "batch-length-handler", BATCH_HANDLER).await;
-    let role = create_role(&router, "appsync-batch-length").await;
+    let role = create_role(
+        &router,
+        "appsync-batch-length",
+        &allowing("lambda:InvokeFunction"),
+    )
+    .await;
     let api = create_api(&router, "batch-length", &function, &role).await;
 
     for (form, field) in FORMS {

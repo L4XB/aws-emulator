@@ -57,6 +57,20 @@ pub const CONFIGURATION_OWNER_ACCOUNT: &str = "ACCOUNT";
 /// one value rather than wording the miss itself.
 pub const GUARDRAIL_NOT_FOUND: &str = "This guardrail does not exist.";
 
+/// What this service answers as its `ResourceNotFoundException` message when the guardrail a
+/// request addresses IS held by this account but the `guardrailVersion` beside it names no
+/// revision that guardrail carries.
+///
+/// RECORDED behaviour, and the other half of [`GUARDRAIL_NOT_FOUND`], for the operation that
+/// addresses the VERSION as the thing it acts on: `DeleteGuardrail` removes the version a
+/// request names, so a version it cannot find is what it reports — a caller can then tell a
+/// guardrail that is gone from a version that was never published on a guardrail that is
+/// still there. An operation that addresses the GUARDRAIL and reports a revision OF it
+/// (`ops/get_guardrail.rs`) reports the guardrail instead, which is what the corpus records
+/// for a read of a version that is not there. Like the other sentence this one is wholly
+/// FIXED: no identifier, no version number, no account reference.
+pub const GUARDRAIL_VERSION_NOT_FOUND: &str = "This guardrail version does not exist.";
+
 /// What this service answers as its `ResourceNotFoundException` message when the guardrail
 /// a request's own BODY names — the `guardrailInferenceConfig` an enforced guardrail
 /// configuration is installed from — resolves to no guardrail revision of this account.
@@ -84,15 +98,23 @@ pub const REQUEST_GUARDRAIL_NOT_FOUND: &str =
 /// for, keyed by the member path the constraint walk reports it at
 /// (`smithy_query(query="shape",shape="GuardrailTopicPolicyConfig,GuardrailContentPolicyConfig,GuardrailWordPolicyConfig,GuardrailSensitiveInformationPolicyConfig,GuardrailAutomatedReasoningPolicyConfig")`):
 /// `topicsConfig` 1..30, `filtersConfig` 1..6, `wordsConfig` 1..10000, `regexesConfig`
-/// 1..30 and `policies` 1..2. The members those same shapes declare with NO maximum —
-/// `piiEntitiesConfig`, `managedWordListsConfig` and the contextual grounding policy's
-/// `filtersConfig` — bound no count, so no request can exceed one and none is listed here.
-/// A collection's MINIMUM is not a quota (an empty list is a malformed request, not too much
-/// of one), so it keeps the member-length clause.
+/// 1..30 and `policies` 1..2 — and, NESTED inside one topic entry, the `examples` a topic
+/// carries (`GuardrailTopicExamples` 0..5,
+/// `smithy_query(query="shape",shape="GuardrailTopicConfig")`), which is a quota of the same
+/// kind: its path is keyed without the entry position the walk spells it with
+/// ([`guardrail_policy_entry_quota_message`]). The members those same shapes declare with NO
+/// maximum — `piiEntitiesConfig`, `managedWordListsConfig` and the contextual grounding
+/// policy's `filtersConfig` — bound no count, so no request can exceed one and none is
+/// listed here. A collection's MINIMUM is not a quota (an empty list is a malformed request,
+/// not too much of one), so it keeps the member-length clause.
 pub const GUARDRAIL_POLICY_ENTRY_QUOTAS: &[(&str, &str)] = &[
     (
         "topicPolicyConfig.topicsConfig",
         "Number of topics in topic policy exceeds quota limit.",
+    ),
+    (
+        "topicPolicyConfig.topicsConfig.examples",
+        "Number of examples in topic policy exceeds quota limit.",
     ),
     (
         "contentPolicyConfig.filtersConfig",
@@ -114,12 +136,47 @@ pub const GUARDRAIL_POLICY_ENTRY_QUOTAS: &[(&str, &str)] = &[
 
 /// The quota sentence for the guardrail policy collection at `member`, or `None` when that
 /// member bounds no quota.
+///
+/// `member` is the path the constraint walk reports the collection at, so a collection NESTED
+/// in a policy entry carries that entry's 1-based position in it
+/// (`topicPolicyConfig.topicsConfig.1.member.examples`); the catalogue is keyed by the path
+/// with those positions taken out ([`entry_position_free`]), because a quota bounds the
+/// member rather than the entry that happened to break it — so the entry a caller sent third
+/// is reported as the same quota the first would be.
 #[must_use]
 pub fn guardrail_policy_entry_quota_message(member: &str) -> Option<&'static str> {
+    let keyed = entry_position_free(member);
     GUARDRAIL_POLICY_ENTRY_QUOTAS
         .iter()
-        .find(|(path, _)| *path == member)
+        .find(|(path, _)| *path == keyed)
         .map(|(_, message)| *message)
+}
+
+/// `member_path` with every step INTO a collection entry removed: the walk spells such a step
+/// as the entry's 1-based position followed by `member`
+/// (`topicPolicyConfig.topicsConfig.1.member.examples`), and what is left names the MEMBER
+/// the path reaches whichever entry it was reached through.
+///
+/// A TRAILING step is kept, because it names the entry itself rather than a member inside it:
+/// `automatedReasoningPolicyConfig.policies.1.member` is one ELEMENT of that collection
+/// breaking its own constraint, which is a malformed entry and not too many of them, so it
+/// must not be read as the collection's quota.
+fn entry_position_free(member_path: &str) -> String {
+    let segments: Vec<&str> = member_path.split('.').collect();
+    let mut kept: Vec<&str> = Vec::with_capacity(segments.len());
+    let mut index = 0;
+    while index < segments.len() {
+        let step = segments.get(index + 1) == Some(&"member")
+            && index + 2 < segments.len()
+            && segments[index].bytes().all(|byte| byte.is_ascii_digit());
+        if step {
+            index += 2;
+            continue;
+        }
+        kept.push(segments[index]);
+        index += 1;
+    }
+    kept.join(".")
 }
 
 /// The most guardrails this account may hold at once, past which a create is
@@ -1333,6 +1390,50 @@ pub fn project_quota_message() -> String {
         "this account already holds the maximum of {MAX_PROJECTS_PER_ACCOUNT} projects; \
          archive one or request a quota increase"
     )
+}
+
+/// What this service answers as its `ResourceNotFoundException` message for a `resourceArn`
+/// that names no resource of this account at all: the sentence the MODEL writes for that
+/// error (`smithy_query(query="doc",shape="ResourceNotFoundException")`), word for word.
+///
+/// Fixed text with no variable part — the error names the ARN class, and the ARN the request
+/// carried is already the one the caller sent.
+pub const RESOURCE_ARN_NOT_FOUND: &str = "The specified resource Amazon Resource Name (ARN) \
+                                          was not found. Check the Amazon Resource Name \
+                                          (ARN) and try your request again.";
+
+/// What a resource-policy call whose `resourceArn` resolves to no resource of this account
+/// answers as its `ResourceNotFoundException` message.
+///
+/// RECORDED behaviour: the resource-policy surface resolves the ARN through the OWNING
+/// family's own lookup, so the miss is reported in that family's own words — a guardrail ARN
+/// that resolves to nothing answers [`GUARDRAIL_NOT_FOUND`], the very sentence every
+/// operation addressing a `guardrailIdentifier` answers, rather than the error shape's
+/// generic ARN sentence. The rule is the family's, not this operation's: each sentence below
+/// is the one this service already states for that resource wherever it is addressed
+/// ([`CUSTOM_MODEL_NOT_FOUND_MESSAGE`], [`prompt_router_not_found_message`],
+/// [`provisioned_model_not_found_message`], [`INFERENCE_PROFILE_NOT_FOUND`]), each documented
+/// there as belonging to the RESOURCE rather than to one operation.
+///
+/// A value that names no family of this service — an ARN of another vendor, an ARN of a
+/// family with no sentence of its own, text that is no ARN — has no family to be worded by,
+/// and keeps [`RESOURCE_ARN_NOT_FOUND`], which is what the error itself documents.
+#[must_use]
+pub fn policy_resource_not_found_message(resource_arn: &str) -> String {
+    let named = ::service_common::arn::parse_of(resource_arn, ARN_NAMESPACE)
+        .map(|arn| arn.resource_type().to_string());
+    match named.as_deref() {
+        Some(GUARDRAIL_RESOURCE_TYPE) => GUARDRAIL_NOT_FOUND.to_string(),
+        Some(CUSTOM_MODEL_RESOURCE_TYPE) => CUSTOM_MODEL_NOT_FOUND_MESSAGE.to_string(),
+        Some(PROMPT_ROUTER_RESOURCE_TYPE | DEFAULT_PROMPT_ROUTER_RESOURCE_TYPE) => {
+            prompt_router_not_found_message(resource_arn)
+        }
+        Some(PROVISIONED_MODEL_RESOURCE_TYPE) => provisioned_model_not_found_message(resource_arn),
+        Some(INFERENCE_PROFILE_RESOURCE_TYPE | APPLICATION_INFERENCE_PROFILE_RESOURCE_TYPE) => {
+            INFERENCE_PROFILE_NOT_FOUND.to_string()
+        }
+        _ => RESOURCE_ARN_NOT_FOUND.to_string(),
+    }
 }
 
 /// The number of base-36 digits each half of a minted resource id carries.

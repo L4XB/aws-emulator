@@ -24,7 +24,7 @@ use std::collections::{HashMap, HashSet};
 use aws_smithy_schema::Schema;
 use aws_smithy_schema_server::constraints::{self, LengthTrait, RangeTrait, ViolationKind};
 
-use super::{constraint_trait, render_bound};
+use super::constraint_trait;
 
 /// The `@range` and `@length` windows the model declares at one member.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -179,10 +179,14 @@ impl Declaring {
 /// one inclusive interval — when the model declares both; everything else is the requirement
 /// every other backend of this endpoint states, so one service does not word the same
 /// constraint two ways.
-pub(super) fn requirement(windows: Option<&Windows>, kind: &ViolationKind) -> Option<String> {
+pub(super) fn requirement(
+    path: &str,
+    windows: Option<&Windows>,
+    kind: &ViolationKind,
+) -> Option<String> {
     match kind {
         ViolationKind::MinValue(_) | ViolationKind::MaxValue(_) => {
-            value_requirement(windows.and_then(|windows| windows.range), kind)
+            value_requirement(path, windows.and_then(|windows| windows.range), kind)
         }
         ViolationKind::MinLength(_) | ViolationKind::MaxLength(_) => {
             length_requirement(windows.and_then(|windows| windows.length), kind)
@@ -194,22 +198,26 @@ pub(super) fn requirement(windows: Option<&Windows>, kind: &ViolationKind) -> Op
 /// A `@range` violation as a window form states it: the declared interval when the model
 /// bounds the member on both sides, and otherwise the one bound it declares.
 ///
+/// Both bounds of the interval are stated as the model DECLARES them (rule 12), read off the
+/// model at `path` — a window read off a compiled schema carries no record of the decimal.
+///
 /// The one-sided sentences drop the counted clause's `have value` infix, in the same phrase
 /// family as the two-sided one the recordings fix (`Member must be between …, inclusive`
 /// carries no such infix either) — which is how the other services of this tree that render
 /// these forms word them too. That is why this one does not delegate to
 /// [`super::requirement_of`] the way [`length_requirement`] does: the counted form's `@length`
 /// sentences already read the way these forms state them, and its `@range` sentences do not.
-fn value_requirement(range: Option<RangeTrait>, kind: &ViolationKind) -> Option<String> {
+fn value_requirement(path: &str, range: Option<RangeTrait>, kind: &ViolationKind) -> Option<String> {
     if let Some(RangeTrait {
         min: Some(min),
         max: Some(max),
     }) = range
     {
+        let declared = super::range_bounds::member_range(path);
         return Some(format!(
             "Member must be between {} and {}, inclusive",
-            render_bound(min),
-            render_bound(max)
+            super::range_bounds::stated_min(declared.as_ref(), min),
+            super::range_bounds::stated_max(declared.as_ref(), max)
         ));
     }
     match kind {
@@ -281,7 +289,7 @@ mod tests {
                 Some("Member must have length less than or equal to 7"),
             ),
         ] {
-            let actual = requirement(catalog.at(path), &ViolationKind::MaxLength(7));
+            let actual = requirement(path, catalog.at(path), &ViolationKind::MaxLength(7));
             assert_eq!(
                 actual.as_deref(),
                 expected,
@@ -315,7 +323,7 @@ mod tests {
                 "Member must have length between 33 and 256, inclusive",
             ),
         ] {
-            let actual = requirement(catalog.at(path), &ViolationKind::MaxLength(48));
+            let actual = requirement(path, catalog.at(path), &ViolationKind::MaxLength(48));
             assert_eq!(
                 actual.as_deref(),
                 Some(expected),
@@ -340,7 +348,7 @@ mod tests {
             ),
             ("a repeated element", ViolationKind::UniqueItems),
         ] {
-            let actual = requirement(catalog.at("name"), &kind);
+            let actual = requirement("name", catalog.at("name"), &kind);
             let shared = super::super::requirement_of(&kind);
             assert_eq!(
                 actual, shared,

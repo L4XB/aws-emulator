@@ -821,7 +821,7 @@ async fn a_blue_green_configuration_has_to_state_a_ready_option_that_can_happen(
         if !style.is_null() {
             create["deploymentStyle"] = style.clone();
         }
-
+        crate::codedeploy_lifecycle::require_platform_members("Server", &mut create);
         if let Some(message) = expected {
             refused(
                 &emulator,

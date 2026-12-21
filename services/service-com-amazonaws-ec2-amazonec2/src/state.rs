@@ -3650,6 +3650,12 @@ pub use published_canonical_ubuntu::*;
 /// below.
 mod published_image_metadata;
 pub use published_image_metadata::*;
+/// The BUILDS a published ECS-optimized AMI variant's namespace carries a hierarchy for: the
+/// variant's current build under its own name as well as under `recommended`, and the earlier
+/// builds of it a client names — in a file of its own rather than as more rows of
+/// `published_image_metadata`, which projects them.
+mod published_ecs_optimized_builds;
+pub use published_ecs_optimized_builds::*;
 /// The node images Amazon EKS publishes a metadata hierarchy about — the EKS-optimized Amazon
 /// Linux 2023 builds a cluster's node group resolves its AMI from, one row per (Kubernetes
 /// minor, architecture, accelerator variant) — in a file of its own rather than as more rows

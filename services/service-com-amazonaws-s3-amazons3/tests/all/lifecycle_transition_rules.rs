@@ -28,7 +28,8 @@
 //! * Each refusal carries S3's own sentence, whose variable parts come from the document:
 //!   the member under constraint, the action carrying it, the two storage classes, the
 //!   number of days the duration requires and the SCOPE of the rule, which S3 describes as
-//!   `(prefix=<prefix>)` with one `, tag=<key>=<value>` per tag the filter names.
+//!   `(prefix=<prefix>)` with each further predicate joined by ` and ` — a tag as
+//!   `tag: key=<key>, value=<value>`.
 
 use service_com_amazonaws_s3_amazons3::ops::types::TRANSITION_STORAGE_CLASS_VALUES;
 use service_com_amazonaws_s3_amazons3::state::{
@@ -226,7 +227,7 @@ fn refused_rows() -> Vec<RefusedRow> {
             code: "InvalidArgument",
             message: too_soon(
                 TRANSITION_ACTION,
-                "(prefix=tiered/, tag=team=data)",
+                "(prefix=tiered/ and tag: key=team, value=data)",
                 "ONEZONE_IA",
                 "GLACIER_IR",
             ),
@@ -352,6 +353,133 @@ async fn a_transition_chain_outside_the_published_rules_is_refused_in_aws_words(
         read.status,
         text(&read)
     );
+}
+
+/// One row of the CHAIN-ORDER table: the case, the rule body, the day count the refusal must
+/// echo, the two classes its sentence names and the action that carries them.
+struct ChainRow {
+    case: &'static str,
+    body: String,
+    day: &'static str,
+    colder: &'static str,
+    warmer: &'static str,
+    action: (&'static str, &'static str),
+}
+
+/// RULE: a chain that runs from a colder class to a warmer one is refused for the DAY COUNT the
+/// colder transition states — `InvalidArgument` with the sentence naming both classes and the
+/// scope of the rule, beside the `<ArgumentName>` / `<ArgumentValue>` pair naming the member
+/// and echoing the count the request sent — and that chain is read BEFORE the rule is judged
+/// for measuring its actions from two different clocks, because the counts the caller has to
+/// reorder are the ones its transitions state.
+#[tokio::test]
+async fn a_chain_running_backwards_names_the_day_count_it_refuses() {
+    let router = router();
+    bucket(&router, "transition-chain-order").await;
+
+    // The rows differ along what the rule generalises over: the pair of classes the chain runs
+    // between, the ACTION carrying them (current-version and noncurrent-version transitions),
+    // and whether the rule ALSO measures its actions from two clocks — a rule that does is
+    // still answered about its chain, since that is the half the caller reorders.
+    let rows: [ChainRow; 4] = [
+        ChainRow {
+            case: "a chain from GLACIER back to STANDARD_IA",
+            body: "<ID>backwards</ID><Filter><Prefix>logs/</Prefix></Filter>\
+                   <Status>Enabled</Status>\
+                   <Transition><Days>10</Days><StorageClass>GLACIER</StorageClass></Transition>\
+                   <Transition><Days>40</Days><StorageClass>STANDARD_IA</StorageClass>\
+                   </Transition>"
+                .to_string(),
+            day: "10",
+            colder: "GLACIER",
+            warmer: "STANDARD_IA",
+            action: TRANSITION_ACTION,
+        },
+        ChainRow {
+            case: "a chain from DEEP_ARCHIVE back to GLACIER_IR",
+            body: "<ID>backwards-deep</ID><Filter><Prefix>logs/</Prefix></Filter>\
+                   <Status>Enabled</Status><Transition><Days>5</Days>\
+                   <StorageClass>DEEP_ARCHIVE</StorageClass></Transition>\
+                   <Transition><Days>200</Days><StorageClass>GLACIER_IR</StorageClass>\
+                   </Transition>"
+                .to_string(),
+            day: "5",
+            colder: "DEEP_ARCHIVE",
+            warmer: "GLACIER_IR",
+            action: TRANSITION_ACTION,
+        },
+        ChainRow {
+            // The same chain beside a DATE-based transition, so the rule measures its actions
+            // from both clocks as well: the chain is what answers.
+            case: "a chain running backwards in a rule that also mixes its clocks",
+            body: "<ID>backwards-mixed</ID><Filter><Prefix>logs/</Prefix></Filter>\
+                   <Status>Enabled</Status>\
+                   <Transition><Days>10</Days><StorageClass>GLACIER</StorageClass></Transition>\
+                   <Transition><Days>40</Days><StorageClass>STANDARD_IA</StorageClass>\
+                   </Transition><Expiration><Date>2030-01-01T00:00:00Z</Date></Expiration>"
+                .to_string(),
+            day: "10",
+            colder: "GLACIER",
+            warmer: "STANDARD_IA",
+            action: TRANSITION_ACTION,
+        },
+        ChainRow {
+            // The NONCURRENT-version chain, which is measured on a scale of its own and names
+            // its own day member.
+            case: "a noncurrent chain from GLACIER back to STANDARD_IA",
+            body: "<ID>backwards-noncurrent</ID><Filter><Prefix>logs/</Prefix></Filter>\
+                   <Status>Enabled</Status><NoncurrentVersionTransition>\
+                   <NoncurrentDays>10</NoncurrentDays><StorageClass>GLACIER</StorageClass>\
+                   </NoncurrentVersionTransition><NoncurrentVersionTransition>\
+                   <NoncurrentDays>40</NoncurrentDays><StorageClass>STANDARD_IA</StorageClass>\
+                   </NoncurrentVersionTransition>"
+                .to_string(),
+            day: "10",
+            colder: "GLACIER",
+            warmer: "STANDARD_IA",
+            action: NONCURRENT_VERSION_TRANSITION_ACTION,
+        },
+    ];
+
+    for row in rows {
+        let case = row.case;
+        let document = configuration(&[rule(&row.body)]);
+        let refused = put_lifecycle(&router, "transition-chain-order", &[], &document).await;
+        assert_eq!(
+            refused.status, 400,
+            "case {case:?}: expected HTTP 400, got {} with body {:?}",
+            refused.status,
+            text(&refused)
+        );
+        assert_eq!(
+            refused.error_code(),
+            "InvalidArgument",
+            "case {case:?}: expected the code of a value that is not one for its member, got \
+             {:?} in {:?}",
+            refused.error_code(),
+            text(&refused)
+        );
+        assert_eq!(
+            refused.error_message(),
+            backwards(row.action, "(prefix=logs/)", row.colder, row.warmer),
+            "case {case:?}: expected the chain sentence, got {:?}",
+            refused.error_message()
+        );
+        assert_eq!(
+            refused.element("ArgumentName").as_deref(),
+            Some(row.action.1),
+            "case {case:?}: the refusal must name the member it refused, got {:?} in {:?}",
+            refused.element("ArgumentName"),
+            text(&refused)
+        );
+        assert_eq!(
+            refused.element("ArgumentValue").as_deref(),
+            Some(row.day),
+            "case {case:?}: the refusal must echo the day count as sent, got {:?} in {:?}",
+            refused.element("ArgumentValue"),
+            text(&refused)
+        );
+    }
 }
 
 #[tokio::test]

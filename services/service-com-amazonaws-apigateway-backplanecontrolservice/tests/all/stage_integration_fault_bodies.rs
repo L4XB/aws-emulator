@@ -15,7 +15,7 @@
 //!    `{"message": "Internal server error"}`, and so is a call the api's own configuration
 //!    cannot serve — exactly as the `502` an answer the gateway cannot use is. Every OTHER
 //!    refusal is rendered from the gateway response type's own default template
-//!    (`{"message":$context.error.messageString}`), which is COMPACT, terminated by one LF and
+//!    (`{"message":$context.error.messageString}`), which is COMPACT, ends at that document and
 //!    renders the JSON
 //!    literal `null` for a class the gateway sets no message for — so the endpoint's
 //!    `MISSING_AUTHENTICATION_TOKEN` and the authorizer refusals keep theirs. The rows below
@@ -26,7 +26,7 @@
 //!    JSON object or array as a valid value of any key in the context map" — so a response
 //!    carrying a nested map or an array there is no usable authorizer response at all: the
 //!    call is refused `500` through the authorizer-failure gateway response, whose default
-//!    body is `{"message":null}` under that terminator, and the method's integration is never
+//!    body is `{"message":null}`, and the method's integration is never
 //!    reached. A response
 //!    whose `context` carries only scalars decides the call and publishes every entry.
 //!
@@ -680,7 +680,7 @@ async fn the_integration_stages_own_answers_carry_the_services_serialization() {
             path: "/nowhere",
             headers: &[],
             status: 403,
-            body: "{\"message\":\"Missing Authentication Token\"}\n",
+            body: "{\"message\":\"Missing Authentication Token\"}",
             error_type: Some("MissingAuthenticationTokenException"),
         },
         Row {
@@ -688,7 +688,7 @@ async fn the_integration_stages_own_answers_carry_the_services_serialization() {
             path: "/guarded",
             headers: &[(CONTEXT_HEADER, "nested")],
             status: 500,
-            body: "{\"message\":null}\n",
+            body: "{\"message\":null}",
             error_type: Some("AuthorizerConfigurationException"),
         },
     ];
@@ -789,7 +789,7 @@ async fn an_authorizer_context_entry_that_is_not_a_scalar_refuses_the_call() {
         );
         assert_eq!(
             answered.text(),
-            "{\"message\":null}\n",
+            "{\"message\":null}",
             "case {:?}: expected the authorizer-failure body byte for byte, got {:?}",
             row.case,
             answered.text()

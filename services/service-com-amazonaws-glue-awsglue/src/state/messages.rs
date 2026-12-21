@@ -342,6 +342,30 @@ pub fn parameter_length_outside_range(parameter: &str) -> String {
     format!("The resource name contains too many or too few characters. Parameter Name: {parameter}")
 }
 
+/// The kind of difference between two schema versions a request asks for, outside the value
+/// set of the enumerated type that member targets
+/// (`smithy_query(query="shape",shape="SchemaDiffType")`).
+///
+/// RECORDED template: fixed text plus ONE variable part, the value the request sent, echoed
+/// exactly as sent — so a client reading the refusal sees which of its own values the registry
+/// would not take. The fixed half names the enumerated type as the registry's API publishes it,
+/// which is not the name the model snapshot spells that shape with, and lists no value set at
+/// all.
+pub fn invalid_schema_version_diff_type(submitted: &str) -> String {
+    format!("Invalid SchemaVersionDiffType: {submitted}")
+}
+
+/// The language a PLAN is asked in, outside the set the planner generates code in
+/// (`crate::service::script_languages`).
+///
+/// RECORDED template: fixed text around ONE variable part, the value the request sent, echoed
+/// exactly as sent. It is NOT the clause the other code generator refuses the same value set
+/// with — that surface states the whole set in the constraint envelope — so the two are two
+/// strings: each surface words its own refusal.
+pub fn language_not_supported(submitted: &str) -> String {
+    format!("Language {submitted} not supported")
+}
+
 /// A schema-registry LISTING whose `MaxResults` is outside the `@range` its modelled type
 /// declares (`MaxResultsNumber`, range 1..100).
 ///

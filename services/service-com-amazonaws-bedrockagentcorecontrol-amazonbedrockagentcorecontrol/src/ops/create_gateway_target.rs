@@ -272,11 +272,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })?;
             // A target backed by a built-in connector is provisioned with one tool per
             // configured operation, so a configuration naming an operation that connector
-            // does not provide asks for a tool nothing could ever serve and is refused
-            // here rather than stored. The judgement is the request's alone, and it is
-            // worded by the ONE reading of what each connector provides, which the
-            // gateway's own projection of those tools reads too.
-            if let Some(refusal) = crate::service::mcp::unprovided_operation_refusal(
+            // does not provide asks for a tool nothing could ever serve, and one naming the
+            // same operation twice leaves what that tool is provisioned with ambiguous:
+            // either is refused here rather than stored. The judgement is the request's
+            // alone, and it is worded by the ONE reading of what each connector provides,
+            // which the gateway's own projection of those tools reads too.
+            if let Some(refusal) = crate::service::mcp::connector_configuration_refusal(
                 &input.target_configuration,
             ) {
                 return Err(

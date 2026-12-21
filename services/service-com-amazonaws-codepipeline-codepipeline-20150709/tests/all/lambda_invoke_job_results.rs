@@ -533,7 +533,7 @@ async fn a_reported_job_results_variables_are_the_action_executions_output() {
         (
             "one variable whose value carries the syntax of the document it travels in",
             Some("Published"),
-            json!({"Quoted": "{\"not\": \"parsed\"} #{NotAReference.key} \\n"}),
+            json!({"Quoted": "{\"not\": \"parsed\"} #{codepipeline.NotPublished} \\n"}),
         ),
         (
             "several variables at once",
@@ -889,4 +889,132 @@ async fn a_reported_job_failure_is_the_actions_failure_and_says_what_failed() {
             "case {case:?}: the execution fails with the action its function failed"
         );
     }
+}
+
+/// RULE: the outcome a function reported for its job is the action's, and nothing reverses
+/// it — the execution reaches the terminal status that failure gives it, and a SUCCESS
+/// reported afterwards for the same job is refused `InvalidJobStateException`, leaving the
+/// action and the execution exactly as they were.
+///
+/// What a job refuses is a second, DIFFERENT outcome: a report RESTATING the one the job
+/// already holds is the no-op it asks for, which `job_result_state_statements.rs` pins over
+/// both results.
+#[tokio::test]
+async fn a_reported_failure_is_not_reversed_by_a_later_result() {
+    let case = "a success reported for a job its function already failed";
+    let emulator = Emulator::new();
+    let bucket = "irreversible-failure";
+    emulator.bucket(bucket).await;
+    emulator
+        .put_object(bucket, "source.zip", b"the application bytes")
+        .await;
+    emulator.function("failer", FAILING_HANDLER).await;
+    let parameters =
+        json!({"type": "JobFailed", "message": "the work this action launches failed"}).to_string();
+    emulator
+        .cp_ok(
+            "CreatePipeline",
+            &declaration(
+                "irreversible-pipeline",
+                bucket,
+                "failer",
+                &parameters,
+                None,
+                None,
+            ),
+        )
+        .await;
+
+    // The action takes the failure its function reported, and the execution reaches the
+    // terminal status that failure gives it — which is what a client polling for an
+    // outcome is waiting for.
+    let execution = invoke_stage_execution(&emulator, case, "irreversible-pipeline").await;
+    let detail = terminal_invoke_action(&emulator, case, "irreversible-pipeline", &execution).await;
+    assert_eq!(
+        detail["status"],
+        json!("Failed"),
+        "case {case:?}: the action takes the failure its function reported, got {detail}"
+    );
+    let deadline = Instant::now() + WAIT;
+    let settled = loop {
+        let status = summaries(&emulator, "irreversible-pipeline")
+            .await
+            .iter()
+            .find(|summary| summary["pipelineExecutionId"] == json!(execution))
+            .map(|summary| summary["status"].as_str().unwrap_or_default().to_string())
+            .unwrap_or_default();
+        if matches!(status.as_str(), "Failed" | "Succeeded" | "Stopped") {
+            break status;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "case {case:?}: the execution never finished, last {status:?}"
+        );
+        tokio::time::sleep(LOOK).await;
+    };
+    assert_eq!(
+        settled, "Failed",
+        "case {case:?}: the execution reaches the terminal status its action's failure \
+         gives it"
+    );
+
+    // The job CodePipeline handed that function, read from the store: the id the function
+    // reported its failure for is the one a late report would name, and no call of this
+    // service hands a dispatched job's id to a client.
+    let job_id = {
+        let state = emulator
+            .engine
+            .state::<service_com_amazonaws_codepipeline_codepipeline_20150709::state::ComAmazonawsCodepipelineCodepipeline20150709State>();
+        let store = state.lock();
+        store
+            .jobs
+            .values()
+            .flatten()
+            .find(|job| job.pipeline_execution_id == execution)
+            .map(|job| job.job_id.clone())
+            .unwrap_or_else(|| panic!("case {case:?}: the dispatched job is retained"))
+    };
+
+    // A SECOND, different outcome for that job is refused as the state error, naming the
+    // job the request named — the job has terminated, so its outcome is settled.
+    let (status, refused) = emulator
+        .cp("PutJobSuccessResult", &json!({"jobId": job_id}))
+        .await;
+    assert_eq!(
+        (
+            status,
+            refused["__type"].as_str(),
+            refused["message"].as_str(),
+        ),
+        (
+            400,
+            Some("InvalidJobStateException"),
+            Some(format!("Job with id {job_id} has already terminated").as_str()),
+        ),
+        "case {case:?}: a success for a terminated job is refused, got {status} with {refused}"
+    );
+
+    // And the refusal moved nothing: the action and its execution stand where its function
+    // left them.
+    let after = action_executions(&emulator, "irreversible-pipeline", &execution)
+        .await
+        .into_iter()
+        .find(|detail| detail["actionName"] == json!("InvokeLambda"))
+        .unwrap_or_else(|| panic!("case {case:?}: the invoke action is still reported"));
+    assert_eq!(
+        after["status"],
+        json!("Failed"),
+        "case {case:?}: the refused report left the action failed, got {after}"
+    );
+    let still = summaries(&emulator, "irreversible-pipeline")
+        .await
+        .iter()
+        .find(|summary| summary["pipelineExecutionId"] == json!(execution))
+        .map(|summary| summary["status"].clone())
+        .unwrap_or_default();
+    assert_eq!(
+        still,
+        json!("Failed"),
+        "case {case:?}: the refused report left the execution failed"
+    );
 }

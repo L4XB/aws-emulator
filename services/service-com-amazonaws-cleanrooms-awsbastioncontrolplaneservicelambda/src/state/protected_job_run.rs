@@ -475,8 +475,11 @@ fn artifact_source<Eng: Send + Sync + 'static>(
 }
 
 /// How large a program this emulator runs. CHOSEN, like every other bound here: the source is
-/// held in this process's memory and compiled before anything runs.
-const MAX_ANALYSIS_SOURCE_BYTES: usize = 1024 * 1024;
+/// held in this process's memory and compiled before anything runs. It is also the ceiling on
+/// the bytes of one artifact this service hashes
+/// ([`super::analysis_artifacts::MAX_ANALYSIS_ARTIFACT_BYTES`]), because that is the same
+/// object.
+pub(crate) const MAX_ANALYSIS_SOURCE_BYTES: usize = 1024 * 1024;
 
 /// One dataset the analysis returned: the name it gave it, and the rows it holds.
 #[derive(Debug, Clone)]

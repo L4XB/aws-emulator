@@ -19,6 +19,11 @@ service-common = { path = "../common" }
 # the one CloudWatch Logs' own readers answer from, so the group an environment names
 # and the group `DescribeLogGroups` reports cannot disagree.
 service-com-amazonaws-cloudwatchlogs-logs-20140328 = { workspace = true }
+# The service that SERVES an OpenID Connect issuer this emulator holds a provider at: the
+# discovery document a user pool publishes under its issuer is where
+# `PutIdentityProviderConfig` reads an endpoint the request left out, so the endpoints
+# stored here are the ones that issuer itself announces.
+service-com-amazonaws-cognitoidentityprovider-awscognitoidentityproviderservice = { workspace = true }
 smithy-macros = { workspace = true }
 aws-smithy-schema = { workspace = true }
 aws-smithy-schema-server = { workspace = true }

@@ -159,6 +159,22 @@ pub fn effective_max_iterations(requested: Option<i32>) -> Option<i32> {
 /// service calls a Bedrock model with when the configuration names none.
 pub const BEDROCK_API_FORMAT_CONVERSE_STREAM: &str = "converse_stream";
 
+/// The model configuration a CREATE stores: the caller's, completed by the defaults the
+/// service applies inside it ([`effective_model_configuration`]), or — for a harness created
+/// without a `model` at all — the one the service RESOLVES for it
+/// ([`default_harness_model`]).
+///
+/// `model` is `@required` on `Harness` and optional on `CreateHarnessRequest`, so the
+/// service resolves one rather than storing a harness whose model configuration names no
+/// provider: a union has exactly one member, and a client reading the harness back has to
+/// be able to discover which model will run it.
+pub fn created_model_configuration(
+    requested: Option<HarnessModelConfiguration>,
+    region: &str,
+) -> HarnessModelConfiguration {
+    effective_model_configuration(requested).unwrap_or_else(|| default_harness_model(region))
+}
+
 /// The model configuration to store for a request, with the defaults the service applies
 /// INSIDE it filled in: a Bedrock model configured without an `apiFormat` is called
 /// through [`BEDROCK_API_FORMAT_CONVERSE_STREAM`], so that is what the harness reports.

@@ -202,7 +202,7 @@ impl Refusal {
 /// * the path has to be the one this endpoint serves, and the client has to offer this
 ///   endpoint's subprotocol;
 /// * the material its auth token carries has to authorize a connection to this API
-///   ([`super::authorized`]).
+///   ([`super::refused`]).
 fn admission(context: &PlaneContext, request: &HandshakeRequest) -> Result<PresentedAuth, Refusal> {
     let field = |name: &str| {
         request
@@ -546,10 +546,22 @@ async fn served_message(
             .await
             {
                 super::CallDecision::Admitted { .. } => {}
-                super::CallDecision::Unauthorized | super::CallDecision::Denied => {
+                // A credential this emulator will not act on is answered as AWS's
+                // credential-resolution stage words it, and material no provider of the API
+                // could have issued as the API's own refusal
+                // ([`crate::service::presented_material::Unauthorized`]); a connection the
+                // API's authorizer DENIED is the API's own refusal too, the decision having
+                // been taken about this caller.
+                super::CallDecision::Unauthorized(refused) => {
                     // The connection ends with the refusal: nothing more is served over it.
                     *closed = true;
-                    return vec![unauthorized_connection_frame()];
+                    return vec![unauthorized_connection_frame(refused)];
+                }
+                super::CallDecision::Denied => {
+                    *closed = true;
+                    return vec![unauthorized_connection_frame(
+                        crate::service::presented_material::Unauthorized::Material,
+                    )];
                 }
                 super::CallDecision::Undecided => {
                     *closed = true;
@@ -655,7 +667,9 @@ async fn subscribed(
     .await
     {
         super::CallDecision::Admitted { identity } => identity,
-        super::CallDecision::Unauthorized => return unauthorized_subscribe(subscription_id),
+        super::CallDecision::Unauthorized(refused) => {
+            return unauthorized_subscribe(subscription_id, refused)
+        }
         // The authorizer JUDGED this subscribe and refused it, so the frame carries the
         // sentence AppSync words an unauthorized call with rather than the class alone.
         super::CallDecision::Denied => {
@@ -680,7 +694,10 @@ async fn subscribed(
             .get(&context.api_id)
             .and_then(|api| api.channel_namespaces.get(&namespace_name))
         else {
-            return unauthorized_subscribe(subscription_id);
+            return unauthorized_subscribe(
+                subscription_id,
+                crate::service::presented_material::Unauthorized::Material,
+            );
         };
         namespace.code_handlers.clone()
     };
@@ -795,9 +812,20 @@ async fn subscribed(
 
 /// How a subscribe this plane does not authorize is refused: the class AppSync names and
 /// nothing else, for the reason a publish's own unauthorized refusal states none
-/// ([`super::publish::PublishRefusal::message`]).
-fn unauthorized_subscribe(subscription_id: &str) -> String {
-    subscribe_error(subscription_id, super::UNAUTHORIZED_ERROR_TYPE, None)
+/// ([`super::publish::PublishRefusal::message`]) — except for a credential this emulator will
+/// not act on, which carries the fixed sentence AWS's credential-resolution stage states for
+/// it ([`crate::service::presented_material::Unauthorized`]).
+fn unauthorized_subscribe(
+    subscription_id: &str,
+    refused: crate::service::presented_material::Unauthorized,
+) -> String {
+    use crate::service::presented_material::Unauthorized;
+
+    let message = match refused {
+        Unauthorized::Material => None,
+        Unauthorized::Credential => Some(refused.message()),
+    };
+    subscribe_error(subscription_id, refused.error_type(), message)
 }
 
 /// Answer one `unsubscribe`: the connection has to hold a subscription under that id, and
@@ -926,18 +954,21 @@ fn unknown_operation_message(subscription_id: &str) -> String {
 }
 
 /// The frame an unauthorized `connection_init` is refused with: the `connection_error` of a
-/// connection this endpoint established and then refused, carrying the class, the sentence
-/// AppSync states for an unauthorized call and the status such a call earns, which is what a
-/// real-time client reads the refusal off — the connection is then closed
-/// ([`normal_closure`]). The GraphQL API's real-time endpoint words its own that way
+/// connection this endpoint established and then refused, carrying the class, the sentence and
+/// the status the stage that turned the connection away states
+/// ([`crate::service::presented_material::Unauthorized`]), which is what a real-time client
+/// reads the refusal off — the connection is then closed ([`normal_closure`]). The GraphQL
+/// API's real-time endpoint words its own that way
 /// ([`crate::service::graphql_api::realtime`]).
-fn unauthorized_connection_frame() -> String {
+fn unauthorized_connection_frame(
+    refused: crate::service::presented_material::Unauthorized,
+) -> String {
     json!({
         "type": CONNECTION_ERROR,
         "errors": [{
-            "errorType": super::UNAUTHORIZED_ERROR_TYPE,
-            "message": super::UNAUTHORIZED_MESSAGE,
-            "errorCode": UNAUTHORIZED_STATUS,
+            "errorType": refused.error_type(),
+            "message": refused.message(),
+            "errorCode": refused.status(),
         }],
     })
     .to_string()
@@ -955,9 +986,6 @@ fn undecided_connection_frame() -> String {
     })
     .to_string()
 }
-
-/// The status an unauthorized call earns, which the refusal frame names as its `errorCode`.
-const UNAUTHORIZED_STATUS: u16 = 401;
 
 /// A `subscribe_error` frame: the subscription the client asked for, and why it was not
 /// made — with no `message` member at all for a refusal AppSync words with its class alone.
@@ -984,7 +1012,10 @@ fn publish_message_refusal(
 ) -> (&'static str, Option<String>) {
     use super::publish::{BadPublish, PublishRefusal};
     match refusal {
-        PublishRefusal::Unauthorized => (super::UNAUTHORIZED_ERROR_TYPE, None),
+        PublishRefusal::Unauthorized(refused) => (
+            refused.error_type(),
+            super::publish::unauthorized_sentence(*refused),
+        ),
         // A publish the API's authorizer DENIED carries that decision's own sentence, as the
         // publish route answers it ([`super::publish::PublishRefusal::Denied`]).
         PublishRefusal::Denied => (
@@ -1116,7 +1147,9 @@ mod tests {
             json!({
                 ACKED_MEMBER: false,
                 CLOSED_MEMBER: true,
-                FRAMES_MEMBER: [unauthorized_connection_frame()],
+                FRAMES_MEMBER: [unauthorized_connection_frame(
+                    crate::service::presented_material::Unauthorized::Material,
+                )],
             })
             .to_string(),
         ));

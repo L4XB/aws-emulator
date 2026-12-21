@@ -25,7 +25,7 @@ use serde_json::{json, Value};
 
 use crate::test_configuration::{
     create_policy, create_service_in, create_test, emulator, get_test, template_arn, test_of,
-    published_templates, DEPENDENCY_VALIDATION_TEMPLATE, REGION,
+    published_templates, required_parameters_for_arn, DEPENDENCY_VALIDATION_TEMPLATE, REGION,
 };
 use crate::test_parameter_contract::get_test_template;
 
@@ -88,7 +88,7 @@ async fn created_test(
     let mut body = json!({
         "serviceArn": service_arn,
         "testTemplateArn": template_arn,
-        "parameters": {"region": [REGION]},
+        "parameters": required_parameters_for_arn(template_arn),
     });
     if let Some(role_name) = role_name {
         body["roleName"] = json!(role_name);

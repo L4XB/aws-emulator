@@ -187,20 +187,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
         drop(store);
 
-        let truncated = matching.len() > page_size;
         matching.truncate(page_size);
         let page_ended_after = matching.last().map(|(seq, _)| *seq);
         let tasks: Vec<TaskListEntry> = matching.into_iter().map(|(_, entry)| entry).collect();
 
         Ok(ListTasksOutput {
+            // A page filled to the size asked for carries a token, and the page that token
+            // names is the remainder ([`crate::state::listing::next_token`]).
+            next_token: crate::state::listing::next_token(tasks.len(), page_size, page_ended_after),
             tasks: Some(tasks),
-
-            // Only a truncated page has a next one; the final page carries no token.
-            next_token: if truncated {
-                page_ended_after.map(crate::state::listing::encode_cursor)
-            } else {
-                None
-            },
         })
     }
 }
@@ -248,10 +243,7 @@ fn matches_filter(
                 listing::text_matches(positive, &task.destination_location_arn, &filter.values);
             match (source, destination) {
                 (Some(source), Some(destination)) => Ok((source || destination) != negated),
-                _ => Err(refused(listing::FilterRefusal::unsupported_operator(
-                    &filter.operator,
-                    &filter.name,
-                ))),
+                _ => Err(refused(listing::FilterRefusal::unsupported_operator())),
             }
         }
         "CreationTime" => listing::creation_time_matches(

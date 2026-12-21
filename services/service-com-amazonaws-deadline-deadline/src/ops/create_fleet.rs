@@ -208,6 +208,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 }
             }
         }
+        // A persistent volume's throughput and IOPS are not independent either: the volume
+        // may carry at most a quarter of a MiB/s per provisioned IOPS, and a pair above that
+        // bound is refused with no fleet created
+        // (`crate::state::persistent_volume_refusal`) — the same rule `UpdateFleet` holds a
+        // replacement configuration to.
+        if let Some(refusal) = crate::state::persistent_volume_refusal(&input.configuration) {
+            return Err(CreateFleetErrorModeled::ValidationException(refusal).into());
+        }
 
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(CreateFleetErrorModeled::InternalServerErrorException(
@@ -223,7 +231,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let region = crate::state::request_region(ctx.parts());
 
         // `clientToken` is `@idempotencyToken`: a retry of the same create must answer
-        // with the resource the first call made, not make a second one.
+        // with the resource the first call made, not make a second one. What this token
+        // identifies is that fleet, so every later call under it is answered with the fleet
+        // (`crate::state::ComAmazonawsDeadlineDeadlineState::remembered_resource`).
         let token = input
             .client_token
             .as_deref()

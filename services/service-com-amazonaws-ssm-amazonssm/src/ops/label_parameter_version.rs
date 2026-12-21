@@ -19,6 +19,13 @@
 //! a parameter to another"), which is what
 //! [`crate::state::ParameterRecord::attach_label`] does.
 //!
+//! WHO may label is decided before any of that: this operation's own action on the ARN of the
+//! parameter the request names, against the documents in force on the calling principal and on
+//! that parameter ([`crate::state::identity_authorization::parameter_refusal`]), the way AWS
+//! settles a signed call at the IAM layer ahead of the service's own code. A caller no document
+//! allows, and a caller an explicit `Deny` covers, is refused `AccessDeniedException` and the
+//! parameter's label sets are left exactly as they were.
+//!
 //! A label that does not meet the documented label requirements
 //! ([`crate::state::label_is_well_formed`]) "isn't associated with a parameter and the
 //! system displays it in the list of `InvalidLabels`" — it is reported, not refused, and
@@ -253,6 +260,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &region,
         )
         .await;
+
+        // The documents in force decide this write before anything is read or written, the
+        // way AWS settles a signed call at the IAM layer ahead of the service's own code: the
+        // decision is about THIS operation's own action on the ARN the parameter the request
+        // names would carry, so a caller holding no grant — or one an explicit `Deny` covers,
+        // which refuses the call whatever else the principal is allowed — is refused whether
+        // or not the store holds that parameter, and its versions keep the labels they had.
+        // Asked after the clock's own work above and before everything this REQUEST would
+        // change, which is where every changing call of this slice asks it.
+        if let Some(message) = crate::state::identity_authorization::parameter_refusal(
+            &*self.engine,
+            ctx,
+            Self::NAME,
+            &region,
+            query.name,
+        ) {
+            return Err(LabelParameterVersionErrorModeled::AccessDeniedException(
+                AccessDeniedException { message },
+            )
+            .into());
+        }
 
         // The `/aws` hierarchy holds AWS's own published parameters and no parameter of
         // this account ([`crate::state::public_parameters`]), so a label call addressing a

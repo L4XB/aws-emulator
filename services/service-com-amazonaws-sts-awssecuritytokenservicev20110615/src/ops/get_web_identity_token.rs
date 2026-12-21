@@ -320,6 +320,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         )
         .map_err(|refused| crate::scaffolded::Scaffolded::validation_error(refused.message()))?;
 
+        // ... and whether the `Scope` the request names may be sent beside the `SubjectMode`
+        // and the audiences it names at all: "you can specify `Scope` only when `SubjectMode`
+        // is `OriginIdentity` and you request exactly one audience", and "you can't repeat a
+        // scope value" (`GetWebIdentityTokenRequest$Scope`). Those are rules about the members
+        // the REQUEST carries — the mode it named, not the one the calling session can answer
+        // for — so they are decided here, beside the other member-combination rules and ahead
+        // of everything the account holds: a combination this operation will not mint a token
+        // for is malformed whatever the account has enabled.
+        let scope = token::requested_scope(
+            input.scope.as_deref(),
+            input.subject_mode.as_deref(),
+            &input.audience,
+        )
+        .map_err(|refused| crate::scaffolded::Scaffolded::validation_error(refused.message()))?;
+
         // A JWT-SVID speaks for the WORKLOAD IDENTITY of the calling session, which "you can
         // request only with temporary credentials for a role session that has a workload
         // identity" (same member). A session has one only when it was assumed with a workload
@@ -401,15 +416,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 crate::scaffolded::Scaffolded::validation_error(refused.message())
             }
         })?;
-
-        // The OAuth 2.0 scope values the token is to carry: copied exactly as the request
-        // sent them, and only under the three conditions the member states
-        // (`token::requested_scope`). It is read after the subject because two of those
-        // conditions are about the subject mode and the audiences this very request named.
-        let scope = token::requested_scope(input.scope.as_deref(), &subject, &input.audience)
-            .map_err(|refused| {
-                crate::scaffolded::Scaffolded::validation_error(refused.message())
-            })?;
 
         let claims = token::web_identity_token_claims(
             &issuer_identifier,

@@ -344,7 +344,13 @@ async fn create_analysis_template_persists_and_get_returns_it_unchanged() {
             case.label, template["source"]
         );
         assert_eq!(
-            template["description"], case.body["description"],
+            template["description"],
+            // A create that carried no description reports the EMPTY description the
+            // service substitutes for it.
+            case.body
+                .get("description")
+                .cloned()
+                .unwrap_or_else(|| json!("")),
             "case {:?}: expected the requested description, got {:?}",
             case.label, template["description"]
         );
@@ -1153,7 +1159,9 @@ fn update_cases() -> Vec<UpdateCase> {
             created_description: None,
             artifacts: false,
             update: json!({}),
-            expected_description: None,
+            // The create substituted the empty description, and an update carrying none
+            // leaves it where it is.
+            expected_description: Some(String::new()),
         },
         UpdateCase {
             label: "no description, and the update sets one",

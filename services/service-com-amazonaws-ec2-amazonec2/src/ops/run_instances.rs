@@ -62,8 +62,11 @@
 //! ([`crate::state::resolved_image_alias`]): the launch runs from the AMI the parameter's
 //! value names, which is also the id the instance reports. A reference that store produces no
 //! value for names no AMI at all and is refused as the invalid ALIAS it is
-//! (`SsmInvalidParameter`); a value it resolves is held to the issued-id form exactly as a
-//! value naming an AMI directly is.
+//! (`SsmInvalidParameter`) — unless it names a BUILD of a published ECS-optimized variant,
+//! whose namespace publishes a hierarchy per build as well as under the `recommended` alias of
+//! its current one ([`crate::state::resolved_or_published_image_alias_id`]), so a launch that
+//! pins a build runs from that build's own AMI; a value it resolves is held to the issued-id
+//! form exactly as a value naming an AMI directly is.
 //!
 //! An `InstanceType` outside the catalog the model publishes as that member's enum is refused
 //! at the BOUNDARY, before this handler runs, with the code and sentence EC2 words for the
@@ -995,9 +998,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             store.materialize_due_transitions();
             let image_id = match (image_alias.as_deref(), resolved_alias) {
                 (Some(reference), Some(resolution)) => {
-                    let resolved = crate::state::resolved_image_alias_id(
-                        &store, reference, resolution,
-                    )?;
+                    // "Checks whether you have the required permissions for the operation,
+                    // without actually making the request" (`RunInstancesRequest$DryRun`): a
+                    // PROBE publishes nothing. So a probe reads the catalog as it stands, and
+                    // a reference naming a build of a published ECS-optimized variant this
+                    // catalog has not published yet — one the LAUNCH would publish and run
+                    // ([`crate::state::names_a_published_ecs_optimized_build`]) — is ADMITTED
+                    // and answered the probe's own verdict here rather than recording a build
+                    // nothing ran. Anything else is refused in the words every reader of an
+                    // unresolvable reference is refused with, probe or not.
+                    let resolved = if probe {
+                        match crate::state::resolved_image_alias_id(&store, reference, resolution)
+                        {
+                            Ok(image_id) => image_id,
+                            Err(refusal) => {
+                                if crate::state::names_a_published_ecs_optimized_build(reference) {
+                                    return Err(Scaffolded::dry_run_operation());
+                                }
+                                return Err(refusal);
+                            }
+                        }
+                    } else {
+                        crate::state::resolved_or_published_image_alias_id(
+                            &mut store, reference, resolution,
+                        )?
+                    };
                     if !issued_image_id_is_well_formed(&resolved) {
                         return Err(invalid_ami_id_malformed_expecting_ami(&resolved));
                     }

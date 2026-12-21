@@ -203,18 +203,38 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the same request by. An update is addressed at ONE job, so the token is scoped to
         // the job rather than to its queue: the same token spent on two jobs of one queue is
         // two updates, and a later retry of either is still recognized as the retry it is.
+        //
+        // A token identifies one REQUEST, so the parameters it was spent on are remembered
+        // beside it (`crate::state::request_fingerprint`): only a call repeating them is the
+        // retry the token exists for, and the same token carrying any other parameter is
+        // refused instead of applying a second, different update to the job.
         let token = input
             .client_token
             .as_deref()
             .map(|token| crate::state::idempotency_key(Self::NAME, &input.job_id, token));
-        let remembered = token
+        let fingerprint = crate::state::request_fingerprint(&patch);
+        let replay = token
             .as_deref()
-            .and_then(|key| store.remembered_resource(key).map(str::to_string));
+            .map(|key| store.remembered_request(key, &fingerprint));
         // A retry of an update already applied to this very job answers as that update did
         // and writes nothing again, so the job keeps the `updatedAt` of the call the caller
         // actually made.
-        if remembered.as_deref() == Some(input.job_id.as_str()) {
-            return Ok(UpdateJobOutput {});
+        match replay {
+            Some(crate::state::TokenReplay::SameRequest(ref job_id))
+                if job_id == &input.job_id =>
+            {
+                return Ok(UpdateJobOutput {});
+            }
+            Some(crate::state::TokenReplay::OtherRequest) => {
+                return Err(UpdateJobErrorModeled::ValidationException(
+                    crate::state::client_token_reused(
+                        Self::NAME,
+                        input.client_token.as_deref().unwrap_or_default(),
+                    ),
+                )
+                .into());
+            }
+            _ => {}
         }
 
         // Every member the request carries replaces what the job held for it, and every
@@ -239,7 +259,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .map_err(refused)?;
 
         if let Some(key) = token {
-            store.remember_resource(key, &input.job_id);
+            store.remember_request(key, &input.job_id, &fingerprint);
         }
 
         Ok(UpdateJobOutput {})

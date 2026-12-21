@@ -552,6 +552,30 @@ fn glue_constraint_refusal_of(
     )
 }
 
+/// [`glue_constraint_refusal_of`] with the value half of every ungrouped clause DROPPED — the
+/// rendering of a surface whose recorded clauses name the member and the requirement and quote
+/// no value at all ([`CONSTRAINT_WITHHOLDING_THE_VALUE_OPERATIONS`]).
+///
+/// The drop is the shared renderer's own
+/// (`service_common::validation_message::aws_validation_refusal_over_elements_quoting_withholding`),
+/// so a clause that states no value reads exactly like one that does minus that half, and
+/// everything else — the element grouping, the member paths, the requirement, the envelope and
+/// the `@pattern` rendering — stays [`glue_constraint_refusal_of`]'s.
+fn glue_constraint_refusal_of_withholding(
+    input_schema: &'static ::aws_smithy_schema::Schema,
+    violations: &[Violation],
+    quoted_collection: &dyn Fn(&str) -> Option<String>,
+) -> Option<Refused> {
+    let stated: Vec<Violation> = in_floating_point_form(input_schema, violations);
+    ::service_common::validation_message::aws_validation_refusal_over_elements_quoting_withholding(
+        &as_glue_states_it(&Refusal::Invalid(stated)),
+        &[input_schema],
+        glue_stated_pattern,
+        quoted_collection,
+        |_| true,
+    )
+}
+
 /// [`glue_constraint_refusal_of`], with the value half of every clause DROPPED — the
 /// rendering of an operation whose recorded clauses name the member and the requirement and
 /// quote no value ([`JSON_ENVELOPE_OPERATIONS`]).
@@ -1174,6 +1198,64 @@ fn catalog_name_bound_message(operation: &str, violations: &[Violation]) -> Opti
         })
 }
 
+// ---------------------------------------------------------------------------
+// The enumerated members a surface states its own sentence for
+// ---------------------------------------------------------------------------
+//
+// The same layering once more, over the members whose VALUE SET a surface words itself: the
+// recordings show a value outside the set of the enumerated type one of these members targets
+// answered in the reading operation's own `InvalidInputException`, carrying that surface's own
+// sentence rather than the constraint validator's `Member must satisfy enum value set: [ … ]`
+// clause. Keyed by the member, because the sentence names the TYPE it is about.
+
+/// The member path `GetSchemaVersionsDiff` carries the kind of difference it is asked for at,
+/// as the framework's walk spells it.
+const SCHEMA_DIFF_TYPE_PATH: &str = "schemaDiffType";
+
+/// The surface's own sentence for a value outside the value set of the enumerated type the
+/// member at `path` of `operation` targets, or `None` when this service states no sentence of
+/// its own for that member — which keeps the constraint validator's clause.
+///
+/// Every violation of the refusal has to be one this function words, exactly as
+/// [`schema_registry_bound_message`] requires of its own, so a request that ALSO broke a
+/// constraint the validator answers keeps that clause rather than losing it to one member's
+/// sentence; the first violation states the refusal, as a service that checks its members one
+/// at a time states it.
+///
+/// The value the sentence quotes is the value the REQUEST carried (`violations` reach this as
+/// [`as_submitted`] restored them), under the ceiling every clause of this emulator quotes one
+/// under, so no refusal is sized by the request.
+fn enum_value_message(operation: &str, violations: &[Violation]) -> Option<String> {
+    if violations.is_empty()
+        || !violations
+            .iter()
+            .all(|violation| enum_value_sentence(operation, violation).is_some())
+    {
+        return None;
+    }
+    violations
+        .iter()
+        .find_map(|violation| enum_value_sentence(operation, violation))
+}
+
+/// The sentence for the ONE violation `violation` of `operation`, or `None` when this service
+/// words no value set of its own there.
+fn enum_value_sentence(operation: &str, violation: &Violation) -> Option<String> {
+    match (operation, violation.path.as_str(), &violation.kind) {
+        // The kind of difference between two schema versions: the registry states the
+        // enumerated type by the name its API publishes for it and the value the request sent,
+        // and lists no set at all.
+        (
+            "GetSchemaVersionsDiff",
+            SCHEMA_DIFF_TYPE_PATH,
+            ViolationKind::EnumValue(_),
+        ) => Some(crate::state::messages::invalid_schema_version_diff_type(
+            violation.value.as_deref().unwrap_or_default(),
+        )),
+        _ => None,
+    }
+}
+
 /// Whether `operation` is one of the SCHEMA REGISTRY's own: the three listings, the three
 /// definition operations and the ones that address a registry or a schema set by name — the
 /// surface whose recordings show it wording its own input validation rather than leaving it to
@@ -1369,6 +1451,36 @@ fn glue_input_validation_table<Eng: Send + Sync + 'static>(
     register_input_validation::<crate::ops::get_catalogs::GetCatalogs<Eng>>(&mut refusals);
     register_input_validation::<crate::ops::delete_catalog::DeleteCatalog<Eng>>(&mut refusals);
     register_input_validation::<crate::ops::update_catalog::UpdateCatalog<Eng>>(&mut refusals);
+    // The further surfaces that answer a modelled-constraint violation in their own modelled
+    // error ([`CONSTRAINT_IN_MODELLED_ERROR_OPERATIONS`]): the security configuration write and
+    // delete, the tag write, the development endpoint create and the catalog discovery write —
+    // the last of which additionally quotes no value in its clauses
+    // ([`CONSTRAINT_WITHHOLDING_THE_VALUE_OPERATIONS`]).
+    register_input_validation::<
+        crate::ops::create_security_configuration::CreateSecurityConfiguration<Eng>,
+    >(&mut refusals);
+    register_input_validation::<
+        crate::ops::delete_security_configuration::DeleteSecurityConfiguration<Eng>,
+    >(&mut refusals);
+    register_input_validation::<crate::ops::tag_resource::TagResource<Eng>>(&mut refusals);
+    register_input_validation::<crate::ops::create_dev_endpoint::CreateDevEndpoint<Eng>>(
+        &mut refusals,
+    );
+    register_input_validation::<crate::ops::put_catalog_discovery::PutCatalogDiscovery<Eng>>(
+        &mut refusals,
+    );
+    // The schema version DIFF, which words a value outside the set of the enumerated type its
+    // own member targets ([`enum_value_message`]).
+    register_input_validation::<crate::ops::get_schema_versions_diff::GetSchemaVersionsDiff<Eng>>(
+        &mut refusals,
+    );
+    // The batch read of data quality evaluation runs, which answers the `RunIds` it will not
+    // serve with the error class alone ([`UNWORDED_CONSTRAINT_MEMBERS`]).
+    register_input_validation::<
+        crate::ops::batch_get_data_quality_ruleset_evaluation_run::BatchGetDataQualityRulesetEvaluationRun<
+            Eng,
+        >,
+    >(&mut refusals);
     refusals
 }
 
@@ -1477,11 +1589,18 @@ impl<Op: Operation> ErasedOperation for GlueInputValidation<Op> {
 
 /// The framework's own boundary walk over ONE operation's input, as a function this file can
 /// hand to a body that is not generic over that operation ([`stated_then_served`]).
+///
+/// The walk that renders a MAP as the entries it holds, because a clause of this service
+/// stated at a map-valued member quotes the map the request carried
+/// (`service_common::validation::refusing_violations_with_mapped_echoes`): the framework's own
+/// echo for a collection is how many entries it held, which no caller sent. The LISTS that walk
+/// also offers are read where they are needed instead ([`submitted_lists_of`]), so this hands
+/// back only the echoed violations and the two walks stay one function pointer each.
 fn refusing_violations_of<Op: Operation>(
     protocol: &dyn ServerHttpProtocol,
     req: &aws_smithy_runtime_api::http::Request,
 ) -> Vec<(Violation, SubmittedEcho)> {
-    ::service_common::validation::refusing_violations_with_echoes::<Op>(protocol, req)
+    ::service_common::validation::refusing_violations_with_mapped_echoes::<Op>(protocol, req).0
 }
 
 /// The LISTS one operation's request carried, as the same kind of function
@@ -1742,11 +1861,54 @@ const JSON_ENVELOPE_OPERATIONS: [&str; 1] = ["PutDataCatalogExportConfiguration"
 /// value stay the shared renderer's ([`glue_constraint_refusal_of`]), so one constraint reads
 /// alike whichever of the two errors carries it, and an operation added to this set is added
 /// by one line here plus its line in [`glue_input_validation_table`].
-const CONSTRAINT_IN_MODELLED_ERROR_OPERATIONS: [&str; 3] = [
+const CONSTRAINT_IN_MODELLED_ERROR_OPERATIONS: [&str; 8] = [
+    "CreateDevEndpoint",
+    "CreateSecurityConfiguration",
+    "DeleteSecurityConfiguration",
     "GetDataQualityResultV2",
     "GetSecurityConfiguration",
+    "PutCatalogDiscovery",
+    "TagResource",
     "UpdateDevEndpoint",
 ];
+
+/// The operations whose constraint clauses quote NO VALUE at all: the clause names the member
+/// and the requirement, `Value at '<member path>' failed to satisfy constraint: <requirement>`.
+///
+/// RECORDED, per operation, for the reason [`CONSTRAINT_IN_MODELLED_ERROR_OPERATIONS`] is: how
+/// much of the refused request a clause quotes belongs to the SURFACE in front of the operation
+/// and not to the constraint that fired or to the member's own shape — the same enumerated
+/// value is quoted by one surface's clause and withheld by another's — so it cannot be read off
+/// the model. Everything else about the clause is untouched
+/// ([`glue_constraint_refusal_of_withholding`]).
+const CONSTRAINT_WITHHOLDING_THE_VALUE_OPERATIONS: [&str; 1] = ["PutCatalogDiscovery"];
+
+/// The members whose refusal of a MODELLED CONSTRAINT the reading operation answers with the
+/// error CLASS alone: HTTP 400 `InvalidInputException` and no message at all, so the class is
+/// the whole refusal.
+///
+/// Keyed by MEMBER, as [`UNWORDED_REQUIRED_MEMBERS`] is and for the same reason: the batch read
+/// of data quality evaluation runs states no sentence for the `RunIds` it will not serve, while
+/// it words a refusal of one ELEMENT of that list itself
+/// (`crate::ops::batch_get_data_quality_ruleset_evaluation_run`), so the layering cannot be read
+/// off the operation.
+const UNWORDED_CONSTRAINT_MEMBERS: [(&str, &str); 1] =
+    [("BatchGetDataQualityRulesetEvaluationRun", "runIds")];
+
+/// Whether every violation of `violations` is at a member `operation` answers with the error
+/// class alone ([`UNWORDED_CONSTRAINT_MEMBERS`]).
+///
+/// EVERY violation has to be one of those, exactly as the layers above require of their own, so
+/// a request that ALSO broke a constraint this service words keeps that wording rather than
+/// losing it to a refusal that says nothing.
+fn unworded_constraint_only(operation: &str, violations: &[Violation]) -> bool {
+    !violations.is_empty()
+        && violations.iter().all(|violation| {
+            UNWORDED_CONSTRAINT_MEMBERS
+                .iter()
+                .any(|(named, member)| *named == operation && *member == violation.path)
+        })
+}
 
 /// `text` inside the JSON object [`JSON_ENVELOPE_OPERATIONS`] carry their refusals in.
 ///
@@ -1805,9 +1967,14 @@ fn stated_refusal(
         .iter()
         .map(|(violation, _)| violation.clone())
         .collect();
+    // Every clause's value half as the request carried it, which is what a sentence quoting the
+    // refused value states as well as what a constraint clause does — read once, so the two
+    // layers below quote one value.
+    let submitted = as_submitted(echoed);
     let own = supplies_no_value_message(operation, &violations)
         .or_else(|| schema_registry_bound_message(operation, &violations))
-        .or_else(|| catalog_name_bound_message(operation, &violations));
+        .or_else(|| catalog_name_bound_message(operation, &violations))
+        .or_else(|| enum_value_message(operation, &submitted));
     if JSON_ENVELOPE_OPERATIONS.contains(&operation) {
         let text = match own {
             Some(sentence) => sentence,
@@ -1829,9 +1996,21 @@ fn stated_refusal(
         {
             Some(StatedRefusal::Modelled(None))
         }
+        // The same layering over a MODELLED CONSTRAINT the reading operation answers with the
+        // error class alone ([`UNWORDED_CONSTRAINT_MEMBERS`]): the class is the whole refusal,
+        // so no clause is rendered for it at all.
+        None if unworded_constraint_only(operation, &violations) => {
+            Some(StatedRefusal::Modelled(None))
+        }
         None => {
-            let stated =
-                glue_constraint_refusal_of(input_schema, &as_submitted(echoed), quoted_collection)?;
+            // How much of the refused value the clause quotes is the surface's own
+            // ([`CONSTRAINT_WITHHOLDING_THE_VALUE_OPERATIONS`]); everything else about the
+            // clause is one rendering either way.
+            let stated = if CONSTRAINT_WITHHOLDING_THE_VALUE_OPERATIONS.contains(&operation) {
+                glue_constraint_refusal_of_withholding(input_schema, &submitted, quoted_collection)?
+            } else {
+                glue_constraint_refusal_of(input_schema, &submitted, quoted_collection)?
+            };
             // Which ERROR the clause travels in is the surface's own: the operations
             // recorded answering a modelled-constraint violation in Glue's own error class
             // ([`CONSTRAINT_IN_MODELLED_ERROR_OPERATIONS`]) carry the very same clause in

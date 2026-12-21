@@ -152,7 +152,16 @@ pub async fn attachment_refused(
     }
     let bucket = named_destination(config)?;
     let client = s3(ctx, region)?;
-    let policy = match client.get_bucket_policy().bucket(bucket).send().await {
+    // Awaited under the one bound this crate puts on an ask of another service
+    // ([`crate::state::peer_answers`]): an ask that does not come back is read as
+    // the unanswered ask it is, so the update that made it still answers its
+    // caller rather than waiting on the bucket's owner forever.
+    let answer = super::peer_answers::answered(
+        "the policy of the bucket a log destination names",
+        client.get_bucket_policy().bucket(bucket).send(),
+    )
+    .await?;
+    let policy = match answer {
         Ok(answer) => answer.policy().map(str::to_string),
         // Amazon S3 answers `NoSuchBucketPolicy` for a bucket carrying no policy
         // at all, and that bucket denies nothing: the attachment would add the

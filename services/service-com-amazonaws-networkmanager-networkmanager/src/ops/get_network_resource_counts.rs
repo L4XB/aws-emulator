@@ -172,7 +172,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // This service's store is read inside a BLOCK, so its guard is gone before the
         // gateways are resolved against the store that owns them: no two stores are held at
         // once.
-        let (mut held, registered) = {
+        let (held, registered) = {
             let store = state.lock();
             // The resource the path addresses is checked next. This operation models no
             // `ResourceNotFoundException` (`smithy_query operation=GetNetworkResourceCounts`
@@ -209,12 +209,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // is derived from the very inventory `GetNetworkResources` reports, so the count of a
         // type and the resources listed for it can never disagree: the resources reached
         // through a registered transit gateway are counted here too, which is why the
-        // gateways are resolved against the service that owns them.
-        held.extend(crate::state::registered_gateway_resources(
-            &*self.engine,
-            &registered,
-            now,
-        ));
+        // gateways are resolved against the service that owns them, and a resource BOTH halves
+        // of the inventory report is counted once ([`crate::state::merged_inventory`]).
+        let held = crate::state::merged_inventory(
+            held,
+            crate::state::registered_gateway_resources(&*self.engine, &registered, now),
+        );
 
         let mut counted: ::std::collections::BTreeMap<String, i32> =
             ::std::collections::BTreeMap::new();

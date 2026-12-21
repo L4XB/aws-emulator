@@ -150,12 +150,18 @@ impl IneligibleResources {
     ///
     /// An operation that weighs the set a subscription WOULD cover asks about resources the
     /// subscription already carries as well, and those were admitted when they joined: only
-    /// what THIS request names can be refused.
+    /// what THIS request names can be refused. Which resources `named` names is the crate's
+    /// one reading of that question ([`super::resource_identity`]), so an entry is kept
+    /// whichever separator either side wrote it with.
     pub fn only_named(&self, named: &[String]) -> Self {
         let retain = |found: &Vec<String>| -> Vec<String> {
             found
                 .iter()
-                .filter(|arn| named.contains(arn))
+                .filter(|arn| {
+                    named
+                        .iter()
+                        .any(|entry| super::resource_identity::names_the_same_resource(entry, arn))
+                })
                 .cloned()
                 .collect()
         };

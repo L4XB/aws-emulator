@@ -1041,16 +1041,44 @@ pub(crate) fn ecs_group_members() -> Value {
     })
 }
 
+/// The load balancer a deployment group whose style routes its deployment traffic
+/// behind one has to name for CodeDeploy to accept it: a group that sets
+/// `deploymentOption` to WITH_TRAFFIC_CONTROL and names neither a load balancer nor
+/// a target group describes a deployment that could never move that traffic, so it
+/// is refused rather than stored.
+///
+/// A fixture that seeds such a group merges this in through
+/// [`require_platform_members`], so a suite about something else does not have to
+/// restate the precondition.
+pub(crate) fn traffic_control_load_balancer() -> Value {
+    json!({"elbInfoList": [{"name": "lb-blue"}]})
+}
+
+/// Whether a `CreateDeploymentGroup` request states the traffic option that puts a
+/// load balancer in front of the deployment.
+fn routes_traffic_behind_a_load_balancer(request: &Value) -> bool {
+    request["deploymentStyle"]["deploymentOption"] == json!("WITH_TRAFFIC_CONTROL")
+}
+
 /// Fill into a `CreateDeploymentGroup` request the members `platform` requires and
 /// the request does not already name.
 ///
 /// A member the caller stated is left exactly as it is, so a case about one of
 /// these members still drives its own value.
 pub(crate) fn require_platform_members(platform: &str, request: &mut Value) {
-    if platform != "ECS" {
-        return;
-    }
-    for (member, value) in ecs_group_members().as_object().cloned().unwrap_or_default() {
+    let required = match platform {
+        "ECS" => ecs_group_members(),
+        // A Lambda deployment shifts traffic on a function ALIAS and reaches no
+        // load balancer, so a Lambda group names none however its style reads.
+        "Lambda" => return,
+        // Server (EC2/on-premises): the traffic its traffic-controlled deployment
+        // moves is moved BY the load balancer its instances are registered with.
+        _ if routes_traffic_behind_a_load_balancer(request) => {
+            json!({"loadBalancerInfo": traffic_control_load_balancer()})
+        }
+        _ => return,
+    };
+    for (member, value) in required.as_object().cloned().unwrap_or_default() {
         if request.get(&member).is_none() {
             request[member] = value;
         }

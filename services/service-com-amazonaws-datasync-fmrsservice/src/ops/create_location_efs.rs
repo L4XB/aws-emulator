@@ -276,14 +276,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// this parameter to TLS1_2." Either member therefore makes `TLS1_2` the only accepted
 /// value, and a request that names one while leaving the parameter out or setting it to
 /// the other modelled value (`NONE`) is a client error.
+///
+/// What the refusal SAYS is the service's invalid-parameter sentence for this class: the
+/// conflicting member, then the one condition under which it may be specified. The
+/// sentence names ONE member, so a request that names both is answered about the access
+/// point — the member the rule is stated of, and the one a caller has to drop to keep the
+/// role.
 fn in_transit_encryption_refusal(input: &CreateLocationEfsInput) -> Option<String> {
-    let restricted = input.access_point_arn.is_some() || input.file_system_access_role_arn.is_some();
     let tls = input.in_transit_encryption.as_deref() == Some(TLS_IN_TRANSIT_ENCRYPTION);
-    (restricted && !tls).then(|| {
-        "If you specify an access point using AccessPointArn or an IAM role using \
-         FileSystemAccessRoleArn, you must set InTransitEncryption to TLS1_2."
-            .to_string()
-    })
+    if tls {
+        return None;
+    }
+    let member = if input.access_point_arn.is_some() {
+        "AccessPointArn"
+    } else if input.file_system_access_role_arn.is_some() {
+        "FileSystemAccessRoleArn"
+    } else {
+        return None;
+    };
+    Some(format!(
+        "Invalid parameter: {member} can only be specified when InTransitEncryption is \
+         configured as {TLS_IN_TRANSIT_ENCRYPTION}."
+    ))
 }
 
 /// The `EfsInTransitEncryption` value that encrypts the mount, one of the two the

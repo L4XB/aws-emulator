@@ -52,6 +52,8 @@
 //! permission a success-criteria source requires of the service's invoker role before one is
 //! written.
 //!
+//! [`test_template_catalog`] holds the templates this service PUBLISHES — each row's fault
+//! actions and parameter schema, as the service publishes them — and
 //! [`test_templates`] holds what one of those templates DECLARES — the parameter schema a
 //! test's parameter values are validated against, the state the template requires of the
 //! service it is configured on, and the full `TestTemplate` projection a read of one answers
@@ -107,6 +109,7 @@ mod system_events;
 mod systems;
 mod tagging;
 mod test_sources;
+mod test_template_catalog;
 mod test_templates;
 mod user_journeys;
 
@@ -194,6 +197,7 @@ pub use test_sources::{
     SUCCESS_CRITERIA_ALARM_ACTIONS, TEST_SOURCE_TYPE_OBSERVABILITY,
     TEST_SOURCE_TYPE_SUCCESS_CRITERIA,
 };
+pub use test_template_catalog::TEST_TEMPLATE_CATALOG;
 pub use test_templates::{
     created_parameter_rejection, parameter_rejection, precondition_failure,
     precondition_rejection, resolved_test_role_name, template_actions,
@@ -1016,8 +1020,9 @@ pub fn decode_page_token(token: &str) -> Option<u64> {
 // pre-configured, AWS recommended test that defines which resilience capability to
 // validate" (the modelled `ListTestTemplates` documentation), and this model publishes no
 // operation that creates, updates or deletes one. So the reporting operations over it
-// (`ListTestTemplates`, and `GetTestTemplate` when it is implemented) answer from this one
-// table and cannot drift from each other.
+// (`ListTestTemplates` and `GetTestTemplate`) answer from the one table
+// [`TEST_TEMPLATE_CATALOG`] holds — published beside this shape in
+// [`test_template_catalog`] — and cannot drift from each other.
 
 /// The account segment of a SERVICE-OWNED ARN.
 ///
@@ -1082,211 +1087,6 @@ impl TestTemplateCatalogEntry {
         }
     }
 }
-
-/// The parameters the Availability Zone recovery template accepts.
-///
-/// SOURCE: the schema AWS publishes for this template, as a `CreateTest` configured from it
-/// shows — the Availability Zone whose impairment the test simulates, beside the Region and
-/// the span every single-Region template takes. None of them is marked required: the test
-/// runs against the service's own Availability Zones for the template's default span when
-/// the configuration states none.
-const AZ_RECOVERY_PARAMETERS: &[TestTemplateParameterSpec] = &[
-    TestTemplateParameterSpec {
-        name: "availabilityZone",
-        description: "The Availability Zone whose impairment the test simulates.",
-        parameter_type: PARAMETER_TYPE_STRING,
-        required: false,
-        max_values: Some(1),
-    },
-    TestTemplateParameterSpec {
-        name: "duration",
-        description: "The number of minutes the test impairs the Availability Zone for.",
-        parameter_type: PARAMETER_TYPE_INTEGER,
-        required: false,
-        max_values: Some(1),
-    },
-    TestTemplateParameterSpec {
-        name: "region",
-        description: "The Region holding the Availability Zone the test impairs.",
-        parameter_type: PARAMETER_TYPE_STRING,
-        required: false,
-        max_values: Some(1),
-    },
-];
-
-/// The parameters a template that runs its fault actions in ONE Region accepts: which Region
-/// to run them in, and how long to inject them for.
-///
-/// Neither is marked `required`: nothing this service publishes for these templates marks
-/// them so, and a test configured without them runs against the service's own Regions for
-/// the template's default span. Each accepts a single value, so a map offering a second one
-/// for either is refused rather than silently running one of them.
-const REGION_AND_DURATION_PARAMETERS: &[TestTemplateParameterSpec] = &[
-    TestTemplateParameterSpec {
-        name: "duration",
-        description: "The number of minutes the test injects its fault actions for.",
-        parameter_type: PARAMETER_TYPE_INTEGER,
-        required: false,
-        max_values: Some(1),
-    },
-    TestTemplateParameterSpec {
-        name: "region",
-        description: "The Region to run the test in.",
-        parameter_type: PARAMETER_TYPE_STRING,
-        required: false,
-        max_values: Some(1),
-    },
-];
-
-/// The parameters the dependency-validation template accepts.
-///
-/// SOURCE: the schema AWS publishes for this template, as its `GetTestTemplate` response
-/// carries it — `region` is its one REQUIRED parameter, `duration` is an integer, and
-/// `dependencies` is a list, so a map naming any other key is configuring a parameter this
-/// template has no action for.
-const DEPENDENCY_VALIDATION_PARAMETERS: &[TestTemplateParameterSpec] = &[
-    TestTemplateParameterSpec {
-        name: "dependencies",
-        description: "The dependencies of the service to impair during the test.",
-        parameter_type: PARAMETER_TYPE_STRING_LIST,
-        required: false,
-        // `StringList`'s own modelled `len ..10` is the only ceiling on how many
-        // dependencies one test may name.
-        max_values: None,
-    },
-    TestTemplateParameterSpec {
-        name: "duration",
-        description: "The number of minutes the test impairs the dependencies for.",
-        parameter_type: PARAMETER_TYPE_INTEGER,
-        required: false,
-        max_values: Some(1),
-    },
-    TestTemplateParameterSpec {
-        name: "region",
-        description: "The Region whose dependencies the test impairs.",
-        parameter_type: PARAMETER_TYPE_STRING,
-        required: true,
-        max_values: Some(1),
-    },
-];
-
-/// The fault actions the Availability Zone recovery template runs.
-///
-/// SOURCE: the AWS Fault Injection Service action that interrupts an Availability Zone, under
-/// the id FIS publishes it as, targeting the CloudFormation type of the resource the action
-/// acts on and described by what it does to that resource.
-const AZ_RECOVERY_ACTIONS: &[TestActionSpec] = &[TestActionSpec {
-    action_id: "aws:az:power-interruption",
-    description: "Interrupts power to the subnets in the targeted Availability Zone.",
-    resource_type: "AWS::EC2::Subnet",
-}];
-
-/// The fault actions a template that exercises Multi-Region operation runs: the FIS action
-/// that disrupts connectivity between Regions, for the reason [`AZ_RECOVERY_ACTIONS`] names
-/// its own.
-const CROSS_REGION_CONNECTIVITY_ACTIONS: &[TestActionSpec] = &[TestActionSpec {
-    action_id: "aws:network:route-table-disrupt-cross-region-connectivity",
-    description: "Disrupts connectivity from the targeted subnets to another Region.",
-    resource_type: "AWS::EC2::Subnet",
-}];
-
-/// The fault actions the dependency-validation template runs.
-///
-/// SOURCE: the fault actions AWS reports for this template, each under the FIS action id it
-/// is published as, beside the CloudFormation type of the resource the action targets and the
-/// PUBLISHED description of what the action does to it — this template drops the traffic from
-/// the service's compute to the dependencies the test selects, on each of the three compute
-/// kinds it supports. The descriptions are service-owned catalog text, so they are carried
-/// VERBATIM here for the reason [`TEST_TEMPLATE_CATALOG`] carries each row's own.
-const DEPENDENCY_VALIDATION_ACTIONS: &[TestActionSpec] = &[
-    TestActionSpec {
-        action_id: "aws:ssm:send-command",
-        description: "Drops traffic from EC2 instances to the selected dependencies.",
-        resource_type: "AWS::EC2::Instance",
-    },
-    TestActionSpec {
-        action_id: "aws:ecs:task-network-packet-loss",
-        description: "Drops traffic from ECS tasks to the selected dependencies.",
-        resource_type: "AWS::ECS::Task",
-    },
-    TestActionSpec {
-        action_id: "aws:eks:pod-network-packet-loss",
-        description: "Drops traffic from EKS pods to the selected dependencies.",
-        resource_type: "AWS::EKS::Pod",
-    },
-];
-
-/// The test templates this service publishes.
-///
-/// SOURCE of the catalog's SHAPE and membership: the AWS `ListTestTemplates` response this
-/// service's wire recording carries — the resilience capabilities Resilience Hub
-/// recommends validating (Availability Zone recovery, dependency validation, Multi-Region
-/// isolation and Multi-Region recovery), each under the `aws-<capability>:<code>` resource
-/// id a service-owned template is minted as, enumerated in `name` order. It is a SUBSET of
-/// the published catalog, not the whole of it; adding a capability is adding a row.
-///
-/// `description` is `@required` on `TestTemplateSummary`, so every row carries one, and
-/// each is the wording the service publishes for that template, carried VERBATIM: the
-/// catalog is service-owned static content (its ARNs name the `aws` account segment, not
-/// an account-scoped one), so its text is fixed AWS data a client may render, diff or
-/// select on — never re-worded here.
-///
-/// Each row also carries what the template DECLARES: the parameters it accepts, the scope of
-/// the disruption it simulates and how it evaluates a run, which is what `CreateTest` and
-/// `UpdateTest` validate a request against (see [`test_templates`]). What the row then
-/// requires OF THE SERVICE follows from that boundary and those criteria
-/// ([`TemplatePrecondition`]) rather than being declared a second time here, so a custom
-/// template stating the same pair requires the same state of the service.
-///
-/// Kept sorted by `name`, which is the order `ListTestTemplates` enumerates in, so two
-/// reads answer identically.
-pub const TEST_TEMPLATE_CATALOG: &[TestTemplateCatalogEntry] = &[
-    TestTemplateCatalogEntry {
-        resource_id: "aws-az-recovery:rtaz001",
-        name: "Availability Zone: recovery",
-        // PUBLISHED wording.
-        description:
-            "Validate your service can detect and recover from an Availability Zone impairment.",
-        parameters: AZ_RECOVERY_PARAMETERS,
-        actions: AZ_RECOVERY_ACTIONS,
-        test_boundary: TEST_BOUNDARY_AVAILABILITY_ZONE,
-        evaluation_criteria: EVALUATION_CRITERIA_RTO,
-    },
-    TestTemplateCatalogEntry {
-        resource_id: "aws-dependency-validation:rtdep001",
-        name: "Dependency validation",
-        // PUBLISHED wording.
-        description:
-            "Validate how your service responds when its dependencies within the Region are \
-             impaired.",
-        parameters: DEPENDENCY_VALIDATION_PARAMETERS,
-        actions: DEPENDENCY_VALIDATION_ACTIONS,
-        test_boundary: TEST_BOUNDARY_REGION,
-        evaluation_criteria: EVALUATION_CRITERIA_SUSTAINED_HEALTH,
-    },
-    TestTemplateCatalogEntry {
-        resource_id: "aws-multi-region-isolation:rtmr001",
-        name: "Multi-Region: isolation",
-        // PUBLISHED wording.
-        description: "Validate your service can operate independently from a Region when \
-                      connectivity to another Region is unavailable.",
-        parameters: REGION_AND_DURATION_PARAMETERS,
-        actions: CROSS_REGION_CONNECTIVITY_ACTIONS,
-        test_boundary: TEST_BOUNDARY_MULTI_REGION,
-        evaluation_criteria: EVALUATION_CRITERIA_SUSTAINED_HEALTH,
-    },
-    TestTemplateCatalogEntry {
-        resource_id: "aws-multi-region-recovery:rtmr002",
-        name: "Multi-Region: recovery",
-        // PUBLISHED wording.
-        description: "Validate your service can recover and serve clients from another Region \
-                      within your recovery objectives when a Region is impaired.",
-        parameters: REGION_AND_DURATION_PARAMETERS,
-        actions: CROSS_REGION_CONNECTIVITY_ACTIONS,
-        test_boundary: TEST_BOUNDARY_MULTI_REGION,
-        evaluation_criteria: EVALUATION_CRITERIA_RTO,
-    },
-];
 
 /// The ARN of the test template `resource_id` names, in `region`.
 ///

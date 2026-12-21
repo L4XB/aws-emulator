@@ -7,11 +7,10 @@
 //! operation="GetPolicy,DeletePolicy")`), and both ids are `@httpLabel` members, so a
 //! refusal has two resources it could name.
 //!
-//! The rule under test, one sentence: a route that READS the pair resolves the engine
-//! FIRST, so an engine this account holds nothing under is reported as the missing policy
-//! ENGINE and the policy inside it is never looked at, while the `@idempotent` DELETE is
-//! addressed to the POLICY and so reports the policy the path carried whenever that policy
-//! does not resolve — whether or not the engine does.
+//! The rule under test, one sentence: a policy route is addressed to the POLICY — the engine
+//! id in the path only routes the lookup to the engine that evaluates it — so every one of
+//! them reports the `policyId` the path carried whenever that pair resolves no policy,
+//! whether or not the engine resolves.
 //!
 //! The rows differ along what the rule generalises over: which route asked (both reads of
 //! the pair and the delete), which half of the pair is absent (the engine, the policy,
@@ -113,7 +112,8 @@ fn cedar_definition(action: &str) -> Value {
 }
 
 /// The sentence the plane words a missing policy engine in; the only variable part is the
-/// id the path carried.
+/// id the path carried. Reported by the routes addressed to the ENGINE itself, which this
+/// suite's control read uses.
 fn engine_not_found(policy_engine_id: &str) -> String {
     format!("Policy engine with ID {policy_engine_id} not found")
 }
@@ -162,19 +162,13 @@ impl Route {
             }
         }
     }
-
-    /// Whether this route RESOLVES the engine before the policy, which is what decides
-    /// which resource its refusal names when the engine is the half that is absent.
-    fn resolves_the_engine_first(self) -> bool {
-        matches!(self, Self::Get | Self::GetSummary)
-    }
 }
 
-/// Every route, over every way the pair fails to resolve, reports the modelled 404 naming
-/// the resource THAT route resolves: the engine for a read that cannot resolve the engine,
-/// the policy everywhere else.
+/// Every route, over every way the pair fails to resolve, reports the modelled 404 naming the
+/// POLICY it was addressed to — while a read of the ENGINE itself still names the engine, so
+/// the two resources stay distinguishable.
 #[tokio::test]
-async fn a_policy_route_names_the_resource_it_could_not_resolve() {
+async fn a_policy_route_names_the_policy_it_was_addressed_to() {
     // Ids `ResourceId` admits that no resource of the account carries, so every refusal is
     // the handler's own lookup rather than the boundary constraint walk.
     let unknown_ids: [&str; 3] = [
@@ -240,7 +234,6 @@ async fn a_policy_route_names_the_resource_it_could_not_resolve() {
                 Absent::Both => (unknown.to_string(), unknown.to_string()),
                 Absent::PolicyOfAnotherEngine => (other_id.clone(), held_policy.clone()),
             };
-            let engine_is_absent = matches!(absent, Absent::Engine | Absent::Both);
 
             for route in [Route::Get, Route::GetSummary, Route::Delete] {
                 let case = format!("{unknown:?}/{absent:?}/{route:?}");
@@ -251,11 +244,7 @@ async fn a_policy_route_names_the_resource_it_could_not_resolve() {
                     None,
                 )
                 .await;
-                let expected = if engine_is_absent && route.resolves_the_engine_first() {
-                    engine_not_found(&engine_id)
-                } else {
-                    policy_not_found(&policy_id)
-                };
+                let expected = policy_not_found(&policy_id);
                 assert_eq!(
                     (
                         refused.status,
@@ -284,6 +273,17 @@ async fn a_policy_route_names_the_resource_it_could_not_resolve() {
             still_there.status, 200,
             "case {unknown:?}: the held policy is still readable, got {} ({})",
             still_there.status, still_there.body
+        );
+
+        // And a route addressed to the ENGINE itself still names the engine: the two
+        // resources are reported apart, each by the route that asks for it.
+        let engine_read = send(&router, "GET", &format!("/policy-engines/{unknown}"), None).await;
+        assert_eq!(
+            (engine_read.status, engine_read.text("message")),
+            (404, engine_not_found(unknown)),
+            "case {unknown:?}: a read of the engine itself names the engine, got {} ({})",
+            engine_read.status,
+            engine_read.body
         );
     }
 }

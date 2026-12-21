@@ -32,7 +32,9 @@
 //!
 //! A name outside the connector's own operation set selects nothing, and a `connectorId`
 //! naming no connector this emulator carries contributes no tool at all: nothing is listed
-//! that a call could not reach.
+//! that a call could not reach. What a target may state at all is judged where it is
+//! submitted ([`connector_configuration_refusal`]): one entry per tool, each naming a tool
+//! the connector provides.
 //!
 //! A tool's `inputSchema` is the AGENT-SUPPLIED members of its operation ([`Member`]), typed
 //! and constrained as that operation's own model declares them, MINUS every member the
@@ -609,6 +611,10 @@ fn configuration_name_member(index: usize) -> String {
 /// in the `fieldList` entry the refusal carries for it.
 const OPERATION_NOT_PROVIDED: &str = "names a tool the connector does not provide";
 
+/// Why a per-tool configuration naming the tool an EARLIER entry of the same list already
+/// configures is refused, in the `fieldList` entry the refusal carries for it.
+const OPERATION_CONFIGURED_TWICE: &str = "names the tool an earlier entry already configures";
+
 /// The whole sentence the refusal of a per-tool configuration that the connector does not
 /// expose states, for the entry submitted under `name`.
 ///
@@ -619,6 +625,36 @@ fn configuration_not_found_message(name: &str) -> String {
     format!("Connector target validation failed: Configuration '{name}': not found in connector.")
 }
 
+/// The whole sentence the refusal of a SECOND per-tool configuration of one tool states, for
+/// the entry submitted under `name`.
+///
+/// The configuration list is KEYED by "the tool or operation name"
+/// (`smithy_query query=shape shape=ConnectorConfiguration`), so a second entry under one name
+/// is a duplicate of that key. The API reports it in the same report that a configuration
+/// failed this check, naming the duplicated name — copied verbatim from the request — as the
+/// sentence's only variable part, and nothing else of the request.
+fn duplicate_configuration_message(name: &str) -> String {
+    format!("Connector target validation failed: Duplicate configuration name '{name}'.")
+}
+
+/// The modelled validation error a rejected per-tool configuration travels in: the sentence
+/// the API states for it, with the entry's own path in the `fieldList` the shape declares for
+/// exactly that and `reason` saying a field failed validation.
+fn rejected_configuration(
+    message: String,
+    index: usize,
+    why: &str,
+) -> crate::ops::types::ValidationException {
+    crate::ops::types::ValidationException {
+        message,
+        reason: crate::state::VALIDATION_REASON_FIELD_VALIDATION_FAILED.to_string(),
+        field_list: Some(vec![crate::ops::types::ValidationExceptionField {
+            name: configuration_name_member(index),
+            message: why.to_string(),
+        }]),
+    }
+}
+
 /// Whether `configured` — the `name` of a per-tool configuration or of an `enabled` entry —
 /// names the connector tool `operation`: the name is matched as it was submitted, so a
 /// spelling the connector does not provide (a differing case among them) names no tool of it.
@@ -627,25 +663,35 @@ fn names_tool(configured: &str, operation: &str) -> bool {
 }
 
 /// The modelled validation error for a target backed by a built-in connector whose per-tool
-/// configurations name an operation that connector does not provide, and `None` for a
-/// configuration every entry of which it does.
+/// configurations cannot BE one connector's configuration list, and `None` for a list that
+/// can.
 ///
-/// A per-tool configuration is what a tool is "provisioned" with, so an entry naming an
-/// operation outside the connector's own set asks for a tool the connector could never
-/// serve: RECORDED, such a create is refused where the configuration is submitted rather
-/// than stored, so the defect does not surface only when an agent calls a tool that is not
-/// there. A `connectorId` naming no connector this emulator carries is judged on nothing —
-/// which operations it provides is not known here — so such a configuration is left alone,
-/// exactly as [`projected_tools`] leaves it.
+/// Two rules, both decided from the submitted list alone:
 ///
-/// The refusal names the FIRST entry outside the set: `configurations` carries no modelled
-/// length (`smithy_query query=shape shape=ConnectorConfigurations`), so one request's
-/// refusal states one subject whatever a caller submits. The sentence is the one the API
-/// states for a target configuration that fails this check
-/// ([`configuration_not_found_message`]): the rejected entry is identified by the `name` it
-/// was submitted with and by nothing else. The member's own path travels in the `fieldList`
-/// the shape declares for exactly that, with `reason` saying a field failed validation.
-pub(crate) fn unprovided_operation_refusal(
+/// * A per-tool configuration is what a tool is "provisioned" with, so an entry naming an
+///   operation outside the connector's own set asks for a tool the connector could never
+///   serve: RECORDED, such a create is refused where the configuration is submitted rather
+///   than stored, so the defect does not surface only when an agent calls a tool that is not
+///   there. A `connectorId` naming no connector this emulator carries is judged on nothing
+///   here — which operations it provides is not known — so such a configuration keeps every
+///   name it states, exactly as [`projected_tools`] leaves it.
+/// * `configurations` is "a list of per-tool configurations" each naming "the tool or
+///   operation name" (`smithy_query query=shape
+///   shape=ConnectorTargetConfiguration,ConnectorConfiguration`), so the list is KEYED by
+///   that name: one tool has one configuration, and a second entry under a name an earlier
+///   entry already carries leaves what that tool is provisioned with — its pinned parameters,
+///   its description, what it exposes — ambiguous. RECORDED, such a configuration is refused
+///   too, and the ambiguity is judged whichever connector the target names, because it is a
+///   property of the list rather than of the connector's operation set.
+///
+/// The entries are walked IN ORDER and the first that fails either rule is the refusal's
+/// subject: `configurations` carries no modelled length
+/// (`smithy_query query=shape shape=ConnectorConfigurations`), so one request's refusal
+/// states one subject whatever a caller submits. The sentence is the one the API states for
+/// the check that failed ([`configuration_not_found_message`],
+/// [`duplicate_configuration_message`]): the rejected entry is identified by the `name` it
+/// was submitted with and by nothing else.
+pub(crate) fn connector_configuration_refusal(
     configuration: &crate::ops::types::TargetConfiguration,
 ) -> Option<crate::ops::types::ValidationException> {
     let crate::ops::types::TargetConfiguration::Mcp(
@@ -656,27 +702,43 @@ pub(crate) fn unprovided_operation_refusal(
     };
     let connector = CONNECTORS
         .iter()
-        .find(|connector| connector.id == wired.source.connector_id)?;
-    let (index, named) = wired
+        .find(|connector| connector.id == wired.source.connector_id);
+    // The names already configured, compared exactly as [`names_tool`] compares one: a
+    // spelling that names a different tool of the connector configures a different tool here
+    // too. They are held in an ORDERED SET, so one entry is judged against every earlier name
+    // without rescanning them: the list's length is the caller's to choose, and the walk below
+    // stays linear in it (one ordered insert per entry) rather than growing with its square.
+    let mut configured_tools: ::std::collections::BTreeSet<&str> =
+        ::std::collections::BTreeSet::new();
+    for (index, named) in wired
         .configurations
         .as_deref()
         .unwrap_or(&[])
         .iter()
         .enumerate()
-        .find(|(_, configured)| {
-            !connector
+    {
+        if let Some(connector) = connector {
+            if !connector
                 .operations
                 .iter()
-                .any(|operation| names_tool(&configured.name, operation.name))
-        })?;
-    Some(crate::ops::types::ValidationException {
-        message: configuration_not_found_message(&named.name),
-        reason: crate::state::VALIDATION_REASON_FIELD_VALIDATION_FAILED.to_string(),
-        field_list: Some(vec![crate::ops::types::ValidationExceptionField {
-            name: configuration_name_member(index),
-            message: OPERATION_NOT_PROVIDED.to_string(),
-        }]),
-    })
+                .any(|operation| names_tool(&named.name, operation.name))
+            {
+                return Some(rejected_configuration(
+                    configuration_not_found_message(&named.name),
+                    index,
+                    OPERATION_NOT_PROVIDED,
+                ));
+            }
+        }
+        if !configured_tools.insert(named.name.as_str()) {
+            return Some(rejected_configuration(
+                duplicate_configuration_message(&named.name),
+                index,
+                OPERATION_CONFIGURED_TWICE,
+            ));
+        }
+    }
+    None
 }
 
 /// One tool a connector target contributes to its gateway's MCP surface.

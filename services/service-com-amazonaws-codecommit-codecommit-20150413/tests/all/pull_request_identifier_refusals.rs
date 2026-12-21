@@ -37,8 +37,8 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::harness::{
-    empty_pull_request_id, error_with_message, invalid_pull_request_id, EMPTY_REVISION_ID,
-    INVALID_REVISION_ID, PULL_REQUEST_DOES_NOT_EXIST,
+    empty_pull_request_id, error_with_message, invalid_pull_request_id,
+    pull_request_does_not_exist, EMPTY_REVISION_ID, INVALID_REVISION_ID,
 };
 use crate::pull_request_comments::{pull_request_on, PullRequest};
 use crate::repository_lifecycle::{emulator, ok, string_at};
@@ -325,14 +325,13 @@ async fn a_revision_id_naming_no_revision_is_refused_as_an_invalid_revision_id()
 }
 
 #[tokio::test]
-async fn a_well_formed_id_naming_no_pull_request_is_refused_with_the_fixed_message() {
+async fn a_well_formed_id_naming_no_pull_request_is_refused_with_the_message_naming_it() {
     let fixture = fixture().await;
     let before = fixture.stored().await;
 
     // Rows differ along the id nothing was minted as: one beside the stored one, and
-    // ones orders of magnitude away. The message is the same fixed text on every row
-    // and for every operation, because CodeCommit's wording for this class names no
-    // value — not the id asked for, and not the repository.
+    // ones orders of magnitude away. The message is the same text on every row and for
+    // every operation, with the id the request carried spliced into it.
     for operation in PULL_REQUEST_ID_OPERATIONS {
         for pull_request_id in ["2", "99999", "987654321"] {
             let case = format!("{operation} / {pull_request_id:?}");
@@ -347,8 +346,10 @@ async fn a_well_formed_id_naming_no_pull_request_is_refused_with_the_fixed_messa
                  {message:?}"
             );
             assert_eq!(
-                message, PULL_REQUEST_DOES_NOT_EXIST,
-                "case {case:?}: expected {PULL_REQUEST_DOES_NOT_EXIST:?}, got {message:?}"
+                message,
+                pull_request_does_not_exist(pull_request_id),
+                "case {case:?}: expected the message CodeCommit words that code with, got \
+                 {message:?}"
             );
         }
     }

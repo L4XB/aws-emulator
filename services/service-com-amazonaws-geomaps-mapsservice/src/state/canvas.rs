@@ -265,6 +265,10 @@ impl Canvas {
     /// Encode the canvas as a baseline JPEG at [`JPEG_QUALITY`], flattening the
     /// alpha channel away (JPEG has none).
     ///
+    /// Written by the workspace's one JPEG encode call
+    /// ([`service_common::raster_jpeg::encode_rgb`]), so this crate compiles no copy of a
+    /// codec another service crate already drives.
+    ///
     /// Infallible for the same reasons as [`Canvas::to_png`]: the dimensions
     /// are non-zero and, because [`Canvas::new`] clamps them to
     /// [`MAX_CANVAS_SIDE`], they always fit the `u16` a JPEG header carries.
@@ -275,17 +279,13 @@ impl Canvas {
         for pixel in self.data.as_chunks::<4>().0 {
             rgb.extend_from_slice(&pixel[..3]);
         }
-        let mut out = Vec::new();
-        let encoder = jpeg_encoder::Encoder::new(&mut out, JPEG_QUALITY);
         let (Ok(width), Ok(height)) = (u16::try_from(self.width), u16::try_from(self.height))
         else {
             // Unreachable: `MAX_CANVAS_SIDE` is far below `u16::MAX`.
-            return out;
+            return Vec::new();
         };
-        encoder
-            .encode(&rgb, width, height, jpeg_encoder::ColorType::Rgb)
-            .expect("JPEG encoding of a non-empty RGB canvas");
-        out
+        service_common::raster_jpeg::encode_rgb(&rgb, width, height, JPEG_QUALITY)
+            .expect("JPEG encoding of a non-empty RGB canvas")
     }
 }
 

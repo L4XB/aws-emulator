@@ -267,10 +267,10 @@ fn refused_resolution(problem: merge::ResolutionProblem) -> CreateUnreferencedMe
                 },
             )
         }
-        Problem::InvalidFileMode(mode) => {
+        Problem::InvalidFileMode(_) => {
             CreateUnreferencedMergeCommitErrorModeled::InvalidFileModeException(
                 InvalidFileModeException {
-                    message: Some(format!("the file mode {mode} is not valid")),
+                    message: Some(crate::state::invalid_file_mode_message().to_string()),
                 },
             )
         }

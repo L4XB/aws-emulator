@@ -251,7 +251,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if would_hold > crate::state::MAX_TAGS_PER_RESOURCE {
             return Err(TagResourceErrorModeled::InvalidInputException(
                 InvalidInputException {
-                    message: Some(crate::state::tag_limit_exceeded_message(would_hold)),
+                    message: Some(crate::state::TOO_MANY_TAGS.to_string()),
                     from_federation_source: None,
                 },
             )

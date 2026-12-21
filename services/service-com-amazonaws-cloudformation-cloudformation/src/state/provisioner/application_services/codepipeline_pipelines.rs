@@ -22,8 +22,9 @@ pub(crate) const CODEPIPELINE_TARGET_PREFIX: &str = "CodePipeline_20150709";
 /// event reports ([`super::Provisioner::handler_error_class`]).
 pub(crate) const CODEPIPELINE_INVALID_STRUCTURE: &str = "InvalidStructureException";
 
-/// The error code CodePipeline answers when a pipeline of that name already exists, which
-/// is the resource this deployment wanted.
+/// The error code CodePipeline answers when the account already holds a pipeline under the
+/// name the declaration asked for ("The specified pipeline name is already in use"), which is
+/// a name this deployment cannot take over.
 pub(crate) const PIPELINE_NAME_IN_USE: &str = "PipelineNameInUseException";
 
 /// The error code CodePipeline answers for a pipeline it does not hold.
@@ -33,6 +34,28 @@ pub(crate) const PIPELINE_NOT_FOUND: &str = "PipelineNotFoundException";
 /// (`TagResource`, `UntagResource` and `ListTagsForResource` each model
 /// `ResourceNotFoundException` rather than the pipeline-specific one above).
 pub(crate) const CODEPIPELINE_RESOURCE_NOT_FOUND: &str = "ResourceNotFoundException";
+
+/// How THIS type's provider words a create CodePipeline refused because the account already
+/// holds a pipeline under the name the declaration asked for, under the class that collision
+/// belongs to ([`ALREADY_EXISTS`], which is what a client branches on).
+///
+/// The provider names the PIPELINE it was asked for and states that it is already there — its
+/// own account of the collision rather than that service's sentence about its namespace, which
+/// names an account the stack never asked about. Recorded behaviour, read from the
+/// `ResourceStatusReason` of the failed pipeline of a stack renaming one onto a name another
+/// pipeline of the account holds (in the behavioral corpus `simparity-behavioral-aws-v1`,
+/// check `cloudformation__codepipeline.deploy-codepipeline-pipeline-rename-to-taken-name-\
+/// rejected`, whose reason names the collision as this sentence does and closes
+/// `HandlerErrorCode: AlreadyExists`), which is why this type's provider is worded here rather
+/// than through the uniform already-exists sentence most of them report
+/// ([`already_in_use`]). The fixed text is the provider's; the one variable part is the
+/// pipeline name the declaration asked for.
+fn pipeline_already_exists(name: &str) -> Refusal {
+    Refusal {
+        code: ALREADY_EXISTS.to_string(),
+        message: format!("Pipeline '{name}' already exists"),
+    }
+}
 
 /// Create the pipeline an `AWS::CodePipeline::Pipeline` declares.
 ///
@@ -52,6 +75,11 @@ pub(crate) const CODEPIPELINE_RESOURCE_NOT_FOUND: &str = "ResourceNotFoundExcept
 /// The pipeline carries the tags the declaration asks for plus the ones CloudFormation
 /// gives the resource ([`tags_of`]), as the list CodePipeline's own `Tag` shape spells in
 /// lower camel case.
+///
+/// A name that service already holds a pipeline under is a create it REFUSES
+/// ([`PIPELINE_NAME_IN_USE`]), and that refusal is this resource's failure
+/// ([`pipeline_already_exists`]): the pipeline holding the name belongs to whoever created it,
+/// so nothing of it is read, changed or reported as this stack's.
 pub(crate) async fn create_pipeline(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
@@ -79,16 +107,14 @@ pub(crate) async fn create_pipeline(
         Ok(answer) => Ok(Created::attributes(pipeline_version(&reported_member(
             &answer, "pipeline",
         )))),
-        // CodePipeline already holds a pipeline of that name, which is the resource this
-        // deployment wanted: the version it publishes is read back from that service, since
-        // this call got no declaration of its own to read it off.
+        // CodePipeline already holds a pipeline under the name this declaration asked for, and
+        // a pipeline it holds is not this stack's to take over: the create was REFUSED, so the
+        // resource fails carrying this provider's own already-exists sentence under the class
+        // that collision belongs to ([`pipeline_already_exists`]) — never answered as a
+        // resource this deployment created, which would hand the stack a pipeline somebody else
+        // owns and take the one it had down behind it.
         Err(refusal) if refusal.code == PIPELINE_NAME_IN_USE => {
-            let held = describe_pipeline(ctx, region, &resource.physical_resource_id)
-                .await
-                .ok()
-                .flatten()
-                .unwrap_or_else(|| Value::Object(Map::new()));
-            Ok(Created::attributes(pipeline_version(&held)))
+            Err(pipeline_already_exists(&resource.physical_resource_id))
         }
         Err(refusal) => Err(refusal),
     }

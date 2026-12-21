@@ -60,6 +60,9 @@
 //! service's OWN accessor over the records its `CreateAccessKey` / `UpdateAccessKey` wrote
 //! ([`crate::state::iam_state`]).
 
+/// The class a modelled `@pattern` of this model states where the engines that compile it read
+/// its text more widely than the validator in front of this service does.
+mod applied_patterns;
 /// Where a constraint one of a list member's elements broke is stated, and what that
 /// clause quotes.
 mod list_element_clauses;
@@ -348,8 +351,10 @@ impl<O> StatedPerOperation<O> {
 }
 
 /// How this service words a constraint refusal: the violations the framework's own walk
-/// finds over `req`, each value echo restored to the bytes the caller sent, under the error
-/// code STS answers a constraint violation with.
+/// finds over `req` — together with the ones a declared `@pattern` states and that walk reads
+/// more widely than this service's own validator does ([`applied_patterns`]) — each value echo
+/// restored to the bytes the caller sent, under the error code STS answers a constraint
+/// violation with.
 ///
 /// `None` when the request breaks no constraint, and for a failure that is NOT a refusal (a
 /// body the codec cannot read at all, a member of the wrong type), which the framework's own
@@ -368,7 +373,7 @@ fn stated_refusal<O: smithy_server_runtime::Operation>(
     // restorations are the shared ones, so this service holds no rendering of its own.
     let (refusing, lists) =
         ::service_common::validation::refusing_violations_with_mapped_echoes::<O>(protocol, req);
-    let violations: Vec<aws_smithy_schema_server::Violation> = refusing
+    let walked: Vec<aws_smithy_schema_server::Violation> = refusing
         .into_iter()
         .map(|(violation, echo)| {
             let quoted = ::service_common::validation_message::quoting_the_whole_submitted_value(
@@ -377,6 +382,31 @@ fn stated_refusal<O: smithy_server_runtime::Operation>(
             ::service_common::validation_message::quoting_the_submitted_collection(quoted, echo)
         })
         .collect();
+    // The other half of this model's own `@pattern` requirements: an expression whose class the
+    // engine that walk validates with reads MORE WIDELY than the validator in front of this
+    // service does is applied as the class it states ([`applied_patterns`]), through
+    // `service_common`'s shared entry point for exactly that gap. A value the walk itself
+    // refused is left out there, so no member's one broken requirement is stated twice.
+    let outside: Vec<aws_smithy_schema_server::Violation> =
+        ::service_common::unapplied_patterns::violations_outside_the_applied_class::<O>(
+            protocol,
+            req,
+            applied_patterns::applied_class,
+            &[],
+        )
+        .into_iter()
+        // The violation already carries the value a clause of this service quotes, so the echo
+        // beside it is dropped.
+        .map(|(violation, _echo)| violation)
+        .collect();
+    // Both sets state ONE refusal: a request breaking a constraint the walk applied and one it
+    // read more widely is one counted refusal with a clause for each, the clauses placed where
+    // their members are declared and otherwise in the order they were collected.
+    let violations = ::service_common::unapplied_patterns::stated_together_keeping_clause_order(
+        O::INPUT_SCHEMA,
+        walked,
+        outside,
+    );
     // The element sets a grouped clause nests are read off THIS operation's own input shape,
     // which is in reach only here: the seam below is handed the violations alone. A member
     // this service does not disclose the value of states no collection either — the rule

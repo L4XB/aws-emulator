@@ -262,12 +262,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let mut store = state.lock();
 
-        // The reference resolved above, read through the ONE reading of an answered resolution
-        // this crate has ([`crate::state::resolved_image_alias_id`]) — the same reading the
-        // launch and the other writer take. The AMI id it answers is not stored: the version
-        // keeps the reference.
+        // The reference resolved above, ADMITTED through the one reading a writer that keeps
+        // the reference makes ([`crate::state::admitted_image_alias_reference`]) — what the
+        // launch can resolve, including a build of a published ECS-optimized variant, which the
+        // LAUNCH publishes when it runs. Nothing is stored for it: the version keeps the
+        // reference, and creating one adds no image to the catalog.
         if let (Some(reference), Some(resolution)) = (image_alias.as_deref(), resolved_alias) {
-            crate::state::resolved_image_alias_id(&store, reference, resolution)?;
+            crate::state::admitted_image_alias_reference(&store, reference, resolution)?;
         }
 
         // "You must specify an existing launch template, either by name or ID"

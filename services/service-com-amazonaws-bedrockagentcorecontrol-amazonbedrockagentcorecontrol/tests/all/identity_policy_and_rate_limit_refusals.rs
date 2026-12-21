@@ -482,9 +482,9 @@ async fn policy_engine(router: &MultiServiceRouter, name: &str) -> String {
     created.text("policyEngineId")
 }
 
-/// A read of a policy this account does not hold is the modelled 404 naming the resource
-/// that did not resolve: the POLICY the request asked for when the engine it is read through
-/// resolves, and that POLICY ENGINE when the path names no engine of the account.
+/// A read of a policy this account does not hold is the modelled 404 naming the POLICY the
+/// request asked for: the route is addressed to the policy, so it reports that policy whether
+/// or not the engine the path names resolves.
 ///
 /// The rows differ along why the read does not resolve — an engine that exists and does
 /// not hold the policy, an engine the account does not hold at all, and a policy held by
@@ -533,15 +533,12 @@ async fn a_policy_read_names_the_resource_that_did_not_resolve() {
             ),
         ),
         (
-            // The engine is resolved before the policy inside it, so an engine the account
-            // does not hold is what this refusal names.
+            // The route is addressed to the POLICY, so the policy the path carried is what
+            // this refusal names whether or not the engine resolves.
             "an engine the account does not hold either",
             "Missing_engine-abcdefghij".to_string(),
             "Absent_policy-0123456789".to_string(),
-            format!(
-                "Policy engine with ID {} not found",
-                "Missing_engine-abcdefghij"
-            ),
+            format!("Policy with ID {} not found", "Absent_policy-0123456789"),
         ),
         (
             "a policy of another engine of the account",

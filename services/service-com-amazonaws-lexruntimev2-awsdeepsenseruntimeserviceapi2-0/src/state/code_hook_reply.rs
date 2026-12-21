@@ -878,6 +878,7 @@ mod tests {
     /// A locale declaring one intent with one slot.
     fn locale() -> BotLocaleModel {
         BotLocaleModel {
+            locale_id: "en_US".to_string(),
             nlu_intent_confidence_threshold: 0.4,
             // This locale speaks to nobody: a reply's shape is not a property of
             // the voice the bot answers in.

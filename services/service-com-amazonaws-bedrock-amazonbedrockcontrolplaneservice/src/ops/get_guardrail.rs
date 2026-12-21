@@ -5,8 +5,12 @@
 //! Reads the stored guardrail out of [`crate::state`] and reports the revision the
 //! request names — the DRAFT when `guardrailVersion` is absent or `DRAFT`, otherwise the
 //! numbered snapshot. A `guardrailIdentifier` may be the bare id or the full ARN, as its
-//! pattern admits both. An identifier or version this store does not hold is
-//! `ResourceNotFoundException`.
+//! pattern admits both. An identifier that resolves to no guardrail, and a guardrail at a
+//! version it does not carry, are both `ResourceNotFoundException` carrying
+//! [`crate::state::GUARDRAIL_NOT_FOUND`]: a read addresses the GUARDRAIL and reports a
+//! revision of it, so a revision it cannot report is reported as the guardrail not being
+//! there — where the DELETE, which addresses the version itself, reports the version
+//! ([`crate::state::GUARDRAIL_VERSION_NOT_FOUND`]).
 //!
 //! This operation is `@readonly`: it reports the stored revision's status and writes
 //! nothing.
@@ -193,6 +197,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let Some(guardrail) = store.guardrail(&input.guardrail_identifier) else {
             return Err(not_found().into());
         };
+        // A version this guardrail does not carry is reported with the guardrail's own
+        // sentence here: a READ addresses the guardrail and reports a revision OF it, so a
+        // revision it cannot report is reported as the guardrail not being there — RECORDED
+        // behaviour, and the other side of the DELETE, which addresses the version itself and
+        // reports that ([`crate::state::GUARDRAIL_VERSION_NOT_FOUND`]).
         let Some(revision) = guardrail.revision(input.guardrail_version.as_deref()) else {
             return Err(not_found().into());
         };

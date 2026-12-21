@@ -4,10 +4,12 @@
 //! deployment target, and what a stop leaves that target reporting.
 //!
 //! RULE (identity): a Lambda deployment target is the alias traffic is shifted
-//! ON, so it is identified by the function AND that alias — `ListDeploymentTargets`
-//! reports it as `<functionName>:<alias>`, that id is the one
-//! `GetDeploymentTarget` and `BatchGetDeploymentTargets` resolve, and the
-//! `targetArn` they report is the alias-qualified function ARN. Its
+//! ON, so it is REPORTED by the function AND that alias — `ListDeploymentTargets`
+//! reports it as `<functionName>:<alias>`, `GetDeploymentTarget` and
+//! `BatchGetDeploymentTargets` answer that id, and the `targetArn` they report is
+//! the alias-qualified function ARN. What NAMES it to a reader is the function
+//! ("the target IDs are the names of Lambda functions"), so the bare function name
+//! and any alias-qualified form of it resolve that one target. Its
 //! `lambdaFunctionInfo` names the function, the alias and the two versions the
 //! AppSpec moves between, with `targetVersionWeight` the SHARE of the production
 //! traffic the target version carries — 1 once the move is complete, and the
@@ -17,7 +19,10 @@
 //! target whose traffic shift the stop interrupted — some of the traffic moved,
 //! the rest never moved — is counted under `deploymentOverview.Failed` rather
 //! than `Skipped`, and the stopped deployment reports the `rollbackInfo` of the
-//! rollback that stop decided on, empty when it created none.
+//! rollback that stop decided on, empty when it created none. An accepted stop
+//! answers the `StopStatus` of a stop that has taken effect and CodeDeploy's one
+//! FIXED accepted-stop sentence, and a repeat of it answers the same thing and
+//! leaves the deployment record exactly as it was.
 //!
 //! The harness is [`super::lambda_traffic_shifting`]'s — a function with
 //! published versions and an alias, an AppSpec that shifts it, and a Lambda
@@ -39,6 +44,18 @@ use crate::lambda_traffic_shifting::{
 /// (`smithy_query(query="doc",shape="PutLifecycleEventHookExecutionStatus")`),
 /// around the traffic move itself.
 const LAMBDA_SEQUENCE: &[&str] = &["BeforeAllowTraffic", "AllowTraffic", "AfterAllowTraffic"];
+
+/// The `StopStatus` an accepted stop that has taken effect answers with
+/// (`smithy_query(query="shape",shape="StopStatus")`: Pending | Succeeded).
+const STOP_SUCCEEDED: &str = "Succeeded";
+
+/// CodeDeploy's accepted-stop sentence: entirely fixed text, no part of which is
+/// taken from the request or from state. The model documents `statusMessage` only
+/// as "An accompanying status message"
+/// (`smithy_query(query="doc",shape="StopDeploymentOutput",member="statusMessage")`),
+/// so the sentence itself is recorded behaviour.
+const ACCEPTED_STOP_MESSAGE: &str =
+    "No more commands will be scheduled for execution in the deployment instances";
 
 /// Create a deployment of `revision`, answering the id CodeDeploy minted.
 async fn deploy(emulator: &Emulator, application: &str, group: &str, revision: &Value) -> String {
@@ -98,11 +115,13 @@ struct Identity {
     versions: usize,
 }
 
-/// RULE: a Lambda deployment's target is identified by the function and the
+/// RULE: a Lambda deployment's target is reported under the function and the
 /// alias its AppSpec shifts traffic on — the listing hands out
-/// `<functionName>:<alias>`, the single and batch readers resolve exactly that
-/// id, and the target reports the alias-qualified function ARN with the whole of
-/// the traffic (weight 1) on the version the completed deployment moved to.
+/// `<functionName>:<alias>`, the single and batch readers answer that id, and the
+/// target reports the alias-qualified function ARN with the whole of the traffic
+/// (weight 1) on the version the completed deployment moved to — while the id that
+/// NAMES it to a reader is the function the deployment deployed, in any of the
+/// forms such an id takes.
 ///
 /// Rows differ along what the rule composes the identity from: the function name,
 /// the alias name (so one id is not a prefix of another), and the versions the
@@ -279,19 +298,37 @@ async fn a_lambda_target_is_identified_by_its_function_and_the_alias_traffic_mov
             "case {case:?}: expected the batch reader to answer the same target, got {batched:?}"
         );
 
-        // The bare function name identifies no target of this deployment: one
-        // function hosts several aliases, and the deployment moved one of them.
+        // Every id that names the FUNCTION this deployment deployed resolves its
+        // one target: "for deployments that use the Lambda compute platform, the
+        // target IDs are the names of Lambda functions"
+        // (`smithy_query(query="doc",shape="BatchGetDeploymentTargetsInput",member="targetIds")`),
+        // so the alias qualifier states which alias the deployment shifts rather
+        // than selecting between targets — and the target is reported under the id
+        // the deployment itself resolved whichever form was asked for.
+        for named in [
+            row.function.to_string(),
+            format!("{}:{}", row.function, "standby"),
+        ] {
+            let (status, answered) = read_target(&emulator, &deployment, &named).await;
+            assert_eq!(
+                (status, &answered),
+                (200, &target),
+                "case {case:?}: expected {named:?} to name the deployment's one target, got \
+                 {status} {answered:?}"
+            );
+        }
+        // An id naming ANOTHER function names no target of this deployment.
+        let other_function = format!("{}-other", row.function);
         let (status, body) = emulator
             .call(
                 "GetDeploymentTarget",
-                json!({"deploymentId": deployment, "targetId": row.function}),
+                json!({"deploymentId": deployment, "targetId": other_function}),
             )
             .await;
         assert_eq!(
             (status, error_code(&body).as_str()),
             (400, "DeploymentTargetDoesNotExistException"),
-            "case {case:?}: expected the unqualified function name to name no target, got \
-             {status} {body:?}"
+            "case {case:?}: expected another function to name no target, got {status} {body:?}"
         );
     }
 }
@@ -389,7 +426,20 @@ async fn a_stop_mid_shift_fails_the_interrupted_target_and_reports_the_rollback_
         if let Some(enabled) = row.auto_rollback {
             request["autoRollbackEnabled"] = json!(enabled);
         }
-        emulator.ok("StopDeployment", request).await;
+        // An ACCEPTED stop answers the `StopStatus` of a stop that has taken effect
+        // and CodeDeploy's one fixed accepted-stop sentence, whatever that stop did
+        // — the rollback it performed is reported on the deployment's own
+        // `rollbackInfo` below, never in place of this sentence.
+        let stopped = emulator.ok("StopDeployment", request).await;
+        assert_eq!(
+            (
+                stopped["status"].as_str(),
+                stopped["statusMessage"].as_str()
+            ),
+            (Some(STOP_SUCCEEDED), Some(ACCEPTED_STOP_MESSAGE)),
+            "case {case:?}: expected the accepted stop to answer {STOP_SUCCEEDED} with \
+             {ACCEPTED_STOP_MESSAGE:?}, got {stopped:?}"
+        );
 
         let info = poll_deployment_until(&emulator, &deployment, case, POLL_DEADLINE, |info| {
             info["status"].as_str() == Some("Stopped")
@@ -462,6 +512,30 @@ async fn a_stop_mid_shift_fails_the_interrupted_target_and_reports_the_rollback_
             rollback["rollbackDeploymentId"].is_null(),
             "case {case:?}: expected no rollback deployment for a group with no earlier \
              revision, got {rollback:?}"
+        );
+
+        // A SECOND stop of the deployment that stop already ended answers the same
+        // accepted-stop sentence — the stop it asks for has already taken effect —
+        // and leaves the deployment record exactly as it was. (A stop of a
+        // deployment that reached an outcome of its OWN is the refusal
+        // [`super::stop_deployment_already_in_state_sentence`] spans.)
+        let again = emulator
+            .ok("StopDeployment", json!({"deploymentId": deployment}))
+            .await;
+        assert_eq!(
+            (again["status"].as_str(), again["statusMessage"].as_str()),
+            (Some(STOP_SUCCEEDED), Some(ACCEPTED_STOP_MESSAGE)),
+            "case {case:?}: expected the repeat stop to answer {STOP_SUCCEEDED} with \
+             {ACCEPTED_STOP_MESSAGE:?}, got {again:?}"
+        );
+        let after = emulator
+            .ok("GetDeployment", json!({"deploymentId": deployment}))
+            .await["deploymentInfo"]
+            .clone();
+        assert_eq!(
+            after, info,
+            "case {case:?}: expected the repeat stop to leave the deployment as it was, got \
+             {after:?}"
         );
     }
 }

@@ -24,8 +24,8 @@ use serde_json::{json, Value};
 
 use crate::test_configuration::{
     assert_refusal, create_policy, create_service_in, create_test, emulator, get_test, list_tests,
-    published_templates, template_arn, test_of, AZ_RECOVERY_TEMPLATE,
-    DEPENDENCY_VALIDATION_TEMPLATE, MULTI_REGION_ISOLATION_TEMPLATE,
+    published_templates, required_parameters_for_arn, template_arn, test_of, AVAILABILITY_ZONE,
+    AZ_RECOVERY_TEMPLATE, DEPENDENCY_VALIDATION_TEMPLATE, MULTI_REGION_ISOLATION_TEMPLATE,
     MULTI_REGION_RECOVERY_TEMPLATE, REGION,
 };
 use crate::test_parameter_contract::get_test_template;
@@ -72,8 +72,10 @@ struct CompletenessRow {
 ///
 /// SOURCE of which parameter each template requires: the schema the template itself reports
 /// through `GetTestTemplate`, read back in [`every_declared_required_parameter_is_demanded`]
-/// rather than asserted from memory here — `region` is the dependency-validation template's
-/// one required parameter, and the other three templates declare none.
+/// rather than asserted from memory here — the dependency-validation template requires the
+/// `region` whose dependencies it validates, the Availability Zone recovery template the
+/// `availabilityZone` it impairs, and each Multi-Region template the pair of Regions it acts
+/// across.
 fn completeness_rows() -> Vec<CompletenessRow> {
     vec![
         CompletenessRow {
@@ -107,21 +109,53 @@ fn completeness_rows() -> Vec<CompletenessRow> {
             refusal: None,
         },
         CompletenessRow {
-            case: "no parameters member at all, for a template that requires none",
+            case: "no parameters member at all, for a template that requires one",
             template: AZ_RECOVERY_TEMPLATE,
             parameters: None,
+            refusal: Some("The 'availabilityZone' parameter is required."),
+        },
+        CompletenessRow {
+            case: "a map carrying only the optional span, for a template that requires a Zone",
+            template: AZ_RECOVERY_TEMPLATE,
+            parameters: Some(json!({"duration": ["20"]})),
+            refusal: Some("The 'availabilityZone' parameter is required."),
+        },
+        CompletenessRow {
+            case: "the required Zone supplied beside the optional span",
+            template: AZ_RECOVERY_TEMPLATE,
+            parameters: Some(json!({"availabilityZone": [AVAILABILITY_ZONE], "duration": ["20"]})),
             refusal: None,
         },
         CompletenessRow {
-            case: "the empty map, for a template that requires none",
+            case: "the empty map, for a template that requires the Regions it isolates",
             template: MULTI_REGION_ISOLATION_TEMPLATE,
             parameters: Some(json!({})),
+            refusal: Some("The 'destinationRegion' parameter is required."),
+        },
+        CompletenessRow {
+            case: "both Regions supplied, for the template that isolates one from the other",
+            template: MULTI_REGION_ISOLATION_TEMPLATE,
+            parameters: Some(json!({
+                "destinationRegion": [SECOND_REGION],
+                "isolatedRegion": [REGION],
+            })),
             refusal: None,
         },
         CompletenessRow {
-            case: "a map carrying one optional parameter, for a template that requires none",
+            case: "only one of the two Regions a recovery template requires",
             template: MULTI_REGION_RECOVERY_TEMPLATE,
-            parameters: Some(json!({"duration": ["20"]})),
+            parameters: Some(json!({"impairedRegion": [REGION], "duration": ["20"]})),
+            refusal: Some("The 'recoveryRegion' parameter is required."),
+        },
+        CompletenessRow {
+            case: "both Regions and the optional plan, for the recovery template",
+            template: MULTI_REGION_RECOVERY_TEMPLATE,
+            parameters: Some(json!({
+                "impairedRegion": [REGION],
+                "recoveryRegion": [SECOND_REGION],
+                "regionSwitchPlan": ["arc-plan"],
+                "duration": ["20"],
+            })),
             refusal: None,
         },
     ]
@@ -309,7 +343,7 @@ async fn a_test_reports_the_fault_actions_of_its_template() {
             json!({
                 "serviceArn": service_arn,
                 "testTemplateArn": arn,
-                "parameters": {"region": [REGION]},
+                "parameters": required_parameters_for_arn(&arn),
             }),
         )
         .await;

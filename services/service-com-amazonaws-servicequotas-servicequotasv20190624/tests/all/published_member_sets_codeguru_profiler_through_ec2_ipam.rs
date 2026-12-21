@@ -15,7 +15,8 @@
 //! The table below spans the class rather than one recorded row: rows differ in
 //! `ServiceCode` (ten of them), in `Unit` (`Gigabits`, `Gigabytes` and the unitless
 //! `None`), in the magnitude of the published value (from 1 to 25 000 000), in
-//! adjustability, in whether a sentence is published for the quota at all, in whether the
+//! adjustability, in whether the sentence published for the quota is stated by a source
+//! available here or worded from the row's class, in whether the
 //! quota publishes a RATE window or the window of a usage metric, in whether it is metered
 //! by an `AWS/Usage` series, and in whether it is counted on a RESOURCE plane or
 //! account-wide.
@@ -24,8 +25,9 @@
 //! each of these service codes — AWS's published default-quota data for the code (what
 //! `aws service-quotas list-aws-default-service-quotas --service-code <code>` reports), the
 //! same source `src/state/quota_rows/` carries. A row whose own sentence that data does not
-//! state publishes none, which is what `description: None` pins: the catalog does not word
-//! one here.
+//! state carries the wording of its CLASS, which is what `catalog_worded` marks: for such a
+//! row this suite pins every other member and asserts only that a sentence within the
+//! modelled bound is published.
 //!
 //! The harness (`client`, `emulator`, `default_quotas_by_code`, `resource_count`, `Metric`)
 //! is the one `quota_workflow.rs` owns, so this suite keeps no second copy of it.
@@ -34,6 +36,7 @@ use serde_json::{json, Value};
 
 use crate::quota_workflow::{
     client, default_quotas_by_code, emulator, resource_count, Client, Metric,
+    DESCRIPTION_MAX_LENGTH,
 };
 
 /// One published row and the whole member set it carries.
@@ -54,6 +57,14 @@ struct Row {
     /// The resource type the quota's per-resource plane applies to, for a quota AWS
     /// publishes as a quota OF A RESOURCE.
     context_scope_type: Option<&'static str>,
+    /// Whether the sentence this row publishes is the wording of its CLASS rather than the
+    /// sentence AWS publishes under this code.
+    ///
+    /// Such a sentence is a choice of the catalog rather than a published fact
+    /// (`src/state/quota_rows.rs`'s header states the rule), so this suite pins every other
+    /// member of such a row and asserts only that it publishes a sentence within the
+    /// modelled bound.
+    catalog_worded: bool,
 }
 
 /// A countable, adjustable, per-region row with no window, no usage metric and no resource
@@ -75,7 +86,15 @@ const fn row(
         period: None,
         metric: None,
         context_scope_type: None,
+        catalog_worded: false,
     }
+}
+
+/// A row whose own published sentence no source available here states, so the catalog words
+/// it from the row's CLASS and this suite asserts nothing about its text.
+const fn catalog_worded(mut row: Row) -> Row {
+    row.catalog_worded = true;
+    row
 }
 
 impl Row {
@@ -509,10 +528,10 @@ const ROWS: &[Row] = &[
     row("ec2-ipam", "L-F8B4A9E6", "IPAMs per Region", 1.0)
         .fixed()
         .describe("The maximum number of IPAMs you can create per AWS Region."),
-    // The IPv6 half of the contiguous-block plane, and the two further planes of ONE IPAM —
-    // the internet registries and the prefix list resolvers it may hold — each published
-    // under its own code; the organizational-unit exclusion plane of one resource discovery
-    // is the row here whose own sentence no source available states, so it publishes none.
+    // The IPv6 half of the contiguous-block plane, the two further planes of ONE IPAM —
+    // the internet registries and the prefix list resolvers it may hold — and the
+    // organizational-unit exclusion plane of one resource discovery, each published under
+    // its own code with the sentence AWS publishes for it.
     row("ec2-ipam", "L-50203861", "Max IPv6 Contig Blocks", 1.0).describe(
         "The maximum number of IPv6 contiguous blocks that you can allocate in this \
          region.",
@@ -536,7 +555,24 @@ const ROWS: &[Row] = &[
         "L-CD416D24",
         "Organizational unit exclusions per resource discovery",
         10.0,
+    )
+    .describe(
+        "The maximum number of organizational unit exclusions you can add per resource \
+         discovery.",
     ),
+    // The second plane of the Region itself — the resource discoveries it admits, published
+    // as fixed like the IPAMs it admits — and the allocation plane of ONE pool, the largest
+    // limit this catalog publishes. Neither code's own sentence is among the data available
+    // here, so each carries the wording of its class and only the fact that it publishes a
+    // sentence within the modelled bound is asserted of it.
+    catalog_worded(row(
+        "ec2-ipam",
+        "L-F0D8E837",
+        "Resource discoveries per Region",
+        1.0,
+    ))
+    .fixed(),
+    catalog_worded(row("ec2-ipam", "L-BE3D23C2", "Allocations per IPAM pool", 550_000.0)),
 ];
 
 /// The member set `row` publishes, as the wire renders it.
@@ -617,9 +653,23 @@ async fn a_published_row_carries_the_whole_member_set_of_its_code() {
     for row in ROWS {
         let case = format!("{}/{}", row.service_code, row.quota_code);
         let quota = published_row(&caller, row).await;
+        let mut expected = published(row);
+        if row.catalog_worded {
+            // The text of such a row is the catalog's wording of the row's class rather than
+            // a published fact, so only the published-ness of a sentence within the modelled
+            // bound is asserted, and every other member is pinned as for any other row.
+            let sentence = quota["Description"].as_str().unwrap_or_default();
+            assert!(
+                (1..=DESCRIPTION_MAX_LENGTH).contains(&sentence.chars().count()),
+                "case {case}: a row worded from its class publishes a sentence within the \
+                 modelled bound, got {} characters",
+                sentence.chars().count()
+            );
+            expected["Description"] = quota["Description"].clone();
+        }
         assert_eq!(
             served(&quota),
-            published(row),
+            expected,
             "case {case}: expected the whole member set AWS publishes under this code, got \
              {quota}"
         );

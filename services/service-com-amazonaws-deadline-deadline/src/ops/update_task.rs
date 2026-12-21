@@ -156,9 +156,36 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `targetRunStatus` is "the run status with which to start the task", so the move is
         // applied to the one task the path names — the same move each entry of
         // `BatchUpdateTask` makes (`crate::state::update_task_run_status`), which is where
-        // both operations' addressing refusals and their wording live. `clientToken` needs no
-        // record of its own: a retry asks the task for the status it now carries, which writes
-        // nothing, so the task keeps the `updatedAt` of the call that moved it.
+        // both operations' addressing refusals and their wording live.
+        //
+        // `clientToken` is `@idempotencyToken` — the token the server recognizes retries of
+        // THE SAME request by. An update is addressed at ONE task, so the token is scoped to
+        // that task, and the parameters it was spent on are remembered beside it
+        // (`crate::state::request_fingerprint`): a retry asks the task for the status it now
+        // carries, which writes nothing, so the task keeps the `updatedAt` of the call that
+        // moved it — while the same token carrying ANOTHER target is no retry, and is refused
+        // rather than making a second, different transition.
+        let token = input
+            .client_token
+            .as_deref()
+            .map(|token| crate::state::idempotency_key(Self::NAME, &input.task_id, token));
+        let fingerprint = crate::state::request_fingerprint(&input.target_run_status);
+        if let Some(key) = token.as_deref() {
+            match store.remembered_request(key, &fingerprint) {
+                crate::state::TokenReplay::SameRequest(_) => return Ok(UpdateTaskOutput {}),
+                crate::state::TokenReplay::OtherRequest => {
+                    return Err(UpdateTaskErrorModeled::ValidationException(
+                        crate::state::client_token_reused(
+                            Self::NAME,
+                            input.client_token.as_deref().unwrap_or_default(),
+                        ),
+                    )
+                    .into());
+                }
+                crate::state::TokenReplay::Unspent => {}
+            }
+        }
+
         let updated_by = crate::state::caller_principal(&*self.engine, ctx);
         store
             .update_task_run_status(
@@ -174,6 +201,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 ::std::time::SystemTime::now(),
             )
             .map_err(|refusal| refused(&refusal))?;
+
+        if let Some(key) = token {
+            store.remember_request(key, &input.task_id, &fingerprint);
+        }
 
         Ok(UpdateTaskOutput {})
     }

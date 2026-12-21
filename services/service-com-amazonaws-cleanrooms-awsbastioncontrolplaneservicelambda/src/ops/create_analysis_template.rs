@@ -480,6 +480,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let id = st::new_uuid();
         let arn = st::analysis_template_arn(&region, &membership.id, &id);
+        // The hashes of the artifacts an artifact-sourced analysis points at, read out of
+        // this emulator's object store BEFORE this service's store is locked, so no guard of
+        // another service's store is taken while this one is held.
+        let source_metadata = st::analysis_source_metadata(&*self.engine, &source).await;
         let mut store = state.lock();
         // Re-taken with the lock held for the insert: the store was unlocked while the
         // analysis was parsed, so the decision is made on the state the insert lands in
@@ -502,6 +506,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             description: input.description,
             format,
             source,
+            source_metadata,
             schema,
             analysis_parameters: input.analysis_parameters,
             error_message_configuration: input.error_message_configuration,

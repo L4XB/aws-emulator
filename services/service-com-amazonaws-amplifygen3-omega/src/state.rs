@@ -23,6 +23,7 @@
 pub mod access_log_delivery;
 pub mod environment_updates;
 pub mod git_connections;
+pub mod identity_provider;
 
 use std::collections::BTreeMap;
 use std::time::{Duration, SystemTime};
@@ -41,6 +42,13 @@ pub use git_connections::{
     git_blob_object_id, git_connection_disconnected_message, git_connection_key,
     git_provider_display_name, repository_not_found_message, GitBranch, GitConnection,
     GitRepository, MAX_FILE_BYTES,
+};
+pub use identity_provider::{
+    discovered_oidc_endpoints, identity_provider_not_found_message, issuer_not_discoverable_message,
+    stored_oidc_config, IdentityProvider, OidcEndpoints, StoredIdentityProviderConfig,
+    StoredOidcConfig, DEFAULT_ACCESS_CONTROL_GRANT_TYPE, DEFAULT_ACCESS_CONTROL_TOKEN_TYPE,
+    DEFAULT_REFRESH_TOKEN_STRATEGY, IDENTITY_PROVIDER_ACTIVATION_SPAN,
+    IDENTITY_PROVIDER_STATUS_ACTIVE, IDENTITY_PROVIDER_STATUS_UPDATING,
 };
 pub use environment_updates::{
     enables_access_log_delivery, enables_database_log_delivery, enables_waf_log_delivery,
@@ -291,6 +299,11 @@ pub struct App {
     /// The app's environments, keyed by the name each is addressed by, in one total
     /// order for the same reason as [`ComAmazonawsAmplifygen3OmegaState::apps`].
     pub environments: BTreeMap<String, Environment>,
+    /// The ONE identity provider configuration this app signs its users in with, absent
+    /// until `PutIdentityProviderConfig` sets one: the configuration is addressed by the
+    /// app alone (`GET /apps/{AppName}/identity-provider-config`), so an app holds at
+    /// most one and a read of an app that holds none reports that it has none.
+    pub identity_provider: Option<identity_provider::IdentityProvider>,
 }
 
 impl App {

@@ -11,7 +11,7 @@
 //! > records: once `DeleteRestApi` has removed the API, every request made at that endpoint —
 //! > whichever path, verb and spelling of the address it carries — is answered by the endpoint
 //! > ITSELF, with the gateway refusal API Gateway gives for an api or a stage it does not
-//! > serve: `403` carrying the fixed body `{"message":"Forbidden"}` terminated by one LF, and
+//! > serve: `403` carrying the fixed body `{"message":"Forbidden"}`, and
 //! > the `ForbiddenException` class, the refusal a stage the api does not hold already earns.
 //! > It is never the emulator's own "no service claimed this" answer, and never the `404`
 //! > route-miss of an api that is live: a client cannot tell "this is not yours to call" from
@@ -52,7 +52,7 @@ const OWN_ENDPOINT: &str = "127.0.0.1:9297";
 const DATA_PLANE_PREFIX: &str = "/_aws/execute-api";
 
 /// The refusal the endpoint owes every request made at it once the api is gone: the status and
-/// the body VERBATIM, separator included and terminated by its one LF, which is the
+/// the body VERBATIM, separator included, which is the
 /// gateway response's own default template (`{"message":$context.error.messageString}`) rendered
 /// for this class.
 ///

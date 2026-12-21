@@ -40,6 +40,11 @@ service-com-amazonaws-iam-awsidentitymanagementv20100508 = { workspace = true }
 # `streamDeliveryResources` names is one this account holds — resolved in-process out of
 # that service's own store on the shared engine (src/state/memory_stream_delivery.rs).
 service-com-amazonaws-kinesis-kinesis-20131202 = { workspace = true }
+# The published Amazon Bedrock catalog: the cross-region inference profiles Bedrock's
+# own control plane publishes in a Region, which is where the model a harness created
+# without one is resolved from (src/state/harness_default_model.rs) — read in process
+# out of the catalog that service's own `GetInferenceProfile` answers from.
+service-com-amazonaws-bedrock-amazonbedrockcontrolplaneservice = { workspace = true }
 # Hashes the id-minting seed into an `agentRuntimeId` suffix (src/state.rs).
 sha2 = { workspace = true }
 # Resolves a gateway target's Lambda function against the emulator's own Lambda,

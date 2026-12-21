@@ -208,14 +208,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Nothing at all is left to select a password from — every character type
         // switched off, or every character of the types left on excluded by name. The
         // request asks for a password out of the empty set however its other parameters
-        // read, so this is settled before any one parameter is judged.
+        // read, so this is settled before any one parameter is judged. It is the value
+        // of the parameters that is wrong and no state of any resource: this operation
+        // names no secret, so it never answers the resource-state class at all.
         if from_types.is_empty() {
-            return Err(GetRandomPasswordErrorModeled::InvalidRequestException(
-                InvalidRequestException {
-                    message: Some(NO_CHARACTERS_LEFT_MESSAGE.to_string()),
-                },
-            )
-            .into());
+            return Err(invalid_parameter(EXCLUDED_DESIRED_TYPE_MESSAGE));
         }
 
         // The alphabet every position is drawn from: the characters of the types left
@@ -309,17 +306,9 @@ const MIN_PASSWORD_LENGTH: i64 = 1;
 /// The upper bound of that same modelled range.
 const MAX_PASSWORD_LENGTH: i64 = 4096;
 
-/// What `InvalidRequestException` says about a request left with no character of any
-/// included type to select from: every character type switched off, or every character
-/// of the types left on named in `ExcludeCharacters`. The request asks for a password
-/// out of the empty set however its other parameters read — the space widens a
-/// selection and cannot be one — so it is refused for what it asks for as a whole
-/// rather than for the value of one parameter, and before any one parameter is judged.
-pub const NO_CHARACTERS_LEFT_MESSAGE: &str = "All characters have been excluded from selection.";
-
-/// What `InvalidParameterException` says about a request that needs one character of
-/// every type it includes while `ExcludeCharacters` leaves one of those types without
-/// a single character.
+/// What `InvalidParameterException` says about a request whose exclusions leave a
+/// character type it draws from without a single character: one of the types it
+/// requires, or every type at once, so that there is nothing left to select from.
 pub const EXCLUDED_DESIRED_TYPE_MESSAGE: &str =
     "All characters of the desired type have been excluded.";
 

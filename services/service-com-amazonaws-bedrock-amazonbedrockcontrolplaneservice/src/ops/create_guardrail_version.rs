@@ -7,6 +7,10 @@
 //! A later `UpdateGuardrail` changes the DRAFT only, so `GetGuardrail` on the number
 //! keeps returning the configuration as it was when the version was cut.
 //!
+//! The version's `description` is the one THIS call carried, and none when it carried none:
+//! a version's metadata is its own rather than the working copy's, which is what makes a
+//! pinned version's description immutable.
+//!
 //! A replay of the same `clientRequestToken` answers with the version that token
 //! already cut (`@idempotencyToken`); an identifier this store does not hold is
 //! `ResourceNotFoundException`.
@@ -203,9 +207,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
         let mut snapshot = guardrail.draft.clone();
         snapshot.version = number.to_string();
-        // The version carries the description the request gives it, and otherwise the
-        // description of the DRAFT it is a snapshot of.
-        snapshot.description = input.description.or(snapshot.description);
+        // The version carries the description the request GAVE IT, and none when the request
+        // named none: a version's metadata is its own, snapshotted at the cut, so it neither
+        // inherits the working copy's description nor follows a later edit of it.
+        snapshot.description = input.description;
         snapshot.created_at = now;
         snapshot.updated_at = now;
 

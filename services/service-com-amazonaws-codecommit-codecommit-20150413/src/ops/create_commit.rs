@@ -289,7 +289,7 @@ fn checked_file_mode(file_mode: &str) -> Result<String, CreateCommitError> {
     {
         return Err(CreateCommitErrorModeled::InvalidFileModeException(
             InvalidFileModeException {
-                message: Some(format!("the file mode {file_mode} is not valid")),
+                message: Some(crate::state::invalid_file_mode_message().to_string()),
             },
         )
         .into());

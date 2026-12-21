@@ -16,16 +16,16 @@
 //! the recorded default-quota listing of each code, which states which quota a `QuotaCode`
 //! publishes and the members published under it, as `src/state/quota_rows/<code>.rs` carries
 //! them. A member no source available here states is published by no row at all rather than
-//! guessed, so this table pins [`Sentence::Unpublished`] where the catalog publishes no
-//! sentence — that row carries no `Description` rather than a wording of the catalog's own —
-//! and asserts the row's other members as usual.
+//! guessed, which is what [`Sentence::Unpublished`] is for: a row pinned that way carries no
+//! `Description` rather than a wording of the catalog's own, and its other members are
+//! asserted as usual.
 //!
 //! The table spans the class rather than one recorded row: seven service codes; counted
 //! planes beside planes measured in minutes and in prefix sizes; limits from 1 to 25 000;
 //! adjustable rows beside fixed ones; a RATE row published over a five-minute window and a
 //! metered row published over the window its usage series is published at, beside rows
-//! published over no window; rows metered by an `AWS/Usage` resource count beside rows
-//! metered by nothing; and rows that publish AWS's sentence beside rows that publish none.
+//! published over no window; and rows metered by an `AWS/Usage` resource count beside rows
+//! metered by nothing.
 //!
 //! The harness (`client`, `emulator`, `default_quotas_by_code`, `resource_count`, `Metric`)
 //! is the one `quota_workflow.rs` owns, so this suite keeps no second copy of it.
@@ -359,6 +359,10 @@ const ROWS: &[Row] = &[
         "L-CD416D24",
         "Organizational unit exclusions per resource discovery",
         10.0,
+    )
+    .describe(
+        "The maximum number of organizational unit exclusions you can add per resource \
+         discovery.",
     ),
     row("ec2-ipam", "L-0BC051D6", "CIDRs per IPAM pool", 50.0)
         .describe("The maximum number of CIDRs you can provision to an IPAM pool."),
@@ -568,9 +572,8 @@ async fn a_pinned_code_resolves_under_its_own_service_only() {
 }
 
 /// The table spans the class it asserts: all seven catalogs, both adjustabilities, the
-/// window shapes a row is published over, metered and unmetered rows, and rows that publish
-/// AWS's sentence beside rows that publish none — so the rule cannot pass by matching one
-/// row's shape.
+/// window shapes a row is published over, metered and unmetered rows, and the sentence AWS
+/// publishes under every pinned code — so the rule cannot pass by matching one row's shape.
 #[test]
 fn the_pinned_table_spans_the_class() {
     let services: BTreeSet<&str> = ROWS.iter().map(|row| row.service_code).collect();
@@ -600,10 +603,11 @@ fn the_pinned_table_spans_the_class() {
         .iter()
         .filter(|row| matches!(row.sentence, Sentence::Published(_)))
         .count();
-    assert!(
-        cited >= 20 && cited < ROWS.len(),
-        "expected rows that publish AWS's sentence beside rows that publish none, got {cited} \
-         of {}",
+    assert_eq!(
+        cited,
+        ROWS.len(),
+        "expected every pinned row to publish the sentence AWS words it with, got {cited} of \
+         {}",
         ROWS.len()
     );
 

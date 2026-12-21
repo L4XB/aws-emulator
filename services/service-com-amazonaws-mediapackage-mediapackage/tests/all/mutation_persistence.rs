@@ -1144,7 +1144,7 @@ async fn a_body_member_the_operation_does_not_accept_is_refused_and_applies_noth
         );
         assert_eq!(
             refused.pointer(&format!("/errors/{}", row.member)),
-            Some(&json!(["is not permitted"])),
+            Some(&json!("is not permitted")),
             "case {:?}: expected errors.{} to state the requirement, got {refused:?}",
             row.case,
             row.member

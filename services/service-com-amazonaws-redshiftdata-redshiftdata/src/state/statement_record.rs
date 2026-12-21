@@ -392,11 +392,12 @@ impl Statement {
     /// statement it submitted.
     ///
     /// A BATCH submitted several, and none of them is "the" statement text of
-    /// the submission, so a batch record reports no `QueryString` at all: its
-    /// texts are reported one per statement, as the `QueryString` of each
-    /// `SubStatements` entry and one by one as `QueryStrings`, both in
-    /// submission order. Each statement of a batch is itself a statement and
-    /// reports its own text here.
+    /// the submission, so a batch's own record reports no `QueryString` here:
+    /// `DescribeStatement` reports its texts one per statement, as the
+    /// `QueryString` of each `SubStatements` entry, in submission order. Each
+    /// statement of a batch is itself a statement and reports its own text here.
+    /// A LISTING, whose entries hold no per-statement records, reports a batch's
+    /// whole submitted text instead ([`crate::ops::list_statements`]).
     pub fn query_string(&self) -> Option<String> {
         if self.is_batch {
             return None;

@@ -184,26 +184,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // rather than reporting a policy that no longer exists.
         store.expire_deleted_policy_engines_and_policies(now);
 
-        // A policy is READ THROUGH the engine that evaluates it, so this read
-        // resolves the pair in the order `GetPolicy` resolves it: an engine id
-        // this account holds nothing under is reported as the missing POLICY
-        // ENGINE before the policy inside it is looked at, and only once the
-        // engine resolves is an id it holds no policy under the modelled 404 for
-        // the POLICY, named by the `policyId` the request asked for — including
-        // when the policy exists in ANOTHER engine.
-        let engine = store
+        // This route is addressed to the POLICY; the engine id in the path only
+        // routes the lookup to the engine that evaluates it. So a path that does
+        // not resolve is the modelled 404 for the POLICY, named by the `policyId`
+        // the request asked for — including when the path's engine id names no
+        // engine either, and when the policy exists in ANOTHER engine.
+        let record = store
             .policy_engines
             .get(&input.policy_engine_id)
+            .and_then(|engine| engine.policies.get(&input.policy_id))
             .ok_or_else(|| {
                 GetPolicySummaryErrorModeled::ResourceNotFoundException(
-                    crate::state::policy_engine_not_found(&input.policy_engine_id),
+                    crate::state::policy_not_found(&input.policy_id),
                 )
             })?;
-        let record = engine.policies.get(&input.policy_id).ok_or_else(|| {
-            GetPolicySummaryErrorModeled::ResourceNotFoundException(crate::state::policy_not_found(
-                &input.policy_id,
-            ))
-        })?;
 
         Ok(record.summary_output(now))
     }

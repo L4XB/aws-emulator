@@ -210,6 +210,13 @@ pub fn marketplace_endpoint_not_found_for_read(endpoint_arn: &str) -> String {
     )
 }
 
+/// The ARN resource type a guardrail is named by: `GuardrailArn` spells it
+/// `…:guardrail/<id>` (`smithy_query(query="shape",shape="GuardrailArn")`).
+///
+/// Stated once because the ARN this service MINTS for a guardrail and every reading of an ARN
+/// as naming one are the same type, so two spellings of it could drift.
+pub const GUARDRAIL_RESOURCE_TYPE: &str = "guardrail";
+
 /// The `guardrailId` inside a `guardrailIdentifier`: the bare id, or the resource
 /// half of a `.../guardrail/<id>` ARN.
 pub fn guardrail_id_of(identifier: &str) -> &str {
@@ -237,7 +244,11 @@ pub fn prompt_router_id_of(prompt_router_arn: &str) -> &str {
 /// The ARN of a guardrail in `region`:
 /// `arn:aws:bedrock:<region>:<account>:guardrail/<id>`.
 pub fn guardrail_arn(region: &str, id: &str) -> String {
-    ::engine::emulator_arn("bedrock", region, &format!("guardrail/{id}"))
+    ::engine::emulator_arn(
+        "bedrock",
+        region,
+        &format!("{GUARDRAIL_RESOURCE_TYPE}/{id}"),
+    )
 }
 
 /// The ARN of a prompt router a CALLER created in `region`:

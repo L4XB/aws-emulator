@@ -221,23 +221,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // is the modelled 404 rather than a change to a retired resource.
         store.expire_deleted_policy_engines_and_policies(now);
 
-        // A policy is addressed only THROUGH the engine that evaluates it, so an
-        // engine id this account does not hold is reported in its own sentence
-        // before the policy is looked at — the same order `GetPolicy` and
-        // `DeletePolicy` resolve the pair in.
-        let engine = store
+        // This route is addressed to the POLICY; the engine id in the path only
+        // routes the lookup to the engine that evaluates it. So a path that does
+        // not resolve is the modelled 404 for the POLICY, named by the `policyId`
+        // the request asked for — the same resource `GetPolicy` and
+        // `DeletePolicy` name — including when the path's engine id names no
+        // engine either.
+        let record = store
             .policy_engines
             .get_mut(&input.policy_engine_id)
+            .and_then(|engine| engine.policies.get_mut(&input.policy_id))
             .ok_or_else(|| {
-                UpdatePolicyErrorModeled::ResourceNotFoundException(
-                    crate::state::policy_engine_not_found(&input.policy_engine_id),
-                )
+                UpdatePolicyErrorModeled::ResourceNotFoundException(crate::state::policy_not_found(
+                    &input.policy_id,
+                ))
             })?;
-        let record = engine.policies.get_mut(&input.policy_id).ok_or_else(|| {
-            UpdatePolicyErrorModeled::ResourceNotFoundException(crate::state::policy_not_found(
-                &input.policy_id,
-            ))
-        })?;
 
         // A policy whose own asynchronous create, update or deletion is still under
         // way cannot take another change: the request collides with the operation

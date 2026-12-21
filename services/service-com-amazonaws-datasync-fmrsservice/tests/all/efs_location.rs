@@ -471,12 +471,12 @@ async fn duplicate_efs_configurations_are_independent_locations() {
 ///
 /// `InTransitEncryption`'s own documentation states the rule: an `AccessPointArn` or a
 /// `FileSystemAccessRoleArn` makes `TLS1_2` the only accepted value, so each way of
-/// leaving it unset or setting it to `NONE` is a client error.
+/// leaving it unset or setting it to `NONE` is a client error — refused with the service's
+/// invalid-parameter sentence naming the member that conflicts.
 #[tokio::test]
 async fn a_restricted_efs_mount_requires_tls_in_transit() {
     let router = service();
     let region = "us-east-1";
-    let rule = "you must set InTransitEncryption to TLS1_2";
 
     let base = serde_json::json!({
         "EfsFilesystemArn": filesystem_arn(region, "fs-01234567"),
@@ -510,7 +510,11 @@ async fn a_restricted_efs_mount_requires_tls_in_transit() {
             if let Some(encryption) = encryption {
                 request["InTransitEncryption"] = serde_json::json!(encryption);
             }
-            invalid_request(&router, "CreateLocationEfs", request, rule, &case).await;
+            let expected = format!(
+                "Invalid parameter: {member} can only be specified when InTransitEncryption \
+                 is configured as {TLS}."
+            );
+            invalid_request(&router, "CreateLocationEfs", request, &expected, &case).await;
         }
 
         // The same request with TLS 1.2 is accepted, so the refusal is about the

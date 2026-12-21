@@ -183,8 +183,8 @@ const WRITTEN: &[Written] = &[
     },
     Written {
         case: "a setting the published list carries no entry for",
-        name: "collation_connection",
-        value: "utf8mb4_general_ci",
+        name: "group_concat_max_len",
+        value: "8192",
         published: false,
     },
 ];

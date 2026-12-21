@@ -24,7 +24,7 @@
 
 use serde_json::{json, Value};
 
-use crate::harness::{error_with_message, PULL_REQUEST_DOES_NOT_EXIST};
+use crate::harness::{error_with_message, pull_request_does_not_exist};
 use crate::pull_request_title_update::{
     already_closed_message, apart_from, assert_refused, events, member,
     once_the_reported_millisecond_has_passed, opened, stored, Opened, Refusal, Text, ACCEPTED_TEXT,
@@ -344,7 +344,8 @@ async fn an_id_naming_no_pull_request_is_refused_with_the_fixed_message() {
              {message:?}"
         );
         assert_eq!(
-            message, PULL_REQUEST_DOES_NOT_EXIST,
+            message,
+            pull_request_does_not_exist(&unknown),
             "case {case:?}: expected the message CodeCommit words that code with, got \
              {message:?}"
         );

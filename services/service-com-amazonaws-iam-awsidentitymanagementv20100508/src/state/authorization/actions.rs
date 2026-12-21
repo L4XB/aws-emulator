@@ -559,3 +559,10 @@ pub const CREATE_WORKLOAD_IDENTITY_PROVIDER: &str = "iam:CreateWorkloadIdentityP
 
 /// `iam:GetWorkloadIdentityProvider`.
 pub const GET_WORKLOAD_IDENTITY_PROVIDER: &str = "iam:GetWorkloadIdentityProvider";
+
+/// `iam:DeleteWorkloadIdentityProvider`.
+pub const DELETE_WORKLOAD_IDENTITY_PROVIDER: &str = "iam:DeleteWorkloadIdentityProvider";
+
+/// `iam:GetWorkloadIdentityProviderDeletionStatus`.
+pub const GET_WORKLOAD_IDENTITY_PROVIDER_DELETION_STATUS: &str =
+    "iam:GetWorkloadIdentityProviderDeletionStatus";

@@ -16,6 +16,15 @@
 //! bare parameter name at all — in `InvalidParameters` ("the names of parameters that
 //! weren't deleted because the parameters aren't valid").
 //!
+//! WHO may delete is decided before any of that, and against this BATCH operation's own
+//! action: `ssm:DeleteParameters` on the ARN of each parameter the request names, taken over
+//! the documents in force on the calling principal and on that parameter
+//! ([`crate::state::identity_authorization::parameter_refusal`]). A grant of the
+//! single-parameter action is not a grant of this one, a caller an explicit `Deny` covers is
+//! refused whatever else it is allowed, and a caller holding no grant for ONE of the names is
+//! refused the WHOLE call with `AccessDeniedException` — nothing is removed, as AWS settles a
+//! signed call at the IAM layer before the service resolves what the request names.
+//!
 //! Each parameter this call really removed is announced on the account's default EventBridge
 //! bus, as `aws.ssm` / "Parameter Store Change" with the operation `Delete`
 //! ([`crate::state::parameter_events`]): one event per removed parameter, built from the
@@ -80,6 +89,8 @@
 //! ## Errors
 //!
 //! * `InternalServerError` (HTTP 500) — An error occurred on the server side.
+//! * `AccessDeniedException` (HTTP 400, widened in from the service's own errors) — The
+//!   requester doesn't have permissions to perform the requested operation.
 
 #[allow(unused_imports)]
 use super::types::*;
@@ -95,9 +106,18 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-ssm-amazonssm.json");
 // here — hence the `DeleteParametersError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.ssm#DeleteParameters")]
+//
+// `AccessDeniedException` is widened in through `extra_errors`: this SERVICE models it ("the
+// requester doesn't have permissions to perform the requested operation") and the other
+// operations of this slice declare it, and it is the refusal a batch delete the documents in
+// force do not authorize answers with.
+#[smithy_macros::operation_error(
+    "com.amazonaws.ssm#DeleteParameters",
+    extra_errors = ["AccessDeniedException"]
+)]
 #[derive(Debug)]
 pub enum DeleteParametersErrorModeled {
+    AccessDeniedException(AccessDeniedException),
     InternalServerError(InternalServerError),
 }
 
@@ -200,6 +220,34 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &region,
         )
         .await;
+
+        // The documents in force decide this call before anything is removed, the way AWS
+        // settles a signed call at the IAM layer ahead of the service's own code — and the
+        // action asked about is THIS operation's own, so a grant of the single-parameter
+        // delete does not cover a batch one. A batch addresses every name it carries, so a
+        // caller holding no grant for one of them is refused the whole call rather than
+        // served the rest, and the sentence names the parameter the grant does not cover. A
+        // name that resolves to no parameter query at all addresses no parameter, so the
+        // decision is taken on the ones that do; those names are reported among the invalid
+        // ones below. Asked after the clock's own work above and before everything this
+        // REQUEST would change, which is where every changing call of this slice asks it.
+        for name in &asked {
+            let Some(query) = crate::state::parse_parameter_query(name) else {
+                continue;
+            };
+            if let Some(message) = crate::state::identity_authorization::parameter_refusal(
+                &*self.engine,
+                ctx,
+                Self::NAME,
+                &region,
+                query.name,
+            ) {
+                return Err(DeleteParametersErrorModeled::AccessDeniedException(
+                    AccessDeniedException { message },
+                )
+                .into());
+            }
+        }
 
         let now = ::std::time::SystemTime::now();
         let mut deleted_parameters: Vec<String> = Vec::new();

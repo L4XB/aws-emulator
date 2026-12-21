@@ -27,9 +27,12 @@
 //! 4. a required identifier the request omitted ALTOGETHER is refused by the sentence an
 //!    unusable value of that member gets, with `null` in the value's place and the
 //!    discriminator its class publishes;
-//! 5. a member the operation carries but does not RESOLVE is outside the rule: the
-//!    `ClusterId` that only "scopes the tag operation" is judged by nothing, at the bound or
-//!    past it, and the call is answered for the resource `ResourceId` names.
+//! 5. a member the operation carries only to SCOPE the member that names the resource the
+//!    call is about is outside the rule WHILE it scopes one: the `ClusterId` that only "scopes
+//!    the tag operation" is judged by nothing, at the bound or past it, and the call is
+//!    answered for the resource `ResourceId` names — while a tag call that names NO resource
+//!    scopes nothing, so that member is the only resource id it carries and is judged by the
+//!    rule like any other cluster id.
 //!
 //! The rows span what the rule generalises over: WHICH member carries the id (a cluster, a
 //! legacy job flow, an instance group, a session, a Studio, a notebook execution, an editor
@@ -41,7 +44,7 @@ use serde_json::{json, Value};
 
 use crate::input_refusals::error_message;
 use crate::job_flow_lifecycle::{assert_refused, kept_alive_request, Emr};
-use crate::resource_tags::error_code;
+use crate::resource_tags::{assert_tags, error_code, pair, tag_list, CLUSTER};
 
 /// The request-validation envelope's `__type`: the layer that answers for a value no id of
 /// the member it came in on could be.
@@ -99,8 +102,8 @@ struct Carrier {
 fn carriers() -> Vec<Carrier> {
     vec![
         // The cluster id a tag call scopes by has NO row: that member is not an identifier
-        // either tag operation resolves, so no value of it is judged (see
-        // `a_tag_calls_scoping_cluster_id_is_not_judged_as_an_identifier`).
+        // either tag operation resolves while the call names a resource, so no value of it is
+        // judged then (see `a_tag_calls_scoping_cluster_id_is_judged_only_unscoped`).
         // The cluster id a listing of instances names, beside an instance state outside the
         // filter's value set.
         Carrier {
@@ -339,8 +342,9 @@ async fn an_identifier_below_the_bound_reaches_the_handler() {
 
 /// RULE 4, and RULE 5 beside it: a tag call that names NO resource is refused by the
 /// sentence an unusable resource id gets, under the discriminator the tag plane publishes
-/// for the class — and the scoping `ClusterId` the same call carries changes nothing about
-/// that answer, at the member's bound or past it, because neither tag operation resolves it.
+/// for the class — and the scoping `ClusterId` the same call carries is then the only
+/// resource id it names, so a value of it outside the class cluster ids are drawn from is
+/// refused for THAT member instead, ahead of the absent resource.
 #[tokio::test]
 async fn a_tag_call_that_names_no_resource_is_refused_for_that_member() {
     let emr = Emr::new();
@@ -364,14 +368,19 @@ async fn a_tag_call_that_names_no_resource_is_refused_for_that_member() {
             "case {case:?}: expected the absent resource id's own sentence, got {payload}"
         );
 
-        // The same call, scoped by a cluster id at the member's bound and past it: the
-        // scoping member is judged by nothing, so the caller is told about the resource the
-        // call does not name, exactly as above.
-        for length in [IDENTIFIER_BOUND, IDENTIFIER_BOUND + 1] {
-            let scoping = id_of_length("j-", length);
+        // The same call scoped by a cluster id of the class those ids are drawn from: the
+        // scoping member names a cluster this call could have been about, so the caller is
+        // still told about the resource the call does not name.
+        for scoping in [
+            "j-ABCDEFGHIJKLM".to_string(),
+            id_of_length("j-", IDENTIFIER_BOUND - 1),
+        ] {
             let mut body = beside.clone();
             body["ClusterId"] = json!(&scoping);
-            let case = format!("{operation} naming no resource, scoped by a {length}-character id");
+            let case = format!(
+                "{operation} naming no resource, scoped by a {}-character id of the class",
+                scoping.chars().count()
+            );
             let (status, payload) = emr.call(operation, body).await;
             assert_refused(&case, status, &payload, SERVICE_ERROR);
             assert_eq!(
@@ -380,6 +389,62 @@ async fn a_tag_call_that_names_no_resource_is_refused_for_that_member() {
                 "case {case:?}: expected the absent resource id's own sentence, got {payload}"
             );
         }
+
+        // And scoped by a value OUTSIDE that class — at the bound its member declares, past
+        // it and far past it: with no resource for it to scope, that member is the one the
+        // call is answered for, in the request-validation envelope.
+        for length in [IDENTIFIER_BOUND, IDENTIFIER_BOUND + 1, 4_096] {
+            let scoping = id_of_length("j-", length);
+            let mut body = beside.clone();
+            body["ClusterId"] = json!(&scoping);
+            let case =
+                format!("{operation} naming no resource, scoped by a {length}-character id");
+            let (status, payload) = emr.call(operation, body).await;
+            assert_refused(&case, status, &payload, REQUEST_VALIDATION);
+            assert_eq!(
+                error_message(&payload),
+                format!("clusterId '{scoping}' is not valid."),
+                "case {case:?}: expected the scoping member's own refusal, got {payload}"
+            );
+            assert_eq!(
+                error_code(&payload),
+                None,
+                "case {case:?}: the request-validation envelope carries no ErrorCode, got {:?}",
+                error_code(&payload)
+            );
+        }
+    }
+}
+
+/// RULE 5 on the other side of that boundary: once the call NAMES the resource it is about,
+/// the scoping `ClusterId` is judged by nothing — a value at the member's bound, past it and
+/// far past it is accepted and the tag lands on the resource `ResourceId` named, which the
+/// read of that resource reports.
+#[tokio::test]
+async fn a_tag_calls_scoping_cluster_id_is_judged_only_unscoped() {
+    let emr = Emr::new();
+    let cluster = emr.run_job_flow(kept_alive_request("scoping-class")).await;
+
+    let mut carried = Vec::new();
+    for (index, length) in [IDENTIFIER_BOUND - 1, IDENTIFIER_BOUND, IDENTIFIER_BOUND + 1, 4_096]
+        .into_iter()
+        .enumerate()
+    {
+        let scoping = id_of_length("j-", length);
+        let key = format!("scoped-{index}");
+        let case = format!("a tag add scoped by a {length}-character id, naming the cluster");
+        emr.ok(
+            "AddTags",
+            json!({
+                "ClusterId": &scoping,
+                "ResourceId": &cluster,
+                "Tags": tag_list(&[pair(&key, Some("yes"))]),
+            }),
+        )
+        .await;
+        carried.push(pair(&key, Some("yes")));
+        carried.sort();
+        assert_tags(&emr, &case, CLUSTER, &cluster, &carried).await;
     }
 }
 

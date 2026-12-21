@@ -17,8 +17,10 @@
 //!   call establishes rather than a failure, exactly as a second delete of a document the
 //!   first one removed is not one;
 //! * an ARN naming no resource of this account is 404 `ResourceNotFoundException` — the
-//!   error the model declares for an ARN that was not found, with the sentence it writes
-//!   for it ([`NO_SUCH_RESOURCE`]). The ARN is resolved through the ONE resolution of a
+//!   error the model declares for an ARN that was not found, worded for the resource FAMILY
+//!   the ARN named and otherwise with the sentence the model writes for it
+//!   ([`crate::state::policy_resource_not_found_message`], the same wording the read states).
+//!   The ARN is resolved through the ONE resolution of a
 //!   caller-supplied resource ARN in this service
 //!   ([`crate::state::ComAmazonawsBedrockAmazonbedrockcontrolplaneserviceState::policy_resource`]),
 //!   the one the put and the read resolve theirs through, so this call reaches exactly the
@@ -121,15 +123,6 @@ impl From<DeleteResourcePolicyErrorModeled> for DeleteResourcePolicyError {
     }
 }
 
-/// What this operation's 404 states for an ARN naming no resource of this account: the
-/// sentence the MODEL writes for `ResourceNotFoundException`
-/// (`smithy_query(query="doc",shape="ResourceNotFoundException")`), word for word. Fixed
-/// text with no variable part — the error names the ARN class, and the ARN the request
-/// carried is already the one the caller sent.
-const NO_SUCH_RESOURCE: &str = "The specified resource Amazon Resource Name (ARN) was not \
-                                found. Check the Amazon Resource Name (ARN) and try your \
-                                request again.";
-
 /// The `DeleteResourcePolicy` operation.
 ///
 /// Owns the shared engine (the constructor seam) and implements
@@ -185,7 +178,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let Some(resource) = store.policy_resource(&input.resource_arn, &region, now) else {
             return Err(DeleteResourcePolicyErrorModeled::ResourceNotFoundException(
                 ResourceNotFoundException {
-                    message: Some(NO_SUCH_RESOURCE.to_string()),
+                    message: Some(crate::state::policy_resource_not_found_message(
+                        &input.resource_arn,
+                    )),
                 },
             )
             .into());

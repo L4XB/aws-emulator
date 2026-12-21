@@ -99,6 +99,30 @@ pub fn substitute_references(
     })
 }
 
+/// Every `<prefix><name>}` reference `text` carries, in the order the text carries them.
+///
+/// The same SINGLE pass as [`substitute_references`], reading rather than replacing: a
+/// caller that has to JUDGE the names a text refers to — rather than resolve them — walks
+/// it here, so the two cannot disagree about what counts as a reference. A reference the
+/// text never closes ends the walk, because nothing after it names a value; a text with no
+/// reference in it refers to nothing.
+///
+/// Every name is a slice of `text`, so the walk allocates only the list itself, whose
+/// length is bounded by the length of the text being walked.
+pub fn referenced_names<'a>(text: &'a str, prefix: &str) -> Vec<&'a str> {
+    let mut names = Vec::new();
+    let mut rest = text;
+    while let Some(start) = rest.find(prefix) {
+        let reference = &rest[start + prefix.len()..];
+        let Some(end) = reference.find(REFERENCE_SUFFIX) else {
+            break;
+        };
+        names.push(&reference[..end]);
+        rest = &reference[end + REFERENCE_SUFFIX.len_utf8()..];
+    }
+    names
+}
+
 /// The lookup [`substitute_references`] takes over a map keyed by the reference's full
 /// name, so a caller holding one states the lookup once rather than closing over it by
 /// hand.

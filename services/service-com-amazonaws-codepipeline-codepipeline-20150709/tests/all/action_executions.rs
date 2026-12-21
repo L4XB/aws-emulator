@@ -868,8 +868,9 @@ async fn a_record_reports_the_input_its_declaration_configures() {
 
 /// `resolvedConfiguration` is the configuration with every reference this emulator can
 /// resolve replaced: a pipeline variable's reference takes the value the execution
-/// resolved for it, while a reference into an action's namespace — whose values are
-/// output variables nothing here produces — leaves the member absent rather than
+/// resolved for it, while a reference naming a key none of the declaration's namespaces
+/// publishes — the service's own namespace carries exactly one, and an action's carries
+/// the output variables that action has published — leaves the member absent rather than
 /// half-resolved.
 #[tokio::test]
 async fn resolved_configuration_substitutes_the_executions_pipeline_variables() {
@@ -896,13 +897,13 @@ async fn resolved_configuration_substitutes_the_executions_pipeline_variables() 
             json!({"Key": "staging/staging"}),
         ),
         (
-            "an action namespace's output variable cannot be resolved",
-            json!("#{SourceVariables.CommitId}"),
+            "a name none of the declaration's namespaces publishes cannot be resolved",
+            json!("#{codepipeline.CommitId}"),
             Value::Null,
         ),
         (
             "one resolvable and one unresolvable reference",
-            json!("#{variables.Env}-#{SourceVariables.CommitId}"),
+            json!("#{variables.Env}-#{codepipeline.CommitId}"),
             Value::Null,
         ),
     ];

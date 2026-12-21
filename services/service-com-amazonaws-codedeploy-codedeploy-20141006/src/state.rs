@@ -131,6 +131,11 @@ pub mod auto_scaling_processes;
 /// selects on.
 pub mod ec2_tag_filter_gate;
 
+/// The deployment MODE a deployment is created in: the one place a request's
+/// `deploymentMode` is asked whether the deployment it describes is one CodeDeploy
+/// performs, and the one place a restart deployment's revision comes from.
+pub mod restart_mode;
+
 /// How a deployment group's instance selection is REPORTED: the one place a
 /// stored tag-filter list becomes the member a read answers with.
 pub mod instance_selection;

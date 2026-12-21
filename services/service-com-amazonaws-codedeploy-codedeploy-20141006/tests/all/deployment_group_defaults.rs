@@ -65,6 +65,7 @@ async fn group_info(
     for (member, value) in extra.as_object().into_iter().flatten() {
         request[member] = value.clone();
     }
+    crate::codedeploy_lifecycle::require_platform_members(platform, &mut request);
     emulator.ok("CreateDeploymentGroup", request).await;
     read_group(emulator, application, &group).await
 }
@@ -204,7 +205,16 @@ async fn an_update_materialises_the_same_defaults() {
     let emulator = Emulator::new();
     let application = "defaults-updated";
     let group = format!("{application}-dg");
-    let created = group_info(&emulator, application, "Server", &json!({})).await;
+    // The group names a load balancer from the start: the rows below move it onto
+    // the traffic-controlled option, and a group routing traffic behind a load
+    // balancer it does not name is refused rather than stored.
+    let created = group_info(
+        &emulator,
+        application,
+        "Server",
+        &json!({"loadBalancerInfo": crate::codedeploy_lifecycle::traffic_control_load_balancer()}),
+    )
+    .await;
     assert_eq!(
         created["deploymentStyle"]["deploymentType"].as_str(),
         Some(DEFAULT_TYPE),

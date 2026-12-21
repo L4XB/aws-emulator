@@ -240,6 +240,85 @@ fn note(
     None
 }
 
+/// The ROOT element `document` names, by the LOCAL name it spelled it with, or `None` for
+/// bytes that are no XML document at all.
+///
+/// A restXml payload IS one container — the shape the `@httpPayload` member targets — so the
+/// root element the document names is the statement of WHICH container the body is. A codec
+/// binds the payload by the schema it is reading rather than by that name, so a body whose root
+/// names another container of this API reads as a container of the expected one with none of
+/// its members set: the name is only visible in the BYTES, which is why this reads them.
+///
+/// One reading for every operation that asks, so two of them cannot disagree about which
+/// container a body claims to be.
+#[must_use]
+pub fn document_root_element(document: &[u8]) -> Option<String> {
+    document_element_at(document, 0)
+}
+
+/// The element `document` names INSIDE its root, by the local name it spelled it with — the
+/// root's FIRST child — or `None` for a document that names none.
+///
+/// What a payload that is a UNION states: a union's set member is the one child element of its
+/// container, so this is the member the document names, read the same way and from the same
+/// walk as [`document_root_element`].
+#[must_use]
+pub fn document_root_child_element(document: &[u8]) -> Option<String> {
+    document_element_at(document, 1)
+}
+
+/// The element `document` names at `depth`, counting the root as depth zero: the first element
+/// the walk reaches with that many containers open.
+///
+/// `None` for bytes no XML reader can walk, a body carrying no element at all, and a document
+/// whose elements never reach that depth — in each case the document names nothing there, and
+/// what the body does not say is judged against the published schema by the boundary that
+/// parses it.
+///
+/// The walk is BOUNDED at [`MAX_DOCUMENT_ELEMENTS_TO_THE_NAMED_ELEMENT`] elements: a caller
+/// chooses how many elements its body holds, and a document that buries the element at `depth`
+/// behind more than that many others names nothing this reading can report — which is the same
+/// answer as naming nothing there at all.
+fn document_element_at(document: &[u8], depth: usize) -> Option<String> {
+    let mut reader = ::quick_xml::Reader::from_reader(document);
+    let mut open = 0usize;
+    let mut read = 0usize;
+    loop {
+        let (name, descends) = match reader.read_event() {
+            Ok(::quick_xml::events::Event::Eof) | Err(_) => return None,
+            Ok(::quick_xml::events::Event::Start(start)) => (
+                String::from_utf8_lossy(start.local_name().as_ref()).into_owned(),
+                true,
+            ),
+            Ok(::quick_xml::events::Event::Empty(empty)) => (
+                String::from_utf8_lossy(empty.local_name().as_ref()).into_owned(),
+                false,
+            ),
+            Ok(_) => continue,
+        };
+        if open == depth {
+            return Some(name);
+        }
+        read += 1;
+        if read > MAX_DOCUMENT_ELEMENTS_TO_THE_NAMED_ELEMENT {
+            return None;
+        }
+        if descends {
+            open += 1;
+        }
+    }
+}
+
+/// How many elements [`document_element_at`] reads before the element it is looking for.
+///
+/// This emulator's own ceiling on the work ONE call may do, not an AWS quota — the counterpart
+/// of the ceilings the replication document's walk keeps
+/// (`crate::state::MAX_REPLICATION_DOCUMENT_ELEMENTS`), and set well above what the readings
+/// that ask need: the root is the first element of any document and a union's set member the
+/// second, so a document naming either inside this many elements is every document the published
+/// schema admits.
+const MAX_DOCUMENT_ELEMENTS_TO_THE_NAMED_ELEMENT: usize = 64;
+
 /// The two words the lexical space of a boolean is written with, which is also what the codec
 /// reading a request document binds a boolean member from: the numeric spelling of each is
 /// folded onto these before that codec reads it (`crate::service::wire`).

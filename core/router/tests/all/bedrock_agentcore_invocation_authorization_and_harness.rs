@@ -1016,9 +1016,10 @@ async fn a_harness_invocation_establishes_the_session_a_stop_ends(router: &Multi
     );
 }
 
-/// What an invocation cannot be served as: a qualifier naming no endpoint on the harness, a
-/// harness with no model configured anywhere, and a model served by a provider this
-/// emulator cannot reach — each in its own modelled class.
+/// What an invocation cannot be served as: a qualifier naming no endpoint on the harness and
+/// a model served by a provider this emulator cannot reach — each in its own modelled class.
+/// A harness created with no `model` of its own is NOT one of them: `model` is `@required` on
+/// `Harness`, so the create resolves one and the invocation runs on it.
 async fn an_invocation_that_cannot_be_served_is_refused_in_its_own_class(
     router: &MultiServiceRouter,
 ) {
@@ -1028,7 +1029,7 @@ async fn an_invocation_that_cannot_be_served_is_refused_in_its_own_class(
         Some(bedrock_model(BEDROCK_MODEL)),
     )
     .await;
-    let (unconfigured, _) = create_harness(router, "modelless_harness", None).await;
+    let (defaulted, _) = create_harness(router, "modelless_harness", None).await;
 
     let conversation = json!([{"role": "user", "content": [{"text": "plan the trip"}]}]);
 
@@ -1055,25 +1056,22 @@ async fn an_invocation_that_cannot_be_served_is_refused_in_its_own_class(
         message(&refused)
     );
 
-    // Neither the harness nor the invocation configures a model, so there is no model to
-    // run a turn against.
-    let (status, refused) = invoke_harness(
+    // A harness the create configured no model on runs the model the SERVICE resolved for it
+    // — a Bedrock model the published catalog offers in this Region — so the invocation is
+    // served rather than refused: there is no harness without a model to refuse for.
+    let (status, served) = invoke_harness(
         router,
         ACCOUNT_KEY,
-        &unconfigured,
+        &defaulted,
         None,
         json!({"messages": conversation}),
     )
     .await;
-    let refused: Value = serde_json::from_slice(&refused).unwrap_or(Value::Null);
     assert_eq!(
-        status, 400,
-        "case \"no model configured\": expected HTTP 400, got {status} with {refused}"
-    );
-    assert_eq!(
-        error_code(&refused),
-        "ValidationException",
-        "case \"no model configured\": expected ValidationException, got {refused}"
+        status,
+        200,
+        "case \"the model the service resolved\": expected HTTP 200, got {status} with {:?}",
+        String::from_utf8_lossy(&served)
     );
 
     // A model on a provider this emulator cannot reach, one row per provider the union

@@ -405,11 +405,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .then(|| crate::state::initial_processing_result(&input.source))
                 .flatten(),
             source: input.source.clone(),
-            source_parameters: input.source_parameters.clone(),
+            // The members a caller CLEARS by sending them empty — an `InputTemplate` that is
+            // the empty string, `FilterCriteria` carrying no pattern — are stored as absent,
+            // exactly as an omitted one is (`crate::state::stored_source_parameters`).
+            source_parameters: input
+                .source_parameters
+                .clone()
+                .map(crate::state::stored_source_parameters),
             enrichment: input.enrichment.clone(),
-            enrichment_parameters: input.enrichment_parameters.clone(),
+            enrichment_parameters: input
+                .enrichment_parameters
+                .clone()
+                .map(crate::state::stored_enrichment_parameters),
             target: input.target.clone(),
-            target_parameters: input.target_parameters.clone(),
+            target_parameters: input
+                .target_parameters
+                .clone()
+                .map(crate::state::stored_target_parameters),
             role_arn: input.role_arn.clone(),
             tags: input
                 .tags
@@ -454,7 +466,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 }
 
 /// The logging configuration AWS reports (`PipeLogConfiguration`) for the one the caller
-/// supplied (`PipeLogConfigurationParameters`): the same destinations, as the read shape.
+/// supplied (`PipeLogConfigurationParameters`): the same destinations, as the read shape,
+/// with the Amazon S3 destination's record format MATERIALIZED where the caller named none
+/// (`crate::state::DEFAULT_S3_OUTPUT_FORMAT`) — a read reports the format the records are
+/// written in rather than nothing.
 ///
 /// The stored value is not only what `DescribePipe` echoes: it is the instruction the pipe's
 /// own data plane logs its executions under
@@ -475,7 +490,13 @@ pub(crate) fn log_configuration_of(
                 bucket_name: Some(dest.bucket_name.clone()),
                 prefix: dest.prefix.clone(),
                 bucket_owner: Some(dest.bucket_owner.clone()),
-                output_format: dest.output_format.clone(),
+                // The format the records are written in is the one the configuration names,
+                // or the one in force where it names none
+                // (`crate::state::DEFAULT_S3_OUTPUT_FORMAT`), so a read reports the format
+                // rather than nothing.
+                output_format: Some(dest.output_format.clone().unwrap_or_else(|| {
+                    crate::state::DEFAULT_S3_OUTPUT_FORMAT.to_string()
+                })),
             }),
         firehose_log_destination: params
             .firehose_log_destination

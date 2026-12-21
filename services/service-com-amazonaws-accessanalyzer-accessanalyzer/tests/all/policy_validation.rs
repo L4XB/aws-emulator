@@ -2090,6 +2090,414 @@ async fn the_wrong_condition_finding_names_the_action_and_the_key_it_read() {
 }
 
 // ---------------------------------------------------------------------------
+// The checks that read a statement's CONDITION block against the rest of the statement,
+// and the checks over the FIELDS of a resource ARN.
+//
+// Each table spans what its rule generalises over — the effect, the service the statement's
+// actions name, the condition key, the operator it is tested by, the value it lists, and
+// which field of an ARN is wrong — and every row asserts the WHOLE report, so a check that
+// fires where the rule says nothing fails the row too.
+// ---------------------------------------------------------------------------
+
+/// The issue codes the condition-block checks report.
+const DENY_WITH_UNSUPPORTED_TAG: &str = "DENY_WITH_UNSUPPORTED_TAG_CONDITION_KEY_FOR_SERVICE";
+const RESTRICT_SERVICE_PRINCIPAL: &str = "RESTRICT_ACCESS_TO_SERVICE_PRINCIPAL";
+const UNTRUSTWORTHY_CONDITION_KEY: &str = "UNTRUSTWORTHY_CONDITION_KEY";
+const REDUNDANT_WILDCARD_KEY: &str = "REDUNDANT_KEY_DUE_TO_WILDCARD_IN_CONDITION";
+
+/// The issue codes the ARN-field checks report, beside `INVALID_ARN`.
+const INVALID_ARN_PREFIX: &str = "INVALID_ARN_PREFIX";
+const MISSING_ARN_ACCOUNT: &str = "MISSING_ARN_ACCOUNT";
+
+/// The DynamoDB codes these tables add to the ones the table above covers.
+const INVALID_RETURN_CONSUMED_CAPACITY: &str = "DYNAMODB_INVALID_RETURN_CONSUMED_CAPACITY";
+const SCAN_BYPASSES_LEADING_KEYS: &str = "DYNAMODB_SCAN_BYPASSES_LEADING_KEYS";
+
+/// Every finding a reply carries, as `(findingType, issueCode)` in the order reported.
+fn typed_findings(reply: &Reply) -> Vec<(String, String)> {
+    reply
+        .findings()
+        .iter()
+        .map(|finding| {
+            (
+                string(finding, "findingType"),
+                string(finding, "issueCode"),
+            )
+        })
+        .collect()
+}
+
+/// `expected` as the reported findings are read back.
+fn expected_findings(expected: &[(&str, &str)]) -> Vec<(String, String)> {
+    expected
+        .iter()
+        .map(|(finding_type, issue_code)| {
+            ((*finding_type).to_string(), (*issue_code).to_string())
+        })
+        .collect()
+}
+
+/// One row of a whole-report table.
+#[derive(Debug)]
+struct ReportRow {
+    case: &'static str,
+    policy_type: &'static str,
+    document: &'static str,
+    /// `(findingType, issueCode)` for every finding the checks must report, in order.
+    expected: &'static [(&'static str, &'static str)],
+}
+
+/// Validate every row and compare the WHOLE report with what the row expects.
+async fn check_rows(emulator: &Emulator, rows: &[ReportRow]) {
+    for row in rows {
+        let reply = validate(emulator, row.document, row.policy_type).await;
+        assert_eq!(
+            reply.status,
+            200,
+            "case {:?}: expected HTTP 200, got {} ({})",
+            row.case,
+            reply.status,
+            reply.code()
+        );
+        let reported = typed_findings(&reply);
+        assert_eq!(
+            reported,
+            expected_findings(row.expected),
+            "case {:?}: expected the report {:?}, got {reported:?}",
+            row.case,
+            row.expected
+        );
+    }
+}
+
+/// The condition block read against the statement around it: what the effect, the services
+/// the actions name, the principal type and the operator make of one clause.
+const CONDITION_ROWS: &[ReportRow] = &[
+    // --- a Deny conditioned on a resource tag, over actions that carry no value for it --
+    ReportRow {
+        // The recorded case: DynamoDB authorizes on its own condition keys, so a request to
+        // one of its actions carries no resource tag and the Deny denies none of them.
+        case: "a tag-conditioned Deny on every DynamoDB action",
+        policy_type: IDENTITY,
+        document: r#"{"Version":"2012-10-17","Statement":[{"Effect":"Deny","Action":"dynamodb:*","Resource":"*","Condition":{"StringEquals":{"aws:ResourceTag/owner":"team-a"}}}]}"#,
+        expected: &[(SECURITY_WARNING, DENY_WITH_UNSUPPORTED_TAG)],
+    },
+    ReportRow {
+        // The same rule for another service of the catalog, which the report did not cite:
+        // IAM authorizes on `iam:ResourceTag`, not on the global key.
+        case: "a tag-conditioned Deny on IAM actions",
+        policy_type: IDENTITY,
+        document: r#"{"Version":"2012-10-17","Statement":[{"Effect":"Deny","Action":["iam:DeleteRole","iam:TagRole"],"Resource":"*","Condition":{"StringEquals":{"aws:ResourceTag/env":"prod"}}}]}"#,
+        expected: &[(SECURITY_WARNING, DENY_WITH_UNSUPPORTED_TAG)],
+    },
+    ReportRow {
+        // The remediation the finding recommends: the actions are denied by a statement
+        // without the condition key, so the conditioned statement leaves nothing undenied.
+        case: "a tag-conditioned Deny beside an unconditioned Deny of the same service",
+        policy_type: IDENTITY,
+        document: r#"{"Version":"2012-10-17","Statement":[{"Effect":"Deny","Action":"dynamodb:ListTables","Resource":"*"},{"Effect":"Deny","Action":"dynamodb:*","Resource":"*","Condition":{"StringEquals":{"aws:ResourceTag/owner":"team-a"}}}]}"#,
+        expected: &[],
+    },
+    ReportRow {
+        // The unconditioned Deny names another service, so the DynamoDB actions of the
+        // conditioned statement are still denied by nothing.
+        case: "a tag-conditioned Deny beside an unconditioned Deny of another service",
+        policy_type: IDENTITY,
+        document: r#"{"Version":"2012-10-17","Statement":[{"Effect":"Deny","Action":"s3:GetObject","Resource":"*"},{"Effect":"Deny","Action":"dynamodb:*","Resource":"*","Condition":{"StringEquals":{"aws:ResourceTag/owner":"team-a"}}}]}"#,
+        expected: &[(SECURITY_WARNING, DENY_WITH_UNSUPPORTED_TAG)],
+    },
+    ReportRow {
+        case: "a tag-conditioned Deny on a service the catalog does not name",
+        policy_type: IDENTITY,
+        document: r#"{"Version":"2012-10-17","Statement":[{"Effect":"Deny","Action":"s3:GetObject","Resource":"*","Condition":{"StringEquals":{"aws:ResourceTag/env":"prod"}}}]}"#,
+        expected: &[],
+    },
+    ReportRow {
+        // The full wildcard reaches every service, so it singles out no prefix for the
+        // finding to name.
+        case: "a tag-conditioned Deny on every action of every service",
+        policy_type: IDENTITY,
+        document: r#"{"Version":"2012-10-17","Statement":[{"Effect":"Deny","Action":"*","Resource":"*","Condition":{"StringEquals":{"aws:ResourceTag/env":"prod"}}}]}"#,
+        expected: &[],
+    },
+    ReportRow {
+        // The same condition on a GRANT admits nothing rather than denying nothing, which
+        // is the safe direction and draws no finding.
+        case: "a tag-conditioned Allow on every DynamoDB action",
+        policy_type: IDENTITY,
+        document: r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"dynamodb:*","Resource":"*","Condition":{"StringEquals":{"aws:ResourceTag/owner":"team-a"}}}]}"#,
+        expected: &[],
+    },
+    // --- a resource policy granting to a service principal --------------------------
+    ReportRow {
+        case: "a table policy granting a service principal",
+        policy_type: RESOURCE,
+        document: r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"Service":"lambda.amazonaws.com"},"Action":"dynamodb:GetItem","Resource":"arn:aws:dynamodb:us-east-1:123456789012:table/catalog"}]}"#,
+        expected: &[(SECURITY_WARNING, RESTRICT_SERVICE_PRINCIPAL)],
+    },
+    ReportRow {
+        // The recorded case: the only guard is a header the caller writes, so the grant is
+        // unscoped AND guarded by nothing.
+        case: "a service-principal grant scoped by a forgeable header",
+        policy_type: RESOURCE,
+        document: r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"Service":"lambda.amazonaws.com"},"Action":"dynamodb:GetItem","Resource":"arn:aws:dynamodb:us-east-1:123456789012:table/catalog","Condition":{"StringEquals":{"aws:Referer":"https://example.test/"}}}]}"#,
+        expected: &[
+            (SECURITY_WARNING, RESTRICT_SERVICE_PRINCIPAL),
+            (SECURITY_WARNING, UNTRUSTWORTHY_CONDITION_KEY),
+        ],
+    },
+    ReportRow {
+        case: "a service-principal grant scoped by the calling account",
+        policy_type: RESOURCE,
+        document: r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"Service":"lambda.amazonaws.com"},"Action":"dynamodb:GetItem","Resource":"arn:aws:dynamodb:us-east-1:123456789012:table/catalog","Condition":{"StringEquals":{"aws:SourceAccount":"123456789012"}}}]}"#,
+        expected: &[],
+    },
+    ReportRow {
+        case: "a service-principal grant scoped by the calling resource",
+        policy_type: RESOURCE,
+        document: r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"Service":"lambda.amazonaws.com"},"Action":"dynamodb:GetItem","Resource":"arn:aws:dynamodb:us-east-1:123456789012:table/catalog","Condition":{"ArnLike":{"aws:SourceArn":"arn:aws:lambda:us-east-1:123456789012:function:loader"}}}]}"#,
+        expected: &[],
+    },
+    ReportRow {
+        // The forgeable-key check is about the key, not about the principal type: another
+        // key of the same class, on an account principal, is the same finding.
+        case: "an account principal guarded by the caller's user agent",
+        policy_type: RESOURCE,
+        document: r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"AWS":"arn:aws:iam::123456789012:root"},"Action":"dynamodb:GetItem","Resource":"arn:aws:dynamodb:us-east-1:123456789012:table/catalog","Condition":{"StringEquals":{"aws:UserAgent":"loader/1.0"}}}]}"#,
+        expected: &[(SECURITY_WARNING, UNTRUSTWORTHY_CONDITION_KEY)],
+    },
+    ReportRow {
+        case: "a Deny guarded by a forgeable header",
+        policy_type: RESOURCE,
+        document: r#"{"Version":"2012-10-17","Statement":[{"Effect":"Deny","Principal":{"AWS":"arn:aws:iam::123456789012:root"},"Action":"dynamodb:GetItem","Resource":"arn:aws:dynamodb:us-east-1:123456789012:table/catalog","Condition":{"StringEquals":{"aws:Referer":"https://example.test/"}}}]}"#,
+        expected: &[],
+    },
+    // --- a clause whose pattern matches everything ----------------------------------
+    ReportRow {
+        // The recorded case: the lone wildcard matches every partition key, so the clause
+        // is met by every request.
+        case: "a leading-keys pattern that matches every partition",
+        policy_type: IDENTITY,
+        document: r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"dynamodb:Query","Resource":"arn:aws:dynamodb:us-east-1:123456789012:table/catalog","Condition":{"ForAllValues:StringLike":{"dynamodb:LeadingKeys":["*"]}}}]}"#,
+        expected: &[(SUGGESTION, REDUNDANT_WILDCARD_KEY)],
+    },
+    ReportRow {
+        case: "a leading-keys pattern that matches one tenant",
+        policy_type: IDENTITY,
+        document: r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"dynamodb:Query","Resource":"arn:aws:dynamodb:us-east-1:123456789012:table/catalog","Condition":{"ForAllValues:StringLike":{"dynamodb:LeadingKeys":["north#*"]}}}]}"#,
+        expected: &[],
+    },
+    ReportRow {
+        // The same rule for another key under another operator: the check is about the
+        // pattern, not about which key carries it.
+        case: "a source ARN pattern that matches every source",
+        policy_type: IDENTITY,
+        document: r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"dynamodb:Query","Resource":"arn:aws:dynamodb:us-east-1:123456789012:table/catalog","Condition":{"ArnLike":{"aws:SourceArn":"*"}}}]}"#,
+        expected: &[(SUGGESTION, REDUNDANT_WILDCARD_KEY)],
+    },
+    ReportRow {
+        // An equality names the literal text, wildcards included, so it is met only by a
+        // request whose value IS an asterisk.
+        case: "an equality against the literal asterisk",
+        policy_type: IDENTITY,
+        document: r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"dynamodb:Query","Resource":"arn:aws:dynamodb:us-east-1:123456789012:table/catalog","Condition":{"StringEquals":{"dynamodb:LeadingKeys":"*"}}}]}"#,
+        expected: &[],
+    },
+    ReportRow {
+        // The negated spelling is met by NO request, which is the opposite defect and not
+        // this check.
+        case: "a negated pattern against every value",
+        policy_type: IDENTITY,
+        document: r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"dynamodb:Query","Resource":"arn:aws:dynamodb:us-east-1:123456789012:table/catalog","Condition":{"ForAnyValue:StringNotLike":{"dynamodb:LeadingKeys":["*"]}}}]}"#,
+        expected: &[],
+    },
+];
+
+/// Each condition clause is read against the effect, the actions and the principal of the
+/// statement it is written in, and nothing is reported where the rule says nothing.
+#[tokio::test]
+async fn the_condition_checks_read_each_clause_against_its_statement() {
+    let emulator = Emulator::new();
+    check_rows(&emulator, CONDITION_ROWS).await;
+}
+
+/// The unsupported-tag finding names the tag key the statement tested and the service
+/// prefixes whose actions it names — both read off the document, so neither is a literal
+/// the check carries.
+#[tokio::test]
+async fn the_deny_tag_finding_names_the_tag_key_and_the_service_prefixes() {
+    let emulator = Emulator::new();
+    // (case, the tag key the document tests, the prefix its actions name)
+    let cases = [
+        ("every DynamoDB action", "owner", "dynamodb"),
+        ("two IAM actions", "env", "iam"),
+    ];
+    for (case, tag, prefix) in cases {
+        let document = format!(
+            r#"{{"Version":"2012-10-17","Statement":[{{"Effect":"Deny","Action":"{prefix}:*","Resource":"*","Condition":{{"StringEquals":{{"aws:ResourceTag/{tag}":"team-a"}}}}}}]}}"#
+        );
+        let reply = validate(&emulator, &document, IDENTITY).await;
+        let expected = format!(
+            "Using the effect Deny with the condition key aws:ResourceTag/{tag} and actions \
+             for services with the following prefixes can be overly permissive: {prefix}. The \
+             actions for the listed services are not denied by this statement. We recommend \
+             that you move these actions to a different statement without this condition key."
+        );
+        let reported = details_of(&reply, DENY_WITH_UNSUPPORTED_TAG, case);
+        assert_eq!(
+            reported, expected,
+            "case {case:?}: expected the finding to report {expected:?}, got {reported:?}"
+        );
+    }
+}
+
+/// The redundant-key finding names the key and the comparison the clause was written
+/// under, read over several clauses so neither is a literal the check carries.
+#[tokio::test]
+async fn the_redundant_key_finding_names_the_key_and_the_operator_it_read() {
+    let emulator = Emulator::new();
+    // (case, the operator the clause is written under, the comparison it performs, the key)
+    let cases = [
+        (
+            "a qualified pattern on the leading keys",
+            "ForAllValues:StringLike",
+            "StringLike",
+            "dynamodb:LeadingKeys",
+        ),
+        (
+            "an ARN pattern on the source",
+            "ArnLike",
+            "ArnLike",
+            "aws:SourceArn",
+        ),
+    ];
+    for (case, operator, comparison, condition_key) in cases {
+        let document = format!(
+            r#"{{"Version":"2012-10-17","Statement":[{{"Effect":"Allow","Action":"dynamodb:Query","Resource":"{DYNAMODB_TABLE}","Condition":{{"{operator}":{{"{condition_key}":["*"]}}}}}}]}}"#
+        );
+        let reply = validate(&emulator, &document, IDENTITY).await;
+        let expected = format!(
+            "The key {condition_key} in the condition block of {comparison} is redundant \
+             because it is always matched. Remove this key to simplify the condition."
+        );
+        let reported = details_of(&reply, REDUNDANT_WILDCARD_KEY, case);
+        assert_eq!(
+            reported, expected,
+            "case {case:?}: expected the finding to report {expected:?}, got {reported:?}"
+        );
+    }
+}
+
+/// The resource check reports WHICH field of an ARN is wrong: the missing prefix, the
+/// missing account id of a service that owns its resources per account, or a value that is
+/// no ARN at all.
+#[tokio::test]
+async fn the_resource_check_names_the_arn_field_that_is_wrong() {
+    let emulator = Emulator::new();
+    // (case, the `Resource` entry, the issue code it must be reported under)
+    let cases = [
+        (
+            "a table in an account",
+            "arn:aws:dynamodb:us-west-2:123456789012:table/orders",
+            None,
+        ),
+        (
+            // The recorded case: nothing owns the table the grant names.
+            "a table with an empty account field",
+            "arn:aws:dynamodb:us-west-2::table/orders",
+            Some(MISSING_ARN_ACCOUNT),
+        ),
+        (
+            // The same rule for a service the report did not cite.
+            "a queue with an empty account field",
+            "arn:aws:sqs:us-east-1::orders",
+            Some(MISSING_ARN_ACCOUNT),
+        ),
+        (
+            // S3 names a bucket without an account, so an empty field is the format.
+            "a bucket, whose ARNs carry no account",
+            "arn:aws:s3:::reports/*",
+            None,
+        ),
+        (
+            "an API stage, whose ARNs carry no account",
+            "arn:aws:apigateway:us-east-1::/restapis/abc123/stages/live",
+            None,
+        ),
+        (
+            // A wildcard service names services on both sides of the catalog.
+            "a wildcard service with an empty account field",
+            "arn:aws:*:us-east-1::thing",
+            None,
+        ),
+        (
+            // The recorded case: every field is an ARN's but the prefix.
+            "an ARN whose prefix is misspelled",
+            "arnx:aws:dynamodb:us-west-2:123456789012:table/orders",
+            Some(INVALID_ARN_PREFIX),
+        ),
+        (
+            "an ARN whose prefix is in the wrong case",
+            "ARN:aws:dynamodb:us-west-2:123456789012:table/orders",
+            Some(INVALID_ARN_PREFIX),
+        ),
+        (
+            // Fixing the prefix would still leave it unparseable, so the prefix is not the
+            // one thing to fix.
+            "a misspelled prefix on an ARN whose account is not an account",
+            "arnx:aws:dynamodb:us-west-2:my-account:table/orders",
+            Some("INVALID_ARN"),
+        ),
+        ("a bare name", "orders", Some("INVALID_ARN")),
+        (
+            "an ARN with no resource",
+            "arn:aws:dynamodb:us-west-2:123456789012:",
+            Some("INVALID_ARN"),
+        ),
+        ("the full wildcard", "*", None),
+    ];
+    for (case, resource, issue_code) in cases {
+        let document = format!(
+            r#"{{"Version":"2012-10-17","Statement":[{{"Effect":"Allow","Action":"dynamodb:PutItem","Resource":"{resource}"}}]}}"#
+        );
+        let reply = validate(&emulator, &document, IDENTITY).await;
+        let expected: Vec<(String, String)> = issue_code
+            .map(|issue_code| vec![(ERROR.to_string(), issue_code.to_string())])
+            .unwrap_or_default();
+        let reported = typed_findings(&reply);
+        assert_eq!(
+            reported, expected,
+            "case {case:?} ({resource}): expected the report {expected:?}, got {reported:?}"
+        );
+        // The two field-specific findings tell the author which field to change, with the
+        // resource the ARN names taken from the ARN itself.
+        if issue_code == Some(MISSING_ARN_ACCOUNT) {
+            let named = resource
+                .splitn(6, ':')
+                .last()
+                .unwrap_or_else(|| panic!("case {case:?}: the ARN has a resource field"));
+            let expected = format!(
+                "The resource {named} in the arn is missing an account id. Please provide a 12 \
+                 digit account id."
+            );
+            let reported = details_of(&reply, MISSING_ARN_ACCOUNT, case);
+            assert_eq!(
+                reported, expected,
+                "case {case:?}: expected the finding to report {expected:?}, got {reported:?}"
+            );
+        }
+        if issue_code == Some(INVALID_ARN_PREFIX) {
+            let expected = "Add the required prefix (arn) to the resource ARN.";
+            let reported = details_of(&reply, INVALID_ARN_PREFIX, case);
+            assert_eq!(
+                reported, expected,
+                "case {case:?}: expected the finding to report {expected:?}, got {reported:?}"
+            );
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
 // The checks over the data type a condition OPERATOR requires of its values.
 //
 // The rule these rows span: IAM's condition operators are typed, so a value the
@@ -2323,6 +2731,127 @@ async fn a_condition_value_of_the_wrong_type_is_reported_for_its_operator() {
                 string(finding, "findingType")
             );
         }
+    }
+}
+
+/// The DynamoDB keys whose value set the service defines, and the action a leading-keys
+/// condition does not bound: one table over the effect, the action and the value.
+const DYNAMODB_KEY_ROWS: &[ReportRow] = &[
+    ReportRow {
+        // The recorded case: the condition key takes only the two values, so the per-index
+        // detail the API member also accepts matches no request here.
+        case: "a per-index capacity condition",
+        policy_type: IDENTITY,
+        document: r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"dynamodb:GetItem","Resource":"arn:aws:dynamodb:us-east-1:123456789012:table/catalog","Condition":{"StringEquals":{"dynamodb:ReturnConsumedCapacity":"INDEXES"}}}]}"#,
+        expected: &[(ERROR, INVALID_RETURN_CONSUMED_CAPACITY)],
+    },
+    ReportRow {
+        case: "a total capacity condition",
+        policy_type: IDENTITY,
+        document: r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"dynamodb:GetItem","Resource":"arn:aws:dynamodb:us-east-1:123456789012:table/catalog","Condition":{"StringEquals":{"dynamodb:ReturnConsumedCapacity":"TOTAL"}}}]}"#,
+        expected: &[],
+    },
+    ReportRow {
+        case: "a capacity condition asking for no report",
+        policy_type: IDENTITY,
+        document: r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"dynamodb:GetItem","Resource":"arn:aws:dynamodb:us-east-1:123456789012:table/catalog","Condition":{"StringEquals":{"dynamodb:ReturnConsumedCapacity":"NONE"}}}]}"#,
+        expected: &[],
+    },
+    ReportRow {
+        // A pattern that one of the values matches admits a request, so there is nothing
+        // dead about it.
+        case: "a capacity pattern that matches a value the key holds",
+        policy_type: IDENTITY,
+        document: r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"dynamodb:GetItem","Resource":"arn:aws:dynamodb:us-east-1:123456789012:table/catalog","Condition":{"StringLike":{"dynamodb:ReturnConsumedCapacity":"TOT*"}}}]}"#,
+        expected: &[],
+    },
+    ReportRow {
+        case: "a capacity list holding one value the key cannot hold",
+        policy_type: IDENTITY,
+        document: r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"dynamodb:GetItem","Resource":"arn:aws:dynamodb:us-east-1:123456789012:table/catalog","Condition":{"StringEquals":{"dynamodb:ReturnConsumedCapacity":["TOTAL","INDEXES"]}}}]}"#,
+        expected: &[(ERROR, INVALID_RETURN_CONSUMED_CAPACITY)],
+    },
+    ReportRow {
+        // The recorded case: the scan beside the condition reads every partition the
+        // condition was written to keep out.
+        case: "a Query and Scan grant under a leading-keys condition",
+        policy_type: IDENTITY,
+        document: r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["dynamodb:Query","dynamodb:Scan"],"Resource":"arn:aws:dynamodb:us-east-1:123456789012:table/catalog","Condition":{"ForAllValues:StringEquals":{"dynamodb:LeadingKeys":["tenant-1"]}}}]}"#,
+        expected: &[(WARNING, SCAN_BYPASSES_LEADING_KEYS)],
+    },
+    ReportRow {
+        // The recorded twin: a query addresses the partition it names, so the condition
+        // bounds it.
+        case: "a Query-only grant under a leading-keys condition",
+        policy_type: IDENTITY,
+        document: r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["dynamodb:Query"],"Resource":"arn:aws:dynamodb:us-east-1:123456789012:table/catalog","Condition":{"ForAllValues:StringEquals":{"dynamodb:LeadingKeys":["tenant-1"]}}}]}"#,
+        expected: &[],
+    },
+    ReportRow {
+        // A wildcard action names the scan too.
+        case: "a grant of every DynamoDB action under a leading-keys condition",
+        policy_type: IDENTITY,
+        document: r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"dynamodb:*","Resource":"arn:aws:dynamodb:us-east-1:123456789012:table/catalog","Condition":{"ForAllValues:StringEquals":{"dynamodb:LeadingKeys":["tenant-1"]}}}]}"#,
+        expected: &[(WARNING, SCAN_BYPASSES_LEADING_KEYS)],
+    },
+    ReportRow {
+        case: "a denied Scan under a leading-keys condition",
+        policy_type: IDENTITY,
+        document: r#"{"Version":"2012-10-17","Statement":[{"Effect":"Deny","Action":["dynamodb:Query","dynamodb:Scan"],"Resource":"arn:aws:dynamodb:us-east-1:123456789012:table/catalog","Condition":{"ForAllValues:StringEquals":{"dynamodb:LeadingKeys":["tenant-1"]}}}]}"#,
+        expected: &[],
+    },
+    ReportRow {
+        // The clause lists nothing but the wildcard, so it bounds no partition and the
+        // scan reaches nothing the rest of the statement did not already allow.
+        case: "a Scan grant whose leading keys are not bounded",
+        policy_type: IDENTITY,
+        document: r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"dynamodb:Scan","Resource":"arn:aws:dynamodb:us-east-1:123456789012:table/catalog","Condition":{"ForAllValues:StringEquals":{"dynamodb:LeadingKeys":["*"]}}}]}"#,
+        expected: &[],
+    },
+];
+
+/// The capacity key is read against the values DynamoDB defines for it, and a leading-keys
+/// restriction is read against the actions whose request carries no leading keys.
+#[tokio::test]
+async fn the_dynamodb_capacity_and_leading_key_checks_read_each_key_against_the_action() {
+    let emulator = Emulator::new();
+    check_rows(&emulator, DYNAMODB_KEY_ROWS).await;
+}
+
+/// What those two findings TELL the author: the capacity finding names the value it read
+/// and the two values the key holds, and the scan finding names the action and the key
+/// whose condition does not bound it.
+#[tokio::test]
+async fn the_dynamodb_capacity_and_scan_findings_name_what_they_read() {
+    let emulator = Emulator::new();
+    for value in ["INDEXES", "indexes", "ALL"] {
+        let case = format!("a capacity condition of {value}");
+        let document = format!(
+            r#"{{"Version":"2012-10-17","Statement":[{{"Effect":"Allow","Action":"dynamodb:GetItem","Resource":"{DYNAMODB_TABLE}","Condition":{{"StringEquals":{{"dynamodb:ReturnConsumedCapacity":"{value}"}}}}}}]}}"#
+        );
+        let reply = validate(&emulator, &document, IDENTITY).await;
+        let expected = format!(
+            "The value for dynamodb:ReturnConsumedCapacity is not valid. Update {value} to \
+             either TOTAL or NONE."
+        );
+        let reported = details_of(&reply, INVALID_RETURN_CONSUMED_CAPACITY, &case);
+        assert_eq!(
+            reported, expected,
+            "case {case:?}: expected the finding to report {expected:?}, got {reported:?}"
+        );
+    }
+
+    let document = format!(
+        r#"{{"Version":"2012-10-17","Statement":[{{"Effect":"Allow","Action":["dynamodb:Query","dynamodb:Scan"],"Resource":"{DYNAMODB_TABLE}","Condition":{{"ForAllValues:StringEquals":{{"dynamodb:LeadingKeys":["tenant-1"]}}}}}}]}}"#
+    );
+    let reply = validate(&emulator, &document, IDENTITY).await;
+    let case = "a Query and Scan grant under a leading-keys condition";
+    let reported = details_of(&reply, SCAN_BYPASSES_LEADING_KEYS, case);
+    for named in ["dynamodb:Scan", "dynamodb:LeadingKeys"] {
+        assert!(
+            reported.contains(named),
+            "case {case:?}: expected the finding to name {named:?}, got {reported:?}"
+        );
     }
 }
 

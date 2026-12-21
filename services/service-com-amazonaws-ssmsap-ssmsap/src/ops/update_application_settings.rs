@@ -212,7 +212,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // (`crate::state::arn_names_a_database`, which is also the resolution
         // `crate::state::StoredApplication::databases` derives a connection through and
         // which the resource-permission calls ask through
-        // `crate::state::RegionState::holds_database`). An ARN naming anything else — a
+        // `crate::state::RegionState::permission_target`). An ARN naming anything else — a
         // registered application, a component of one, a resource of another Region — names
         // no database for the application to connect to, so it is an input to correct
         // rather than a connection: were it stored, the application would derive nothing

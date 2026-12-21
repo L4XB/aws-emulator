@@ -3224,6 +3224,19 @@ enum RanOutOfInput {
 /// operation it was passed to.
 fn session_policy_error(policy: &str, ran_out: RanOutOfInput) -> Option<String> {
     match serde_json::from_str::<serde_json::Value>(policy) {
+        // A document that declares NONE of the policy language's own elements carries no
+        // policy: a policy document is read as the elements that language defines ("AWS JSON
+        // policy elements", the tree's `::service_common::iam_policy::POLICY_ELEMENTS`), so an
+        // object writing none of them — an object with nothing in it, and one whose keys the
+        // language does not define — states neither a version nor the statement that element
+        // set requires. The parse reached no element to point at, so the refusal is the
+        // PARSE-stage sentence of this class over the position the parse reports — the
+        // unlocatable pair, since there is nothing in the document's text to locate
+        // ([`policy_syntax_error_at`]).
+        Ok(value) if declares_no_policy_element(&value) => Some(policy_syntax_error_at(
+            UNLOCATED_POLICY_LINE,
+            UNLOCATED_POLICY_COLUMN,
+        )),
         // A document that IS a JSON object is read against the policy LANGUAGE next: an
         // inline session policy is "a JSON policy document", and "the `Effect` element is
         // required and specifies whether the statement results in an allow or an explicit
@@ -3252,6 +3265,48 @@ fn session_policy_error(policy: &str, ran_out: RanOutOfInput) -> Option<String> 
         Err(parse) => Some(policy_parse_message(policy, &parse)),
     }
 }
+
+/// Whether `value` is a JSON OBJECT that writes none of the elements the policy language
+/// defines.
+///
+/// The element names are the tree's one list of them
+/// ([`::service_common::iam_policy::POLICY_ELEMENTS`] — `Version`, `Id` and `Statement`), so
+/// this service and every other agree on what a policy document is made of. A value that is no
+/// object at all is NOT this class: its own clause names the JSON type it carries.
+fn declares_no_policy_element(value: &serde_json::Value) -> bool {
+    value.as_object().is_some_and(|members| {
+        !::service_common::iam_policy::POLICY_ELEMENTS
+            .iter()
+            .any(|element| members.contains_key(*element))
+    })
+}
+
+/// How the policy parser words a refusal raised at the PARSE stage — before the document has
+/// been read as a policy at all: the fixed sentence of that class over the POSITION in the
+/// submitted document the parse reports, which is its only variable part.
+///
+/// It names nothing else of the document — no element, no key and no value — because at this
+/// stage the parser has read none: what it has is a position. That is what tells this refusal
+/// apart from the ones that DID read the document and report what they found in it (the
+/// undefined-effect clause below, the JSON type of a document that is not an object).
+///
+/// The same sentence IAM states for a trust policy whose principal element the parser stops
+/// on
+/// ([`::service_com_amazonaws_iam_awsidentitymanagementv20100508::state::policy_syntax_error_at`]),
+/// which is the same policy parser reporting the same stage: the two differ only in which
+/// position they report.
+#[must_use]
+pub fn policy_syntax_error_at(line: i64, column: i64) -> String {
+    format!("Syntax error at position ({line},{column})")
+}
+
+/// The line the parser reports for a fault it cannot locate in the document's text, and
+/// [`UNLOCATED_POLICY_COLUMN`] the column: a position no document has, which is how the
+/// parser states that it reached nothing to point at.
+pub const UNLOCATED_POLICY_LINE: i64 = -1;
+
+/// See [`UNLOCATED_POLICY_LINE`].
+pub const UNLOCATED_POLICY_COLUMN: i64 = -1;
 
 /// How AWS opens the refusal of a statement whose `Effect` names neither decision the policy
 /// language defines: the clause, followed by the effect the statement stated.

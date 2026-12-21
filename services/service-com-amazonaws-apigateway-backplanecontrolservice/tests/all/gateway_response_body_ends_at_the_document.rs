@@ -4,16 +4,16 @@
 //! TEMPLATES an api renders it from.
 //!
 //! RULE under test: **the body a deployed REST stage serves for a refusal it rendered ITSELF
-//! is that document terminated by exactly one LF, whatever the request that earned the refusal
-//! looked like, while a body an api's own template rendered is sent as written — a template
-//! whose own text ends in a line terminator keeps it and no other, because the serializer
-//! neither appends one to a developer's template nor strips one — and the `content-length` the
-//! answer announces is that body's own byte length.**
+//! ends at that document — the endpoint appends no byte of its own to it, whatever the request
+//! that earned the refusal looked like — and so does a body an api's own template rendered,
+//! which is sent as written: a template whose own text ends in a line terminator keeps it and
+//! no other, because the serializer neither appends one to a developer's template nor strips
+//! one — and the `content-length` the answer announces is that body's own byte length.**
 //!
 //! Why it matters: API Gateway publishes these payloads as the text a caller may customise and
 //! assert on, so a client that byte-compares, hashes or length-checks a refusal — and the
 //! stage's own access log, whose `$context.responseLength` is that body's byte count — reads a
-//! byte less than AWS sent for every terminator dropped.
+//! byte more than AWS sent for every byte appended past the document.
 //!
 //! The sibling `default_gateway_response_body_terminator` suite spans the refusal CLASSES of
 //! one stage and what the api declares for a response type; the rows here span the two
@@ -45,8 +45,8 @@ const REFUSED_TYPE: &str = "MISSING_AUTHENTICATION_TOKEN";
 const REFUSED_CLASS: &str = "MissingAuthenticationTokenException";
 
 /// The default body of that response type, as its own template renders it: the compact
-/// document, terminated by its one LF.
-const REFUSED_BODY: &str = "{\"message\":\"Missing Authentication Token\"}\n";
+/// document, which is the whole body.
+const REFUSED_BODY: &str = "{\"message\":\"Missing Authentication Token\"}";
 
 /// An api with one `MOCK` `GET` route under its root, released to [`STAGE`].
 async fn deployed_api(gateway: &Gateway, name: &str) -> (String, String) {
@@ -93,11 +93,11 @@ fn assert_framed(case: &str, answered: &Invoked, status: u16, expected: &str) {
     );
 }
 
-/// RULE: a refusal's default body is the rendered document terminated by exactly one LF —
-/// nothing more follows it — whatever about the request earned the refusal, and the answer
-/// announces exactly those bytes.
+/// RULE: a refusal's default body is the rendered document and nothing more — no byte follows
+/// it — whatever about the request earned the refusal, and the answer announces exactly those
+/// bytes.
 #[tokio::test]
-async fn a_refusal_is_terminated_at_one_line_feed_whatever_earned_it() {
+async fn a_refusal_ends_at_its_document_whatever_earned_it() {
     let gateway = Gateway::new();
     let (api, _root) = deployed_api(&gateway, "gateway-response-request-shapes").await;
     deploy(&gateway, &api, STAGE).await;
@@ -129,12 +129,12 @@ async fn a_refusal_is_terminated_at_one_line_feed_whatever_earned_it() {
     for (case, verb, path) in rows {
         let answered = invoke(&gateway, &api, verb, path, &[]).await;
         assert_framed(case, &answered, 403, REFUSED_BODY);
-        // ONE terminator and no more: a second line terminator, a space or a carriage return
-        // would be whitespace this endpoint never sends.
+        // The document and no more: a line feed, a space or a carriage return would be
+        // whitespace this endpoint never sends.
         assert_eq!(
             &answered.body[answered.body.trim_end().len()..],
-            "\n",
-            "case {case:?}: expected the document and one line feed, got {:?}",
+            "",
+            "case {case:?}: expected the document and nothing after it, got {:?}",
             answered.body
         );
         assert_eq!(

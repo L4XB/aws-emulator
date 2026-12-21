@@ -210,7 +210,7 @@ async fn list_addons(router: &MultiServiceRouter, cluster: &str) -> Vec<String> 
 /// the transitional span rather than racing it: whichever move the record is owed —
 /// the end of its install or update (`active_at`), or the end of its removal
 /// (`removed_at`) — falls due at `due` instead.
-fn hold_addon_move(
+pub(crate) fn hold_addon_move(
     engine: &Arc<engine::InMemoryEngine>,
     cluster: &str,
     addon: &str,

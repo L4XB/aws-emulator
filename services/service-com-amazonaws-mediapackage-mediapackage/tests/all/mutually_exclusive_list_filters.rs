@@ -271,8 +271,8 @@ async fn specifying_both_filters_is_refused_and_reports_nothing() {
             "case {case:?}: the refusal must state the exclusion, got {refusal:?}"
         );
         let reason = refusal
-            // The entry is the list of reasons for the member: its first (and only) one.
-            .pointer(&format!("/errors/{}/0", state::INCLUDE_STATUS_QUERY))
+            // The validator reports the one requirement the member failed as its own reason.
+            .pointer(&format!("/errors/{}", state::INCLUDE_STATUS_QUERY))
             .and_then(Value::as_str);
         assert!(
             reason.is_some_and(|reason| reason.contains(state::INCLUDE_CHANNEL_ID_MEMBER)),

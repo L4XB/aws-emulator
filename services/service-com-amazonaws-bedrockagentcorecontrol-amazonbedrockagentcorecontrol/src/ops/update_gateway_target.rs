@@ -274,8 +274,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // The judgement `CreateGatewayTarget` makes of a connector-backed
             // configuration, for the same reason: this call writes the target's whole
             // configuration, so an entry naming an operation the connector does not
-            // provide is refused here rather than written over a working one.
-            if let Some(refusal) = crate::service::mcp::unprovided_operation_refusal(
+            // provide, or naming the operation another entry already configures, is
+            // refused here rather than written over a working one.
+            if let Some(refusal) = crate::service::mcp::connector_configuration_refusal(
                 &input.target_configuration,
             ) {
                 return Err(

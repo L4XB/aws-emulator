@@ -252,12 +252,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             settled_status: crate::state::STATUS_READY.to_string(),
             settles_at: now + crate::state::HARNESS_SETTLE_DELAY,
             execution_role_arn: input.execution_role_arn,
-            // Optional on the request: AWS requires only `harnessName` and
-            // `executionRoleArn`, so a harness created without a model holds none and
-            // reports none, rather than being refused for a member the model leaves
-            // optional or served an invented model id. A model the request DID configure
-            // is completed with the defaults the service applies inside it.
-            model: crate::state::effective_model_configuration(input.model),
+            // Optional on the request and `@required` on the resource: a harness created
+            // without a model is stored with the one the service RESOLVES for it — a
+            // Bedrock model configuration naming a model the published Bedrock catalog
+            // really offers in this Region — rather than with a configuration naming no
+            // provider at all. A model the request DID configure is completed with the
+            // defaults the service applies inside it.
+            model: Some(crate::state::created_model_configuration(
+                input.model,
+                &region,
+            )),
             // Each of these is `@required` on the response and optional on the request, so
             // a harness configured without them reports the empty list the caller asked
             // for rather than omitting a member the wire requires — except

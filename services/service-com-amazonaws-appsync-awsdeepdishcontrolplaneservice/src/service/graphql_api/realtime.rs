@@ -552,9 +552,9 @@ async fn served_message(
             // The material the connection carries is judged HERE rather than on the
             // opening handshake: an unauthorized connection is one this endpoint
             // established and then refused, which is what its client observes.
-            let authorized = {
+            let refused_material = {
                 let store = context.state.lock();
-                super::authorized(&store, &context.engine, &context.api_id, connection_auth)
+                super::refused(&store, &context.engine, &context.api_id, connection_auth)
             };
             // A token presented for a connection is decided by the mode that issued it, by
             // the same rule the API's GraphQL endpoint applies to a call
@@ -568,18 +568,26 @@ async fn served_message(
                     None
                 }
             };
-            if !authorized || refused_token.is_some() {
+            if refused_material.is_some() || refused_token.is_some() {
                 // A connect this endpoint turned away on the client's own account is what
                 // `ConnectClientError` counts, and the connection ends with the refusal:
                 // nothing more is served over it.
                 context.metrics.connect_client_error();
                 *closed = true;
-                return vec![connection_error_frame(
-                    event_api::UNAUTHORIZED_ERROR_TYPE,
-                    refused_token
-                        .as_ref()
-                        .map_or(event_api::UNAUTHORIZED_MESSAGE, |refused| refused.message),
-                )];
+                // A credential this emulator will not act on is answered as AWS's
+                // credential-resolution stage words it, and material no provider of the API
+                // could have issued as the API's own refusal
+                // ([`crate::service::presented_material::Unauthorized`]); a token a mode
+                // refused carries the sentence that decision stated.
+                let (error_type, message) = match (&refused_token, refused_material) {
+                    (Some(refused), _) => (event_api::UNAUTHORIZED_ERROR_TYPE, refused.message),
+                    (None, Some(refused)) => (refused.error_type(), refused.message()),
+                    (None, None) => (
+                        event_api::UNAUTHORIZED_ERROR_TYPE,
+                        event_api::UNAUTHORIZED_MESSAGE,
+                    ),
+                };
+                return vec![connection_error_frame(error_type, message)];
             }
             // Idempotent: a second `connection_init` on one connection is acked again and
             // counts no second connection.
@@ -751,12 +759,8 @@ async fn started(
     // under ONE lock, which is released before that resolver runs.
     let root_type = {
         let store = context.state.lock();
-        if !super::authorized(&store, &context.engine, &context.api_id, &auth) {
-            return error_frame(
-                subscription_id,
-                event_api::UNAUTHORIZED_ERROR_TYPE,
-                event_api::UNAUTHORIZED_MESSAGE,
-            );
+        if let Some(refused) = super::refused(&store, &context.engine, &context.api_id, &auth) {
+            return error_frame(subscription_id, refused.error_type(), refused.message());
         }
         // The field has to be one the API's SCHEMA declares as a subscription: a
         // subscription on a field the schema does not declare is a DOCUMENT this API cannot
@@ -999,13 +1003,17 @@ fn error_object(error_type: &str, message: &str) -> Json {
 /// The HTTP status the error `error_type` carries, as this service's model declares it:
 /// `BadRequestException` 400, `UnauthorizedException` 401, `NotFoundException` 404
 /// (`smithy_query(query="shape",shape="BadRequestException,UnauthorizedException,\
-/// NotFoundException")`). Anything else is a failure of this emulator's own, which is the
-/// 500 `InternalFailureException` carries.
+/// NotFoundException")`), beside the `403` AWS answers a credential it could not resolve with
+/// (`crate::service::presented_material::Unauthorized`). Anything else is a failure of this
+/// emulator's own, which is the 500 `InternalFailureException` carries.
 fn error_status(error_type: &str) -> u16 {
     match error_type {
         BAD_REQUEST_ERROR_TYPE => 400,
         event_api::UNAUTHORIZED_ERROR_TYPE => 401,
         NOT_FOUND_ERROR_TYPE => 404,
+        crate::service::presented_material::UNRESOLVED_CREDENTIAL_CLASS => {
+            crate::service::presented_material::Unauthorized::Credential.status()
+        }
         _ => 500,
     }
 }

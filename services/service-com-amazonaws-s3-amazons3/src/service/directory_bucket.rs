@@ -375,21 +375,12 @@ pub fn reads_a_bucket_subresource(operation: &str) -> bool {
 /// body no XML reader can walk (an empty one included) — such a request submits no document for
 /// that refusal to name, and is answered for the feature instead
 /// ([`RefuseUnsupportedOperation::refusal`]).
+///
+/// The reading itself is the crate's one reading of that question
+/// ([`crate::state::document_root_element`]), so this refusal and every other that asks which
+/// container a body claims to be cannot disagree.
 fn submitted_document_element(req: &RtRequest) -> Option<String> {
-    let mut reader = ::quick_xml::Reader::from_reader(req.body().bytes()?);
-    loop {
-        let element = match reader.read_event() {
-            Ok(::quick_xml::events::Event::Start(start)) => {
-                start.local_name().into_inner().to_vec()
-            }
-            Ok(::quick_xml::events::Event::Empty(empty)) => {
-                empty.local_name().into_inner().to_vec()
-            }
-            Ok(::quick_xml::events::Event::Eof) | Err(_) => return None,
-            Ok(_) => continue,
-        };
-        return ::std::string::String::from_utf8(element).ok();
-    }
+    crate::state::document_root_element(req.body().bytes()?)
 }
 
 /// The routing key the refusal of `operation` against a directory bucket is served under, or

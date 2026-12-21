@@ -210,9 +210,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let pull_request = store.pull_request(pull_request_id).ok_or_else(|| {
             EvaluatePullRequestApprovalRulesErrorModeled::PullRequestDoesNotExistException(
                 PullRequestDoesNotExistException {
-                    message: Some(
-                        crate::state::PULL_REQUEST_DOES_NOT_EXIST_MESSAGE.to_string(),
-                    ),
+                    message: Some(crate::state::pull_request_does_not_exist_message(
+                        &input.pull_request_id,
+                    )),
                 },
             )
         })?;
@@ -224,7 +224,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(
                 EvaluatePullRequestApprovalRulesErrorModeled::RevisionNotCurrentException(
                     RevisionNotCurrentException {
-                        message: Some(crate::state::REVISION_NOT_CURRENT_MESSAGE.to_string()),
+                        message: Some(crate::state::revision_not_current_message(
+                            &pull_request.revision_id(),
+                        )),
                     },
                 )
                 .into(),

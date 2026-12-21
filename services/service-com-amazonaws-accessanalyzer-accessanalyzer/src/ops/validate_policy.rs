@@ -25,21 +25,27 @@
 //! resource ARN and a principal, and the security warnings for a grant that reaches
 //! further than its author is likely to have meant (see the issue codes below). Beside
 //! them, [`dynamodb_conditions`] reads a statement's `Condition` against the ACTIONS it
-//! names, for the condition keys DynamoDB defines over an item's attributes: a key tested
-//! against a value it cannot hold, or on an action whose request never carries it, binds
-//! nothing, and an attribute restriction that does not bound what the call hands back
-//! still hands back the whole item. [`condition_types`] reads each condition value against
-//! the data type its OPERATOR requires — a date, a number or a boolean — since a value that
-//! type cannot read is compared to nothing, so the clause binds nothing its author meant.
-//! What these checks deliberately do NOT cover, so that
-//! silence here is not read as a pass:
+//! names, for the condition keys DynamoDB defines: a key tested against a value it cannot
+//! hold, or on an action whose request never carries it, binds nothing, and an attribute
+//! restriction that does not bound what the call hands back still hands back the whole
+//! item. [`condition_checks`] reads the same block for the condition keys every service
+//! shares, against the statement's effect, actions and principals; [`condition_types`]
+//! reads each condition value against the data type its OPERATOR requires — a date, a
+//! number or a boolean — since a value that type cannot read is compared to nothing, so the
+//! clause binds nothing its author meant; and [`arn_fields`] decides which FIELD of a
+//! resource ARN is wrong. What these checks deliberately do NOT cover, so that silence
+//! here is not read as a pass:
 //!
 //! * the catalogs of NAMES. No check validates an action, a condition operator or a
 //!   condition key against the set of services, operators and keys AWS publishes, so a
 //!   typo in a known-shaped name (`StringEqualss`, `aws:Principalrn`, `s3:GetObjekt`) is
 //!   not reported. Those catalogs are not in this service's model and are not invented
 //!   here. The per-service condition-key checks that DO run are the DynamoDB ones above,
-//!   whose keys, value sets and actions that carry them that service's own API declares.
+//!   whose keys, value sets and actions that carry them that service's own API declares;
+//!   the small catalogs the checks beside them carry (the services that do not authorize
+//!   on a resource tag, the services whose ARNs carry no account id, the condition keys
+//!   the caller supplies) each name only the entries they report on, so a service or key
+//!   they do not name draws no finding.
 //! * the resource-type-specific suite. `validatePolicyResourceType` selects no checks:
 //!   it is only validated against `policyType` (the combination the model documents),
 //!   so the per-resource-type checks (`AWS::S3::Bucket` and the rest) do not run.
@@ -147,15 +153,28 @@ use super::types::*;
 #[path = "validate_policy/dynamodb_conditions.rs"]
 mod dynamodb_conditions;
 
+/// The checks that read a statement's `Condition` block against the rest of the statement
+/// — its effect, the actions it names and the principals it grants to. Declared with the
+/// same explicit path as the module above, for the same reason.
+#[path = "validate_policy/condition_checks.rs"]
+mod condition_checks;
+
 /// The checks over the data type a condition operator requires of its values, declared with
 /// an explicit path for the same reason as [`dynamodb_conditions`].
 #[path = "validate_policy/condition_types.rs"]
 mod condition_types;
 
+/// The checks over the FIELDS of a resource ARN: which one of them is wrong decides the
+/// issue code a malformed `Resource` entry is reported under.
+#[path = "validate_policy/arn_fields.rs"]
+mod arn_fields;
+
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 use jsonc_parser::common::Ranged;
+
+use crate::ops::check_no_new_access::policy::Operator;
 
 /// The policy document's AST as the span-preserving parser hands it back. Aliased
 /// rather than imported so the names cannot collide with a modelled shape out of
@@ -296,6 +315,9 @@ const EFFECTS: &[&str] = &["Allow", "Deny"];
 /// The `Effect` that grants, as opposed to `Deny`; the security checks only look at
 /// statements that grant.
 const EFFECT_ALLOW: &str = "Allow";
+
+/// The `Effect` that refuses: the checks about a statement that DENIES read it.
+const EFFECT_DENY: &str = "Deny";
 
 // The `policyType` values, from the model's own `PolicyType` enum
 // (`POLICY_TYPE_VALUES` in `super::types`).
@@ -628,6 +650,34 @@ struct Entry {
     range: JsonRange,
 }
 
+/// One clause of a statement's `Condition` block: a condition KEY tested by one operator
+/// against the values the clause lists.
+///
+/// Built ONCE per statement ([`Linter::condition_clauses`]) and handed to every check that
+/// reads the condition block, so the block is walked once however many checks read it.
+#[derive(Debug)]
+struct Clause<'a> {
+    /// The operator the clause is written under, as the document spells it — the set
+    /// qualifier and the `IfExists` suffix included.
+    operator: &'a str,
+    /// The condition key, as the document spells it. IAM resolves a condition key without
+    /// regard to case, so every comparison against it is case-insensitive.
+    key: &'a str,
+    /// What the clause tests the key against: one value, or an array of them.
+    value: &'a JsonValue<'a>,
+    /// The JSON path that reaches the clause.
+    path: Vec<PathElement>,
+    /// Where the clause is: what a finding about it points at.
+    location: Location,
+}
+
+impl Clause<'_> {
+    /// Whether this clause tests `key`.
+    fn tests(&self, key: &str) -> bool {
+        self.key.eq_ignore_ascii_case(key)
+    }
+}
+
 /// Whether `action` is a well-formed IAM action: the full wildcard, or
 /// `<service-prefix>:<action>` where the action part may carry `*` and `?` wildcards.
 fn is_well_formed_action(action: &str) -> bool {
@@ -744,6 +794,27 @@ fn is_positive_condition_operator(operator: &str) -> bool {
         .any(|known| operator.eq_ignore_ascii_case(known))
 }
 
+/// A condition operator, parsed by the crate's own policy engine
+/// ([`crate::ops::check_no_new_access::policy::parse_operator`]) rather than by a second
+/// list of operator names here: the comparison it performs, whether it is negated and
+/// whether it carries the `IfExists` suffix. The set qualifier is removed first, which
+/// that engine does not model.
+fn parsed_operator(operator: &str) -> Option<(Operator, bool, bool)> {
+    crate::ops::check_no_new_access::policy::parse_operator(condition_operator(operator))
+}
+
+/// A list of values as a sentence names them: `a`, `a or b`, `a, b, or c`.
+fn or_list(values: &[&str]) -> String {
+    let Some((last, head)) = values.split_last() else {
+        return String::new();
+    };
+    match head {
+        [] => (*last).to_string(),
+        [only] => format!("{only} or {last}"),
+        _ => format!("{}, or {last}", head.join(", ")),
+    }
+}
+
 /// Whether a condition's value narrows what the key may be: at least one value that
 /// is not the bare wildcard. A value list that is empty, or that holds only `"*"`,
 /// matches every caller and so restricts nothing.
@@ -849,6 +920,7 @@ fn policy_findings(
         checks: Vec::new(),
         sids: BTreeMap::new(),
         statements: 0,
+        unconditioned_denies: Vec::new(),
         deadline: Instant::now() + CHECK_TIME_BUDGET,
         aborted: None,
     };
@@ -908,6 +980,11 @@ struct Linter<'d> {
     sids: BTreeMap<String, Vec<Location>>,
     /// How many statements have been checked, against [`MAX_STATEMENTS`].
     statements: usize,
+    /// The actions every `Deny` statement of the policy that carries NO `Condition` names,
+    /// read in one pass before the statements are checked: a check about a conditioned deny
+    /// has to know whether the policy denies those actions elsewhere without the condition.
+    /// Bounded by [`MAX_STATEMENTS`] entries, like every other per-statement structure.
+    unconditioned_denies: Vec<String>,
     /// When the checks run out of [`CHECK_TIME_BUDGET`].
     deadline: Instant,
     /// Set once a bound is hit; the findings gathered so far are then discarded in
@@ -1039,6 +1116,7 @@ impl Linter<'_> {
         }
 
         self.lint_version(policy);
+        self.note_unconditioned_denies(policy);
         self.lint_statements(policy);
         self.lint_duplicate_sids();
     }
@@ -1170,7 +1248,9 @@ impl Linter<'_> {
         let resources = self.lint_resources(statement, path);
         let principals = self.lint_principals(statement, path);
         self.lint_condition(statement, path);
-        self.lint_dynamodb_conditions(statement, path, effect.as_deref(), &actions);
+        let clauses = self.condition_clauses(statement, path);
+        self.lint_dynamodb_conditions(&clauses, effect.as_deref(), &actions);
+        self.lint_condition_keys(statement, path, effect.as_deref(), &actions, &clauses);
         self.lint_security(statement, path, effect.as_deref(), &actions, &resources, &principals);
     }
 
@@ -1346,17 +1426,7 @@ impl Linter<'_> {
                 if !self.keep_going() {
                     break;
                 }
-                if !is_well_formed_resource(&entry.value) {
-                    self.flag(
-                        FINDING_TYPE_ERROR,
-                        INVALID_ARN,
-                        format!(
-                            "{} is not a resource. A resource is an ARN, such as arn:aws:s3:::bucket/*, or the wildcard *.",
-                            entry.value
-                        ),
-                        vec![doc.location(entry.path.clone(), entry.range)],
-                    );
-                }
+                self.lint_resource_value(entry);
             }
             if name == "Resource" {
                 entries = found;
@@ -1533,6 +1603,50 @@ impl Linter<'_> {
                 );
             }
         }
+    }
+
+    /// Every clause of the statement's `Condition` block, in document order.
+    ///
+    /// An operator whose value is not an object holds no clause — [`Linter::lint_condition`]
+    /// reports that as the type mismatch it is — and the walk is held to the same budget as
+    /// every other loop over the document.
+    fn condition_clauses<'a>(
+        &mut self,
+        statement: &'a JsonObject<'a>,
+        path: &[PathElement],
+    ) -> Vec<Clause<'a>> {
+        let doc = self.doc;
+        let Some(property) = element(statement, "Condition") else {
+            return Vec::new();
+        };
+        let JsonValue::Object(condition) = &property.value else {
+            return Vec::new();
+        };
+        let condition_path = child(path, key("Condition"));
+        let mut clauses = Vec::new();
+        for operator in &condition.properties {
+            if !self.keep_going() {
+                break;
+            }
+            let JsonValue::Object(keys) = &operator.value else {
+                continue;
+            };
+            let operator_path = child(&condition_path, key(operator.name.as_str()));
+            for clause in &keys.properties {
+                if !self.keep_going() {
+                    break;
+                }
+                let clause_path = child(&operator_path, key(clause.name.as_str()));
+                clauses.push(Clause {
+                    operator: operator.name.as_str(),
+                    key: clause.name.as_str(),
+                    value: &clause.value,
+                    location: doc.location(clause_path.clone(), clause.range()),
+                    path: clause_path,
+                });
+            }
+        }
+        clauses
     }
 
     /// The security checks: what a statement that GRANTS reaches.

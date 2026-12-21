@@ -1900,4 +1900,6 @@ fn resolve_identifier(
 #[cfg(test)]
 mod chain_withdrawal_tests;
 #[cfg(test)]
+mod repeated_presentation_tests;
+#[cfg(test)]
 mod tests;

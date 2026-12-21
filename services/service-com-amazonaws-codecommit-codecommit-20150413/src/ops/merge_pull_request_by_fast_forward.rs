@@ -309,9 +309,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(
                 MergePullRequestByFastForwardErrorModeled::PullRequestDoesNotExistException(
                     PullRequestDoesNotExistException {
-                        message: Some(
-                            crate::state::PULL_REQUEST_DOES_NOT_EXIST_MESSAGE.to_string(),
-                        ),
+                        message: Some(crate::state::pull_request_does_not_exist_message(
+                            &input.pull_request_id,
+                        )),
                     },
                 )
                 .into(),
@@ -579,9 +579,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // answering rather than panicking keeps the handler total.
                 MergePullRequestByFastForwardErrorModeled::PullRequestDoesNotExistException(
                     PullRequestDoesNotExistException {
-                        message: Some(
-                            crate::state::PULL_REQUEST_DOES_NOT_EXIST_MESSAGE.to_string(),
-                        ),
+                        message: Some(crate::state::pull_request_does_not_exist_message(
+                            &input.pull_request_id,
+                        )),
                     },
                 )
             })?;

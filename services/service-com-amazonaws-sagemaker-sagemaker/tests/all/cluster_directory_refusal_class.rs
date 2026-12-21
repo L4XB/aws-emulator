@@ -33,7 +33,7 @@
 use serde_json::json;
 
 use crate::cluster_lookup_refusal_sentence::{
-    assert_refused, cluster_operations, ARN_CLUSTER_NOT_FOUND, CLUSTER_NODE_NOT_FOUND,
+    arn_cluster_sentence, assert_refused, cluster_operations, CLUSTER_NODE_NOT_FOUND,
     CLUSTER_NOT_FOUND,
 };
 use crate::hyperpod_cluster_node_replacement::in_service_cluster;
@@ -85,7 +85,14 @@ async fn an_empty_directory_answers_an_arn_the_lookups_own_sentence() {
 
     for (case, identifier) in absent_cluster_arns() {
         for (operation, body) in cluster_operations(&identifier) {
-            assert_refused(&emulator, case, operation, &body, ARN_CLUSTER_NOT_FOUND).await;
+            assert_refused(
+                &emulator,
+                case,
+                operation,
+                &body,
+                arn_cluster_sentence(operation),
+            )
+            .await;
         }
     }
 }
@@ -100,7 +107,14 @@ async fn holding_a_cluster_changes_no_sentence_of_an_arn_it_does_not_name() {
 
     for (case, identifier) in &absent {
         for (operation, body) in cluster_operations(identifier) {
-            assert_refused(&emulator, case, operation, &body, ARN_CLUSTER_NOT_FOUND).await;
+            assert_refused(
+                &emulator,
+                case,
+                operation,
+                &body,
+                arn_cluster_sentence(operation),
+            )
+            .await;
         }
     }
 
@@ -109,7 +123,14 @@ async fn holding_a_cluster_changes_no_sentence_of_an_arn_it_does_not_name() {
     for (case, identifier) in &absent {
         for (operation, body) in cluster_operations(identifier) {
             let case = format!("{case}, with a cluster held");
-            assert_refused(&emulator, &case, operation, &body, ARN_CLUSTER_NOT_FOUND).await;
+            assert_refused(
+                &emulator,
+                &case,
+                operation,
+                &body,
+                arn_cluster_sentence(operation),
+            )
+            .await;
         }
     }
 

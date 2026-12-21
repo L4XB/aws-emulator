@@ -137,24 +137,28 @@ const INVALID_FIELD_VALUE: &str = "INVALID_FIELD_VALUE";
 /// ("Represents a fault action that a test runs, along with the resource type it targets").
 ///
 /// SOURCE of the ids: the AWS Fault Injection Service actions each capability is exercised
-/// with, under the ids FIS publishes them as. `resourceType` is the CloudFormation type of
-/// the resource the action targets — the vocabulary this service names resource types in
-/// everywhere else (`ListResources`' own `resourceTypes` filter is "the CloudFormation
-/// resource types"). The actions are the TEMPLATE's — a test runs the actions of the template
-/// it was configured from — so they are declared on the catalog row rather than per test.
+/// with, under the ids FIS publishes them as. The actions are the TEMPLATE's — a test runs
+/// the actions of the template it was configured from — so they are declared on the catalog
+/// row rather than per test (see [`super::test_template_catalog`]).
 #[derive(Debug, Clone, Copy)]
 pub struct TestActionSpec {
     /// `TestAction$actionId` — "The identifier of the fault action."
     pub action_id: &'static str,
     /// `TestAction$description` — "A description of the fault action": what the action does
-    /// to the resources it targets.
+    /// to the resources it targets, as the service publishes it for that action.
     pub description: &'static str,
-    /// `TestAction$resourceType` — "The resource type that the action targets."
-    pub resource_type: &'static str,
 }
 
 impl TestActionSpec {
     /// This row as the modelled `TestAction` a test and its template both report.
+    ///
+    /// `resourceType` is `@required` and names what the action acts on, which is a fact about
+    /// the FIS action the id names rather than about the template that runs it: it is
+    /// resolved from the one action catalog this crate holds
+    /// ([`super::fis_action_resource_type`]), the same reading a CUSTOM template's actions
+    /// take, so one action cannot be reported as targeting two resource types. Every action a
+    /// published row names is in that catalog; one that somehow is not says it targets no
+    /// resource rather than naming a resource it does not touch.
     ///
     /// `actionName`, `parameters` and `startAfter` are left ABSENT: each is "present for
     /// custom test templates only", and these rows are the templates AWS publishes — the
@@ -163,7 +167,9 @@ impl TestActionSpec {
         TestAction {
             action_id: self.action_id.to_string(),
             description: Some(self.description.to_string()),
-            resource_type: self.resource_type.to_string(),
+            resource_type: super::fis_action_resource_type(self.action_id)
+                .unwrap_or(super::NO_TARGET_RESOURCE_TYPE)
+                .to_string(),
             action_name: None,
             parameters: None,
             start_after: None,
@@ -194,25 +200,26 @@ pub struct TestTemplateParameterSpec {
     pub parameter_type: &'static str,
     /// `TestTemplateParameter$required` — "Indicates whether the parameter is required".
     pub required: bool,
+    /// `TestTemplateParameter$defaultValue` — "The default value of the parameter", or `None`
+    /// for one the template publishes no default for. It is published catalog text, so a
+    /// caller that configures a test from the schema reads the value the template applies
+    /// when the configuration states none.
+    pub default_value: Option<&'static str>,
     /// `TestTemplateParameter$maxValues` — "The maximum number of values the parameter
     /// accepts", or `None` for one the template sets no ceiling of its own on (the modelled
-    /// `StringList` bound of 10 values still holds at the boundary).
+    /// bound on one `TestParameters` value list still holds at the boundary).
     pub max_values: Option<i32>,
 }
 
 impl TestTemplateParameterSpec {
     /// This row as the modelled `TestTemplateParameter` a full template read reports.
-    ///
-    /// `defaultValue` is left ABSENT: the catalog declares no default for any of these
-    /// parameters, and a create stores the values the request supplied, so reporting one
-    /// would report a value no test would be configured with.
     fn to_parameter(self) -> TestTemplateParameter {
         TestTemplateParameter {
             name: self.name.to_string(),
             description: Some(self.description.to_string()),
             r#type: self.parameter_type.to_string(),
             required: self.required,
-            default_value: None,
+            default_value: self.default_value.map(str::to_string),
             max_values: self.max_values,
         }
     }

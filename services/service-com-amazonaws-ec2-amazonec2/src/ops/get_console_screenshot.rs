@@ -337,14 +337,16 @@ fn draw_character(pixels: &mut [u8], column: usize, row: usize, character: char)
 
 /// Encode an RGB8 screen of [`SCREEN_WIDTH`] x [`SCREEN_HEIGHT`] as a baseline JPEG.
 ///
+/// Written by the workspace's one JPEG encode call
+/// ([`service_common::raster_jpeg::encode_rgb`]), so this crate compiles no copy of a codec
+/// another service crate already drives.
+///
 /// The encoder's refusals are reported rather than unwrapped: nothing a request carries
 /// reaches this, so neither can happen — the sink is a `Vec` (which never fails to write),
 /// both dimensions are non-zero constants that fit the `u16` a JPEG header carries, and
 /// `pixels` is kept at exactly `SCREEN_WIDTH * SCREEN_HEIGHT * 3` bytes — but a handler
 /// serving an untrusted caller has no business panicking for a condition it can report.
 fn encode_jpeg(pixels: &[u8]) -> Result<Vec<u8>, String> {
-    let mut out = Vec::new();
-    let encoder = ::jpeg_encoder::Encoder::new(&mut out, JPEG_QUALITY);
     let (Ok(width), Ok(height)) = (u16::try_from(SCREEN_WIDTH), u16::try_from(SCREEN_HEIGHT))
     else {
         return Err(format!(
@@ -352,8 +354,6 @@ fn encode_jpeg(pixels: &[u8]) -> Result<Vec<u8>, String> {
              header"
         ));
     };
-    encoder
-        .encode(pixels, width, height, ::jpeg_encoder::ColorType::Rgb)
-        .map_err(|error| format!("the console screen could not be encoded as a JPEG: {error}"))?;
-    Ok(out)
+    ::service_common::raster_jpeg::encode_rgb(pixels, width, height, JPEG_QUALITY)
+        .map_err(|error| format!("the console screen could not be encoded as a JPEG: {error}"))
 }

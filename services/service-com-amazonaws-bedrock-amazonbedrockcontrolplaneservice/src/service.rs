@@ -527,66 +527,11 @@ impl<Op: Operation, Eng: Send + Sync + 'static> ErasedOperation for Gated<Op, En
         req: &'r aws_smithy_runtime_api::http::Request,
         ctx: &'r OperationContext<'r>,
     ) -> BoxFuture<'r, aws_smithy_runtime_api::http::Response> {
-        Box::pin(async move {
-            let region = crate::state::request_region(ctx.parts());
-            // The protocol is read, used and dropped inside this one statement, and the
-            // operation to delegate to is resolved into a value further down:
-            // `&dyn ErasedServiceDefinition` is not `Sync`, so holding one across the
-            // await below would make this future non-`Send`. Both ARNs the two gates read
-            // off the request come from ONE deserialization of its input.
-            let read = request_arns::<Op>(svc.definition().protocol(), req, &region);
-            if let Some((path, value)) = read.cross_region {
-                return rejection::<Op>(svc, req, path, value);
-            }
-            // IAM's decision, taken before the operation reads or writes anything: the
-            // action is this operation's own name under this service's prefix, and the
-            // resource is the one the REQUEST addresses. A refused request never reaches
-            // the delegate, so it mints nothing, moves no status and reports nothing.
-            let denial = if authorization::layer_judges(Op::NAME) {
-                let resource =
-                    authorization::judged_resource(ctx, read.named_resource, req.uri());
-                authorization::authorize(&*self.engine, ctx, Op::NAME, &resource).err()
-            } else {
-                None
-            };
-            if let Some(denial) = denial {
-                return authorization::refusal_response(svc.definition().protocol(), &denial);
-            }
-            // The modelled input constraints, worded by this service's own seam
-            // ([`Service::override_refusal`], the ONE formatter) over the violations as a
-            // reading of the REQUEST restores them: the validating walk withholds the value
-            // of a `@sensitive` member as it records the violation, and that seam is handed
-            // the violations alone, so a clause of this service that quotes the value has
-            // to be worded where the request is still in hand. That same one read yields the
-            // value each COLLECTION member held — the whole list, which no violation carries
-            // and which a clause stated at a collection quotes — so the wording is reached
-            // through [`worded_refusal_quoting`], the seam's own formatter over both. A
-            // refusal it declines is left to the walk behind the delegate exactly as before,
-            // and the violations are the framework's own, so nothing is refused here that it
-            // would accept.
-            let (refused, lists) =
-                ::service_common::validation::refusing_violations_with_lists::<Op>(
-                    svc.definition().protocol(),
-                    req,
-                );
-            if !refused.is_empty() {
-                if let Some(stated) = worded_refusal_quoting(&refused, &lists) {
-                    return svc.definition().refusal_response(
-                        ProtocolError::Invalid(refused),
-                        Some(stated),
-                        req,
-                    );
-                }
-            }
-            let delegate = svc.definition().routing_table().get(Op::NAME);
-            match delegate {
-                Some(operation) => operation.run(svc, req, ctx).await,
-                // Unreachable in practice: this wrapper is only reachable under the key
-                // the generated table registered. Answer the framework's own
-                // no-such-operation response rather than inventing one.
-                None => svc.definition().routing_error_response(req),
-            }
-        })
+        // The serve path itself is NOT generic over `Op` ([`serve`]): what it needs of the
+        // operation is a handful of readings, carried as values here
+        // ([`OperationReadings::of`]), so one body serves all of this service's operations
+        // instead of one copy of it being compiled per operation.
+        serve(OperationReadings::of::<Op>(), &self.engine, svc, req, ctx)
     }
 
     fn auth_schemes(&self) -> Option<&'static [&'static str]> {
@@ -595,6 +540,148 @@ impl<Op: Operation, Eng: Send + Sync + 'static> ErasedOperation for Gated<Op, En
         // modelled operation this wrapper stands in front of.
         None
     }
+}
+
+/// The modelled input violations a reading of the request restores, with the value each
+/// COLLECTION member held ([`refusing_violations_of`]).
+type RefusingViolations = (Vec<Violation>, HashMap<String, String>);
+
+/// What the gated serve path needs of the OPERATION it stands in front of: its identity, its
+/// input schema, and the two readings of the request that are generic over the operation's
+/// own input type, as function pointers.
+///
+/// Carried as a value so [`serve`] is generic over the ENGINE alone. The two gates read the
+/// request through the operation's own input shape, which only `Op` can name, and every other
+/// decision on that path is the same code whichever operation is being served — so the
+/// generic part is these four fields and nothing else, and the body they are handed is
+/// compiled once rather than once per operation.
+#[derive(Clone, Copy)]
+struct OperationReadings {
+    /// `Op::NAME` — the action IAM judges, and the key the delegate is looked up under.
+    name: &'static str,
+    /// `Op::INPUT_SCHEMA` — what the ARN readings consult the model through.
+    input_schema: &'static Schema,
+    /// The strings the request carries at the operation's own top-level members, read
+    /// through its input shape ([`submitted_leaves_of`]).
+    leaves: fn(&dyn ServerHttpProtocol, &aws_smithy_runtime_api::http::Request) -> Leaves,
+    /// The modelled input violations a reading of the request restores, with the value each
+    /// collection member held ([`refusing_violations_of`]).
+    refusing: fn(&dyn ServerHttpProtocol, &aws_smithy_runtime_api::http::Request) -> RefusingViolations,
+}
+
+impl OperationReadings {
+    /// The readings of the operation `Op`.
+    fn of<Op: Operation>() -> Self {
+        Self {
+            name: Op::NAME,
+            input_schema: Op::INPUT_SCHEMA,
+            leaves: submitted_leaves_of::<Op>,
+            refusing: refusing_violations_of::<Op>,
+        }
+    }
+}
+
+/// The strings a request carries at `Op`'s own members, each with the member path the
+/// constraint walk reports it at — the ONE deserialization of the input both ARN readings are
+/// taken from ([`request_arns`]).
+///
+/// Empty for a body no codec can read, which is a failure the framework's own walk words.
+fn submitted_leaves_of<Op: Operation>(
+    protocol: &dyn ServerHttpProtocol,
+    req: &aws_smithy_runtime_api::http::Request,
+) -> Leaves {
+    let Ok(mut deserializer) = protocol.deserialize_input(req, Op::INPUT_SCHEMA) else {
+        return Vec::new();
+    };
+    let read = <Op::Input as DeserializableStruct>::deserialize(&mut *deserializer);
+    drop(deserializer);
+    let Ok(input) = read else {
+        return Vec::new();
+    };
+    service_common::validation::submitted_leaves(&input, Op::INPUT_SCHEMA)
+}
+
+/// The modelled input violations `Op`'s own constraints produce for this request, with the
+/// value each COLLECTION member held — the shared walk, named here so [`serve`] reaches it
+/// through a function pointer rather than being compiled per operation.
+fn refusing_violations_of<Op: Operation>(
+    protocol: &dyn ServerHttpProtocol,
+    req: &aws_smithy_runtime_api::http::Request,
+) -> RefusingViolations {
+    ::service_common::validation::refusing_violations_with_lists::<Op>(protocol, req)
+}
+
+/// One modelled operation's request, served behind the two decisions AWS takes in front of a
+/// handler: this service's own ARN check, and IAM's authorization of the action.
+///
+/// Generic over the ENGINE and not over the operation, so this body — the longest async one
+/// in this crate — is compiled once for every operation this service serves rather than
+/// copied per operation. What differs per operation arrives in `readings`.
+fn serve<'r, Eng: Send + Sync + 'static>(
+    readings: OperationReadings,
+    engine: &'r Arc<Eng>,
+    svc: &'r dyn Service,
+    req: &'r aws_smithy_runtime_api::http::Request,
+    ctx: &'r OperationContext<'r>,
+) -> BoxFuture<'r, aws_smithy_runtime_api::http::Response> {
+    Box::pin(async move {
+        let region = crate::state::request_region(ctx.parts());
+        // The protocol is read, used and dropped inside this one statement, and the
+        // operation to delegate to is resolved into a value further down:
+        // `&dyn ErasedServiceDefinition` is not `Sync`, so holding one across the
+        // await below would make this future non-`Send`. Both ARNs the two gates read
+        // off the request come from ONE deserialization of its input.
+        let read = request_arns(
+            (readings.leaves)(svc.definition().protocol(), req),
+            readings.input_schema,
+            readings.name,
+            &region,
+        );
+        if let Some((path, value)) = read.cross_region {
+            return rejection(svc, req, path, value, readings.input_schema);
+        }
+        // IAM's decision, taken before the operation reads or writes anything: the
+        // action is this operation's own name under this service's prefix, and the
+        // resource is the one the REQUEST addresses. A refused request never reaches
+        // the delegate, so it mints nothing, moves no status and reports nothing.
+        let denial = if authorization::layer_judges(readings.name) {
+            let resource = authorization::judged_resource(ctx, read.named_resource, req.uri());
+            authorization::authorize(&**engine, ctx, readings.name, &resource).err()
+        } else {
+            None
+        };
+        if let Some(denial) = denial {
+            return authorization::refusal_response(svc.definition().protocol(), &denial);
+        }
+        // The modelled input constraints, worded by this service's own seam
+        // ([`Service::override_refusal`], the ONE formatter) over the violations as a
+        // reading of the REQUEST restores them: the validating walk withholds the value
+        // of a `@sensitive` member as it records the violation, and that seam is handed
+        // the violations alone, so a clause of this service that quotes the value has
+        // to be worded where the request is still in hand. That same one read yields the
+        // value each COLLECTION member held — the whole list, which no violation carries
+        // and which a clause stated at a collection quotes — so the wording is reached
+        // through [`worded_refusal_quoting`], the seam's own formatter over both. A
+        // refusal it declines is left to the walk behind the delegate exactly as before,
+        // and the violations are the framework's own, so nothing is refused here that it
+        // would accept.
+        let (refused, lists) = (readings.refusing)(svc.definition().protocol(), req);
+        if !refused.is_empty() {
+            if let Some(stated) = worded_refusal_quoting(&refused, &lists) {
+                return svc
+                    .definition()
+                    .refusal_response(ProtocolError::Invalid(refused), Some(stated), req);
+            }
+        }
+        let delegate = svc.definition().routing_table().get(readings.name);
+        match delegate {
+            Some(operation) => operation.run(svc, req, ctx).await,
+            // Unreachable in practice: this wrapper is only reachable under the key
+            // the generated table registered. Answer the framework's own
+            // no-such-operation response rather than inventing one.
+            None => svc.definition().routing_error_response(req),
+        }
+    })
 }
 
 /// What the two gates in front of a handler read off the request's own input, in ONE
@@ -625,12 +712,17 @@ struct RequestArns {
     named_resource: Option<String>,
 }
 
-/// Read both ARNs off the operation's own input.
+/// The strings a request carries at an operation's own top-level members, each with the
+/// member path the constraint walk reports it at ([`submitted_leaves_of`]).
+type Leaves = Vec<(String, String)>;
+
+/// Read both ARNs off `leaves` — the strings the operation's own input carried.
 ///
-/// The request is deserialized against `Op`'s input schema (so a member is placed by the
-/// model, not by where it happens to sit in the wire form) and every string the built input
-/// carries is collected by [`service_common::validation::submitted_leaves`], the one walk in
-/// the tree that spells a member path the way the framework's constraint walk does. Only
+/// The request is deserialized against the operation's input schema (so a member is placed by
+/// the model, not by where it happens to sit in the wire form) and every string the built
+/// input carries is collected by [`service_common::validation::submitted_leaves`], the one
+/// walk in the tree that spells a member path the way the framework's constraint walk does
+/// ([`submitted_leaves_of`], the one generic step). Only
 /// TOP-LEVEL members, because a member schema carries its target's members nowhere, so a
 /// nested member's declared form is not reachable from the input schema; no ARN-bearing
 /// member of the operations these rules are recorded for is nested. Nothing is read out of
@@ -649,33 +741,25 @@ struct RequestArns {
 /// this layer did not see — never against a resource the caller did not name. Closing it
 /// needs the shared walk to offer an unbounded form (or the framework to hand a built input
 /// to an operation), which is a change to shared code this issue does not own.
-fn request_arns<Op: Operation>(
-    protocol: &dyn ServerHttpProtocol,
-    req: &aws_smithy_runtime_api::http::Request,
+fn request_arns(
+    leaves: Leaves,
+    input_schema: &Schema,
+    operation: &str,
     region: &str,
 ) -> RequestArns {
-    let Ok(mut deserializer) = protocol.deserialize_input(req, Op::INPUT_SCHEMA) else {
-        return RequestArns::default();
-    };
-    let read = <Op::Input as DeserializableStruct>::deserialize(&mut *deserializer);
-    drop(deserializer);
-    let Ok(input) = read else {
-        return RequestArns::default();
-    };
-    let leaves = service_common::validation::submitted_leaves(&input, Op::INPUT_SCHEMA);
     RequestArns {
         cross_region: leaves
             .iter()
             .find(|(member_path, value)| {
-                admits_an_arn(Op::INPUT_SCHEMA, member_path)
-                    && !CROSS_REGION_ARN_INPUTS.contains(&(Op::NAME, member_path.as_str()))
+                admits_an_arn(input_schema, member_path)
+                    && !CROSS_REGION_ARN_INPUTS.contains(&(operation, member_path.as_str()))
                     && crate::state::arn_names_another_region(value, region)
             })
             .cloned(),
         named_resource: leaves
             .iter()
             .find(|(member_path, value)| {
-                carries_an_arn(Op::INPUT_SCHEMA, member_path)
+                carries_an_arn(input_schema, member_path)
                     && authorization::names_a_resource_of_this_service(value)
             })
             .map(|(_, value)| value.clone()),
@@ -857,13 +941,14 @@ fn declared_pattern(input_schema: &Schema, member_path: &str) -> Option<&'static
 /// The violation carried on the channel names the member and the form the model declares
 /// for it, because that is what the channel's structure is; its clause never reaches the
 /// wire, since the chosen code and message replace it.
-fn rejection<Op: Operation>(
+fn rejection(
     svc: &dyn Service,
     req: &aws_smithy_runtime_api::http::Request,
     member_path: String,
     value: String,
+    input_schema: &Schema,
 ) -> aws_smithy_runtime_api::http::Response {
-    let declared = declared_pattern(Op::INPUT_SCHEMA, &member_path).unwrap_or_default();
+    let declared = declared_pattern(input_schema, &member_path).unwrap_or_default();
     svc.definition().refusal_response(
         ProtocolError::Invalid(vec![Violation {
             path: member_path,

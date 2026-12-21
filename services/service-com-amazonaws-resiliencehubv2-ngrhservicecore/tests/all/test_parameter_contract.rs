@@ -27,8 +27,8 @@ use service_com_amazonaws_resiliencehubv2_ngrhservicecore::state::{
 
 use crate::test_configuration::{
     assert_refusal, call, create_policy, create_service, create_test, emulator, get_test,
-    list_tests, template_arn, test_of, AZ_RECOVERY_TEMPLATE, DEPENDENCY_VALIDATION_TEMPLATE,
-    REGION, UNPUBLISHED_TEMPLATE_ARN,
+    list_tests, required_parameters, template_arn, test_of, AZ_RECOVERY_TEMPLATE,
+    DEPENDENCY_VALIDATION_TEMPLATE, REGION, UNPUBLISHED_TEMPLATE_ARN,
 };
 
 /// The modelled routes this suite drives beside the ones `test_configuration` names.
@@ -81,6 +81,13 @@ async fn service_with_test(
     {
         body[member] = value.clone();
     }
+    // A create states the test's WHOLE configuration, so a row that says nothing about the
+    // `parameters` map still has to satisfy the configured template's published schema: the
+    // parameters that template requires are supplied here, and a row that states a map of its
+    // own keeps it.
+    if body["parameters"].is_null() {
+        body["parameters"] = required_parameters(template);
+    }
     let (status, answered) = create_test(router, body).await;
     let created = test_of(case, status, &answered);
     let test_id = created["testId"]
@@ -107,9 +114,10 @@ async fn a_template_reports_the_parameter_schema_it_enforces() {
     // (case, the template's catalog id, the parameters it must declare as
     // (name, type, required))
     //
-    // SOURCE of the dependency-validation row: the schema AWS publishes for that template —
-    // `region` is its one required parameter, `duration` an integer and `dependencies` a
-    // list.
+    // SOURCE of each row: the schema AWS publishes for that template — the dependency
+    // validation template requires the `region` whose dependencies it validates, and the
+    // Availability Zone recovery template requires the `availabilityZone` it impairs; each
+    // also accepts the `duration` of the impairment.
     let rows: Vec<SchemaRow> = vec![
         (
             "dependency validation",
@@ -124,9 +132,8 @@ async fn a_template_reports_the_parameter_schema_it_enforces() {
             "Availability Zone recovery",
             AZ_RECOVERY_TEMPLATE,
             vec![
-                ("availabilityZone", PARAMETER_TYPE_STRING, false),
+                ("availabilityZone", PARAMETER_TYPE_STRING, true),
                 ("duration", PARAMETER_TYPE_INTEGER, false),
-                ("region", PARAMETER_TYPE_STRING, false),
             ],
         ),
     ];

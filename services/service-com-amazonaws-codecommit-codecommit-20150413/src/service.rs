@@ -390,7 +390,7 @@ fn refusal_for(violation: &Violation) -> Option<Refused> {
         ),
         ("fileMode", ViolationKind::EnumValue(_)) => (
             "InvalidFileModeException",
-            "The specified file mode permission is not valid.",
+            crate::state::invalid_file_mode_message(),
         ),
         // `fileMode` is also a member of the nested `SetFileModeEntry` and
         // `ReplaceContentEntry` of a merge's `conflictResolution`, where it is the
@@ -401,7 +401,7 @@ fn refusal_for(violation: &Violation) -> Option<Refused> {
         ),
         (_, ViolationKind::EnumValue(_)) if leaf == "fileMode" => (
             "InvalidFileModeException",
-            "The specified file mode permission is not valid.",
+            crate::state::invalid_file_mode_message(),
         ),
         // A `parentCommitId` carries a `CommitId`, which the model leaves
         // unconstrained, so only its ABSENCE reaches this seam: a value that is not a
@@ -556,10 +556,17 @@ fn refusal_for(violation: &Violation) -> Option<Refused> {
             "InvalidReplacementTypeException",
             "Automerge was specified for resolving the conflict, but the specified replacement type is not valid.",
         ),
-        ("order", ViolationKind::EnumValue(_)) => (
-            "InvalidOrderException",
-            "The specified sort order is not valid.",
-        ),
+        ("order", ViolationKind::EnumValue(_)) => {
+            return Some(Refused {
+                code: "InvalidOrderException".to_string(),
+                // The one place this crate words that code
+                // (`crate::state::invalid_order_message`), so this refusal and the
+                // listing handler's own check state it alike; it enumerates the
+                // accepted values, which no fixed row of this table could keep in step
+                // with the enum.
+                message: crate::state::invalid_order_message(),
+            })
+        }
         // Every member that carries an `ApprovalRuleTemplateName` names an approval
         // rule template, so each takes the template-name errors:
         // `UpdateApprovalRuleTemplateName` addresses the template in
@@ -652,9 +659,21 @@ fn refusal_for(violation: &Violation) -> Option<Refused> {
             "InvalidApprovalRuleTemplateContentException",
             crate::state::INVALID_APPROVAL_RULE_TEMPLATE_CONTENT_MESSAGE,
         ),
+        // A description past `ApprovalRuleTemplateDescription`'s modelled maximum is
+        // told apart from every other way a description can be refused: the sentence
+        // states the number of characters it may not exceed, which is the maximum the
+        // walk rejected the value against rather than one written here, so no fixed row
+        // of this table could state it. Worded in one place
+        // (`crate::state::approval_rule_template_description_too_long_message`).
+        ("approvalRuleTemplateDescription", ViolationKind::MaxLength(max)) => {
+            return Some(Refused {
+                code: "InvalidApprovalRuleTemplateDescriptionException".to_string(),
+                message: crate::state::approval_rule_template_description_too_long_message(*max),
+            })
+        }
         ("approvalRuleTemplateDescription", _) => (
             "InvalidApprovalRuleTemplateDescriptionException",
-            "The description for the approval rule template is not valid because it exceeds the maximum characters allowed for a description.",
+            "The description for the approval rule template is not valid.",
         ),
         ("nextToken", _) => (
             "InvalidContinuationTokenException",

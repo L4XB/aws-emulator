@@ -26,6 +26,13 @@
 //! holds), how many registrations it has, the load balancer's family (application, network)
 //! and the number of subnets it is placed in. The recorded configuration an issue happens to
 //! mention is a single row.
+//!
+//! The wire callers the three services are driven over, and the readings of a host-count
+//! series taken off them, are this suite's own and are shared from here
+//! ([`build_router`], [`form`], [`send`], [`ec2`], [`elbv2`], [`cloudwatch`], [`register`],
+//! [`host_counts`] and the two dimension spellings): `elbv2_unhealthy_host_alarm` drives the
+//! same three services over the same wires, and a second copy of them would be the same code
+//! compiled into this crate's one integration-test target twice.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -52,12 +59,12 @@ const CLOUDWATCH_SIGNING_NAME: &str = "monitoring";
 
 /// The namespace an Application Load Balancer's metrics live in, and the two host counts it
 /// publishes per target group.
-const APPLICATION_NAMESPACE: &str = "AWS/ApplicationELB";
-const HEALTHY_HOST_COUNT: &str = "HealthyHostCount";
-const UNHEALTHY_HOST_COUNT: &str = "UnHealthyHostCount";
+pub(crate) const APPLICATION_NAMESPACE: &str = "AWS/ApplicationELB";
+pub(crate) const HEALTHY_HOST_COUNT: &str = "HealthyHostCount";
+pub(crate) const UNHEALTHY_HOST_COUNT: &str = "UnHealthyHostCount";
 
 /// The period one datapoint of that series occupies: these counts are published per minute.
-const PERIOD: i64 = 60;
+pub(crate) const PERIOD: i64 = 60;
 
 /// How long a row waits for the verdicts the target groups' own health-check cadence reaches
 /// ([`HEALTH_CHECK_INTERVAL_SECONDS`]) and the per-minute datapoints they are counted into,
@@ -86,7 +93,7 @@ const DEAD_ADDRESSES: [&str; 2] = ["10.70.1.200", "10.70.1.201"];
 
 /// The emulator with the three services this suite exercises, mounted on ONE engine exactly
 /// as `core/router/src/lib.rs` mounts them.
-fn build_router() -> MultiServiceRouter {
+pub(crate) fn build_router() -> MultiServiceRouter {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
     router.set_request_authentication(false);
@@ -107,7 +114,7 @@ fn build_router() -> MultiServiceRouter {
 }
 
 /// Epoch seconds, the unit a CloudWatch timestamp is read and written in.
-fn now_secs() -> f64 {
+pub(crate) fn now_secs() -> f64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .expect("the clock is after the Unix epoch")
@@ -115,7 +122,7 @@ fn now_secs() -> f64 {
 }
 
 /// One form body: the action, the version and the parameters.
-fn form(action: &str, version: &str, params: &[(&str, &str)]) -> String {
+pub(crate) fn form(action: &str, version: &str, params: &[(&str, &str)]) -> String {
     let mut body = format!("Action={action}&Version={version}");
     for (name, value) in params {
         body.push('&');
@@ -128,7 +135,11 @@ fn form(action: &str, version: &str, params: &[(&str, &str)]) -> String {
 
 /// Send one form-encoded request to the service `signing_name` addresses, and answer its
 /// status and body.
-async fn send(router: &MultiServiceRouter, signing_name: &str, body: String) -> (u16, String) {
+pub(crate) async fn send(
+    router: &MultiServiceRouter,
+    signing_name: &str,
+    body: String,
+) -> (u16, String) {
     let request = http::Request::builder()
         .method("POST")
         .uri(format!("https://{signing_name}.{REGION}.amazonaws.com/"))
@@ -144,7 +155,11 @@ async fn send(router: &MultiServiceRouter, signing_name: &str, body: String) -> 
 }
 
 /// Drive one ec2Query action that must succeed, and answer its body.
-async fn ec2(router: &MultiServiceRouter, action: &str, params: &[(&str, &str)]) -> String {
+pub(crate) async fn ec2(
+    router: &MultiServiceRouter,
+    action: &str,
+    params: &[(&str, &str)],
+) -> String {
     let (status, body) = send(router, "ec2", form(action, EC2_API_VERSION, params)).await;
     assert_eq!(
         status, 200,
@@ -154,7 +169,11 @@ async fn ec2(router: &MultiServiceRouter, action: &str, params: &[(&str, &str)])
 }
 
 /// Drive one awsQuery action against the ELBv2 model that must succeed, and answer its body.
-async fn elbv2(router: &MultiServiceRouter, action: &str, params: &[(&str, &str)]) -> String {
+pub(crate) async fn elbv2(
+    router: &MultiServiceRouter,
+    action: &str,
+    params: &[(&str, &str)],
+) -> String {
     let (status, body) = send(
         router,
         "elasticloadbalancingv2",
@@ -169,7 +188,7 @@ async fn elbv2(router: &MultiServiceRouter, action: &str, params: &[(&str, &str)
 }
 
 /// Call one CloudWatch operation over its awsJson wire, requiring it to succeed.
-async fn cloudwatch(
+pub(crate) async fn cloudwatch(
     router: &MultiServiceRouter,
     case: &str,
     operation: &str,
@@ -284,7 +303,7 @@ async fn ip_target_group(router: &MultiServiceRouter, name: &str, vpc: &str) -> 
 }
 
 /// Register every address in `addresses` with the target group `group`.
-async fn register(router: &MultiServiceRouter, group: &str, addresses: &[&str]) {
+pub(crate) async fn register(router: &MultiServiceRouter, group: &str, addresses: &[&str]) {
     let mut keys: Vec<String> = Vec::new();
     for index in 0..addresses.len() {
         keys.push(format!("Targets.member.{}.Id", index + 1));
@@ -298,7 +317,7 @@ async fn register(router: &MultiServiceRouter, group: &str, addresses: &[&str]) 
 
 /// The `app/<name>/<id>` suffix of a load balancer ARN, which is how an Elastic Load
 /// Balancing dimension names it.
-fn load_balancer_dimension(arn: &str) -> String {
+pub(crate) fn load_balancer_dimension(arn: &str) -> String {
     arn.split_once(":loadbalancer/")
         .map(|(_, suffix)| suffix.to_string())
         .unwrap_or_else(|| panic!("a load balancer ARN carries its family and name: {arn}"))
@@ -306,7 +325,7 @@ fn load_balancer_dimension(arn: &str) -> String {
 
 /// The `targetgroup/<name>/<id>` suffix of a target group ARN, which is how that dimension
 /// names it.
-fn target_group_dimension(arn: &str) -> String {
+pub(crate) fn target_group_dimension(arn: &str) -> String {
     arn.split_once(":targetgroup/")
         .map(|(_, suffix)| format!("targetgroup/{suffix}"))
         .unwrap_or_else(|| panic!("a target group ARN carries its resource type: {arn}"))
@@ -314,7 +333,7 @@ fn target_group_dimension(arn: &str) -> String {
 
 /// Every datapoint CloudWatch reports for one host-count series, as the `Maximum` of each
 /// one-minute window, oldest first.
-async fn host_counts(
+pub(crate) async fn host_counts(
     router: &MultiServiceRouter,
     case: &str,
     metric: &str,

@@ -186,7 +186,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
         // The token is scoped to this operation and to the farm the fleet hangs off, so
         // the same token spent on a create, on another farm or on another operation is a
-        // different record.
+        // different record. What it identifies is the fleet the delete removed, and a delete
+        // carries no parameter beyond the path naming it.
         let token = input
             .client_token
             .as_deref()

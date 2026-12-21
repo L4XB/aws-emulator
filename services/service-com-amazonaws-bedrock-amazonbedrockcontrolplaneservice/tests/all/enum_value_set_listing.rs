@@ -31,6 +31,10 @@
 //! `AutomatedReasoningPolicyBuildWorkflowType`, whose published set holds a value the live
 //! service accepts and the checked-in model does not declare — the set in this clause is how
 //! a caller discovers what the service accepts, so what it states is the service's set.
+//!
+//! Three of the enums here are published in an order of the SERVICE's rather than the
+//! model's: `DataRetentionMode`, `SortOrder` and `GuardrailFilterStrength`, each pinned below
+//! beside the membership the model declares for it.
 use std::collections::BTreeSet;
 
 use serde_json::{json, Value};
@@ -135,8 +139,14 @@ pub(crate) const BUILD_WORKFLOW_TYPE: &[&str] = &[
 ];
 
 /// `GuardrailFilterStrength` (`query="shape"`, shape `GuardrailFilterStrength`), four
-/// values, reached through a structure nested in a list.
-const GUARDRAIL_FILTER_STRENGTH: &[&str] = &["NONE", "LOW", "MEDIUM", "HIGH"];
+/// values, reached through a structure nested in a list, and LISTED by this service in the
+/// order below — the one its recorded refusal of an out-of-set `inputStrength` states, which
+/// is not the order the model declares them in.
+const GUARDRAIL_FILTER_STRENGTH: &[&str] = &["HIGH", "LOW", "MEDIUM", "NONE"];
+
+/// The same four values as the model declares them (`NONE, LOW, MEDIUM, HIGH`, weakest to
+/// strongest), which is what a clause's membership must match however it is ordered.
+const GUARDRAIL_FILTER_STRENGTH_DECLARED: &[&str] = &["NONE", "LOW", "MEDIUM", "HIGH"];
 
 /// `GuardrailModality` (`query="shape"`, shape `GuardrailModality`), the ELEMENT shape of
 /// `GuardrailContentFilterConfig.inputModalities` (`query="shape"`, shape
@@ -419,6 +429,8 @@ async fn an_enum_clause_lists_one_ordered_set_per_enum_wherever_it_is_reached() 
         // here, which for a published listing is that listing's own declared set.
         let source = if row.listed == SORT_ORDER {
             SORT_ORDER_DECLARED
+        } else if row.listed == GUARDRAIL_FILTER_STRENGTH {
+            GUARDRAIL_FILTER_STRENGTH_DECLARED
         } else {
             row.listed
         };

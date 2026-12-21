@@ -28,8 +28,8 @@ use smithy_server_runtime::MultiServiceRouter;
 use service_com_amazonaws_codecommit_codecommit_20150413::state::MAX_APPROVALS_PER_PULL_REQUEST;
 
 use crate::harness::{
-    empty_pull_request_id, invalid_pull_request_id, EMPTY_REVISION_ID, INVALID_REVISION_ID,
-    PULL_REQUEST_DOES_NOT_EXIST,
+    empty_pull_request_id, invalid_pull_request_id, pull_request_does_not_exist,
+    revision_not_current, EMPTY_REVISION_ID, INVALID_REVISION_ID,
 };
 use crate::repository_lifecycle::{base64, ok, string_at};
 use crate::wire::{
@@ -86,9 +86,6 @@ const RULE: &str = "needs-review";
 const PULL_REQUEST_ID_REQUIRED: &str =
     "A pull request ID is required, but no pull request ID was specified.";
 const REVISION_ID_REQUIRED: &str = "A revision ID is required, but was not provided.";
-const REVISION_NOT_CURRENT: &str = "The revision ID provided in the request does not match the \
-                                    current revision ID. Use GetPullRequest to retrieve the \
-                                    current revision ID.";
 const APPROVAL_STATE_REQUIRED: &str = "An approval state is required, but was not specified.";
 const INVALID_APPROVAL_STATE: &str =
     "An approval state is required, but the supplied value is not valid. Valid values for \
@@ -660,7 +657,7 @@ async fn a_request_naming_no_pull_request_revision_or_state_records_nothing() {
             revision_id: Some("{revision}"),
             approval_state: Some(APPROVE),
             code: "PullRequestDoesNotExistException",
-            message: PULL_REQUEST_DOES_NOT_EXIST.to_string(),
+            message: pull_request_does_not_exist("99999"),
         },
         Refusal {
             case: "no revisionId at all",
@@ -709,7 +706,7 @@ async fn a_request_naming_no_pull_request_revision_or_state_records_nothing() {
             ),
             approval_state: Some(APPROVE),
             code: "RevisionNotCurrentException",
-            message: REVISION_NOT_CURRENT.to_string(),
+            message: revision_not_current(&revision),
         },
         Refusal {
             case: "the current revision of ANOTHER pull request",
@@ -718,7 +715,7 @@ async fn a_request_naming_no_pull_request_revision_or_state_records_nothing() {
             revision_id: Some("{other}"),
             approval_state: Some(APPROVE),
             code: "RevisionNotCurrentException",
-            message: REVISION_NOT_CURRENT.to_string(),
+            message: revision_not_current(&revision),
         },
         Refusal {
             case: "no approvalState at all",

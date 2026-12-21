@@ -1030,7 +1030,8 @@ async fn query_param_must_agree_with_the_action_types_queryable_property() {
 
 /// A poll hands out work that is still OWED: an action abandoned by a stop is not
 /// waiting for a worker any more, so its job is not handed out — and the poll that
-/// finds that out reports no job rather than failing.
+/// finds that out reports no job rather than failing. The RECORD is kept, carrying no
+/// work any more, because the id was issued to a worker that may still report for it.
 #[tokio::test]
 async fn a_job_whose_action_was_abandoned_is_not_handed_out() {
     let emulator = Emulator::new();
@@ -1082,13 +1083,26 @@ async fn a_job_whose_action_was_abandoned_is_not_handed_out() {
         reported_jobs(&response).is_empty(),
         "case \"an abandoned action\": expected no job to be handed out, got {response}"
     );
-    let left = emulator.store().lock().jobs.values().flatten().count();
+    let left: Vec<bool> = emulator
+        .store()
+        .lock()
+        .jobs
+        .values()
+        .flatten()
+        .filter(|job| job.job_id == queued[0])
+        .map(|job| job.withdrawn)
+        .collect();
     assert_eq!(
-        left, 0,
-        "case \"an abandoned action\": the job is forgotten with the action, got {left} queued"
+        left,
+        vec![true],
+        "case \"an abandoned action\": the job is kept, carrying no work any more, got \
+         {left:?}"
     );
 
-    // And the same fact through the reader: the job is gone, not merely unpollable.
+    // And the same fact through the reader: there is no work to report about, which is
+    // what the reader answers for a job this service is not holding either. (What a late
+    // RESULT for it is answered with is the job-result plane's own rule — an abandoned
+    // job's id was issued to a worker, so its report is accepted as the no-op it is.)
     let (status, response) = emulator
         .cp("GetJobDetails", &json!({"jobId": queued[0]}))
         .await;
@@ -1096,7 +1110,7 @@ async fn a_job_whose_action_was_abandoned_is_not_handed_out() {
     assert_eq!(
         (status, code.as_str()),
         (REFUSAL_STATUS, "JobNotFoundException"),
-        "case \"an abandoned action\": expected the job to be gone, got {response}"
+        "case \"an abandoned action\": expected the job to carry no work, got {response}"
     );
 }
 

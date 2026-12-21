@@ -10,11 +10,13 @@
 //! limits, so every refusal — the content ceiling, the formats this service reads, the
 //! dimensions it decodes, an object of the store it cannot read, an `Image` that identifies
 //! no single source — is an answer about that image, in the modelled error AWS answers that
-//! condition with. WHICH words the pixels spell is a text-detection model's reading, and no
-//! such model runs in this process, so the detections are none — while the version REPORTED
-//! names the detector that went over the frame, which found no word rather than never having
-//! read it: see [`crate::state::text_detection`], which both text analyses of this service
-//! share.
+//! condition with. WHICH words the pixels spell is READ OFF THE FRAME by the one character
+//! recogniser of this workspace — one detection per line of text and one per word of a line,
+//! each spelling what its own ink was named as, at the score it was named at and over the ink
+//! it was measured on — and the version REPORTED names the detector that went over the frame:
+//! see [`crate::state::text_detection`], which both text analyses of this service share. What
+//! this operation adds to that reading is its own `Filters`: the criteria a word must meet and
+//! the areas of the frame the analysis is narrowed to.
 //!
 //! ## Shape of an operation
 //!
@@ -211,7 +213,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(DetectTextErrorModeled::InvalidParameterException(refusal).into());
         }
 
-        let detected = crate::state::text_detection::text_in_submitted_image(
+        let read = crate::state::text_detection::text_in_submitted_image(
             ctx,
             &input.image,
             // The limits of the general image surface: this operation publishes no content
@@ -222,11 +224,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         .await
         .map_err(unreadable_error)?;
 
+        // "Optional parameters that let you set the criteria that the text must meet to be
+        // included in your response": the word filter narrows the words of the reading and the
+        // regions of interest narrow where on the frame a detection may sit. Both are the same
+        // rule for every text analysis of this API, so they are applied by the reader's own
+        // narrowing rather than restated here.
+        let filters = input.filters.as_ref();
+        let detected = crate::state::text_detection::detections(
+            &read,
+            filters.and_then(|filters| filters.word_filter.as_ref()),
+            filters.and_then(|filters| filters.regions_of_interest.as_deref()),
+        );
+
         Ok(DetectTextOutput {
-            // "An array of text that was detected in the input image" — empty for an image
-            // no word was read off, which is also the answer AWS gives for an image carrying
-            // no text. `Filters` narrows what such an array reports, so there is nothing
-            // left for it to narrow here.
+            // "An array of text that was detected in the input image": one entry per line of
+            // text read off the frame and one per word of a line, narrowed the way the
+            // request's own `Filters` asked for. Empty for an image no word was read off, which
+            // is the answer AWS gives for an image carrying no text.
             text_detections: Some(detected),
             // "The model version used to detect text" — the identity of the detector that
             // read the frame, not a property of what it read, so every image this operation

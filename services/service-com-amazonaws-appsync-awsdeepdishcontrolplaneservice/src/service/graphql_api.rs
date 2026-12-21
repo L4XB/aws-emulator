@@ -51,6 +51,8 @@ use ::smithy_server_runtime::EmbeddedEmulator;
 use crate::ops::types::AdditionalAuthenticationProvider;
 use crate::state::ComAmazonawsAppsyncAwsdeepdishcontrolplaneserviceState as ServiceStore;
 
+use super::presented_material::Unauthorized;
+
 pub mod api_cache;
 pub mod authorizer;
 pub mod bedrock_runtime;
@@ -258,41 +260,55 @@ pub async fn open_for_api<Eng: Send + Sync + 'static>(
 ///   is the material of the two modes that decide one and of a Lambda authorizer. Material no
 ///   configured provider could have issued authorizes nothing;
 /// * a SIGNED call's credential has to be one this emulator VENDED, and one that still stands
-///   for a principal ([`super::presented_material`]). What a TOKEN claims is not decided here:
+///   for a principal, presented WHOLE: a temporary credential's session token travels beside
+///   its signature, so a call naming a session without it holds half a credential
+///   ([`super::presented_material`]). What a TOKEN claims is not decided here:
 ///   it is the secret of a provider this service does not hold, so such material is taken as
 ///   presented once a configured provider could have issued it, and a token mode the API set
 ///   up then decides its own ([`token_decision`]).
 ///
 /// The same reading the Event API's plane applies to its own `authProviders`
-/// ([`super::event_api::authorized`]), over the members a `GraphqlApi` carries them in.
-pub fn authorized(
+/// ([`super::event_api::refused`]), over the members a `GraphqlApi` carries them in.
+///
+/// WHICH refusal a call that is not authorized earns is the floor's own
+/// ([`super::presented_material::Unauthorized`]): material no provider the API set up could
+/// have issued is the API's authorization refusal, and a signed call naming a credential this
+/// emulator will not act on is the credential-resolution failure of AWS's SigV4 stage.
+pub fn refused(
     store: &ServiceStore,
     engine: &::engine::InMemoryEngine,
     api_id: &str,
     auth: &super::event_api::PresentedAuth,
-) -> bool {
+) -> Option<Unauthorized> {
     if !auth.is_present() {
-        return false;
+        return Some(Unauthorized::Material);
     }
     let Some(api) = store.graphql_apis.get(api_id) else {
-        return false;
+        return Some(Unauthorized::Material);
     };
     let configured = |auth_type: &str| configures(api, auth_type);
     if let Some(presented) = auth.api_key.as_deref() {
-        return configured(API_KEY_AUTH_TYPE)
+        let live = configured(API_KEY_AUTH_TYPE)
             && store
                 .api_keys_of(api_id)
                 .and_then(|keys| keys.get(presented))
                 .is_some_and(|key| key.expires > crate::state::unix_seconds());
+        return (!live).then_some(Unauthorized::Material);
     }
     // Material of every provider but `API_KEY`: authorized where its own form is one a
     // provider the API set up could have issued and — for a signed call — where the credential
     // it names is one this emulator vended. A provider that NAMES no authentication type sets
     // none up, so it configures nothing — the same reading [`provider_type`] gives the key
     // branch above ([`configures`]).
-    auth.authorization.as_deref().is_some_and(|presented| {
-        super::presented_material::authorizes(engine, presented, configured)
-    })
+    let Some(presented) = auth.authorization.as_deref() else {
+        return Some(Unauthorized::Material);
+    };
+    super::presented_material::refusal(
+        engine,
+        presented,
+        auth.presents_session_token,
+        configured,
+    )
 }
 
 /// What the TOKEN modes of an API decided about one value presented in a call's own
@@ -329,7 +345,7 @@ pub enum TokenDecision {
 /// mode the API set up, and the OpenID Connect mode for what is left
 /// ([`open_id_connect::decided`]). A mode the API did not set up decides nothing, so an API
 /// that set up neither leaves every value to the plane's own authorization rule
-/// ([`authorized`]).
+/// ([`refused`]).
 ///
 /// The THIRD token mode ([`authorizer::LAMBDA_AUTH_TYPE`]) is not decided here and never was:
 /// its decision is an INVOCATION of the function the API named, which no synchronous reading of
@@ -460,7 +476,7 @@ pub fn client_unmatched(
 /// type" every call on the API may use, or one of its `additionalAuthenticationProviders`
 /// ("a list of additional authentication providers for the GraphqlApi API").
 ///
-/// The ONE reading of that question, so the material a call presents ([`authorized`]) and
+/// The ONE reading of that question, so the material a call presents ([`refused`]) and
 /// the decision a mode takes about the call afterwards (`query`'s IAM refusal) cannot differ
 /// about which modes the API configured.
 pub fn configures(api: &crate::state::GraphqlApiRecord, auth_type: &str) -> bool {

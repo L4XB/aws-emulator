@@ -114,7 +114,7 @@ mod connector;
 /// reach the rest of this service's refusals: the catalogue of what each built-in connector
 /// provides lives with the projection above, so the create and the update judge a
 /// configuration against the one reading of it.
-pub(crate) use connector::unprovided_operation_refusal;
+pub(crate) use connector::connector_configuration_refusal;
 
 /// The ONE in-process caller every call a gateway makes on a target's behalf goes out by:
 /// the session of the gateway's role it presents, and what the called endpoint answered.

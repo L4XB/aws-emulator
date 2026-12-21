@@ -311,10 +311,10 @@ fn refused_resolution(problem: merge::ResolutionProblem) -> MergePullRequestByTh
                 },
             )
         }
-        Problem::InvalidFileMode(mode) => {
+        Problem::InvalidFileMode(_) => {
             MergePullRequestByThreeWayErrorModeled::InvalidFileModeException(
                 InvalidFileModeException {
-                    message: Some(format!("the file mode {mode} is not valid")),
+                    message: Some(crate::state::invalid_file_mode_message().to_string()),
                 },
             )
         }
@@ -551,9 +551,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(
                 MergePullRequestByThreeWayErrorModeled::PullRequestDoesNotExistException(
                     PullRequestDoesNotExistException {
-                        message: Some(
-                            crate::state::PULL_REQUEST_DOES_NOT_EXIST_MESSAGE.to_string(),
-                        ),
+                        message: Some(crate::state::pull_request_does_not_exist_message(
+                            &input.pull_request_id,
+                        )),
                     },
                 )
                 .into(),
@@ -1003,9 +1003,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // answering rather than panicking keeps the handler total.
                 MergePullRequestByThreeWayErrorModeled::PullRequestDoesNotExistException(
                     PullRequestDoesNotExistException {
-                        message: Some(
-                            crate::state::PULL_REQUEST_DOES_NOT_EXIST_MESSAGE.to_string(),
-                        ),
+                        message: Some(crate::state::pull_request_does_not_exist_message(
+                            &input.pull_request_id,
+                        )),
                     },
                 )
             })?;

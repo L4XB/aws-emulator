@@ -25,6 +25,11 @@
 //!
 //! The harness is the one `global_network_lifecycle` defines — one shared engine, this
 //! service, the production dispatch.
+//!
+//! The suites at the end of this file drive Amazon EC2 beside this service over ONE engine,
+//! because what a registration brings into a global network is that service's resources: the
+//! gateway itself, everything hanging off it, and the customer gateways of the account and
+//! Region the registration covers.
 
 use serde_json::{json, Value};
 
@@ -1649,4 +1654,469 @@ async fn a_route_analysis_follows_the_routes_of_a_registered_gateway() {
             }
         }
     }
+}
+
+/// The resource type the inventory lists a CUSTOMER GATEWAY under, from the enumeration in
+/// `GetNetworkResourcesRequest$ResourceType`'s own documentation.
+const CUSTOMER_GATEWAY_TYPE: &str = "customer-gateway";
+
+/// The one `CustomerGateway$Type` Amazon EC2 publishes ("The type of VPN connection that this
+/// customer gateway supports (ipsec.1)").
+const GATEWAY_TYPE: &str = "ipsec.1";
+
+/// One row of the discovery table: a customer-gateway record of the account the registration
+/// covers, described by what `CreateCustomerGateway` is given for it.
+struct Device {
+    case: &'static str,
+    /// "The IP address for the customer gateway device's outside interface", of either family.
+    address: &'static str,
+    /// The ASN member this device's ASN fits in, and the value — `BgpAsn` or `BgpAsnExtended`.
+    asn: (&'static str, &'static str),
+    /// "A name for the customer gateway device", or `None` for a create that names none.
+    name: Option<&'static str>,
+    /// The tags the create carries, which the inventory entry reports none of.
+    tags: &'static [(&'static str, &'static str)],
+    /// Whether this gateway is created only AFTER the registration has taken effect, so the
+    /// inventory is a live read of the owning store rather than a snapshot the register took.
+    after_registration: bool,
+}
+
+/// The ec2Query fields that create the device `row` describes.
+fn create_fields(row: &Device) -> Vec<(&'static str, &'static str)> {
+    let mut fields = vec![
+        ("Type", GATEWAY_TYPE),
+        ("IpAddress", row.address),
+        (row.asn.0, row.asn.1),
+    ];
+    if let Some(name) = row.name {
+        fields.push(("DeviceName", name));
+    }
+    if !row.tags.is_empty() {
+        fields.push((
+            "TagSpecification.1.ResourceType",
+            CUSTOMER_GATEWAY_TYPE,
+        ));
+        for (position, (key, value)) in row.tags.iter().enumerate() {
+            // One row carries tags, which is enough to show the entry reports none; the
+            // positions are therefore spelled out rather than built for an unbounded list.
+            let field: [(&'static str, &'static str); 2] = match position {
+                0 => [("TagSpecification.1.Tag.1.Key", key), ("TagSpecification.1.Tag.1.Value", value)],
+                _ => [("TagSpecification.1.Tag.2.Key", key), ("TagSpecification.1.Tag.2.Value", value)],
+            };
+            fields.extend(field);
+        }
+    }
+    fields
+}
+
+/// The devices the discovery test below holds in Amazon EC2. The rows differ along what a
+/// customer gateway's own record holds — the address family of its outside interface, which
+/// member its ASN fits in, whether it names a device or carries tags — and along WHEN it is
+/// created, before or after the registration: none of that is what the inventory entry is
+/// built from, so an entry derived from anything but the gateway's identity would differ here.
+/// Two requests naming the same type, address, ASN and device name are one gateway ("An
+/// identical request returns information about the existing customer gateway",
+/// `CreateCustomerGateway`), so every row names a different device.
+fn devices() -> Vec<Device> {
+    vec![
+        Device {
+            case: "an IPv4 device with a name and tags",
+            address: "203.0.113.12",
+            asn: ("BgpAsn", "65000"),
+            name: Some("branch-office-router"),
+            tags: &[("Name", "branch-office"), ("Owner", "TeamA")],
+            after_registration: false,
+        },
+        Device {
+            case: "a nameless device at the lowest published ASN",
+            address: "198.51.100.7",
+            asn: ("BgpAsn", "1"),
+            name: None,
+            tags: &[],
+            after_registration: false,
+        },
+        Device {
+            case: "an IPv6 device whose ASN only the extended member carries",
+            address: "2001:db8::1",
+            asn: ("BgpAsnExtended", "4294967295"),
+            name: Some("ipv6-edge"),
+            tags: &[],
+            after_registration: true,
+        },
+    ]
+}
+
+/// The `customer-gateway` resources the inventory of `global_network_id` lists, across every
+/// page — the read a client polls while it waits for its gateway to appear.
+async fn customer_gateways_listed(
+    router: &::smithy_server_runtime::MultiServiceRouter,
+    case: &str,
+    global_network_id: &str,
+) -> Vec<Value> {
+    let mut listed = Vec::new();
+    let mut token: Option<String> = None;
+    loop {
+        let mut uri = format!(
+            "/global-networks/{global_network_id}/network-resources\
+             ?resourceType={CUSTOMER_GATEWAY_TYPE}"
+        );
+        if let Some(token) = &token {
+            uri.push_str(&format!("&nextToken={}", escape(token)));
+        }
+        let (status, body) = networkmanager(router, "GET", &uri, None).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: GetNetworkResources expected 200, got {status} with {body}"
+        );
+        listed.extend(
+            body["NetworkResources"]
+                .as_array()
+                .unwrap_or_else(|| panic!("case {case:?}: no NetworkResources array in {body}"))
+                .iter()
+                .cloned(),
+        );
+        match body["NextToken"].as_str() {
+            Some(next) => token = Some(next.to_string()),
+            None => return listed,
+        }
+    }
+}
+
+/// The `ResourceId`s one inventory page lists, in the order reported.
+fn resource_ids(resources: &[Value]) -> Vec<String> {
+    resources
+        .iter()
+        .map(|resource| {
+            resource["ResourceId"]
+                .as_str()
+                .unwrap_or_else(|| panic!("expected a ResourceId in {resource}"))
+                .to_string()
+        })
+        .collect()
+}
+
+/// Look again until the `customer-gateway` half of the inventory of `global_network_id` lists
+/// exactly the ids `wanted`, answering the resources it then lists.
+///
+/// A registration taking effect, and later going away, are transitions the clock owes, so this
+/// waits for the CONDITION and never for a span.
+async fn customer_gateways_settle(
+    router: &::smithy_server_runtime::MultiServiceRouter,
+    case: &str,
+    global_network_id: &str,
+    wanted: &[String],
+) -> Vec<Value> {
+    let started = ::std::time::Instant::now();
+    loop {
+        let held = customer_gateways_listed(router, case, global_network_id).await;
+        if resource_ids(&held) == wanted {
+            return held;
+        }
+        assert!(
+            started.elapsed() < ::std::time::Duration::from_secs(60),
+            "case {case:?}: the inventory never listed exactly {wanted:?} under \
+             {CUSTOMER_GATEWAY_TYPE}, last read {held:?}"
+        );
+        tokio::time::sleep(::std::time::Duration::from_millis(20)).await;
+    }
+}
+
+/// The ids `wanted` in the order the inventory lists them: one listing in
+/// `<ResourceType>/<ResourceId>` key order, so the entries of one type are ordered by id.
+fn in_key_order(wanted: &[String]) -> Vec<String> {
+    let mut ordered = wanted.to_vec();
+    ordered.sort();
+    ordered
+}
+
+/// The `Count` the per-type counts report for `resource_type`, or 0 when the inventory holds
+/// no resource of it.
+async fn counted(
+    router: &::smithy_server_runtime::MultiServiceRouter,
+    case: &str,
+    global_network_id: &str,
+    resource_type: &str,
+) -> i64 {
+    let (status, body) = networkmanager(
+        router,
+        "GET",
+        &format!(
+            "/global-networks/{global_network_id}/network-resource-count\
+             ?resourceType={resource_type}"
+        ),
+        None,
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: GetNetworkResourceCounts expected 200, got {status} with {body}"
+    );
+    body["NetworkResourceCounts"][0]["Count"]
+        .as_i64()
+        .unwrap_or_else(|| panic!("case {case:?}: no Count for {resource_type} in {body}"))
+}
+
+/// A global network discovers the customer gateways of a registered transit gateway's account.
+///
+/// The rule under test: for as long as a transit-gateway registration of a global network is
+/// live, the Amazon VPC resources the registration covers are that global network's network
+/// resources — including every customer gateway the owning service holds in the account and
+/// Region the registration names, a kind whose own record names no transit gateway — each
+/// stated by its identity alone (`ResourceType`, `ResourceId`, `ResourceArn`), and a gateway
+/// the owning service no longer holds, or a registration that has gone, is reported no more.
+#[tokio::test]
+async fn a_registered_gateways_customer_gateways_are_discovered_by_the_inventory() {
+    let case = "customer gateways of a registered gateway's account";
+    let router = emulator_with_ec2();
+
+    // The transit gateway whose registration brings the account into the global network, and
+    // the global network itself.
+    let created = ec2(&router, case, "CreateTransitGateway", &[]).await;
+    let gateway_arn = element(&created, "transitGatewayArn");
+    let (status, network) = networkmanager(
+        &router,
+        "POST",
+        "/global-networks",
+        Some(json!({ "Description": case })),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: CreateGlobalNetwork expected 200, got {status} with {network}"
+    );
+    let global_network_id = network["GlobalNetwork"]["GlobalNetworkId"]
+        .as_str()
+        .unwrap_or_else(|| panic!("case {case:?}: no GlobalNetworkId in {network}"))
+        .to_string();
+
+    let rows = devices();
+    let mut held: Vec<(&Device, String)> = Vec::new();
+    for row in rows.iter().filter(|row| !row.after_registration) {
+        let answered = ec2(&router, row.case, "CreateCustomerGateway", &create_fields(row)).await;
+        held.push((row, element(&answered, "customerGatewayId")));
+    }
+
+    // Before the registration the account's gateways are none of this global network's
+    // business: discovery is tied to a registration, not to the store holding a gateway.
+    let before = customer_gateways_listed(&router, case, &global_network_id).await;
+    assert!(
+        before.is_empty(),
+        "case {case:?}: without a registration the global network discovers no customer \
+         gateway, got {before:?}"
+    );
+
+    let (status, registered) = networkmanager(
+        &router,
+        "POST",
+        &format!("/global-networks/{global_network_id}/transit-gateway-registrations"),
+        Some(json!({ "TransitGatewayArn": gateway_arn })),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: RegisterTransitGateway expected 200, got {status} with {registered}"
+    );
+
+    // Once the registration has taken effect every gateway of the account is in the inventory.
+    let wanted = in_key_order(
+        &held
+            .iter()
+            .map(|(_, id)| id.clone())
+            .collect::<Vec<String>>(),
+    );
+    customer_gateways_settle(&router, case, &global_network_id, &wanted).await;
+
+    // A gateway created while the registration is live joins the inventory too, because the
+    // read resolves the owning store every time rather than copying it once.
+    for row in rows.iter().filter(|row| row.after_registration) {
+        let answered = ec2(&router, row.case, "CreateCustomerGateway", &create_fields(row)).await;
+        held.push((row, element(&answered, "customerGatewayId")));
+    }
+    let wanted = in_key_order(
+        &held
+            .iter()
+            .map(|(_, id)| id.clone())
+            .collect::<Vec<String>>(),
+    );
+    let listed = customer_gateways_settle(&router, case, &global_network_id, &wanted).await;
+
+    for (row, customer_gateway_id) in &held {
+        let entry = listed
+            .iter()
+            .find(|resource| resource["ResourceId"] == json!(customer_gateway_id))
+            .unwrap_or_else(|| {
+                panic!(
+                    "case {:?}: {customer_gateway_id} is missing from {listed:?}",
+                    row.case
+                )
+            });
+        for (member, expected) in [
+            ("ResourceType", json!(CUSTOMER_GATEWAY_TYPE)),
+            ("ResourceId", json!(customer_gateway_id)),
+            (
+                "ResourceArn",
+                json!(hanging_off(
+                    &gateway_arn,
+                    CUSTOMER_GATEWAY_TYPE,
+                    customer_gateway_id
+                )),
+            ),
+            // The registration the gateway is discovered through, and the account and Region
+            // that registration's ARN names — the three reference members a read's
+            // `registeredGatewayArn` / `accountId` / `awsRegion` filters select on.
+            ("RegisteredGatewayArn", json!(gateway_arn)),
+            ("AwsRegion", json!(GATEWAY_REGION)),
+            ("AccountId", json!(engine::emulator_account_id())),
+        ] {
+            assert_eq!(
+                entry[member], expected,
+                "case {:?}: expected {member} {expected}, got {entry}",
+                row.case
+            );
+        }
+        // What the device's own record holds — its address, its ASN, its name, its tags — is no
+        // part of the inventory's statement of a customer gateway, which carries the same
+        // description-free members a recorded listing of one carries.
+        for absent in [
+            "Definition",
+            "DefinitionTimestamp",
+            "Tags",
+            "CoreNetworkId",
+            "Metadata",
+        ] {
+            assert!(
+                entry[absent].is_null(),
+                "case {:?}: {absent} is held nowhere for a customer gateway, so it must be \
+                 absent, got {entry}",
+                row.case
+            );
+        }
+    }
+
+    // The per-type count is taken over the very same inventory, so it counts each gateway once.
+    assert_eq!(
+        counted(&router, case, &global_network_id, CUSTOMER_GATEWAY_TYPE).await,
+        held.len() as i64,
+        "case {case:?}: expected the discovered gateways counted once each"
+    );
+
+    // A gateway that is BOTH discovered through the registration and ASSOCIATED with a device of
+    // this global network is ONE resource of it: the association adds a tie, not a second entry.
+    let associated = held
+        .last()
+        .map(|(_, id)| id.clone())
+        .expect("the table holds a gateway");
+    let associated_arn = hanging_off(&gateway_arn, CUSTOMER_GATEWAY_TYPE, &associated);
+    let (status, site) = networkmanager(
+        &router,
+        "POST",
+        &format!("/global-networks/{global_network_id}/sites"),
+        Some(json!({ "Description": case })),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: CreateSite expected 200, got {status} with {site}"
+    );
+    let (status, device) = networkmanager(
+        &router,
+        "POST",
+        &format!("/global-networks/{global_network_id}/devices"),
+        Some(json!({ "SiteId": site["Site"]["SiteId"] })),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: CreateDevice expected 200, got {status} with {device}"
+    );
+    let (status, tied) = networkmanager(
+        &router,
+        "POST",
+        &format!("/global-networks/{global_network_id}/customer-gateway-associations"),
+        Some(json!({
+            "CustomerGatewayArn": associated_arn,
+            "DeviceId": device["Device"]["DeviceId"],
+        })),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: AssociateCustomerGateway expected 200, got {status} with {tied}"
+    );
+    // The tie settles on the clock, and only once it is in force does this service hold a
+    // customer gateway of its own, so the listing is checked after the condition holds.
+    let started = ::std::time::Instant::now();
+    loop {
+        let (status, associations) = networkmanager(
+            &router,
+            "GET",
+            &format!("/global-networks/{global_network_id}/customer-gateway-associations"),
+            None,
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: GetCustomerGatewayAssociations expected 200, got {status} with {associations}"
+        );
+        if associations["CustomerGatewayAssociations"][0]["State"] == json!("AVAILABLE") {
+            break;
+        }
+        assert!(
+            started.elapsed() < ::std::time::Duration::from_secs(60),
+            "case {case:?}: the association never took effect, last read {associations}"
+        );
+        tokio::time::sleep(::std::time::Duration::from_millis(20)).await;
+    }
+    let listed = customer_gateways_listed(&router, case, &global_network_id).await;
+    assert_eq!(
+        resource_ids(&listed),
+        wanted,
+        "case {case:?}: an associated gateway is the same one resource, got {listed:?}"
+    );
+    assert_eq!(
+        counted(&router, case, &global_network_id, CUSTOMER_GATEWAY_TYPE).await,
+        held.len() as i64,
+        "case {case:?}: associating a discovered gateway counts no second resource"
+    );
+
+    // A gateway the owning service no longer holds stops being discovered at once.
+    let (gone, remaining) = held.split_first().expect("the table holds a gateway");
+    ec2(
+        &router,
+        gone.0.case,
+        "DeleteCustomerGateway",
+        &[("CustomerGatewayId", gone.1.as_str())],
+    )
+    .await;
+    let wanted = in_key_order(
+        &remaining
+            .iter()
+            .map(|(_, id)| id.clone())
+            .collect::<Vec<String>>(),
+    );
+    customer_gateways_settle(&router, case, &global_network_id, &wanted).await;
+
+    // ... and the discovery lives exactly as long as the registration does: once it is gone the
+    // only customer gateway left is the one this service holds its own tie for.
+    let (status, removed) = networkmanager(
+        &router,
+        "DELETE",
+        &format!(
+            "/global-networks/{global_network_id}/transit-gateway-registrations/{}",
+            escape(&gateway_arn)
+        ),
+        None,
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: DeregisterTransitGateway expected 200, got {status} with {removed}"
+    );
+    customer_gateways_settle(
+        &router,
+        case,
+        &global_network_id,
+        ::std::slice::from_ref(&associated),
+    )
+    .await;
 }

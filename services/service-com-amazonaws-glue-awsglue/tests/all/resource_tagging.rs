@@ -499,11 +499,10 @@ async fn a_write_past_the_tag_bound_is_refused_and_stores_nothing() {
             );
             assert_eq!(
                 error_message(&answer),
-                format!(
-                    "TagsToAdd would leave the resource holding {} tags, more than the \
-                     {MAX_TAGS_PER_RESOURCE} allowed per resource",
-                    merged.len()
-                ),
+                // RECORDED wording: one fixed sentence, which names neither the tags the
+                // write carried nor the bound it passed, so every write past the bound reads
+                // alike whatever the resource already held.
+                "Too many Tags",
                 "case {:?}: unexpected wording for a write past the tag bound",
                 row.case
             );

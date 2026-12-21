@@ -28,7 +28,7 @@
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::harness::{error_with_message, PULL_REQUEST_DOES_NOT_EXIST};
+use crate::harness::{error_with_message, pull_request_does_not_exist};
 use crate::pull_request_comments::pull_request_on;
 use crate::repository_lifecycle::{emulator, ok};
 
@@ -581,7 +581,7 @@ async fn a_refused_retitle_names_the_member_at_fault_and_persists_nothing() {
 }
 
 #[tokio::test]
-async fn an_id_naming_no_pull_request_is_refused_with_the_fixed_message() {
+async fn an_id_naming_no_pull_request_is_refused_with_the_message_naming_that_id() {
     let opened = opened("title-unknown-id").await;
     // An id no pull request was ever minted as, built from the stored one so it is
     // addressable yet names nothing.
@@ -601,7 +601,8 @@ async fn an_id_naming_no_pull_request_is_refused_with_the_fixed_message() {
              {message:?}"
         );
         assert_eq!(
-            message, PULL_REQUEST_DOES_NOT_EXIST,
+            message,
+            pull_request_does_not_exist(&unknown),
             "case {case:?}: expected the message CodeCommit words that code with, got \
              {message:?}"
         );

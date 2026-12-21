@@ -4,8 +4,13 @@
 //!
 //! Removes a guardrail, or one of its numbered versions, from [`crate::state`]. Per the
 //! model's own documentation, an absent `guardrailVersion` removes the guardrail AND
-//! every version of it, while a version removes only that snapshot. An identifier or
-//! version this store does not hold is `ResourceNotFoundException`.
+//! every version of it, while a version removes only that snapshot.
+//!
+//! What a miss reports is WHICH of the two the request named and this account does not hold:
+//! an identifier that resolves to no guardrail is `ResourceNotFoundException` carrying
+//! [`crate::state::GUARDRAIL_NOT_FOUND`], while a guardrail this account DOES hold, named
+//! beside a version it does not carry, is that same error carrying
+//! [`crate::state::GUARDRAIL_VERSION_NOT_FOUND`].
 //!
 //! Shared types live in `super::types`; the error channel in `crate::scaffolded`.
 //!
@@ -145,22 +150,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 message: Some(crate::state::GUARDRAIL_NOT_FOUND.to_string()),
             })
         };
+        // The request names two things to resolve — the guardrail, and beside it one of its
+        // revisions — so the refusal reports the one that is MISSING: a guardrail this
+        // account holds at a version it does not carry is a missing VERSION, not a missing
+        // guardrail ([`crate::state::GUARDRAIL_VERSION_NOT_FOUND`]).
+        let version_not_found = || {
+            DeleteGuardrailErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+                message: Some(crate::state::GUARDRAIL_VERSION_NOT_FOUND.to_string()),
+            })
+        };
 
         let mut store = state.lock();
         let id = crate::state::guardrail_id_of(&input.guardrail_identifier).to_string();
 
         match input.guardrail_version.as_deref() {
             Some(version) => {
-                let Some(number) = crate::state::version_number(version) else {
-                    return Err(not_found().into());
-                };
+                let number = crate::state::version_number(version);
                 let Some(guardrail) = store.guardrails.get_mut(&id) else {
                     return Err(not_found().into());
                 };
                 // `remove_version` also releases the idempotency tokens that named
                 // this version, so a token never outlives the version it minted.
-                if guardrail.remove_version(number).is_none() {
-                    return Err(not_found().into());
+                if number.is_none_or(|number| guardrail.remove_version(number).is_none()) {
+                    return Err(version_not_found().into());
                 }
                 // The guardrail stands, with one revision fewer: it is published
                 // again so the version that is gone applies to nothing.

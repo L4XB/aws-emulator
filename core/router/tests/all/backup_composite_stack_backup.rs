@@ -590,17 +590,16 @@ async fn restoring_a_template_point_proposes_a_change_set() {
 
         // Neither the stack a captured template is proposed against nor the name of the change
         // set is part of the backed-up resource, so the point reports neither and a start
-        // carrying neither is refused with nothing stored. The sentence each refusal states
-        // names the key it left out as prose, as the recorded refusal of a restore whose
-        // metadata names no target table states that key.
+        // carrying neither is refused with nothing stored. The required-key check words each
+        // refusal as the key it left out, lower-cased, inside its one fixed sentence.
         for (left_out, sentence) in [
             (
                 "ChangeSetName",
-                "Change set name must be provided with restore metadata.",
+                "Invalid restore metadata. Required metadata key(s) 'changesetname' are missing.",
             ),
             (
                 "StackName",
-                "Stack name must be provided with restore metadata.",
+                "Invalid restore metadata. Required metadata key(s) 'stackname' are missing.",
             ),
         ] {
             let mut partial = metadata.clone();
@@ -639,7 +638,7 @@ async fn restoring_a_template_point_proposes_a_change_set() {
                 refused
                     .get("Message")
                     .and_then(Value::as_str)
-                    .is_some_and(|message| message.contains(sentence)),
+                    .is_some_and(|message| message == sentence),
                 "case {case:?}: expected the refusal for a missing {left_out} to state \
                  {sentence:?}, got {refused}"
             );

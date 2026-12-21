@@ -26,6 +26,16 @@ pub const PROJECT_RESOURCE_TYPE: &str = "project";
 /// (`smithy_query(query="shape",shape="ProjectResourceId")`).
 pub const PROJECT_ID_PREFIX: &str = "proj_";
 
+/// The `ProjectResourceId` of the account's DEFAULT project.
+///
+/// `ProjectResourceId` documents it: "the account's default project uses `default`; a named
+/// project's generated ID starts with `proj_`"
+/// (`smithy_query(query="shape",shape="ProjectResourceId")`), and `TaggableResourcesArn`
+/// spells a project ARN as `:project/(proj_[a-z2-7]{20}|default)$` — so the account HOLDS this
+/// project without any call having created it, which is why it is a constant here rather than
+/// a record a create mints.
+pub const DEFAULT_PROJECT_ID: &str = "default";
+
 /// How many characters a generated project id carries after [`PROJECT_ID_PREFIX`].
 ///
 /// `TaggableResourcesArn` admits a project ARN as `:project/(proj_[a-z2-7]{20}|default)$`
@@ -186,5 +196,20 @@ impl ComAmazonawsBedrockAmazonbedrockcontrolplaneserviceState {
     pub fn project(&self, identifier: &str, region: &str) -> Option<&ProjectRecord> {
         let arn = self.project_arn_of(identifier, region)?;
         self.projects.get(&arn)
+    }
+
+    /// Whether `identifier` names a project of this account in `region` — the SCOPE a
+    /// project-scoped call is taken under.
+    ///
+    /// An operation that carries an OPTIONAL `projectIdentifier` beside what it reads is
+    /// scoped to that project, so the scope has to resolve before the call is served: the
+    /// account's own projects ([`Self::project`]) and the default project every account holds
+    /// ([`DEFAULT_PROJECT_ID`]), in either spelling the identifier admits — the bare id, and
+    /// the `project/<id>` ARN, which names the project of the region it carries.
+    #[must_use]
+    pub fn project_scope_exists(&self, identifier: &str, region: &str) -> bool {
+        identifier == DEFAULT_PROJECT_ID
+            || identifier == project_arn(region, DEFAULT_PROJECT_ID)
+            || self.project(identifier, region).is_some()
     }
 }

@@ -280,21 +280,70 @@ const ROWS: &[Row] = &[
         Some("The maximum number of assets that a single revision can contain."),
     ),
     // The revision plane of the AWS Lake Formation data permission data-set kind: only this
-    // row's adjustability and the opening of its sentence are among the data available here,
-    // so it carries the rest from the revisions-per-data-set-kind class its sourced sibling
-    // publishes, and only the bound is asserted on its sentence.
+    // row's adjustability, its limit and the opening of its sentence are among the data
+    // available here, so it carries the rest from the revisions-per-data-set-kind class its
+    // sourced sibling publishes, and only the bound is asserted on its sentence.
     Row {
         catalog_worded: true,
         ..row(
             "dataexchange",
             "L-A15CB065",
             "Revisions per AWS Lake Formation data permission data set",
-            5.0,
+            20.0,
             "None",
             true,
             None,
         )
     },
+    // Two more planes of the job-CONCURRENCY class, published as fixed like the rest of it:
+    // the jobs that export assets to Amazon S3, whose sentence spells the counted job status
+    // out in full, and the jobs that delete data grants, whose sentence abbreviates it — each
+    // row in the form published under its own code.
+    row(
+        "dataexchange",
+        "L-37C425C6",
+        "Concurrent in progress jobs to export assets to Amazon S3",
+        10.0,
+        "None",
+        false,
+        Some(
+            "The maximum number of concurrently running jobs (i.e. jobs with IN_PROGRESS \
+             state) to export assets to Amazon S3.",
+        ),
+    ),
+    row(
+        "dataexchange",
+        "L-340ED0B2",
+        "Concurrent in progress jobs to delete data grants",
+        5.0,
+        "None",
+        false,
+        Some(
+            "The maximum number of concurrently running jobs (i.e jobs IN_PROGRESS) to \
+             delete data grants.",
+        ),
+    ),
+    // The SIZE of one asset — the one row of this catalog published in gigabytes rather than
+    // as a plain count — and the grants one data owner may have active and pending at once,
+    // the largest limit this service publishes.
+    row(
+        "dataexchange",
+        "L-514CB613",
+        "Asset size in GB",
+        100.0,
+        "Gigabytes",
+        false,
+        Some("The maximum size in GB of a single asset."),
+    ),
+    row(
+        "dataexchange",
+        "L-4F23AFE3",
+        "Active and pending data grants",
+        25_000.0,
+        "None",
+        false,
+        Some("The maximum number of active and pending data grants from a single data owner."),
+    ),
     // Data Pipeline publishes the same measure — UTF-8 bytes — on a field's VALUE and on
     // its NAME, each under its own code with its own limit, beside the retry and
     // scheduling floors of a pipeline activity. All of them are published as fixed; only

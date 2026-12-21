@@ -51,7 +51,13 @@
 //!
 //! Which ARN names a CloudFront distribution and which names a WAF web ACL is read
 //! through [`super::resource_eligibility`]'s own classification, so this crate places a
-//! resource ARN in exactly one place. Whether the subscription's own state admits a change
+//! resource ARN in exactly one place. WHICH resource an ARN names is read in exactly one
+//! place too ([`super::resource_identity`]): a resource field writes its type and its id
+//! with either separator AWS uses, so the two spellings name one resource, and every
+//! comparison below — what a subscription already covers, what an addition would add, what
+//! a removal takes off, and which resource another subscription holds — is made on that
+//! reading rather than on the text of the entry. Whether the subscription's own state admits
+//! a change
 //! at all is stated once in the same spirit: `state_admits_a_resource_change` answers it
 //! for either direction, so a growing and a shrinking resource set are never weighed against
 //! two different readings of the same record — and the half of that question that is about
@@ -62,6 +68,7 @@ use super::resource_eligibility::{
     distribution_id, names_a_web_acl, resources_incompatible_with_plan_tier_message,
     CLOUDFRONT_PLAN_FAMILY,
 };
+use super::resource_identity::names_the_same_resource;
 use super::subscription_change_admission::{
     admits as status_admits_change, refusal as status_admission_refusal, SubscriptionChange,
     CHANGE_ADMITTING_STATUS,
@@ -365,7 +372,10 @@ fn state_admits_a_resource_change(
 /// A name the subscription does not cover takes nothing off the set, so it is no refusal of
 /// its own: the set such a request leaves behind simply still holds everything it held. The
 /// returned set is therefore EQUAL to the stored one for a request that removes nothing at
-/// all, and a caller that writes only when the two differ writes nothing for it.
+/// all, and a caller that writes only when the two differ writes nothing for it. What the
+/// subscription covers is read as the RESOURCES its entries name
+/// ([`super::resource_identity`]), so a request naming a covered resource in the other
+/// separator takes that resource off.
 pub fn plan_resource_removal(
     record: &SubscriptionRecord,
     requested: &[String],
@@ -377,7 +387,11 @@ pub fn plan_resource_removal(
     let retained: Vec<String> = record
         .resource_arns
         .iter()
-        .filter(|held| !requested.iter().any(|removed| removed == *held))
+        .filter(|held| {
+            !requested
+                .iter()
+                .any(|removed| names_the_same_resource(removed, held))
+        })
         .cloned()
         .collect();
     // The composition is a rule about the SET the change leaves behind, so what decides
@@ -420,13 +434,20 @@ pub fn plan_resource_addition(
     // In the order the request named them, so a caller reading the refusal sees its own
     // list's entries in its own order.
     for resource in requested {
-        if record.resource_arns.iter().any(|held| held == resource) {
+        if record
+            .resource_arns
+            .iter()
+            .any(|held| names_the_same_resource(held, resource))
+        {
             return Err(ResourceChangeRefusal::AlreadyAssociated(resource.clone()));
         }
     }
     let mut covering = record.resource_arns.clone();
     for resource in requested {
-        if !covering.iter().any(|held| held == resource) {
+        if !covering
+            .iter()
+            .any(|held| names_the_same_resource(held, resource))
+        {
             covering.push(resource.clone());
         }
     }
@@ -470,7 +491,9 @@ pub struct CoveredResource {
 /// stored subscription covers exactly the resources its own `resourceArns` names, whatever
 /// status it is in and whatever change is pending on it — a subscription whose cancellation
 /// has not taken effect yet is still the one covering them — so the question is answered
-/// from the stored sets alone.
+/// from the stored sets alone. Which resources those entries name is the crate's one reading
+/// of that question ([`super::resource_identity`]), so a resource a stored set holds in one
+/// separator is covered when a request names it in the other.
 ///
 /// `subscription`, when given, is the subscription the request is ABOUT, which is never
 /// "another" one: a request that names a resource its own subscription already covers is a
@@ -489,7 +512,10 @@ pub fn resource_in_another_subscription<'store>(
             continue;
         }
         for (position, resource) in requested.iter().enumerate() {
-            let covered = record.resource_arns.iter().any(|held| held == resource);
+            let covered = record
+                .resource_arns
+                .iter()
+                .any(|held| names_the_same_resource(held, resource));
             if covered && found.as_ref().is_none_or(|(at, _)| position < *at) {
                 found = Some((
                     position,

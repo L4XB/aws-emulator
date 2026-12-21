@@ -21,6 +21,12 @@
 //! modelled `ValidationException` (HTTP 400) and the stored draft stands unchanged
 //! ([`crate::state::invalid_content_filter_strength`]).
 //!
+//! A policy TIER the guardrail cannot be served at is refused the same way again: the opt-in
+//! tier routes guardrail inference across Regions, so an update configuring it on any policy
+//! block has to name a guardrail profile on that same request, and one that does not earns
+//! that same `ValidationException` with the stored draft unchanged
+//! ([`crate::state::policy_tier_without_cross_region`]).
+//!
 //! Shared types live in `super::types`; the error channel in `crate::scaffolded`.
 //!
 //! ---
@@ -198,13 +204,39 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
         let region = crate::state::request_region(ctx.parts());
+        // The whole policy set this update installs, read as one: the two cross-member rules
+        // below are about members of DIFFERENT policy blocks, so they are asked of the set
+        // rather than of one block. An update REPLACES the policy set, so a guardrail moving
+        // onto the opt-in tier has to name its profile on this very request.
+        let policies = crate::state::GuardrailPolicyConfigs {
+            topic: input.topic_policy_config,
+            content: input.content_policy_config,
+            word: input.word_policy_config,
+            sensitive_information: input.sensitive_information_policy_config,
+            contextual_grounding: input.contextual_grounding_policy_config,
+            automated_reasoning: input.automated_reasoning_policy_config,
+            cross_region: input.cross_region_config,
+        };
         // A content filter for a harmful category Guardrails evaluates on PROMPTS alone has
         // no response side to apply a strength on, so a request configuring one is refused
         // here — ahead of every mutation, so the stored draft and its `updatedAt` stand
         // exactly as they did ([`crate::state::invalid_content_filter_strength`]).
         if let Some(refusal) =
-            crate::state::invalid_content_filter_strength(input.content_policy_config.as_ref())
+            crate::state::invalid_content_filter_strength(policies.content.as_ref())
         {
+            return Err(
+                UpdateGuardrailErrorModeled::ValidationException(ValidationException {
+                    message: Some(refusal.to_string()),
+                })
+                .into(),
+            );
+        }
+        // The opt-in policy tier routes guardrail inference across Regions, so an update
+        // configuring it has to name a guardrail profile on the same request; one that does
+        // not is refused here, ahead of every mutation, so the stored draft and its
+        // `updatedAt` stand exactly as they did
+        // ([`crate::state::policy_tier_without_cross_region`]).
+        if let Some(refusal) = crate::state::policy_tier_without_cross_region(&policies) {
             return Err(
                 UpdateGuardrailErrorModeled::ValidationException(ValidationException {
                     message: Some(refusal.to_string()),
@@ -261,16 +293,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
             .into());
         }
-
-        let policies = crate::state::GuardrailPolicyConfigs {
-            topic: input.topic_policy_config,
-            content: input.content_policy_config,
-            word: input.word_policy_config,
-            sensitive_information: input.sensitive_information_policy_config,
-            contextual_grounding: input.contextual_grounding_policy_config,
-            automated_reasoning: input.automated_reasoning_policy_config,
-            cross_region: input.cross_region_config,
-        };
 
         let guardrail = store
             .guardrails

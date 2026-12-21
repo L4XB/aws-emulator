@@ -273,55 +273,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> RestoreObject<Eng
             ));
         }
 
-        // The members that ask for the OTHER kind of request this operation serves — a
-        // restore whose output is a SELECT over the object's bytes, written to another
-        // location ("Amazon S3 Select is no longer available to new customers",
-        // `RestoreRequest$Type`). Each of them needs a query engine and a second write this
-        // emulator performs nothing of, and a 200 would claim a job nothing ran, so the
-        // request is refused as unwritten rather than quietly answered as a plain restore.
-        if let Some(request) = input.restore_request.as_ref() {
-            for (member, present) in [
-                ("Type", request.r#type.is_some()),
-                ("SelectParameters", request.select_parameters.is_some()),
-                ("OutputLocation", request.output_location.is_some()),
-            ] {
-                if present {
-                    return Err(crate::scaffolded::Scaffolded::not_implemented(&format!(
-                        "RestoreObject with RestoreRequest.{member}"
-                    )));
-                }
-            }
-        }
-
-        // The member that names the tier of the OTHER kind of request this operation serves.
-        // `RestoreRequest` is one container for two jobs, and each member belongs to one of
-        // them: "the `Days` element is required for regular restores, and must not be provided
-        // for select requests" (`RestoreRequest$Days`) states that division for the lifetime,
-        // and `GlacierJobParameters` — "S3 Glacier related parameters pertaining to this job"
-        // — is where a REGULAR restore of an archived object states the retrieval tier. The
-        // container's own `Tier` therefore belongs to the select job beside the `Type`, the
-        // `SelectParameters` and the `OutputLocation` refused just above, so a regular restore
-        // carrying it is a document the published schema does not admit — whatever tier it
-        // names, since every value the enum publishes is a retrieval option of some class.
-        // That is what `MalformedXML` reports (HTTP 400), under that code's own fixed
-        // published sentence, and nothing is recorded: no restore is started.
-        //
-        // Recorded behaviour, and it is the SCHEMA refusal rather than the request-content one:
-        // the archive restore that names this member is recorded answering the same code and
-        // fixed sentence every document this service cannot read against its published schema
-        // earns, which is what [`crate::state::MALFORMED_XML_MESSAGE`] carries.
-        if input
-            .restore_request
-            .as_ref()
-            .is_some_and(|request| request.tier.is_some())
-        {
-            return Err(crate::scaffolded::Scaffolded::unmodeled(
-                crate::state::MALFORMED_XML_CODE,
-                crate::state::MALFORMED_XML_STATUS,
-                crate::state::MALFORMED_XML_MESSAGE,
-            ));
-        }
-
         let Some(state) = crate::state::service_state(&*self.engine) else {
             // Without the store nothing can be restored and nothing can be reported about
             // the object, and the one modelled error here would be a false statement about
@@ -388,6 +339,64 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> RestoreObject<Eng
             return Err(crate::scaffolded::Scaffolded::invalid_object_state(
                 crate::state::RESTORE_NOT_ALLOWED_MESSAGE,
                 &object.storage_class,
+            ));
+        }
+
+        // Only now is the request's own DOCUMENT read. Everything above is about the OBJECT
+        // the request addressed — whether this emulator holds it, and whether its state admits
+        // a restore at all — and S3 answers those first: a schema refusal says nothing about
+        // the object, so a call on an object no copy can be restored from is refused for the
+        // object's state (403 `InvalidObjectState`) whatever its `RestoreRequest` says, and a
+        // client branching on that status never sees it turned into a 400 about XML. The
+        // members below are each a statement about the restore being ASKED for, which only an
+        // object a restore could act on can be asked about.
+        //
+        // The members that ask for the OTHER kind of request this operation serves — a
+        // restore whose output is a SELECT over the object's bytes, written to another
+        // location ("Amazon S3 Select is no longer available to new customers",
+        // `RestoreRequest$Type`). Each of them needs a query engine and a second write this
+        // emulator performs nothing of, and a 200 would claim a job nothing ran, so the
+        // request is refused as unwritten rather than quietly answered as a plain restore.
+        if let Some(request) = input.restore_request.as_ref() {
+            for (member, present) in [
+                ("Type", request.r#type.is_some()),
+                ("SelectParameters", request.select_parameters.is_some()),
+                ("OutputLocation", request.output_location.is_some()),
+            ] {
+                if present {
+                    return Err(crate::scaffolded::Scaffolded::not_implemented(&format!(
+                        "RestoreObject with RestoreRequest.{member}"
+                    )));
+                }
+            }
+        }
+
+        // The member that names the tier of the OTHER kind of request this operation serves.
+        // `RestoreRequest` is one container for two jobs, and each member belongs to one of
+        // them: "the `Days` element is required for regular restores, and must not be provided
+        // for select requests" (`RestoreRequest$Days`) states that division for the lifetime,
+        // and `GlacierJobParameters` — "S3 Glacier related parameters pertaining to this job"
+        // — is where a REGULAR restore of an archived object states the retrieval tier. The
+        // container's own `Tier` therefore belongs to the select job beside the `Type`, the
+        // `SelectParameters` and the `OutputLocation` refused just above, so a regular restore
+        // carrying it is a document the published schema does not admit — whatever tier it
+        // names, since every value the enum publishes is a retrieval option of some class.
+        // That is what `MalformedXML` reports (HTTP 400), under that code's own fixed
+        // published sentence, and nothing is recorded: no restore is started.
+        //
+        // Recorded behaviour, and it is the SCHEMA refusal rather than the request-content one:
+        // the archive restore that names this member is recorded answering the same code and
+        // fixed sentence every document this service cannot read against its published schema
+        // earns, which is what [`crate::state::MALFORMED_XML_MESSAGE`] carries.
+        if input
+            .restore_request
+            .as_ref()
+            .is_some_and(|request| request.tier.is_some())
+        {
+            return Err(crate::scaffolded::Scaffolded::unmodeled(
+                crate::state::MALFORMED_XML_CODE,
+                crate::state::MALFORMED_XML_STATUS,
+                crate::state::MALFORMED_XML_MESSAGE,
             ));
         }
 

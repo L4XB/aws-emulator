@@ -1140,9 +1140,9 @@ const REQUEST_TIMED_OUT: &str = "This request took longer than this address allo
 ///
 /// Rendered by the data plane's OWN renderer
 /// ([`crate::service::invoke::front_door_refusal`]) rather than written out here, so a request
-/// that reaches no api of the account is answered the same bytes — the document, its
-/// terminator and the class in the error-type header — whether it arrived on this address or
-/// on the api's own `execute-api` host.
+/// that reaches no api of the account is answered the same bytes — the document and the class
+/// in the error-type header — whether it arrived on this address or on the api's own
+/// `execute-api` host.
 fn forbidden() -> ::http::Response<Full<Bytes>> {
     let rendered = crate::service::invoke::front_door_refusal();
     let body = Bytes::from(rendered.body);

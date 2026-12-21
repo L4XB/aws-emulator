@@ -7,7 +7,7 @@
 //! [`MultiServiceRouter::dispatch`], so the wire protocol (`restJson1`), the boundary
 //! constraint validation and the handler are all exercised against one shared engine.
 //!
-//! THE RULE UNDER TEST, one level above the recorded case:
+//! THE RULES UNDER TEST, each one level above its recorded case:
 //!
 //! > A per-tool configuration of a connector target is what one tool is provisioned with, so
 //! > every entry of `configurations` has to name an operation the named connector PROVIDES: a
@@ -19,13 +19,24 @@
 //! > stored. A `connectorId` naming no connector this emulator carries is judged on nothing,
 //! > because which operations it provides is not known here.
 //!
-//! The rows differ along what the rule generalises over: WHICH name is outside the
+//! > `configurations` is KEYED by "the tool or operation name", so one tool has one
+//! > configuration: a write carrying a second entry under a name an earlier entry already
+//! > carries leaves what that tool is provisioned with ambiguous and is refused the same
+//! > modelled `ValidationException` (HTTP 400), stating
+//! > `Connector target validation failed: Duplicate configuration name '<name>'.` with the
+//! > duplicated name copied verbatim from the request as its only variable part and the
+//! > repeated entry's own path in the `fieldList`, whichever connector the target names — the
+//! > ambiguity is the list's, not the connector's. The `enabled` list is a SELECTION rather
+//! > than a key, so naming one tool twice there selects that one tool and is served.
+//!
+//! The rows differ along what the rules generalise over: WHICH name is outside the
 //! connector's set (another operation of the connected service, one of another service, a
 //! tool name of another connector, one differing from a provided operation only in case, one
 //! spelling the other characters `ConnectorConfiguration.name`'s pattern admits, one as long
-//! as its `length` allows), WHERE in the list the offending entry sits, how many entries the
-//! list carries, and whether a pin accompanies it — and, for the served rows, which
-//! operations of the connector are named.
+//! as its `length` allows), WHICH name is repeated and WHETHER the repeat carries a differing
+//! pin, WHERE in the list the offending entry sits, how many entries the list carries, how
+//! many times a name recurs, which connector is named, and whether a pin accompanies the
+//! entry — and, for the served rows, which operations of the connector are named.
 //!
 //! Sources: `smithy_query(query="shape",
 //! shape="ConnectorTargetConfiguration,ConnectorConfiguration,ConnectorSource,ValidationException")`
@@ -69,6 +80,14 @@ const PROVIDED: [&str; 3] = ["StartExecution", "DescribeExecution", "SendTaskSuc
 
 /// Why the offending entry is reported, in the `fieldList` entry the refusal carries for it.
 const NOT_PROVIDED: &str = "names a tool the connector does not provide";
+
+/// The same, for an entry configuring a tool an earlier entry of the list already configures.
+const CONFIGURED_TWICE: &str = "names the tool an earlier entry already configures";
+
+/// Two state machines a pin can name, so one row pins the SAME operation to each of them.
+const ONE_MACHINE: &str = "arn:aws:states:us-west-2:000000000000:stateMachine:first";
+/// See [`ONE_MACHINE`].
+const ANOTHER_MACHINE: &str = "arn:aws:states:us-west-2:000000000000:stateMachine:second";
 
 /// A name as long as `ConnectorConfiguration.name` admits — `length` max 64, pattern
 /// `^[a-zA-Z][a-zA-Z0-9_-]*$` (`smithy_query(query="shape",shape="ConnectorConfiguration")`) —
@@ -173,9 +192,31 @@ fn refusal_message(name: &str) -> String {
     format!("Connector target validation failed: Configuration '{name}': not found in connector.")
 }
 
+/// The whole sentence a refusal of the repeated entry submitted under `name` carries: the
+/// fixed text of the API's own report of a duplicated configuration name, with that name as
+/// its only variable part.
+fn duplicate_message(name: &str) -> String {
+    format!("Connector target validation failed: Duplicate configuration name '{name}'.")
+}
+
 /// The `fieldList` path the entry at `index` is reported under.
 fn field_name(index: usize) -> String {
     format!("targetConfiguration.mcp.connector.configurations[{index}].name")
+}
+
+/// A target configuration naming the connector `connector_id` with this `enabled` selection
+/// and no per-tool configuration at all.
+fn enabling(connector_id: &str, enabled: Vec<&str>) -> Value {
+    json!({"mcp": {"connector": {
+        "source": {"connectorId": connector_id},
+        "enabled": enabled,
+    }}})
+}
+
+/// A pin of the Step Functions `stateMachineArn`, which is what a `StartExecution` tool is
+/// pinned to one state machine by.
+fn pinning(state_machine_arn: &str) -> Value {
+    json!({ "stateMachineArn": state_machine_arn })
 }
 
 /// Read the gateway again until it reports `READY`, or the deadline passes: the transition is
@@ -516,6 +557,287 @@ async fn a_configuration_the_connector_provides_is_served_and_read_back() {
             &format!("/gateways/{gateway_id}/targets/"),
             Some(&json!({
                 "name": format!("served{index}"),
+                "targetConfiguration": configuration.clone(),
+            })),
+        )
+        .await;
+        assert_eq!(
+            status, 202,
+            "case {case:?}: expected HTTP 202, got {status} ({created})"
+        );
+        let target_id = text(&created, "targetId");
+        let settled = target_ready(&router, &gateway_id, &target_id).await;
+        assert_eq!(
+            (
+                text(&settled, "status").as_str(),
+                settled.get("targetConfiguration")
+            ),
+            (READY, Some(&configuration)),
+            "case {case:?}: expected the stored target to report the configuration it was \
+             created with, got {settled}"
+        );
+    }
+}
+
+/// One row of the repeated-name table: the connector named, the configuration entries, the
+/// sentence the refusal must state, the reason it must carry and the position it must report.
+struct Repeated {
+    case: &'static str,
+    connector_id: &'static str,
+    configurations: Vec<Value>,
+    message: String,
+    why: &'static str,
+    index: usize,
+}
+
+/// The configurations a write is refused for because one tool is configured twice, spanning
+/// which name recurs, whether the repeat carries a differing pin, where the repeat sits, how
+/// long the list is, how often the name recurs and which connector the target names. The last
+/// row spans the ORDER the two rules are applied in: an entry outside the connector's set
+/// before a repeat is the one reported.
+fn repeated_rows() -> Vec<Repeated> {
+    vec![
+        Repeated {
+            case: "one operation pinned to two different state machines",
+            connector_id: CONNECTOR_ID,
+            configurations: vec![
+                configured(PROVIDED[0], Some(pinning(ONE_MACHINE))),
+                configured(PROVIDED[0], Some(pinning(ANOTHER_MACHINE))),
+            ],
+            message: duplicate_message(PROVIDED[0]),
+            why: CONFIGURED_TWICE,
+            index: 1,
+        },
+        Repeated {
+            case: "one operation configured twice with no pin at all",
+            connector_id: CONNECTOR_ID,
+            configurations: vec![
+                configured(PROVIDED[0], None),
+                configured(PROVIDED[0], None),
+            ],
+            message: duplicate_message(PROVIDED[0]),
+            why: CONFIGURED_TWICE,
+            index: 1,
+        },
+        Repeated {
+            case: "a repeat at the end of a longer list, every other entry distinct",
+            connector_id: CONNECTOR_ID,
+            configurations: vec![
+                configured(PROVIDED[0], None),
+                configured(PROVIDED[1], None),
+                configured(PROVIDED[2], None),
+                configured(PROVIDED[1], Some(pinning(ONE_MACHINE))),
+            ],
+            message: duplicate_message(PROVIDED[1]),
+            why: CONFIGURED_TWICE,
+            index: 3,
+        },
+        Repeated {
+            case: "a name recurring three times, reported at its first repeat",
+            connector_id: CONNECTOR_ID,
+            configurations: vec![
+                configured(PROVIDED[2], None),
+                configured(PROVIDED[2], None),
+                configured(PROVIDED[2], None),
+            ],
+            message: duplicate_message(PROVIDED[2]),
+            why: CONFIGURED_TWICE,
+            index: 1,
+        },
+        Repeated {
+            case: "the knowledge-bases connector's one operation configured twice",
+            connector_id: "bedrock-knowledge-bases",
+            configurations: vec![configured("Retrieve", None), configured("Retrieve", None)],
+            message: duplicate_message("Retrieve"),
+            why: CONFIGURED_TWICE,
+            index: 1,
+        },
+        Repeated {
+            case: "a connector this emulator does not carry, whose list is still keyed by name",
+            connector_id: "salesforce",
+            configurations: vec![configured("retrieve", None), configured("retrieve", None)],
+            message: duplicate_message("retrieve"),
+            why: CONFIGURED_TWICE,
+            index: 1,
+        },
+        Repeated {
+            case: "an entry outside the connector's set before a repeat, which is reported",
+            connector_id: CONNECTOR_ID,
+            configurations: vec![
+                configured(PROVIDED[0], None),
+                configured("DeleteStateMachine", None),
+                configured(PROVIDED[0], None),
+            ],
+            message: refusal_message("DeleteStateMachine"),
+            why: NOT_PROVIDED,
+            index: 1,
+        },
+    ]
+}
+
+/// RULE: `CreateGatewayTarget` refuses a connector configuration that configures one tool
+/// twice, and stores nothing for it.
+#[tokio::test]
+async fn a_create_configuring_one_tool_twice_is_refused() {
+    let router = router();
+    let gateway_id = settled_gateway(&router, "connectorrepeat").await;
+
+    for (index, row) in repeated_rows().into_iter().enumerate() {
+        let case = row.case;
+        let (status, refused) = send(
+            &router,
+            "POST",
+            &format!("/gateways/{gateway_id}/targets/"),
+            Some(&json!({
+                "name": format!("repeat{index}"),
+                "targetConfiguration":
+                    connector_configuration(row.connector_id, Some(row.configurations)),
+            })),
+        )
+        .await;
+        assert_eq!(
+            (status, error_code(&refused).as_str()),
+            (400, "ValidationException"),
+            "case {case:?}: expected HTTP 400 ValidationException, got {status} {} ({refused})",
+            error_code(&refused)
+        );
+        assert_eq!(
+            text(&refused, "message"),
+            row.message,
+            "case {case:?}: expected the refusal to state the repeated configuration name, got \
+             {refused}"
+        );
+        assert_eq!(
+            refused.get("fieldList"),
+            Some(&json!([{"name": field_name(row.index), "message": row.why}])),
+            "case {case:?}: expected the offending entry's own path in the fieldList, got \
+             {refused}"
+        );
+    }
+
+    // Nothing a refused create carried was stored: the gateway holds no target at all.
+    let held = target_ids(&router, &gateway_id).await;
+    assert!(
+        held.is_empty(),
+        "case \"after every refused create\": expected the gateway to hold no target, got \
+         {held:?}"
+    );
+}
+
+/// RULE: `UpdateGatewayTarget` makes the same judgement, and leaves the stored configuration
+/// as it was.
+#[tokio::test]
+async fn an_update_configuring_one_tool_twice_is_refused() {
+    let router = router();
+    let gateway_id = settled_gateway(&router, "connectorrepeatupd").await;
+    let stored = connector_configuration(
+        CONNECTOR_ID,
+        Some(vec![configured(PROVIDED[0], Some(pinning(ONE_MACHINE)))]),
+    );
+    let (status, created) = send(
+        &router,
+        "POST",
+        &format!("/gateways/{gateway_id}/targets/"),
+        Some(&json!({
+            "name": "wf",
+            "targetConfiguration": stored,
+            "credentialProviderConfigurations": credential_providers(),
+        })),
+    )
+    .await;
+    assert_eq!(
+        status, 202,
+        "setup CreateGatewayTarget: expected HTTP 202, got {status} ({created})"
+    );
+    let target_id = text(&created, "targetId");
+    let settled = target_ready(&router, &gateway_id, &target_id).await;
+    let before = settled.get("targetConfiguration").cloned();
+
+    for row in repeated_rows() {
+        let case = row.case;
+        let (status, refused) = send(
+            &router,
+            "PUT",
+            &format!("/gateways/{gateway_id}/targets/{target_id}/"),
+            Some(&json!({
+                "name": "wf",
+                "targetConfiguration":
+                    connector_configuration(row.connector_id, Some(row.configurations)),
+                "credentialProviderConfigurations": credential_providers(),
+            })),
+        )
+        .await;
+        assert_eq!(
+            (status, error_code(&refused).as_str()),
+            (400, "ValidationException"),
+            "case {case:?}: expected HTTP 400 ValidationException from the update, got {status} \
+             {} ({refused})",
+            error_code(&refused)
+        );
+        assert_eq!(
+            text(&refused, "message"),
+            row.message,
+            "case {case:?}: expected the update's refusal to state the repeated configuration \
+             name, got {refused}"
+        );
+    }
+
+    let (_, read) = send(
+        &router,
+        "GET",
+        &format!("/gateways/{gateway_id}/targets/{target_id}/"),
+        None,
+    )
+    .await;
+    assert_eq!(
+        read.get("targetConfiguration").cloned(),
+        before,
+        "case \"after every refused update\": expected the stored configuration to be \
+         unchanged, got {read}"
+    );
+}
+
+/// RULE: what the repeated-name rule does NOT reach — a list whose names differ (a differing
+/// case names another tool, as the connector's own matching reads one) and the `enabled`
+/// SELECTION, which names tools rather than keying configurations.
+#[tokio::test]
+async fn a_distinct_or_merely_selected_name_is_served() {
+    let router = router();
+    let gateway_id = settled_gateway(&router, "connectordistinct").await;
+
+    // (case, the configuration submitted)
+    let rows: Vec<(&str, Value)> = vec![
+        (
+            "two names differing only in case, on a connector judged on nothing here",
+            connector_configuration(
+                "salesforce",
+                Some(vec![
+                    configured("retrieve", None),
+                    configured("Retrieve", None),
+                ]),
+            ),
+        ),
+        (
+            "one tool named twice in the enabled selection",
+            enabling(CONNECTOR_ID, vec![PROVIDED[0], PROVIDED[0]]),
+        ),
+        (
+            "every provided operation enabled, one of them configured once",
+            json!({"mcp": {"connector": {
+                "source": {"connectorId": CONNECTOR_ID},
+                "enabled": PROVIDED,
+                "configurations": [configured(PROVIDED[0], Some(pinning(ONE_MACHINE)))],
+            }}}),
+        ),
+    ];
+
+    for (index, (case, configuration)) in rows.into_iter().enumerate() {
+        let (status, created) = send(
+            &router,
+            "POST",
+            &format!("/gateways/{gateway_id}/targets/"),
+            Some(&json!({
+                "name": format!("distinct{index}"),
                 "targetConfiguration": configuration.clone(),
             })),
         )

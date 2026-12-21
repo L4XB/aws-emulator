@@ -2655,6 +2655,15 @@ impl ComAmazonawsEc2Amazonec2State {
             resolved.insert((*version_independent).to_string(), image_id.clone());
             resolved.insert((*published_as).to_string(), image_id);
         }
+        // The `image_id` leaf of every BUILD hierarchy of the published ECS-optimized
+        // namespace: a variant publishes one hierarchy per build of it beside the
+        // `recommended` alias of its current one, and the build's own AMI name is the path it
+        // lies under ([`super::published_ecs_optimized_builds`]).
+        for (parameter, image_id) in
+            super::published_ecs_optimized_builds::published_build_image_ids(self, account)
+        {
+            resolved.insert(parameter, image_id);
+        }
         resolved
     }
 }

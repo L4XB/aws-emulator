@@ -29,12 +29,18 @@ use crate::support::{date_time_seconds, emulator, Emulator};
 
 /// A request that configures every policy block that models a tier, with the tier value
 /// each row carries (`None` configures no `tierConfig` at all).
+///
+/// The opt-in tier is served only for a guardrail using cross-Region inference, so a row
+/// carrying it names a guardrail profile beside it
+/// (`src/state/guardrail_policy_tiers.rs`); the rule under test here is the tier a policy
+/// block REPORTS, which the profile does not change.
 fn with_tiers(name: &str, tier: Option<&str>) -> Value {
     let tier_config = tier.map(|tier| json!({ "tierName": tier }));
     let mut body = json!({
         "name": name,
         "blockedInputMessaging": "in",
         "blockedOutputsMessaging": "out",
+        "crossRegionConfig": { "guardrailProfileIdentifier": "us.guardrail.v1:0" },
         "contentPolicyConfig": {
             "filtersConfig": [ {
                 "type": "HATE",

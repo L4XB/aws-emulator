@@ -80,6 +80,7 @@ use ::aws_smithy_types::DateTime;
 
 use crate::ops::types::{
     AccessBudgetsPrivacyTemplateParametersOutput, AnalysisParameter, AnalysisSchema, AnalysisSource,
+    AnalysisSourceMetadata,
     AnalysisTemplate, AnalysisTemplateSummary, ApprovalStatusDetails, Change, ChangeSpecification,
     Collaboration, CollaborationChangeRequest, CollaborationSummary, Column, ComputeConfiguration,
     ConfiguredTable, ConfiguredTableAnalysisRule, ConfiguredTableAnalysisRulePolicy,
@@ -174,6 +175,11 @@ pub use collaboration_privacy_budget_templates::*;
 /// the stored template and the relations its collaboration holds.
 mod analysis_template_validations;
 pub use analysis_template_validations::*;
+
+/// The ARTIFACTS an analysis template's source points at: the hashes of the objects that
+/// hold the analysis, read out of this emulator's own object store.
+mod analysis_artifacts;
+pub use analysis_artifacts::*;
 
 /// The privacy BUDGETS a collaboration holds: the budget each of its privacy budget
 /// templates opened, and what that template's parameters make it worth.
@@ -503,11 +509,13 @@ pub const RESOURCE_TYPE_INTERMEDIATE_TABLE: &str = "INTERMEDIATE_TABLE";
 /// (`:collaboration/<id>`), `MembershipArn` (`:membership/<id>`), `ConfiguredTableArn`
 /// (`:configuredtable/<id>`), `ConfiguredTableAssociationArn`
 /// (`:configuredtableassociation/<id>/<id>`), `AnalysisTemplateArn`
-/// (`:membership/<id>/analysistemplate/<id>`), `PrivacyBudgetTemplateArn`
-/// (`:privacybudgettemplate/<id>`), `IdNamespaceAssociationArn`, `IdMappingTableArn`,
+/// (`:membership/<id>/analysistemplate/<id>`), `PrivacyBudgetTemplateArn`,
+/// `IdNamespaceAssociationArn`, `IdMappingTableArn`,
 /// `ConfiguredAudienceModelAssociationArn` and `IntermediateTableArn` (each
-/// `:membership/<id>/<keyword>/<id>`). A sub-resource's ARN carries its parent's keyword
-/// too, so [`resource_type_of_arn`] takes the DEEPEST keyword the ARN names.
+/// `:membership/<id>/<keyword>/<id>`, the layout the service renders a sub-resource of a
+/// membership in — see [`privacy_budget_template_arn`]). A sub-resource's ARN carries its
+/// parent's keyword too, so [`resource_type_of_arn`] takes the DEEPEST keyword the ARN
+/// names.
 pub const ARN_RESOURCE_KEYWORDS: [(&str, &str); 10] = [
     ("collaboration", RESOURCE_TYPE_COLLABORATION),
     ("membership", RESOURCE_TYPE_MEMBERSHIP),
@@ -3245,13 +3253,22 @@ pub fn analysis_template_arn(region: &str, membership_id: &str, id: &str) -> Str
     )
 }
 
-/// `arn:aws:cleanrooms:<region>:<account>:privacybudgettemplate/<id>`, the form the
-/// model's `PrivacyBudgetTemplateArn` pattern declares.
-pub fn privacy_budget_template_arn(region: &str, id: &str) -> String {
+/// `arn:aws:cleanrooms:<region>:<account>:membership/<membership id>/privacybudgettemplate/<id>`.
+///
+/// A privacy budget template is created under ONE membership
+/// (`POST /memberships/{membershipIdentifier}/privacybudgettemplates`) and every
+/// operation addresses it through that membership, so — exactly like an analysis
+/// template ([`analysis_template_arn`]) — its ARN is nested in the membership's: the
+/// resource path names the owning membership before the template, which is what lets a
+/// holder of the ARN resolve the membership it belongs to. The service emits this form
+/// even though the model's `PrivacyBudgetTemplateArn` pattern describes the flat
+/// `:privacybudgettemplate/<id>` resource path, so the resource path is taken from what
+/// the service emits rather than from that pattern.
+pub fn privacy_budget_template_arn(region: &str, membership_id: &str, id: &str) -> String {
     ::engine::emulator_arn(
         ARN_SERVICE,
         region,
-        &format!("privacybudgettemplate/{id}"),
+        &format!("membership/{membership_id}/privacybudgettemplate/{id}"),
     )
 }
 
@@ -4177,6 +4194,9 @@ pub struct NewAnalysisTemplate<'a> {
     pub description: Option<String>,
     pub format: String,
     pub source: AnalysisSource,
+    /// The hashes of the artifacts the analysis points at, from
+    /// [`analysis_source_metadata`] — `None` for an analysis that points at no artifact.
+    pub source_metadata: Option<AnalysisSourceMetadata>,
     /// The relation set in force, from [`analysis_template_schema`].
     pub schema: AnalysisSchema,
     pub analysis_parameters: Option<Vec<AnalysisParameter>>,
@@ -4196,19 +4216,27 @@ impl NewAnalysisTemplate<'_> {
             collaboration_arn: self.membership.collaboration_arn.clone(),
             membership_id: self.membership.id.clone(),
             membership_arn: self.membership.arn.clone(),
-            description: self.description,
+            // `AnalysisTemplate$description` is optional on the request and the service
+            // supplies the EMPTY description for a template created without one, the same
+            // substitution a relation's required description makes
+            // ([`CleanRoomsState::schema_view`]): absent and empty are different values, and
+            // what the service reports is the description the template has.
+            description: Some(self.description.unwrap_or_default()),
             name: self.name,
             create_time: self.created_at,
             update_time: self.created_at,
             schema: self.schema,
             format: self.format,
-            source: self.source,
-            // `sourceMetadata` reports hashes of the S3 artifacts an artifact-sourced
-            // analysis points at (`AnalysisTemplateArtifactMetadata$entryPointHash`).
-            // Nothing in this emulator reads those objects, so the member is left
-            // absent rather than filled with a hash of something that was never
-            // hashed.
-            source_metadata: None,
+            // Stored with the optional members of an artifact source filled in
+            // ([`stored_analysis_source`]), so every read of the template reports the
+            // artifacts the same way.
+            source: stored_analysis_source(self.source),
+            // `sourceMetadata` reports the hashes of the artifacts an artifact-sourced
+            // analysis points at (`AnalysisTemplateArtifactMetadata$entryPointHash`), read
+            // out of this emulator's object store when the template was created
+            // ([`analysis_source_metadata`]) — and absent where no artifact was read, since
+            // nothing was hashed.
+            source_metadata: self.source_metadata,
             analysis_parameters: self.analysis_parameters,
             // `validations` is not STORED: the validation it carries "is performed when
             // analysis templates are created and fetched", so every projection of this

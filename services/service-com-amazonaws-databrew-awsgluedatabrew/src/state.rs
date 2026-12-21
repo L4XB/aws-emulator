@@ -20,7 +20,7 @@ use std::time::{Duration, SystemTime};
 use crate::ops::types::{
     DataCatalogOutput, Dataset, DatabaseOutput, FormatOptions, Input, Job, JobRun, JobSample,
     Output, PathOptions, ProfileConfiguration, Project, Recipe, RecipeReference, RecipeStep,
-    S3Location, Sample, ValidationConfiguration,
+    S3Location, Sample, Schedule, ValidationConfiguration,
 };
 
 /// The DATA PROFILE a run of a profile job computes from the rows it read, and the JSON
@@ -2033,6 +2033,30 @@ impl ScheduleRecord {
         self.cron_expression = cron_expression;
         self.job_names = job_names;
         self.audit.modified(at, principal);
+    }
+
+    /// This record as the modelled `Schedule` that `ListSchedules` returns.
+    ///
+    /// Every member a listing reports is the one `DescribeSchedule` reports for the same
+    /// schedule (model: `Schedule` carries the same members as
+    /// `DescribeScheduleResponse`), plus the account that owns it, so a client reading a
+    /// schedule out of a listing learns what a read of it by name would say.
+    pub fn to_wire(&self) -> Schedule {
+        Schedule {
+            account_id: Some(::engine::emulator_account_id().to_string()),
+            created_by: Some(self.audit.created_by.clone()),
+            create_date: Some(wire_date(self.audit.create_date)),
+            // `JobNameList` is modelled `len 0..50`, so a schedule that names no job
+            // reports an EMPTY list rather than omitting the member: zero jobs is a
+            // value the list can carry.
+            job_names: Some(self.job_names.clone()),
+            last_modified_by: self.audit.wire_last_modified_by(),
+            last_modified_date: self.audit.wire_last_modified_date(),
+            resource_arn: Some(self.resource_arn.clone()),
+            cron_expression: Some(self.cron_expression.clone()),
+            tags: wire_tags(&self.tags),
+            name: self.name.clone(),
+        }
     }
 }
 

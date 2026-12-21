@@ -548,6 +548,16 @@ pub fn resource_not_found() -> NotFoundException {
     }
 }
 
+/// The value to STORE for a member whose EMPTY value is how a caller says "none".
+///
+/// A pipe holds such a member or holds none, so a request that carries it empty CLEARS it:
+/// the empty value is stored exactly as an omitted member is, and a later read reports the
+/// member for neither. The ONE statement of that rule in this service, so every member it
+/// governs is written alike.
+fn cleared_when_empty(requested: Option<String>) -> Option<String> {
+    requested.filter(|text| !text.is_empty())
+}
+
 /// The `Description` to STORE for the one a request carried.
 ///
 /// `PipeDescription` is `@length(min: 0)`, so the empty string is a value a request may
@@ -555,11 +565,62 @@ pub fn resource_not_found() -> NotFoundException {
 /// caller says "none": recorded behaviour is that `Description=""` is stored exactly as an
 /// omitted `Description` is, so a later read reports the member for neither. The same
 /// normalization the other "empty string clears it" members of this service get
-/// (`Enrichment`, `KmsKeyIdentifier`), which is why it is stated once here rather than in
-/// each write.
+/// (`Enrichment`, `KmsKeyIdentifier`, `InputTemplate`), which is why it is stated once in
+/// [`cleared_when_empty`] rather than in each write.
 pub fn stored_description(requested: Option<String>) -> Option<String> {
-    requested.filter(|text| !text.is_empty())
+    cleared_when_empty(requested)
 }
+
+/// The `FilterCriteria` to STORE for the one a configuration carried: `None` for criteria
+/// that carry NO event pattern.
+///
+/// "To remove a filter, specify a `FilterCriteria` object with an empty array of `Filter`
+/// objects" (`UpdatePipeSourceParameters$FilterCriteria`) — so criteria whose `Filters` is
+/// empty or absent are the empty value of this member and clear it, exactly as the empty
+/// string clears the members [`cleared_when_empty`] governs: the pipe is left filtering
+/// nothing and a read reports no `FilterCriteria` at all.
+pub fn stored_filter_criteria(requested: Option<FilterCriteria>) -> Option<FilterCriteria> {
+    requested.filter(|criteria| {
+        criteria
+            .filters
+            .as_ref()
+            .is_some_and(|filters| !filters.is_empty())
+    })
+}
+
+/// The `SourceParameters` to STORE for the ones a write carried: the same configuration,
+/// with the members a caller CLEARED by sending them empty stored as absent
+/// ([`stored_filter_criteria`]).
+pub fn stored_source_parameters(mut parameters: PipeSourceParameters) -> PipeSourceParameters {
+    parameters.filter_criteria = stored_filter_criteria(parameters.filter_criteria);
+    parameters
+}
+
+/// The `EnrichmentParameters` to STORE for the ones a write carried: the same configuration,
+/// with an `InputTemplate` the caller CLEARED by sending it empty stored as absent
+/// ([`cleared_when_empty`]) — the pipe then hands the enrichment the source record itself.
+pub fn stored_enrichment_parameters(
+    mut parameters: PipeEnrichmentParameters,
+) -> PipeEnrichmentParameters {
+    parameters.input_template = cleared_when_empty(parameters.input_template);
+    parameters
+}
+
+/// The `TargetParameters` to STORE for the ones a write carried: the `EnrichmentParameters`
+/// rule of [`stored_enrichment_parameters`] on the target's own template.
+pub fn stored_target_parameters(mut parameters: PipeTargetParameters) -> PipeTargetParameters {
+    parameters.input_template = cleared_when_empty(parameters.input_template);
+    parameters
+}
+
+/// The format EventBridge writes an Amazon S3 log destination's records in when the
+/// configuration names none.
+///
+/// "EventBridge currently only supports `json` formatting"
+/// (`S3LogDestinationParameters$OutputFormat`), so a destination stored without an explicit
+/// format is written in that one, and a read reports the format IN FORCE rather than
+/// nothing — the same reading of a service-supplied value as [`DEFAULT_BATCH_SIZE`].
+pub const DEFAULT_S3_OUTPUT_FORMAT: &str = "json";
 
 /// This service's own ARN namespace: `arn:<partition>:pipes:…`.
 pub const PIPES_SERVICE: &str = "pipes";

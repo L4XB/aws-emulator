@@ -32,7 +32,7 @@
 //! out. For an issuer outside this process there is no key set to read and no network to fetch
 //! one over, so such a token is admitted on its CLAIMS ALONE once they satisfy the
 //! configuration — the same reading this plane gives every provider whose secret this service
-//! does not hold ([`super::authorized`]), and the reason the signature checks below bite only
+//! does not hold ([`super::refused`]), and the reason the signature checks below bite only
 //! for an issuer this process publishes.
 //!
 //! A token that fails any of those authorizes nobody and the call is refused. Which SENTENCE

@@ -751,8 +751,35 @@ pub fn serve_object_data_events<Eng: Send + Sync + 'static>(
         put_object_acl::PutObjectAcl,
         put_object_legal_hold::PutObjectLegalHold,
         put_object_retention::PutObjectRetention,
-        restore_object::RestoreObject,
     );
+
+    // The RESTORE of an archived object, served behind the wrapper that puts the refusals S3
+    // answers ahead of a request's document in front of it
+    // ([`super::readable_document::ReadableDocument`], and
+    // [`super::ahead_of_the_document::restorable_object`] for what those are here): the OBJECT
+    // the call addresses, and the storage class it is in, bar the call whatever its
+    // `RestoreRequest` asks for — and a request whose document the codec cannot read reaches no
+    // handler at all, so only a seam in front of the operation can keep that order. The wrapper
+    // is INSIDE the recorder, exactly as every other row of this table is layered, so one
+    // operation is still served once.
+    let restore = <crate::ops::restore_object::RestoreObject<Eng> as Operation>::NAME;
+    if let Some(kind) = recorded_class(restore) {
+        table.add_operation(
+            restore,
+            served_as_data_event(
+                recorder,
+                crate::ops::restore_object::RestoreObject::new(Arc::clone(engine)),
+                kind,
+                |audited| {
+                    super::readable_document::ReadableDocument::in_front_of::<
+                        crate::ops::restore_object::RestoreObject<Eng>,
+                        _,
+                        _,
+                    >(audited, restore, engine)
+                },
+            ),
+        );
+    }
 
     // The write of one object's TAG SET, served behind this service's FRONT DOOR as well, for
     // the refusal only a door can word: a tag whose key states nothing is refused by the

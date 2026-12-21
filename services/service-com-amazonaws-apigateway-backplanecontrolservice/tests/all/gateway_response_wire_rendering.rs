@@ -15,11 +15,11 @@
 //! * the default body a gateway response carries is the bytes API Gateway sends, which for
 //!   the two responses the REQUEST VALIDATOR produces carry a space after the member
 //!   separator and end at the document, and for the bodies rendered from a response type's own
-//!   default template carry no space and are terminated by one LF — and the `Content-Length`
+//!   default template carry no space and end at the document too — and the `Content-Length`
 //!   the answer announces is that body's own byte length;
 //! * a developer's own response template is served as written, over the forms a template
 //!   takes — including one whose own text ends with a line terminator, which is carried as
-//!   written, so the serializer neither appends a terminator to a developer's template nor
+//!   written, so the serializer neither appends a byte to a developer's template nor
 //!   strips one the template states;
 //! * a served gateway response carries the ending of its own rendering for every refusal class
 //!   the stage renders a body for — including the `401` a `TOKEN` authorizer's own
@@ -394,7 +394,7 @@ async fn the_default_gateway_response_body_is_the_bytes_api_gateway_sends() {
     // Rows differ along which gateway response answers the request: the two the request
     // VALIDATOR produces, whose default body carries a space after the member separator and
     // ends at the document, the refusals the EDGE itself writes, whose bodies carry no space
-    // and are terminated by one LF, and the class the gateway sets NO error message for, whose
+    // and end at the document too, and the class the gateway sets NO error message for, whose
     // body is the JSON literal `null` the response type's own default template renders.
     let cases = [
         Case {
@@ -404,7 +404,7 @@ async fn the_default_gateway_response_body_is_the_bytes_api_gateway_sends() {
             headers: &[(IDENTITY_HEADER, IDENTITY_VALUE)],
             payload: "",
             status: 500,
-            body: "{\"message\":null}\n",
+            body: "{\"message\":null}",
         },
         Case {
             name: "a REQUEST authorizer that produced no decision",
@@ -413,7 +413,7 @@ async fn the_default_gateway_response_body_is_the_bytes_api_gateway_sends() {
             headers: &[(IDENTITY_HEADER, IDENTITY_VALUE)],
             payload: "",
             status: 500,
-            body: "{\"message\":null}\n",
+            body: "{\"message\":null}",
         },
         Case {
             name: "a request missing a required header",
@@ -442,7 +442,7 @@ async fn the_default_gateway_response_body_is_the_bytes_api_gateway_sends() {
             headers: &[],
             payload: "",
             status: 403,
-            body: "{\"message\":\"Missing Authentication Token\"}\n",
+            body: "{\"message\":\"Missing Authentication Token\"}",
         },
         Case {
             name: "a stage the api does not hold",
@@ -451,7 +451,7 @@ async fn the_default_gateway_response_body_is_the_bytes_api_gateway_sends() {
             headers: &[("content-type", JSON)],
             payload: "",
             status: 403,
-            body: "{\"message\":\"Forbidden\"}\n",
+            body: "{\"message\":\"Forbidden\"}",
         },
     ];
 
@@ -591,10 +591,10 @@ fn no_method_sentence(route: &str, verb: &str) -> String {
     format!("No method found matching route {route} for http method {verb}.")
 }
 
-/// That sentence as the response type's OWN default template renders it, terminated the way
-/// the endpoint terminates a body it rendered itself.
+/// That sentence as the response type's OWN default template renders it, which is the whole
+/// body the endpoint sends for it.
 fn no_method_body(route: &str, verb: &str) -> String {
-    format!("{{\"message\":\"{}\"}}\n", no_method_sentence(route, verb))
+    format!("{{\"message\":\"{}\"}}", no_method_sentence(route, verb))
 }
 
 /// The same sentence as [`CUSTOM_TEMPLATE`] renders it.
@@ -660,9 +660,9 @@ async fn framing_api(gateway: &Gateway, name: &str, customized: bool) -> String 
     api
 }
 
-/// RULE: the body a gateway response is served with is the rendered document under the ending
-/// its serialization states — a body the response type's own default template rendered is
-/// terminated by exactly one LF, a developer's own template is served as written — and the
+/// RULE: the body a gateway response is served with is the rendered document and no byte more
+/// — a body the response type's own default template rendered ends at that document, and a
+/// developer's own template is served as written — and the
 /// length it announces is that body's own, for every refusal class the stage renders a body
 /// for, whatever parts of the sentence come from the request.
 ///
@@ -739,7 +739,7 @@ async fn every_served_gateway_response_body_carries_the_ending_of_its_rendering(
             signed: false,
             extra: &[],
             status: 401,
-            body: "{\"message\":\"Unauthorized\"}\n".to_string(),
+            body: "{\"message\":\"Unauthorized\"}".to_string(),
         },
         Framing {
             // The authorizer's own FIRST filter: a token its `identityValidationExpression`
@@ -753,7 +753,7 @@ async fn every_served_gateway_response_body_carries_the_ending_of_its_rendering(
             signed: false,
             extra: &[(IDENTITY_HEADER, "Basic abc123")],
             status: 401,
-            body: "{\"message\":\"Unauthorized\"}\n".to_string(),
+            body: "{\"message\":\"Unauthorized\"}".to_string(),
         },
         Framing {
             name: "a token the expression rejects by the case of its scheme",
@@ -763,7 +763,7 @@ async fn every_served_gateway_response_body_carries_the_ending_of_its_rendering(
             signed: false,
             extra: &[(IDENTITY_HEADER, "bearer abc123")],
             status: 401,
-            body: "{\"message\":\"Unauthorized\"}\n".to_string(),
+            body: "{\"message\":\"Unauthorized\"}".to_string(),
         },
         Framing {
             name: "a token carrying a character the expression's class excludes",
@@ -773,7 +773,7 @@ async fn every_served_gateway_response_body_carries_the_ending_of_its_rendering(
             signed: false,
             extra: &[(IDENTITY_HEADER, "Bearer abc 123")],
             status: 401,
-            body: "{\"message\":\"Unauthorized\"}\n".to_string(),
+            body: "{\"message\":\"Unauthorized\"}".to_string(),
         },
         Framing {
             // A token the SAME expression admits: it reaches the invocation, which this
@@ -785,7 +785,7 @@ async fn every_served_gateway_response_body_carries_the_ending_of_its_rendering(
             signed: false,
             extra: &[(IDENTITY_HEADER, "Bearer abc123")],
             status: 500,
-            body: "{\"message\":null}\n".to_string(),
+            body: "{\"message\":null}".to_string(),
         },
         Framing {
             // The same writer, rendering the developer's template instead of the response
@@ -820,7 +820,7 @@ async fn every_served_gateway_response_body_carries_the_ending_of_its_rendering(
             signed: false,
             extra: &[(IDENTITY_HEADER, IDENTITY_VALUE)],
             status: 500,
-            body: "{\"message\":null}\n".to_string(),
+            body: "{\"message\":null}".to_string(),
         },
     ];
 

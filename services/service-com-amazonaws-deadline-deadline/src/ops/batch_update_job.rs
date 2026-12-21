@@ -191,16 +191,41 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // `clientToken` is `@idempotencyToken`, and what a retry must not apply twice is
             // each ITEM's own update: the token is scoped per job, so a retry of the batch
             // writes nothing again for an item already applied and re-attempts the ones that
-            // failed, which fail the same way and leave the answer the first call's.
+            // failed, which fail the same way and leave the answer the first call's. A token
+            // identifies one REQUEST, so the item's parameters are remembered beside it
+            // (`crate::state::request_fingerprint`) and the same token presented for that job
+            // with OTHER parameters is refused as its own entry of `errors` rather than
+            // applying a second, different update.
             let token = input
                 .client_token
                 .as_deref()
                 .map(|token| crate::state::idempotency_key(Self::NAME, &item.job_id, token));
-            let remembered = token
-                .as_deref()
-                .and_then(|key| store.remembered_resource(key).map(str::to_string));
-            if remembered.as_deref() == Some(item.job_id.as_str()) {
-                continue;
+            let fingerprint = crate::state::request_fingerprint(&patch);
+            if let Some(key) = token.as_deref() {
+                match store.remembered_request(key, &fingerprint) {
+                    crate::state::TokenReplay::SameRequest(ref job_id)
+                        if job_id == &item.job_id =>
+                    {
+                        continue;
+                    }
+                    crate::state::TokenReplay::OtherRequest => {
+                        let refusal = crate::state::UpdateRefusal::Validation(Box::new(
+                            crate::state::client_token_reused(
+                                Self::NAME,
+                                input.client_token.as_deref().unwrap_or_default(),
+                            ),
+                        ));
+                        errors.push(BatchUpdateJobError2 {
+                            farm_id: item.farm_id,
+                            queue_id: item.queue_id,
+                            job_id: item.job_id,
+                            code: refusal.code(),
+                            message: refusal.message(),
+                        });
+                        continue;
+                    }
+                    _ => {}
+                }
             }
 
             match store.apply_job_patch(
@@ -217,7 +242,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ) {
                 Ok(()) => {
                     if let Some(key) = token {
-                        store.remember_resource(key, &item.job_id);
+                        store.remember_request(key, &item.job_id, &fingerprint);
                     }
                 }
                 Err(refusal) => errors.push(BatchUpdateJobError2 {

@@ -210,7 +210,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 return Err(ListProjectsErrorModeled::ValidationException(
                     ValidationException {
                         message: Some(
-                            "nextToken is not a pagination token this service issued".to_string(),
+                            crate::state::invalid_pagination_token_message(Self::NAME).to_string(),
                         ),
                     },
                 )

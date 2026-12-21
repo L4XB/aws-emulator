@@ -409,6 +409,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // endpoint's Region rather than in a Region, and which the API serves a different
         // surface on.
         let configuration = input.create_bucket_configuration.as_ref();
+
+        // The NAME is judged BEFORE the document that places the bucket. A name S3 can hold no
+        // bucket under is a name no create of any body could be served under, so the refusal
+        // that says so — `InvalidBucketName` (400) with the `<BucketName>` naming the rejected
+        // name ([`invalid_bucket_name`]) — is what the caller is told, rather than something
+        // about the `CreateBucketConfiguration` it sent: a client told its XML is malformed
+        // re-sends the same name with a different body forever.
+        //
+        // A name ending in the DIRECTORY bucket suffix is judged by the published
+        // directory-bucket naming rules ([`directory_bucket_name_refusal`]) and every other
+        // name by the general purpose ones (below), because the suffix is what decides which
+        // rules a name is held under: it is reserved to directory buckets, so no general
+        // purpose bucket may carry it and every name that does is a directory bucket's.
+        if let Some(refusal) =
+            directory_bucket_name_refusal(&input.bucket, &endpoint_region)
+        {
+            return Err(refusal);
+        }
+
+        // The kind of bucket the configuration asks for: a
+        // `CreateBucketConfiguration$Bucket` of type `Directory` asks for a DIRECTORY
+        // bucket, which is placed in ONE zone (`CreateBucketConfiguration$Location`) of the
+        // endpoint's Region rather than in a Region, and which the API serves a different
+        // surface on.
         let placement = directory_placement(&input.bucket, &endpoint_region, configuration)?;
 
         // The NAME a general purpose bucket comes into being under has to be one S3 can
@@ -445,22 +469,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // created under the legacy rules still exists, and a name no NEW bucket may carry is
         // still a name an existing one can be addressed by.
         //
-        // A DIRECTORY bucket is judged by its own rule instead, in `directory_placement`
-        // above: its name carries the zone the bucket is placed in and ends in the
-        // `--x-s3` suffix these general purpose rules reserve.
+        // A DIRECTORY bucket is judged by its own rules instead
+        // ([`directory_bucket_name_refusal`], above), and its placement by the document that
+        // states it ([`directory_placement`]): its name carries the zone the bucket is placed
+        // in and ends in the `--x-s3` suffix these general purpose rules reserve. A name
+        // carrying that suffix never reaches the general purpose rules at all — it is either a
+        // directory bucket's name, which those rules refuse, or a name the directory rules
+        // already refused above.
         if placement.is_none() {
-            // A name ending in the DIRECTORY bucket suffix addresses a directory bucket, and S3
-            // creates one only from a request whose `CreateBucketConfiguration` names the zone
-            // the bucket is placed in — so a create of such a name that carries no such
-            // document is a request whose body does not validate against the schema S3
-            // publishes for the call, which is what `MalformedXML` reports
-            // ([`not_a_directory_bucket_create`]). Judged before the namespaces below, because
-            // what is wrong is the DOCUMENT rather than the name.
+            // A name ending in the DIRECTORY bucket suffix is a directory bucket's: the suffix
+            // is reserved to them, and S3 creates one only from a request whose
+            // `CreateBucketConfiguration` places it in a zone. A create that carries no such
+            // document therefore asks the GENERAL PURPOSE surface for a name those rules
+            // reserve, which is a name S3 can hold no bucket under — the name refusal
+            // ([`invalid_bucket_name`], naming the requested name in the `<BucketName>` its
+            // envelope carries), which is the same answer the create that DOES carry the
+            // document earns for a name the directory rules refuse
+            // ([`directory_bucket_name_refusal`]): one name, one refusal, whichever half of the
+            // request accompanies it, and the caller is told which name to change rather than
+            // being sent to look at its XML.
             if input
                 .bucket
                 .ends_with(crate::state::DIRECTORY_BUCKET_SUFFIX)
             {
-                return Err(not_a_directory_bucket_create());
+                return Err(invalid_bucket_name(&input.bucket));
             }
             if let Some(end) = reserved_end(&input.bucket) {
                 return Err(reserved_bucket_name(end));
@@ -999,39 +1031,18 @@ fn directory_placement(
         return Err(invalid_request());
     };
 
-    // The NAME has to be a directory bucket's, and has to name the zone the bucket is
-    // placed in: the zone segment of the name is what every client addressing the bucket
-    // reads the zonal endpoint out of, so a name that names another zone — or that is not
-    // shaped like a directory bucket's at all — describes no bucket this create could place.
+    // The NAME has to name the zone the bucket is placed in: the zone segment of the name is
+    // what every client addressing the bucket reads the zonal endpoint out of, so a name
+    // naming another zone than the `Location` does describes no bucket this create could
+    // place.
     //
-    // WHICH refusal depends on which part of the request is at fault, because each tells the
-    // caller to change a different one:
-    //
-    // * the SUFFIX is what decides which surface a create is served by — a name ending in
-    //   `--x-s3` addresses the S3 Express One Zone surface and no other name does
-    //   ([`crate::state::DIRECTORY_BUCKET_SUFFIX`]) — so a document placing a directory
-    //   bucket under a name outside that surface is a body the general purpose surface
-    //   publishes no schema for, which is what `MalformedXML` reports
-    //   ([`not_a_directory_bucket_create`], the same refusal the mirror case earns: a
-    //   directory bucket's name with no document placing it);
-    // * a name ON that surface outside the published directory-bucket naming rules
-    //   ([`crate::state::directory_bucket_name_is_well_formed`]) — a base name outside the
-    //   character class or ending in a hyphen, a name over the published length, a name
-    //   stating no zone id, or one stating a zone S3 Express One Zone is not offered in
-    //   ([`crate::state::express_one_zone_kind`]) or a zone of another Region than the
-    //   endpoint the request reached — is a name S3 can hold no bucket under,
-    //   which is the name refusal ([`invalid_bucket_name`]);
-    // * a well-formed name carrying ANOTHER zone than the `Location` names is a statement of
-    //   the placement that disagrees with the name's, and what S3 reports is the `Location`
-    //   configuration's own `Name` ([`invalid_location_name`]) — a client branching on "the
-    //   name is malformed" against "the name and the location disagree" reads the two apart
-    //   from the code.
-    if !bucket.ends_with(crate::state::DIRECTORY_BUCKET_SUFFIX) {
-        return Err(not_a_directory_bucket_create());
-    }
-    if !crate::state::directory_bucket_name_is_well_formed(bucket) {
-        return Err(invalid_bucket_name(bucket));
-    }
+    // Whether the name is a directory bucket's AT ALL, and whether the zone it states is one
+    // this endpoint can place a bucket in, are settled before this runs
+    // ([`directory_bucket_name_refusal`], which answers the NAME refusal for both) — so what
+    // is left here is the two halves of the request DISAGREEING, which S3 reports against the
+    // `Location` configuration's own `Name` ([`invalid_location_name`]): a client branching on
+    // "the name is malformed" against "the name and the location disagree" reads the two apart
+    // from the code.
     let Some((_, named_zone)) = crate::state::directory_bucket_name_parts(bucket) else {
         return Err(invalid_bucket_name(bucket));
     };
@@ -1200,7 +1211,8 @@ enum ReservedEnd {
 /// Multi-Region Access Point, a table bucket — so a name ending in one names a resource that is
 /// not the caller's general purpose bucket to create. The directory bucket's suffix is not a
 /// name the caller may not hold at all: it is the name of a bucket this very call creates, from
-/// a request that carries the document placing it ([`not_a_directory_bucket_create`]).
+/// a request that carries the document placing it ([`directory_placement`]) — and a create that
+/// carries none is refused for the NAME, which is settled before `reserved_end` is ever asked.
 fn reserved_end(bucket: &str) -> Option<ReservedEnd> {
     if AWS_RESERVED_BUCKET_NAME_PREFIXES
         .iter()
@@ -1215,28 +1227,41 @@ fn reserved_end(bucket: &str) -> Option<ReservedEnd> {
         .then_some(ReservedEnd::Suffix)
 }
 
-/// The refusal S3 answers a create that names a DIRECTORY bucket and carries no document
-/// placing it: `MalformedXML` (400) with the sentence that code publishes.
+/// The refusal the NAME `bucket` earns under the published DIRECTORY bucket naming rules, or
+/// `None` for a name those rules admit and for a name that is not a directory bucket's at all.
 ///
-/// "Directory bucket names must … end with the suffix `--x-s3`" and carry the zone before it
-/// (Amazon S3 User Guide, *Directory bucket naming rules*), and such a bucket is placed by its
-/// `CreateBucketConfiguration` — "the location type is Availability Zone or Local Zone" and the
-/// location's name is "the Zone ID of the Availability Zone (AZ) or Local Zone (LZ) where the
-/// bucket will be created" (`LocationInfo`). A create whose NAME is a directory bucket's is
-/// therefore a create of one, and a request body that does not carry that document does not
-/// validate against the schema S3 publishes for the call — which is what `MalformedXML` reports,
-/// under the fixed sentence that code publishes
-/// ([`crate::state::MALFORMED_XML_MESSAGE`]), with nothing of the request in it.
+/// The `--x-s3` suffix is reserved to directory buckets
+/// ([`crate::state::DIRECTORY_BUCKET_SUFFIX`]), so a name carrying it is a directory bucket's
+/// and is held to those rules, and no general purpose bucket may carry it. Two sentences of
+/// them are about the NAME alone, and so are judged here, before anything about the document
+/// that places the bucket:
 ///
-/// Read off the SUFFIX alone rather than off a well-formed directory bucket name: what is
-/// missing is the DOCUMENT, which stands whether or not the name also names its zone — the name
-/// is what the create that DOES carry the document is judged on ([`directory_placement`]).
-fn not_a_directory_bucket_create() -> CreateBucketError {
-    crate::scaffolded::Scaffolded::unmodeled(
-        crate::state::MALFORMED_XML_CODE,
-        crate::state::MALFORMED_XML_STATUS,
-        crate::state::MALFORMED_XML_MESSAGE,
-    )
+/// * the shape and the character class the rules state
+///   ([`crate::state::directory_bucket_name_is_well_formed`]): a base name outside the class or
+///   ending in a hyphen, a name over the published length, and a name stating no zone id before
+///   the suffix;
+/// * the zone the name states has to be one a directory bucket can be placed in from the
+///   endpoint the request reached ([`crate::state::express_one_zone_kind`]) — "for directory
+///   buckets, you must make requests for this API operation to the Regional endpoint" (this
+///   operation's own documentation), and a Region's endpoint places a bucket in that Region
+///   alone.
+///
+/// Both answer the same refusal, because both say the same thing: S3 can hold no bucket under
+/// that name ([`invalid_bucket_name`], which names it in the `<BucketName>` its envelope
+/// carries). Recorded behaviour: such a create is refused for the NAME whatever body
+/// accompanies it, which is why this stands in front of [`directory_placement`] rather than
+/// inside it.
+fn directory_bucket_name_refusal(bucket: &str, endpoint_region: &str) -> Option<CreateBucketError> {
+    if !bucket.ends_with(crate::state::DIRECTORY_BUCKET_SUFFIX) {
+        return None;
+    }
+    if !crate::state::directory_bucket_name_is_well_formed(bucket) {
+        return Some(invalid_bucket_name(bucket));
+    }
+    let (_, named_zone) = crate::state::directory_bucket_name_parts(bucket)?;
+    crate::state::express_one_zone_kind(endpoint_region, named_zone)
+        .is_none()
+        .then(|| invalid_bucket_name(bucket))
 }
 
 /// The refusal S3 answers a create whose bucket name carries a reserved affix

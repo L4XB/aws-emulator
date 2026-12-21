@@ -209,7 +209,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     ListAutomatedReasoningPolicyTestCasesErrorModeled::ValidationException(
                         ValidationException {
                             message: Some(
-                                "nextToken is not a pagination token this service issued"
+                                crate::state::invalid_pagination_token_message(Self::NAME)
                                     .to_string(),
                             ),
                         },

@@ -35,8 +35,6 @@ use std::time::{Duration, Instant};
 use bytes::Bytes;
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpStream;
 
 /// The Region every call of this suite is made in.
 const REGION: &str = "us-west-2";
@@ -79,10 +77,6 @@ const UNREADABLE_TOKEN_MESSAGE: &str = "Unable to parse JWT token.";
 /// a transition.
 const BUDGET: Duration = Duration::from_secs(120);
 const LOOK_AGAIN: Duration = Duration::from_millis(50);
-
-/// How long a case waits for one answer from the API's own socket. Generous for the same
-/// reason: a loaded host answers later, and nothing here is about how fast it answers.
-const ANSWER_DEADLINE: Duration = Duration::from_secs(120);
 
 /// The schema every API of this suite is created with: the note the table holds, the mutation
 /// that writes one and the query that reads it back.
@@ -449,66 +443,28 @@ fn get_note_template() -> String {
 
 /// POST one GraphQL document to the URL the API PUBLISHED, as a client does: the host, the
 /// port and the path all come from `uris.GRAPHQL` rather than from anything this suite knows.
+///
+/// The socket client itself is this target's ONE reading of how a client reaches a published
+/// GraphQL endpoint
+/// ([`crate::appsync_lambda_data_source_and_authorizer::post_published_uri`]), rather than a
+/// copy of it per suite.
 async fn post_published(
     case: &str,
     api: &Api,
     body: &Value,
     fields: &[(&str, &str)],
 ) -> (u16, Value) {
-    let (authority, path) = published_parts(case, &api.graphql_uri);
-    let port: u16 = authority
-        .rsplit_once(':')
-        .and_then(|(_, port)| port.parse().ok())
-        .unwrap_or_else(|| panic!("case {case:?}: {authority:?} must name a port"));
-    let mut stream = tokio::time::timeout(ANSWER_DEADLINE, TcpStream::connect(("127.0.0.1", port)))
-        .await
-        .unwrap_or_else(|_| panic!("case {case:?}: {authority:?} must accept a connection"))
-        .unwrap_or_else(|error| {
-            panic!("case {case:?}: {authority:?} must accept a connection, got {error}")
-        });
-    let payload = body.to_string();
-    let mut request = format!(
-        "POST {path} HTTP/1.1\r\nhost: {authority}\r\ncontent-type: application/json\r\n\
-         content-length: {}\r\nconnection: close\r\n",
-        payload.len()
-    );
-    for (field, value) in fields {
-        request.push_str(&format!("{field}: {value}\r\n"));
-    }
-    request.push_str("\r\n");
-    request.push_str(&payload);
-    stream
-        .write_all(request.as_bytes())
-        .await
-        .unwrap_or_else(|error| panic!("case {case:?}: the request must be written: {error}"));
-    let mut answered = Vec::new();
-    tokio::time::timeout(ANSWER_DEADLINE, stream.read_to_end(&mut answered))
-        .await
-        .unwrap_or_else(|_| panic!("case {case:?}: the endpoint must answer"))
-        .unwrap_or_else(|error| panic!("case {case:?}: the endpoint must answer: {error}"));
-    let text = String::from_utf8_lossy(&answered).to_string();
-    let (head, payload) = text
-        .split_once("\r\n\r\n")
-        .unwrap_or_else(|| panic!("case {case:?}: expected an HTTP response, got {text:?}"));
-    let status: u16 = head
-        .split_whitespace()
-        .nth(1)
-        .and_then(|code| code.parse().ok())
-        .unwrap_or_else(|| panic!("case {case:?}: expected a status line, got {head:?}"));
-    let document = serde_json::from_str(payload).unwrap_or(Value::Null);
-    (status, document)
-}
-
-/// The authority and the path of a published URL — what a client dials and what it asks for.
-fn published_parts(case: &str, uri: &str) -> (String, String) {
-    let rest = uri
-        .split_once("://")
-        .map(|(_, rest)| rest)
-        .unwrap_or_else(|| panic!("case {case:?}: {uri:?} must be an absolute URL"));
-    match rest.split_once('/') {
-        Some((authority, path)) => (authority.to_string(), format!("/{path}")),
-        None => (rest.to_string(), "/".to_string()),
-    }
+    let presented: Vec<(&str, String)> = fields
+        .iter()
+        .map(|(field, value)| (*field, (*value).to_string()))
+        .collect();
+    crate::appsync_lambda_data_source_and_authorizer::post_published_uri(
+        case,
+        &api.graphql_uri,
+        body,
+        &presented,
+    )
+    .await
 }
 
 #[tokio::test]

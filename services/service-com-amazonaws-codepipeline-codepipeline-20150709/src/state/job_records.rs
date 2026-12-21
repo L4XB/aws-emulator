@@ -109,6 +109,18 @@ pub struct JobRecord {
     /// nothing the job has not already recorded, while one differing from it is the
     /// state error that sentence states. See [`ReportedJobResult`].
     pub reported_result: Option<ReportedJobResult>,
+    /// Whether the WORK this job was issued for has been withdrawn: the action it
+    /// belongs to is no longer running, so there is nothing left for a worker to do or
+    /// to move.
+    ///
+    /// Set by the sweep every job-worker operation runs first
+    /// ([`ComAmazonawsCodepipelineCodepipeline20150709State::retire_finished_jobs`])
+    /// when the action was abandoned by a stop, or reached an outcome nobody reported
+    /// through this job. The record itself is KEPT: the id was issued to a worker that
+    /// may still be holding it, and a worker reporting a result for work that is no
+    /// longer wanted is acknowledged rather than told its job never existed
+    /// ([`jobs::record_success`]).
+    pub withdrawn: bool,
 }
 
 /// The RESULT a job worker reported for a job, kept beside the status that result put
@@ -230,6 +242,7 @@ impl JobRecord {
             last_status_change: now,
             artifact_credentials: None,
             reported_result: None,
+            withdrawn: false,
         }
     }
 
@@ -300,9 +313,11 @@ impl JobRecord {
     }
 
     /// Whether this job may be handed to a polling worker at `now`: it is still
-    /// waiting for one, and no claim on it is in force.
+    /// waiting for one, its work has not been withdrawn, and no claim on it is in
+    /// force.
     pub fn is_available(&self, now: SystemTime) -> bool {
         self.status == JOB_STATUS_QUEUED
+            && !self.withdrawn
             && self.leased_until.is_none_or(|until| until <= now)
     }
 
@@ -657,5 +672,180 @@ impl ThirdPartyJobRecord {
         self.status = JOB_STATUS_FAILED.to_string();
         self.failure_details = Some(failure);
         self.last_status_change = now;
+    }
+}
+
+impl ComAmazonawsCodepipelineCodepipeline20150709State {
+    /// Queue `job` as the newest job waiting for the custom action type `id`, and
+    /// answer whether it was queued.
+    ///
+    /// Only a `Custom` action type has jobs of this kind — an `AWS` action type is run
+    /// by AWS and a `ThirdParty` one by its partner (whose jobs are
+    /// [`Self::third_party_jobs`]) — so any other owner is refused HERE, once, rather
+    /// than by every reader. Bounded by [`MAX_QUEUED_JOBS`].
+    pub fn enqueue_job(&mut self, id: &ActionTypeId, job: JobRecord) -> bool {
+        enqueue_job_into(&mut self.jobs, id, job)
+    }
+
+    /// Hand at most `limit` of the custom action type `id`'s waiting jobs to the
+    /// worker that is polling, oldest first, and report them as they were handed out.
+    ///
+    /// Each job handed out is LEASED: a fresh `nonce` is minted for it and it is
+    /// withheld from later polls for [`JOB_POLL_LEASE`], which is what "only one job
+    /// worker" means for the nonce the model documents. A job whose lease has lapsed
+    /// is available again and is handed out with a NEW nonce, so the nonce a lapsed
+    /// lease published no longer reaches the job.
+    ///
+    /// `query` is the `queryParam` pair the poll carried, if any: a job is handed out
+    /// only when its action configuration maps that property to that value.
+    pub fn lease_jobs(
+        &mut self,
+        id: &ActionTypeId,
+        limit: usize,
+        query: Option<(&str, &str)>,
+        now: SystemTime,
+    ) -> Vec<JobRecord> {
+        let mut leased = Vec::new();
+        let Some(queue) = self.jobs.get_mut(&ActionTypeKey::from_id(id)) else {
+            return leased;
+        };
+        for job in queue.iter_mut() {
+            if leased.len() >= limit {
+                break;
+            }
+            if !job.is_available(now) || !job.matches_query(query) {
+                continue;
+            }
+            job.lease(now);
+            leased.push(job.clone());
+        }
+        leased
+    }
+
+    /// The job queued under `job_id`, whatever action type's queue it waits in.
+    ///
+    /// A worker's call names a job by id alone, so the search spans every action
+    /// type's queue: a job id identifies one job across the service, and which queue
+    /// it waits in is not something the caller knows or states.
+    ///
+    /// A job whose work was WITHDRAWN ([`JobRecord::withdrawn`]) is not one this
+    /// answers: there is no work left to report about it, which is what the
+    /// acknowledge/details family answers `JobNotFoundException` for, exactly as it did
+    /// while such a record was dropped outright.
+    pub fn job(&self, job_id: &str) -> Option<&JobRecord> {
+        self.jobs
+            .values()
+            .flatten()
+            .find(|job| job.job_id == job_id && !job.withdrawn)
+    }
+
+    /// Record the artifact-store session vended for the execution `execution_id`, due for
+    /// release at `due`, and hand it to every job that execution has already queued, so
+    /// each of its workers reads and writes its artifacts with the one session.
+    ///
+    /// Answers whether the store took it: `false` when it holds no such execution any more
+    /// (it was evicted between the mint and this write) or when it already holds
+    /// [`MAX_ARTIFACT_CREDENTIALS`] sessions — either way the caller releases the
+    /// credential it had minted rather than leaving it behind.
+    pub fn set_artifact_credentials(
+        &mut self,
+        execution_id: &str,
+        credentials: AWSSessionCredentials,
+        due: SystemTime,
+    ) -> bool {
+        if self.artifact_credentials.len() >= MAX_ARTIFACT_CREDENTIALS {
+            return false;
+        }
+        let access_key_id = credentials.access_key_id.clone();
+        let Some(record) = self.executions.get_mut(execution_id) else {
+            return false;
+        };
+        record.artifact_credentials = Some(credentials.clone());
+        for job in self.jobs.values_mut().flatten() {
+            if job.pipeline_execution_id == execution_id && job.needs_artifact_credentials() {
+                job.artifact_credentials = Some(credentials.clone());
+            }
+        }
+        self.artifact_credentials.insert(access_key_id, due);
+        true
+    }
+
+    /// The artifact-store sessions whose life the clock has ended by `now`: each access key
+    /// id is REMOVED from the store and answered, so the caller — which is the one that
+    /// holds the credential store — deletes it there and no id is released twice.
+    ///
+    /// The execution that held one, and the jobs it had handed out, keep nothing they
+    /// could serve a worker again: a session that was released is vended afresh by the
+    /// next call that serves one of those workers.
+    pub fn due_artifact_credentials(&mut self, now: SystemTime) -> Vec<String> {
+        let due: Vec<String> = self
+            .artifact_credentials
+            .iter()
+            .filter(|(_, ends)| **ends <= now)
+            .map(|(access_key_id, _)| access_key_id.clone())
+            .collect();
+        for access_key_id in &due {
+            self.artifact_credentials.remove(access_key_id);
+            let held = |session: &Option<AWSSessionCredentials>| {
+                session
+                    .as_ref()
+                    .is_some_and(|held| held.access_key_id == *access_key_id)
+            };
+            for record in self.executions.values_mut() {
+                if held(&record.artifact_credentials) {
+                    record.artifact_credentials = None;
+                }
+            }
+            for job in self.jobs.values_mut().flatten() {
+                if held(&job.artifact_credentials) {
+                    job.artifact_credentials = None;
+                }
+            }
+        }
+        due
+    }
+
+    /// How many artifact-store sessions this store holds minted, of at most
+    /// [`MAX_ARTIFACT_CREDENTIALS`].
+    pub fn artifact_credential_count(&self) -> usize {
+        self.artifact_credentials.len()
+    }
+
+    /// Withdraw the work of every job whose action is no longer waiting for a worker.
+    ///
+    /// A job is owed to a worker exactly while the action that queued it is still
+    /// `InProgress`: once the action has been abandoned by a stop, or has reached an
+    /// outcome nobody reported through the job, there is nothing left for a worker to
+    /// do, so the job is marked as carrying no work any more
+    /// ([`JobRecord::withdrawn`]) and no poll hands it out again
+    /// ([`JobRecord::is_available`]). A job whose execution record this store no longer
+    /// holds is left alone — it is kept by the paths that drop an execution
+    /// ([`Self::forget_pipeline`] and the eviction in [`Self::record_execution`]) and by
+    /// [`MAX_QUEUED_JOBS`], not by this sweep.
+    ///
+    /// The RECORD is kept either way, which is what lets a worker's late report be
+    /// answered as the report of a job this account really was issued: a job a worker
+    /// carried to a terminal `JobStatus` keeps that status, so a later, different result
+    /// for it is the state error `PutJobSuccessResult`/`PutJobFailureResult` model for
+    /// exactly that condition, and a job whose work was withdrawn takes a late result as
+    /// the no-op it is ([`jobs::record_success`]). `JobNotFoundException` stays what an
+    /// id this service never issued is answered with. The retained records are held to
+    /// the same [`MAX_QUEUED_JOBS`] bound as the waiting ones, and go with the execution
+    /// record they belong to.
+    pub fn retire_finished_jobs(&mut self) {
+        let Self { jobs, executions, .. } = self;
+        for job in jobs.values_mut().flatten() {
+            if TERMINAL_JOB_STATUSES.contains(&job.status.as_str()) || job.withdrawn {
+                continue;
+            }
+            let action_running = executions
+                .get(&job.pipeline_execution_id)
+                .and_then(|record| record.stages.get(job.stage))
+                .and_then(|stage| stage.actions.get(job.action))
+                .is_none_or(ActionRun::is_in_progress);
+            if !action_running {
+                job.withdrawn = true;
+            }
+        }
     }
 }

@@ -184,6 +184,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     }
                 }
             }
+            // A persistent volume's throughput and IOPS are not independent either: the
+            // volume may carry at most a quarter of a MiB/s per provisioned IOPS, and the
+            // pair is refused here with the fleet left exactly as it was
+            // (`crate::state::persistent_volume_refusal`).
+            if let Some(refusal) = crate::state::persistent_volume_refusal(configuration) {
+                return Err(UpdateFleetErrorModeled::ValidationException(refusal).into());
+            }
         }
 
         let Some(state) = crate::state::service_state(&*self.engine) else {
@@ -199,14 +206,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the fleet rather than to its farm: the same token spent on two fleets of one farm is
         // two updates, and a later retry of either is still recognized as the retry it is. It
         // is read before the fleet is borrowed and acted on below, once the fleet it names is
-        // known to be held.
+        // known to be held. A token identifies one REQUEST, so the parameters it was spent on
+        // are remembered beside it (`crate::state::request_fingerprint`): only a call
+        // repeating them is that retry, and the same token carrying any other parameter is
+        // refused instead of applying a second, different update.
         let token = input
             .client_token
             .as_deref()
             .map(|token| crate::state::idempotency_key(Self::NAME, &input.fleet_id, token));
-        let remembered = token
+        let fingerprint = crate::state::request_fingerprint(&UpdateFleetInput {
+            client_token: None,
+            ..input.clone()
+        });
+        let replay = token
             .as_deref()
-            .and_then(|key| store.remembered_resource(key).map(str::to_string));
+            .map(|key| store.remembered_request(key, &fingerprint));
 
         // A fleet is reached only through its own farm, so each missing level of the path is
         // a 404 naming that level and nothing is written.
@@ -226,9 +240,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // A retry of an update already applied to this very fleet answers as that update
         // did and writes nothing again, so the fleet keeps the `updatedAt` of the call the
-        // caller actually made.
-        if remembered.as_deref() == Some(input.fleet_id.as_str()) {
-            return Ok(UpdateFleetOutput {});
+        // caller actually made; the same token carrying other parameters is no retry and is
+        // refused with the fleet left exactly as it was.
+        match replay {
+            Some(crate::state::TokenReplay::SameRequest(ref fleet_id))
+                if fleet_id == &input.fleet_id =>
+            {
+                return Ok(UpdateFleetOutput {});
+            }
+            Some(crate::state::TokenReplay::OtherRequest) => {
+                return Err(UpdateFleetErrorModeled::ValidationException(
+                    crate::state::client_token_reused(
+                        Self::NAME,
+                        input.client_token.as_deref().unwrap_or_default(),
+                    ),
+                )
+                .into());
+            }
+            _ => {}
         }
 
         // The window the fleet would be LEFT with: a bound the request omits keeps the value
@@ -278,7 +307,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         fleet.updated_by = Some(updated_by);
 
         if let Some(key) = token {
-            store.remember_resource(key, &input.fleet_id);
+            store.remember_request(key, &input.fleet_id, &fingerprint);
         }
 
         Ok(UpdateFleetOutput {})

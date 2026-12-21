@@ -140,7 +140,8 @@ async fn read_until_ready(router: &MultiServiceRouter, case: &str, id: &str) -> 
 }
 
 /// One accepted-create row: the name, the optional members beside the required pair, and
-/// whether `model` is among them.
+/// whether the request CONFIGURES a `model` of its own (a request that does not is reported
+/// with the one the service resolves for it).
 struct Row {
     case: &'static str,
     name: &'static str,
@@ -150,7 +151,8 @@ struct Row {
 
 /// RULE: a create carrying only the two `@required` members — with any subset of the
 /// optional ones beside them — is ACCEPTED (201), persists what it carried, and converges to
-/// `READY`; `model` is reported only when the request configured one.
+/// `READY`; `model` is reported either way, as the request configured it or as the service
+/// resolved it.
 #[tokio::test]
 async fn a_create_is_accepted_without_the_members_the_model_leaves_optional() {
     let rows = [
@@ -230,16 +232,24 @@ async fn a_create_is_accepted_without_the_members_the_model_leaves_optional() {
             json!(CREATING),
             "case {case:?}: a new harness is created, not ready, got {harness}"
         );
-        assert_eq!(
+        assert!(
             harness.get("model").is_some(),
-            row.carries_model,
-            "case {case:?}: model is reported only when the request configured one, got {harness}"
+            "case {case:?}: model is `@required` on the resource, so it is reported whether the \
+             request configured one or not, got {harness}"
         );
         if row.carries_model {
             assert_eq!(
                 harness["model"]["bedrockModelConfig"]["modelId"],
                 extra["model"]["bedrockModelConfig"]["modelId"],
                 "case {case:?}: the model reported is the one the request carried, got {harness}"
+            );
+        } else {
+            // The service resolves one for a harness created without a model; which model
+            // that is, and that it is a profile the Bedrock catalog publishes, is
+            // `tests/all/harness_default_model.rs`.
+            assert!(
+                harness["model"]["bedrockModelConfig"]["modelId"].is_string(),
+                "case {case:?}: the resolved default names a model, got {harness}"
             );
         }
         // Every member the response makes `@required` while the request leaves it optional is
@@ -263,9 +273,8 @@ async fn a_create_is_accepted_without_the_members_the_model_leaves_optional() {
             settled["harnessId"], harness["harnessId"],
             "case {case:?}: the read reports the harness the create minted, got {settled}"
         );
-        assert_eq!(
+        assert!(
             settled.get("model").is_some(),
-            row.carries_model,
             "case {case:?}: the read reports model exactly as the create did, got {settled}"
         );
         assert_eq!(

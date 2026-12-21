@@ -808,7 +808,7 @@ fn gated_request<'r, Eng: Send + Sync + 'static>(
             }
             let delegate = svc.definition().routing_table().get(name);
             match delegate {
-                Some(operation) => operation.run(svc, req, ctx).await,
+                Some(delegate) => delegate.run(svc, req, ctx).await,
                 // Unreachable in practice: this wrapper is only reachable under the key the
                 // generated table registered. Answer the framework's own no-such-operation
                 // response rather than inventing one.

@@ -27,7 +27,7 @@
 //!
 //! The material is taken as PRESENTED: this emulator verifies request signatures at its
 //! front door and a service never checks one itself, and this socket is not that door (the
-//! same reading [`crate::service::graphql_api::authorized`] applies to every provider's
+//! same reading [`crate::service::graphql_api::refused`] applies to every provider's
 //! material). Nothing here WRITES: the session registry is read, never swept, so a call on
 //! this endpoint changes nothing another caller would see.
 
@@ -127,7 +127,8 @@ pub fn presents_sigv4(presented: &str) -> bool {
 /// `AWS_IAM` has nothing to decide about.
 ///
 /// A credential that presents material but speaks for NOBODY — a session the clock has
-/// already closed — is not that case: it is a caller carrying no principal and no policy, so
+/// already closed, or a key id this emulator vended nothing under while it is verifying
+/// signatures — is not that case: it is a caller carrying no principal and no policy, so
 /// every action it asks for falls to IAM's default deny rather than going undecided.
 #[must_use]
 pub fn presented_caller(
@@ -141,6 +142,19 @@ pub fn presented_caller(
         return None;
     }
     let access_key_id = ::engine::extract_akid(headers);
+    // A key id this emulator vended NOTHING under names no principal: it is not the account's
+    // own published credential, and promoting it to one would hand a fabricated credential
+    // every grant that credential carries. Where signatures are verified at all it therefore
+    // speaks for nobody, exactly as a session the clock has closed does; where they are not —
+    // the emulator's own switch, which this socket mirrors rather than diverges from
+    // ([`crate::service::presented_material`]) — the front door resolves such a key to the
+    // account's ambient identity, and this socket answers as that door would.
+    if ::emulator_server::authentication_enabled()
+        && crate::service::presented_material::vended(engine, &access_key_id)
+            == crate::service::presented_material::Vended::Nothing
+    {
+        return Some(SignedCaller::nobody());
+    }
     let now = ::std::time::SystemTime::now();
     let session = match sts_store::service_state(engine) {
         Some(registry) => {

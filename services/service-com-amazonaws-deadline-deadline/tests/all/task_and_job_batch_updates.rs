@@ -259,6 +259,20 @@ impl Fixture {
         task_id: &str,
         target: &str,
     ) -> (u16, Value) {
+        self.update_task_with_token(job_id, step_id, task_id, target, None)
+            .await
+    }
+
+    /// [`Fixture::update_task`] under `client_token`, the modeled `@idempotencyToken` the
+    /// server recognizes a retry of the same request by.
+    async fn update_task_with_token(
+        &self,
+        job_id: &str,
+        step_id: &str,
+        task_id: &str,
+        target: &str,
+        client_token: Option<&str>,
+    ) -> (u16, Value) {
         self.emulator
             .call(
                 "PATCH",
@@ -267,7 +281,7 @@ impl Fixture {
                     self.job_path(job_id)
                 ),
                 Some(json!({"targetRunStatus": target})),
-                None,
+                client_token,
             )
             .await
     }
@@ -1277,18 +1291,22 @@ async fn a_batch_item_it_cannot_apply_is_reported_as_the_refusal_the_single_job_
 async fn one_client_token_applies_a_batch_item_once() {
     let fixture = Fixture::new("Retried batch farm").await;
 
-    // The rows differ along what the retry carries under the token the first call spent: the
-    // very same item, and an item asking for something else. Either way the token names the
-    // update that call already made, so the retry applies nothing to the job it named.
-    let cases: Vec<(&str, Value)> = vec![
-        ("the same item again", json!({"priority": 61})),
+    // The rule: a client token identifies ONE request per item, so only an item repeating the
+    // parameters the token was spent on for that job is the retry it claims to be — applying
+    // nothing a second time — while the same token presented for that job with other
+    // parameters is refused as its own entry of `errors`. The rows differ along what the
+    // second call carries under the spent token: the very same item, and an item asking for
+    // something else.
+    let cases: Vec<(&str, Value, bool)> = vec![
+        ("the same item again", json!({"priority": 61}), false),
         (
             "another change under the spent token",
             json!({"priority": 12, "name": "Renamed by the retry"}),
+            true,
         ),
     ];
 
-    for (case, retry) in &cases {
+    for (case, retry, refused) in &cases {
         let job_id = fixture.job(case, 1, 30).await;
         fixture.step_id(case, &job_id).await;
         let token = format!("retried-batch-{case}");
@@ -1341,10 +1359,37 @@ async fn one_client_token_applies_a_batch_item_once() {
             status, 200,
             "case {case:?}: expected the retry to answer 200, got {status} with {body}"
         );
-        assert!(
-            errors_of(case, &body).is_empty(),
-            "case {case:?}: expected a retry to report no failure, got {body}"
-        );
+        let reported = errors_of(case, &body);
+        if *refused {
+            let expected = format!(
+                "Request of BatchUpdateJob with client token {token} is not valid. Either \
+                 specify the request with the original parameters or use a different client \
+                 token."
+            );
+            let stated: Vec<(String, String)> = reported
+                .iter()
+                .map(|error| {
+                    (
+                        string_at(error, "jobId"),
+                        format!("{}: {}", string_at(error, "code"), string_at(error, "message")),
+                    )
+                })
+                .collect();
+            assert_eq!(
+                stated,
+                vec![(
+                    job_id.clone(),
+                    format!("ValidationException: {expected}")
+                )],
+                "case {case:?}: expected the reused token to be reported for the job it named, \
+                 got {body}"
+            );
+        } else {
+            assert!(
+                reported.is_empty(),
+                "case {case:?}: expected a retry to report no failure, got {body}"
+            );
+        }
 
         let retried = fixture.read_job(case, &job_id).await;
         assert_eq!(
@@ -1371,6 +1416,98 @@ async fn one_client_token_applies_a_batch_item_once() {
             Some(61),
             "case {case:?}: expected the item the token had not been spent for to be applied, \
              got {fresh}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn one_client_token_moves_a_task_once() {
+    let fixture = Fixture::new("Retried task farm").await;
+    let job_id = fixture.job("retried tasks", 4, 50).await;
+    let step_id = fixture.step_id("retried tasks", &job_id).await;
+    let tasks = fixture.list_tasks("retried tasks", &job_id, &step_id).await;
+    assert!(
+        tasks.len() >= 4,
+        "expected the declared tasks to stand the rows up, got {tasks:?}"
+    );
+
+    // The rule: a client token identifies ONE request, so only a call repeating the target
+    // the token was spent on is the retry it claims to be — answered as the first call was,
+    // moving the task no second time — while the same token asking for any other target is
+    // refused with the modeled 400 and the task stays as the first call left it. The rows
+    // differ along the target the second call asks for: the same one, and other values the
+    // model spells for it (`smithy_query(query="shape", shape="TaskTargetRunStatus")`:
+    // READY, FAILED, SUCCEEDED, CANCELED, SUSPENDED, PENDING).
+    let cases: Vec<(&str, &str, &str, bool)> = vec![
+        ("the same target again", "CANCELED", "CANCELED", false),
+        ("another end after CANCELED", "CANCELED", "SUCCEEDED", true),
+        ("a failure after SUCCEEDED", "SUCCEEDED", "FAILED", true),
+        ("a re-queue after FAILED", "FAILED", "PENDING", true),
+    ];
+
+    for (index, (case, first, second, refused)) in cases.iter().enumerate() {
+        let task_id = string_at(&tasks[index], "taskId");
+        let token = format!("retried-task-{index}");
+
+        let (status, body) = fixture
+            .update_task_with_token(&job_id, &step_id, &task_id, first, Some(&token))
+            .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected the first UpdateTask to answer 200, got {status} with {body}"
+        );
+        let applied = fixture.get_task(case, &job_id, &step_id, &task_id).await;
+        assert_eq!(
+            string_at(&applied, "runStatus"),
+            *first,
+            "case {case:?}: expected the first update to move the task, got {applied}"
+        );
+
+        let (status, body) = fixture
+            .update_task_with_token(&job_id, &step_id, &task_id, second, Some(&token))
+            .await;
+        if *refused {
+            let expected = format!(
+                "Request of UpdateTask with client token {token} is not valid. Either specify \
+                 the request with the original parameters or use a different client token."
+            );
+            assert_eq!(
+                (status, error_code(&body), string_at(&body, "message")),
+                (400, "ValidationException".to_string(), expected.clone()),
+                "case {case:?}: expected a 400 ValidationException saying {expected:?}, got \
+                 {status} with {body}"
+            );
+        } else {
+            assert_eq!(
+                status, 200,
+                "case {case:?}: expected the retry to answer 200, got {status} with {body}"
+            );
+        }
+        let after = fixture.get_task(case, &job_id, &step_id, &task_id).await;
+        assert_eq!(
+            after, applied,
+            "case {case:?}: the second call changed the task: {applied} then {after}"
+        );
+
+        // A DIFFERENT token is a different move, and it is applied.
+        let (status, body) = fixture
+            .update_task_with_token(
+                &job_id,
+                &step_id,
+                &task_id,
+                second,
+                Some(&format!("{token}-again")),
+            )
+            .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected the fresh token to answer 200, got {status} with {body}"
+        );
+        let moved = fixture.get_task(case, &job_id, &step_id, &task_id).await;
+        assert_eq!(
+            string_at(&moved, "runStatus"),
+            *second,
+            "case {case:?}: expected the fresh token's target to be applied, got {moved}"
         );
     }
 }

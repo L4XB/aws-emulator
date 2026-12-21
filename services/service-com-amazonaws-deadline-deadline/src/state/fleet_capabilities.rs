@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! What a fleet is capable of, derived from the configuration the fleet holds.
+//! What a fleet is capable of, derived from the configuration the fleet holds — and the
+//! rules a fleet configuration and a worker's own capability report have to satisfy.
 //!
 //! A fleet's `capabilities` is the requirement set a scheduler matches a step's
 //! `hostRequirements` against, and a worker reports its own host against the same names
@@ -19,7 +20,8 @@
 //! `^([a-zA-Z][a-zA-Z0-9]{0,63}:)?amount(\.[a-zA-Z][a-zA-Z0-9]{0,63})+$`, and the `attr`
 //! form for an attribute), and the vocabulary is why a worker's own
 //! `WorkerCapabilities.amounts`/`.attributes` are `len 2..17`: the processor and memory
-//! amounts, and the operating-system and architecture attributes, are always among them.
+//! amounts, and the operating-system and architecture attributes, are always among them —
+//! which is the rule a start report is held to here as well.
 
 use crate::ops::types::{
     Ec2EbsVolume, FleetAmountCapability, FleetAttributeCapability, FleetCapabilities,
@@ -222,4 +224,104 @@ impl super::Fleet {
     pub fn capabilities(&self) -> FleetCapabilities {
         fleet_capabilities(&self.configuration)
     }
+}
+
+/// How much throughput, in MiB/s, one provisioned IOPS of a persistent volume may carry.
+///
+/// A fleet's persistent volume is an EBS gp3 volume, whose provisioned throughput and IOPS
+/// are not independent: a volume may carry at most a quarter of a MiB/s of throughput per
+/// IOPS it provisions. `PersistentVolumeConfiguration` expresses no such relation on its own
+/// members (`smithy_query(query="shape", shape="PersistentVolumeConfiguration")`: `iops`
+/// `range 100..80000`, `throughputMiB` `range 125..2000`), each of which is satisfiable while
+/// the pair is not, so the RELATION is checked where a configuration is accepted.
+pub const MAX_THROUGHPUT_MIB_PER_IOPS: f64 = 0.25;
+
+/// The refusal a fleet configuration earns when the persistent volume it describes asks for
+/// more throughput per provisioned IOPS than a volume can carry; `None` when it holds
+/// together.
+///
+/// Shared by `CreateFleet` and `UpdateFleet`, because a replacement configuration has to hold
+/// together exactly as the first one did. The ratio the sentence states is computed from the
+/// `throughputMiB` and `iops` of the REQUEST and reported to six decimal places, beside the
+/// bound in the same form; the comparison itself is made in whole IOPS, so a volume at
+/// exactly the bound is accepted.
+pub fn persistent_volume_refusal(
+    configuration: &FleetConfiguration,
+) -> Option<crate::ops::types::ValidationException> {
+    let FleetConfiguration::serviceManagedEc2(managed) = configuration else {
+        // Only a service managed EC2 fleet is given a persistent volume: a customer managed
+        // fleet's hosts are the caller's own.
+        return None;
+    };
+    let volume = managed.persistent_volume_configuration.as_ref()?;
+    if i64::from(volume.throughput_mi_b) * 4 <= i64::from(volume.iops) {
+        return None;
+    }
+    let ratio = f64::from(volume.throughput_mi_b) / f64::from(volume.iops);
+    Some(super::field_validation_failed_message(&format!(
+        "Invalid persistent volume configuration: Throughput (MiBps) to iops ratio of \
+         {ratio:.6} is too high; maximum is {MAX_THROUGHPUT_MIB_PER_IOPS:.6} MiBps per iops"
+    )))
+}
+
+/// The capability names a worker must declare when it reports itself STARTED, in the order
+/// the service's refusal lists them.
+///
+/// A worker reporting itself started is registering as available to the scheduler, which
+/// matches a step's `hostRequirements` against what the worker says its host has. The names
+/// below are the ones every fleet of this service declares for every one of its hosts
+/// (see [`fleet_capabilities`]) — the processor and memory amounts, and the operating-system
+/// and architecture attributes — which is also why `WorkerCapabilities.amounts` and
+/// `.attributes` are each `len 2..17` (`smithy_query(query="shape",
+/// shape="WorkerCapabilities")`): a report satisfying those minimum lengths with other names
+/// still tells the scheduler nothing it can size the host by.
+pub const REQUIRED_WORKER_AMOUNT_CAPABILITY_NAMES: &[&str] =
+    &[AMOUNT_WORKER_VCPU, AMOUNT_WORKER_MEMORY];
+
+/// The attribute capability names a worker must declare when it reports itself STARTED. See
+/// [`REQUIRED_WORKER_AMOUNT_CAPABILITY_NAMES`].
+pub const REQUIRED_WORKER_ATTRIBUTE_CAPABILITY_NAMES: &[&str] =
+    &[ATTR_WORKER_OS_FAMILY, ATTR_WORKER_CPU_ARCH];
+
+/// The required capability names a report does NOT declare, in the order the lists above
+/// name them; empty when the report declares every one of them.
+pub fn missing_worker_capability_names(
+    capabilities: &crate::ops::types::WorkerCapabilities,
+) -> Vec<&'static str> {
+    let declared_amounts: Vec<&str> = capabilities
+        .amounts
+        .iter()
+        .map(|amount| amount.name.as_str())
+        .collect();
+    let declared_attributes: Vec<&str> = capabilities
+        .attributes
+        .iter()
+        .map(|attribute| attribute.name.as_str())
+        .collect();
+    REQUIRED_WORKER_AMOUNT_CAPABILITY_NAMES
+        .iter()
+        .filter(|required| !declared_amounts.contains(*required))
+        .chain(
+            REQUIRED_WORKER_ATTRIBUTE_CAPABILITY_NAMES
+                .iter()
+                .filter(|required| !declared_attributes.contains(*required)),
+        )
+        .copied()
+        .collect()
+}
+
+/// The refusal a start report earns when the capabilities it declares leave out names the
+/// service requires of every worker.
+///
+/// The one variable part is the missing names themselves, taken from the comparison of the
+/// request with [`REQUIRED_WORKER_AMOUNT_CAPABILITY_NAMES`] and
+/// [`REQUIRED_WORKER_ATTRIBUTE_CAPABILITY_NAMES`], so the sentence states exactly what the
+/// agent has to add.
+pub fn missing_required_capability_names(
+    missing: &[&str],
+) -> crate::ops::types::ValidationException {
+    super::field_validation_failed_message(&format!(
+        "Missing required capability names: {}",
+        missing.join(", ")
+    ))
 }

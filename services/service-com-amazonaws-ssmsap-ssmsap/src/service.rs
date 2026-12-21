@@ -158,12 +158,18 @@ const ELEMENT_CONSTRAINT_OPEN: &str = "Member must satisfy constraint: [";
 /// property of the model and is read off it ([`collapsed`]), so no entry of a declared map is
 /// read as a position. A member no input shape of this service declares is left the
 /// positional reading, and the ceiling bounds what such a path can ask for: without it, the
-/// nesting would grow with the number of steps the path spells. The scalar lists this
-/// service's inputs declare (`ConfigurationCheckTypeList`, `TagKeyList`, `InstanceList`)
-/// produce one step; its lists of STRUCTURES (`FilterList`, `ApplicationCredentialList`,
-/// `ComponentInfoList`) report a member INSIDE an element, whose path does not end at a
-/// collection step and is never collapsed at all. The ceiling is one past the one step a
-/// scalar list can produce, enough to state a list of lists were the model to grow one.
+/// nesting would grow with the number of steps the path spells.
+///
+/// How many steps the lists this service's inputs declare can produce is read off the MODEL
+/// rather than asserted here: the census below (`SCALAR_ELEMENT_INPUT_LISTS` and
+/// `STRUCTURE_ELEMENT_INPUT_LISTS`, checked against the embedded model by the tests at the
+/// end of this file) splits them by what their ELEMENTS are. A list of SCALARS reports an
+/// element, a path ending at one collection step, so it produces exactly one; a list of
+/// STRUCTURES reports a member INSIDE an element, a path that does not end at a collection
+/// step and so is never collapsed at all. The ceiling is one past the one step a scalar
+/// list can produce, enough to state a list of lists were the model to grow one — and a
+/// list whose elements are themselves a collection fails that census rather than quietly
+/// needing a deeper ceiling.
 const MAX_ELEMENT_DEPTH: usize = 2;
 
 /// Every operation INPUT shape of this service, as the generated schema statics: the shapes
@@ -630,6 +636,19 @@ fn stated_refusal<O: Operation>(
     Some((violations, stated))
 }
 
+/// One response as the future this seam hands back: the answer is already in hand, so the
+/// future is a ready one.
+///
+/// Non-generic ON PURPOSE, and the reason [`StatedPerOperation::run`] wraps no `async` block
+/// of its own: a body generic in the operation is compiled once per operation of this service,
+/// and the one integration-test binary of this workspace links every service crate at once,
+/// unoptimised, where nothing is inlined away. The refusal branch below is therefore this one
+/// body for all 27 operations, and the served branch hands back the operation's own future
+/// unchanged rather than awaiting it inside a second state machine per operation.
+fn answered(response: RtResponse) -> BoxFuture<'static, RtResponse> {
+    Box::pin(std::future::ready(response))
+}
+
 impl<O> ErasedOperation for StatedPerOperation<O>
 where
     O: Operation + ErasedOperation,
@@ -640,18 +659,19 @@ where
         req: &'r RtRequest,
         ctx: &'r OperationContext<'r>,
     ) -> BoxFuture<'r, RtResponse> {
-        Box::pin(async move {
-            // The definition is read, used and dropped inside each statement:
-            // `&dyn ErasedServiceDefinition` is not `Sync`, so holding it across the await
-            // below would make this future non-`Send`.
-            let refused = stated_refusal::<O>(svc.definition().protocol(), req);
-            if let Some((violations, stated)) = refused {
-                return svc
-                    .definition()
-                    .refusal_response(ProtocolError::Invalid(violations), Some(stated), req);
-            }
-            self.operation.run(svc, req, ctx).await
-        })
+        // The definition is read, used and dropped inside each statement:
+        // `&dyn ErasedServiceDefinition` is not `Sync`, so nothing of it may be held by the
+        // future handed back, which would make that future non-`Send`.
+        match stated_refusal::<O>(svc.definition().protocol(), req) {
+            Some((violations, stated)) => answered(svc.definition().refusal_response(
+                ProtocolError::Invalid(violations),
+                Some(stated),
+                req,
+            )),
+            // Not refused: the generated sequence owns deserialize -> validate -> handle ->
+            // serialize, and its own future is handed back as it is.
+            None => self.operation.run(svc, req, ctx),
+        }
     }
 
     /// The wrapped operation's modelled auth schemes: wrapping an operation must not
@@ -753,6 +773,8 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::{BTreeMap, BTreeSet};
+
     use super::*;
 
     /// Every `@pattern` this service's model declares, paired with the expression a
@@ -1303,6 +1325,247 @@ mod tests {
             MAX_ELEMENT_DEPTH,
             "case {deep:?}: expected {MAX_ELEMENT_DEPTH} nested requirements, got {stated:?}"
         );
+    }
+
+    /// The lists this service's inputs declare whose ELEMENTS are scalars: the lists a
+    /// clause is ever stated at the list member for, and so the ones [`MAX_ELEMENT_DEPTH`]
+    /// is measured against — one step each.
+    ///
+    /// Alphabetical, and checked name by name against the embedded model by
+    /// [`the_census_names_every_list_this_services_inputs_declare`], so neither half of this
+    /// census is a sentence to be taken on trust.
+    const SCALAR_ELEMENT_INPUT_LISTS: &[&str] = &[
+        "ConfigurationCheckTypeList",
+        "InstanceList",
+        "TagKeyList",
+    ];
+
+    /// The lists this service's inputs declare whose ELEMENTS are structures: a constraint
+    /// broken inside one of these is declared on a member of the ELEMENT, so the path
+    /// reported ends at that member rather than at a collection step and nothing is walked
+    /// out of it — no step, and no nesting.
+    ///
+    /// Alphabetical, and checked the same way as its scalar counterpart above.
+    const STRUCTURE_ELEMENT_INPUT_LISTS: &[&str] = &[
+        "ApplicationCredentialList",
+        "ComponentInfoList",
+        "FilterList",
+    ];
+
+    /// One list this service's inputs declare, as the model states it.
+    #[derive(Debug, Default)]
+    struct InputList {
+        /// The TYPE the model declares the list's ELEMENT shape with.
+        element: String,
+        /// The members this list is reached on, under the model's own spelling of each; a
+        /// path names one as `aws_smithy_schema_server::constraints::path::member` spells it.
+        members: BTreeSet<String>,
+        /// The members a STRUCTURE element declares, under the model's spelling too; empty
+        /// for a list of scalars, which has none.
+        element_members: BTreeSet<String>,
+        /// The shape ids read into this row, namespace included: the census is keyed by the
+        /// SHORT name a reader names a list by, so two shapes sharing one short name would
+        /// otherwise merge into one row unnoticed.
+        shape_ids: BTreeSet<String>,
+    }
+
+    /// Every list shape reachable from an operation INPUT of this service, keyed by the
+    /// list's own name.
+    ///
+    /// Read off [`MODEL_JSON`], transitively from each operation's input shape — a list is an
+    /// input list wherever it is reached from one, at whatever depth — so the census above
+    /// is held against the model this crate is generated from rather than against a set of
+    /// shapes someone read out of it once. A target the model does not declare is a shape of
+    /// the Smithy prelude (`smithy.api#String` and its siblings), every one of which is a
+    /// scalar.
+    fn input_lists() -> BTreeMap<String, InputList> {
+        let model: serde_json::Value =
+            serde_json::from_str(MODEL_JSON.as_str()).expect("the embedded model is JSON");
+        let shapes = model["shapes"]
+            .as_object()
+            .expect("a Smithy model declares shapes");
+        let mut pending: Vec<String> = shapes
+            .values()
+            .filter(|shape| shape["type"] == "operation")
+            .filter_map(|shape| shape["input"]["target"].as_str())
+            .map(str::to_string)
+            .collect();
+        let mut seen: HashSet<String> = pending.iter().cloned().collect();
+        let mut lists: BTreeMap<String, InputList> = BTreeMap::new();
+        let short = |id: &str| id.rsplit('#').next().unwrap_or(id).to_string();
+        while let Some(id) = pending.pop() {
+            let Some(shape) = shapes.get(&id) else {
+                // A prelude shape, which declares no member to walk into.
+                continue;
+            };
+            let mut targets: Vec<String> = Vec::new();
+            if let Some(members) = shape["members"].as_object() {
+                for (member, declaration) in members {
+                    let Some(target) = declaration["target"].as_str() else {
+                        continue;
+                    };
+                    targets.push(target.to_string());
+                    if shapes.get(target).is_some_and(|held| held["type"] == "list") {
+                        let entry = lists.entry(short(target)).or_default();
+                        entry.members.insert(member.clone());
+                        entry.shape_ids.insert(target.to_string());
+                    }
+                }
+            }
+            // A list's element, and a map's key and value: the three ways a collection names
+            // the shape it holds.
+            for held in ["member", "key", "value"] {
+                if let Some(target) = shape[held]["target"].as_str() {
+                    targets.push(target.to_string());
+                }
+            }
+            if shape["type"] == "list" {
+                let element = shape["member"]["target"]
+                    .as_str()
+                    .expect("a declared list names its element shape");
+                let held = shapes.get(element);
+                let entry = lists.entry(short(&id)).or_default();
+                entry.shape_ids.insert(id.clone());
+                entry.element = held
+                    .and_then(|shape| shape["type"].as_str())
+                    .unwrap_or("string")
+                    .to_string();
+                if let Some(members) = held.and_then(|shape| shape["members"].as_object()) {
+                    entry.element_members.extend(members.keys().cloned());
+                }
+            }
+            for target in targets {
+                if seen.insert(target.clone()) {
+                    pending.push(target);
+                }
+            }
+        }
+        lists
+    }
+
+    /// RULE: the census [`MAX_ELEMENT_DEPTH`] rests on names every list this service's
+    /// inputs declare, split by what its ELEMENTS are — so a list the model gains, or one
+    /// whose element shape changes kind, fails here instead of leaving the ceiling resting
+    /// on a premise the model contradicts.
+    #[test]
+    fn the_census_names_every_list_this_services_inputs_declare() {
+        let declared = input_lists();
+        assert!(
+            !declared.is_empty(),
+            "the embedded model must declare the lists this service's inputs carry, got none"
+        );
+
+        let mut scalars: Vec<&str> = Vec::new();
+        let mut structures: Vec<&str> = Vec::new();
+        for (list, declaration) in &declared {
+            assert!(
+                !declaration.members.is_empty(),
+                "case {list:?}: an input list is reached on a member of an input shape, and \
+                 this one is reached on none: {declaration:?}"
+            );
+            assert_eq!(
+                declaration.shape_ids.len(),
+                1,
+                "case {list:?}: the census names one list per name, and this name covers \
+                 several shapes: {:?}",
+                declaration.shape_ids
+            );
+            match declaration.element.as_str() {
+                "structure" | "union" => {
+                    assert!(
+                        !declaration.element_members.is_empty(),
+                        "case {list:?}: a structure element declares the members a clause \
+                         about one names, and this one declares none: {declaration:?}"
+                    );
+                    structures.push(list);
+                }
+                // A list, a map or a set as an ELEMENT is the one case a ceiling of one step
+                // past a scalar list's step does not cover: such a list reports a path ending
+                // at a collection step twice over, so it is named here rather than met with a
+                // silently too-small ceiling.
+                "list" | "map" | "set" => panic!(
+                    "case {list:?}: an element that is itself a collection ({:?}) reports \
+                     more collection steps than MAX_ELEMENT_DEPTH walks out of",
+                    declaration.element
+                ),
+                _ => scalars.push(list),
+            }
+        }
+
+        assert_eq!(
+            scalars, SCALAR_ELEMENT_INPUT_LISTS,
+            "case \"the scalar half\": expected the census to name exactly the input lists \
+             the model declares over a scalar element, got {scalars:?} against {declared:?}"
+        );
+        assert_eq!(
+            structures, STRUCTURE_ELEMENT_INPUT_LISTS,
+            "case \"the structure half\": expected the census to name exactly the input \
+             lists the model declares over a structure element, got {structures:?} against \
+             {declared:?}"
+        );
+    }
+
+    /// RULE, the half the census is read for: an element of a list of SCALARS is one step
+    /// out of its list, while a member inside an element of a list of STRUCTURES is no step
+    /// at all — so a scalar list produces the one step the ceiling is measured against and a
+    /// structure list produces none.
+    ///
+    /// Every row comes from the model: each list the census names, on each member it is
+    /// reached on, and — for a structure element — each member that element declares, at
+    /// several positions. The paths are built by the framework's own path builder, the one
+    /// the validating walk spells a path with, so this pins no spelling that walk does not
+    /// use.
+    #[test]
+    fn a_scalar_list_produces_one_step_and_a_structure_list_produces_none() {
+        use aws_smithy_schema_server::constraints::path;
+
+        let declared = input_lists();
+        for (list, declaration) in &declared {
+            // Read off the MODEL, the same place the census is checked against, so what a
+            // row drives is what the model declares rather than what the census says.
+            let structure_element =
+                matches!(declaration.element.as_str(), "structure" | "union");
+            for member in &declaration.members {
+                let reported = path::member(member);
+                // The position is the walk's own bookkeeping and no part of the rule, so each
+                // member is driven at the first position, the next one and one well past
+                // either.
+                for position in [1_usize, 2, 7] {
+                    let element = path::join(&[reported.clone(), path::element(position)]);
+                    if !structure_element {
+                        let (at, depth) = collapsed(&element);
+                        assert_eq!(
+                            (at, depth),
+                            (reported.as_str(), 1),
+                            "case {list:?} at {element:?}: expected the list member one step \
+                             out, got {at:?} at depth {depth}"
+                        );
+                        continue;
+                    }
+                    for inner in &declaration.element_members {
+                        let inside = path::join(&[element.clone(), path::member(inner)]);
+                        let (at, depth) = collapsed(&inside);
+                        assert_eq!(
+                            (at, depth),
+                            (inside.as_str(), 0),
+                            "case {list:?} at {inside:?}: expected the member inside the \
+                             element to keep its own path, got {at:?} at depth {depth}"
+                        );
+                        let stated = constraint_envelope(&[violation(
+                            &inside,
+                            ViolationKind::MinLength(1),
+                            Some(""),
+                        )])
+                        .expect("a constraint refusal is stated");
+                        assert!(
+                            !stated.contains(ELEMENT_CONSTRAINT_OPEN),
+                            "case {list:?} at {inside:?}: a member inside an element states \
+                             its own requirement un-nested, got {stated:?}"
+                        );
+                    }
+                }
+            }
+        }
     }
 
     /// The whole surface: every operation the model declares is served behind

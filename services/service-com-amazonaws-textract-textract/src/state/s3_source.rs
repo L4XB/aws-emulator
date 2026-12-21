@@ -197,6 +197,21 @@ pub(super) fn s3_client(
         .force_path_style(true)
         .credentials_provider(ctx.callback().aws_credentials_provider())
         .http_client(ctx.callback().http_client())
+        // An object this service writes carries the media type the SERVICE declared and no
+        // other: the wire protocol gives an un-annotated binary payload a generic type and
+        // the SDK puts it on every write that declared none, which the object store would
+        // then record as the object's own. The workspace's one rule for that hop takes
+        // exactly that filler back off ([`::service_common::s3_client::DeclaredMediaTypeOnly`]),
+        // leaving the store to record its own default for an object written without a type.
+        //
+        // The rest of the hop stays configured here rather than through that module's own
+        // `s3_client` construction, which this one otherwise matches: that one also asks the
+        // SDK for a checksum only where an operation requires one, and the objects a document
+        // insights job writes carry the CRC32 full-object checksum the SDK computes for them,
+        // which is what a later read of one reports. Migrating this construction onto the
+        // shared one therefore belongs with the change that establishes which checksum each
+        // of this service's writes should carry.
+        .interceptor(::service_common::s3_client::DeclaredMediaTypeOnly)
         .retry_config(::aws_sdk_s3::config::retry::RetryConfig::disabled())
         .timeout_config(::aws_sdk_s3::config::timeout::TimeoutConfig::disabled())
         .identity_cache(::aws_sdk_s3::config::IdentityCache::no_cache())

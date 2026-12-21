@@ -1011,16 +1011,57 @@ async fn a_published_layer_selects_its_class_grade_and_exclusions() {
     );
 }
 
-/// A line layer's width ramp runs over the published style's own zoom range:
-/// it states the layer's catalog width at the zoom the layer comes in at, a
-/// stop at EVERY integer zoom from there on, and twice that width at the top of
-/// the style's range — so a client never has to hold a stop short of the top
-/// zoom, and never reads a width that is a binary fraction of a figure.
+/// The two stop lists a published release states a line width with, as
+/// `(zoom, width)` pairs: the detail-zoom ramp of an ALIGNMENT, stated for a
+/// stroke one style pixel wide at its first stop, and the whole-pixel ramp of a
+/// railway's TIES.
+///
+/// Source: the style documents the Maps style-descriptor endpoint publishes —
+/// `rail_tunnel` carries the first list (one style pixel where it comes in) and
+/// `rail_tie_tunnel` the second. The recorded excerpt states the first five stop
+/// values of each; the remaining tie stops (19/8, 20/9) continue the same list
+/// to the top of the style's zoom range.
+const PUBLISHED_ALIGNMENT_STOPS: &[(f64, f64)] = &[(15.0, 1.0), (17.0, 1.5), (20.0, 2.0)];
+const PUBLISHED_TIE_STOPS: &[(f64, f64)] = &[
+    (14.0, 4.0),
+    (15.0, 5.0),
+    (16.0, 5.0),
+    (17.0, 6.0),
+    (18.0, 7.0),
+    (19.0, 8.0),
+    (20.0, 9.0),
+];
+
+/// The `(zoom, width)` stops of one `interpolate` expression, or `None` when
+/// the value is not one.
+fn width_stops(value: &serde_json::Value) -> Option<Vec<(f64, f64)>> {
+    let ramp = value.as_array()?;
+    (ramp.first()?.as_str() == Some("interpolate")).then_some(())?;
+    Some(
+        ramp[3..]
+            .chunks(2)
+            .filter_map(|pair| Some((pair[0].as_f64()?, pair.get(1)?.as_f64()?)))
+            .collect(),
+    )
+}
+
+/// A line layer states its width with the stop list the published release
+/// carries for it: the zooms are the release's own and the expression ENDS at
+/// the last of them, rather than running a stop per integer zoom over the
+/// layer's zoom range.
+///
+/// Asserted twice over: on the two layers whose published ramps are known
+/// verbatim, in every published style and colour scheme; and over EVERY line
+/// layer of every document — the ways, the casings and the gaps they leave,
+/// the boundaries, the contour lines and the traffic and travel-mode families
+/// — whose ramp must be its family's published list scaled to the width that
+/// layer's stroke comes in at.
 #[tokio::test]
-async fn a_line_layers_width_ramp_runs_over_the_styles_zoom_range() {
+async fn a_line_layers_width_ramp_is_the_published_stop_list() {
     let emulator = Emulator::new();
     let top = f64::from(assets::STYLE_MAX_ZOOM);
     let mut checked = 0_u32;
+    let mut verbatim = 0_u32;
     for (case, path) in style_cases() {
         // Every knob that adds a line family, so the contour and traffic
         // families are covered too and not only the always-on ones.
@@ -1030,12 +1071,33 @@ async fn a_line_layers_width_ramp_runs_over_the_styles_zoom_range() {
             if layer["type"] != "line" {
                 continue;
             }
-            let id = layer["id"].as_str().unwrap_or_default();
-            // The zoom the layer comes in at; a layer that states none is
-            // drawn from the bottom of the range.
-            let entry = layer["minzoom"].as_f64().unwrap_or(0.0);
+            let id = layer["id"].as_str().unwrap_or_default().to_string();
+            // The layers the recorded documents state verbatim: their ramp is
+            // the published list itself, stop for stop.
+            let published = match id.as_str() {
+                "rail_tunnel" => Some(PUBLISHED_ALIGNMENT_STOPS),
+                "rail_tie_tunnel" => Some(PUBLISHED_TIE_STOPS),
+                _ => None,
+            };
+            if let Some(want) = published {
+                let got = width_stops(&layer["paint"]["line-width"]).unwrap_or_default();
+                assert_eq!(
+                    got,
+                    want.to_vec(),
+                    "case {case:?}: layer {id} must state the published ramp {want:?}, got {}",
+                    layer["paint"]["line-width"]
+                );
+                verbatim += 1;
+            }
+            // Which list the layer's family is published with: the ties of a
+            // railway are stated across the track, everything else along it.
+            let shape = if id.contains("_tie") {
+                PUBLISHED_TIE_STOPS
+            } else {
+                PUBLISHED_ALIGNMENT_STOPS
+            };
             for property in ["line-width", "line-gap-width"] {
-                let Some(ramp) = layer["paint"][property].as_array().cloned() else {
+                let Some(stops) = width_stops(&layer["paint"][property]) else {
                     // Only a casing declares a gap; every line layer declares
                     // a width.
                     assert_ne!(
@@ -1045,34 +1107,32 @@ async fn a_line_layers_width_ramp_runs_over_the_styles_zoom_range() {
                     );
                     continue;
                 };
-                let stops: Vec<(f64, f64)> = ramp[3..]
-                    .chunks(2)
-                    .filter_map(|pair| Some((pair[0].as_f64()?, pair.get(1)?.as_f64()?)))
-                    .collect();
                 let base = stops.first().map(|stop| stop.1).unwrap_or_default();
                 assert!(
                     base > 0.0,
                     "case {case:?}: layer {id} must be drawn wider than nothing, got {}",
                     layer["paint"][property]
                 );
-                // One stop per integer zoom, from the layer's own entry zoom to
-                // the top of the style's range.
                 let zooms: Vec<f64> = stops.iter().map(|stop| stop.0).collect();
-                let expected: Vec<f64> = (entry as u32..=assets::STYLE_MAX_ZOOM)
-                    .map(f64::from)
-                    .collect();
+                let want: Vec<f64> = shape.iter().map(|stop| stop.0).collect();
                 assert_eq!(
-                    zooms, expected,
-                    "case {case:?}: layer {id}'s {property} must state a stop at every zoom from \
-                     {entry} to {top}, got {}",
+                    zooms, want,
+                    "case {case:?}: layer {id}'s {property} must state the published stops \
+                     {want:?} and end there, got {}",
                     layer["paint"][property]
                 );
-                for (zoom, width) in &stops {
-                    // Linear in the zoom, from the catalog width at the entry
-                    // zoom to twice it at the top of the range, and stated to
-                    // two decimals.
-                    let span = (top - entry).max(1.0);
-                    let want = ((base * (1.0 + (zoom - entry) / span)) * 100.0).round() / 100.0;
+                assert_eq!(
+                    zooms.last().copied(),
+                    Some(top),
+                    "case {case:?}: layer {id}'s {property} must reach the top of the style's \
+                     range ({top}), got {}",
+                    layer["paint"][property]
+                );
+                // Every further stop is the published multiple of the width the
+                // stroke comes in at, stated to two decimals.
+                let scale = shape.first().map(|stop| stop.1).unwrap_or(1.0);
+                for ((zoom, width), (_, stop)) in stops.iter().zip(shape) {
+                    let want = ((base * stop / scale) * 100.0).round() / 100.0;
                     assert!(
                         (width - want).abs() < 1e-9,
                         "case {case:?}: layer {id}'s {property} must be {want} at zoom {zoom}, \
@@ -1084,8 +1144,9 @@ async fn a_line_layers_width_ramp_runs_over_the_styles_zoom_range() {
         }
     }
     assert!(
-        checked > 100,
-        "the rule must be checked over the published line layers, checked {checked}"
+        checked > 100 && verbatim >= 2,
+        "the rule must be checked over the published line layers, checked {checked} ramps and \
+         {verbatim} verbatim"
     );
 }
 

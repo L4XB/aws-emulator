@@ -39,6 +39,11 @@ fn an_unresolved_pair_is_stated_as_the_pair_the_request_carried() {
     }
 }
 
+/// The locale the readings below are resolved in: the slot type is the bot's
+/// own vocabulary, which is the same whatever locale holds it, so any supported
+/// `localeId` reads it.
+const LOCALE: &str = "en_US";
+
 /// The slot the reading below resolves against: a slot type of two declared
 /// values, one of them spelled in more than one way and one of several words.
 fn slot(resolution_strategy: &str) -> ModelSlot {
@@ -119,7 +124,7 @@ fn what_was_said_resolves_to_the_value_the_slot_type_declares_for_it() {
 
     for (case, said, expected) in rows {
         let top_resolution =
-            resolve_slot_value(&slot(RESOLUTION_STRATEGY_TOP_RESOLUTION), said);
+            resolve_slot_value(&slot(RESOLUTION_STRATEGY_TOP_RESOLUTION), LOCALE, said);
         let reported = top_resolution.as_ref().map(|value| {
             (
                 value.interpreted_value.as_deref().unwrap_or_default(),
@@ -134,7 +139,7 @@ fn what_was_said_resolves_to_the_value_the_slot_type_declares_for_it() {
         // The other strategy "returns the value entered by the user", so the
         // words stand whatever the slot type declares — and the canonical value,
         // where the words ARE one, is reported beside them as the resolution.
-        let original_value = resolve_slot_value(&slot("OriginalValue"), said)
+        let original_value = resolve_slot_value(&slot("OriginalValue"), LOCALE, said)
             .unwrap_or_else(|| panic!("case {case:?}: the words entered stand as the value"));
         assert_eq!(
             original_value.interpreted_value.as_deref(),

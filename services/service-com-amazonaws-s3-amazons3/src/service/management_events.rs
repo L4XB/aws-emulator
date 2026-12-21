@@ -386,10 +386,11 @@ pub fn audited_table<Eng: Send + Sync + 'static>(engine: &Arc<Eng>) -> Operation
                     table.serve_behind(operation, kind, |audited, _| {
                         super::unsigned_request::ServedUnsigned::new(
                             name,
-                            Box::new(super::readable_document::ReadableDocument::<
+                            Box::new(super::readable_document::ReadableDocument::in_front_of::<
                                 crate::ops::$module::$operation<Eng>,
                                 _,
-                            >::new(audited)),
+                                _,
+                            >(audited, name, engine)),
                         )
                     });
                 }
@@ -524,17 +525,22 @@ pub fn audited_table<Eng: Send + Sync + 'static>(engine: &Arc<Eng>) -> Operation
         ),
         inventory_kind,
         |audited, _| {
-            super::readable_document::ReadableDocument::<
+            super::readable_document::ReadableDocument::in_front_of::<
                 crate::ops::put_bucket_inventory_configuration::PutBucketInventoryConfiguration<
                     Eng,
                 >,
                 _,
-            >::new(
+                _,
+            >(
                 ::service_common::front_door::FrontDoor::worded(
                     audited,
                     super::submitted_value_wording,
                 )
                 .wording_uri(super::inventory_configuration_id_wording),
+                <crate::ops::put_bucket_inventory_configuration::PutBucketInventoryConfiguration<
+                    Eng,
+                > as Operation>::NAME,
+                engine,
             )
         },
     );

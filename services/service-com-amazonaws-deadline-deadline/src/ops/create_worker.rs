@@ -172,7 +172,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `clientToken` is `@idempotencyToken`: a retry of the same create must answer with
         // the worker the first call registered, not register a second one. The token is
         // scoped to this operation and to the fleet the worker joins, so the same token
-        // replayed on another fleet is a different record.
+        // replayed on another fleet is a different record; what it identifies is that worker,
+        // so every later call under it is answered with the worker
+        // (`crate::state::ComAmazonawsDeadlineDeadlineState::remembered_resource`).
         let token = input
             .client_token
             .as_deref()

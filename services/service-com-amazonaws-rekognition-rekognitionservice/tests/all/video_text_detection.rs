@@ -601,16 +601,43 @@ async fn a_started_text_detection_job_is_reported_until_it_is_finished() {
             finished.string("JobTag")
         );
 
-        // The results of a finished analysis: an EMPTY array, because no text-detection model
-        // runs in this process, and no cursor into results there are none of.
+        // The results of a finished analysis: the text read off the clip's own sampled pictures,
+        // each detection timestamped at the frame it was read on. The fixture draws a bright bar
+        // on a flat field rather than a page of words, so what it reads back is whatever marks
+        // the recogniser named on it — and every entry of the array is a line or a word measured
+        // off a frame, narrowed the way this case's own filters asked for.
         let detections = finished.list("TextDetections");
         assert!(
-            finished.field("TextDetections").is_some() && detections.is_empty(),
-            "case {:?}: a finished analysis reports an empty text array, got {:?}",
+            finished.field("TextDetections").is_some(),
+            "case {:?}: a finished analysis reports its text array, got {:?}",
             case.case,
             finished.field("TextDetections")
         );
-        for member in ["NextToken", "TextModelVersion", "StatusMessage"] {
+        for detection in &detections {
+            let at = detection.get("Timestamp").and_then(Value::as_i64);
+            assert!(
+                at.is_some_and(|at| at >= 0),
+                "case {:?}: a detection is timestamped on the media's timeline, got {detection:?}",
+                case.case
+            );
+            let read = detection.get("TextDetection").unwrap_or(&Value::Null);
+            let kind = read.get("Type").and_then(Value::as_str).unwrap_or_default();
+            assert!(
+                kind == "LINE" || kind == "WORD",
+                "case {:?}: a detection is a line or a word of text, got {detection:?}",
+                case.case
+            );
+            let confidence = read
+                .get("Confidence")
+                .and_then(Value::as_f64)
+                .unwrap_or_default();
+            assert!(
+                confidence > 0.0 && confidence <= 100.0,
+                "case {:?}: a detection reports the score it was named at, got {detection:?}",
+                case.case
+            );
+        }
+        for member in ["NextToken", "StatusMessage"] {
             assert!(
                 finished.field(member).is_none(),
                 "case {:?}: {member} is not something this analysis measured, got {:?}",
@@ -618,6 +645,15 @@ async fn a_started_text_detection_job_is_reported_until_it_is_finished() {
                 finished.field(member)
             );
         }
+        // "Version number of the text detection model that was used to detect text": the
+        // detector names itself for media whose pictures it went over, and for no other.
+        assert_eq!(
+            finished.string("TextModelVersion").is_some(),
+            case.measured_container,
+            "case {:?}: expected the detector to be named for media it read, got {:?}",
+            case.case,
+            finished.field("TextModelVersion")
+        );
 
         // What the start measured off the media: the clip's own properties for a container this
         // process reads, and nothing at all for bytes that are not one.
@@ -1045,5 +1081,174 @@ async fn a_video_the_object_store_does_not_serve_starts_nothing() {
         read.status, 200,
         "the job that start recorded must be reported, got {} with {:?}",
         read.status, read.body
+    );
+}
+
+/// The key a clip whose pictures DRAW WORDS is staged at.
+const WORDED_CLIP_KEY: &str = "readings/2026/03/words.mp4";
+
+/// The words that clip's pictures draw, one line to a picture.
+const WORDED_CLIP_LINES: [&str; 2] = ["THE RIVER", "RUNS WEST"];
+
+/// The version every answer of this service's text detector names in `TextModelVersion` ("the
+/// model version used to detect text"), stated here independently of the implementation.
+const TEXT_MODEL_VERSION: &str = "3.0";
+
+/// The share of a clip's own words a reading has to recover for its pictures to have been read.
+/// Not every character of every face is told apart at every raster and through a lossy codec, so
+/// the rule is that the pictures read back and not that a particular glyph does.
+const LEAST_RECALL: f64 = 0.8;
+
+/// A clip whose pictures each draw one of `lines`, as a real H.264 MP4 — the same codec and the
+/// same framing seam the fixture clip above is built with, so what the analysis reads is a video
+/// a decoder decodes rather than bytes shaped like one.
+fn worded_clip(lines: &[&str]) -> Vec<u8> {
+    let pages: Vec<::image::GrayImage> = lines
+        .iter()
+        .map(|line| {
+            crate::detect_text_reads_a_page_of_words::drawn_page(
+                &[line],
+                &::embedded_graphics::mono_font::ascii::FONT_9X15,
+                6,
+            )
+        })
+        .collect();
+    // One geometry for every picture of a track, with even sides as the codec's chroma
+    // sampling requires.
+    let width = pages.iter().map(::image::GrayImage::width).max().unwrap_or(2) & !1;
+    let height = pages.iter().map(::image::GrayImage::height).max().unwrap_or(2) & !1;
+    let mut encoder = ::openh264::encoder::Encoder::with_api_config(
+        ::openh264::OpenH264API::from_source(),
+        ::openh264::encoder::EncoderConfig::new()
+            .rate_control_mode(::openh264::encoder::RateControlMode::Quality)
+            .max_frame_rate(::openh264::encoder::FrameRate::from_hz(CLIP_RATE as f32)),
+    )
+    .expect("the fixture's encoder starts");
+    let mut stream = Vec::new();
+    for page in &pages {
+        // The page on a ground of its own, so every picture of the track is the same size.
+        let mut sheet = ::image::GrayImage::from_pixel(width, height, ::image::Luma([255]));
+        ::image::imageops::replace(&mut sheet, page, 0, 0);
+        let mut rgb = vec![0u8; (width * height * 3) as usize];
+        for (index, pixel) in sheet.pixels().enumerate() {
+            rgb[index * 3..index * 3 + 3].copy_from_slice(&[pixel.0[0]; 3]);
+        }
+        let yuv = ::openh264::formats::YUVBuffer::from_rgb8_source(
+            ::openh264::formats::RgbSliceU8::new(&rgb, (width as usize, height as usize)),
+        );
+        stream.extend_from_slice(
+            &encoder
+                .encode(&yuv)
+                .expect("the fixture's picture encodes")
+                .to_vec(),
+        );
+    }
+    let units = ::service_common::h264_mp4::annex_b_units(&stream);
+    let track = ::service_common::h264_mp4::VideoTrack {
+        width: u16::try_from(width).expect("a short side"),
+        height: u16::try_from(height).expect("a short side"),
+        timescale: CLIP_RATE,
+        seq_param_set: ::service_common::h264_mp4::parameter_set(
+            &units,
+            ::service_common::h264_mp4::SEQUENCE_PARAMETER_SET,
+        )
+        .expect("the fixture carries a sequence parameter set"),
+        pic_param_set: ::service_common::h264_mp4::parameter_set(
+            &units,
+            ::service_common::h264_mp4::PICTURE_PARAMETER_SET,
+        )
+        .expect("the fixture carries a picture parameter set"),
+    };
+    let timed: Vec<::service_common::h264_mp4::TimedSample> =
+        ::service_common::h264_mp4::avcc_samples(&units)
+            .into_iter()
+            .map(|sample| ::service_common::h264_mp4::TimedSample {
+                sample,
+                // One SECOND a picture, which is the interval the analysis samples a frame at,
+                // so each drawn page is a frame of its own in the reading.
+                duration: CLIP_RATE,
+            })
+            .collect();
+    ::service_common::h264_mp4::mux_avc(&track, &timed).expect("the fixture muxes")
+}
+
+/// RULE: a stored-video text analysis reports the words and lines READ off the pictures of its
+/// own media — "an array of text detected in the video … sorted by the time the text was
+/// detected" — each timestamped at the frame it was read on, which is the same reading
+/// `DetectText` answers a still image with.
+#[tokio::test]
+async fn a_finished_analysis_reports_the_text_read_off_the_clips_own_pictures() {
+    let router = seeded().await;
+    assert_eq!(
+        s3(
+            &router,
+            &format!("/{BUCKET}/{WORDED_CLIP_KEY}"),
+            &worded_clip(&WORDED_CLIP_LINES)
+        )
+        .await,
+        200,
+        "the clip of words must be stored"
+    );
+    let case = "a clip whose pictures draw words";
+    let reply = start_text(&router, json!({ "Video": staged_video(WORDED_CLIP_KEY) })).await;
+    let job_id = job_id_of(case, &reply);
+    let finished = poll_until_succeeded(&router, case, &json!({ "JobId": job_id })).await;
+
+    let detections = finished.list("TextDetections");
+    assert!(
+        !detections.is_empty(),
+        "case {case:?}: a clip of words reports the text read off it, got {:?}",
+        finished.body
+    );
+    let read_of = |kind: &str| -> Vec<String> {
+        detections
+            .iter()
+            .filter_map(|detection| detection.get("TextDetection"))
+            .filter(|read| read.get("Type").and_then(Value::as_str) == Some(kind))
+            .filter_map(|read| read.get("DetectedText").and_then(Value::as_str))
+            .map(str::to_uppercase)
+            .collect()
+    };
+    let lines = read_of("LINE");
+    let words = read_of("WORD");
+    for (kind, read) in [("LINE", &lines), ("WORD", &words)] {
+        let tokens: Vec<String> = WORDED_CLIP_LINES
+            .iter()
+            .flat_map(|line| line.split_whitespace())
+            .map(str::to_uppercase)
+            .collect();
+        let found = tokens
+            .iter()
+            .filter(|token| read.iter().any(|text| text.contains(token.as_str())))
+            .count() as f64
+            / tokens.len() as f64;
+        assert!(
+            found >= LEAST_RECALL,
+            "case {case:?}: expected at least {LEAST_RECALL} of {tokens:?} among the {kind} \
+             detections, got {found} from {read:?}"
+        );
+    }
+
+    // Each detection stands at the moment of the timeline the frame it was read on is shown at,
+    // and the detections are reported in that order.
+    let moments: Vec<i64> = detections
+        .iter()
+        .map(|detection| {
+            detection
+                .get("Timestamp")
+                .and_then(Value::as_i64)
+                .unwrap_or_else(|| panic!("case {case:?}: a detection is timestamped"))
+        })
+        .collect();
+    assert!(
+        moments.windows(2).all(|pair| pair[0] <= pair[1]),
+        "case {case:?}: the detections are sorted by the time the text was detected, got \
+         {moments:?}"
+    );
+    assert_eq!(
+        finished.string("TextModelVersion").as_deref(),
+        Some(TEXT_MODEL_VERSION),
+        "case {case:?}: an analysis that read the pictures names the detector, got {:?}",
+        finished.body
     );
 }

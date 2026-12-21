@@ -476,7 +476,8 @@ pub fn recovery_window_out_of_range_message() -> String {
 }
 
 /// The message `LimitExceededException` carries for an attachment that would
-/// take a version past the staging-label cap (see [`STAGES_PER_VERSION`]).
+/// take a secret past the staging-label cap (see
+/// [`STAGING_LABELS_PER_SECRET`]).
 ///
 /// `LimitExceededException` is documented as "The request failed because it
 /// would exceed one of the Secrets Manager quotas." (this service's Smithy
@@ -1040,17 +1041,20 @@ pub const SECRET_QUOTA: usize = 1_000;
 /// against one secret from growing the store without end.
 pub const VERSIONS_PER_SECRET: usize = 100;
 
-/// How many staging labels of its OWN a caller attaches to one version of a
-/// secret before a further attachment is refused.
+/// How many staging labels of its OWN a caller attaches to one SECRET, counted
+/// across every version the secret holds, before a further attachment is
+/// refused.
 ///
-/// `SecretVersionStagesType` — the list of "all of the staging labels currently
-/// attached to this version of the secret" — is modelled with a maximum length
-/// of 20 (this service's Smithy model), so twenty is what one version carries.
-/// The labels the service itself moves (`AWSCURRENT`, `AWSPREVIOUS`,
-/// `AWSPENDING`) are not counted against it: they are attached by rotation and
-/// by every write of a value, so counting them would refuse a caller's
-/// twentieth label on a version that is simply current.
-pub const STAGES_PER_VERSION: usize = 20;
+/// The quota is the secret's rather than one version's: a staging label names a
+/// version OF the secret, so spreading the labels over more versions does not
+/// buy a caller more of them. Twenty is also what one version carries —
+/// `SecretVersionStagesType`, the list of "all of the staging labels currently
+/// attached to this version of the secret", is modelled with a maximum length
+/// of 20 (this service's Smithy model). The labels the service itself moves
+/// (`AWSCURRENT`, `AWSPREVIOUS`, `AWSPENDING`) are not counted against it: they
+/// are attached by rotation and by every write of a value, so counting them
+/// would refuse a caller's twentieth label on a secret that is simply current.
+pub const STAGING_LABELS_PER_SECRET: usize = 20;
 
 /// How many secrets one batched read resolves, and the page size it falls back
 /// to when the caller names none.
@@ -2565,16 +2569,6 @@ impl SecretVersion {
     pub fn encryption_key_ids(&self) -> Vec<String> {
         encryption_key_ids(self.kms_key_id.as_deref())
     }
-
-    /// How many of the staging labels on this version a CALLER named: the ones
-    /// the service moves itself are left out, as [`is_reserved_stage`] decides.
-    /// This is the count [`STAGES_PER_VERSION`] bounds.
-    pub fn custom_stage_count(&self) -> usize {
-        self.version_stages
-            .iter()
-            .filter(|stage| !is_reserved_stage(stage))
-            .count()
-    }
 }
 
 /// A stored secret: its metadata and every version it still holds.
@@ -3412,6 +3406,42 @@ impl Secret {
             .or_else(|| (!self.replicas.is_empty()).then(|| self.region.clone()))
     }
 
+    /// How many staging labels of the CALLER's own this secret carries, counted
+    /// across every version it holds — the count
+    /// [`STAGING_LABELS_PER_SECRET`] bounds.
+    ///
+    /// It counts the secret's version/stage map (what `DescribeSecret` reports
+    /// in `VersionIdsToStages`), leaving out the labels the service moves itself
+    /// as [`is_reserved_stage`] decides: a label sits on at most one version at
+    /// a time, so summing the versions' lists counts each label once. A label a
+    /// rotation has only RESERVED is on no version yet
+    /// ([`pending_version_id`]), and is one of the service's own besides.
+    ///
+    /// [`pending_version_id`]: Secret::pending_version_id
+    pub fn staging_label_count(&self) -> usize {
+        self.versions
+            .iter()
+            .flat_map(|version| version.version_stages.iter())
+            .filter(|stage| !is_reserved_stage(stage))
+            .count()
+    }
+
+    /// Whether `stage` can be attached to a version of this secret without
+    /// taking it past [`STAGING_LABELS_PER_SECRET`].
+    ///
+    /// A label the secret already carries moves between its versions, which
+    /// leaves the count where it is, so only a label new to the secret has to
+    /// fit. The three labels the service itself moves (`AWSCURRENT`,
+    /// `AWSPENDING`, `AWSPREVIOUS`) are never refused and never counted: they
+    /// are attached by rotation and by every write of a value, which a caller's
+    /// labels must not be able to block.
+    pub fn has_room_for_stage(&self, stage: &str) -> bool {
+        if is_reserved_stage(stage) || self.version_with_stage(stage).is_some() {
+            return true;
+        }
+        self.staging_label_count() < STAGING_LABELS_PER_SECRET
+    }
+
     /// Whether another version fits under [`VERSIONS_PER_SECRET`], given the
     /// staging labels the new version would claim.
     ///
@@ -3559,6 +3589,16 @@ impl Secret {
     /// reservation stands only while the label names a version the store does
     /// not hold.
     ///
+    /// A version that AWSCURRENT is moved OFF is the secret's superseded value:
+    /// it takes `AWSPREVIOUS` and stops carrying `AWSPENDING`. A version can
+    /// hold the current and the pending label at once — "when rotation is
+    /// successful, the AWSPENDING staging label might be attached to the same
+    /// version as the AWSCURRENT version" (`RotateSecret`, this service's Smithy
+    /// model) — and once such a version is superseded, the candidate that label
+    /// marked is not the one in flight any more, so the label does not stay on
+    /// it. This is the same cancellation [`put_version`] performs when a value
+    /// arrives claiming `AWSCURRENT` ([`cancels_pending_version`]).
+    ///
     /// [`put_version`]: Secret::put_version
     pub fn attach_stage(&mut self, stage: &str, move_to: &str, at: SystemTime) {
         let demoted = if stage == STAGE_CURRENT {
@@ -3580,7 +3620,13 @@ impl Secret {
                 .iter_mut()
                 .find(|version| version.version_id == demoted)
             {
+                existing.version_stages.retain(|held| held != STAGE_PENDING);
                 existing.version_stages.push(STAGE_PREVIOUS.to_string());
+            }
+            // The superseded version is no longer a candidate for anything, so a
+            // rotation's reservation of `AWSPENDING` for it stands no more.
+            if self.pending_rotation_version_id.as_deref() == Some(demoted.as_str()) {
+                self.pending_rotation_version_id = None;
             }
         }
         if let Some(existing) = self

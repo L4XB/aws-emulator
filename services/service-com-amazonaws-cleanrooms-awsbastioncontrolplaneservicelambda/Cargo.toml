@@ -85,7 +85,11 @@ parquet = { version = "60.2", default-features = false, features = [
 emulator-core-build-support = { workspace = true }
 
 [dev-dependencies]
+# `sha2`/`base64`: the digest an artifact's hash is expected to carry, computed in the test
+# from the bytes it staged — independently of the object store's own checksum, which is what
+# `crate::state::analysis_artifacts` reports it through.
 sha2 = { workspace = true }
+base64 = "0.22"
 # Declares one module per `tests/all/<name>.rs`, so this crate's one integration-test
 # target picks up a suite from the file itself rather than from a hand-kept list.
 automod = { workspace = true }

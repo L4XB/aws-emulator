@@ -362,6 +362,7 @@ mod tests {
     /// response.
     fn locale() -> BotLocaleModel {
         BotLocaleModel {
+            locale_id: "en_US".to_string(),
             nlu_intent_confidence_threshold: 0.4,
             // Nothing here is spoken, so the locale needs no voice.
             voice: None,

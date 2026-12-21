@@ -4,9 +4,9 @@
 //! `authorization` field could have issued, read from the FORM that material takes.
 //!
 //! Both of this service's data planes authorize a call against the providers the API set up —
-//! an Event API's `authProviders` ([`super::event_api::authorized`]) and a GraphQL API's
+//! an Event API's `authProviders` ([`super::event_api::refused`]) and a GraphQL API's
 //! `authenticationType` with its `additionalAuthenticationProviders`
-//! ([`super::graphql_api::authorized`]) — and for everything but `API_KEY` the material
+//! ([`super::graphql_api::refused`]) — and for everything but `API_KEY` the material
 //! travels in ONE field whose value names no provider. The form that value takes is what says
 //! which providers could have issued it, and material no provider the API set up could have
 //! issued authorizes nothing: "You are not authorized to make this call."
@@ -33,6 +33,13 @@
 //! the one switch its front door reads): a socket of this service never refuses a caller that
 //! front door would serve, and never admits one it would refuse for its key.
 //!
+//! A TEMPORARY credential is both halves together: a request signed with a session's access
+//! key id authenticates only while it also presents that session's token, which is the rule the
+//! emulator's own front door holds every signed request of this process to
+//! (`emulator_server::request_authentication`). So a call presenting the key id of a session
+//! with no token beside it names no credential here either — the half of a credential a client
+//! that dropped the token, or that holds only a leaked pair, presents.
+//!
 //! What a token CLAIMS stays each mode's own decision, and so does the sentence its refusal
 //! states — the pool a Cognito token must come from ([`super::graphql_api::user_pool`]), the
 //! issuer an OpenID Connect token must name ([`super::graphql_api::open_id_connect`]), the
@@ -40,6 +47,12 @@
 //! and the SIGNATURE itself is computed over the whole request by the one verifier this
 //! process has, at that front door. So this is the FLOOR both planes refuse on, below each of
 //! those decisions.
+//!
+//! The two refusals it answers are refusals of different STAGES, and a client tells them apart
+//! ([`Unauthorized`]): material no configured provider could have issued is the API's own
+//! authorization refusal, while a signed call naming a credential this emulator will not act
+//! on resolved NO principal at all and is answered the credential-resolution failure of AWS's
+//! SigV4 stage — the class an SDK's credential-refresh path keys on.
 
 use ::service_com_amazonaws_iam_awsidentitymanagementv20100508::state as iam_store;
 use ::service_com_amazonaws_sts_awssecuritytokenservicev20110615::state as sts_store;
@@ -67,28 +80,99 @@ pub fn provider_types_of(presented: &str) -> &'static [&'static str] {
     TOKEN_TYPES
 }
 
-/// Whether the material `presented` authorizes a call on one of this service's data-plane
-/// sockets, over the providers `configured` says the API set up for that call.
+/// Why material presented to one of this service's data planes authorizes nothing — the TWO
+/// classes AWS answers such a call with, which are refusals of different stages:
+///
+/// * [`Self::Material`] — the API's own authorization refusal, for material no provider the
+///   API set up could have issued, an API key of no live key of the API, and a call that
+///   presented nothing at all. The caller's material was read and no provider claims it.
+/// * [`Self::Credential`] — the CREDENTIAL-RESOLUTION refusal, for a signed call whose
+///   access key id names a credential this emulator will not act on. Nothing was authorized
+///   because no principal was resolved, so what AWS answers is the authentication failure of
+///   its SigV4 stage rather than an authorization denial — the class an SDK's
+///   credential-refresh path keys on, under that stage's own fixed sentence
+///   (`service_common::authentication_refusal` states the rule for the whole tree).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unauthorized {
+    /// Material no provider the API set up for this call could have issued.
+    Material,
+    /// A signed call naming a credential this emulator will not act on.
+    Credential,
+}
+
+impl Unauthorized {
+    /// The class this refusal is NAMED by, which is what a client branches on: the error type
+    /// a data plane of this service reports it in.
+    #[must_use]
+    pub fn error_type(self) -> &'static str {
+        match self {
+            Self::Material => super::event_api::UNAUTHORIZED_ERROR_TYPE,
+            Self::Credential => UNRESOLVED_CREDENTIAL_CLASS,
+        }
+    }
+
+    /// The sentence it states: fixed text for the class, carrying nothing of the request, so a
+    /// caller presenting a credential of another account learns nothing about this one.
+    #[must_use]
+    pub fn message(self) -> &'static str {
+        match self {
+            Self::Material => super::event_api::UNAUTHORIZED_MESSAGE,
+            Self::Credential => {
+                ::service_common::authentication_refusal::UNRESOLVED_CREDENTIAL_MESSAGE
+            }
+        }
+    }
+
+    /// The HTTP status it is answered with: the `401` this service's model declares for
+    /// `UnauthorizedException` (`smithy_query(query="shape",shape="UnauthorizedException")`),
+    /// and the `403` every AWS front door answers a credential it could not resolve with.
+    #[must_use]
+    pub fn status(self) -> u16 {
+        match self {
+            Self::Material => UNAUTHORIZED_STATUS,
+            Self::Credential => UNRESOLVED_CREDENTIAL_STATUS,
+        }
+    }
+}
+
+/// The class a data plane of this service names a credential it could not resolve by, and the
+/// status it answers one with. The sentence is the tree's one statement of that stage
+/// (`service_common::authentication_refusal::UNRESOLVED_CREDENTIAL_MESSAGE`), which that
+/// module states covers "a temporary credential presented with no token" as much as a key id
+/// that was never issued.
+pub const UNRESOLVED_CREDENTIAL_CLASS: &str = "UnrecognizedClientException";
+const UNRESOLVED_CREDENTIAL_STATUS: u16 = 403;
+
+/// The status a call material no configured provider could have issued is answered with.
+const UNAUTHORIZED_STATUS: u16 = 401;
+
+/// Why the material `presented` authorizes NO call on one of this service's data-plane
+/// sockets, over the providers `configured` says the API set up for that call — `None` for
+/// material that authorizes it.
 ///
 /// `configured` is the plane's own reading of its API's configuration, so each plane keeps one
 /// answer to "did this API set that provider up" while this file holds the one reading of what
 /// the material is and of what a signed call's credential has to be.
 #[must_use]
-pub fn authorizes(
+pub fn refusal(
     engine: &::engine::InMemoryEngine,
     presented: &str,
+    presents_session_token: bool,
     configured: impl Fn(&str) -> bool,
-) -> bool {
+) -> Option<Unauthorized> {
     let could_be = provider_types_of(presented);
     if !could_be.iter().any(|auth_type| configured(auth_type)) {
-        return false;
+        return Some(Unauthorized::Material);
     }
     // A SIGNED call: the credential it names is decided here, because it is a credential this
-    // emulator vends rather than a secret some issuer holds.
-    if could_be == SIGNED_CALL_TYPES {
-        return vended_credential(engine, presented);
+    // emulator vends rather than a secret some issuer holds — and a credential it will not act
+    // on is an AUTHENTICATION failure, which is a refusal of its own class.
+    if could_be == SIGNED_CALL_TYPES
+        && !vended_credential(engine, presented, presents_session_token)
+    {
+        return Some(Unauthorized::Credential);
     }
-    true
+    None
 }
 
 /// Whether the credential the signed call `presented` names is one this emulator VENDED, and
@@ -111,25 +195,64 @@ pub fn authorizes(
 /// (`emulator_server::authentication_enabled`), so this socket takes the same decision about a
 /// caller's credential that the door would — it neither refuses a caller the door serves nor
 /// admits one the door refuses for its key.
-fn vended_credential(engine: &::engine::InMemoryEngine, presented: &str) -> bool {
-    let key_id = scoped_access_key_id(presented);
+///
+/// A session's credential is the KEY ID AND ITS TOKEN: `presents_session_token` says whether
+/// the call presented one beside its signature, and a call naming a session without presenting
+/// one holds half a credential, which is no credential at all — the same reading the front door
+/// takes of a request signed with a temporary credential. Only that fact is read here; no value
+/// a caller presented in the token field reaches this decision.
+fn vended_credential(
+    engine: &::engine::InMemoryEngine,
+    presented: &str,
+    presents_session_token: bool,
+) -> bool {
+    match vended(engine, &scoped_access_key_id(presented)) {
+        Vended::Session { live } => live && presents_session_token,
+        Vended::LongTerm => true,
+        Vended::Nothing => !::emulator_server::authentication_enabled(),
+    }
+}
+
+/// Which credential of this emulator an access key id names.
+///
+/// The ONE reading of that question in this crate: the floor above decides a signed call's
+/// credential by it, and the identity a resolver is handed for such a call is resolved by it
+/// too ([`super::graphql_api::caller::presented_caller`]), so neither can take a key id for a
+/// credential the other would not.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Vended {
+    /// A SESSION the Security Token Service minted, `live` while the window it was minted for
+    /// is still open — a credential of two halves, whose token travels beside the signature.
+    Session { live: bool },
+    /// A LONG-TERM credential, which is served with no token: an Identity and Access
+    /// Management user's access key, or the credential this process publishes for itself.
+    LongTerm,
+    /// Nothing this emulator vended.
+    Nothing,
+}
+
+/// What this emulator vended under `key_id` ([`Vended`]).
+#[must_use]
+pub fn vended(engine: &::engine::InMemoryEngine, key_id: &str) -> Vended {
     if let Some(sessions) = sts_store::service_state(engine) {
         let store = sessions.lock();
-        if let Some(session) = store.session(&key_id) {
-            return !session.is_expired(::std::time::SystemTime::now());
+        if let Some(session) = store.session(key_id) {
+            return Vended::Session {
+                live: !session.is_expired(::std::time::SystemTime::now()),
+            };
         }
     }
     if let Some(entities) = iam_store::service_state(engine) {
-        if entities.lock().access_keys.contains_key(&key_id) {
-            return true;
+        if entities.lock().access_keys.contains_key(key_id) {
+            return Vended::LongTerm;
         }
     }
     if ::emulator_server::SigV4Authenticator::minted_credentials()
         .is_some_and(|minted| minted.access_key_id == key_id)
     {
-        return true;
+        return Vended::LongTerm;
     }
-    !::emulator_server::authentication_enabled()
+    Vended::Nothing
 }
 
 /// The access key id the signed call `presented` names in its credential scope, read through
@@ -212,51 +335,121 @@ mod tests {
         let engine = ::engine::InMemoryEngine::new();
         let signed = "AWS4-HMAC-SHA256 Credential=AKIAEMULATOR/20260101/us-east-1/appsync/\
                       aws4_request, SignedHeaders=host, Signature=0000";
-        let cases: &[(&str, &str, &[&str], bool)] = &[
+        let cases: &[(&str, &str, &[&str], Option<Unauthorized>)] = &[
             (
                 "a signed call on an API that set up AWS_IAM",
                 signed,
                 &[IAM_AUTH_TYPE],
-                true,
+                None,
             ),
             (
                 "a signed call on an API that set up only a token mode",
                 signed,
                 &[USER_POOL_AUTH_TYPE],
-                false,
+                Some(Unauthorized::Material),
             ),
             (
                 "a token on an API that set up a user pool",
                 "Bearer opaque",
                 &[USER_POOL_AUTH_TYPE],
-                true,
+                None,
             ),
             (
                 "a token on an API that set up an authorizer",
                 "opaque",
                 &[LAMBDA_AUTH_TYPE],
-                true,
+                None,
             ),
             (
                 "a token on an API that set up only AWS_IAM",
                 "Bearer opaque-to-every-mode",
                 &[IAM_AUTH_TYPE],
-                false,
+                Some(Unauthorized::Material),
             ),
             (
                 "any material on an API that set up nothing but the key provider",
                 "opaque",
                 &["API_KEY"],
-                false,
+                Some(Unauthorized::Material),
             ),
         ];
         for (case, presented, configured, expected) in cases {
-            let actual = authorizes(&engine, presented, |auth_type| {
+            let actual = refusal(&engine, presented, false, |auth_type| {
                 configured.contains(&auth_type)
             });
             assert_eq!(
                 actual, *expected,
-                "case {case:?}: expected the material to be claimed {expected}, got {actual}"
+                "case {case:?}: expected the refusal {expected:?}, got {actual:?}"
+            );
+        }
+    }
+
+    /// RULE: the two refusals this floor answers are refusals of different stages, so a client
+    /// tells a credential it must replace from material no provider of the API claims — the
+    /// credential class is the authentication failure AWS's SigV4 stage answers, at its own
+    /// status and under that stage's own fixed sentence.
+    #[test]
+    fn each_refusal_states_its_own_stage() {
+        let rows = [
+            (
+                "material no configured provider could have issued",
+                Unauthorized::Material,
+                401,
+                "UnauthorizedException",
+                "You are not authorized to make this call.",
+            ),
+            (
+                "a credential this emulator will not act on",
+                Unauthorized::Credential,
+                403,
+                "UnrecognizedClientException",
+                "The security token included in the request is invalid.",
+            ),
+        ];
+        for (case, refused, status, error_type, message) in rows {
+            assert_eq!(
+                (refused.status(), refused.error_type(), refused.message()),
+                (status, error_type, message),
+                "case {case:?}: got {:?}",
+                (refused.status(), refused.error_type(), refused.message())
+            );
+        }
+    }
+
+    /// RULE: WHAT an access key id names is read once — a session of the token service, a
+    /// long-term credential, or nothing this emulator vended — so the floor that decides a
+    /// signed call and the identity a resolver is handed for it cannot disagree about a
+    /// credential.
+    #[test]
+    fn an_access_key_id_names_what_this_emulator_vended_under_it() {
+        let engine = ::engine::InMemoryEngine::new();
+        let minted = ::emulator_server::SigV4Authenticator::for_this_process();
+        // The rows span the classes a key id can name: the credential this process publishes,
+        // a key of the long-term form this emulator vended nothing under, a key of the
+        // temporary form it vended nothing under either, and a scope naming no key at all.
+        let rows: Vec<(&str, String, Vended)> = vec![
+            (
+                "the credential this process publishes",
+                minted.access_key_id.clone(),
+                Vended::LongTerm,
+            ),
+            (
+                "a long-term key this emulator vended nothing under",
+                "AKIAIOSFODNN7EXAMPLE".to_string(),
+                Vended::Nothing,
+            ),
+            (
+                "a temporary key this emulator vended nothing under",
+                "ASIAIOSFODNN7EXAMPLE".to_string(),
+                Vended::Nothing,
+            ),
+            ("no key id at all", String::new(), Vended::Nothing),
+        ];
+        for (case, key_id, expected) in rows {
+            let actual = vended(&engine, &key_id);
+            assert_eq!(
+                actual, expected,
+                "case {case:?}: expected {expected:?}, got {actual:?}"
             );
         }
     }
@@ -275,11 +468,13 @@ mod tests {
              SignedHeaders=host, Signature=0000",
             minted.access_key_id
         );
-        let actual = authorizes(&engine, &presented, |auth_type| auth_type == IAM_AUTH_TYPE);
-        assert!(
-            actual,
+        let actual = refusal(&engine, &presented, false, |auth_type| {
+            auth_type == IAM_AUTH_TYPE
+        });
+        assert_eq!(
+            actual, None,
             "case \"the credential this process publishes\": expected {presented:?} to \
-             authorize a signed call, got {actual}"
+             authorize a signed call, got {actual:?}"
         );
     }
 }

@@ -733,3 +733,74 @@ async fn reading_a_trained_classifier_changes_nothing_a_later_caller_sees() {
         "reading a trained classifier changed it: {once} then {twice}"
     );
 }
+
+#[tokio::test]
+async fn training_publishes_the_held_out_predictions_and_preserves_delivery_failures() {
+    use std::io::Read;
+    let client = Comprehend::with_object_storage();
+    create_bucket(&client).await;
+    put_object(&client, "corpus.csv", CORPORA[0].csv.as_bytes()).await;
+    // A held-out BILLING document uses only SUPPORT vocabulary. This forces
+    // an off-diagonal entry that a training count cannot predict.
+    put_object(&client, "test.csv", b"BILLING,screen laptop broken repair\nBILLING,invoice payment refund\nSUPPORT,screen laptop repair\n").await;
+    let mut body = json!({
+        "DocumentClassifierName":"inspection",
+        "ClientRequestToken":"publish-inspection",
+        "DataAccessRoleArn":"arn:aws:iam::123456789012:role/ComprehendRole",
+        "LanguageCode":"en",
+        "InputDataConfig":{"S3Uri":format!("s3://{BUCKET}/corpus.csv"),"TestS3Uri":format!("s3://{BUCKET}/test.csv")},
+        "OutputDataConfig":{"S3Uri":format!("s3://{BUCKET}/reports/")}
+    });
+    let job = client.ok("CreateDocumentClassifier", &body).await;
+    let arn = job["DocumentClassifierArn"].as_str().unwrap();
+    let (_, properties) = settled(&client, "report", arn).await;
+    assert_eq!(properties["Status"], "TRAINED", "{properties}");
+    assert_eq!(properties["ClassifierMetadata"]["NumberOfTestDocuments"], 3);
+    let accuracy = properties["ClassifierMetadata"]["EvaluationMetrics"]["Accuracy"]
+        .as_f64()
+        .unwrap();
+    assert!((accuracy - 2.0 / 3.0).abs() < 1e-6);
+    let uri = properties["OutputDataConfig"]["S3Uri"].as_str().unwrap();
+    assert!(uri.starts_with(&format!("s3://{BUCKET}/reports/")) && uri.ends_with("/output.tar.gz"));
+    let (status, data) = client
+        .s3("GET", uri.strip_prefix("s3:/").unwrap(), &[])
+        .await;
+    assert_eq!(status, 200);
+    let mut archive = tar::Archive::new(flate2::read::GzDecoder::new(data.as_slice()));
+    let mut entries = archive.entries().unwrap();
+    let mut file = entries.next().unwrap().unwrap();
+    assert_eq!(file.path().unwrap().to_str(), Some("confusion_matrix.json"));
+    let mut result = String::new();
+    file.read_to_string(&mut result).unwrap();
+    assert!(entries.next().is_none());
+    assert_eq!(
+        serde_json::from_str::<Value>(&result).unwrap(),
+        json!({
+            "type":"multi_class", "labels":["BILLING","SUPPORT"],"all_labels":["BILLING","SUPPORT"],
+            "confusion_matrix":[[1,1],[0,1]]
+        })
+    );
+    assert_eq!(client.ok("CreateDocumentClassifier", &body).await, job);
+    assert_eq!(
+        describe(&client, arn).await["OutputDataConfig"],
+        properties["OutputDataConfig"]
+    );
+
+    body["DocumentClassifierName"] = json!("unavailable");
+    body["ClientRequestToken"] = json!("missing-destination");
+    body["OutputDataConfig"]["S3Uri"] = json!("s3://missing-output-bucket/reports");
+    let failed = client.ok("CreateDocumentClassifier", &body).await;
+    let (_, row) = settled(
+        &client,
+        "missing output bucket",
+        failed["DocumentClassifierArn"].as_str().unwrap(),
+    )
+    .await;
+    assert_eq!(row["Status"], "IN_ERROR", "{row}");
+    assert!(row["Message"]
+        .as_str()
+        .unwrap()
+        .contains("Could not write classifier evaluation"));
+    assert_eq!(row["OutputDataConfig"], body["OutputDataConfig"]);
+    assert!(row["ClassifierMetadata"].is_null());
+}

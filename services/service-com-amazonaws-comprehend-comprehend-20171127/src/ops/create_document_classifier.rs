@@ -148,6 +148,7 @@
 #[allow(unused_imports)]
 use super::types::*;
 
+use crate::state::classifier_evaluation::{Delivery, Matrix};
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, SystemTime};
 
@@ -371,6 +372,7 @@ fn evaluation_metrics(
     model: &TrainedClassifier,
     test: &[LabelledDocument],
     budget: &mut TrainingBudget,
+    mut matrix: Option<&mut Matrix>,
 ) -> Result<ClassifierEvaluationMetrics, String> {
     let labels: Vec<&String> = model.labels.keys().collect();
     let mut true_positives: BTreeMap<&String, usize> = BTreeMap::new();
@@ -379,6 +381,9 @@ fn evaluation_metrics(
     let mut exact = 0usize;
     for (expected, text) in test {
         let predicted = model.predict(text, budget)?;
+        if let Some(matrix) = matrix.as_deref_mut() {
+            matrix.observe(expected, &predicted)?;
+        }
         if predicted.len() == expected.len()
             && expected.iter().all(|label| predicted.contains(label))
         {
@@ -466,7 +471,8 @@ async fn fit_and_measure(
     mode: String,
     documents: Vec<LabelledDocument>,
     test: Vec<LabelledDocument>,
-) -> Result<(TrainedClassifier, ClassifierMetadata), String> {
+    export: bool,
+) -> Result<(TrainedClassifier, ClassifierMetadata, Option<Vec<u8>>), String> {
     // One permit per concurrent training. Taken BEFORE the blocking task is spawned,
     // so a burst of creations waits here rather than on the blocking pool.
     let _permit = TRAINING_PERMITS
@@ -480,15 +486,18 @@ async fn fit_and_measure(
         // it was fitted on: the metrics are then resubstitution metrics over real
         // predictions, never numbers for a measurement that did not happen.
         let measured_on: &[LabelledDocument] = if test.is_empty() { &documents } else { &test };
+        let mut matrix = export.then(|| Matrix::new(&model, measured_on)).transpose()?;
+        let metrics = evaluation_metrics(&model, measured_on, &mut budget, matrix.as_mut())?;
         let metadata = ClassifierMetadata {
             number_of_labels: Some(i32::try_from(model.labels.len()).unwrap_or(i32::MAX)),
             number_of_trained_documents: Some(
                 i32::try_from(documents.len()).unwrap_or(i32::MAX),
             ),
             number_of_test_documents: Some(i32::try_from(test.len()).unwrap_or(i32::MAX)),
-            evaluation_metrics: Some(evaluation_metrics(&model, measured_on, &mut budget)?),
+            evaluation_metrics: Some(metrics),
         };
-        Ok((model, metadata))
+        let archive = matrix.map(Matrix::archive).transpose()?;
+        Ok((model, metadata, archive))
     });
     match fit.await {
         Ok(fitted) => fitted,
@@ -508,6 +517,7 @@ async fn train(
     region: &str,
     mode: &str,
     config: &DocumentClassifierInputDataConfig,
+    output: Option<&mut Delivery>,
 ) -> ClassifierTrainingOutcome {
     let data_format = config
         .data_format
@@ -623,7 +633,8 @@ async fn train(
 
     // The corpus is MOVED into the fit, so the documents are never held twice.
     let trained_count = documents.len();
-    let (model, metadata) = match fit_and_measure(mode.to_string(), documents, test).await {
+    let fit = fit_and_measure(mode.to_string(), documents, test, output.is_some()).await;
+    let (model, metadata, archive) = match fit {
         Ok(fitted) => fitted,
         Err(reason) => {
             return ClassifierTrainingOutcome::failed(format!(
@@ -631,6 +642,14 @@ async fn train(
             ))
         }
     };
+    if let Some(output) = output {
+        let Some(archive) = archive else {
+            return ClassifierTrainingOutcome::failed("Missing classification result.".to_string());
+        };
+        if let Err(reason) = output.publish(&client, archive).await {
+            return ClassifierTrainingOutcome::failed(reason);
+        }
+    }
     let warning = (!notes.is_empty()).then(|| {
         format!(
             "The classifier was trained on {trained_count} document(s). {}",
@@ -662,12 +681,17 @@ impl TrainingOutcomeRecorder {
     /// ([`crate::state::ComAmazonawsComprehendComprehend20171127State::admit_training_outcome`]),
     /// so a fitted model is only taken if the store can hold it beside the models it
     /// already has.
-    fn report(&mut self, outcome: ClassifierTrainingOutcome) {
+    fn report(&mut self, outcome: ClassifierTrainingOutcome, published: Option<String>) {
         self.reported = true;
         let now = SystemTime::now();
         let mut store = self.store.lock();
         let outcome = store.admit_training_outcome(outcome);
         if let Some(classifier) = store.document_classifiers.get_mut(&self.classifier_arn) {
+            if outcome.model.is_some() {
+                if let (Some(uri), Some(config)) = (published, &mut classifier.output_data_config) {
+                    config.s3_uri = Some(uri);
+                }
+            }
             classifier.record_training_outcome(outcome, now);
         }
     }
@@ -845,6 +869,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             input.version_name.as_deref(),
         );
         let input_data_config = input.input_data_config.clone();
+        let mut output;
         let mode = input
             .mode
             .clone()
@@ -889,6 +914,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
 
             let seq = store.mint_document_classifier_seq();
+            output = input.output_data_config.as_ref().and_then(|cfg| {
+                let prefix = cfg.s3_uri.clone()?;
+                let (_, id) = store.mint_job_id(now);
+                Some(Delivery { id, prefix, key_id: cfg.kms_key_id.clone(), published: None })
+            });
             let mut classifier = DocumentClassifier::submitted(
                 seq,
                 arn.clone(),
@@ -934,11 +964,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             classifier_arn: arn.clone(),
             reported: false,
         };
-        let outcome = train(ctx, &region, &mode, &input_data_config).await;
+        let outcome = train(ctx, &region, &mode, &input_data_config, output.as_mut()).await;
         // The outcome is RECORDED, not revealed: the clock owes the terminal status
         // only once the classifier's training span is over, which
         // `DocumentClassifier::settle` applies.
-        recorder.report(outcome);
+        recorder.report(outcome, output.and_then(|result| result.published));
         drop(recorder);
 
         Ok(CreateDocumentClassifierOutput {

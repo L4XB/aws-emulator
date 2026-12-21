@@ -121,6 +121,7 @@
 //! [`request_region`], [`epoch_parts`] and [`datetime_parts`] are the other
 //! service-wide helpers that live here rather than in one operation's file.
 
+pub(crate) mod classifier_evaluation;
 pub(crate) mod recognizers;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -1740,10 +1741,15 @@ fn output_entry_file<'a>(input: &S3Location, key: &'a str) -> &'a str {
 /// [`OUTPUT_ARCHIVE_ENTRY`] file, which is what `OutputDataConfig$S3Uri` documents
 /// ("a compressed archive that contains the output of the operation").
 pub fn output_archive(body: &str) -> ::std::io::Result<Vec<u8>> {
+    named_archive(OUTPUT_ARCHIVE_ENTRY, body)
+}
+
+/// Compress a single named result with the same deterministic archive settings.
+pub(crate) fn named_archive(entry: &str, body: &str) -> ::std::io::Result<Vec<u8>> {
     let encoder = ::flate2::write::GzEncoder::new(Vec::new(), ::flate2::Compression::default());
     let mut archive = ::tar::Builder::new(encoder);
     let mut header = ::tar::Header::new_gnu();
-    header.set_path(OUTPUT_ARCHIVE_ENTRY)?;
+    header.set_path(entry)?;
     header.set_size(body.len() as u64);
     header.set_mode(0o644);
     // The archive is a function of the analysed documents alone: nothing about the

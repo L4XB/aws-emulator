@@ -158,6 +158,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
         })?;
 
+        let mut store = state.lock();
+        store.enqueue_repository_build(input)
+    }
+}
+
+impl crate::state::ComAmazonawsAmplifyAmplifyState {
+    /// StartJob and incoming webhooks share the repository precondition, job
+    /// numbering, quotas, branch counters and the ordinary job lifecycle.
+    pub(crate) fn enqueue_repository_build(
+        &mut self,
+        input: StartJobInput,
+    ) -> Result<StartJobOutput, StartJobError> {
         // `jobId` is modelled `length 0..255` with `pattern ^[0-9]+$`, so the empty
         // string is the one value that satisfies the length bound and names no job;
         // it is "absent" here, exactly like an omitted member.
@@ -169,12 +181,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let retry = input.job_type == RETRY_JOB_TYPE;
         let started = crate::state::now();
-        let mut store = state.lock();
 
         // A job runs on a branch of an app, so neither an unknown app nor a branch
         // this app does not carry is created on the way: the 404 names the entity that
         // is actually absent.
-        let app = store.apps.get_mut(&input.app_id).ok_or_else(|| {
+        let app = self.apps.get_mut(&input.app_id).ok_or_else(|| {
             StartJobErrorModeled::NotFoundException(NotFoundException {
                 message: Some(crate::state::not_found_message(
                     crate::state::APP_ENTITY,

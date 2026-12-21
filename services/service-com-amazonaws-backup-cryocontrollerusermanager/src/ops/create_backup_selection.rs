@@ -196,7 +196,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
         })?;
         let region = crate::state::request_region(ctx);
-        let now = ::std::time::SystemTime::now();
+        let now = state.lock().plan_clock.now();
         let selection = input.backup_selection;
 
         // A tag condition names the operator it selects by, and the operator set
@@ -362,6 +362,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         store
             .backup_selections
             .insert((input.backup_plan_id, selection_id), record);
+        crate::state::plan_clock::arm(&mut store, &self.engine, ctx.callback());
         Ok(output)
     }
 }

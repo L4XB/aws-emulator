@@ -198,6 +198,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         store
             .backup_selections
             .remove(&(input.backup_plan_id, input.selection_id));
+        store.stop_idle_plan_clock();
         Ok(DeleteBackupSelectionOutput)
     }
 }

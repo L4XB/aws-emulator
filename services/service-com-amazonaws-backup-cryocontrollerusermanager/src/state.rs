@@ -183,6 +183,7 @@ pub use report_plan::*;
 /// the clock that moves a run to its published report. Re-exported for the
 /// reason given on `events`.
 mod report_delivery;
+pub mod plan_clock;
 pub use report_delivery::advance_report_clock;
 pub(crate) use report_delivery::{schedule as schedule_report, start_report_clock};
 mod report_job;
@@ -3868,6 +3869,7 @@ pub struct ComAmazonawsBackupCryocontrollerusermanagerState {
     pub copy_jobs: BTreeMap<String, CopyJobRecord>,
     /// Backup plans by `BackupPlanId`. Bounded by [`MAX_BACKUP_PLANS`].
     pub backup_plans: BTreeMap<String, BackupPlanRecord>,
+    pub(crate) plan_clock: plan_clock::Clock,
     /// Resource selections by the (`BackupPlanId`, `SelectionId`) pair AWS Backup
     /// addresses one by. Keyed plan-first, so one plan's selections are
     /// contiguous and a read of them is a range of this one map rather than a

@@ -175,7 +175,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
         })?;
         let region = crate::state::request_region(ctx);
-        let now = ::std::time::SystemTime::now();
+        let now = state.lock().plan_clock.now();
 
         // Everything this call records happens under the store's lock, which is released
         // before the publication below: no lock is held across an await.

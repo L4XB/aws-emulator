@@ -124,9 +124,7 @@ pub struct BackupPlanRecord {
     pub creator_request_id: Option<String>,
     /// When the plan was deleted; `None` while the account still holds it.
     pub deletion_date: Option<SystemTime>,
-    /// The last time one of this plan's rules ran. `None` until one does: this
-    /// emulator starts a backup job only when a caller asks for one, so nothing
-    /// has run a scheduled rule.
+    /// Last scheduled start for this plan. A manual backup leaves it unchanged.
     pub last_execution_date: Option<SystemTime>,
     /// The tags `BackupPlanTags` assigned to the plan.
     pub tags: BTreeMap<String, String>,

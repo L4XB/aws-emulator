@@ -270,9 +270,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         .is_none_or(|parent| {
                             point.parent_recovery_point_arn.as_deref() == Some(parent)
                         })
-                    // A recovery point this slice stores was started directly by
-                    // `StartBackupJob`, so none was created by a backup plan.
-                    && input.by_backup_plan_id.is_none()
+                    && input.by_backup_plan_id.as_deref().is_none_or(|id| {
+                        store.plan_clock.creator(&point.arn)
+                            .is_some_and(|creator| creator.backup_plan_id.as_deref() == Some(id))
+                    })
             })
             .collect();
 
@@ -344,9 +345,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     composite_member_identifier: view.composite_member_identifier,
                     vault_type: view.vault_type,
                     index_status: view.index_status,
-                    // Backup plans, restores, malware scans and restore-access
-                    // vaults are all reached only by operations still at 501.
-                    created_by: None,
+                    created_by: store.plan_clock.creator(&point.arn),
                     status_message: None,
                     source_backup_vault_arn: None,
                     last_restore_time: None,

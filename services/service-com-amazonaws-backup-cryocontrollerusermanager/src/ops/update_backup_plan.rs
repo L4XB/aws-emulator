@@ -198,7 +198,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 ..Default::default()
             })
         })?;
-        let now = ::std::time::SystemTime::now();
+        let now = state.lock().plan_clock.now();
         let region = crate::state::request_region(ctx);
         let plan = input.backup_plan;
 

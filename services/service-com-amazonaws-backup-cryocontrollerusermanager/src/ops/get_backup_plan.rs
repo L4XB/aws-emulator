@@ -225,7 +225,7 @@ fn rule_execution_type(rule: &BackupRule) -> &'static str {
 /// Every conversion is fallible on purpose: the schedule and the zone come from
 /// a stored request, so an instant that cannot be represented drops out of the
 /// preview instead of being reported as some other instant.
-fn next_executions(
+pub(crate) fn next_executions(
     schedule: &::cron::Schedule,
     timezone: ::chrono_tz::Tz,
     after: SystemTime,
@@ -337,7 +337,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
         })?;
 
-        let now = SystemTime::now();
         // The `BackupPlanId` this read is bound to is validated BEFORE the store
         // is asked about it: a value that is not an identifier a backup plan
         // could be addressed by at all is one the caller has to correct, which
@@ -349,6 +348,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
         let store = state.lock();
+        let now = store.plan_clock.now();
         // A read, so nothing here writes: the plan is reported exactly as it was
         // stored, and only while the account still holds the version asked for.
         // `MaxScheduledRunsPreview`'s range is enforced by the framework before

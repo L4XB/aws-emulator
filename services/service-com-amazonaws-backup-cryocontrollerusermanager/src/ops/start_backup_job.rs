@@ -304,6 +304,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             Self::NAME,
             &crate::state::backup_vault_arn(&region, &input.backup_vault_name),
         )?;
+        let output = self.perform(input, region, ctx, None).await?;
+        crate::state::publish_job_state_changes(ctx, &*self.engine).await;
+        crate::state::drive_job_clock(ctx, &self.engine);
+        Ok(output)
+    }
+}
+
+impl<Eng: Send + Sync + 'static> StartBackupJob<Eng> {
+    /// The public handler authorizes the caller. A due plan instead supplies
+    /// its own stored selection. Both paths check the actual role and resource.
+    pub(crate) async fn perform(
+        &self,
+        input: StartBackupJobInput,
+        region: String,
+        ctx: &smithy_server_runtime::OperationContext<'_>,
+        origin: Option<crate::state::plan_clock::Origin>,
+    ) -> Result<StartBackupJobOutput, StartBackupJobError> {
         // WHETHER THE RESOURCE THE BACKUP WOULD BE TAKEN OF CAN BE ADDRESSED AT
         // ALL, asked at that same layer and so still ahead of the request's own
         // parameter rules: authorization is decided over the resource the request
@@ -405,7 +422,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         // Starting the job holds this store's lock; neither the questions above nor
         // the publication below does, so no lock is held across an await.
-        let output = self.started_job(
+        self.started_job(
             input,
             &region,
             withheld,
@@ -415,13 +432,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 reported_size,
                 composite_members,
             },
-        )?;
-        crate::state::publish_job_state_changes(ctx, &*self.engine).await;
-        // The transition this job is owed falls due on the clock, not on the next
-        // call: the pump publishes it when it does, so a client watching the bus
-        // needs to make no further call (`crate::state::events`).
-        crate::state::drive_job_clock(ctx, &self.engine);
-        Ok(output)
+            origin,
+        )
     }
 }
 
@@ -471,6 +483,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> StartBackupJob<En
         region: &str,
         withheld: Option<crate::state::BackupFailure>,
         captured: Captured,
+        origin: Option<crate::state::plan_clock::Origin>,
     ) -> Result<StartBackupJobOutput, StartBackupJobError> {
         let Captured {
             restore_metadata: captured_restore_metadata,
@@ -484,7 +497,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> StartBackupJob<En
                 ..Default::default()
             })
         })?;
-        let now = ::std::time::SystemTime::now();
+        let now = origin.as_ref().map_or_else(::std::time::SystemTime::now, |run| run.due);
 
         // This member asks the job to ALSO copy the backup it takes into a
         // logically air-gapped vault. This emulator's `StartBackupJob` takes one
@@ -560,7 +573,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> StartBackupJob<En
         let mut store = state.lock();
         // The one store whose KEYS a caller chooses: forget expired records and
         // the oldest beyond the ceiling before recording another.
-        store.prune_idempotency_tokens(now);
+        if let Some(run) = &origin {
+            // The assignment may have disappeared while its role was being checked.
+            if !run.current(&store) {
+                return Err(StartBackupJobErrorModeled::InvalidRequestException(
+                    InvalidRequestException {
+                        message: Some("Backup plan or selection changed before dispatch".into()),
+                        ..Default::default()
+                    },
+                ).into());
+            }
+        } else {
+            store.prune_idempotency_tokens(now);
+        }
 
         let Some(vault) = store.vault(region, &input.backup_vault_name).cloned() else {
             return Err(StartBackupJobErrorModeled::ResourceNotFoundException(
@@ -856,6 +881,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> StartBackupJob<En
                     recorded_at: now,
                 },
             );
+        }
+        if let Some(run) = origin {
+            run.record(&mut store, &job);
         }
         store.backup_jobs.insert(job_id, job);
         // The state this call stored is what this call's own response reports, so

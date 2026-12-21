@@ -319,11 +319,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> DescribeBackupJob
             iam_role_arn: Some(view.iam_role_arn),
             backup_options: view.backup_options,
             is_parent: view.is_parent,
-            // A job started directly by `StartBackupJob` has no backup plan
-            // behind it and no parent or child jobs, and vault lock and backup
-            // type are reached only by operations still at 501 or by machinery
-            // this slice does not have.
-            created_by: None,
+            created_by: store.plan_clock.creator(&job.recovery_point_arn),
             vault_lock_state: None,
             backup_type: None,
             parent_job_id: None,

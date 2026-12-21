@@ -187,7 +187,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
         })?;
         let region = crate::state::request_region(ctx);
-        let now = ::std::time::SystemTime::now();
+        let now = state.lock().plan_clock.now();
         let plan = input.backup_plan;
 
         // Whether this is a plan body AWS stores is the check this operation

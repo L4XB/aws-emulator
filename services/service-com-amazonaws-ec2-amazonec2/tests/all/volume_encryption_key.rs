@@ -419,6 +419,9 @@ async fn new_encrypted_disks_inherit_the_key_and_explicit_references_take_preced
     let id = key(&router, "regional default").await;
     let arn = default_key(&router, REGION, SET_DEFAULT, vec![p("KmsKeyId", &id)]).await;
     let other = key(&router, "explicit").await;
+    let metadata = kms_ok(&router, "explicit", "DescribeKey", json!({"KeyId": &other})).await;
+    let explicit_arn = metadata["KeyMetadata"]["Arn"].as_str().unwrap().to_string();
+    assert_ne!(explicit_arn, arn);
     let plain = create_volume(&router, "plain", vec![]).await;
     let (status, _) = call(&router, REGION, "EnableEbsEncryptionByDefault", &[]).await;
     assert_eq!(status, 200);
@@ -433,7 +436,7 @@ async fn new_encrypted_disks_inherit_the_key_and_explicit_references_take_preced
     for (volume, expected) in [
         (plain, None),
         (inherited, Some(arn)),
-        (explicit, Some(other)),
+        (explicit, Some(explicit_arn)),
     ] {
         let (status, body) = call(
             &router,

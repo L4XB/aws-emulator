@@ -143,7 +143,7 @@ type KeyRow = (String, Option<String>, Option<String>);
 
 /// RULE: every READ of a created volume names the ARN of the KEY its `KmsKeyId` resolved to,
 /// whichever of the four reference forms the request used, while the CREATE's own answer names
-/// the reference it was given — and an encrypted volume naming no key reports none either way.
+/// the supplied reference. An encrypted disk with no explicit reference inherits the EBS default.
 #[tokio::test]
 async fn a_created_volume_reports_the_key_its_reference_resolved_to() {
     let router = emulator();
@@ -192,7 +192,7 @@ async fn a_created_volume_reports_the_key_its_reference_resolved_to() {
         (
             "an encrypted volume naming no key of its own".to_string(),
             None,
-            None,
+            Some(managed_arn.clone()),
         ),
     ];
 
@@ -209,13 +209,13 @@ async fn a_created_volume_reports_the_key_its_reference_resolved_to() {
         let volume_id = element(&body, "volumeId")
             .unwrap_or_else(|| panic!("case {case:?}: CreateVolume reports a volumeId, got {body}"));
 
-        // The create is answered before the key is resolved, so its own answer names the
-        // reference the request gave.
+        // An explicit reference is echoed on creation. Without one, the regional EBS
+        // selection has already been resolved before the volume was accepted.
+        let on_create = reference.as_ref().unwrap_or(&managed_arn);
         assert_eq!(
-            element(&body, "kmsKeyId"),
-            reference,
-            "case {case:?}: expected the create to answer the reference {reference:?} it was \
-             given, got {body}"
+            element(&body, "kmsKeyId").as_ref(),
+            Some(on_create),
+            "case {case:?}: unexpected creation key in {body}"
         );
 
         // ROUND TRIP: the KEY is stored, so every later read of the volume answers it — and the

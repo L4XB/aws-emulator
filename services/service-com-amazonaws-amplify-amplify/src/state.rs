@@ -40,6 +40,7 @@ pub mod domain_certificate;
 /// The DNS records a custom-domain association publishes into the public hosted zone of the
 /// account that answers for the associated domain, so the records it reports resolve.
 pub mod domain_dns_publication;
+pub(crate) mod custom_hosts;
 /// The address an app's hosting is announced at, and the host one branch's site answers
 /// on.
 pub mod hosting_address;

@@ -444,8 +444,10 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return false;
         };
-        let store = state.lock();
-        store.hosts_a_branch(address)
+        if state.lock().hosts_a_branch(address) {
+            return true;
+        }
+        crate::state::custom_hosts::route(&*self.engine, address).is_some()
     }
 
     /// The output a published job-output URL names, or `None` when this store serves
@@ -533,6 +535,21 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
         // The store is read, and what the clock owes the branch materialised, under the
         // lock; the answer is BUILT after it is released, so no response construction
         // happens while other callers are waiting on the one store.
+        // Resolve an explicit custom hostname to the same application and branch
+        // path used by native hosting. The normal branch access checks still apply.
+        let alias = if state.lock().hosts_a_branch(address) {
+            None
+        } else {
+            crate::state::custom_hosts::route(&*self.engine, address)
+        };
+        let local;
+        let address = match alias.as_ref() {
+            Some((app_id, label)) => {
+                local = crate::state::HostedSiteAddress::Local { app_id, label };
+                &local
+            }
+            None => address,
+        };
         let visit = {
             let mut store = state.lock();
             match store.hosted_visit(address, &path, presented.as_deref()) {

@@ -194,17 +194,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             stored.settle();
         }
 
-        let (domain_associations, next_token) = crate::state::page(
-            app.domains.iter().map(|(domain_name, stored)| {
-                (
-                    domain_name.clone(),
-                    DomainAssociationProjection::reported(stored.association.clone()),
-                )
-            }),
+        let (snapshots, next_token) = crate::state::page(
+            app.domains.iter().map(|(name, stored)| (name.clone(), stored.clone())),
             input.next_token.as_deref(),
             crate::state::page_size(input.max_results, MAX_RESULTS),
         );
 
+        drop(store);
+        let domain_associations = snapshots.into_iter()
+            .map(|snapshot| crate::state::custom_hosts::report(&*self.engine, snapshot))
+            .map(DomainAssociationProjection::reported)
+            .collect();
         Ok(ListDomainAssociationsOutput {
             domain_associations,
             next_token,

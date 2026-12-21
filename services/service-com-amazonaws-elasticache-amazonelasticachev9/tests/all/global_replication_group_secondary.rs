@@ -88,7 +88,11 @@ async fn create_settled_group(
 /// Mint the Global datastore every row joins, around a settled primary, and answer the id it
 /// is stored under.
 async fn create_datastore(emulator: &Emulator, case: &str) -> String {
-    create_settled_group(emulator, case, REGION, PRIMARY, &[]).await;
+    datastore_with(emulator, case, &[]).await
+}
+
+async fn datastore_with(emulator: &Emulator, case: &str, extra: &[(&str, &str)]) -> String {
+    create_settled_group(emulator, case, REGION, PRIMARY, extra).await;
     let created = emulator
         .call(
             "CreateGlobalReplicationGroup",
@@ -360,4 +364,206 @@ async fn a_create_that_cannot_join_the_named_datastore_is_refused() {
             described.body
         );
     }
+}
+
+#[tokio::test]
+async fn secondary_inherits_the_global_shape_before_nodes_are_allocated() {
+    let emulator = Emulator::new();
+    let case = "inherit global settings and retain local placement";
+    let global = datastore_with(
+        &emulator,
+        case,
+        &[
+            ("EngineVersion", "7.1"),
+            ("NumCacheClusters", "2"),
+            ("MultiAZEnabled", "true"),
+            ("AutomaticFailoverEnabled", "true"),
+            ("TransitEncryptionEnabled", "true"),
+            ("TransitEncryptionMode", "required"),
+            ("AtRestEncryptionEnabled", "true"),
+        ],
+    )
+    .await;
+    let secondary = "west-member";
+    let region = "us-west-2";
+    let args = [
+        ("ReplicationGroupId", secondary),
+        ("ReplicationGroupDescription", "west only"),
+        ("GlobalReplicationGroupId", global.as_str()),
+        ("NumCacheClusters", "2"),
+    ];
+    for conflict in [
+        ("CacheNodeType", "cache.m7g.xlarge"),
+        ("EngineVersion", "6.2"),
+        ("TransitEncryptionEnabled", "false"),
+        ("AtRestEncryptionEnabled", "false"),
+    ] {
+        let mut bad = args.to_vec();
+        bad.push(conflict);
+        let refused = emulator
+            .call_in(region, "CreateReplicationGroup", &params(&bad))
+            .await;
+        assert_eq!(refused.status, 400, "{conflict:?}: {}", refused.body);
+        assert!(refused.error_code().contains("InvalidParameterCombination"));
+        assert_eq!(
+            describe_group(&emulator, region, secondary).await.status,
+            404
+        );
+    }
+    let created = emulator
+        .call_in(region, "CreateReplicationGroup", &params(&args))
+        .await;
+    assert_eq!(created.status, 200, "{}", created.body);
+    let described = describe_group(&emulator, region, secondary).await;
+    for response in [&created, &described] {
+        for (field, expected) in [
+            ("GlobalReplicationGroupMemberRole", SECONDARY_ROLE),
+            ("CacheNodeType", "cache.m7g.large"),
+            ("Engine", state::DEFAULT_ENGINE),
+            ("TransitEncryptionEnabled", "true"),
+            ("TransitEncryptionMode", "required"),
+            ("AtRestEncryptionEnabled", "true"),
+            ("AutomaticFailover", "enabled"),
+            ("MultiAZ", "enabled"),
+        ] {
+            assert_eq!(
+                response.text(field),
+                Some(expected),
+                "{field}: {}",
+                response.body
+            );
+        }
+    }
+}
+
+use crate::cache_data_plane::{command, endpoint_of, open_tls_in_vpc, Resp, Session};
+
+async fn tls_endpoint(emulator: &Emulator, group: &Reply, role: &str) -> Session {
+    let (address, port) = endpoint_of(
+        group,
+        &format!("NodeGroup/{role}Endpoint/Address"),
+        &format!("NodeGroup/{role}Endpoint/Port"),
+        role,
+    );
+    open_tls_in_vpc(emulator, role, &address, &port).await
+}
+
+async fn replicated(reader: &mut Session, expected: Resp) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+    loop {
+        let reply = command("secondary read", reader, &["GET", "dispatch:42"]).await;
+        if reply == expected {
+            return;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "expected {expected:?}, last reply {reply:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+#[tokio::test]
+async fn global_secondary_copies_existing_and_new_data_and_stays_read_only_over_tls() {
+    let emulator = Emulator::new();
+    let case = "regional replication over TLS";
+    let global = datastore_with(
+        &emulator,
+        case,
+        &[
+            ("EngineVersion", "7.1"),
+            ("NumCacheClusters", "2"),
+            ("MultiAZEnabled", "true"),
+            ("AutomaticFailoverEnabled", "true"),
+            ("TransitEncryptionEnabled", "true"),
+            ("TransitEncryptionMode", "required"),
+            ("AtRestEncryptionEnabled", "true"),
+        ],
+    )
+    .await;
+    let east = describe_group(&emulator, REGION, PRIMARY).await;
+    let mut writer = tls_endpoint(&emulator, &east, "Primary").await;
+    let ok = Resp::Status("OK".into());
+    let key = "dispatch:42";
+    assert_eq!(
+        command(case, &mut writer, &["SET", key, "before-join"]).await,
+        ok
+    );
+    let region = "us-west-2";
+    let id = "global-replica";
+    create_settled_group(
+        &emulator,
+        case,
+        region,
+        id,
+        &[
+            ("GlobalReplicationGroupId", global.as_str()),
+            ("NumCacheClusters", "2"),
+        ],
+    )
+    .await;
+    let west = describe_group(&emulator, region, id).await;
+    let mut reader = tls_endpoint(&emulator, &west, "Reader").await;
+    let mut regional_primary = tls_endpoint(&emulator, &west, "Primary").await;
+    replicated(&mut reader, Resp::Bulk("before-join".into())).await;
+    let marker = format!("replicated-{global}");
+    assert_eq!(command(case, &mut writer, &["SET", key, &marker]).await, ok);
+    let current = Resp::Bulk(marker.clone());
+    replicated(&mut reader, current.clone()).await;
+    for client in [&mut reader, &mut regional_primary] {
+        assert_eq!(
+            command(case, client, &["SET", key, "refused"])
+                .await
+                .error_code(),
+            Some("READONLY")
+        );
+        assert_eq!(command(case, client, &["GET", key]).await, current);
+    }
+    assert_eq!(command(case, &mut writer, &["GET", key]).await, current);
+    assert_eq!(
+        command(case, &mut writer, &["DEL", key]).await,
+        Resp::Integer(1)
+    );
+    replicated(&mut reader, Resp::Nil).await;
+    poll_until(
+        &emulator,
+        REGION,
+        case,
+        "both global members available",
+        "DescribeGlobalReplicationGroups",
+        &params(&[
+            ("GlobalReplicationGroupId", &global),
+            ("ShowMemberInfo", "true"),
+        ]),
+        |reply| reply.text("GlobalReplicationGroup/Status") == Some(state::STATUS_AVAILABLE),
+    )
+    .await;
+    let detached = emulator
+        .call(
+            "DisassociateGlobalReplicationGroup",
+            &params(&[
+                ("GlobalReplicationGroupId", &global),
+                ("ReplicationGroupId", id),
+                ("ReplicationGroupRegion", region),
+            ]),
+        )
+        .await;
+    assert_eq!(detached.status, 200, "{}", detached.body);
+    assert_eq!(
+        command(case, &mut regional_primary, &["SET", key, "independent"]).await,
+        ok
+    );
+    assert_eq!(
+        command(case, &mut writer, &["SET", key, "east-only"]).await,
+        ok
+    );
+    tokio::time::sleep(Duration::from_millis(125)).await;
+    assert_eq!(
+        command(case, &mut reader, &["GET", key]).await,
+        Resp::Bulk("independent".into())
+    );
+    assert_eq!(
+        command(case, &mut writer, &["GET", key]).await,
+        Resp::Bulk("east-only".into())
+    );
 }

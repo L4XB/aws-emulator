@@ -1336,6 +1336,7 @@ pub mod experiments;
 
 /// The Feature Store control-plane slice: see `state/feature_group.rs`.
 pub mod feature_group;
+pub(crate) mod feature_catalog;
 pub use feature_group::*;
 
 /// The custom-image slice: see `state/image.rs`.

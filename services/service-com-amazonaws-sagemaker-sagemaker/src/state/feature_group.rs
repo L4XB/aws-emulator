@@ -466,6 +466,8 @@ pub struct FeatureGroup {
     /// WHEN the `Created` status falls due, not when the group was created — that is
     /// `creation_time`. Named the way [`Endpoint::in_service_at`] names the same thing.
     pub created_due_at: SystemTime,
+    /// Do not settle a slow catalog callback as an already usable group.
+    pub(crate) catalog_pending: bool,
     /// The status of the LAST update made to this group — "a value indicating whether the
     /// update made to the feature group was successful"
     /// (`DescribeFeatureGroup$LastUpdateStatus`) — spelled as `LastUpdateStatusValue`
@@ -601,7 +603,7 @@ impl FeatureGroup {
     /// outcome without a second call of its own.
     pub fn settle_status(&mut self, now: SystemTime) -> bool {
         let settled_update = self.settle_last_update_status(now);
-        if self.status == FEATURE_GROUP_STATUS_CREATING && now >= self.created_due_at {
+        if self.status == FEATURE_GROUP_STATUS_CREATING && !self.catalog_pending && now >= self.created_due_at {
             self.status = if self.failure_reason.is_some() {
                 FEATURE_GROUP_STATUS_CREATE_FAILED.to_string()
             } else {

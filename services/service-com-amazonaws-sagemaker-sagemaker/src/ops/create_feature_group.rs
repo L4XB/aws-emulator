@@ -200,8 +200,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     type Error = CreateFeatureGroupError;
 
     const NAME: &'static str = "CreateFeatureGroup";
-    const INPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::CREATE_FEATURE_GROUP_INPUT_SCHEMA;
-    const OUTPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::CREATE_FEATURE_GROUP_OUTPUT_SCHEMA;
+    const INPUT_SCHEMA: &'static ::aws_smithy_schema::Schema =
+        super::types::CREATE_FEATURE_GROUP_INPUT_SCHEMA;
+    const OUTPUT_SCHEMA: &'static ::aws_smithy_schema::Schema =
+        super::types::CREATE_FEATURE_GROUP_OUTPUT_SCHEMA;
     const SUCCESS_STATUS: u16 = 200u16;
 
     async fn handle(
@@ -218,12 +220,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let now = ::std::time::SystemTime::now();
         let region = crate::state::request_region(ctx);
-        let arn =
-            crate::state::resource_arn(
-                &region,
-                crate::state::FEATURE_GROUP_ARN_KIND,
-                &input.feature_group_name,
-            );
+        let arn = crate::state::resource_arn(
+            &region,
+            crate::state::FEATURE_GROUP_ARN_KIND,
+            &input.feature_group_name,
+        );
         // "The S3 path where offline records are written"
         // (`S3StorageConfig$ResolvedOutputS3Uri`): the published layout under the `S3Uri`
         // the create named, which carries the instant the group is created, so it is
@@ -262,153 +263,197 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(crate::scaffolded::Scaffolded::validation(refusal));
         }
 
-        let mut store = state.lock();
-        // The removals the clock already completed are materialised first, so the name and
-        // the quota slot a group whose deletion is done still held are free again. Each
-        // was due at its stored instant whether or not anybody called.
-        store.release_deleted_feature_groups(now);
-        // "The name must be unique within an Amazon Web Services Region in an Amazon Web
-        // Services account" (`FeatureGroupName`), so a name already in use is refused
-        // with the modelled in-use error and the stored group is left untouched — never
-        // overwritten, which would hand a 200 back for a group the caller did not create.
-        // Checked BEFORE the quota: a create that takes a name already taken adds no
-        // record, so the limit is not what is wrong with it.
-        if store.feature_groups.contains_key(&input.feature_group_name) {
-            return Err(CreateFeatureGroupErrorModeled::ResourceInUse(ResourceInUse {
-                // SageMaker words this refusal for the FEATURE GROUP: the
-                // `Resource Already Exists:` prefix, then the resource type with the name
-                // the request submitted, then what the caller should do instead.
-                message: Some(format!(
-                    "Resource Already Exists: FeatureGroup with name {} already exists. \
+        let catalog = crate::state::feature_catalog::CatalogTable::for_store(
+            offline_store_config.as_ref(),
+            &input.feature_group_name,
+            now,
+            &input.feature_definitions,
+        );
+        let mut online_store = input.online_store_config;
+        // https://docs.aws.amazon.com/sagemaker/latest/dg/feature-store-storage-configurations-online-store.html
+        if let Some(config) = online_store
+            .as_mut()
+            .filter(|s| s.enable_online_store == Some(true))
+        {
+            config
+                .storage_type
+                .get_or_insert_with(|| "Standard".to_string());
+        }
+        let mut registration = {
+            let mut store = state.lock();
+            // The removals the clock already completed are materialised first, so the name and
+            // the quota slot a group whose deletion is done still held are free again. Each
+            // was due at its stored instant whether or not anybody called.
+            store.release_deleted_feature_groups(now);
+            // "The name must be unique within an Amazon Web Services Region in an Amazon Web
+            // Services account" (`FeatureGroupName`), so a name already in use is refused
+            // with the modelled in-use error and the stored group is left untouched — never
+            // overwritten, which would hand a 200 back for a group the caller did not create.
+            // Checked BEFORE the quota: a create that takes a name already taken adds no
+            // record, so the limit is not what is wrong with it.
+            if store.feature_groups.contains_key(&input.feature_group_name) {
+                return Err(
+                    CreateFeatureGroupErrorModeled::ResourceInUse(ResourceInUse {
+                        // SageMaker words this refusal for the FEATURE GROUP: the
+                        // `Resource Already Exists:` prefix, then the resource type with the name
+                        // the request submitted, then what the caller should do instead.
+                        message: Some(format!(
+                            "Resource Already Exists: FeatureGroup with name {} already exists. \
                      Choose a different name.",
-                    input.feature_group_name
-                )),
-            })
-            .into());
-        }
-        // The store is bounded, so a caller varying `FeatureGroupName` cannot grow it
-        // without end. `ResourceLimitExceeded` is the limit failure this operation models.
-        if !store.feature_groups_below_quota() {
-            return Err(CreateFeatureGroupErrorModeled::ResourceLimitExceeded(
-                ResourceLimitExceeded {
-                    message: Some(format!(
-                        "The account-level service limit for feature groups is {}, with \
+                            input.feature_group_name
+                        )),
+                    })
+                    .into(),
+                );
+            }
+            // The store is bounded, so a caller varying `FeatureGroupName` cannot grow it
+            // without end. `ResourceLimitExceeded` is the limit failure this operation models.
+            if !store.feature_groups_below_quota() {
+                return Err(CreateFeatureGroupErrorModeled::ResourceLimitExceeded(
+                    ResourceLimitExceeded {
+                        message: Some(format!(
+                            "The account-level service limit for feature groups is {}, with \
                          current utilization of {} and a request delta of 1.",
-                        crate::state::FEATURE_GROUP_QUOTA,
-                        store.feature_groups.len()
-                    )),
-                },
-            )
-            .into());
-        }
-
-        // The FeatureStore Runtime data plane resolves a `FeatureGroupName` against the
-        // groups this service holds, and reads the two feature names this definition
-        // fixes, so the definition goes into the SHARED directory as well as this
-        // service's own store. Written while the group is still `Creating`: the clock
-        // owes `Created` (`FEATURE_GROUP_CREATED_AFTER`) and the group exists from the
-        // moment this call accepts it.
-        let registration = ::service_common::feature_store_groups::FeatureGroupRecord {
-            name: input.feature_group_name.clone(),
-            arn: arn.clone(),
-            record_identifier_feature_name: input.record_identifier_feature_name.clone(),
-            event_time_feature_name: input.event_time_feature_name.clone(),
-            // "A list of features. You must include FeatureName and FeatureType": the
-            // group's SCHEMA, which the data plane holds every record written to this group
-            // against and its own API carries nothing of. Recorded with the two feature
-            // names above, from the definitions this create was accepted with.
-            feature_definitions: input
-                .feature_definitions
-                .iter()
-                .map(registered_feature_definition)
-                .collect(),
-            // "Turn OnlineStore off by specifying False for the EnableOnlineStore flag.
-            // … The default value is False." (`OnlineStoreConfig$EnableOnlineStore`.)
-            online_store_enabled: input
-                .online_store_config
-                .as_ref()
-                .and_then(|config| config.enable_online_store)
-                .unwrap_or(false),
-            // Where this group's records are replicated to, which the data plane needs on
-            // every ingestion and its own API carries nothing about: the resolved output
-            // path above and the role the replication runs as. Recorded only for a group
-            // that HAS an offline store — a create with an `OfflineStoreConfig` always
-            // carries a `RoleArn` (`validate_schema` refuses one that does not).
-            offline_store: offline_store_config.as_ref().and_then(|config| {
-                let resolved = config.s3_storage_config.resolved_output_s3_uri.clone()?;
-                Some(
-                    ::service_common::feature_store_offline_store::OfflineStoreDelivery {
-                        resolved_output_s3_uri: resolved,
-                        role_arn: input.role_arn.clone()?,
+                            crate::state::FEATURE_GROUP_QUOTA,
+                            store.feature_groups.len()
+                        )),
                     },
                 )
-            }),
-            // "Amazon SageMaker Feature Store deletes the record when EventTime +
-            // TtlDuration elapses" (`OnlineStoreConfig$TtlDuration`): the group's default
-            // duration governs the records the DATA PLANE writes, so it is recorded with
-            // the rest of the definition that plane cannot see.
-            default_ttl_seconds: input
-                .online_store_config
-                .as_ref()
-                .and_then(crate::state::online_store_default_ttl_seconds),
-            // Whether this group's offline store could NOT be created: a create whose store
-            // the role may not write is refused above and stores nothing, so every group that
-            // reaches this point has a store its role can write.
-            creation_failed: false,
-        };
-        store.feature_groups.insert(
-            input.feature_group_name.clone(),
-            crate::state::FeatureGroup {
+                .into());
+            }
+
+            // The FeatureStore Runtime data plane resolves a `FeatureGroupName` against the
+            // groups this service holds, and reads the two feature names this definition
+            // fixes, so the definition goes into the SHARED directory as well as this
+            // service's own store. Written while the group is still `Creating`: the clock
+            // owes `Created` (`FEATURE_GROUP_CREATED_AFTER`) and the group exists from the
+            // moment this call accepts it.
+            let registration = ::service_common::feature_store_groups::FeatureGroupRecord {
                 name: input.feature_group_name.clone(),
                 arn: arn.clone(),
-                record_identifier_feature_name: input.record_identifier_feature_name,
-                event_time_feature_name: input.event_time_feature_name,
-                // WHEN each declared feature became a feature of this group: this create
-                // is what introduces them, so each is created with the group
-                // (`crate::state::FeatureGroup::feature_created_at`).
-                feature_created_at: input
+                record_identifier_feature_name: input.record_identifier_feature_name.clone(),
+                event_time_feature_name: input.event_time_feature_name.clone(),
+                // "A list of features. You must include FeatureName and FeatureType": the
+                // group's SCHEMA, which the data plane holds every record written to this group
+                // against and its own API carries nothing of. Recorded with the two feature
+                // names above, from the definitions this create was accepted with.
+                feature_definitions: input
                     .feature_definitions
                     .iter()
-                    .map(|definition| (definition.feature_name.clone(), now))
+                    .map(registered_feature_definition)
                     .collect(),
-                feature_definitions: input.feature_definitions,
-                // Nothing has described a feature of this group yet: a description and
-                // parameters are written by `UpdateFeatureMetadata` alone
-                // (`crate::state::FeatureGroup::feature_metadata`).
-                feature_metadata: ::std::collections::BTreeMap::new(),
-                online_store_config: input.online_store_config,
-                offline_store_config,
-                // The throughput mode the group runs under, which the service resolves
-                // for a create that stated none: on-demand needs no stated capacity, so
-                // it is the mode a group gets without asking
-                // (`crate::state::default_throughput_config`).
-                throughput_config: Some(
-                    input
-                        .throughput_config
-                        .unwrap_or_else(crate::state::default_throughput_config),
-                ),
-                role_arn: input.role_arn,
-                description: input.description,
-                tags: input.tags.unwrap_or_default(),
-                // A feature group AWS has just accepted is not provisioned yet: it is
-                // `Creating` until the clock owes it `Created`.
-                status: crate::state::FEATURE_GROUP_STATUS_CREATING.to_string(),
-                // Nothing is left to fail this group: the one failure this service
-                // establishes refused the call above.
-                failure_reason: None,
-                creation_time: now,
-                last_modified_time: now,
-                created_due_at: now + crate::state::FEATURE_GROUP_CREATED_AFTER,
-                // No update has been made to this group yet, so there is no last update
-                // whose outcome a reader could report ("a value indicating whether the
-                // update made to the feature group was successful").
-                last_update_status: None,
-                last_update_due_at: None,
-                // Nothing has asked for this group's deletion yet.
-                removal_due_at: None,
-            },
-        );
-        drop(store);
+                // "Turn OnlineStore off by specifying False for the EnableOnlineStore flag.
+                // … The default value is False." (`OnlineStoreConfig$EnableOnlineStore`.)
+                online_store_enabled: online_store
+                    .as_ref()
+                    .and_then(|config| config.enable_online_store)
+                    .unwrap_or(false),
+                // Where this group's records are replicated to, which the data plane needs on
+                // every ingestion and its own API carries nothing about: the resolved output
+                // path above and the role the replication runs as. Recorded only for a group
+                // that HAS an offline store — a create with an `OfflineStoreConfig` always
+                // carries a `RoleArn` (`validate_schema` refuses one that does not).
+                offline_store: offline_store_config.as_ref().and_then(|config| {
+                    let resolved = config.s3_storage_config.resolved_output_s3_uri.clone()?;
+                    Some(
+                        ::service_common::feature_store_offline_store::OfflineStoreDelivery {
+                            resolved_output_s3_uri: resolved,
+                            role_arn: input.role_arn.clone()?,
+                        },
+                    )
+                }),
+                // "Amazon SageMaker Feature Store deletes the record when EventTime +
+                // TtlDuration elapses" (`OnlineStoreConfig$TtlDuration`): the group's default
+                // duration governs the records the DATA PLANE writes, so it is recorded with
+                // the rest of the definition that plane cannot see.
+                default_ttl_seconds: online_store
+                    .as_ref()
+                    .and_then(crate::state::online_store_default_ttl_seconds),
+                // Whether this group's offline store could NOT be created: a create whose store
+                // the role may not write is refused above and stores nothing, so every group that
+                // reaches this point has a store its role can write.
+                creation_failed: false,
+            };
+            store.feature_groups.insert(
+                input.feature_group_name.clone(),
+                crate::state::FeatureGroup {
+                    name: input.feature_group_name.clone(),
+                    arn: arn.clone(),
+                    record_identifier_feature_name: input.record_identifier_feature_name,
+                    event_time_feature_name: input.event_time_feature_name,
+                    // WHEN each declared feature became a feature of this group: this create
+                    // is what introduces them, so each is created with the group
+                    // (`crate::state::FeatureGroup::feature_created_at`).
+                    feature_created_at: input
+                        .feature_definitions
+                        .iter()
+                        .map(|definition| (definition.feature_name.clone(), now))
+                        .collect(),
+                    feature_definitions: input.feature_definitions,
+                    // Nothing has described a feature of this group yet: a description and
+                    // parameters are written by `UpdateFeatureMetadata` alone
+                    // (`crate::state::FeatureGroup::feature_metadata`).
+                    feature_metadata: ::std::collections::BTreeMap::new(),
+                    online_store_config: online_store,
+                    offline_store_config,
+                    // The throughput mode the group runs under, which the service resolves
+                    // for a create that stated none: on-demand needs no stated capacity, so
+                    // it is the mode a group gets without asking
+                    // (`crate::state::default_throughput_config`).
+                    throughput_config: Some(
+                        input
+                            .throughput_config
+                            .unwrap_or_else(crate::state::default_throughput_config),
+                    ),
+                    role_arn: input.role_arn,
+                    description: input.description,
+                    tags: input.tags.unwrap_or_default(),
+                    // A feature group AWS has just accepted is not provisioned yet: it is
+                    // `Creating` until the clock owes it `Created`.
+                    status: crate::state::FEATURE_GROUP_STATUS_CREATING.to_string(),
+                    // A backing catalog failure is reported through CreateFailed.
+                    failure_reason: None,
+                    creation_time: now,
+                    last_modified_time: now,
+                    created_due_at: now + crate::state::FEATURE_GROUP_CREATED_AFTER,
+                    catalog_pending: catalog.is_some(),
+                    // No update has been made to this group yet, so there is no last update
+                    // whose outcome a reader could report ("a value indicating whether the
+                    // update made to the feature group was successful").
+                    last_update_status: None,
+                    last_update_due_at: None,
+                    // Nothing has asked for this group's deletion yet.
+                    removal_due_at: None,
+                },
+            );
+            registration
+        };
+        // Claim the name first, then release the mutex across both Glue calls.
+        if let Some(catalog) = catalog {
+            let outcome = catalog.publish(ctx.callback(), &region).await;
+            let mut store = state.lock();
+            let group = store
+                .feature_groups
+                .get_mut(&registration.name)
+                .ok_or_else(|| {
+                    crate::scaffolded::Scaffolded::validation(
+                        "Feature group removed during creation",
+                    )
+                })?;
+            group.catalog_pending = false;
+            match outcome {
+                Ok(Some(config)) => {
+                    if let Some(offline) = group.offline_store_config.as_mut() {
+                        offline.data_catalog_config = Some(config);
+                    }
+                }
+                Ok(None) => {}
+                Err(reason) => {
+                    group.failure_reason = Some(reason);
+                    registration.creation_failed = true;
+                }
+            }
+        }
         // LOCK ORDER (`crate::state::feature_group_directory`): this service's own store
         // first, the shared directory second. An engine that holds no directory leaves it
         // unwritten — the record is an aid to the data plane, never part of this

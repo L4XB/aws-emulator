@@ -180,6 +180,12 @@ async fn describe_feature_group_replays_exactly_what_create_feature_group_stored
             .ok("DescribeFeatureGroup", &json!({ "FeatureGroupName": case }))
             .await;
 
+        let mut request = request;
+        if request["OnlineStoreConfig"]["EnableOnlineStore"] == true
+            && request["OnlineStoreConfig"].get("StorageType").is_none()
+        {
+            request["OnlineStoreConfig"]["StorageType"] = json!("Standard");
+        }
         for member in ECHOED_MEMBERS {
             assert_eq!(
                 described.get(member),
@@ -743,6 +749,8 @@ async fn a_feature_group_name_already_in_use_is_refused_and_the_stored_group_sur
         let emulator = Emulator::new();
         let first = feature_group_body("taken", json!({}));
         emulator.ok("CreateFeatureGroup", &first).await;
+        let mut first = first;
+        first["OnlineStoreConfig"]["StorageType"] = json!("Standard");
 
         let (status, body) = emulator
             .call("CreateFeatureGroup", &feature_group_body("taken", extra))

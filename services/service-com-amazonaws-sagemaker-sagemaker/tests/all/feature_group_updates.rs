@@ -209,6 +209,7 @@ async fn an_update_applies_the_change_it_states_and_describe_reads_it_back() {
             expected: json!({
                 "OnlineStoreConfig": {
                     "EnableOnlineStore": true,
+                    "StorageType": "Standard",
                     "TtlDuration": { "Unit": "Days", "Value": 30 },
                 },
             }),
@@ -228,6 +229,7 @@ async fn an_update_applies_the_change_it_states_and_describe_reads_it_back() {
             expected: json!({
                 "OnlineStoreConfig": {
                     "EnableOnlineStore": true,
+                    "StorageType": "Standard",
                     "TtlDuration": { "Unit": "Weeks", "Value": 2 },
                 },
             }),
@@ -244,7 +246,7 @@ async fn an_update_applies_the_change_it_states_and_describe_reads_it_back() {
                 },
             }),
             update: json!({ "OnlineStoreConfig": { "TtlDuration": {} } }),
-            expected: json!({ "OnlineStoreConfig": { "EnableOnlineStore": true } }),
+            expected: json!({ "OnlineStoreConfig": { "EnableOnlineStore": true, "StorageType": "Standard" } }),
             by_arn: false,
         },
         UpdateCase {

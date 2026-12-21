@@ -560,3 +560,54 @@ async fn service_roles_resolve_their_published_access_documents() {
         assert_eq!(attached_arns(&router, name).await, vec![arn]);
     }
 }
+
+/// Check both the service-role policy and the broader CloudWatch policy.
+/// A correct version number alone must not mask a truncated grant document.
+#[tokio::test]
+async fn grafana_and_general_cloudwatch_readers_resolve_distinct_published_grants() {
+    use crate::user_lifecycle::document_element;
+    let router = router();
+    for (path, version, count) in [
+        ("service-role/AmazonGrafanaCloudWatchAccess", "v1", 5),
+        ("CloudWatchReadOnlyAccess", "v29", 7),
+    ] {
+        let arn = format!("arn:aws:iam::aws:policy/{path}");
+        let (status, body) = call(&router, "GetPolicy", &[("PolicyArn", &arn)]).await;
+        assert_eq!(status, 200, "{body}");
+        assert_eq!(element(&body, "DefaultVersionId"), version);
+        assert_eq!(element(&body, "Arn"), arn);
+        let (status, body) = call(
+            &router,
+            "GetPolicyVersion",
+            &[("PolicyArn", &arn), ("VersionId", version)],
+        )
+        .await;
+        assert_eq!(status, 200, "{body}");
+        let raw = document_element(&body, "Document");
+        let doc: serde_json::Value = serde_json::from_str(&raw).expect("a policy document");
+        let grants = doc["Statement"].as_array().unwrap();
+        assert_eq!(grants.len(), count);
+        assert!(grants.iter().all(|s| s["Effect"] == "Allow"));
+        let has = |action: &str| {
+            grants.iter().any(|grant| {
+                grant["Action"] == action
+                    || grant["Action"]
+                        .as_array()
+                        .is_some_and(|items| items.iter().any(|item| item == action))
+            })
+        };
+        assert!(!has("aps:QueryMetrics"));
+        if path.starts_with("service-role/") {
+            assert!(has("cloudwatch:GetMetricData") && has("logs:GetLogEvents"));
+            assert!(has("ec2:DescribeRegions") && has("oam:ListAttachedLinks"));
+            assert!(has("tag:GetResources") && !has("cloudwatch:Get*"));
+        } else {
+            assert!(has("cloudwatch:Get*") && has("aidevops:ListAgentSpaces"));
+            let sink = grants
+                .iter()
+                .find(|g| g["Sid"] == "OAMReadPermissions")
+                .unwrap();
+            assert_eq!(sink["Resource"], "arn:aws:oam:*:*:sink/*");
+        }
+    }
+}

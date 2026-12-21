@@ -1909,15 +1909,16 @@ pub(crate) const PUBLISHED_POLICIES: &[AwsManagedPolicy] = &[
         is_attachable: true,
         document: None,
     },
+    // https://docs.aws.amazon.com/aws-managed-policy/latest/reference/CloudWatchReadOnlyAccess.html
     AwsManagedPolicy {
         path: "/",
         policy_name: "CloudWatchReadOnlyAccess",
         policy_id: "ANPA3QZJVMWTKLPHR9YN7",
-        default_version_id: "v5",
-        published: "2015-02-06T18:40:41Z",
-        revised: "2023-05-11T20:18:35Z",
+        default_version_id: "v29",
+        published: "2015-02-06T18:40:01Z",
+        revised: "2026-11-24T23:47:07Z",
         is_attachable: true,
-        document: None,
+        document: Some(r#"{"Statement":[{"Action":["application-autoscaling:DescribeScalingPolicies","application-signals:BatchGet*","application-signals:Get*","application-signals:List*","autoscaling:Describe*","cloudtrail:ListChannels","cloudwatch:BatchGet*","cloudwatch:Describe*","cloudwatch:GenerateQuery","cloudwatch:Get*","cloudwatch:List*","cloudwatch:CreateOneTimeDeepLinkCode","cloudwatch:DetectGroupOutliers","cloudwatch:StartMonitoringAssessment","logs:Get*","logs:List*","logs:StartQuery","logs:StopQuery","logs:Describe*","logs:TestMetricFilter","logs:FilterLogEvents","logs:StartLiveTail","logs:StopLiveTail","oam:ListSinks","observabilityadmin:Get*","observabilityadmin:List*","observabilityadmin:TestTelemetryPipeline","observabilityadmin:ValidateTelemetryPipelineConfiguration","sns:Get*","sns:List*","rum:BatchGet*","rum:Get*","rum:List*","synthetics:Describe*","synthetics:Get*","synthetics:List*","xray:BatchGet*","xray:Get*","xray:List*","xray:StartTraceRetrieval","xray:CancelTraceRetrieval"],"Effect":"Allow","Resource":"*","Sid":"CloudWatchReadOnlyAccessPermissions"},{"Action":["oam:ListAttachedLinks"],"Effect":"Allow","Resource":"arn:aws:oam:*:*:sink/*","Sid":"OAMReadPermissions"},{"Action":"iam:GetRole","Effect":"Allow","Resource":"arn:aws:iam::*:role/aws-service-role/application-signals.cloudwatch.amazonaws.com/AWSServiceRoleForCloudWatchApplicationSignals","Sid":"CloudWatchReadOnlyGetRolePermissions"},{"Action":["cloudtrail:GetChannel"],"Effect":"Allow","Resource":"arn:aws:cloudtrail:*:*:channel/aws-service-channel/application-signals/*","Sid":"CloudWatchCloudTrailPermissions"},{"Action":["servicequotas:GetServiceQuota"],"Effect":"Allow","Resource":["arn:aws:servicequotas:*:*:s3/*","arn:aws:servicequotas:*:*:dynamodb/*","arn:aws:servicequotas:*:*:kinesis/*","arn:aws:servicequotas:*:*:sns/*","arn:aws:servicequotas:*:*:bedrock/*","arn:aws:servicequotas:*:*:lambda/*","arn:aws:servicequotas:*:*:fargate/*","arn:aws:servicequotas:*:*:elasticloadbalancing/*","arn:aws:servicequotas:*:*:ec2/*"],"Sid":"CloudWatchServiceQuotaPermissions"},{"Action":["resource-explorer-2:ListIndexes","resource-explorer-2:Search"],"Effect":"Allow","Resource":["arn:aws:resource-explorer-2:*::view/AWSServiceViewForApplicationSignals/service-view","arn:aws:resource-explorer-2:*::view/AWSServiceViewForApplicationSignalsOrgScopeProd/service-view"],"Sid":"CloudWatchResourceExplorerPermissions"},{"Action":["aidevops:ListAgentSpaces"],"Effect":"Allow","Resource":"*","Sid":"CloudWatchDevOpsAgentListPermissions"}],"Version":"2012-10-17"}"#),
     },
     // The two instance-profile policies AWS publishes for EC2 Image Builder: the grant a
     // build instance runs the image pipeline's components under, and the Amazon ECR one a
@@ -4598,15 +4599,16 @@ pub(crate) const PUBLISHED_POLICIES: &[AwsManagedPolicy] = &[
         is_attachable: true,
         document: Some(r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["athena:GetQueryExecution","athena:GetQueryResults","athena:ListWorkGroups","athena:StartQueryExecution","glue:GetDatabase","glue:GetTable","s3:GetObject"],"Resource":"*"}]}"#),
     },
+    // https://docs.aws.amazon.com/aws-managed-policy/latest/reference/AmazonGrafanaCloudWatchAccess.html
     AwsManagedPolicy {
         path: "/service-role/",
         policy_name: "AmazonGrafanaCloudWatchAccess",
         policy_id: "ANPARB3KTQZJMWVPNHLR5",
-        default_version_id: "v2",
-        published: "2021-12-02T18:15:41Z",
-        revised: "2023-02-07T17:48:12Z",
+        default_version_id: "v1",
+        published: "2023-03-24T22:41:53Z",
+        revised: "2023-03-24T22:41:53Z",
         is_attachable: true,
-        document: Some(r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["cloudwatch:DescribeAlarms","cloudwatch:GetMetricData","cloudwatch:ListMetrics","logs:DescribeLogGroups","logs:GetQueryResults","logs:StartQuery","tag:GetResources"],"Resource":"*"}]}"#),
+        document: Some(r#"{"Statement":[{"Action":["cloudwatch:DescribeAlarmsForMetric","cloudwatch:DescribeAlarmHistory","cloudwatch:DescribeAlarms","cloudwatch:ListMetrics","cloudwatch:GetMetricStatistics","cloudwatch:GetMetricData","cloudwatch:GetInsightRuleReport"],"Effect":"Allow","Resource":"*"},{"Action":["logs:DescribeLogGroups","logs:GetLogGroupFields","logs:StartQuery","logs:StopQuery","logs:GetQueryResults","logs:GetLogEvents"],"Effect":"Allow","Resource":"*"},{"Action":["ec2:DescribeTags","ec2:DescribeInstances","ec2:DescribeRegions"],"Effect":"Allow","Resource":"*"},{"Action":"tag:GetResources","Effect":"Allow","Resource":"*"},{"Action":["oam:ListSinks","oam:ListAttachedLinks"],"Effect":"Allow","Resource":"*"}],"Version":"2012-10-17"}"#),
     },
     AwsManagedPolicy {
         path: "/service-role/",

@@ -1189,6 +1189,7 @@ impl ComAmazonawsS3Amazons3State {
                 SystemTime::now(),
                 self.bucket(&target.bucket)
                     .is_some_and(Bucket::object_lock_enabled),
+                access.may_copy_tags(&target.bucket),
             );
             let written = self.put_replica(
                 &target.bucket,
@@ -1372,7 +1373,12 @@ impl ComAmazonawsS3Amazons3State {
             {
                 continue;
             }
-            replication::apply_replicated_metadata(replica, &source_version, locks_objects);
+            replication::apply_replicated_metadata(
+                replica,
+                &source_version,
+                locks_objects,
+                access.may_copy_tags(&destination),
+            );
             reached += 1;
         }
         reached

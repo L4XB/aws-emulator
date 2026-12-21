@@ -930,6 +930,161 @@ async fn a_write_is_replicated_only_where_the_roles_permissions_allow_it() {
     }
 }
 
+/// Cross different source and destination scopes under one rule. The same
+/// request can also lay markers for keys with different replication grants.
+#[tokio::test]
+async fn replication_checks_each_object_key_including_batched_delete_markers() {
+    let emulator = Emulator::new();
+    let case = "object-scoped grants";
+    emulator.create_role(case, &s3_trust()).await;
+    let source = PERMISSION_SOURCE;
+    let destination = PERMISSION_DESTINATION;
+    let grants = serde_json::json!({
+        "Version": "2012-10-17",
+        "Statement": [
+            {"Effect":"Allow", "Action":"s3:GetObjectVersionForReplication",
+             "Resource":[format!("arn:aws:s3:::{source}/orders/*"),
+                         format!("arn:aws:s3:::{source}/source-only")]},
+            {"Effect":"Allow", "Action":"s3:ReplicateObject",
+             "Resource":[format!("arn:aws:s3:::{destination}/orders/*"),
+                         format!("arn:aws:s3:::{destination}/destination-only")]},
+            {"Effect":"Allow", "Action":"s3:ReplicateDelete",
+             "Resource":format!("arn:aws:s3:::{destination}/orders/one")},
+            {"Effect":"Deny", "Action":"s3:ReplicateObject",
+             "Resource":format!("arn:aws:s3:::{destination}/orders/held")}
+        ]
+    });
+    emulator
+        .put_role_policy(case, "replication", &grants.to_string())
+        .await;
+    emulator.versioned_bucket(case, source).await;
+    emulator.versioned_bucket(case, destination).await;
+    let configured = emulator
+        .put_replication(
+            source,
+            &role_arn(),
+            destination,
+            "<DeleteMarkerReplication><Status>Enabled</Status></DeleteMarkerReplication>",
+        )
+        .await;
+    assert_eq!(configured.status, 200, "{}", text(&configured));
+    for (key, copied) in [
+        ("orders/one", true),
+        ("orders/two", true),
+        ("orders/held", false),
+        ("source-only", false),
+        ("destination-only", false),
+        ("orders-old/one", false),
+    ] {
+        let written = emulator.put_object(source, key, key.as_bytes()).await;
+        assert_eq!(written.status, 200, "{key}");
+        let status = settled_replication_status(&emulator, key, case).await;
+        assert_eq!(status, if copied { "COMPLETED" } else { "FAILED" }, "{key}");
+        let replica = emulator.get_object(destination, key).await;
+        assert_eq!(replica.status, if copied { 200 } else { 404 }, "{key}");
+        if copied {
+            assert_eq!(replica.body.as_ref(), key.as_bytes());
+        }
+    }
+    let deleted = emulator.s3(
+        "POST", &format!("/{source}?delete"), &[("content-type","application/xml")],
+        b"<Delete><Object><Key>orders/two</Key></Object><Object><Key>orders/one</Key></Object></Delete>",
+    ).await;
+    assert_eq!(deleted.status, 200, "{}", text(&deleted));
+    for key in ["orders/one", "orders/two"] {
+        let original = emulator.get_object(source, key).await;
+        assert_eq!(
+            original.header("x-amz-delete-marker").as_deref(),
+            Some("true"),
+            "{key}"
+        );
+    }
+    let marked = emulator.get_object(destination, "orders/one").await;
+    assert_eq!(
+        marked.header("x-amz-delete-marker").as_deref(),
+        Some("true")
+    );
+    let retained = emulator.get_object(destination, "orders/two").await;
+    assert_eq!(retained.status, 200);
+    assert_eq!(retained.body.as_ref(), b"orders/two");
+}
+
+/// Tag reads on a version are separate from writes of the object body.
+/// ReplicateObject includes tag writes unless the destination denies them.
+#[tokio::test]
+async fn replication_preserves_bytes_when_only_the_tags_are_withheld() {
+    let emulator = Emulator::new();
+    let case = "object metadata";
+    emulator.create_role(case, &s3_trust()).await;
+    let source = PERMISSION_SOURCE;
+    let destination = PERMISSION_DESTINATION;
+    let grants = serde_json::json!({
+        "Version": "2012-10-17",
+        "Statement": [
+            {"Effect":"Allow", "Action":["s3:GetObjectVersionForReplication","s3:GetObjectVersionAcl"],
+             "Resource":format!("arn:aws:s3:::{source}/*")},
+            {"Effect":"Allow", "Action":"s3:GetObjectVersionTagging",
+             "Resource":format!("arn:aws:s3:::{source}/tagged/*")},
+            {"Effect":"Allow", "Action":"s3:ReplicateObject",
+             "Resource":format!("arn:aws:s3:::{destination}/*")},
+            {"Effect":"Deny", "Action":"s3:ReplicateTags",
+             "Resource":format!("arn:aws:s3:::{destination}/tagged/blocked")}
+        ]
+    });
+    emulator
+        .put_role_policy(case, "replication", &grants.to_string())
+        .await;
+    emulator.versioned_bucket(case, source).await;
+    emulator.versioned_bucket(case, destination).await;
+    assert_eq!(
+        emulator
+            .put_replication(source, &role_arn(), destination, "")
+            .await
+            .status,
+        200
+    );
+    for (key, copied) in [
+        ("tagged/pass", true),
+        ("tagged/blocked", false),
+        ("body-only", false),
+    ] {
+        let path = format!("/{source}/{key}");
+        let read = format!("/{destination}/{key}?tagging");
+        let written = emulator
+            .s3(
+                "PUT",
+                &path,
+                &[("x-amz-tagging", "phase=first")],
+                key.as_bytes(),
+            )
+            .await;
+        assert_eq!(written.status, 200, "{key}");
+        assert_eq!(
+            settled_replication_status(&emulator, key, case).await,
+            "COMPLETED"
+        );
+        let body = emulator.get_object(destination, key).await;
+        assert_eq!(body.body.as_ref(), key.as_bytes());
+        let tags = emulator.s3("GET", &read, &[], b"").await;
+        assert_eq!(tags.status, 200);
+        assert_eq!(
+            text(&tags).contains("<Value>first</Value>"),
+            copied,
+            "{key}"
+        );
+        let changed = emulator.s3("PUT",&format!("{path}?tagging"),&[("content-type","application/xml")],
+            b"<Tagging><TagSet><Tag><Key>phase</Key><Value>second</Value></Tag></TagSet></Tagging>").await;
+        assert_eq!(changed.status, 200, "{}", text(&changed));
+        let tags = emulator.s3("GET", &read, &[], b"").await;
+        assert_eq!(tags.status, 200);
+        assert_eq!(
+            text(&tags).contains("<Value>second</Value>"),
+            copied,
+            "{key}"
+        );
+    }
+}
+
 /// RULE: the role is resolved when a copy is made, not when the configuration is stored — so
 /// `PutBucketReplication` accepts a configuration whatever its role trusts, and
 /// `GetBucketReplication` reports that role back.

@@ -932,7 +932,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> PutObject<Eng> {
         // (`ReplicationConfiguration$Role`), and whether IAM lets it is asked of IAM rather
         // than taken on trust.
         let replication_role =
-            crate::state::replication::role_access(&*self.engine, ctx, &input.bucket).await;
+            crate::state::replication::role_access(&*self.engine, ctx, &input.bucket, &input.key)
+                .await;
 
         // And so is the KEY this write's SSE-KMS encryption is performed under, for the same
         // reason: it is resolved against KMS's own store, and no request may hold this

@@ -95,6 +95,8 @@ pub struct RoleAccess {
     /// The destination buckets the role may not lay a replicated DELETE MARKER in
     /// ([`REPLICATE_DELETE_ACTION`] denied there).
     unmarkable: Vec<String>,
+    /// Destinations for which the source version's tags are not copied.
+    without_tags: Vec<String>,
 }
 
 impl RoleAccess {
@@ -125,6 +127,11 @@ impl RoleAccess {
     #[must_use]
     pub fn may_replicate_object(&self, bucket: &str) -> bool {
         !self.withheld && !self.unwritable.iter().any(|held| held == bucket)
+    }
+
+    /// Tag transfer can fail independently of a successful copy.
+    pub(crate) fn may_copy_tags(&self, bucket: &str) -> bool {
+        self.may_replicate_object(bucket) && !self.without_tags.iter().any(|held| held == bucket)
     }
 
     /// Whether a replicated delete marker may be laid in the destination bucket named
@@ -182,9 +189,34 @@ pub async fn role_access<Eng: ::std::marker::Send + ::std::marker::Sync + 'stati
     engine: &Eng,
     ctx: &smithy_server_runtime::OperationContext<'_>,
     bucket: &str,
+    key: &str,
 ) -> RoleAccess {
+    role_scope(engine, ctx, bucket)
+        .await
+        .for_key(ctx, bucket, key)
+        .await
+}
+
+/// A request shares the role and configured destinations. Its individual
+/// object ARNs can still have different source and destination permissions.
+pub(crate) enum RoleScope {
+    Unrestricted,
+    Withheld,
+    Scoped {
+        role: String,
+        region: String,
+        destinations: Vec<String>,
+        states_permissions: bool,
+    },
+}
+
+pub(crate) async fn role_scope<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
+    engine: &Eng,
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    bucket: &str,
+) -> RoleScope {
     let Some(state) = super::service_state(engine) else {
-        return RoleAccess::unrestricted();
+        return RoleScope::Unrestricted;
     };
     let configured = {
         let store = state.lock();
@@ -207,7 +239,7 @@ pub async fn role_access<Eng: ::std::marker::Send + ::std::marker::Sync + 'stati
     // A bucket carrying no replication configuration replicates nothing, so it names no
     // role to resolve and pays no hop for one.
     let Some((role, destinations)) = configured else {
-        return RoleAccess::unrestricted();
+        return RoleScope::Unrestricted;
     };
     let region = super::request_region(ctx.parts());
     if ::service_common::iam_role::held_role_is_unassumable(
@@ -218,7 +250,7 @@ pub async fn role_access<Eng: ::std::marker::Send + ::std::marker::Sync + 'stati
     )
     .await
     {
-        return RoleAccess::withheld();
+        return RoleScope::Withheld;
     }
     // Whether the role STATES permissions at all, asked once: a role IAM holds no identity
     // policy for says nothing about what it may do — a replication role is routinely
@@ -227,49 +259,98 @@ pub async fn role_access<Eng: ::std::marker::Send + ::std::marker::Sync + 'stati
     // the action.
     let states_permissions =
         ::service_common::iam_role::role_states_permissions(ctx, &region, &role).await;
-    // The SOURCE read every copy begins with: a role that may not read the versions of the
-    // bucket being replicated copies nothing anywhere.
-    if withheld(
-        ctx,
-        &region,
-        &role,
-        GET_OBJECT_VERSION_FOR_REPLICATION_ACTION,
-        &super::object_arn(bucket, "*"),
+    RoleScope::Scoped {
+        role,
+        region,
+        destinations,
         states_permissions,
-    )
-    .await
-    {
-        return RoleAccess::withheld();
     }
-    let mut access = RoleAccess::unrestricted();
-    for destination in destinations {
-        let objects = super::object_arn(&destination, "*");
+}
+
+impl RoleScope {
+    /// Evaluate IAM on the concrete key retained by the replica.
+    pub(crate) async fn for_key(
+        &self,
+        ctx: &smithy_server_runtime::OperationContext<'_>,
+        bucket: &str,
+        key: &str,
+    ) -> RoleAccess {
+        let (region, role, destinations, states_permissions) = match self {
+            Self::Unrestricted => return RoleAccess::unrestricted(),
+            Self::Withheld => return RoleAccess::withheld(),
+            Self::Scoped {
+                region,
+                role,
+                destinations,
+                states_permissions,
+            } => (region, role, destinations, *states_permissions),
+        };
         if withheld(
             ctx,
-            &region,
-            &role,
-            REPLICATE_OBJECT_ACTION,
-            &objects,
+            region,
+            role,
+            GET_OBJECT_VERSION_FOR_REPLICATION_ACTION,
+            &super::object_arn(bucket, key),
             states_permissions,
         )
         .await
         {
-            access.unwritable.push(destination.clone());
+            return RoleAccess::withheld();
         }
-        if withheld(
+        let mut access = RoleAccess::unrestricted();
+        // Rule selection still uses the original tags. Replicating those
+        // tags separately requires the source version's tagging permission.
+        let read_tags = !withheld(
             ctx,
-            &region,
-            &role,
-            REPLICATE_DELETE_ACTION,
-            &objects,
+            region,
+            role,
+            "s3:GetObjectVersionTagging",
+            &super::object_arn(bucket, key),
             states_permissions,
         )
-        .await
-        {
-            access.unmarkable.push(destination);
+        .await;
+        for destination in destinations {
+            let object = super::object_arn(destination, key);
+            if withheld(
+                ctx,
+                region,
+                role,
+                REPLICATE_OBJECT_ACTION,
+                &object,
+                states_permissions,
+            )
+            .await
+            {
+                access.unwritable.push(destination.clone());
+            }
+            // ReplicateObject includes tag writes unless explicitly denied.
+            if !read_tags
+                || ::service_common::iam_role::role_denies_action(
+                    ctx,
+                    region,
+                    role,
+                    "s3:ReplicateTags",
+                    &object,
+                )
+                .await
+            {
+                access.without_tags.push(destination.clone());
+            }
+            if withheld(
+                ctx,
+                region,
+                role,
+                REPLICATE_DELETE_ACTION,
+                &object,
+                states_permissions,
+            )
+            .await
+            {
+                access.unmarkable.push(destination.clone());
+            }
         }
+        access
     }
-    access
 }
 
 /// Whether the role `role_arn` names may not perform `action` on `resource`, under the one
@@ -542,9 +623,11 @@ pub fn replica_of(
     storage_class: Option<&str>,
     at: std::time::SystemTime,
     object_lock_enabled: bool,
+    copy_tags: bool,
 ) -> Object {
     Object {
         replication: Some(ObjectReplication::replica(at)),
+        tags: if copy_tags { source_version.tags.clone() } else { Vec::new() },
         storage_class: storage_class
             .map(str::to_string)
             .unwrap_or_else(|| source_version.storage_class.clone()),
@@ -583,9 +666,12 @@ pub fn apply_replicated_metadata(
     replica: &mut Object,
     source_version: &Object,
     object_lock_enabled: bool,
+    copy_tags: bool,
 ) {
     replica.acl = source_version.acl.clone();
-    replica.tags = source_version.tags.clone();
+    if copy_tags {
+        replica.tags = source_version.tags.clone();
+    }
     replica.retention = object_lock_enabled
         .then(|| source_version.retention.clone())
         .flatten();

@@ -351,7 +351,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // objects" (`ReplicationConfiguration$Role`), and the store work below is
         // synchronous and holds the guard throughout.
         let replication_role =
-            crate::state::replication::role_access(&*self.engine, ctx, &input.bucket).await;
+            crate::state::replication::role_access(&*self.engine, ctx, &input.bucket, &input.key)
+                .await;
         let output = self.store(
             input,
             ctx,

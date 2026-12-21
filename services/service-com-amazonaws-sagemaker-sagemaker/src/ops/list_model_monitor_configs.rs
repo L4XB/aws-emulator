@@ -159,7 +159,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // materialises, so a summary and the configuration's own reader never disagree.
         let released = store.release_due_model_monitor_configs(now);
         let mut settled: Vec<String> = Vec::new();
-        let mut matching: Vec<((i64, u32), String, ModelMonitorConfigSummary)> = Vec::new();
+        let mut matching: Vec<(std::time::SystemTime, String, ModelMonitorConfigSummary)> =
+            Vec::new();
         for ((config_region, _), config) in store.model_monitor_configs.iter_mut() {
             if config_region != &region {
                 continue;
@@ -177,7 +178,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
             let created_at = crate::state::timestamp(config.created_at);
             matching.push((
-                crate::state::timestamp_key(created_at),
+                config.created_at,
                 config.name.clone(),
                 ModelMonitorConfigSummary {
                     model_monitor_config_arn: config.arn.clone(),
@@ -199,15 +200,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             crate::state::record_state_change(Self::NAME, arn, ctx);
         }
 
-        // "SageMaker AI lists the configurations newest first", with the name as the
-        // tie-break, so two configurations created in the same instant keep one stable order
-        // and a `NextToken` resolved against a freshly computed result set lands on the same
-        // boundary.
-        matching.sort_by(|(left_created, left_name, _), (right_created, right_name, _)| {
-            right_created
-                .cmp(left_created)
-                .then_with(|| left_name.cmp(right_name))
-        });
+        newest_first(&mut matching);
 
         let start = match input.next_token.as_deref() {
             None => 0,
@@ -254,5 +247,40 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .collect(),
             next_token,
         })
+    }
+}
+
+/// Sort by the stored instants. The public CreatedAt truncates submillisecond
+/// differences and must not make alphabetic order override a later creation.
+/// Only a genuine tie uses the name, so recomputing a page keeps the same boundary.
+fn newest_first<T>(rows: &mut [(std::time::SystemTime, String, T)]) {
+    rows.sort_by(|(left_time, left_name, _), (right_time, right_name, _)| {
+        right_time
+            .cmp(left_time)
+            .then_with(|| left_name.cmp(right_name))
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::newest_first;
+    use std::time::{Duration, UNIX_EPOCH};
+
+    #[test]
+    fn model_monitor_sort_preserves_submillisecond_creations_and_breaks_exact_ties_by_name() {
+        let start = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        let older = start + Duration::from_micros(20);
+        let newer = start + Duration::from_micros(950);
+        assert_eq!(
+            crate::state::timestamp(older),
+            crate::state::timestamp(newer)
+        );
+        let mut rows = [
+            (older, "a".to_owned(), ()),
+            (newer, "c".to_owned(), ()),
+            (newer, "b".to_owned(), ()),
+        ];
+        newest_first(&mut rows);
+        assert_eq!(rows.map(|(_, name, _)| name), ["b", "c", "a"]);
     }
 }

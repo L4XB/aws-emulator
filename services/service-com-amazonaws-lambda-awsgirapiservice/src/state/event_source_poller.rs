@@ -951,7 +951,7 @@ impl PollerWork {
 #[derive(Debug)]
 struct BatchAttempts {
     /// The sequence number of the FIRST record of the batch, which is the position the shard
-    /// is still at: a batch read from a moved position is a different batch.
+    /// is still at. A partial response moves this head to the first failed record.
     head: String,
     /// How many records that batch was read with, which is how many the attempt that follows is
     /// made with as well ([`PollerWork::batch_limit`]): the attempts are spent on THESE records,
@@ -1477,40 +1477,59 @@ async fn move_batches(
                 checkpointed_through(&sequence_numbers, &admitted.handled(&attempt.processed))
             })
             .flatten();
-        if let Some(sequence_number) = through {
-            checkpoint(
-                state,
-                uuid,
-                run,
-                shard,
-                Some(sequence_number),
-                super::LAST_PROCESSING_RESULT_OK,
-            );
-            // The shard has moved on, so the attempts the batch it was at had are spent on
-            // nothing further, and a split it was being read in is over: the next batch
-            // starts its own count at the mapping's own `BatchSize`.
-            work.moved_on(shard);
-            delivered = true;
-            continue;
-        }
-        // Nothing at the head was processed: the cursor stays where it was, so those records
-        // are read again — until the mapping's `MaximumRetryAttempts` is spent on them — and
-        // the failed attempt is what the mapping last came to. Each shard is read on its own,
-        // so the other shards of the stream are still read on this pass.
-        let detail = attempt.failure.clone().unwrap_or_else(|| {
-            format!(
-                "{} reported the first record of the batch it was handed as one it did not \
-                 process",
-                run.function_arn
-            )
-        });
-        // The batch the attempts are spent on, and whose records are given up on once they
-        // are: the one holding the shard's own next record, which is the batch the position
-        // waits on.
-        let given_up = batches.first().map_or(&[][..], Vec::as_slice);
-        let given_up_sequence_numbers = handing
+        let head_batch = handing
             .first()
             .map_or(&[][..], |(_, invoked)| invoked.as_slice());
+        let mut suffix = 0;
+        if let Some(sequence_number) = through.as_ref() {
+            // A partial response may advance the cursor *within* the invocation.
+            // Only account for a suffix if its first record is the next one on the
+            // shard and this very invocation included it. An unread record, a
+            // second concurrent batch and a service failure have no such claim.
+            let reported = if run.reports_batch_item_failures && attempt.answered.is_some() {
+                sequence_numbers
+                    .windows(2)
+                    .find(|pair| &pair[0] == sequence_number)
+                    .and_then(|pair| head_batch.iter().position(|seq| seq == &pair[1]))
+            } else {
+                None
+            };
+            let Some(first_failed) = reported else {
+                checkpoint(
+                    state,
+                    uuid,
+                    run,
+                    shard,
+                    through,
+                    super::LAST_PROCESSING_RESULT_OK,
+                );
+                work.moved_on(shard);
+                delivered = true;
+                continue;
+            };
+            suffix = first_failed;
+            // Keep the attempts already spent on these same records. The
+            // just-answered invocation is charged once below, even for zero
+            // retries. A newly arrived record must never join this retry.
+            if let Some(previous) = work.attempts.get_mut(shard) {
+                if head_batch.first() == Some(&previous.head) {
+                    previous.head.clone_from(&head_batch[suffix]);
+                }
+            }
+            work.bisected.remove(shard);
+            work.gathering.remove(shard);
+        }
+        // Only the uncommitted part of the attempted batch remains at the
+        // cursor. In particular a committed prefix cannot enter failure metadata.
+        let detail = attempt.failure.clone().unwrap_or_else(|| {
+            format!(
+                "{} reported record {} of the batch it was handed as one it did not process",
+                run.function_arn,
+                suffix + 1
+            )
+        });
+        let given_up = &batches.first().map_or(&[][..], Vec::as_slice)[suffix..];
+        let given_up_sequence_numbers = &head_batch[suffix..];
         // "BisectBatchOnFunctionError – If the function returns an error, split the batch in
         // two before retrying": a mapping that asks for it attempts HALF of the batch its
         // function answered the error for next, and halves again while the half it attempts
@@ -1557,6 +1576,7 @@ async fn move_batches(
             shard,
             &GivenUpBatch {
                 sequence_numbers: given_up_sequence_numbers,
+                processed_through: through.as_deref(),
                 discarded_through: checkpointed_through(&sequence_numbers, &accounted).as_deref(),
                 // An invocation that was not made at all is no attempt at these records
                 // ([`failed_attempt`]).
@@ -1922,9 +1942,12 @@ fn failed_attempt(
         uuid,
         run,
         shard,
-        discarded
-            .then(|| batch.discarded_through.map(str::to_string))
-            .flatten(),
+        if discarded {
+            batch.discarded_through
+        } else {
+            batch.processed_through
+        }
+        .map(str::to_string),
         super::LAST_PROCESSING_RESULT_FUNCTION_CALL_FAILED,
     );
     if discarded {
@@ -1953,6 +1976,8 @@ struct GivenUpBatch<'pass> {
     /// records the pass accounted for reach, and `None` when that is nowhere, which leaves
     /// the position where it was.
     discarded_through: Option<&'pass str>,
+    /// A reported partial failure commits its successful prefix even when retrying.
+    processed_through: Option<&'pass str>,
     /// What the invocation of this batch ANSWERED, and `None` when no invocation was made with
     /// it at all — which is what decides whether this failure is one of the attempts the
     /// mapping allows the batch ([`failed_attempt`]), and what the record of a batch given up

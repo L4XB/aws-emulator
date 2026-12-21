@@ -1173,6 +1173,28 @@ pub(crate) const PUBLISHED_POLICIES: &[AwsManagedPolicy] = &[
         is_attachable: true,
         document: None,
     },
+    // https://docs.aws.amazon.com/aws-managed-policy/latest/reference/AmazonEKSServicePolicy.html
+    AwsManagedPolicy {
+        path: "/",
+        policy_name: "AmazonEKSServicePolicy",
+        policy_id: "ANPAJFCNXU6HPGCIVXYDI",
+        default_version_id: "v7",
+        published: "2018-05-27T21:08:21Z",
+        revised: "2024-10-14T21:12:40Z",
+        is_attachable: true,
+        document: Some(r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["ec2:CreateNetworkInterface","ec2:CreateNetworkInterfacePermission","ec2:DeleteNetworkInterface","ec2:DescribeInstances","ec2:DescribeNetworkInterfaces","ec2:DetachNetworkInterface","ec2:DescribeSecurityGroups","ec2:DescribeSubnets","ec2:DescribeVpcs","ec2:ModifyNetworkInterfaceAttribute","iam:ListAttachedRolePolicies","eks:UpdateClusterVersion","ec2:GetSecurityGroupsForVpc"],"Resource":"*"},{"Effect":"Allow","Action":["ec2:CreateTags","ec2:DeleteTags"],"Resource":["arn:aws:ec2:*:*:vpc/*","arn:aws:ec2:*:*:subnet/*"]},{"Effect":"Allow","Action":["ec2:CreateTags"],"Resource":["arn:aws:ec2:*:*:network-interface/*"],"Condition":{"StringLike":{"aws:RequestTag/Name":"eks-cluster-*"}}},{"Effect":"Allow","Action":"route53:AssociateVPCWithHostedZone","Resource":"*"},{"Effect":"Allow","Action":"logs:CreateLogGroup","Resource":"*"},{"Effect":"Allow","Action":["logs:CreateLogStream","logs:DescribeLogStreams"],"Resource":"arn:aws:logs:*:*:log-group:/aws/eks/*:*"},{"Effect":"Allow","Action":"logs:PutLogEvents","Resource":"arn:aws:logs:*:*:log-group:/aws/eks/*:*:*"},{"Effect":"Allow","Action":"iam:CreateServiceLinkedRole","Resource":"arn:aws:iam::*:role/aws-service-role/eks.amazonaws.com/AWSServiceRoleForAmazonEKS","Condition":{"StringLike":{"iam:AWSServiceName":"eks.amazonaws.com"}}}]}"#),
+    },
+    // https://docs.aws.amazon.com/aws-managed-policy/latest/reference/AmazonEKSVPCResourceController.html
+    AwsManagedPolicy {
+        path: "/",
+        policy_name: "AmazonEKSVPCResourceController",
+        policy_id: "ANPAZKAPJZG4PBOFT2NNA",
+        default_version_id: "v1",
+        published: "2020-08-12T00:55:34Z",
+        revised: "2020-08-12T00:55:34Z",
+        is_attachable: true,
+        document: Some(r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"ec2:CreateNetworkInterfacePermission","Resource":"*","Condition":{"ForAnyValue:StringEquals":{"ec2:ResourceTag/eks:eni:owner":"eks-vpc-resource-controller"}}},{"Effect":"Allow","Action":["ec2:CreateNetworkInterface","ec2:DetachNetworkInterface","ec2:ModifyNetworkInterfaceAttribute","ec2:DeleteNetworkInterface","ec2:AttachNetworkInterface","ec2:UnassignPrivateIpAddresses","ec2:AssignPrivateIpAddresses"],"Resource":"*"}]}"#),
+    },
     // The minimal node grant AWS publishes for a cluster whose compute EKS manages: the
     // cluster read and pod-identity exchange a joining node makes, without the Amazon EC2
     // describes the node policy below carries, which a client attaches to that cluster's node
@@ -4949,3 +4971,31 @@ pub(crate) const PUBLISHED_POLICIES: &[AwsManagedPolicy] = &[
         document: Some(r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["s3:GetBucketAcl","s3:GetBucketLocation","s3:GetObject","s3:ListBucket","s3:PutObject"],"Resource":["arn:aws:s3:::import-to-ec2-*"]},{"Effect":"Allow","Action":["ec2:CancelConversionTask","ec2:CreateTags","ec2:DescribeConversionTasks","ec2:DescribeImages","ec2:DescribeInstances","ec2:DescribeSnapshots","ec2:DescribeTags","ec2:ImportInstance","ec2:ImportVolume"],"Resource":"*"}]}"#),
     },
 ];
+
+// The root policies remain distinct from the service-linked role namespace.
+#[cfg(test)]
+mod eks_cluster_role_tests {
+    use super::*;
+
+    #[test]
+    fn published_eks_cluster_attachments_resolve_only_at_their_declared_path() {
+        for (name, version, statements) in [
+            ("AmazonEKSServicePolicy", "v7", 8),
+            ("AmazonEKSVPCResourceController", "v1", 2),
+        ] {
+            let arn = format!("arn:aws:iam::aws:policy/{name}");
+            let entry = aws_managed_policy(&arn).expect("published EKS policy");
+            assert_eq!(entry.arn(), arn);
+            assert_eq!(entry.default_version_id, version);
+            assert!(entry.is_attachable);
+            assert!(!entry.is_reserved_for_service_linked_role());
+            let document: serde_json::Value =
+                serde_json::from_str(entry.document.expect("published document")).unwrap();
+            assert_eq!(document["Version"], "2012-10-17");
+            assert_eq!(document["Statement"].as_array().unwrap().len(), statements);
+            let misplaced = format!("arn:aws:iam::aws:policy/service-role/{name}");
+            assert!(aws_managed_policy(&misplaced).is_none());
+            assert!(aws_managed_policy(&format!("{arn}Unknown")).is_none());
+        }
+    }
+}

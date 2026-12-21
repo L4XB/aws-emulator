@@ -1105,6 +1105,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // No statement has been logged to a general query log yet, and the continuous
                 // backup starts from the data the migration loaded.
                 general_query_log: crate::state::InstanceLog::default(),
+                slow_query_log: crate::state::InstanceLog::default(),
                 recovery_points: Vec::new(),
                 // And it carries no database activity stream and no audit policy state for
                 // one: the migration creates a new DB instance, for which no

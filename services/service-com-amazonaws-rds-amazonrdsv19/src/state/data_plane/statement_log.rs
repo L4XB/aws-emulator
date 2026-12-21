@@ -121,3 +121,118 @@ pub fn record_general_log(context: &SessionContext, line: String) {
         record.general_query_log.record_engine_line(line);
     }
 }
+
+/// Check the session's effective MySQL FILE settings at the time the query runs.
+/// The duration is measured by the executor, excluding queue and export delays.
+fn exceeds_slow_threshold(output: &str, threshold: &str, elapsed: std::time::Duration) -> bool {
+    if !output
+        .split(',')
+        .any(|v| v.trim().eq_ignore_ascii_case("FILE"))
+        || output
+            .split(',')
+            .any(|v| v.trim().eq_ignore_ascii_case("NONE"))
+    {
+        return false;
+    }
+    threshold.trim().parse::<f64>().is_ok_and(|seconds| {
+        seconds.is_finite() && seconds >= 0.0 && elapsed.as_secs_f64() > seconds
+    })
+}
+
+/// Record a successful MySQL statement in its own local file. The file remains
+/// available even when export is off or no CloudWatch Logs service is registered.
+pub(super) async fn record_slow_query(
+    context: &SessionContext,
+    facts: &SessionFacts,
+    sql: &str,
+    elapsed: std::time::Duration,
+) {
+    use super::log_export::{instance_log_group, mysql_instant};
+    let SessionTarget::DbInstance {
+        region,
+        resource_id,
+    } = &context.target
+    else {
+        return;
+    };
+    if facts.wire != EngineWire::MySql
+        || !facts
+            .setting("slow_query_log")
+            .is_some_and(|v| super::read_only::setting_is_on(v.trim()))
+        || !exceeds_slow_threshold(
+            facts.setting("log_output").as_deref().unwrap_or("TABLE"),
+            facts.setting("long_query_time").as_deref().unwrap_or("10"),
+            elapsed,
+        )
+    {
+        return;
+    }
+    let at = mysql_instant(std::time::SystemTime::now());
+    let prefix = format!(
+        "# Time: {at}  Query_time: {:.6}  Id: {}  ",
+        elapsed.as_secs_f64(),
+        facts.connection_id
+    );
+    let room = crate::state::engine_log::MAX_LOG_LINE_LEN.saturating_sub(prefix.len());
+    let mut line = prefix;
+    line.extend(
+        sql.trim()
+            .chars()
+            .take(room)
+            .map(|c| if c.is_control() { ' ' } else { c }),
+    );
+    let stream = {
+        let mut store = context.state.lock();
+        let Some(instance) = store.instance_by_resource_id_mut(region, resource_id) else {
+            return;
+        };
+        // Cluster log destinations have separate configuration and stream naming.
+        if instance.db_cluster_identifier.is_some() {
+            return;
+        }
+        instance.slow_query_log.record_engine_line(line.clone());
+        if !instance
+            .enabled_cloudwatch_logs_exports
+            .iter()
+            .any(|kind| kind.eq_ignore_ascii_case("slowquery"))
+        {
+            return;
+        }
+        instance.identifier.clone()
+    };
+    let group = instance_log_group(&stream, "slowquery");
+    if !::service_common::cloudwatch_logs::delivered_over(
+        &context.callback,
+        region,
+        &group,
+        &stream,
+        &[line],
+    )
+    .await
+    {
+        ::tracing::debug!(log_group = %group, "slow query log delivery failed");
+    }
+}
+
+#[cfg(test)]
+mod slow_query_tests {
+    use super::exceeds_slow_threshold;
+    use std::time::Duration;
+
+    #[test]
+    fn slow_query_files_require_a_strict_finite_threshold_and_file_output() {
+        let elapsed = Duration::from_micros(250_000);
+        for (output, seconds, expected) in [
+            ("FILE", "0.25", false),
+            ("TABLE, FILE", "0.249999", true),
+            ("TABLE", "0", false),
+            ("NONE,FILE", "0", false),
+            ("file", "0", true),
+            ("FILE", "NaN", false),
+            ("FILE", "-1", false),
+            ("FILE", "invalid", false),
+        ] {
+            assert_eq!(exceeds_slow_threshold(output, seconds, elapsed), expected);
+        }
+    }
+}

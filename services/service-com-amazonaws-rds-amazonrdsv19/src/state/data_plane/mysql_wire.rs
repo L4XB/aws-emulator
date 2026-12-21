@@ -611,7 +611,7 @@ async fn serve_query(
         &statement,
         super::pg_server::timestamptz_text(super::engine_time::now_epoch_seconds()),
     );
-    let answer = {
+    let (answer, elapsed) = {
         // The instance's engine runtime as it is NOW, so a parameter group a caller
         // modifies under a live session is what this statement runs against — and so is the
         // endpoint's write role, which a failover moves.
@@ -628,7 +628,9 @@ async fn serve_query(
         let session = facts.clone();
         let statement = statement.clone();
         tokio::task::spawn_blocking(move || {
-            wire_session::run_statement(&database, &session, &statement, &[])
+            let started = std::time::Instant::now();
+            let result = wire_session::run_statement(&database, &session, &statement, &[]);
+            (result, started.elapsed())
         })
         .await
         .map_err(|error| std::io::Error::other(error.to_string()))?
@@ -669,6 +671,7 @@ async fn serve_query(
     if let Some(line) = super::statement_log::general_log_line(facts, &statement) {
         super::statement_log::record_general_log(context, line);
     }
+    super::statement_log::record_slow_query(context, facts, sql, elapsed).await;
     if let Some((name, value)) = answer.setting_changed.clone() {
         facts.settings.insert(name, value);
     }

@@ -1149,6 +1149,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .clone()
                     .unwrap_or_default(),
                 general_query_log: crate::state::InstanceLog::default(),
+                slow_query_log: crate::state::InstanceLog::default(),
                 // The restored instance's continuous backup is its OWN: it starts from the
                 // data this restore loads, and records a point of its own at each commit.
                 recovery_points: Vec::new(),

@@ -1028,6 +1028,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // The restored instance has written no statement to a general query log, and
                 // its continuous backup starts from the data the restore loaded.
                 general_query_log: crate::state::InstanceLog::default(),
+                slow_query_log: crate::state::InstanceLog::default(),
                 recovery_points: Vec::new(),
                 // And it carries no database activity stream and no audit policy state for
                 // one: a restore creates a new DB instance, for which no

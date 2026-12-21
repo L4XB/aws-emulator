@@ -1168,3 +1168,104 @@ async fn a_statement_is_not_logged_while_the_engine_logs_none() {
         "the engine's own refusal must be a line of its log, got {data:?} for {refusal:?}"
     );
 }
+
+/// Check the file through the same list and download operations as an RDS client.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn mysql_slow_query_file_observes_runtime_and_effective_parameters() {
+    let case = "MySQL slow query file";
+    let router = emulator();
+    let statement = "SELECT SLEEP(0.25) /* monthly close */";
+    for (index, (enabled, output, threshold, expected)) in [
+        ("1", "FILE", "0.1", true),
+        ("0", "FILE", "0.1", false),
+        ("1", "FILE", "5", false),
+        ("1", "TABLE", "0", false),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let name = format!("monthly-close-{index}");
+        expect_ok(
+            case,
+            call(
+                &router,
+                "CreateDBParameterGroup",
+                &params![
+                    "DBParameterGroupName" => &name,
+                    "DBParameterGroupFamily" => "mysql8.4",
+                    "Description" => case,
+                ],
+            )
+            .await,
+        );
+        expect_ok(
+            case,
+            call(
+                &router,
+                "ModifyDBParameterGroup",
+                &params![
+                    "DBParameterGroupName" => &name,
+                    "Parameters.Parameter.1.ParameterName" => "slow_query_log",
+                    "Parameters.Parameter.1.ParameterValue" => enabled,
+                    "Parameters.Parameter.1.ApplyMethod" => "immediate",
+                    "Parameters.Parameter.2.ParameterName" => "long_query_time",
+                    "Parameters.Parameter.2.ParameterValue" => threshold,
+                    "Parameters.Parameter.2.ApplyMethod" => "immediate",
+                    "Parameters.Parameter.3.ParameterName" => "log_output",
+                    "Parameters.Parameter.3.ParameterValue" => output,
+                    "Parameters.Parameter.3.ApplyMethod" => "immediate",
+                ],
+            )
+            .await,
+        );
+        let (address, port) = available_instance(
+            &router,
+            &name,
+            "mysql",
+            &params!["DBParameterGroupName" => &name],
+        )
+        .await;
+        let mut client = crate::db_instance_engine_endpoint::mysql_login(
+            &address,
+            port,
+            Transport::Tls,
+            MASTER_USER,
+            MASTER_PASSWORD,
+            Some(DATABASE),
+        )
+        .await
+        .expect("open the MySQL session");
+        client
+            .query(statement)
+            .await
+            .expect("execute the marked query");
+        let files = expect_ok(
+            case,
+            call(
+                &router,
+                "DescribeDBLogFiles",
+                &params!["DBInstanceIdentifier" => &name],
+            )
+            .await,
+        );
+        let names = crate::db_instances::texts(&files, "LogFileName");
+        let slow = "slowquery/mysql-slowquery.log";
+        assert_eq!(names.iter().any(|file| file == slow), expected, "{name}");
+        assert!(!names.iter().any(|file| file.contains("general")));
+        if expected {
+            let result = expect_ok(
+                case,
+                call(
+                    &router,
+                    "DownloadDBLogFilePortion",
+                    &params!["DBInstanceIdentifier" => &name, "LogFileName" => slow],
+                )
+                .await,
+            );
+            let log = text(&result, "LogFileData");
+            assert!(log.contains("Query_time:"));
+            assert_eq!(log.matches("monthly close").count(), 1);
+            assert!(log.contains("SLEEP(0.25)"));
+        }
+    }
+}

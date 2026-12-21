@@ -944,6 +944,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // of the source's continuous backup: the points a point-in-time restore reads
                 // are the ones recorded against the instance that holds them.
                 general_query_log: crate::state::InstanceLog::default(),
+                slow_query_log: crate::state::InstanceLog::default(),
                 recovery_points: Vec::new(),
                 // A read replica manages NO Secrets Manager secret of its own: this
                 // operation has no `ManageMasterUserPassword` member, so nothing creates a
@@ -1660,6 +1661,7 @@ fn resolve_source_cluster(
         // replica exports what this request names, which the caller's own members set.
         enabled_cloudwatch_logs_exports: Vec::new(),
         general_query_log: crate::state::InstanceLog::default(),
+        slow_query_log: crate::state::InstanceLog::default(),
         recovery_points: Vec::new(),
         // Nor the cluster's activity stream audit policy state: `ModifyActivityStream` sets
         // that on the DB INSTANCE it names, so a replica created here has none.

@@ -461,6 +461,8 @@ pub struct DbInstanceRecord {
     /// ran while `general_log` was on ([`data_plane::statement_log`]). EMPTY for an instance
     /// whose engine has written none, which has no such file at all.
     pub general_query_log: InstanceLog,
+    /// A separate bounded file populated only by qualifying MySQL statements.
+    pub slow_query_log: InstanceLog,
     /// The audit policy state of this instance's database activity stream, for an instance
     /// a `ModifyActivityStream` has set one on — what `ActivityStreamPolicyStatus` reports
     /// ([`ActivityStreamPolicy`]). `None` for an instance whose policy nothing has modified,
@@ -878,7 +880,12 @@ impl DbInstanceRecord {
     /// ([`data_plane::statement_log`]): `DescribeDBLogFiles` lists "the DB log files for the
     /// DB instance", and `DownloadDBLogFilePortion` serves exactly those.
     pub fn log_files(&self) -> Vec<(String, engine_log::LogFileView<'_>)> {
-        engine_log::published_log_files(&self.engine, &self.engine_log, &self.general_query_log)
+        engine_log::published_log_files(
+            &self.engine,
+            &self.engine_log,
+            &self.general_query_log,
+            &self.slow_query_log,
+        )
     }
 
     /// `DBParameterGroupStatus$ParameterApplyStatus` for the group this instance names:
@@ -1759,6 +1766,7 @@ pub(super) fn settled_db_instance_for_tests(identifier: &str) -> DbInstanceRecor
         engine_log: InstanceLog::default(),
         enabled_cloudwatch_logs_exports: Vec::new(),
         general_query_log: InstanceLog::default(),
+        slow_query_log: InstanceLog::default(),
         recovery_points: Vec::new(),
         activity_stream_policy: None,
         activity_stream: None,

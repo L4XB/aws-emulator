@@ -1289,6 +1289,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // No statement has been logged yet, so the instance has no general query log
             // file at all ([`crate::state::engine_log`]).
             general_query_log: crate::state::InstanceLog::default(),
+            slow_query_log: crate::state::InstanceLog::default(),
             // And its continuous backup holds no recovery point yet: the instance's data is
             // what it came up with until a session commits a change to it.
             recovery_points: Vec::new(),

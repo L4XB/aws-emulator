@@ -269,6 +269,7 @@ impl ReplicatedInstanceBackupRecord {
         image.deferred_modification = None;
         image.engine_log = InstanceLog::default();
         image.general_query_log = InstanceLog::default();
+        image.slow_query_log = InstanceLog::default();
         Self {
             image,
             clock: None,

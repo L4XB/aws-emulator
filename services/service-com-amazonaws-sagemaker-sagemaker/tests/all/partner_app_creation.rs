@@ -34,7 +34,7 @@ use serde_json::{json, Value};
 use service_com_amazonaws_sagemaker_sagemaker::state as sm;
 
 use crate::inference_deployment_lifecycle::{
-    epoch_seconds, error_code, f64_field, message, str_field, Emulator, ACCOUNT,
+    error_code, f64_field, message, str_field, Emulator, ACCOUNT,
 };
 
 /// Every member of `PartnerAppType`, from the model
@@ -810,20 +810,46 @@ async fn a_store_at_its_bound_refuses_a_further_create() {
     );
 }
 
+/// The service serializes creation timestamps at whole millisecond precision.
+/// Compare the host bounds at that precision, even for a submillisecond request.
+fn in_creation_window(
+    before: std::time::SystemTime,
+    after: std::time::SystemTime,
+    reported: f64,
+) -> bool {
+    let millis = |at: std::time::SystemTime| {
+        at.duration_since(std::time::UNIX_EPOCH)
+            .expect("an instant after the epoch")
+            .as_millis()
+    };
+    let wire = (reported * 1_000.0).round() as u128;
+    (millis(before)..=millis(after)).contains(&wire)
+}
+
+#[test]
+fn a_submillisecond_create_keeps_only_its_own_wire_tick() {
+    let start = std::time::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+    let before = start + Duration::from_micros(457_015);
+    let after = start + Duration::from_micros(457_456);
+    assert!(in_creation_window(before, after, 1_700_000_000.457));
+    assert!(!in_creation_window(before, after, 1_700_000_000.456));
+    assert!(!in_creation_window(before, after, 1_700_000_000.458));
+}
+
 /// RULE: a created app's `CreationTime` is the instant it was created, which the listing
 /// and the reader report as the same value — a resource has ONE creation instant.
 #[tokio::test]
 async fn the_creation_time_the_reader_and_the_listing_report_is_one_instant() {
     let emulator = Emulator::new();
     subscribe(&emulator, &PARTNER_APP_TYPES);
-    let before = epoch_seconds(std::time::SystemTime::now());
+    let before = std::time::SystemTime::now();
     let created = emulator
         .ok(
             "CreatePartnerApp",
             &create_body("MyPartnerApp1", "lakera-guard", &json!({})),
         )
         .await;
-    let after = epoch_seconds(std::time::SystemTime::now());
+    let after = std::time::SystemTime::now();
     let arn = str_field(&created, "Arn");
 
     let described = emulator
@@ -831,9 +857,9 @@ async fn the_creation_time_the_reader_and_the_listing_report_is_one_instant() {
         .await;
     let reported = f64_field(&described, "CreationTime");
     assert!(
-        reported >= before && reported <= after,
+        in_creation_window(before, after, reported),
         "case the created app: CreationTime must be the instant of the create (between \
-         {before} and {after}), got {reported}"
+         {before:?} and {after:?}), got {reported}"
     );
 
     let page = emulator.ok("ListPartnerApps", &json!({})).await;

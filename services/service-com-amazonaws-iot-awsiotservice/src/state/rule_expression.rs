@@ -19,7 +19,8 @@
 
 use ::serde_json::Value;
 use ::sqlparser::ast::{
-    BinaryOperator, Expr, Function, FunctionArg, FunctionArgExpr, FunctionArguments, UnaryOperator,
+    BinaryOperator, CastKind, DataType, ExactNumberInfo, Expr, Function, FunctionArg,
+    FunctionArgExpr, FunctionArguments, UnaryOperator,
 };
 
 /// The scalar functions of the AWS IoT SQL library this walk computes.
@@ -78,6 +79,23 @@ pub fn evaluate(expression: &Expr, message: Message<'_>, depth: usize) -> Evalua
             attribute(document, &path)
         }
         Expr::Value(value) => literal(&value.value),
+        Expr::Cast {
+            kind: CastKind::Cast,
+            expr,
+            data_type: DataType::Decimal(ExactNumberInfo::None),
+            format: None,
+        } => cast_decimal(evaluate(expr, message, depth)),
+        Expr::Cast {
+            kind: CastKind::Cast,
+            expr,
+            data_type: DataType::Int(None),
+            format: None,
+        } => match cast_decimal(evaluate(expr, message, depth)) {
+            Evaluated::Known(Value::Number(n)) if n.is_f64() => n
+                .as_f64()
+                .map_or(Evaluated::Absent, |v| library::number(v.floor(), true)),
+            other => other,
+        },
         Expr::Function(function) => library_function(function, message, depth),
         Expr::UnaryOp { op, expr } => {
             let inner = evaluate(expr, message, depth);
@@ -225,6 +243,50 @@ fn literal(value: &::sqlparser::ast::Value) -> Evaluated {
     }
 }
 
+/// AWS IoT SQL cast(value AS Decimal). Invalid values are undefined, so the
+/// projection omits their fields. An unsupported inner expression stays undecided.
+/// https://docs.aws.amazon.com/iot/latest/developerguide/iot-sql-functions.html
+fn cast_decimal(value: Evaluated) -> Evaluated {
+    match value {
+        Evaluated::Known(Value::Bool(flag)) => Evaluated::Known(Value::from(u8::from(flag))),
+        Evaluated::Known(Value::Number(ref n)) if n.is_f64() => n
+            .as_f64()
+            .map_or(Evaluated::Absent, |v| library::number(v, true)),
+        Evaluated::Known(Value::Number(_)) | Evaluated::Undecided => value,
+        Evaluated::Known(Value::String(text)) if decimal_syntax(&text) => {
+            // Keep integer text exact beyond the range of consecutive f64 integers.
+            if let Some(n) = text
+                .parse::<i128>()
+                .ok()
+                .and_then(::serde_json::Number::from_i128)
+            {
+                return Evaluated::Known(Value::Number(n));
+            }
+            text.parse::<f64>()
+                .ok()
+                .filter(|v| v.is_finite())
+                .map_or(Evaluated::Absent, |v| library::number(v, true))
+        }
+        _ => Evaluated::Absent,
+    }
+}
+
+/// IoT accepts an optional minus and digits in each of the integral and exponent
+/// parts. Rust's floating-point parser also accepts a leading plus, NaN and .5.
+fn decimal_syntax(text: &str) -> bool {
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    let unsigned = text.strip_prefix('-').unwrap_or(text);
+    let mantissa = match unsigned.split_once(['E', 'e']) {
+        Some((base, exp)) if digits(exp.strip_prefix('-').unwrap_or(exp)) => base,
+        Some(_) => return false,
+        None => unsigned,
+    };
+    match mantissa.split_once('.') {
+        Some((whole, fraction)) => digits(whole) && digits(fraction),
+        None => digits(mantissa),
+    }
+}
+
 /// `left AND right` in SQL's three-valued logic: false wins over unknown, unknown over true.
 fn conjunction(left: &Evaluated, right: &Evaluated) -> Evaluated {
     match (truth(left), truth(right)) {
@@ -272,15 +334,23 @@ fn truth(evaluated: &Evaluated) -> Option<Option<bool>> {
 ///
 /// A comparison in which either side is unknown — an attribute the message does not carry, or
 /// a NULL — is itself unknown ([`Evaluated::Absent`]), SQL's own reading. Two values of the
-/// same JSON type compare by that type; a number and a string compare numerically when the
-/// string spells a number, the implicit conversion the AWS IoT SQL reference gives between
-/// them; anything else is unknown.
+/// same JSON type compare by that type. Ordering may convert a numeric string,
+/// while equality and inequality preserve the distinction between strings and numbers.
+/// https://docs.aws.amazon.com/iot/latest/developerguide/iot-sql-operators.html
 fn compare(left: &Evaluated, right: &Evaluated, op: &BinaryOperator) -> Evaluated {
     let (Evaluated::Known(left), Evaluated::Known(right)) = (left, right) else {
         return undecided_or_unknown(left, right);
     };
     if left.is_null() || right.is_null() {
         return Evaluated::Absent;
+    }
+    if matches!(op, BinaryOperator::Eq | BinaryOperator::NotEq)
+        && matches!(
+            (left, right),
+            (Value::Number(_), Value::String(_)) | (Value::String(_), Value::Number(_))
+        )
+    {
+        return Evaluated::Known(Value::Bool(matches!(op, BinaryOperator::NotEq)));
     }
     let Some(ordering) = ordering(left, right) else {
         return Evaluated::Absent;

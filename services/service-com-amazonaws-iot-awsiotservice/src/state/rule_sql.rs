@@ -430,6 +430,124 @@ mod tests {
     const MESSAGE: &str = r#"{"temperature":20,"humidity":55,"extra":"dropped"}"#;
 
     #[test]
+    fn decimal_guard_routes_only_numeric_measurements() {
+        let rule = "SELECT topic(2) AS station, temperature FROM 'sensors/+/temp' \
+                    WHERE temperature = cast(temperature AS Decimal) AND temperature >= 20";
+        for (input, expected) in [
+            ("20", ::serde_json::json!(20)),
+            ("20.25", ::serde_json::json!(20.25)),
+        ] {
+            let payload = format!(r#"{{"temperature":{input},"extra":7}}"#);
+            let Selected::Message(bytes) = selected(rule, TOPIC, &payload) else {
+                panic!("no projection for {input}");
+            };
+            assert_eq!(
+                ::serde_json::from_slice::<Value>(&bytes).unwrap_or(Value::Null),
+                ::serde_json::json!({"station":"room-1","temperature":expected}),
+            );
+        }
+        for input in ["19.5", r#""20""#, r#""20.25""#, "false", "null", "[]", "{}"] {
+            let payload = format!(r#"{{"temperature":{input}}}"#);
+            assert_eq!(
+                selected(rule, TOPIC, &payload),
+                Selected::NotSelected,
+                "{input}"
+            );
+        }
+    }
+
+    #[test]
+    fn typed_equality_does_not_inherit_the_coercion_of_ordering() {
+        let text = r#"{"temperature":"20"}"#;
+        for (predicate, matches) in [
+            ("temperature = 20", false),
+            ("20 = temperature", false),
+            ("temperature <> 20", true),
+            ("20 <> temperature", true),
+            ("temperature = '20'", true),
+            ("temperature >= 20", true),
+            ("temperature = 20.0", false),
+            ("temperature <> 2.5", true),
+            ("temperature = missing", false),
+            ("temperature <> missing", false),
+        ] {
+            let sql = format!("SELECT * FROM 'sensors/+/temp' WHERE {predicate}");
+            let expected = if matches {
+                Selected::Message(text.as_bytes().to_vec())
+            } else {
+                Selected::NotSelected
+            };
+            assert_eq!(selected(&sql, TOPIC, text), expected, "{predicate}");
+        }
+    }
+
+    #[test]
+    fn integer_cast_rounds_down_after_conversion() {
+        let sql = "SELECT CAST(x AS INT) AS reading FROM 'sensors/+/temp'";
+        for (input, expected) in [
+            ("-1.1", "-2"),
+            ("3.5", "3"),
+            (r#""-4.25""#, "-5"),
+            ("7", "7"),
+        ] {
+            let payload = format!(r#"{{"x":{input}}}"#);
+            let result = format!(r#"{{"reading":{expected}}}"#);
+            assert_eq!(
+                selected(sql, TOPIC, &payload),
+                Selected::Message(result.into_bytes())
+            );
+        }
+    }
+
+    #[test]
+    fn decimal_cast_preserves_number_values_and_omits_undefined_results() {
+        let sql = "SELECT CAST(x AS DECIMAL) AS reading FROM 'sensors/+/temp'";
+        for (value, expected) in [
+            ("true", "1"),
+            ("false", "0"),
+            ("9007199254740993", "9007199254740993"),
+            (r#""9007199254740993""#, "9007199254740993"),
+            (r#""-00.25""#, "-0.25"),
+            (r#""2E-3""#, "0.002"),
+            (r#""3e2""#, "300"),
+            (r#""1e9999""#, ""),
+            (r#""+2""#, ""),
+            (r#""1e+1""#, ""),
+            (r#"" 2""#, ""),
+            (r#""2.""#, ""),
+            (r#""NaN""#, ""),
+            (r#""-.2""#, ""),
+            ("null", ""),
+            ("[]", ""),
+            ("{}", ""),
+        ] {
+            let payload = format!(r#"{{"x":{value}}}"#);
+            let expected = if expected.is_empty() {
+                "{}".to_owned()
+            } else {
+                format!(r#"{{"reading":{expected}}}"#)
+            };
+            assert_eq!(
+                selected(sql, TOPIC, &payload),
+                Selected::Message(expected.into_bytes()),
+                "{value}"
+            );
+        }
+        assert_eq!(
+            selected(sql, TOPIC, "{}"),
+            Selected::Message(b"{}".to_vec())
+        );
+        assert_eq!(
+            selected(
+                "SELECT CAST(x AS DECIMAL(4,1)) AS r FROM 'sensors/+/temp'",
+                TOPIC,
+                r#"{"x":3}"#
+            ),
+            Selected::Undecided
+        );
+    }
+
+    #[test]
     fn a_statement_selects_the_document_it_names_out_of_the_message_and_the_topic() {
         // The rows differ along what the select clause names and what the condition decides:
         // the wildcard alone and beside another item, the `topic()` builtin called with no

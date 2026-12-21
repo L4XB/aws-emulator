@@ -721,3 +721,52 @@ async fn a_standard_queue_rule_delivers_while_the_refused_fifo_queue_stays_empty
         "case {case:?}: the FIFO queue must serve nothing, got {held:?}"
     );
 }
+
+/// A successful Publish alone cannot show whether a predicate selected the message.
+/// Observe the same input on a second queue under a rule without the type guard.
+#[tokio::test]
+async fn a_numeric_guard_excludes_numeric_text_from_the_sqs_action() {
+    let case = "numeric temperature filter";
+    let emulator = emulator();
+    let (typed, typed_arn) = given_queue(&emulator, case, "readings", &json!({})).await;
+    let (all, all_arn) = given_queue(&emulator, case, "unfiltered", &json!({})).await;
+    let role = given_role(&emulator, case, &[typed_arn, all_arn]).await;
+    let filter = "sensors/+/temp";
+    let mut rule = payload(filter, Position::Action, &typed, &role);
+    rule["sql"] = json!(
+        "SELECT topic(2) AS station, temperature FROM 'sensors/+/temp' \
+        WHERE kind = 'sample' AND temperature = CAST(temperature AS DECIMAL) AND temperature >= 20"
+    );
+    emulator.create_rule(case, "readings", &rule).await;
+    emulator
+        .create_rule(
+            case,
+            "receipts",
+            &payload(filter, Position::Action, &all, &role),
+        )
+        .await;
+
+    for (station, kind, value, accepted) in [
+        ("open", "sample", json!(20), true),
+        ("cold", "sample", json!(19.5), false),
+        ("text", "sample", json!("20"), false),
+        ("other", "heartbeat", json!(25), false),
+        ("close", "sample", json!(20.25), true),
+    ] {
+        let topic = format!("sensors/{station}/temp");
+        let body = json!({"kind": kind, "temperature": value, "marker": station}).to_string();
+        emulator.publish(case, &topic, body.as_bytes()).await;
+        assert_eq!(emulator.bodies_once(case, &all, &body).await, vec![body]);
+        let messages = emulator.read_once(case, &typed).await;
+        let documents: Vec<Value> = messages
+            .iter()
+            .map(|s| serde_json::from_str(s).unwrap_or(Value::Null))
+            .collect();
+        let expected = if accepted {
+            vec![json!({"station": station, "temperature": value})]
+        } else {
+            Vec::new()
+        };
+        assert_eq!(documents, expected, "{station}");
+    }
+}

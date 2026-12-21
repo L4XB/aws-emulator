@@ -97,6 +97,9 @@ mod shard_failover;
 #[path = "cluster_lifecycle/snapshot_cluster_status.rs"]
 mod snapshot_cluster_status;
 
+#[path = "cluster_lifecycle/multi_region.rs"]
+mod multi_region;
+
 use serde_json::{json, Value};
 use service_com_amazonaws_memorydb_amazonmemorydb::state::{
     ACCESS_CONTROL_PAGE_SIZE_WINDOW, CLUSTER_PAGE_SIZE_WINDOW,

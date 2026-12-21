@@ -51,6 +51,8 @@ aws-sdk-sns = { version = "1", default-features = false }
 # (`state::restore_execution::perform_restore`). Only the generated client is
 # needed — the emulator supplies the transport.
 aws-sdk-dynamodb = { version = "1", default-features = false }
+# Versioned object capture and fresh restore destinations over the embedded router.
+aws-sdk-s3 = { version = "1", default-features = false }
 # The AWS SDK for CloudFormation, driven over the in-process callback: the restore of a
 # CloudFormation template recovery point creates a CHANGE SET on a stack, which is that
 # service's own `CreateChangeSet` — the one call that undoes nothing and proposes the

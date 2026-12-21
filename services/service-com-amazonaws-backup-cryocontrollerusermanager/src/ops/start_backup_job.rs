@@ -277,8 +277,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     type Error = StartBackupJobError;
 
     const NAME: &'static str = "StartBackupJob";
-    const INPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::START_BACKUP_JOB_INPUT_SCHEMA;
-    const OUTPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::START_BACKUP_JOB_OUTPUT_SCHEMA;
+    const INPUT_SCHEMA: &'static ::aws_smithy_schema::Schema =
+        super::types::START_BACKUP_JOB_INPUT_SCHEMA;
+    const OUTPUT_SCHEMA: &'static ::aws_smithy_schema::Schema =
+        super::types::START_BACKUP_JOB_OUTPUT_SCHEMA;
     const SUCCESS_STATUS: u16 = 200u16;
 
     async fn handle(
@@ -349,13 +351,9 @@ impl<Eng: Send + Sync + 'static> StartBackupJob<Eng> {
         // is owed and no instant exists at which it could settle without one.
         // The call itself is accepted either way: what this decides is only which
         // terminal state the clock owes.
-        let withheld = crate::state::withheld_backup(
-            ctx,
-            &region,
-            &input.iam_role_arn,
-            &input.resource_arn,
-        )
-        .await;
+        let withheld =
+            crate::state::withheld_backup(ctx, &region, &input.iam_role_arn, &input.resource_arn)
+                .await;
         // WHAT THE RECOVERY POINT WILL DESCRIBE, read from the service that owns the
         // resource before anything is stored: the restore metadata of a recovery point
         // is the ORIGINAL CONFIGURATION of the resource the backup captured, so it is
@@ -497,7 +495,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> StartBackupJob<En
                 ..Default::default()
             })
         })?;
-        let now = origin.as_ref().map_or_else(::std::time::SystemTime::now, |run| run.due);
+        let now = origin
+            .as_ref()
+            .map_or_else(::std::time::SystemTime::now, |run| run.due);
 
         // This member asks the job to ALSO copy the backup it takes into a
         // logically air-gapped vault. This emulator's `StartBackupJob` takes one
@@ -581,7 +581,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> StartBackupJob<En
                         message: Some("Backup plan or selection changed before dispatch".into()),
                         ..Default::default()
                     },
-                ).into());
+                )
+                .into());
             }
         } else {
             store.prune_idempotency_tokens(now);
@@ -646,6 +647,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> StartBackupJob<En
         // Decide under the same store lock as the write, after resolving retries.
         // A later governance change must neither revive a refused job nor revoke
         // a point the vault accepted. Keep earlier role/resource failures intact.
+        let withheld = withheld.or_else(|| {
+            captured_contents
+                .s3_error
+                .as_ref()
+                .map(|message| crate::state::BackupFailure {
+                    status_message: message.clone(),
+                    message_category: "S3_BACKUP_FAILED".into(),
+                })
+        });
         let withheld = withheld.or_else(|| {
             vault
                 .lock

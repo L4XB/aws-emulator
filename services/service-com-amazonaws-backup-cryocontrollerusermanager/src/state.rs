@@ -137,6 +137,7 @@ pub use restore_execution::*;
 /// writes, which a restore of that point puts back. Re-exported for the reason given on
 /// `events`.
 mod captured_contents;
+mod s3_snapshot;
 pub use captured_contents::*;
 
 /// The SIZE the service that owns a protected resource meters for it, read for the resource

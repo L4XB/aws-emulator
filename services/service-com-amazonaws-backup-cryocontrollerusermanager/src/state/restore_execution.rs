@@ -116,6 +116,7 @@ pub async fn perform_restore(
     restore: RestoreRequest<'_>,
 ) -> RestoreOutcome {
     match restore.resource_type {
+        Some("S3") => super::s3_snapshot::restore(callback, &restore).await,
         Some(RESOURCE_TYPE_DYNAMODB) => restore_dynamodb_table(callback, &restore).await,
         // An application STACK's template is proposed back to CloudFormation as a CHANGE
         // SET, which is what that service takes a template back as

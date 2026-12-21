@@ -66,6 +66,10 @@ pub struct CapturedContents {
     /// The items of a captured DynamoDB table, in the order the owning service answered
     /// with.
     pub dynamodb_items: Vec<CapturedItem>,
+    /// Complete latest-version inventory. None never denotes a successful empty snapshot.
+    pub(crate) s3: Option<std::sync::Arc<Vec<super::s3_snapshot::Object>>>,
+    /// A mounted source could not be captured completely.
+    pub(crate) s3_error: Option<String>,
     /// The template body of a captured application stack, exactly as CloudFormation holds
     /// it for the stack ([`super::composite_backup`]): the document the nested recovery
     /// point for a stack's template IS a backup of. `None` for every other capture.
@@ -86,6 +90,7 @@ impl CapturedContents {
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.dynamodb_items.is_empty() && self.cloudformation_template.is_none()
+            && self.s3.as_ref().is_none_or(|items| items.is_empty())
     }
 }
 
@@ -106,6 +111,7 @@ pub async fn captured_contents(
     budget: i64,
 ) -> CapturedContents {
     match super::resource_type_of(resource_arn).as_deref() {
+        Some("S3") => super::s3_snapshot::capture(callback, region, resource_arn, budget).await,
         Some(super::RESOURCE_TYPE_DYNAMODB) => {
             captured_dynamodb_items(callback, region, resource_arn, budget).await
         }

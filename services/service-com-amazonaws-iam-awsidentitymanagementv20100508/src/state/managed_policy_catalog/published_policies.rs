@@ -1414,6 +1414,18 @@ pub(crate) const PUBLISHED_POLICIES: &[AwsManagedPolicy] = &[
         is_attachable: true,
         document: None,
     },
+    // https://docs.aws.amazon.com/aws-managed-policy/latest/reference/AmazonPrometheusQueryAccess.html
+    // Emulator-local ID (ANPA + first 17 base32 digits of the ARN's SHA-256).
+    AwsManagedPolicy {
+        path: "/",
+        policy_name: "AmazonPrometheusQueryAccess",
+        policy_id: "ANPAYKGS5VDD6UNVQFMIZ",
+        default_version_id: "v1",
+        published: "2020-12-19T01:02:58Z",
+        revised: "2020-12-19T01:02:58Z",
+        is_attachable: true,
+        document: Some(r#"{"Statement":[{"Action":["aps:GetLabels","aps:GetMetricMetadata","aps:GetSeries","aps:QueryMetrics"],"Effect":"Allow","Resource":"*"}],"Version":"2012-10-17"}"#),
+    },
     AwsManagedPolicy {
         path: "/",
         policy_name: "AmazonRDSFullAccess",
@@ -1595,6 +1607,18 @@ pub(crate) const PUBLISHED_POLICIES: &[AwsManagedPolicy] = &[
         is_attachable: true,
         document: None,
     },
+    // https://docs.aws.amazon.com/aws-managed-policy/latest/reference/AmazonSSMManagedEC2InstanceDefaultPolicy.html
+    // Emulator-local ID (ANPA + first 17 base32 digits of the ARN's SHA-256).
+    AwsManagedPolicy {
+        path: "/",
+        policy_name: "AmazonSSMManagedEC2InstanceDefaultPolicy",
+        policy_id: "ANPAQSHICXBC2IKC7PVJG",
+        default_version_id: "v2",
+        published: "2022-08-30T20:54:27Z",
+        revised: "2024-07-16T18:14:07Z",
+        is_attachable: true,
+        document: Some(r#"{"Statement":[{"Action":["ssm:DescribeAssociation","ssm:GetDeployablePatchSnapshotForInstance","ssm:GetDocument","ssm:DescribeDocument","ssm:GetManifest","ssm:ListAssociations","ssm:ListInstanceAssociations","ssm:PutInventory","ssm:PutComplianceItems","ssm:PutConfigurePackageResult","ssm:UpdateAssociationStatus","ssm:UpdateInstanceAssociationStatus","ssm:UpdateInstanceInformation"],"Effect":"Allow","Resource":"*","Sid":"AllowSSMAgentPermissions"},{"Action":["ssmmessages:CreateControlChannel","ssmmessages:CreateDataChannel","ssmmessages:OpenControlChannel","ssmmessages:OpenDataChannel"],"Effect":"Allow","Resource":"*","Sid":"AllowSSMChannelMessaging"},{"Action":["ec2messages:AcknowledgeMessage","ec2messages:DeleteMessage","ec2messages:FailMessage","ec2messages:GetEndpoint","ec2messages:GetMessages","ec2messages:SendReply"],"Effect":"Allow","Resource":"*","Sid":"AllowSSMLegacyMessaging"}],"Version":"2012-10-17"}"#),
+    },
     // The policy AWS documents for the instance profile of a node that is to be managed
     // by Systems Manager ("Configure instance permissions required for Systems Manager",
     // Systems Manager User Guide): its grants are what let the SSM Agent on an instance
@@ -1659,6 +1683,18 @@ pub(crate) const PUBLISHED_POLICIES: &[AwsManagedPolicy] = &[
         revised: "2025-02-18T17:45:09Z",
         is_attachable: true,
         document: None,
+    },
+    // https://docs.aws.amazon.com/aws-managed-policy/latest/reference/AmazonSageMakerFeatureStoreAccess.html
+    // Emulator-local ID (ANPA + first 17 base32 digits of the ARN's SHA-256).
+    AwsManagedPolicy {
+        path: "/",
+        policy_name: "AmazonSageMakerFeatureStoreAccess",
+        policy_id: "ANPAQTJFR3CMA5QK6II2V",
+        default_version_id: "v3",
+        published: "2020-12-01T16:24:05Z",
+        revised: "2022-12-05T14:19:58Z",
+        is_attachable: true,
+        document: Some(r#"{"Statement":[{"Action":["s3:PutObject","s3:GetBucketAcl","s3:PutObjectAcl"],"Effect":"Allow","Resource":["arn:aws:s3:::*SageMaker*","arn:aws:s3:::*Sagemaker*","arn:aws:s3:::*sagemaker*"]},{"Action":["s3:GetObject"],"Effect":"Allow","Resource":["arn:aws:s3:::*SageMaker*/metadata/*","arn:aws:s3:::*Sagemaker*/metadata/*","arn:aws:s3:::*sagemaker*/metadata/*"]},{"Action":["glue:GetTable","glue:UpdateTable"],"Effect":"Allow","Resource":["arn:aws:glue:*:*:catalog","arn:aws:glue:*:*:database/sagemaker_featurestore","arn:aws:glue:*:*:table/sagemaker_featurestore/*"]}],"Version":"2012-10-17"}"#),
     },
     // The full-access policy AWS publishes for Amazon SageMaker, which a client building a
     // SageMaker execution role attaches to it before it trains, deploys or benchmarks a

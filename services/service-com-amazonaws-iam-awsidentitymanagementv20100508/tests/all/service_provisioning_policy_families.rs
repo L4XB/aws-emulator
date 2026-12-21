@@ -458,3 +458,105 @@ async fn a_name_outside_its_published_arn_is_neither_readable_nor_attachable() {
         "the refusals must leave the role carrying nothing, got {attached:?}"
     );
 }
+
+/// Resolve each default version through the wire and check that attachment
+/// preserves the published path, including the absence of a service-role alias.
+#[tokio::test]
+async fn service_roles_resolve_their_published_access_documents() {
+    use crate::user_lifecycle::document_element;
+    let router = router();
+    for (name, version, actions, resource) in [
+        (
+            "AmazonPrometheusQueryAccess",
+            "v1",
+            &["aps:QueryMetrics", "aps:GetLabels"][..],
+            "*",
+        ),
+        (
+            "AmazonSSMManagedEC2InstanceDefaultPolicy",
+            "v2",
+            &[
+                "ssm:UpdateInstanceInformation",
+                "ssmmessages:OpenDataChannel",
+                "ec2messages:SendReply",
+            ][..],
+            "*",
+        ),
+        (
+            "AmazonSageMakerFeatureStoreAccess",
+            "v3",
+            &["s3:PutObject", "s3:GetObject", "glue:GetTable"][..],
+            "arn:aws:s3:::*sagemaker*/metadata/*",
+        ),
+    ] {
+        let arn = format!("arn:aws:iam::aws:policy/{name}");
+        let wrong = format!("arn:aws:iam::aws:policy/service-role/{name}");
+        let (status, body) = call(&router, "GetPolicy", &[("PolicyArn", &arn)]).await;
+        assert_eq!(status, 200, "{name} {body}");
+        assert_eq!(element(&body, "DefaultVersionId"), version);
+        assert_eq!(element(&body, "Arn"), arn);
+        assert_eq!(element(&body, "IsAttachable"), "true");
+        let (status, body) = call(
+            &router,
+            "GetPolicyVersion",
+            &[("PolicyArn", &arn), ("VersionId", version)],
+        )
+        .await;
+        assert_eq!(status, 200, "{name} {body}");
+        let raw = document_element(&body, "Document");
+        let policy: serde_json::Value =
+            serde_json::from_str(&raw).expect("a readable default version");
+        let statements = policy["Statement"].as_array().unwrap();
+        assert!(statements.iter().all(|s| s["Effect"] == "Allow"));
+        for action in actions {
+            assert!(
+                statements.iter().any(|s| s["Action"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|a| a == *action)),
+                "{name} {action}"
+            );
+        }
+        if name == "AmazonSageMakerFeatureStoreAccess" {
+            let read = statements
+                .iter()
+                .find(|s| {
+                    s["Action"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|a| a == "s3:GetObject")
+                })
+                .unwrap();
+            assert!(read["Resource"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|s| s == resource));
+            assert!(statements.iter().all(|s| s["Resource"]
+                .as_array()
+                .is_some_and(|list| list.iter().all(|r| r != "*"))));
+        } else {
+            assert!(statements.iter().all(|s| s["Resource"] == resource));
+        }
+        create_role(&router, name, ROLE_PATH).await;
+        let (status, body) = call(
+            &router,
+            "AttachRolePolicy",
+            &[("PolicyArn", &wrong), ("RoleName", name)],
+        )
+        .await;
+        assert_eq!(status, 404, "{name} {body}");
+        assert_eq!(error_code(&body), "NoSuchEntity");
+        assert!(attached_arns(&router, name).await.is_empty());
+        let (status, body) = call(
+            &router,
+            "AttachRolePolicy",
+            &[("PolicyArn", &arn), ("RoleName", name)],
+        )
+        .await;
+        assert_eq!(status, 200, "{name} {body}");
+        assert_eq!(attached_arns(&router, name).await, vec![arn]);
+    }
+}

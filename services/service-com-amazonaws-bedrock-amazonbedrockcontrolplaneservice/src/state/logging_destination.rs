@@ -99,8 +99,8 @@ pub fn deliver_invocation_logs_to<Eng: Send + Sync + 'static>(
 /// names receives the records: `loggingConfig.s3Config`, the object destination, and
 /// `loggingConfig.cloudWatchConfig`, the log group the records are put in as log events.
 /// `cloudWatchConfig.largeDataDeliveryS3Config` is neither — it is where a CloudWatch Logs
-/// destination spills a record too large for a log event, which is that destination's
-/// business rather than a place the records are delivered.
+/// destination stores individual oversized bodies. Project it only onto
+/// the log group's delivery settings.
 ///
 /// All three per-datatype switches are projected because the configuration carries all
 /// three; which of them the delivered records are gated on is the inference plane's own
@@ -121,6 +121,13 @@ fn invocation_log_delivery(config: &LoggingConfig) -> Option<runtime_logging::In
             .map(|destination| runtime_logging::LogGroupDestination {
                 log_group: destination.log_group_name.clone(),
                 role_arn: destination.role_arn.clone(),
+                large_data: destination
+                    .large_data_delivery_s3_config
+                    .as_ref()
+                    .map(|config| runtime_logging::ObjectDestination {
+                        bucket: config.bucket_name.clone(),
+                        key_prefix: config.key_prefix.clone(),
+                    }),
             });
     if object_destination.is_none() && log_group_destination.is_none() {
         return None;

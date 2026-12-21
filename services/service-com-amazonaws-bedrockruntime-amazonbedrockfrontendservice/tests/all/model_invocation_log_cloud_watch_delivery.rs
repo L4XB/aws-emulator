@@ -136,7 +136,13 @@ async fn logs(router: &MultiServiceRouter, case: &str, operation: &str, body: &V
 /// logging configuration at it — asserted to be held by CloudWatch Logs, which is
 /// what the control plane resolves before it admits such a destination.
 async fn given_log_group(router: &MultiServiceRouter, case: &str, name: &str) {
-    logs(router, case, "CreateLogGroup", &json!({ "logGroupName": name })).await;
+    logs(
+        router,
+        case,
+        "CreateLogGroup",
+        &json!({ "logGroupName": name }),
+    )
+    .await;
     let listed = logs(
         router,
         case,
@@ -240,6 +246,7 @@ fn given_logging(
                 log_group_destination: log_group.map(|log_group| logging::LogGroupDestination {
                     log_group: log_group.to_string(),
                     role_arn: delivery_role_arn(),
+                    large_data: None,
                 }),
                 text_data_delivery_enabled,
                 image_data_delivery_enabled: false,
@@ -623,7 +630,12 @@ async fn a_destination_naming_a_group_cloudwatch_logs_does_not_hold_creates_none
     let (engine, router) = emulator();
     given_logging(&engine, Some(absent), None, true);
 
-    invoke(&router, &surfaces()[0], "a call whose destination is absent").await;
+    invoke(
+        &router,
+        &surfaces()[0],
+        "a call whose destination is absent",
+    )
+    .await;
 
     let listed = logs(
         &router,
@@ -637,4 +649,69 @@ async fn a_destination_naming_a_group_cloudwatch_logs_does_not_hold_creates_none
         groups.is_empty(),
         "case {case:?}: expected the account to hold no such group, got {listed}"
     );
+}
+
+#[tokio::test]
+async fn large_json_follows_each_destination_without_duplicate_or_dangling_pointers() {
+    use crate::model_invocation_log_delivery::records_of;
+    let case = "large-json";
+    for overflow in [Some("logs"), Some("archive"), None] {
+        let (engine, router) = emulator();
+        given_log_group(&router, case, LOG_GROUP).await;
+        given_bucket(&router, case).await;
+        let target = |prefix: &str| logging::ObjectDestination {
+            bucket: BUCKET.to_string(),
+            key_prefix: Some(prefix.to_string()),
+        };
+        assert!(logging::install(
+            &*engine,
+            Some(logging::InvocationLogDelivery {
+                object_destination: Some(target("archive")),
+                log_group_destination: Some(logging::LogGroupDestination {
+                    log_group: LOG_GROUP.to_string(),
+                    role_arn: delivery_role_arn(),
+                    large_data: overflow.map(target),
+                }),
+                text_data_delivery_enabled: true,
+                ..Default::default()
+            })
+        ));
+        let prompt = "bounded text ".repeat(8600);
+        let body = json!({"messages":[{"role":"user","content":[{"text":prompt}]}],
+                          "inferenceConfig":{"maxTokens":8}});
+        let reply = post_json(&router, &format!("/model/{MODEL}/converse"), &body).await;
+        assert_eq!(reply.status, 200);
+        let event = sole_record(&router, case, LOG_GROUP).await;
+        let keys = delivered_keys(&router, case, "").await;
+        let data: Vec<_> = keys.iter().filter(|k| k.contains("/data/")).collect();
+        let archives: Vec<_> = keys.iter().filter(|k| !k.contains("/data/")).collect();
+        assert_eq!(archives.len(), 1);
+        assert!(archives[0].starts_with("archive/"));
+        let records = records_of(&router, case, archives[0]).await;
+        assert_eq!(records.len(), 1);
+        let archive = &records[0];
+        assert_eq!(event["requestId"], archive["requestId"]);
+        let id = event["requestId"].as_str().unwrap();
+        assert_eq!(data.len(), if overflow == Some("logs") { 2 } else { 1 });
+        for (record, prefix) in [(&event, overflow), (archive, Some("archive"))] {
+            let input = &record["input"];
+            assert!(input.get("inputBodyJson").is_none());
+            if let Some(prefix) = prefix {
+                let key = input["inputBodyS3Path"]
+                    .as_str()
+                    .unwrap()
+                    .strip_prefix(&format!("s3://{BUCKET}/"))
+                    .unwrap();
+                assert!(key.starts_with(&format!("{prefix}/AWSLogs/")));
+                assert!(key.ends_with(&format!("/data/{id}_input.json.gz")));
+                assert!(data.iter().any(|k| k.as_str() == key));
+                assert_eq!(
+                    records_of(&router, case, key).await.as_slice(),
+                    std::slice::from_ref(&body)
+                );
+            } else {
+                assert!(input.get("inputBodyS3Path").is_none());
+            }
+        }
+    }
 }

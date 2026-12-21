@@ -20,6 +20,31 @@
 
 use super::EngineSettings;
 
+/// DMS documents both the SDK spellings and the upper-case CLI spellings.
+/// https://docs.aws.amazon.com/dms/latest/userguide/CHAP_Target.S3.html
+/// Keep the spelling used by the caller so subsequent reads round-trip it.
+/// This check is shared by CreateEndpoint and ModifyEndpoint. All other
+/// S3 members and the separate Redshift encryption enum retain model validation.
+pub(crate) fn check_s3_encryption<E>(
+    settings: Option<&crate::ops::types::S3Settings>,
+    role: Option<&str>,
+) -> Result<(), crate::scaffolded::Scaffolded<E>> {
+    let Some(mode) = settings.and_then(|s| s.encryption_mode.as_deref()) else {
+        return Ok(());
+    };
+    if crate::ops::types::ENCRYPTION_MODE_VALUE_VALUES.contains(&mode)
+        || matches!(mode, "SSE_S3" | "SSE_KMS")
+    {
+        return Ok(());
+    }
+    let message = match role {
+        Some(role) => format!("Invalid value provided for S3Settings {role} field encryptionMode"),
+        None => "Invalid value provided for S3Settings field encryptionMode".to_owned(),
+    };
+    Err(crate::scaffolded::Scaffolded::invalid_parameter_value(message))
+}
+
+
 /// Take each setting `stored` holds that `supplied` does not name.
 ///
 /// Every member listed is one the model makes optional, so "the request did not name it"

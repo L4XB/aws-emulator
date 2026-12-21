@@ -20,6 +20,7 @@ mod connection_test;
 mod dashboard_snapshot_jobs;
 mod dashboards;
 pub(crate) mod lineage;
+pub(crate) mod vpc;
 mod data_source_kind;
 mod external_login;
 mod folder_grants;
@@ -115,6 +116,9 @@ pub struct ComAmazonawsQuicksightQuicksight20180401State {
     /// Analysis and template lineage is scoped by region, account and public asset ID.
     pub(crate) analyses: HashMap<lineage::AssetKey, lineage::SourceAnalysis>,
     pub(crate) templates: HashMap<lineage::AssetKey, lineage::SavedTemplate>,
+    /// Serialize allocation and cleanup without holding the store lock across EC2 calls.
+    pub(crate) connection_mutations: std::sync::Arc<tokio::sync::Mutex<()>>,
+    pub(crate) connections: HashMap<lineage::AssetKey, crate::ops::types::VPCConnection>,
     /// Folders by `(AwsAccountId, FolderId)`.
     ///
     /// Nesting is held on the record as the ancestors' ARNs rather than as a tree of

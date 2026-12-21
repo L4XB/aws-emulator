@@ -57,6 +57,8 @@ pub(super) const CURRENT_DATE: &str = "__athena_current_date";
 /// [`CURRENT_DATE`].
 pub(super) const LOCALTIMESTAMP: &str = "__athena_localtimestamp";
 
+pub(super) const INSTANT_KEY: &str = "__athena_instant_key";
+
 /// `at_timezone(timestamp, zone)`: "the timestamp with time zone value in zone", which is what
 /// the `AT TIME ZONE` form of Athena's grammar names.
 pub(super) const AT_TIMEZONE: &str = "at_timezone";
@@ -144,11 +146,17 @@ pub(super) fn register_trino_calendar(
     connection.create_scalar_function("date_diff", 3, flags, difference)?;
     // `date_trunc(unit, x)`: "x truncated to unit", again a value of x's own type.
     connection.create_scalar_function("date_trunc", 2, flags, truncated)?;
-    // `at_timezone(timestamp, zone)` and `with_timezone(timestamp, zone)`: the same instant
-    // written as the calendar fields `zone` writes it with.
-    for named in [AT_TIMEZONE, "with_timezone"] {
-        connection.create_scalar_function(named, 2, flags, in_zone)?;
-    }
+    connection.create_scalar_function(AT_TIMEZONE, 2, flags, |ctx| in_zone(ctx, false))?;
+    connection.create_scalar_function("with_timezone", 2, flags, |ctx| in_zone(ctx, true))?;
+    connection.create_scalar_function(INSTANT_KEY, 1, flags, |ctx| {
+        let Some(value) = moment(ctx, 0)? else {
+            return Ok(Value::Null);
+        };
+        value
+            .comparison_key()
+            .map(Value::Text)
+            .ok_or_else(|| not_a_moment(INSTANT_KEY))
+    })?;
     // `to_unixtime(timestamp)`: "timestamp as a UNIX timestamp", which is a count of seconds and
     // the fraction of one the value carries.
     connection.create_scalar_function("to_unixtime", 1, flags, |context| {
@@ -466,7 +474,7 @@ fn truncated_to(at: NaiveDateTime, unit: Unit) -> NaiveDateTime {
 ///
 /// A value carrying no zone of its own stands in UTC, the zone every unzoned date/time value in
 /// this engine stands in, so the conversion reads it there and re-states it in the zone named.
-fn in_zone(context: &Context<'_>) -> ::rusqlite::Result<Value> {
+fn in_zone(context: &Context<'_>, attach: bool) -> ::rusqlite::Result<Value> {
     let Some(moment) = moment(context, 0)? else {
         return Ok(Value::Null);
     };
@@ -477,9 +485,20 @@ fn in_zone(context: &Context<'_>) -> ::rusqlite::Result<Value> {
         }
         _ => return Err(refused("a time zone is named by its name or its offset")),
     };
-    let zone = Zone::read(&named).ok_or_else(|| {
-        refused(format!("{INVALID_ARGUMENT}: Time zone not found: {named}"))
-    })?;
+    let zone = Zone::read(&named)
+        .ok_or_else(|| refused(format!("{INVALID_ARGUMENT}: Time zone not found: {named}")))?;
+    if attach {
+        // with_timezone assigns a zone without moving the local calendar fields.
+        if moment.kind != Kind::Timestamp {
+            return Err(not_a_moment("with_timezone"));
+        }
+        let mut local = moment.with_kind(Kind::ZonedTimestamp);
+        local.zone = Some(zone);
+        if local.comparison_key().is_none() {
+            return Err(not_a_moment("with_timezone"));
+        }
+        return Ok(Value::Text(local.rendered(None)));
+    }
     let moved = moment
         .at_zone(zone)
         .ok_or_else(|| not_a_moment(AT_TIMEZONE))?;

@@ -1050,6 +1050,8 @@ pub fn run_over(
     // this engine's numeric affinity for a type it does not have.
     let read_temporal = temporal_casts::as_readings(sql);
     let sql = read_temporal.as_deref().unwrap_or(sql);
+    let compared = temporal_casts::as_instant_comparisons(sql, &source_types);
+    let sql = compared.as_deref().unwrap_or(sql);
     // A cast to a number or a boolean has its argument judged before the cast reads it, so a
     // value that is not a value of that type fails the query as Athena fails it.
     let checked = strict_casts::checked(sql);

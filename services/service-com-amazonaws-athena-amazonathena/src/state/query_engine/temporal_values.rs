@@ -237,6 +237,18 @@ impl Moment {
         format!(".{digits}")
     }
 
+    /// Order by absolute seconds and all twelve fractional digits. Biasing signed
+    /// seconds makes the fixed-width text key sort correctly before 1970 too.
+    pub(super) fn comparison_key(&self) -> Option<String> {
+        let offset = self.zone?.offset_at(self.at)?;
+        let seconds = self.at.and_local_timezone(offset).single()?.timestamp();
+        let biased = i128::from(seconds) - i128::from(i64::MIN);
+        Some(format!(
+            "{biased:020}{}",
+            self.fraction(MAX_FRACTIONAL_DIGITS)
+        ))
+    }
+
     /// The INSTANT this value names, as the count of nanoseconds since the epoch: the calendar
     /// fields read in the zone they were stated in, or in UTC where the value states none —
     /// the zone every unzoned date/time value in this engine stands in.
@@ -368,7 +380,7 @@ impl Zone {
 /// Three forms end a text with a zone: a name after whitespace (`… 01:00 UTC`), an offset
 /// written against the time of day (`…T06:07:08+01:00`), and the `Z` of ISO 8601. The dashes
 /// of the calendar day are no offset sign, so an offset is read only past the time of day.
-fn split_zone(text: &str) -> (&str, Option<Zone>) {
+pub(super) fn split_zone(text: &str) -> (&str, Option<Zone>) {
     let trimmed = text.trim_end();
     if let Some(rest) = trimmed.strip_suffix(['Z', 'z']) {
         if rest.contains(':') {

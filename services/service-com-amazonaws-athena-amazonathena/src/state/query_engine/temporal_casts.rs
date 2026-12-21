@@ -256,6 +256,21 @@ pub(super) fn as_readings(sql: &str) -> Option<String> {
     rewritten.then(|| statement.to_string())
 }
 
+/// Apply typed clock comparisons after literal, syntax and cast rewriting.
+pub(super) fn as_instant_comparisons(
+    sql: &str,
+    types: &super::SourceColumnTypes,
+) -> Option<String> {
+    let mut statements = parse_statements(sql)?;
+    let [statement] = statements.as_mut_slice() else {
+        return None;
+    };
+    parse::replace_expressions(statement, &mut |expr| {
+        super::projection::clock_comparison(expr, types)
+    })
+    .then(|| statement.to_string())
+}
+
 /// The reading that replaces `expression` where it is a cast to a date/time type, and `None`
 /// for every other expression — which is left exactly as it was written.
 ///

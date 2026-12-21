@@ -65,9 +65,9 @@ const FIXED_RESULT_FUNCTIONS: &[(&str, ColumnType)] = &[
     ("ntile", ColumnType::BigInt),
     ("avg", ColumnType::Double),
     // The date/time readings of Athena's own library whose result type their signature fixes:
-    // `from_iso8601_timestamp(string) → timestamp`, `from_iso8601_date(string) → date` and
+    // `from_iso8601_timestamp(string) → timestamp with time zone`, `from_iso8601_date(string) → date` and
     // `date_format(timestamp, format) → varchar`.
-    ("from_iso8601_timestamp", ColumnType::Timestamp),
+    ("from_iso8601_timestamp", ColumnType::ZonedTimestamp),
     ("from_iso8601_date", ColumnType::Date),
     ("date_format", ColumnType::VarChar),
     // `date_parse(string, format) → timestamp` reads the other way, and
@@ -648,6 +648,39 @@ fn exact_decimal_type(function: &Function) -> Option<ColumnType> {
     Some(ColumnType::Decimal {
         precision: whole(precision)?,
         scale: whole(scale)?,
+    })
+}
+
+/// Compare timestamp expressions by instant even when their displayed zones differ.
+/// Leave ordinary text and unzoned comparisons to the usual SQL operators.
+pub(super) fn clock_comparison(expression: &Expr, types: &SourceColumnTypes) -> Option<Expr> {
+    let Expr::BinaryOp { left, op, right } = expression else {
+        return None;
+    };
+    if !matches!(
+        op,
+        BinaryOperator::Eq
+            | BinaryOperator::NotEq
+            | BinaryOperator::Lt
+            | BinaryOperator::LtEq
+            | BinaryOperator::Gt
+            | BinaryOperator::GtEq
+    ) {
+        return None;
+    }
+    let key = |expr: &Expr| {
+        let kind = fixed_type_of(expr, types).or_else(|| declared_column_type(expr, types));
+        (kind == Some(ColumnType::ZonedTimestamp)).then(|| {
+            Box::new(trino_syntax::call(
+                super::trino_calendar::INSTANT_KEY,
+                vec![expr.clone()],
+            ))
+        })
+    };
+    Some(Expr::BinaryOp {
+        left: key(left)?,
+        op: op.clone(),
+        right: key(right)?,
     })
 }
 

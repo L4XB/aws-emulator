@@ -18,9 +18,8 @@
 //!
 //! A value of a date/time type is carried as the CALENDAR TEXT of the instant it names, which
 //! is how every date/time value in this engine is carried ([`super::typed_literals`]) and
-//! what Athena renders such a value as. The ZONE an ISO 8601 text may carry is read and the
-//! value is carried at the calendar fields that text states, because this crate carries no
-//! zone database — the same line the typed literals beside it draw.
+//! what Athena renders such a value as. ISO timestamp readings preserve the source offset.
+//! Their comparison keys use instants, while formatting still sees the stated calendar.
 
 use ::chrono::{Datelike, NaiveDate, NaiveDateTime, NaiveTime, Timelike};
 use ::rusqlite::functions::Context;
@@ -45,7 +44,7 @@ pub(super) const FROM_UNIXTIME: &str = "from_unixtime";
 /// How many digits after the point a timestamp this reading answers carries.
 ///
 /// Source: Trino's own signature for the function, `from_iso8601_timestamp(string) →
-/// timestamp(3)`: a value of that type carries three fractional digits, so the calendar text
+/// timestamp(3) with time zone`: the value carries three fractional digits, so its calendar text
 /// of one carries three whatever the text it was read from wrote.
 const TIMESTAMP_FRACTIONAL_DIGITS: usize = 3;
 
@@ -184,7 +183,23 @@ fn read_iso8601(context: &Context<'_>, read: Read) -> ::rusqlite::Result<Value> 
         ));
     };
     Ok(Value::Text(match read {
-        Read::Timestamp => timestamp_text(instant),
+        Read::Timestamp => {
+            // Validate the offset separately from the wall clock. A missing zone uses
+            // the emulator's UTC session. A signed offset is part of the result.
+            let (_, zone) = super::temporal_values::split_zone(text.trim());
+            let suffix = text
+                .trim()
+                .split_once(['T', 't', ' '])
+                .map(|(_, t)| t.trim());
+            if zone.is_none() && suffix.is_some_and(|t| t.contains(['+', '-'])) {
+                return Err(refused(not_a_value(&text, read)));
+            }
+            let name = match zone {
+                Some(zone) if zone.named() != "+00:00" => zone.named(),
+                _ => "UTC".to_owned(),
+            };
+            format!("{} {name}", timestamp_text(instant))
+        }
         // A date reading answers the calendar DAY the text names, with no time of day at
         // all: a value of that type carries none.
         Read::Date => day_text(instant.date()),
@@ -455,7 +470,10 @@ fn formatted_value(context: &Context<'_>) -> ::rusqlite::Result<Value> {
 /// The instant a CALENDAR TEXT names: the text this engine carries a date/time value as,
 /// which is the ISO 8601 form with the day and the time of day separated by a space.
 fn calendar_instant(text: &str) -> Option<NaiveDateTime> {
-    iso8601_instant(text)
+    super::temporal_values::Kind::ZonedTimestamp
+        .read(text)
+        .map(|moment| moment.at)
+        .or_else(|| iso8601_instant(text))
 }
 
 /// `instant` rendered by `format`, one directive at a time.

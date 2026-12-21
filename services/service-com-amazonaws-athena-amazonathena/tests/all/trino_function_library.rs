@@ -478,8 +478,8 @@ async fn the_date_time_readings_of_athenas_library_answer_over_the_text_they_are
         (
             "the instant an ISO 8601 text names",
             "from_iso8601_timestamp(ts)",
-            "2024-03-05 06:07:08.000",
-            "timestamp",
+            "2024-03-05 06:07:08.000 UTC",
+            "timestamp with time zone",
         ),
         (
             "the calendar day it names",
@@ -608,4 +608,80 @@ async fn the_date_time_readings_of_athenas_library_answer_over_the_text_they_are
         Some(QUERY_STATE_FAILED),
         "case a text that names no instant: the statement must fail, got {refused}"
     );
+}
+
+/// An ISO instant and an attached timestamp may use different offsets or precisions.
+#[tokio::test]
+async fn compare_zoned_clocks_at_the_cutoff() {
+    let router = seeded().await;
+    let answer = read_of(
+        &router, "strict, inclusive and equal cutoffs",
+        &format!("SELECT id, from_iso8601_timestamp(ts) < with_timezone(TIMESTAMP '2024-03-05 06:07:08', 'UTC') AS earlier, \
+            from_iso8601_timestamp(ts) = with_timezone(TIMESTAMP '2024-03-05 06:07:08.000', 'UTC') AS same, \
+            from_iso8601_timestamp(ts) <= with_timezone(TIMESTAMP '2024-03-05 06:07:08', 'UTC') AS allowed, \
+            from_iso8601_timestamp(ts) > with_timezone(TIMESTAMP '2024-03-05 06:07:08.001', 'UTC') AS later \
+            FROM `{DATABASE}`.`{EVENTS_TABLE}` ORDER BY id"),
+    ).await;
+    let expected = [
+        ["1", "false", "true", "true", "false"],
+        ["2", "false", "false", "false", "true"],
+        ["3", "false", "false", "false", "true"],
+        ["4", "false", "false", "false", "true"],
+    ];
+    assert_eq!(
+        answer.rows,
+        expected
+            .map(|r| r.map(|v| Some(v.to_owned())).to_vec())
+            .to_vec()
+    );
+    let other = read_of(
+        &router,
+        "different local dates, same instant",
+        "SELECT from_iso8601_timestamp('2024-03-06T00:00:00+02:00') = \
+         from_iso8601_timestamp('2024-03-05T22:00:00Z') AS equal_offsets, \
+         with_timezone(TIMESTAMP '2024-03-05 17:00:00', 'America/New_York') = \
+         from_iso8601_timestamp('2024-03-05T22:00:00Z') AS local_time, \
+         from_iso8601_timestamp('2024-03-05T21:59:59.999Z') < \
+         from_iso8601_timestamp('2024-03-05T22:00:00Z') AS earlier, \
+         from_iso8601_timestamp(NULL) <= from_iso8601_timestamp('2024-03-05') AS unknown_time, \
+         '2024-03-05T22:00:00Z' = '2024-03-06T00:00:00+02:00' AS raw_text",
+    )
+    .await;
+    assert_eq!(
+        other.rows,
+        vec![vec![
+            Some("true".into()),
+            Some("true".into()),
+            Some("true".into()),
+            None,
+            Some("false".into())
+        ]]
+    );
+}
+
+/// A raw offset is part of an ISO instant. Negative epoch seconds and fractions
+/// on opposite sides of midnight must not be rounded through floating point.
+#[tokio::test]
+async fn compare_offsets_and_subsecond_values_across_the_epoch() {
+    let router = seeded().await;
+    let result = read_of(
+        &router,
+        "fractional seconds around midnight",
+        "SELECT from_iso8601_timestamp('1970-01-01T00:59:59.999+01:00') < \
+         from_iso8601_timestamp('1970-01-01T00:00:00Z') AS before_epoch, \
+         from_iso8601_timestamp('1969-12-31T19:00:00-05:00') >= \
+         from_iso8601_timestamp('1970-01-01T00:00:00.000Z') AS at_epoch, \
+         from_iso8601_timestamp('1970-01-01T00:00:00.001Z') <> \
+         from_iso8601_timestamp('1970-01-01T00:00:00Z') AS different",
+    )
+    .await;
+    assert_eq!(result.rows, vec![vec![Some("true".to_string()); 3]]);
+
+    let (_, refused) = run(
+        &router,
+        "invalid timezone offset",
+        "SELECT from_iso8601_timestamp('1970-01-01T00:00:00+99:99') AS invalid_offset",
+    )
+    .await;
+    assert_eq!(refused["Status"]["State"].as_str(), Some(QUERY_STATE_FAILED));
 }

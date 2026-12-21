@@ -377,8 +377,9 @@ impl Emulator {
         id
     }
 
-    /// [`Self::available_domain`] for a domain at the version that serves the account-pool
-    /// API family ([`with_domain_version_v2`]).
+    /// [`Self::available_domain`] for a domain at the version that serves the V2-only API
+    /// families — the account pools a domain resolves its accounts from and the project
+    /// profiles a project is created from ([`with_domain_version_v2`]).
     pub(crate) async fn available_v2_domain(&self, name: &str) -> String {
         let created = self
             .create_domain(with_domain_version_v2(json!({ "name": name })))

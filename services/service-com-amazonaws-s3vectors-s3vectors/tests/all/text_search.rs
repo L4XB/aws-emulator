@@ -56,6 +56,34 @@ const EVERY_LANGUAGE: [&str; 10] = ["de", "en", "es", "fr", "it", "ja", "ko", "n
 /// `@length` of `MetadataConfiguration$textSearchConfigurations` (max 10).
 const MAX_CONFIGURATIONS: usize = 10;
 
+/// The sentence the service words the refusal of a request naming BOTH halves of the
+/// update with, and the `fieldList` path it names: the empty string, because the fault is
+/// the combination rather than either member. Both written out here rather than taken
+/// from the crate so the suite pins what goes over the wire.
+const BOTH_UPDATES: &str = "add and delete cannot both be specified";
+
+/// See [`BOTH_UPDATES`]: the path of the one `fieldList` entry a refusal about the
+/// request itself names.
+const REQUEST_PATH: &str = "";
+
+/// The sentence the service words the refusal of an `add` naming a metadata key the index
+/// already makes searchable with — "specify no more than one configuration for each
+/// metadata key" — and the dotted member path of the input list it names.
+const ALREADY_CONFIGURED: &str =
+    "A text search configuration already exists for the specified metadataKey";
+
+/// See [`ALREADY_CONFIGURED`].
+const ADD_CONFIGURATIONS_PATH: &str = "add.textSearchConfigurations";
+
+/// The sentence the service words the refusal of a `delete` naming a metadata key the
+/// index does not make searchable with — the other half of the pair
+/// [`ALREADY_CONFIGURED`] states — and the dotted member path of the input list it names.
+const NOT_CONFIGURED: &str =
+    "A text search configuration does not exist for the specified metadataKey";
+
+/// See [`NOT_CONFIGURED`].
+const DELETE_CONFIGURATIONS_PATH: &str = "delete.textSearchConfigurations";
+
 /// How long a case waits for an analyzer's backfill to be due before giving up. Far
 /// longer than the span itself: the test polls for the CONDITION — the status the index
 /// reports — so a slow or loaded host only means more polls.
@@ -282,8 +310,9 @@ async fn every_modelled_language_is_accepted_and_reported() {
 }
 
 /// A delete stops making the keys it names searchable and leaves every other
-/// configuration alone; a delete of a key the index does not make searchable leaves the
-/// index as it was.
+/// configuration alone; a delete naming a key the index does not make searchable
+/// identifies no configuration to delete, so it is refused and the index is left as it
+/// was.
 #[tokio::test]
 async fn a_delete_removes_only_the_keys_it_names() {
     let router = fixture().await;
@@ -297,34 +326,74 @@ async fn a_delete_removes_only_the_keys_it_names() {
     )
     .await;
 
-    // (case, the keys the delete names, the keys the index must report afterwards)
-    let rows: Vec<(&str, Value, Vec<&str>)> = vec![
+    // (case, the keys the delete names, the status it answers, the keys the index must
+    //  report afterwards)
+    let rows: Vec<(&str, Value, u16, Vec<&str>)> = vec![
         (
             "a key the index makes searchable",
             json!([{ "metadataKey": "summary" }]),
+            200,
             vec!["author", TITLE],
         ),
         (
-            "a key the index does not make searchable",
+            "the same key again, which the index no longer makes searchable",
             json!([{ "metadataKey": "summary" }]),
+            400,
             vec!["author", TITLE],
         ),
         (
-            "two keys at once",
+            "a key the index never made searchable",
+            json!([{ "metadataKey": "never-configured" }]),
+            400,
+            vec!["author", TITLE],
+        ),
+        (
+            "one searchable key beside one the index does not carry",
+            json!([{ "metadataKey": TITLE }, { "metadataKey": "summary" }]),
+            400,
+            vec!["author", TITLE],
+        ),
+        (
+            "two keys at once, both searchable",
             json!([{ "metadataKey": TITLE }, { "metadataKey": "author" }]),
+            200,
             Vec::new(),
         ),
     ];
 
-    for (case, keys, remaining) in rows {
+    for (case, keys, expected, remaining) in rows {
         let mut request = index_selector();
         request["delete"] = json!({ "textSearchConfigurations": keys });
-        let body = ok(&router, "UpdateMetadataConfiguration", &request).await;
+        let (status, body) = call(&router, "UpdateMetadataConfiguration", &request).await;
         assert_eq!(
-            body["indexArn"].as_str().unwrap_or_default(),
-            expected_index_arn(BUCKET, INDEX),
-            "case {case:?}: the update must answer the index's own stored ARN"
+            status, expected,
+            "case {case:?}: expected HTTP {expected}, got {status} {body}"
         );
+        if expected == 200 {
+            assert_eq!(
+                body["indexArn"].as_str().unwrap_or_default(),
+                expected_index_arn(BUCKET, INDEX),
+                "case {case:?}: the update must answer the index's own stored ARN"
+            );
+        } else {
+            assert_eq!(
+                (
+                    error_code(&body).as_str(),
+                    message_of(&body).as_str(),
+                    field_list(&body).as_slice()
+                ),
+                (
+                    "ValidationException",
+                    NOT_CONFIGURED,
+                    [(
+                        DELETE_CONFIGURATIONS_PATH.to_string(),
+                        NOT_CONFIGURED.to_string()
+                    )]
+                    .as_slice()
+                ),
+                "case {case:?}: expected the modelled refusal naming the delete list, got {body}"
+            );
+        }
         let mut reported: Vec<String> = reported_configurations(&router, &index_selector())
             .await
             .into_iter()
@@ -337,7 +406,7 @@ async fn a_delete_removes_only_the_keys_it_names() {
                 .iter()
                 .map(|key| (*key).to_string())
                 .collect::<Vec<String>>(),
-            "case {case:?}: only the keys the delete named may be gone"
+            "case {case:?}: only the keys an accepted delete named may be gone"
         );
     }
 }
@@ -655,7 +724,7 @@ async fn a_request_outside_the_rules_is_refused() {
             index_selector(),
             400,
             "ValidationException",
-            Vec::new(),
+            vec![REQUEST_PATH],
         ),
         (
             "an update naming both add and delete",
@@ -668,7 +737,7 @@ async fn a_request_outside_the_rules_is_refused() {
             }),
             400,
             "ValidationException",
-            Vec::new(),
+            vec![REQUEST_PATH],
         ),
         (
             "an update of an index this bucket does not hold",
@@ -909,8 +978,9 @@ async fn an_update_is_refused_outside_the_index_state_it_needs() {
         "the bound's worth of configurations must be accepted"
     );
 
-    // One more key crosses the bound; re-adding a key the index already carries does
-    // not, because a key carries one configuration.
+    // One more key crosses the bound, and so does re-adding a key the index already
+    // carries: a key carries at most one configuration, and one it already has is not
+    // re-configurable through `add`.
     let mut request = enhanced.clone();
     request["add"] = json!({ "textSearchConfigurations": [{ "metadataKey": "one-too-many" }] });
     let (status, body) = call(&router, "UpdateMetadataConfiguration", &request).await;
@@ -919,10 +989,35 @@ async fn an_update_is_refused_outside_the_index_state_it_needs() {
         (400, "ValidationException"),
         "a configuration past the bound must be refused, got {status} {body}"
     );
+    assert_eq!(
+        field_list(&body)
+            .into_iter()
+            .map(|(path, _)| path)
+            .collect::<Vec<String>>(),
+        vec![ADD_CONFIGURATIONS_PATH.to_string()],
+        "the refusal must name the input list it is about, got {body}"
+    );
     let mut request = enhanced.clone();
     request["add"] =
         json!({ "textSearchConfigurations": [{ "metadataKey": "key-0", "language": "es" }] });
-    ok(&router, "UpdateMetadataConfiguration", &request).await;
+    let (status, body) = call(&router, "UpdateMetadataConfiguration", &request).await;
+    assert_eq!(
+        (
+            status,
+            error_code(&body).as_str(),
+            message_of(&body).as_str()
+        ),
+        (400, "ValidationException", ALREADY_CONFIGURED),
+        "re-adding a key the index already carries must be refused, got {status} {body}"
+    );
+    assert_eq!(
+        field_list(&body),
+        vec![(
+            ADD_CONFIGURATIONS_PATH.to_string(),
+            ALREADY_CONFIGURED.to_string()
+        )],
+        "the refusal must name the input list it is about, got {body}"
+    );
     let languages: Vec<Option<String>> = reported_configurations(&router, &enhanced)
         .await
         .into_iter()
@@ -931,7 +1026,390 @@ async fn an_update_is_refused_outside_the_index_state_it_needs() {
         .collect();
     assert_eq!(
         languages,
-        vec![Some("es".to_string())],
-        "re-adding a key must replace its one configuration"
+        vec![None],
+        "a refused add must leave the stored configuration as it was"
+    );
+}
+
+/// An `add` naming a metadata key the index already makes full-text searchable is
+/// refused — "specify no more than one configuration for each metadata key" — whatever
+/// else the request names, and the configuration it named keeps the language and the
+/// analyzer status it already had: a refused add rebuilds nothing.
+///
+/// The rows differ along what the add carries beside the duplicate: how many keys, where
+/// the duplicate sits in the list, whether it restates the stored language or names a
+/// different one, and whether it also names keys the index does not carry.
+#[tokio::test]
+async fn an_add_naming_a_key_the_index_already_carries_is_refused() {
+    let router = fixture().await;
+    add(&router, &json!([{ "metadataKey": TITLE, "language": "en" }])).await;
+    // The analyzer the first add asked for finishes backfilling, so the status a refused
+    // add must not disturb is the serving one.
+    await_active(&router, "the stored configuration", &index_selector()).await;
+
+    // (case, the configurations the add names)
+    let rows: Vec<(&str, Value)> = vec![
+        (
+            "the stored key with the language it already has",
+            json!([{ "metadataKey": TITLE, "language": "en" }]),
+        ),
+        (
+            "the stored key with a different language",
+            json!([{ "metadataKey": TITLE, "language": "fr" }]),
+        ),
+        (
+            "the stored key with no language at all",
+            json!([{ "metadataKey": TITLE }]),
+        ),
+        (
+            "the stored key first, beside a key the index does not carry",
+            json!([{ "metadataKey": TITLE }, { "metadataKey": "summary" }]),
+        ),
+        (
+            "the stored key last, beside two keys the index does not carry",
+            json!([
+                { "metadataKey": "summary" },
+                { "metadataKey": "author", "language": "pt" },
+                { "metadataKey": TITLE, "language": "de" },
+            ]),
+        ),
+        (
+            "one key the index does not carry, named twice in the same request",
+            json!([
+                { "metadataKey": "summary", "language": "en" },
+                { "metadataKey": "summary" },
+            ]),
+        ),
+        (
+            "a key named twice beside one the index does not carry",
+            json!([
+                { "metadataKey": "author" },
+                { "metadataKey": "summary" },
+                { "metadataKey": "author", "language": "fr" },
+            ]),
+        ),
+    ];
+
+    for (case, configurations) in rows {
+        let mut request = index_selector();
+        request["add"] = json!({ "textSearchConfigurations": configurations });
+        let (status, body) = call(&router, "UpdateMetadataConfiguration", &request).await;
+        assert_eq!(
+            (
+                status,
+                error_code(&body).as_str(),
+                message_of(&body).as_str()
+            ),
+            (400, "ValidationException", ALREADY_CONFIGURED),
+            "case {case:?}: expected the modelled refusal, got {status} {body}"
+        );
+        assert_eq!(
+            field_list(&body),
+            vec![(
+                ADD_CONFIGURATIONS_PATH.to_string(),
+                ALREADY_CONFIGURED.to_string()
+            )],
+            "case {case:?}: the refusal must name the input list it is about, got {body}"
+        );
+        // Nothing the refused request named was written, and the configuration it
+        // duplicated still serves queries with the language it was given.
+        assert_eq!(
+            reported_configurations(&router, &index_selector()).await,
+            vec![(
+                TITLE.to_string(),
+                Some("en".to_string()),
+                Some(ACTIVE.to_string())
+            )],
+            "case {case:?}: a refused add must leave the index exactly as it was"
+        );
+    }
+
+    // The rule is about what the index CARRIES: once the key is deleted, the same add is
+    // accepted and the key is searchable again.
+    let mut request = index_selector();
+    request["delete"] = json!({ "textSearchConfigurations": [{ "metadataKey": TITLE }] });
+    ok(&router, "UpdateMetadataConfiguration", &request).await;
+    add(&router, &json!([{ "metadataKey": TITLE, "language": "fr" }])).await;
+    assert_eq!(
+        reported_configurations(&router, &index_selector())
+            .await
+            .into_iter()
+            .map(|(key, language, _)| (key, language))
+            .collect::<Vec<(String, Option<String>)>>(),
+        vec![(TITLE.to_string(), Some("fr".to_string()))],
+        "a key the index no longer carries must be addable again"
+    );
+
+    // The same rule on the CREATE path, which declares the same list: an index cannot be
+    // created naming one metadata key twice either, and nothing is left behind.
+    let created = crate::vector_lifecycle::router();
+    ok(
+        &created,
+        "CreateVectorBucket",
+        &json!({ "vectorBucketName": BUCKET }),
+    )
+    .await;
+    let create = json!({
+        "vectorBucketName": BUCKET,
+        "indexName": "idx-duplicate",
+        "dataType": "float32",
+        "dimension": 1,
+        "distanceMetric": "euclidean",
+        "metadataConfiguration": {
+            "textSearchConfigurations": [
+                { "metadataKey": TITLE, "language": "en" },
+                { "metadataKey": TITLE },
+            ],
+        },
+    });
+    let (status, body) = call(&created, "CreateIndex", &create).await;
+    assert_eq!(
+        (
+            status,
+            error_code(&body).as_str(),
+            message_of(&body).as_str()
+        ),
+        (400, "ValidationException", ALREADY_CONFIGURED),
+        "a create naming one key twice must be refused, got {status} {body}"
+    );
+    assert_eq!(
+        field_list(&body),
+        vec![(
+            "metadataConfiguration.textSearchConfigurations".to_string(),
+            ALREADY_CONFIGURED.to_string()
+        )],
+        "the refusal must name the input list it is about, got {body}"
+    );
+    let (status, body) = call(
+        &created,
+        "GetIndex",
+        &json!({ "vectorBucketName": BUCKET, "indexName": "idx-duplicate" }),
+    )
+    .await;
+    assert_eq!(
+        (status, error_code(&body).as_str()),
+        (404, "NotFoundException"),
+        "a refused create must leave no index behind, got {status} {body}"
+    );
+}
+
+/// "Specify either add or delete, but not both": each half of that rule is refused as the
+/// modelled `ValidationException` about the REQUEST — one `fieldList` entry whose path is
+/// the empty string, because the fault is which members were named together rather than
+/// anything wrong with one of them — and neither request changes the index.
+#[tokio::test]
+async fn an_update_must_name_exactly_one_of_add_and_delete() {
+    let router = fixture().await;
+    add(&router, &json!([{ "metadataKey": TITLE, "language": "en" }])).await;
+
+    let both = json!({ "textSearchConfigurations": [{ "metadataKey": "summary" }] });
+    let delete = json!({ "textSearchConfigurations": [{ "metadataKey": TITLE }] });
+    // (case, the request, the sentence it must answer)
+    let rows: Vec<(&str, Value, Option<&str>)> = vec![
+        (
+            "both halves named",
+            {
+                let mut request = index_selector();
+                request["add"] = both.clone();
+                request["delete"] = delete.clone();
+                request
+            },
+            Some(BOTH_UPDATES),
+        ),
+        (
+            "both halves named, the add carrying no configuration at all",
+            {
+                let mut request = index_selector();
+                request["add"] = json!({ "textSearchConfigurations": [] });
+                request["delete"] = delete;
+                request
+            },
+            Some(BOTH_UPDATES),
+        ),
+        // The other half of the rule: a request naming neither says nothing to update.
+        // AWS publishes no sentence for it, so what is pinned is the rule the sentence
+        // states — both members named, one of them required — and the refusal's shape.
+        ("neither half named", index_selector(), None),
+    ];
+
+    for (case, request, sentence) in rows {
+        let (status, body) = call(&router, "UpdateMetadataConfiguration", &request).await;
+        assert_eq!(
+            (status, error_code(&body).as_str()),
+            (400, "ValidationException"),
+            "case {case:?}: expected the modelled refusal, got {status} {body}"
+        );
+        let message = message_of(&body);
+        match sentence {
+            Some(sentence) => assert_eq!(
+                message, sentence,
+                "case {case:?}: expected the refusal's sentence, got {body}"
+            ),
+            None => assert!(
+                message != BOTH_UPDATES
+                    && message.contains("add")
+                    && message.contains("delete"),
+                "case {case:?}: a refusal must state the rule in its own words, naming both \
+                 input members, got {body}"
+            ),
+        }
+        assert_eq!(
+            field_list(&body),
+            vec![(REQUEST_PATH.to_string(), message)],
+            "case {case:?}: the refusal must name the request itself in fieldList, got {body}"
+        );
+        assert_eq!(
+            reported_configurations(&router, &index_selector())
+                .await
+                .into_iter()
+                .map(|(key, _, _)| key)
+                .collect::<Vec<String>>(),
+            vec![TITLE.to_string()],
+            "case {case:?}: a refused update must leave the index alone"
+        );
+    }
+}
+
+/// Whenever an index reports a metadata configuration, BOTH of that structure's members
+/// are on the wire: each is declared `@default []`
+/// (`smithy_query(query="shape",shape="MetadataConfiguration")`), so the one the index
+/// declares nothing for is reported as the empty list rather than omitted — a client
+/// reading either list finds a list. An index declaring neither kind of key reports no
+/// configuration at all, which is the member the model leaves optional.
+///
+/// The rows differ along which of the two kinds of keys the index was given, and by which
+/// path they were written: on the create, and by a later update.
+#[tokio::test]
+async fn every_reported_metadata_configuration_carries_both_defaulted_lists() {
+    // (case, the index's name, its metadataConfiguration at create, the keys a later add
+    //  makes searchable, the two lists GetIndex must report)
+    type ConfigurationRow = (
+        &'static str,
+        &'static str,
+        Option<Value>,
+        Option<Value>,
+        Value,
+        Value,
+    );
+    let rows: Vec<ConfigurationRow> = vec![
+        (
+            "searchable keys added by an update, no non-filterable keys",
+            "idx-searchable",
+            None,
+            Some(json!([{ "metadataKey": TITLE, "language": "en" }])),
+            json!([]),
+            json!([TITLE]),
+        ),
+        (
+            "non-filterable keys declared at create, nothing searchable",
+            "idx-nonfilterable",
+            Some(json!({ "nonFilterableMetadataKeys": ["note", "source"] })),
+            None,
+            json!(["note", "source"]),
+            json!([]),
+        ),
+        (
+            "both kinds declared at create",
+            "idx-both",
+            Some(json!({
+                "nonFilterableMetadataKeys": ["note"],
+                "textSearchConfigurations": [{ "metadataKey": TITLE }],
+            })),
+            None,
+            json!(["note"]),
+            json!([TITLE]),
+        ),
+        (
+            "an empty non-filterable list at create",
+            "idx-empty",
+            Some(json!({ "nonFilterableMetadataKeys": [] })),
+            None,
+            json!([]),
+            json!([]),
+        ),
+        (
+            "non-filterable keys at create and searchable keys by a later update",
+            "idx-grown",
+            Some(json!({ "nonFilterableMetadataKeys": ["note"] })),
+            Some(json!([{ "metadataKey": TITLE }])),
+            json!(["note"]),
+            json!([TITLE]),
+        ),
+    ];
+
+    let router = router();
+    ok(
+        &router,
+        "CreateVectorBucket",
+        &json!({ "vectorBucketName": BUCKET }),
+    )
+    .await;
+
+    for (case, index, configuration, added, non_filterable, searchable) in rows {
+        let mut create = json!({
+            "vectorBucketName": BUCKET,
+            "indexName": index,
+            "dataType": "float32",
+            "dimension": 1,
+            "distanceMetric": "euclidean",
+        });
+        if let Some(configuration) = configuration {
+            create["metadataConfiguration"] = configuration;
+        }
+        ok(&router, "CreateIndex", &create).await;
+        let selector = json!({ "vectorBucketName": BUCKET, "indexName": index });
+        if let Some(added) = added {
+            let mut request = selector.clone();
+            request["add"] = json!({ "textSearchConfigurations": added });
+            ok(&router, "UpdateMetadataConfiguration", &request).await;
+        }
+
+        let reported = ok(&router, "GetIndex", &selector).await["index"]
+            ["metadataConfiguration"]
+            .clone();
+        assert_eq!(
+            reported["nonFilterableMetadataKeys"], non_filterable,
+            "case {case:?}: the non-filterable keys must be reported as the modelled \
+             list, got {reported}"
+        );
+        assert_eq!(
+            reported["textSearchConfigurations"]
+                .as_array()
+                .map(|configurations| configurations
+                    .iter()
+                    .map(|configuration| configuration["metadataKey"].clone())
+                    .collect::<Vec<Value>>())
+                .map(Value::Array)
+                .unwrap_or(Value::Null),
+            searchable,
+            "case {case:?}: the searchable keys must be reported as the modelled list, \
+             got {reported}"
+        );
+    }
+
+    // An index declaring neither kind of key reports no configuration structure at all:
+    // `Index$metadataConfiguration` is neither required nor defaulted.
+    ok(
+        &router,
+        "CreateIndex",
+        &json!({
+            "vectorBucketName": BUCKET,
+            "indexName": "idx-plain",
+            "dataType": "float32",
+            "dimension": 1,
+            "distanceMetric": "euclidean",
+        }),
+    )
+    .await;
+    let plain = ok(
+        &router,
+        "GetIndex",
+        &json!({ "vectorBucketName": BUCKET, "indexName": "idx-plain" }),
+    )
+    .await;
+    assert_eq!(
+        plain["index"].get("metadataConfiguration"),
+        None,
+        "an index declaring neither kind of key must report no configuration, got {plain}"
     );
 }

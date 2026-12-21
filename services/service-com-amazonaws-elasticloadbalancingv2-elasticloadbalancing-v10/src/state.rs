@@ -931,21 +931,6 @@ pub struct HealthCheckConfig {
     pub port: Option<String>,
     pub path: Option<String>,
     pub interval_seconds: i32,
-    /// Whether the CADENCE above is one a caller asked for, rather than the documented
-    /// default the create settled it at.
-    ///
-    /// Read where this emulator's own clock spaces the checks of a registration
-    /// ([`target_health::health_check_interval`]): a cadence a request named is the one a
-    /// client asked to observe, while a defaulted one is a span nobody asked for. It
-    /// changes nothing a read reports — `HealthCheckIntervalSeconds` answers
-    /// [`Self::interval_seconds`] either way.
-    ///
-    /// NOT derivable from [`Self::interval_seconds`], and deliberately so: a group a caller
-    /// wrote the documented default ONTO carries the same number as one that was never
-    /// written, and the difference between them is which of the two asked for that cadence.
-    /// So this is a fact about the REQUESTS this group has taken, which only the writes that
-    /// take them can set.
-    pub interval_configured: bool,
     pub timeout_seconds: i32,
     pub healthy_threshold: i32,
     pub unhealthy_threshold: i32,
@@ -956,10 +941,7 @@ impl HealthCheckConfig {
     /// The health-check settings a READ of the target group reports — every member
     /// `DescribeTargetGroups` answers for its check, and nothing else.
     ///
-    /// What two creates are compared BY ([`TargetGroupRecord::has_settings_of`]): the
-    /// bookkeeping beside them ([`Self::interval_configured`]) is a fact about the requests
-    /// the group has taken rather than a setting it reports, so it is left out here and the
-    /// comparison cannot turn on it.
+    /// What two creates are compared BY ([`TargetGroupRecord::has_settings_of`]).
     pub fn reported_settings(&self) -> ReportedHealthCheck<'_> {
         (
             self.enabled,
@@ -3420,14 +3402,13 @@ impl TargetGroupRecord {
     /// member out at the very value the first create defaulted it to therefore asks for the
     /// same target group, and gets it.
     ///
-    /// Two things a target group holds are deliberately NOT part of that comparison:
-    ///
-    /// * its TAGS, which are no part of its configuration — `AddTags` and `RemoveTags` own
-    ///   them, `DescribeTags` reports them, and no read of the group itself answers them, so
-    ///   a group tagged after it was created is still the group an identical create asks for;
-    /// * whether the health-check CADENCE is one a caller asked for
-    ///   ([`HealthCheckConfig::interval_configured`]), which is a fact about the requests the
-    ///   group has taken rather than a setting it reports.
+    /// Two things a target group holds are deliberately NOT part of that comparison: its
+    /// TAGS, which are no part of its configuration — `AddTags` and `RemoveTags` own them,
+    /// `DescribeTags` reports them, and no read of the group itself answers them, so a group
+    /// tagged after it was created is still the group an identical create asks for; and the
+    /// SCHEDULE its registrations' checks are made on, which is this emulator's own span
+    /// rather than a setting the group reports
+    /// ([`target_health::health_check_interval`]).
     pub fn has_settings_of(&self, other: &TargetGroupRecord) -> bool {
         self.protocol == other.protocol
             && self.protocol_version == other.protocol_version

@@ -21,7 +21,10 @@
 //!   port or under a path prefix is allowed as written; a value stating no endpoint is
 //!   refused 400 and the stored allowlist is left alone.
 //! * **Quick create's members patch the resources quick create minted**: "The value
-//!   provided updates the integration URI and integration type" (`UpdateApi$Target`).
+//!   provided updates the integration URI and integration type" (`UpdateApi$Target`) — the
+//!   method and the payload format the new type implies move with it — while the key of the
+//!   route quick create minted is not a thing this operation changes
+//!   (`crate::quick_create_route_key_is_fixed`).
 //!
 //! The rows span what each rule generalises over: the member's type (string, boolean,
 //! structure), how many members one patch names (none, one, several), the api's
@@ -547,23 +550,34 @@ async fn a_quick_create_target_patch_moves_the_managed_integration() {
 
     // "For HTTP integrations, specify a fully qualified URL. For Lambda integrations,
     // specify a function ARN. The type of the integration will be HTTP_PROXY or
-    // AWS_PROXY, respectively" (`UpdateApi$Target`) — both forms, in both directions.
+    // AWS_PROXY, respectively" (`UpdateApi$Target`) — both forms, in both directions. The
+    // method and the payload format move WITH the type: a Lambda proxy is invoked through
+    // Lambda's own Invoke action, which is served for `POST` alone, and carries the later of
+    // the two payload formats, while an HTTP upstream is reached through the catch-all route
+    // and so forwards every method (`crate::quick_create_integration_shape`).
     let rows = [
         (
             "a URL replacing a function ARN",
             "arn:aws:lambda:eu-west-1:000000000000:function:handler",
             "https://example.com/upstream",
             "HTTP_PROXY",
+            "ANY",
+            "1.0",
         ),
         (
             "a function ARN replacing a URL",
             "https://example.com/upstream",
             "arn:aws:lambda:eu-west-1:000000000000:function:handler",
             "AWS_PROXY",
+            "POST",
+            "2.0",
         ),
     ];
 
-    for (index, (case, created_target, patched_target, expect_type)) in rows.into_iter().enumerate()
+    for (
+        index,
+        (case, created_target, patched_target, expect_type, expect_method, expect_payload),
+    ) in rows.into_iter().enumerate()
     {
         let mut request = http_api(&format!("quick-create-patch-{index}"));
         request["target"] = json!(created_target);
@@ -574,8 +588,7 @@ async fn a_quick_create_target_patch_moves_the_managed_integration() {
             &api_id,
             &json!({
                 "target": patched_target,
-                "credentialsArn": "arn:aws:iam::000000000000:role/apigw",
-                "routeKey": "ANY /moved"
+                "credentialsArn": "arn:aws:iam::000000000000:role/apigw"
             }),
         )
         .await;
@@ -609,9 +622,18 @@ async fn a_quick_create_target_patch_moves_the_managed_integration() {
             "case {case:?}: the managed integration must carry the patched Target, got {listed}"
         );
         assert_eq!(
-            as_str(&integrations[0], "integrationType"),
-            expect_type,
-            "case {case:?}: the managed integration's type must follow the Target's form, got {listed}"
+            (
+                as_str(&integrations[0], "integrationType"),
+                as_str(&integrations[0], "integrationMethod"),
+                as_str(&integrations[0], "payloadFormatVersion")
+            ),
+            (
+                expect_type.to_string(),
+                expect_method.to_string(),
+                expect_payload.to_string()
+            ),
+            "case {case:?}: the managed integration's type, method and payload format must \
+             follow the Target's form, got {listed}"
         );
         assert_eq!(
             as_str(&integrations[0], "credentialsArn"),
@@ -619,7 +641,9 @@ async fn a_quick_create_target_patch_moves_the_managed_integration() {
             "case {case:?}: the patched CredentialsArn must reach the managed integration, got {listed}"
         );
 
-        // And the quick-create route carries the patched key.
+        // And the quick-create route is left exactly as quick create minted it: the key of a
+        // route API Gateway manages is not a thing `UpdateApi` changes
+        // (`crate::quick_create_route_key_is_fixed`).
         let (status, routes) = call(&emulator, "GET", &format!("/v2/apis/{api_id}/routes"), None).await;
         assert_eq!(
             status, 200,
@@ -633,8 +657,9 @@ async fn a_quick_create_target_patch_moves_the_managed_integration() {
         );
         assert_eq!(
             as_str(&items[0], "routeKey"),
-            "ANY /moved",
-            "case {case:?}: the managed route must carry the patched RouteKey, got {routes}"
+            "$default",
+            "case {case:?}: the managed route must keep the key quick create minted it \
+             under, got {routes}"
         );
     }
 }

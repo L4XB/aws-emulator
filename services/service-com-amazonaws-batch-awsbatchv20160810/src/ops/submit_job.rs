@@ -276,12 +276,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .and_then(|properties| properties.size);
             // `SubmitJob$arrayProperties`: "The array size can be between 2 and 10,000."
             // The member targets a plain `Integer`, so the documented bound is applied
-            // here, before anything is stored.
-            if array_size
-                .is_some_and(|size| !(batch::MIN_ARRAY_SIZE..=batch::MAX_ARRAY_SIZE).contains(&size))
-            {
+            // here, before anything is stored — and each END of the range is stated in its
+            // own sentence ([`batch::array_size_refusal`]), so a caller below the minimum
+            // and one above the maximum can tell which bound they broke.
+            if let Some(detail) = array_size.and_then(batch::array_size_refusal) {
                 return Err(SubmitJobErrorModeled::ClientException(
-                    batch::client_exception_enveloped(batch::array_size_refusal()),
+                    batch::client_exception_enveloped(detail),
                 )
                 .into());
             }
@@ -379,6 +379,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     batch::job_queue_not_enabled_message(&queue_arn),
                 ))
                 .into());
+            }
+
+            // THE QUEUE MUST BE ABLE TO PLACE THE JOB: `platformCapabilities` is "the
+            // platform capability required by the job definition", and what a queue can place
+            // is decided by the compute environments it orders
+            // ([`batch::compute_environment_capability`]), so a definition asking for a
+            // capability none of them places names a job that could never be placed at all.
+            // It is refused here — naming that capability
+            // ([`batch::queue_cannot_run_capability_message`]) — whatever STATE those
+            // environments are in, since the mismatch is about what they are, not about what
+            // they are currently doing, and no job is created.
+            let capabilities =
+                batch::declared_platform_capabilities(definition.platform_capabilities.as_deref());
+            if let Some(detail) = state.queue_capability_refusal(queue, &capabilities) {
+                return Err(
+                    SubmitJobErrorModeled::ClientException(batch::client_exception(detail)).into(),
+                );
             }
 
             // `ConsumableResourceRequirement$consumableResource` is "the name or ARN of the

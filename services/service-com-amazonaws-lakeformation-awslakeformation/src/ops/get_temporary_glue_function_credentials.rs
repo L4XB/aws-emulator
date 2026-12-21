@@ -5,7 +5,7 @@
 //! Vends the temporary credentials that reach the artifacts of one user-defined function,
 //! to a caller that holds `EXECUTE` on that function.
 //!
-//! Three questions, in this order, each answered from state rather than assumed:
+//! Four questions, in this order, each answered from state rather than assumed:
 //!
 //! 1. does the `UserDefinedFunctionArn` name a user-defined function at all
 //!    (`crate::state::read_user_defined_function_arn`)? If not, the modelled
@@ -13,7 +13,13 @@
 //! 2. does the Data Catalog hold the database that contains it
 //!    (`crate::state::missing_grant_entity`, which reads GLUE's own store)? If not, the
 //!    modelled `EntityNotFoundException`;
-//! 3. does the caller hold `EXECUTE` there — "to use this operation, you must have the
+//! 3. does Lake Formation GOVERN that function — "you can grant permissions only on
+//!    functions whose `GovernanceMode` is `LAKE_FORMATION`"
+//!    (`crate::state::governs_function`)? If not, the modelled `InvalidInputException`
+//!    naming the function: a function IAM alone governs is not one this service hands
+//!    credentials out for, which is a different answer from holding too little permission on
+//!    one it does;
+//! 4. does the caller hold `EXECUTE` there — "to use this operation, you must have the
 //!    EXECUTE permission on the function" — in its own name, through a group, or as an
 //!    administrator of the catalog
 //!    (`crate::state::holds_function_permission`)? If not, the modelled
@@ -230,6 +236,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 ctx.credential_store(),
                 now,
             );
+            // "You can grant permissions only on functions whose `GovernanceMode` is
+            // `LAKE_FORMATION`": a function Lake Formation does not govern is one IAM alone
+            // decides access to, so there is no permission of this service's to weigh and
+            // the refusal says so rather than reporting too little permission.
+            if !crate::state::governs_function(&store, &function) {
+                return Err(invalid(crate::state::not_a_governed_function(
+                    &function.name,
+                )));
+            }
             // "To use this operation, you must have the EXECUTE permission on the
             // function."
             if !crate::state::holds_function_permission(

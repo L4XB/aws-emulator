@@ -8,6 +8,12 @@
 //! from the request, the name must be free, and the create answers with the name it
 //! stored. `GetWorkflow` reads the record back.
 //!
+//! `MaxConcurrentRuns` is the ceiling on the runs of the workflow that may be in flight at
+//! once, so a create asking for a ceiling below one run
+//! ([`crate::state::MIN_WORKFLOW_MAX_CONCURRENT_RUNS`]) describes a workflow nothing could
+//! ever start and is refused with the operation's modelled `InvalidInputException`, with no
+//! workflow registered.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -171,9 +177,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
-        // `Name` is `@required` and its length and pattern are refused at the boundary,
-        // and the model constrains nothing else this create carries — so the only checks
-        // left are the two the STORE answers.
+        // `Name` is `@required` and its length and pattern are refused at the boundary, and
+        // the model constrains the number of concurrent runs not at all — so the CEILING the
+        // create asks for is judged here, before the store is read: a ceiling below one run
+        // admits no run of the workflow at all
+        // ([`crate::state::MIN_WORKFLOW_MAX_CONCURRENT_RUNS`]), so such a create registers
+        // nothing rather than storing a workflow nothing could ever start.
+        if let Some(message) =
+            crate::state::workflow_max_concurrent_runs_defect(input.max_concurrent_runs)
+        {
+            return Err(CreateWorkflowErrorModeled::InvalidInputException(
+                InvalidInputException {
+                    message: Some(message),
+                    from_federation_source: None,
+                },
+            )
+            .into());
+        }
+
+        // Past that, the only checks left are the two the STORE answers.
         let mut store = state.lock();
         // "The name to be assigned to the workflow. It should be unique within your
         // account": a create for a name already taken is refused rather than overwriting

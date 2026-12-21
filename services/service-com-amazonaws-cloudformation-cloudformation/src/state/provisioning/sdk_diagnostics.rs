@@ -435,6 +435,23 @@ pub(super) const SDK_SERVICE_NAMES: &[(&str, &str, SdkDiagnostic)] = &[
     // InvalidRequest)`). Every type this emulator provisions over this signing name is that
     // service's ([`provisioning::cognito_user_pool`] and the user-pool group arm beside it).
     ("cognito-idp", "CognitoIdentityProvider", SdkDiagnostic::Attempts),
+    // Amazon DataZone's SDK names it `DataZone` — that model's own `sdkId` (`DataZone`,
+    // `smithy_query(query="service_info")` on that service's model), which is also the middle
+    // segment of the type names of its resources, so the name is neither its signing name
+    // (`datazone`) nor that name initial-capped. The shape is the ATTEMPT-counting one, as the
+    // recorded `ResourceStatusReason` of an `AWS::DataZone::ProjectProfile` declared against a
+    // domain whose version does not serve that API family carries it (in the behavioral corpus
+    // `simparity-behavioral-aws-v1`, check `cloudformation__datazone.deploy-datazone-project-\
+    // profile-v1-domain-rejected-v2-round-trips`, whose reason reads `Resource handler
+    // returned message: "<the service's sentence> (Service: DataZone, Status Code: 400, Request
+    // ID: …) (SDK Attempt Count: …)" (RequestToken: …, HandlerErrorCode: InvalidRequest)`).
+    // Every type this emulator provisions over this signing name is that service's
+    // ([`crate::state::provisioner::datazone_resources`]).
+    (
+        crate::state::provisioner::datazone_resources::DATAZONE_SIGNING_NAME,
+        "DataZone",
+        SdkDiagnostic::Attempts,
+    ),
     // Amazon Data Lifecycle Manager's SDK names it `Dlm` — that model's own `sdkId` (`DLM`) with
     // only the initial capitalised, exactly as Amazon RDS's and Amazon EC2's below are — and
     // words the ATTEMPT-counting shape, as the recorded `ResourceStatusReason` of an

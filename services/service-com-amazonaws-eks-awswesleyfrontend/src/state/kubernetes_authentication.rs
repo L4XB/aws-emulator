@@ -409,7 +409,12 @@ pub async fn token_verdict(
     match token_service_verdict(&presented.presigned_request, cluster_name, callback).await {
         Some(true) => TokenVerdict::Verified,
         Some(false) => TokenVerdict::Refused,
-        None => TokenVerdict::Unverified,
+        // NOTHING answered for the token at all — no service of this emulator claimed the
+        // request it carries, or the answer says nothing about the credential — while this
+        // emulator DOES verify signatures (it holds credentials to verify against). A
+        // credential nothing could establish authenticates nobody here: the request is
+        // refused rather than served on a verdict that was never taken.
+        None => TokenVerdict::Refused,
     }
 }
 

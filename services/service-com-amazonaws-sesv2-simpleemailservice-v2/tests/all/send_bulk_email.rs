@@ -24,8 +24,10 @@
 //!   over any header of the same name specified in Template", and one the template does
 //!   not define "will simply be added to the email as specified in BulkEmailEntry".
 //! * A failure of the ENTRY is reported as that entry's `BulkEmailStatus`, with no
-//!   `MessageId`, and the other entries are still sent; a failure of the REQUEST — its
-//!   template, its sender, its configuration set, the account's switches — refuses the
+//!   `MessageId`, and the other entries are still sent — which is what the sending switch of
+//!   the configuration set a call names stops too
+//!   (`tests/all/bulk_entry_result_slots.rs`); a failure of the REQUEST — its
+//!   template, its sender, the account's switches — refuses the
 //!   whole call and sends nothing.
 //!
 //! Where the published email event carries what these cases assert on, the cross-service
@@ -229,26 +231,6 @@ impl Ses {
             "POST",
             "/v2/email/identities",
             Some(json!({"EmailIdentity": identity})),
-        )
-        .await
-    }
-
-    /// `CreateConfigurationSet`.
-    async fn create_configuration_set(&self, name: &str) -> Reply {
-        self.call(
-            "POST",
-            "/v2/email/configuration-sets",
-            Some(json!({"ConfigurationSetName": name})),
-        )
-        .await
-    }
-
-    /// `PutConfigurationSetSendingOptions`.
-    async fn set_configuration_set_sending(&self, name: &str, enabled: bool) -> Reply {
-        self.call(
-            "PUT",
-            &format!("/v2/email/configuration-sets/{name}/sending"),
-            Some(json!({"SendingEnabled": enabled})),
         )
         .await
     }
@@ -496,8 +478,6 @@ enum Gate {
     TemplateMissing,
     /// The request names a configuration set nothing created.
     ConfigurationSetMissing,
-    /// The request names a configuration set whose own sending switch is off.
-    ConfigurationSetSendingOff,
     /// The account's sending switch is off.
     AccountSendingOff,
     /// The sender is an address no identity authorises.
@@ -537,12 +517,6 @@ async fn a_failure_of_the_request_refuses_the_whole_send() {
             404,
             "NotFoundException",
             "Configuration set <no-such-set> does not exist.".to_string(),
-        ),
-        (
-            Gate::ConfigurationSetSendingOff,
-            400,
-            "SendingPausedException",
-            "Sending is paused for configuration set paused-set".to_string(),
         ),
         (
             Gate::AccountSendingOff,
@@ -602,21 +576,6 @@ async fn a_failure_of_the_request_refuses_the_whole_send() {
             }
             Gate::ConfigurationSetMissing => {
                 body["ConfigurationSetName"] = json!("no-such-set");
-            }
-            Gate::ConfigurationSetSendingOff => {
-                let created = ses.create_configuration_set("paused-set").await;
-                assert_eq!(
-                    created.status, 200,
-                    "case {gate:?}: expected the set to be created, got {} {:?}",
-                    created.status, created.body
-                );
-                let paused = ses.set_configuration_set_sending("paused-set", false).await;
-                assert_eq!(
-                    paused.status, 200,
-                    "case {gate:?}: expected the set's sending to be switched off, got {} {:?}",
-                    paused.status, paused.body
-                );
-                body["ConfigurationSetName"] = json!("paused-set");
             }
             Gate::AccountSendingOff => {
                 let paused = ses.set_account_sending(false).await;
@@ -980,7 +939,10 @@ async fn an_entry_that_names_no_message_is_the_only_one_that_fails() {
                 }},
             }),
             "INVALID_PARAMETER",
-            "Template rendering data is invalid",
+            // What ONE ENTRY's own replacement values are refused with is the sentence a
+            // per-entry result slot states, which is not the one a refused REQUEST carries
+            // (`tests/all/bulk_entry_result_slots.rs`).
+            "The template data is invalid",
         ),
         (
             "replacement data that is no JSON at all",
@@ -991,7 +953,7 @@ async fn an_entry_that_names_no_message_is_the_only_one_that_fails() {
                 }},
             }),
             "INVALID_PARAMETER",
-            "Template rendering data is invalid",
+            "The template data is invalid",
         ),
     ];
 

@@ -94,9 +94,11 @@ pub fn describe_parameters_page_size(max_results: Option<i32>) -> Result<usize, 
 /// (`GetParametersByPath`'s `Path` doc), so a path that carries no leading separator
 /// names no hierarchy; and a path is a parameter-name PREFIX, so every level of it is
 /// spelled with the characters a name may carry ([`is_name_char`]) — which is also the
-/// spaces rule, since no whitespace is one of them. A path breaking either is refused
-/// with [`PARAMETER_NAME_REQUIREMENTS`], the paragraph the service states those
-/// requirements in.
+/// spaces rule, since no whitespace is one of them — and every level of it HAS a name in
+/// it, the way a stored name's levels do ([`super::name_rejection`]), so a path carrying
+/// two separators in a row names a level with nothing in it and is no path at all. A path
+/// breaking any of those is refused with [`PARAMETER_NAME_REQUIREMENTS`], the paragraph the
+/// service states those requirements in.
 ///
 /// The reserved-prefix rule that paragraph also states bounds what a caller may CREATE,
 /// not what it may read: AWS's own published hierarchy is reached by naming it
@@ -106,6 +108,15 @@ pub fn parameter_path(path: &str) -> Result<&str, String> {
     // name" ([`trimmed_name`]), and a name is the path's own rule here.
     let trimmed = path.trim();
     if !trimmed.starts_with('/') || !trimmed.chars().all(is_name_char) {
+        return Err(PARAMETER_NAME_REQUIREMENTS.to_string());
+    }
+    // Two separators in a row name a level with nothing in it, wherever in the path they
+    // stand: a path is a prefix of parameter names, and no level of a name may be empty
+    // ([`super::name_rejection`] holds a stored name to the same rule). A SINGLE trailing
+    // separator is not such a level — it is the separator the hierarchy's own levels hang
+    // off, so `/Dev/` and `/Dev` name the one hierarchy, and the root is nothing but that
+    // separator.
+    if trimmed.contains("//") {
         return Err(PARAMETER_NAME_REQUIREMENTS.to_string());
     }
     Ok(canonical_name(trimmed).trim_end_matches('/'))

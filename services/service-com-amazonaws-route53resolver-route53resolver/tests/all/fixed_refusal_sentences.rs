@@ -1038,7 +1038,12 @@ async fn a_policy_write_tells_a_malformed_arn_from_an_absent_configuration() {
         "Statement": [{
             "Effect": "Allow",
             "Principal": { "AWS": "123456789012" },
-            "Action": ["route53resolver:GetResolverQueryLogConfig"],
+            // One of the operations a share of a query logging configuration
+            // delegates, as
+            // `PutResolverQueryLogConfigPolicy$ResolverQueryLogConfigPolicy`
+            // lists them: these rows are about the `Arn`, so the document they
+            // carry has to be one the service would attach.
+            "Action": ["route53resolver:ListResolverQueryLogConfigs"],
             "Resource": "*",
         }],
     })

@@ -41,7 +41,8 @@
 use std::collections::BTreeMap;
 use std::time::SystemTime;
 
-use sha2::{Digest, Sha256};
+use ring::hmac;
+use ring::rand::SecureRandom;
 
 use super::page_tokens::PageTokenKey;
 
@@ -70,6 +71,54 @@ pub const MAX_REGISTERED_IDENTITIES: usize = 10_000;
 /// the record in DNS: Amazon SES issues base64 that decodes to 32 bytes. The encoded
 /// string is therefore 44 characters, the last of them base64 padding.
 const VERIFICATION_TOKEN_BYTES: usize = 32;
+
+/// The secret a domain identity's verification token is derived under.
+///
+/// Drawn from the system's randomness when the registry is created, held only in
+/// memory, never reported and never logged (its [`std::fmt::Debug`] renders nothing of
+/// it). It is what makes a token OPAQUE: the value is derived from the domain, so no
+/// caller can compute it without the secret, and no token tells a caller what another
+/// domain's token is.
+#[derive(Clone, Copy)]
+struct VerificationTokenKey([u8; VERIFICATION_TOKEN_BYTES]);
+
+impl VerificationTokenKey {
+    /// A fresh key from the system's random generator.
+    fn new() -> Self {
+        let mut key = [0_u8; VERIFICATION_TOKEN_BYTES];
+        ::ring::rand::SystemRandom::new()
+            .fill(&mut key)
+            .expect("the system random generator fills a verification-token key");
+        Self(key)
+    }
+
+    /// The TXT value the owner of the domain `identity_key` names publishes.
+    ///
+    /// The authenticator is HMAC-SHA256 from the cryptography library this workspace
+    /// already uses, whose tag is itself [`VERIFICATION_TOKEN_BYTES`] bytes, so the
+    /// token is base64 over exactly the width Amazon SES issues.
+    fn token_for(&self, identity_key: &str) -> String {
+        let authenticator = hmac::sign(
+            &hmac::Key::new(hmac::HMAC_SHA256, &self.0),
+            identity_key.as_bytes(),
+        );
+        ::aws_smithy_types::base64::encode(authenticator.as_ref())
+    }
+}
+
+impl Default for VerificationTokenKey {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Redacted: the key derives this account's verification tokens, so it belongs in no log
+/// line and in no debug dump of the state that holds it.
+impl std::fmt::Debug for VerificationTokenKey {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("VerificationTokenKey(..)")
+    }
+}
 
 /// Whether an identity names a single mailbox or a whole domain.
 ///
@@ -157,10 +206,12 @@ pub struct SesIdentityRecord {
     /// The TXT value a DOMAIN identity's owner publishes at `_amazonses.<domain>`,
     /// which the classic surface reports as its `VerificationToken`.
     ///
-    /// Minted ONCE, when the domain identity is first recorded ([`mint_verification_token`]),
-    /// and then stored: every later read of the identity — through either surface —
-    /// answers the value the owner was told to publish. `None` for an address
-    /// identity, which has no DNS record to publish.
+    /// A property of the DOMAIN rather than of this record
+    /// ([`VerificationTokenKey::token_for`]): every read of the identity — through
+    /// either surface, and after the identity has been deleted and recorded again —
+    /// answers the value the owner was told to publish, so a TXT record published once
+    /// keeps verifying the domain. `None` for an address identity, which has no DNS
+    /// record to publish.
     pub verification_token: Option<String>,
     /// The Easy DKIM setup the account holds for this identity ([`SesDkimSetup`]), and
     /// `None` while no setup has been asked for.
@@ -243,10 +294,9 @@ pub struct SesIdentityDirectory {
     /// key for the account's one identity directory, which is what lets either surface
     /// verify a token the other minted.
     page_token_key: PageTokenKey,
-    /// How many tokens this registry has minted, which is what makes the next one
-    /// UNIQUE rather than merely unlikely to repeat: every token digests this
-    /// counter, and the counter is never reused.
-    minted_tokens: u64,
+    /// The secret this account's domain verification tokens are derived under, drawn
+    /// from the system's randomness when the registry is created and never revealed.
+    verification_token_key: VerificationTokenKey,
 }
 
 impl SesIdentityDirectory {
@@ -260,9 +310,11 @@ impl SesIdentityDirectory {
     /// move is due are taken from `record`, which is the publishing surface's own
     /// current reading of them.
     ///
-    /// A new DOMAIN identity is given its verification token here, so an identity
-    /// recorded through the surface whose model has no TXT token of its own still
-    /// reports one through the surface whose model does.
+    /// A DOMAIN identity the registry does not hold yet takes the token the DOMAIN
+    /// carries ([`VerificationTokenKey::token_for`]), so an identity recorded through
+    /// the surface whose model has no TXT token of its own still reports one through
+    /// the surface whose model does — and a domain recorded again after its identity
+    /// was deleted reports the token its owner already published.
     ///
     /// `None` when the registry already holds [`MAX_REGISTERED_IDENTITIES`]
     /// identities and this is a new one: the caller refuses the request rather than
@@ -294,7 +346,9 @@ impl SesIdentityDirectory {
                 }
                 let token = match (record.kind, record.verification_token) {
                     (SesIdentityKind::Domain, Some(token)) => Some(token),
-                    (SesIdentityKind::Domain, None) => Some(self.mint_verification_token()),
+                    (SesIdentityKind::Domain, None) => {
+                        Some(self.verification_token_key.token_for(&key))
+                    }
                     (SesIdentityKind::EmailAddress, _) => None,
                 };
                 self.identities.insert(
@@ -459,19 +513,6 @@ impl SesIdentityDirectory {
         }
     }
 
-    /// A fresh verification token for a domain identity of this registry.
-    ///
-    /// Unique rather than merely improbable: the digest covers
-    /// [`Self::minted_tokens`], which this method advances and never reuses, so no
-    /// two tokens from one registry can collide. Opaque because it also covers
-    /// entropy the system seeded and the minting instant, so a caller cannot derive
-    /// the next token from one it holds — and NOTHING from the request goes in: the
-    /// token identifies what the registry stored, it is never computed from what the
-    /// caller sent.
-    fn mint_verification_token(&mut self) -> String {
-        self.minted_tokens = self.minted_tokens.wrapping_add(1);
-        mint_verification_token(self.minted_tokens)
-    }
 }
 
 /// One surface's OWN record of an account identity, as
@@ -531,42 +572,6 @@ pub trait AccountIdentityRecord: Sized {
     /// own API adds starts where its create starts it, since none of it has been asked
     /// for.
     fn adopt(published: &SesIdentityRecord, now: SystemTime) -> Self;
-}
-
-/// A verification token in the form Amazon SES issues one: base64 over
-/// [`VERIFICATION_TOKEN_BYTES`] bytes, so the value a caller base64-decodes before
-/// publishing it is exactly that many bytes long.
-///
-/// `sequence` is the registry's own never-reused counter, which is what makes the
-/// token unique; the digest also covers entropy the system seeded and the minting
-/// instant, which is what makes it opaque. Hashed with the `sha2` crate and encoded
-/// with the workspace's own base64 codec rather than a hand-written one — SHA-256's
-/// digest is itself 32 bytes, which is the length the token carries.
-fn mint_verification_token(sequence: u64) -> String {
-    let minted_at = SystemTime::now()
-        .duration_since(SystemTime::UNIX_EPOCH)
-        .map_or(0, |since_epoch| since_epoch.as_nanos());
-    let mut digest = Sha256::new();
-    digest.update(sequence.to_be_bytes());
-    digest.update(system_entropy().to_be_bytes());
-    digest.update(minted_at.to_be_bytes());
-    let bytes = digest.finalize();
-    ::aws_smithy_types::base64::encode(&bytes[..VERIFICATION_TOKEN_BYTES])
-}
-
-/// 64 bits of entropy this process did not choose, salting a minted token so it is
-/// opaque as well as unique.
-///
-/// `std::collections::hash_map::RandomState::new` "is initialized with random keys"
-/// (its own documentation) — the system seeds them — and a fresh one per call carries
-/// fresh keys, so finishing its hasher yields a value a caller cannot derive from the
-/// request or from an earlier token. It salts a token and nothing else: it is never a
-/// key, a secret or a signature, and the UNIQUENESS of a token comes from the stored
-/// counter it digests, not from here.
-fn system_entropy() -> u64 {
-    use std::collections::hash_map::RandomState;
-    use std::hash::{BuildHasher, Hasher};
-    RandomState::new().build_hasher().finish()
 }
 
 /// The key an identity is registered and looked up under.
@@ -698,6 +703,51 @@ mod tests {
             "case a re-publication: expected one identity, got {}",
             registry.len()
         );
+    }
+
+    /// A domain's verification token belongs to the DOMAIN: the value the owner was told
+    /// to publish survives the identity being deleted and recorded again, in any
+    /// spelling, while two different domains never carry one token.
+    #[test]
+    fn a_domains_token_survives_the_identity_and_differs_per_domain() {
+        let mut registry = SesIdentityDirectory::default();
+        // The rows differ along what the rule generalises over: the depth of the name, the
+        // spelling it is recorded again with, and how many labels it carries.
+        let rows = [
+            ("an apex domain", "example.com", "EXAMPLE.com"),
+            ("a subdomain", "mail.example.com", "Mail.Example.COM"),
+            ("a deep subdomain", "a.b.c.example.co.uk", "A.B.C.example.CO.UK"),
+        ];
+        let mut tokens: Vec<String> = Vec::new();
+        for (case, name, respelled) in rows {
+            let first = registry
+                .publish(requested(name, None))
+                .expect("the first publication")
+                .verification_token
+                .clone()
+                .unwrap_or_else(|| panic!("case {case:?}: a domain identity carries a token"));
+            registry.forget(name);
+            assert!(
+                registry.get(name).is_none(),
+                "case {case:?}: expected the identity to be gone after it was forgotten"
+            );
+            let reborn = registry
+                .publish(requested(respelled, None))
+                .expect("the publication after the delete")
+                .verification_token
+                .clone();
+            assert_eq!(
+                reborn.as_deref(),
+                Some(first.as_str()),
+                "case {case:?}: expected re-recording {respelled:?} to answer the token the \
+                 owner already published ({first:?}), got {reborn:?}"
+            );
+            assert!(
+                !tokens.contains(&first),
+                "case {case:?}: expected a token of its own, got {first:?} among {tokens:?}"
+            );
+            tokens.push(first);
+        }
     }
 
     #[test]

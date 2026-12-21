@@ -37,15 +37,22 @@ pub const FIREWALL_RULE_TYPE_DNS_THREAT_PROTECTION: &str = "DnsThreatProtection"
 /// product, from the same doc.
 pub const FIREWALL_RULE_TYPE_PARTNER_THREAT_PROTECTION: &str = "PartnerThreatProtection";
 
-/// The `RuleType` filter values `ListFirewallRuleTypes` selects on, in the order
-/// its doc states them (`smithy_query(query="doc",shape="ListFirewallRuleTypes")`):
-/// "The supported `RuleType` filter values are `FirewallAdvancedContentCategory`,
+/// The variants the catalog PUBLISHES definitions for, in the order the
+/// operation's doc states them
+/// (`smithy_query(query="doc",shape="ListFirewallRuleTypes")`): "The supported
+/// `RuleType` filter values are `FirewallAdvancedContentCategory`,
 /// `FirewallAdvancedThreatCategory`, `DnsThreatProtection`, and
 /// `PartnerThreatProtection`."
 ///
 /// The `AutoAllowlist` member of `FirewallRuleType` is deliberately NOT among
 /// them: "This operation doesn't return the `AutoAllowlist` variant. Configure
 /// an AutoAllowlist rule with `AutoAllowlistConfig`."
+///
+/// These are the variants the catalog HAS, not a vocabulary a `RuleType` filter
+/// is checked against: the filter's shape is a plain string bounded only by
+/// `@length` 0..128 (`smithy_query(query="shape",shape="RuleTypeName")`), so a
+/// well-formed value naming none of them selects nothing and is reported as an
+/// empty page.
 pub const FIREWALL_RULE_TYPE_NAMES: &[&str] = &[
     FIREWALL_RULE_TYPE_CONTENT_CATEGORY,
     FIREWALL_RULE_TYPE_THREAT_CATEGORY,
@@ -347,22 +354,6 @@ pub fn firewall_rule_type_list_scope(rule_type: Option<&str>) -> String {
         "ListFirewallRuleTypes/{}",
         hex::encode(&hasher.finalize()[..8])
     )
-}
-
-/// The `ValidationException` `ListFirewallRuleTypes` answers for a `RuleType`
-/// filter outside the variants it selects on.
-///
-/// The variant names are a closed vocabulary ([`FIREWALL_RULE_TYPE_NAMES`]), so
-/// a filter outside it selects nothing the service knows of and is refused
-/// rather than answered with an empty page, which would read as "this variant
-/// publishes no values". Worded as this service words every other value outside
-/// a closed vocabulary ([`firewall_rule_settings_fault`]).
-pub fn unsupported_rule_type_filter() -> ValidationException {
-    ValidationException {
-        message: Some(format!(
-            "RuleType must be one of {FIREWALL_RULE_TYPE_NAMES:?}"
-        )),
-    }
 }
 
 /// The service error code Route 53 Resolver reports a `FirewallRuleType` value

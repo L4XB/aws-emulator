@@ -250,12 +250,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // A read narrowed to a resource type is answerable only for a type this service
-        // shares: "For valid values, query the ListResourceTypes operation".
-        if let Some(why) = input.resource_type.as_deref().and_then(|value| {
-            crate::state::shareable_resource_type_rejection("resourceType", value)
-        }) {
-            return Err(ListResourcesErrorModeled::InvalidResourceTypeException(
-                InvalidResourceTypeException { message: why },
+        // shares: "For valid values, query the ListResourceTypes operation". A value
+        // naming no such type is a parameter that is not valid, which is the one refusal
+        // class every read taking this filter models.
+        if let Some(why) = input
+            .resource_type
+            .as_deref()
+            .and_then(crate::state::shareable_resource_type_rejection)
+        {
+            return Err(ListResourcesErrorModeled::InvalidParameterException(
+                InvalidParameterException { message: why },
             )
             .into());
         }

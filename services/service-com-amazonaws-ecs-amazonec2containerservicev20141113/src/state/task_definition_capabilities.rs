@@ -10,7 +10,7 @@
 //! in the order Amazon ECS derives it: the capabilities each CONTAINER's own features need
 //! first, container by container and feature by feature, then the ones the revision
 //! as a whole needs — the task role's, fault injection, the execution role's image pull, the
-//! task-networking pair and the Docker
+//! network stack its containers are created on and the Docker
 //! remote-API version the startup-ordering feature is
 //! served by last. A
 //! capability two features need is reported ONCE, where it was first derived — and a
@@ -69,18 +69,17 @@ pub const ATTRIBUTE_DOCKER_REMOTE_API_1_24: &str =
 /// revisions pair the two — this version ahead of the capability itself — whichever network
 /// mode the revision runs the feature under.
 ///
-/// The same version carries one further thing recorded revisions pair with it: the
+/// The same version carries two further things recorded revisions pair with it: the
 /// hosts-file entries ONE container is created with (`ContainerDefinition$extraHosts` "maps
-/// to `ExtraHosts` in the docker container create command").
-///
-/// The NETWORK MODE a task's containers are created with is NOT one of them. A revision
-/// requires a container-runtime API version only for a FEATURE whose own member asks for
-/// that version, and `TaskDefinition$networkMode` asks for none: recorded revisions that
-/// declare a mode other than `awsvpc` require whatever versions their containers' features
-/// need and nothing on account of the mode, while `awsvpc` — where "the task is allocated an
-/// elastic network interface" of its own — is paired with the floor and the interface
-/// capability ([`ATTRIBUTE_DOCKER_REMOTE_API_1_18`], [`ATTRIBUTE_TASK_ENI`]) for the
-/// interface, not for a mode its containers are created with.
+/// to `ExtraHosts` in the docker container create command"), and the NETWORKING the agent
+/// creates a task's containers with on the container runtime's OWN stack — the `bridge` mode
+/// ("the task utilizes Docker's built-in virtual network"), the documented default a
+/// revision declaring no mode runs under, and `none`. A task on the EC2 network stack
+/// instead (`awsvpc`, `host`) is served at that stack's own floor
+/// ([`ATTRIBUTE_DOCKER_REMOTE_API_1_18`], with [`ATTRIBUTE_TASK_ENI`] where the task is
+/// allocated an interface of its own) and requires no version on account of its mode:
+/// RECORDED pairing, a revision in the virtualized stack carrying this version where an
+/// otherwise identical `awsvpc` revision carries the floor alone.
 pub const ATTRIBUTE_DOCKER_REMOTE_API_1_21: &str =
     "com.amazonaws.ecs.capability.docker-remote-api.1.21";
 
@@ -363,9 +362,10 @@ impl TaskDefinitionRecord {
     /// or `host`) needs the Docker
     /// remote-API floor [`ATTRIBUTE_DOCKER_REMOTE_API_1_18`] names, with
     /// [`ATTRIBUTE_TASK_ENI`] beside it where the task is allocated an interface of its own.
-    /// The network MODE a task's containers are created with asks for no runtime API version
-    /// of its own, so a revision that declares NO such feature and runs in `bridge`, `host`
-    /// or `none` requires nothing at all and reads back without the member.
+    /// A task on the container runtime's OWN stack instead (`bridge`, the documented default
+    /// and `none`) needs the runtime API version that stack's networking is created through
+    /// ([`ATTRIBUTE_DOCKER_REMOTE_API_1_21`]), so a revision that declares no feature at all
+    /// requires exactly the one entry its mode asks for.
     /// Each name is FIXED text
     /// completed only by the feature it is derived from, never by the account, the family
     /// or the revision. The names are the Amazon ECS container-agent capabilities, which
@@ -402,20 +402,22 @@ impl TaskDefinitionRecord {
         if has_execution_role && self.pull_needs_authentication() {
             require(&mut names, ATTRIBUTE_EXECUTION_ROLE_ECR_PULL.to_string());
         }
-        // The network mode a task's containers are created with asks for no container-runtime
-        // API version of its own: a revision running in `bridge`, `host` or `none` requires
-        // exactly what its containers' and its own FEATURES require, nothing more
-        // ([`ATTRIBUTE_DOCKER_REMOTE_API_1_21`]). Only the interface an `awsvpc` task is
-        // allocated is a feature of this kind, and it is derived next.
+        // The network stack a task's containers are created on is the one feature of the
+        // MODE itself: a task on the EC2 network stack needs the API floor that stack is
+        // served at, and one allocated an interface of its OWN needs the agent capability
+        // that attaches it too — in that order, as a recorded list carries them. A task on
+        // the container runtime's OWN (virtualized) stack instead — `bridge`, the documented
+        // default, and `none` — needs the runtime API version the agent creates such a
+        // container's networking through ([`ATTRIBUTE_DOCKER_REMOTE_API_1_21`]), which is
+        // what recorded revisions running in those modes carry and recorded `awsvpc` and
+        // `host` revisions do not.
         if self.runs_on_ec2_network_stack() {
-            // A task attached to the EC2 network stack needs the API floor that stack is
-            // served at, and one allocated an interface of its OWN needs the agent
-            // capability that attaches it too — in that order, as a recorded list carries
-            // them.
             require(&mut names, ATTRIBUTE_DOCKER_REMOTE_API_1_18.to_string());
             if self.runs_awsvpc() {
                 require(&mut names, ATTRIBUTE_TASK_ENI.to_string());
             }
+        } else {
+            require(&mut names, ATTRIBUTE_DOCKER_REMOTE_API_1_21.to_string());
         }
         // The Docker remote-API version the startup-ordering feature is served by is
         // derived LAST, after the task-level attributes, as a recorded list carries it.

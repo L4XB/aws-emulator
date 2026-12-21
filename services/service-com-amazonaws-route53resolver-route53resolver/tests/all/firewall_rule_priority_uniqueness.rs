@@ -346,13 +346,15 @@ async fn a_priority_the_group_holds_is_refused_whatever_else_the_rule_states() {
 #[tokio::test]
 async fn a_priority_is_unique_within_one_group_and_not_across_groups() {
     let router = emulator();
-    let list = domain_list(&router, "priority-scope-list").await;
     let first_group = rule_group(&router, "priority-scope-a").await;
     let second_group = rule_group(&router, "priority-scope-b").await;
 
     // The same priorities, asked for in two groups: every one of them is
-    // created in both, because neither group holds it yet.
+    // created in both, because neither group holds it yet. Each priority takes a
+    // domain list of its own, since a group holds one rule per domain list and
+    // query type — which is a different uniqueness from the one under test.
     for priority in [0_i64, 100, 710, 9_900, 2_147_483_647] {
+        let list = domain_list(&router, &format!("priority-scope-list-{priority}")).await;
         for (index, group) in [&first_group, &second_group].into_iter().enumerate() {
             let name = format!("scoped-{priority}-{index}");
             let created = ok(

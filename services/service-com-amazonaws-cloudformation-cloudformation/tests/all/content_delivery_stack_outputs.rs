@@ -157,35 +157,38 @@ struct Case {
 
 const BUCKET: &str = "cdn-origin-bucket";
 
-/// The address this emulator serves [`BUCKET`]'s REST surface at, which is what each of the
-/// bucket's three published DNS-name attributes carries: this emulator's own endpoint with the
-/// bucket beneath it. The router these cases drive is served on no port at all, so the
-/// authority is the base the framework reports for such a process
-/// (`smithy_server_runtime::UNSERVED_URL_BASE`).
+/// The host Amazon S3 serves [`BUCKET`]'s REST surface under in the Region of these cases, which
+/// is what its `RegionalDomainName` carries: the bucket as the leading label of that endpoint's
+/// name, the form that type's *Return values* section publishes an example of.
 ///
-/// `bucket_published_addresses.rs` reads the same rule over every endpoint base this emulator
-/// can be reached at; here it is the value the output has to carry.
+/// `bucket_published_addresses.rs` reads the same rule over every one of the four attributes and
+/// every endpoint base this emulator can be reached at; here it is the value the output has to
+/// carry.
 fn published_bucket_address() -> String {
-    format!("{}/{BUCKET}", unserved_authority())
+    format!("{BUCKET}.s3.{REGION}.{URL_SUFFIX}")
 }
 
-/// The address this emulator serves [`BUCKET`]'s STATIC-WEBSITE surface at, which is what its
-/// `WebsiteURL` carries: the reserved data-plane path Amazon S3 answers that surface under
-/// (`service::website_endpoint::website_plane_prefix`), beneath the same endpoint.
+/// The global and dual-stack hosts of that same surface, the other two DNS names that type
+/// publishes: the global one names no Region and the dual-stack one carries it behind the
+/// endpoint's own label.
+fn published_bucket_global_address() -> String {
+    format!("{BUCKET}.s3.{URL_SUFFIX}")
+}
+
+fn published_bucket_dual_stack_address() -> String {
+    format!("{BUCKET}.s3.dualstack.{REGION}.{URL_SUFFIX}")
+}
+
+/// The address Amazon S3 serves [`BUCKET`]'s STATIC-WEBSITE surface at, which is what its
+/// `WebsiteURL` carries: that endpoint's own host form, over the scheme it serves.
 fn published_bucket_website_url() -> String {
-    format!(
-        "https://{}{}",
-        unserved_authority(),
-        ::service_com_amazonaws_s3_amazons3::service::website_endpoint::website_plane_prefix(BUCKET)
-    )
+    format!("http://{BUCKET}.s3-website-{REGION}.{URL_SUFFIX}")
 }
 
-/// The authority of the base an emulator served on no port at all reports for itself.
-fn unserved_authority() -> &'static str {
-    ::service_common::data_plane_addressing::url_authority(
-        ::smithy_server_runtime::UNSERVED_URL_BASE,
-    )
-}
+/// The DNS suffix Amazon S3's endpoints live in, read from the template rules rather than
+/// spelled again here.
+const URL_SUFFIX: &str =
+    ::service_com_amazonaws_cloudformation_cloudformation::state::template::URL_SUFFIX;
 
 fn cases() -> Vec<Case> {
     vec![
@@ -303,7 +306,7 @@ fn cases() -> Vec<Case> {
                 ),
                 (
                     "BucketDomainName",
-                    Expect::Exact(published_bucket_address()),
+                    Expect::Exact(published_bucket_global_address()),
                 ),
                 (
                     "BucketRegionalDomainName",
@@ -311,7 +314,7 @@ fn cases() -> Vec<Case> {
                 ),
                 (
                     "BucketDualStackDomainName",
-                    Expect::Exact(published_bucket_address()),
+                    Expect::Exact(published_bucket_dual_stack_address()),
                 ),
                 (
                     "BucketWebsiteURL",

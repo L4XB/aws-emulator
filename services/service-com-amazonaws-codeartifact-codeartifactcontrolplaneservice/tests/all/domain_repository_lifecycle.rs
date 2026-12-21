@@ -38,6 +38,9 @@ use smithy_server_runtime::MultiServiceRouter;
 // `crate::harness::call` or `crate::domain_repository_lifecycle::call` — name the one
 // shared harness in `tests/all/harness.rs`.
 pub(crate) use crate::harness::{call, create_domain, emulator, Answer, ACCOUNT, REGION};
+// KMS, mounted beside CodeArtifact on one engine, for the row that pins a caller-supplied
+// encryption key: such a key has to be one KMS holds.
+use crate::domain_resource_fields::{emulator_with_kms, kms};
 
 async fn describe_domain(router: &MultiServiceRouter, domain: &str) -> Answer {
     call(router, "GET", &format!("/v1/domain?domain={domain}"), None).await
@@ -180,7 +183,7 @@ fn repo(name: &str, description: Option<&str>, upstreams: &[&str]) -> RepoCase {
 /// operation="CreateDomain,CreateRepository")`): `DomainName` is len 2..50 pattern
 /// `^[a-z][a-z0-9\-]{0,48}[a-z0-9]$`, `RepositoryName` is len 2..100 pattern
 /// `^[A-Za-z0-9][A-Za-z0-9._\-]{1,99}$`, `Description` is len 0..1000.
-fn lifecycle_cases() -> Vec<DomainCase> {
+fn lifecycle_cases(caller_key: &str) -> Vec<DomainCase> {
     // A 50-character domain name: the modelled maximum.
     let longest_domain = format!("d{}e", "x".repeat(48));
     // A 100-character repository name: the modelled maximum.
@@ -204,9 +207,7 @@ fn lifecycle_cases() -> Vec<DomainCase> {
         DomainCase {
             label: "caller-supplied key, upstream chain of three",
             domain: "my-domain".to_string(),
-            encryption_key: Some(format!(
-                "arn:aws:kms:{REGION}:{ACCOUNT}:key/caller-supplied-key"
-            )),
+            encryption_key: Some(caller_key.to_string()),
             repositories: vec![
                 repo("base", Some("demo"), &[]),
                 repo("My.Repo_1-2", Some(""), &["base"]),
@@ -229,9 +230,18 @@ fn lifecycle_cases() -> Vec<DomainCase> {
 /// tracks the repositories actually held throughout.
 #[tokio::test]
 async fn create_read_and_delete_round_trip_through_stored_state() {
-    let router = emulator();
+    // KMS is mounted beside CodeArtifact because the row that pins a caller-supplied key has
+    // to name a key KMS HOLDS: a create whose `encryptionKey` resolves to no key is refused
+    // (`tests/all/domain_encryption_key_contract.rs`).
+    let router = emulator_with_kms();
+    let (status, key) = kms(&router, "CreateKey", json!({})).await;
+    assert_eq!(status, 200, "setup: expected CreateKey 200, got {key}");
+    let caller_key = key["KeyMetadata"]["Arn"]
+        .as_str()
+        .unwrap_or_else(|| panic!("setup: CreateKey reports no Arn: {key}"))
+        .to_string();
 
-    for case in lifecycle_cases() {
+    for case in lifecycle_cases(&caller_key) {
         let label = case.label;
         let domain = case.domain.as_str();
 
@@ -282,7 +292,8 @@ async fn create_read_and_delete_round_trip_through_stored_state() {
             "case {label:?}: expected an asset-bucket ARN, got {created_domain:?}"
         );
         match case.encryption_key.as_deref() {
-            // A caller-supplied key is reported back verbatim.
+            // A key the caller named is reported back as the key KMS resolved it to, which
+            // for a key named by its own ARN is that ARN.
             Some(key) => assert_eq!(
                 created_domain["encryptionKey"].as_str(),
                 Some(key),

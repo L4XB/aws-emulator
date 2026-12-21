@@ -544,9 +544,12 @@ async fn a_create_over_buckets_it_cannot_associate_fails_its_request_and_publish
 struct InvalidName {
     case: &'static str,
     name: String,
-    /// Whether the name can also be submitted as one segment of a request
-    /// PATH: a name that is empty addresses the listing instead, and one
-    /// carrying a space is no path segment at all.
+    /// Whether the name can be submitted as one segment of a request PATH and
+    /// READ as a name there: a name that is empty addresses the listing
+    /// instead, one carrying a space is no path segment at all, and one past the
+    /// modelled maximum length is no name a path can carry — such a request is
+    /// refused as a target this service could not parse, before an operation is
+    /// named (see `crate::path_identifier_parsing`).
     addressable: bool,
 }
 
@@ -568,7 +571,7 @@ fn invalid_names() -> Vec<InvalidName> {
         InvalidName {
             case: "one character past the modelled maximum length",
             name: "a".repeat(51),
-            addressable: true,
+            addressable: false,
         },
         InvalidName {
             case: "one character short of the shortest the pattern admits",

@@ -55,6 +55,17 @@ pub mod rest_json_error_body;
 /// How this service words a member the request boundary refused for holding nothing.
 pub mod blank_member_refusal;
 
+/// How this service words a value the request boundary refused for being outside a modelled
+/// enum's value set.
+pub mod enum_value_refusal;
+
+/// How this service words a value the request boundary refused for not being an account id.
+pub mod account_id_refusal;
+
+/// The layer that states a pre-handler refusal of this service: the shape it is carried in,
+/// and the value its clause quotes.
+pub mod modelled_input_refusal;
+
 /// The members a served `DataLakeSettings` body carries that this model declares nowhere.
 pub mod served_data_lake_settings_members;
 
@@ -65,6 +76,11 @@ pub mod served_data_lake_settings_members;
 /// router builds one shared engine and hands it to `new`.
 pub struct EmulatedService<Eng: Send + Sync + 'static> {
     entry: crate::ServiceDefinition<Eng>,
+    /// One wrapper per operation this service states a pre-handler refusal of itself, keyed
+    /// by the name the model names that operation by. See
+    /// [`modelled_input_refusal::stated_refusal_table`]; an operation absent from the table is
+    /// served straight from the generated routing table.
+    refusals: ::std::collections::HashMap<&'static str, Box<dyn ErasedOperation>>,
     /// This service's wire codec: the model's own `restJson1` with the error body this
     /// service is recorded answering ([`rest_json_error_body`]) and the success body members
     /// it is recorded carrying ([`served_data_lake_settings_members`]). Built ONCE here
@@ -79,6 +95,7 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     /// operation's behaviour lives in that operation's own `impl Operation`.
     pub fn new(engine: Arc<Eng>) -> Self {
         Self {
+            refusals: modelled_input_refusal::stated_refusal_table(&engine),
             entry: crate::ServiceDefinition::new(engine),
             protocol: rest_json_error_body::LakeFormationRestJson::new(),
         }
@@ -107,12 +124,16 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         &self,
         req: &aws_smithy_runtime_api::http::Request,
     ) -> Option<&dyn ErasedOperation> {
-        // Return `Some(op)` to serve a request the model's routing key cannot name
-        // correctly; `None` (the default) lets the generated routing table resolve
-        // it. `req` is the whole request, so a decision that depends on the body —
-        // the `Action` form field on a query protocol, say — is reachable here.
-        let _ = req;
-        None
+        // Serve the operations this service states a pre-handler refusal of ITSELF through
+        // the wrapper in [`modelled_input_refusal`], so a request one of them refuses before
+        // its handler runs quotes the value the request carried and is carried in the shape
+        // this service carries that refusal in. The wrapper hands every request it does not
+        // refuse to the operation it wraps, built from the same shared engine.
+        //
+        // Keyed by the protocol's own routing key, so a request the model names no operation
+        // for resolves to nothing here and keeps the framework's routing failure.
+        let key = self.entry.protocol().routing_key(req).ok()?;
+        self.refusals.get(key).map(|wrapper| &**wrapper)
     }
 
     fn override_refusal(&self, refusal: &Refusal) -> Option<Refused> {
@@ -125,7 +146,11 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // [`blank_member_refusal`]). Both the code and the message are replaced: a client
         // branches on the code, so a message without its matching code is worse than
         // leaving both alone. Every other refusal keeps the framework's wording.
-        blank_member_refusal::blank_member(refusal)
+        // A value outside a modelled enum's value set is answered the same way, and for the
+        // same reason ([`enum_value_refusal`]). Both are worded through the one function this
+        // service words every refusal with, which the per-operation layer in
+        // [`modelled_input_refusal`] words its own answers with too.
+        modelled_input_refusal::stated_refusal(refusal)
     }
 
     fn override_routing_error(

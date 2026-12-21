@@ -621,23 +621,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // "For HTTP integrations, specify a fully qualified URL. For Lambda
             // integrations, specify a function ARN. The type of the integration will be
             // HTTP_PROXY or AWS_PROXY, respectively" (`CreateApi$Target`) — told apart by
-            // the same rule that admitted the target above
-            // ([`crate::state::target_names_a_function`]), so the form this builds from is
-            // the form that was accepted.
-            let is_function_arn = crate::state::target_names_a_function(target);
-            // The type both the record and the members resolved FROM the type read, so
-            // the two cannot drift apart.
-            let integration_type = if is_function_arn {
-                crate::state::AWS_PROXY_INTEGRATION_TYPE
-            } else {
-                crate::state::HTTP_PROXY_INTEGRATION_TYPE
-            };
+            // the same rule that admitted the target above, in the one place both writers of
+            // the quick-create integration read its shape from
+            // ([`crate::state::quick_create_integration_shape`]): the type the target
+            // selects, the method that type calls its backend with and the payload format it
+            // supports are resolved together, so the create and a later `UpdateApi$Target`
+            // cannot shape one integration differently.
+            let shape = crate::state::quick_create_integration_shape(target);
             let integration_id = stored.mint_integration_id();
             stored.integrations.insert(
                 integration_id.clone(),
                 crate::state::Integration {
                     integration_id: integration_id.clone(),
-                    integration_type: integration_type.to_string(),
+                    integration_type: shape.integration_type.to_string(),
                     // The target IS the integration's endpoint: "For a Lambda
                     // integration, specify the URI of a Lambda function. For an HTTP
                     // integration, specify a fully-qualified URL"
@@ -645,19 +641,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     integration_uri: Some(target.clone()),
                     // A quick create whose target is a function mints the Lambda proxy
                     // integration, which is invoked through Lambda's own Invoke action, so
-                    // the method is the service's to supply here too
-                    // (`crate::state::default_integration_method`); an HTTP target is
+                    // the method is the service's to supply here too; an HTTP target is
                     // reached through the catch-all route quick create wires to it, which
                     // forwards whatever method the call arrived with — every method, which
                     // is what an `IntegrationMethod` of `ANY` names.
-                    integration_method: Some(
-                        crate::state::default_integration_method(
-                            integration_type,
-                            ::std::option::Option::None,
-                        )
-                        .unwrap_or(crate::ops::import_api::ANY_METHOD)
-                        .to_string(),
-                    ),
+                    integration_method: Some(shape.integration_method.to_string()),
                     // "This property is part of quick create. It specifies the
                     // credentials required for the integration"
                     // (`CreateApi$CredentialsArn`) — the integration quick create mints
@@ -672,14 +660,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     // (`Integration$PayloadFormatVersion`): quick create is supported
                     // only for HTTP APIs, so the integration always carries one, and a
                     // Lambda proxy carries the later of the two values it supports.
-                    payload_format_version: Some(
-                        if is_function_arn {
-                            crate::state::LAMBDA_PROXY_PAYLOAD_FORMAT_VERSION
-                        } else {
-                            crate::state::ONLY_PAYLOAD_FORMAT_VERSION
-                        }
-                        .to_string(),
-                    ),
+                    payload_format_version: Some(shape.payload_format_version.to_string()),
                     // "The default timeout is … 30 seconds for HTTP APIs"
                     // (`CreateIntegration$TimeoutInMillis`), and quick create is
                     // HTTP-only.

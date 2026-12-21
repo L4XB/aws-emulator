@@ -790,6 +790,30 @@ pub fn remove_tags<'a>(
     remove(tags, &mut keys.into_iter())
 }
 
+/// STORE `desired` in place of the stored value `stored`, and answer whether the record
+/// CHANGED.
+///
+/// The counterpart of [`merge_tags`] and [`remove_tags`] for a writer that REPLACES a
+/// value a record carries — a stored configuration, its status, the resource it is paired
+/// with — rather than merging into a map: a request restating the value the record already
+/// holds asks for the state it is already in, so applying it writes nothing, which is what
+/// `false` reports. That is what decides the record's `Version`, because the token is
+/// re-minted only by a call that really wrote the record
+/// ([`ComAmazonawsKinesisvideoKinesisvideo20170930State::remint_stream_version`]).
+///
+/// Every writer whose call can leave the record as it found it asks THIS function, so one
+/// statement decides both what the record holds afterwards and whether the write happened.
+/// A writer that also moves the record's status on every accepted call — the asynchronous
+/// updates, which leave it non-terminal — has written by construction and needs no such
+/// decision.
+pub fn store_if_changed<T: PartialEq>(stored: &mut T, desired: T) -> bool {
+    let wrote = *stored != desired;
+    if wrote {
+        *stored = desired;
+    }
+    wrote
+}
+
 /// `TagKey`'s modeled minimum length, from
 /// `smithy_query(query="shape", shape="TagKey")` (`@length(min: 1, max: 128)`).
 pub const MIN_TAG_KEY_LENGTH: usize = 1;
@@ -1260,7 +1284,8 @@ impl ComAmazonawsKinesisvideoKinesisvideo20170930State {
     /// A call that wrote NOTHING — one asking for the state the record already held — is
     /// not such a write and does not ask for a re-mint: it would otherwise invalidate a
     /// caller's `CurrentVersion` over a call that changed nothing, so each writer decides
-    /// whether it wrote before calling here ([`merge_tags`], [`remove_tags`]).
+    /// whether it wrote before calling here ([`merge_tags`], [`remove_tags`],
+    /// [`store_if_changed`]).
     ///
     /// Stated once, so every writer of a stream's stored configuration re-mints the one
     /// way. The record is reached by the region and the stream NAME, which is the primary

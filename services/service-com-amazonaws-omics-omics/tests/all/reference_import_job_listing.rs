@@ -639,7 +639,41 @@ async fn jobs_are_listed_only_through_the_store_that_holds_them() {
     }
 
     // A store a delete took away is one the registry no longer holds, so its jobs — which
-    // went with it — are refused the same way rather than listed.
+    // went with it — are refused the same way rather than listed. The references its
+    // completed imports produced stand in the way of deleting the store, so each goes first.
+    let (status, body) = emulator
+        .call(
+            "POST",
+            &format!("/referencestore/{store}/references"),
+            Some(&json!({})),
+        )
+        .await;
+    assert_eq!(
+        status, 200,
+        "expected 200 from ListReferences before emptying the store, got {body:?}"
+    );
+    for reference in body
+        .get("references")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default()
+    {
+        let id = reference
+            .get("id")
+            .and_then(Value::as_str)
+            .unwrap_or_else(|| panic!("a listed reference must report its id, got {reference:?}"));
+        let (status, body) = emulator
+            .call(
+                "DELETE",
+                &format!("/referencestore/{store}/reference/{id}"),
+                None,
+            )
+            .await;
+        assert_eq!(
+            status, 200,
+            "case {id:?}: expected 200 from DeleteReference, got {body:?}"
+        );
+    }
     let (status, body) = emulator
         .call("DELETE", &format!("/referencestore/{store}"), None)
         .await;

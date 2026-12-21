@@ -291,6 +291,38 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
                 .into());
             }
+            // The members a create may state at all depend on the compute type it names: the
+            // vCPU counts Batch itself maintains do not apply where the Amazon ECS Managed
+            // Instances provider owns the capacity
+            // ([`batch::inapplicable_compute_resource_detail`]), so a request naming one is
+            // refused for naming it — before the capacity provider this create would
+            // configure is written — and no environment is left behind.
+            if let Some(detail) = input
+                .compute_resources
+                .as_ref()
+                .and_then(batch::inapplicable_compute_resource_detail)
+            {
+                return Err(CreateComputeEnvironmentErrorModeled::ClientException(
+                    batch::client_exception_enveloped(detail),
+                )
+                .into());
+            }
+            // The AMI selection a create carries is checked against the Kubernetes versions
+            // Batch supports BEFORE the Amazon EKS cluster the request names is resolved
+            // ([`batch::unsupported_image_kubernetes_version_detail`]): a version Batch
+            // cannot select an image for describes an environment that could never launch a
+            // node, so the refusal arrives here rather than from the cluster lookup, and a
+            // request whose version IS supported gets past this check to that lookup.
+            if let Some(detail) = input
+                .compute_resources
+                .as_ref()
+                .and_then(batch::unsupported_image_kubernetes_version_detail)
+            {
+                return Err(CreateComputeEnvironmentErrorModeled::ClientException(
+                    batch::client_exception_enveloped(detail),
+                )
+                .into());
+            }
             // The networking the compute resources are LAUNCHED INTO is required for every
             // compute type that is launched into subnets, whoever manages it
             // ([`batch::compute_resource_subnets_detail`]) — a request that names none

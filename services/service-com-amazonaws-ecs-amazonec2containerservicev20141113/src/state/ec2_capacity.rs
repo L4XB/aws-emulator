@@ -36,10 +36,15 @@
 //! carried. An instance configured for a cluster the account does not hold registers
 //! nowhere, exactly as its agent would be refused.
 //!
-//! LOCK ORDER: the Amazon EC2 store's lock is taken first and RELEASED before this service's
-//! is taken, so no two store locks are ever held at once — the same contract
-//! [`super::evaluate_image_pulls`] has, which is what keeps a lock cycle between the stores
-//! unreachable.
+//! What IS read, beside the cluster, is WHOSE call the registration is: the agent makes it with
+//! the credentials of the instance profile its machine runs as, so a host whose role may not
+//! perform `ecs:RegisterContainerInstance` on that cluster is refused and never becomes capacity
+//! ([`super::instance_registration_authorization`]).
+//!
+//! LOCK ORDER: the Amazon EC2 store's lock is taken first and RELEASED before the IAM store's,
+//! which is released before this service's, so no two store locks are ever held at once — the
+//! same contract [`super::evaluate_image_pulls`] has, which is what keeps a lock cycle between
+//! the stores unreachable.
 
 use super::*;
 
@@ -105,6 +110,12 @@ struct AgentRegistration {
     /// the group tags every instance it launches with its own name
     /// ([`auto_scaling_group_of`]). `None` for a machine no group launched.
     auto_scaling_group_name: Option<String>,
+    /// The instance profile the machine RUNS AS, as Amazon EC2 holds the association: the
+    /// credentials the agent on it makes the registration with, and therefore what the IAM
+    /// decision about that registration is taken on
+    /// ([`super::instance_registration_authorization`]). `None` for a machine running as no
+    /// profile at all, which is a machine nothing can be shown about.
+    instance_profile_arn: Option<String>,
     /// The private IPv4 address of the machine, as Amazon EC2 holds it — the address a task
     /// of this instance that shares its network is reached at
     /// ([`ContainerInstanceRecord::private_ipv4_address`]).
@@ -149,12 +160,51 @@ pub fn settle_ec2_capacity<Eng: Send + Sync + 'static>(engine: &Eng, now: System
     if registrations.is_empty() && departed.is_empty() {
         return;
     }
+    // The registration is an Amazon ECS call the agent makes AS the role its machine runs as, so
+    // a host whose role the account's IAM shows may not make it never becomes capacity
+    // ([`authorized_registrations`]). Decided under the IAM store's lock alone, with neither of
+    // the other two held.
+    let registrations = authorized_registrations(engine, registrations);
     let Some(state) = service_state(engine) else {
         return;
     };
     let mut guard = state.lock();
     apply_departures(&mut guard, &departed, now);
     apply_registrations(&mut guard, &registrations, now);
+}
+
+/// The registrations of `registrations` the account's IAM does not withhold: the ones whose host
+/// runs as a role that may perform `ecs:RegisterContainerInstance` on the cluster the agent
+/// registers into, plus every one this emulator can show nothing about
+/// ([`super::instance_registration_authorization`]).
+///
+/// The IAM store's lock is taken ONCE however many hosts are reporting in, and nothing of it
+/// leaves this function.
+fn authorized_registrations<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    mut registrations: Vec<AgentRegistration>,
+) -> Vec<AgentRegistration> {
+    let Some(iam_state) =
+        ::service_com_amazonaws_iam_awsidentitymanagementv20100508::state::service_state(engine)
+    else {
+        return registrations;
+    };
+    let store = iam_state.lock();
+    registrations.retain(|registration| {
+        registration
+            .instance_profile_arn
+            .as_deref()
+            .is_none_or(|profile_arn| {
+                !registration_withheld(
+                    &store,
+                    profile_arn,
+                    // The resource a registration is judged against: the cluster it addresses,
+                    // in the Region the machine runs in.
+                    &cluster_arn(&registration.region, &registration.cluster_name),
+                )
+            })
+    });
+    registrations
 }
 
 /// Read what the account's instances say about the clusters' capacity: the registrations
@@ -188,6 +238,12 @@ fn read_launched_capacity(
                     ec2_instance_id: instance.instance_id.clone(),
                     cluster_name,
                     auto_scaling_group_name: auto_scaling_group_of(instance),
+                    // Which profile the machine runs as is Amazon EC2's own record of the
+                    // association, read here beside the rest of the instance so this store's
+                    // lock is taken once for it.
+                    instance_profile_arn: store
+                        .iam_instance_profile_of_instance(&instance.instance_id)
+                        .and_then(|profile| profile.arn),
                     private_ipv4_address: (!instance.private_ip.is_empty())
                         .then(|| instance.private_ip.clone()),
                     region,

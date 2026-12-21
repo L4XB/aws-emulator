@@ -96,17 +96,76 @@ impl TextSearchRecord {
     }
 }
 
-/// The `ValidationException` message for an UpdateMetadataConfiguration that names
-/// neither `add` nor `delete`, or both: the operation "adds or deletes text search
-/// configurations on a vector index. Specify either add or delete, but not both." ONE
-/// fixed sentence naming the rule, carrying no value from the request; the status (400)
-/// and the error code (`ValidationException`) are the requirements either way.
-pub const EXACTLY_ONE_UPDATE: &str =
-    "Specify either add or delete, but not both, to update the metadata configuration";
+/// The `ValidationException` message for an UpdateMetadataConfiguration that names BOTH
+/// `add` and `delete`: the operation "adds or deletes text search configurations on a
+/// vector index. Specify either add or delete, but not both."
+///
+/// AWS's own sentence for this refusal, word for word: it names the two input members and
+/// interpolates nothing from the request or the store. The fault is the COMBINATION
+/// rather than either member on its own, so the `fieldList` entry it carries names the
+/// request itself ([`REQUEST_PATH`]); the status (400) and the error code
+/// (`ValidationException`) are the requirements either way.
+pub const BOTH_UPDATES: &str = "add and delete cannot both be specified";
+
+/// The `ValidationException` message for an update that names NEITHER `add` nor `delete`,
+/// the other half of "specify either add or delete, but not both": one of the two has to
+/// be there for the request to say what to update. Like [`BOTH_UPDATES`] this is about the
+/// request rather than about one member, so it carries the same [`REQUEST_PATH`] entry.
+///
+/// Unlike the sentence for the both-halves case, this one is the service's own: no
+/// recorded response covers a request that names neither, so what is pinned here is the
+/// rule it states — the two members, and that one of them is required — rather than AWS's
+/// wording.
+pub const NO_UPDATE: &str = "Specify either add or delete to update the metadata configuration";
+
+/// The `fieldList` path a refusal about the REQUEST as a whole names: the empty string,
+/// which is how this service spells "the request itself rather than any one member" —
+/// what the real service answered for a request naming both halves of the update.
+pub const REQUEST_PATH: &str = "";
+
+/// The `fieldList` path a refusal about the text search configurations an update ADDS
+/// names: the dotted member path of that input list, as the model spells both of its
+/// segments (`UpdateMetadataConfigurationInput$add`, then
+/// `MetadataConfigurationAdd$textSearchConfigurations`).
+pub const ADD_CONFIGURATIONS_PATH: &str = "add.textSearchConfigurations";
+
+/// See [`ADD_CONFIGURATIONS_PATH`]: the dotted member path of the same input list where a
+/// CREATE declares it (`CreateIndexInput$metadataConfiguration`, then
+/// `MetadataConfiguration$textSearchConfigurations`).
+pub const CREATE_CONFIGURATIONS_PATH: &str = "metadataConfiguration.textSearchConfigurations";
+
+/// The `ValidationException` message for an add naming a metadata key the index already
+/// makes full-text searchable: `TextSearchConfigurations` is "a list of per-metadata-key
+/// text search configurations. Specify no more than one configuration for each metadata
+/// key", so a key that already carries one is not re-configurable through `add`.
+///
+/// AWS's own sentence for this refusal, word for word: it names the member `metadataKey`
+/// generically and interpolates no key name, index name or ARN. See [`BOTH_UPDATES`] for
+/// what is and is not a requirement in the text.
+pub const CONFIGURATION_ALREADY_EXISTS: &str =
+    "A text search configuration already exists for the specified metadataKey";
+
+/// The `ValidationException` message for a delete naming a metadata key the index does
+/// NOT make full-text searchable: `MetadataConfigurationDelete$textSearchConfigurations`
+/// is "searchable metadata keys whose text search configurations to delete", so a key
+/// that carries no configuration identifies nothing to delete.
+///
+/// AWS's own sentence for this refusal, word for word — the other half of the pair
+/// [`CONFIGURATION_ALREADY_EXISTS`] states, naming the member `metadataKey` generically
+/// and interpolating no key name, index name or ARN. An update is therefore not a
+/// desired-state apply on either side: each half of it is refused unless every key it
+/// names is in the state that half needs.
+pub const CONFIGURATION_DOES_NOT_EXIST: &str =
+    "A text search configuration does not exist for the specified metadataKey";
+
+/// See [`ADD_CONFIGURATIONS_PATH`]: the dotted member path of the list the DELETE half of
+/// an update names its keys in (`UpdateMetadataConfigurationInput$delete`, then
+/// `MetadataConfigurationDelete$textSearchConfigurations`).
+pub const DELETE_CONFIGURATIONS_PATH: &str = "delete.textSearchConfigurations";
 
 /// The `ValidationException` message for a text search update of an index that is not in
 /// `ENHANCED` mode: the operation documents that "the vector index must be in ENHANCED
-/// mode". See [`EXACTLY_ONE_UPDATE`] for what is and is not a requirement in the text.
+/// mode". See [`BOTH_UPDATES`] for what is and is not a requirement in the text.
 pub const ENHANCED_MODE_REQUIRED: &str =
     "The vector index must be in ENHANCED mode to have text search configurations";
 
@@ -123,7 +182,7 @@ pub fn too_many_configurations() -> String {
 
 /// The `ValidationException` message for a query text naming a metadata key the index
 /// does not make full-text searchable: the key is named, because it is the one thing the
-/// caller has to change, and the rule is stated. See [`EXACTLY_ONE_UPDATE`].
+/// caller has to change, and the rule is stated. See [`BOTH_UPDATES`].
 pub fn key_not_searchable(metadata_key: &str) -> String {
     format!(
         "The metadata key {metadata_key} has no text search configuration on this vector \
@@ -134,7 +193,7 @@ pub fn key_not_searchable(metadata_key: &str) -> String {
 /// The `ValidationException` message for a query text naming a searchable key whose
 /// analyzer is still backfilling: `BUILDING` means it "isn't yet serving queries", so the
 /// query is refused rather than answered from half an index. See
-/// [`EXACTLY_ONE_UPDATE`].
+/// [`BOTH_UPDATES`].
 pub fn analyzer_building(metadata_key: &str) -> String {
     format!(
         "The text search configuration for metadata key {metadata_key} is {ANALYZER_BUILDING} \
@@ -150,7 +209,7 @@ pub fn analyzer_building(metadata_key: &str) -> String {
 /// AWS's own sentence for a query with no subject, word for word: it names the
 /// `queryVector` the query has to provide and nothing else, interpolating no value from
 /// the request and naming no member path (which is why the body carries no `fieldList`).
-/// See [`EXACTLY_ONE_UPDATE`] for what is and is not a requirement in the text.
+/// See [`BOTH_UPDATES`] for what is and is not a requirement in the text.
 pub const QUERY_SUBJECT_REQUIRED: &str = "Query must provide a queryVector";
 
 /// The `fieldList` path a refusal about a query text names: the input member as the model
@@ -168,20 +227,71 @@ pub fn configuration<'records>(
         .find(|record| record.metadata_key == metadata_key)
 }
 
+/// Whether a requested list of text search configurations names one metadata key twice —
+/// the half of the one-configuration-per-key rule a CREATE is held to, since an index
+/// being created carries no configuration for the other half to find.
+///
+/// The set-based duplicate check itself is the crate's one copy
+/// ([`crate::state::duplicate_vector_keys`]), applied here to the metadata keys a request
+/// names rather than to a batch's vector keys.
+pub fn names_a_key_twice<'keys>(requested: impl IntoIterator<Item = &'keys str>) -> bool {
+    super::duplicate_vector_keys(requested)
+}
+
+/// Whether a requested list of text search configurations would leave some metadata key
+/// with more than one configuration on an index holding `records`: either because a key
+/// it names already carries one, or because it names the same key twice
+/// ([`names_a_key_twice`]).
+///
+/// `TextSearchConfigurations` is "a list of per-metadata-key text search configurations.
+/// Specify no more than one configuration for each metadata key", and the key is what a
+/// query and a delete name, so a second configuration for it would be unreachable. Both
+/// halves of the rule are the same defect ([`CONFIGURATION_ALREADY_EXISTS`]) and are
+/// checked over the requested list as it was sent, so no entry of it is collapsed before
+/// the check.
+pub fn duplicates_a_key<'keys>(
+    records: &[TextSearchRecord],
+    requested: impl IntoIterator<Item = &'keys str>,
+) -> bool {
+    // The list is bounded at the ten entries `@length` admits, so holding it is holding
+    // what the model already caps.
+    let requested: Vec<&str> = requested.into_iter().collect();
+    requested
+        .iter()
+        .any(|metadata_key| configuration(records, metadata_key).is_some())
+        || names_a_key_twice(requested.iter().copied())
+}
+
 /// Make `metadata_key` searchable with `language`, replacing whatever configuration the
 /// index carried for that key.
 ///
 /// One configuration per key: the key is what a query names and what a delete names, so
 /// a second configuration for it would be unreachable. Replacing one restarts the
 /// backfill, because the analyzer the new language selects has not read the index's
-/// metadata yet.
+/// metadata yet — which is why an `add` naming a key the index already carries is
+/// refused ([`CONFIGURATION_ALREADY_EXISTS`]) rather than being applied: only a create,
+/// which starts from no configurations, and a delete-then-add reach this.
 pub fn upsert(records: &mut Vec<TextSearchRecord>, metadata_key: String, language: Option<String>) {
     records.retain(|record| record.metadata_key != metadata_key);
     records.push(TextSearchRecord::accepted(metadata_key, language));
 }
 
+/// Whether any key in `requested` carries NO configuration on an index holding `records`:
+/// the state a `delete` is refused for, since the keys it names are "searchable metadata
+/// keys whose text search configurations to delete" and a key with no configuration
+/// identifies none ([`CONFIGURATION_DOES_NOT_EXIST`]).
+pub fn missing_a_key<'keys>(
+    records: &[TextSearchRecord],
+    requested: impl IntoIterator<Item = &'keys str>,
+) -> bool {
+    requested
+        .into_iter()
+        .any(|metadata_key| configuration(records, metadata_key).is_none())
+}
+
 /// Stop making `metadata_key` searchable. A key the index does not make searchable is
-/// already in that state, so there is nothing to report back.
+/// refused before this runs ([`missing_a_key`]), so every key reaching it has one
+/// configuration to remove.
 pub fn remove(records: &mut Vec<TextSearchRecord>, metadata_key: &str) {
     records.retain(|record| record.metadata_key != metadata_key);
 }
@@ -507,6 +617,64 @@ mod tests {
             ANALYZER_ACTIVE,
             "case \"backfill due\": expected the serving status"
         );
+    }
+
+    /// One configuration per metadata key, on both halves of an update: an `add` is
+    /// refused for a key the index already carries and for a key it names twice, and a
+    /// `delete` is refused for a key the index does not carry — each decided over the
+    /// requested list in its own order.
+    #[test]
+    fn one_configuration_per_key_decides_both_halves_of_an_update() {
+        let stored = vec![
+            TextSearchRecord::accepted("title".to_string(), Some("en".to_string())),
+            TextSearchRecord::accepted("summary".to_string(), None),
+        ];
+
+        // (case, the keys the request names, refused as an add, refused as a delete)
+        let rows: Vec<(&str, Vec<&str>, bool, bool)> = vec![
+            ("one key the index carries", vec!["title"], true, false),
+            ("one key the index does not carry", vec!["author"], false, true),
+            (
+                "two keys the index does not carry",
+                vec!["author", "body"],
+                false,
+                true,
+            ),
+            (
+                "both keys the index carries",
+                vec!["title", "summary"],
+                true,
+                false,
+            ),
+            (
+                "a carried key beside one that is not",
+                vec!["author", "title"],
+                true,
+                true,
+            ),
+            (
+                "one uncarried key named twice",
+                vec!["author", "author"],
+                true,
+                true,
+            ),
+            ("no key at all", Vec::new(), false, false),
+        ];
+
+        for (case, requested, refused_add, refused_delete) in rows {
+            assert_eq!(
+                duplicates_a_key(&stored, requested.iter().copied()),
+                refused_add,
+                "case {case:?}: an add of {requested:?} must be {}",
+                if refused_add { "refused" } else { "accepted" }
+            );
+            assert_eq!(
+                missing_a_key(&stored, requested.iter().copied()),
+                refused_delete,
+                "case {case:?}: a delete of {requested:?} must be {}",
+                if refused_delete { "refused" } else { "accepted" }
+            );
+        }
     }
 
     /// Fusing relevance alone ranks by the sum over the keys queried; fusing both

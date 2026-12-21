@@ -48,6 +48,27 @@ pub const MONETIZED_RESOURCE_RULE_GROUP: &str = "RuleGroup";
 /// `Parameter` member carries the value, so the reason does not have to.
 pub const PARAMETER_VALUE_NOT_SUPPORTED_REASON: &str = "The parameter value isn't supported.";
 
+/// How a refusal of an ENUM-RESTRICTED filter value words its `Reason`: the value the
+/// request sent, the filter it was given to and the values that filter takes, as the
+/// recorded WAF responses word it.
+///
+/// The variable parts all come from the call and from the filter's own vocabulary — the
+/// rejected value exactly as the request wrote it, the filter's name, and its allowed
+/// values in the order the vocabulary declares them — and the text around them is fixed.
+/// WAF lists the values here rather than leaving the reason generic because an
+/// enum-restricted filter is corrected by writing one of them
+/// ([`monetization_filter_values`] is that vocabulary), and the refusal carries `Field`
+/// [`FIELD_SCOPE_VALUE`] beside it: a filter is a member of the QUERY WAF namespaces by
+/// scope rather than one of the resource settings `ParameterExceptionField` otherwise
+/// names, which is the same field the sibling filter refusals report
+/// ([`duplicate_filter_name_reason`]).
+pub fn invalid_filter_value_reason(name: &str, value: &str, allowed: &[&str]) -> String {
+    format!(
+        "Invalid value '{value}' for filter '{name}'. Allowed: [{}]",
+        allowed.join(", ")
+    )
+}
+
 /// `WAFInvalidParameterException` as WAF returns it when the document being saved uses
 /// the `Monetize` action and carries no `MonetizationConfig`: the sentence naming the
 /// kind of resource the setting belongs on, and what to put in it.

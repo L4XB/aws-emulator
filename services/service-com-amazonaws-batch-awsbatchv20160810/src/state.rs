@@ -103,6 +103,7 @@ mod attempt_timeout;
 mod attempt_work;
 mod bounded_drain;
 mod compute_capacity;
+mod compute_resource_rules;
 mod consumable_claims;
 mod container_run;
 mod described_collections;
@@ -121,9 +122,12 @@ mod job_queue_type;
 mod job_retries;
 mod job_variables;
 mod placement;
+mod platform_capability;
 mod queue_snapshot;
 mod request_bounds;
+mod service_environment_attachment;
 mod service_job_dispatch;
+mod task_containers;
 mod service_linked_role;
 mod share_selection;
 
@@ -131,6 +135,7 @@ pub use array_jobs::*;
 pub use attempt_timeout::*;
 pub use attempt_work::*;
 pub use bounded_drain::*;
+pub use compute_resource_rules::*;
 pub use consumable_claims::*;
 pub use container_run::*;
 pub use described_collections::*;
@@ -149,16 +154,20 @@ pub use job_queue_type::*;
 pub use job_retries::*;
 pub use job_variables::*;
 pub use placement::*;
+pub use platform_capability::*;
 pub use queue_snapshot::*;
 pub use request_bounds::*;
+pub use service_environment_attachment::*;
 pub use service_job_dispatch::*;
 pub use service_linked_role::*;
+pub use task_containers::*;
 
 use crate::ops::types::{
     AttemptContainerDetail, AttemptDetail, CapacityLimit, ClientException, ComputeEnvironmentOrder,
     ComputeResource,
     ConsumableResourceProperties, ContainerDetail, ContainerOverrides, ContainerProperties,
-    EcsProperties, EcsSettings, EksConfiguration, EvaluateOnExit, FairsharePolicy, JobDefinition,
+    EcsProperties, EcsSettings, EcsTaskProperties, EksConfiguration, EvaluateOnExit,
+    FairsharePolicy, JobDefinition,
     JobDependency,
     JobQueueDetail, JobStateTimeLimitAction, JobTimeout, KeyValuePair, NetworkInterface,
     NodeProperties,

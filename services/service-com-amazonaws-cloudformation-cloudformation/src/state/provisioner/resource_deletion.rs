@@ -1305,6 +1305,19 @@ impl Provisioner {
                 ))
                 .await
             }
+            // Each delete addresses the Amazon DataZone resource by the identity the stack
+            // published: the `DomainId` that service minted, or the domain and the minted
+            // identifier a held resource's pair carries. Boxed, as the arms that reach a
+            // service through another of this emulator's own are.
+            Self::DataZoneResource(resource_kind) => {
+                Box::pin(delete_datazone_resource(
+                    ctx,
+                    region,
+                    resource_kind,
+                    physical_resource_id,
+                ))
+                .await
+            }
             // Each delete addresses the Mail Manager resource by the identifier that service
             // minted for it, which is this resource's physical id. Boxed, as the arms that
             // reach a service through another of this emulator's own are.

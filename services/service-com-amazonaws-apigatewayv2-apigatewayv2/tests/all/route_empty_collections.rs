@@ -108,6 +108,9 @@ fn rows() -> Vec<Row> {
                     "route.request.header.Authorization": { "required": true }
                 },
                 "requestModels": { "$default": "Empty" },
+                // A route naming request models carries the expression that selects one of
+                // them (`crate::route_request_model_selection` owns that rule).
+                "modelSelectionExpression": "$request.body.action",
                 "authorizationScopes": ["scope/kept"]
             }),
             emptied_by: EmptiedBy::DeletingEveryRequestParameter,
@@ -151,6 +154,7 @@ fn rows() -> Vec<Row> {
             create: json!({
                 "routeKey": "$connect",
                 "requestModels": { "$default": "Empty", "application/json": "Reply" },
+                "modelSelectionExpression": "$request.body.action",
                 "requestParameters": { "route.request.querystring.token": { "required": true } },
                 "authorizationScopes": ["scope/one"]
             }),
@@ -187,6 +191,7 @@ fn rows() -> Vec<Row> {
             create: json!({
                 "routeKey": "$connect",
                 "requestModels": { "$default": "Empty" },
+                "modelSelectionExpression": "$request.body.action",
                 "requestParameters": { "route.request.header.x-trace": { "required": true } },
                 "authorizationScopes": ["scope/one"]
             }),
@@ -358,6 +363,8 @@ async fn a_route_holding_entries_reports_every_collection_member() {
     let create = json!({
         "routeKey": "$connect",
         "requestModels": { "$default": "Empty" },
+        // A route naming request models carries the expression that selects one of them.
+        "modelSelectionExpression": "$request.body.action",
         "requestParameters": { "route.request.header.x-trace": { "required": true } },
         "authorizationScopes": ["scope/one", "scope/two"]
     });
@@ -490,8 +497,8 @@ async fn assert_every_route_reports(
 ///
 /// The rows vary what the rule generalises over: how many paths and operations the
 /// definition declares, which methods they use (`get`, `post`, `delete`, the `ANY` catch-all
-/// extension), whether an operation declares an integration at all, the definition's version
-/// (OpenAPI 3 and Swagger 2.0) and the `Basepath` mode the import is asked for. The recorded
+/// extension), whether an operation declares an integration at all, and the `Basepath` mode
+/// the import is asked for. The recorded
 /// case that filed the issue — a `basepath=split` import read back through `GetRoutes` — is
 /// ONE row. Every row is re-read after the same definition is put over the api again through
 /// `ReimportApi`, which writes the api's routes the same way.
@@ -560,12 +567,12 @@ async fn a_route_an_openapi_definition_wrote_reports_its_stated_configuration() 
             vec!["GET /v1/pets", "POST /v1/orders"],
         ),
         (
-            "a swagger 2.0 definition imported with basepath=prepend",
+            "a definition whose server path is prepended",
             "?basepath=prepend",
             json!({
-                "swagger": "2.0",
-                "info": { "title": "swagger-prepend", "version": "0.9" },
-                "basePath": "/dev",
+                "openapi": "3.0.1",
+                "info": { "title": "prepend-base-path", "version": "0.9" },
+                "servers": [{ "url": "https://api.example.com/dev" }],
                 "paths": { "/items": { "get": http_proxy("https://items.example.com/items") } }
             })
             .to_string(),

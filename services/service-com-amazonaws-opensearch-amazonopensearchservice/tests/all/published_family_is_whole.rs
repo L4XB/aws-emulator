@@ -31,11 +31,14 @@ use super::domain_lifecycle::{error_code, settled_domain, Emulator};
 use super::instance_type_catalog::{details, instance_types, list, list_type};
 use super::instance_type_limits::{describe_limits, limits_by_role};
 
-/// The roles a general-purpose, compute-optimized or memory-optimized family serves.
+/// The roles a general-purpose or memory-optimized family whose data sits on an attached
+/// volume serves.
 const DATA_MASTER_COORDINATOR: &[&str] = &["data", "master", "coordinator"];
 
-/// The roles a storage-optimized family serves: a dedicated coordinator node holds none
-/// of the domain's data, so it is not provisioned on one.
+/// The roles a master-eligible family the coordinator role is not published for serves: the
+/// service publishes the role per family ([`super::instance_type_role_and_fill_order`] holds
+/// which families), and the compute-optimized line, the burstable families, the previous
+/// generations and the Graviton2 NVMe-backed memory family report these two.
 const DATA_AND_MASTER: &[&str] = &["data", "master"];
 
 /// The role a family published for the DATA TIER alone serves: its instances hold the
@@ -72,7 +75,8 @@ struct Row {
 /// storage kind, one role set or one engine line.
 const ROWS: [Row; 6] = [
     // The memory-optimized Graviton2 generation: the EBS-backed half and the NVMe-backed
-    // one, which serve the same roles and differ only in where the data sits.
+    // one, which differ in where the data sits — and, as the service publishes the roles
+    // per family, in the role set each of them carries.
     Row {
         instance_type: "r6g.xlarge.search",
         roles: DATA_MASTER_COORDINATOR,
@@ -82,12 +86,13 @@ const ROWS: [Row; 6] = [
     },
     Row {
         instance_type: "r6gd.2xlarge.search",
-        roles: DATA_MASTER_COORDINATOR,
+        roles: DATA_AND_MASTER,
         storage: STORAGE_INSTANCE,
         offered_on: "Elasticsearch_7.9",
         before: "Elasticsearch_7.8",
     },
-    // The general-purpose and compute-optimized classes of that same generation.
+    // The general-purpose and compute-optimized classes of that same generation, which
+    // differ in the same way for the class's own reason.
     Row {
         instance_type: "m6g.4xlarge.search",
         roles: DATA_MASTER_COORDINATOR,
@@ -97,7 +102,7 @@ const ROWS: [Row; 6] = [
     },
     Row {
         instance_type: "c6g.8xlarge.search",
-        roles: DATA_MASTER_COORDINATOR,
+        roles: DATA_AND_MASTER,
         storage: STORAGE_EBS,
         offered_on: "Elasticsearch_7.9",
         before: "Elasticsearch_7.8",

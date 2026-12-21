@@ -5,17 +5,22 @@
 //!
 //! The RULE under test: an action IAM judges against the ARN of a resource is decided under
 //! that resource's own condition context, and the tags the resource carries are the values of
-//! its `aws:ResourceTag/<key>` keys — the global key that lets a policy "control access to
-//! Amazon Web Services resources based on the tags on those resources". So a grant written
-//! under a condition over a resource tag reaches exactly the groups whose own tags satisfy
-//! that condition: one that satisfies it is SERVED and its change is stored, and one that does
-//! not is refused HTTP 403 `AccessDenied` naming the signing session, the action and the
-//! group's own ARN, with the group left exactly as it was.
+//! its resource-tag condition keys — both the global `aws:ResourceTag/<key>`, which lets a
+//! policy "control access to Amazon Web Services resources based on the tags on those
+//! resources", and this service's own spelling of the same family,
+//! `autoscaling:ResourceTag/<key>`, which filters access by the tags attached to an Auto
+//! Scaling group. So a grant written under a condition over a resource tag reaches exactly the
+//! groups whose own tags satisfy that condition, whichever spelling it names: one that
+//! satisfies it is SERVED and its change is stored, and one that does not is refused HTTP 403
+//! `AccessDenied` naming the signing session, the action and the group's own ARN, with the
+//! group left exactly as it was.
 //!
 //! The rows span what that rule generalises over:
 //!
 //! * the TAGS the addressed group carries — the condition's value, another value, no tag under
-//!   the key at all, and an empty value;
+//!   the key at all, and an empty value — and the tags it carries AFTER a later write moves
+//!   them, since the decision reads them at the instant of the call;
+//! * the SPELLING the grant names the family under, the global one and this service's own;
 //! * the CONDITION the grant is written under — equality, a wildcard match, a negated
 //!   comparison, the `IfExists` spelling and an existence test — since what a group carrying no
 //!   tag under the key settles is the operator's own absence rule, and only a decision that
@@ -754,5 +759,257 @@ async fn every_group_scoped_action_is_decided_under_the_groups_tags() {
             let answered = autoscaling_as(&router, &akid, action, params).await;
             judge(&case, action, &principal, &arn, served, &answered);
         }
+    }
+}
+
+/// The two SPELLINGS one resource-tag condition key is named under: the global family and this
+/// service's own, named after this service's action namespace. Both hold the tags of the group
+/// the decision is taken on, so a clause over either is decided from that group's own tags.
+const RESOURCE_TAG_FAMILIES: &[&str] = &["aws:ResourceTag/", "autoscaling:ResourceTag/"];
+
+/// A condition comparing one tag of the addressed group, named under `family`, with `value`
+/// under the operator `operator`.
+fn tag_clause(family: &str, operator: &str, value: &str) -> String {
+    format!(r#"{{"{operator}":{{"{family}{SCOPE_KEY}":"{value}"}}}}"#)
+}
+
+/// RULE: this service's own spelling of the resource-tag family holds the tags of the SAME
+/// group the global spelling does, so each operator decides over them alike — including what a
+/// group carrying no tag under the key settles, which is the operator's own absence rule, and
+/// a condition naming BOTH spellings at once, which one group's tags must satisfy twice over.
+#[tokio::test]
+async fn the_services_own_resource_tag_key_is_answered_from_the_groups_tags() {
+    let (router, engine) = authorized_emulator();
+    let subnet = seed_subnets(&engine, 1)[0].id.clone();
+
+    // The three groups every row is driven over: tagged in scope, tagged otherwise, untagged.
+    let groups: &[(&str, Option<(&str, &str)>)] = &[
+        ("namespaced-in", Some((SCOPE_KEY, IN_SCOPE_VALUE))),
+        ("namespaced-out", Some((SCOPE_KEY, "dev"))),
+        ("namespaced-bare", None),
+    ];
+    for (name, tag) in groups {
+        given_group(&router, &subnet, name, *tag).await;
+    }
+
+    let service_family = RESOURCE_TAG_FAMILIES[1];
+    // (the case, the role's name, the condition, whether each group of `groups` is reached)
+    let rows: &[(&str, &str, String, [bool; 3])] = &[
+        (
+            "equality on the tag's value",
+            "namespaced-equals-role",
+            tag_clause(service_family, "StringEquals", IN_SCOPE_VALUE),
+            [true, false, false],
+        ),
+        (
+            "a wildcard match on the tag's value",
+            "namespaced-like-role",
+            tag_clause(service_family, "StringLike", "pro*"),
+            [true, false, false],
+        ),
+        (
+            "a negated comparison, which a group carrying no such tag satisfies",
+            "namespaced-not-equals-role",
+            tag_clause(service_family, "StringNotEquals", "dev"),
+            [true, false, true],
+        ),
+        (
+            "the IfExists spelling, which a group carrying no such tag satisfies",
+            "namespaced-if-exists-role",
+            tag_clause(service_family, "StringEqualsIfExists", IN_SCOPE_VALUE),
+            [true, false, true],
+        ),
+        (
+            "an existence test asking for the key to be present",
+            "namespaced-null-role",
+            tag_clause(service_family, "Null", "false"),
+            [true, true, false],
+        ),
+        (
+            "both spellings of the family named in one condition",
+            "namespaced-both-role",
+            format!(
+                r#"{{"StringEquals":{{"{}{SCOPE_KEY}":"{IN_SCOPE_VALUE}","{}{SCOPE_KEY}":"{IN_SCOPE_VALUE}"}}}}"#,
+                RESOURCE_TAG_FAMILIES[0], RESOURCE_TAG_FAMILIES[1]
+            ),
+            [true, false, false],
+        ),
+    ];
+
+    for (row, (case, role_name, condition, reached)) in rows.iter().enumerate() {
+        let (akid, principal) =
+            session_of(&router, case, role_name, &conditioned_grant(condition)).await;
+        // One maximum size per row, so a served call is read back as this row's own change.
+        let asked = (row + 2).to_string();
+        for (index, (name, _)) in groups.iter().enumerate() {
+            let case = format!("{case}, on {name:?}");
+            let (arn, before) = reported_group(&case, &router, name).await;
+            let answered = autoscaling_as(
+                &router,
+                &akid,
+                "UpdateAutoScalingGroup",
+                &[p("AutoScalingGroupName", *name), p("MaxSize", asked.as_str())],
+            )
+            .await;
+            judge(
+                &case,
+                "UpdateAutoScalingGroup",
+                &principal,
+                &arn,
+                reached[index],
+                &answered,
+            );
+            let (_, after) = reported_group(&case, &router, name).await;
+            let expected = if reached[index] { &asked } else { &before };
+            assert_eq!(
+                &after, expected,
+                "case {case:?}: after the call the group {name:?} must report MaxSize \
+                 {expected:?}, got {after:?}"
+            );
+        }
+    }
+}
+
+/// The three size members one group reports, read as the account's own credential: an update
+/// moves exactly the ones the request names, and a refused one moves none of them.
+async fn reported_sizes(case: &str, router: &MultiServiceRouter, name: &str) -> [String; 3] {
+    let (status, body) = query(
+        router,
+        "DescribeAutoScalingGroups",
+        &[("AutoScalingGroupNames.member.1", name)],
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: the read-back of {name:?} expected 200, got {status} {body}"
+    );
+    [
+        tag_value(&body, "MinSize"),
+        tag_value(&body, "MaxSize"),
+        tag_value(&body, "DesiredCapacity"),
+    ]
+}
+
+/// The value one tag of `group` reads back under `key`, through the tag reader filtered by the
+/// group and the key — the reader a client confirms a tag write with.
+async fn reported_tag(case: &str, router: &MultiServiceRouter, group: &str, key: &str) -> String {
+    let (status, body) = query(
+        router,
+        "DescribeTags",
+        &[
+            ("Filters.member.1.Name", "auto-scaling-group"),
+            ("Filters.member.1.Values.member.1", group),
+            ("Filters.member.2.Name", "key"),
+            ("Filters.member.2.Values.member.1", key),
+        ],
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: the tag read-back of {group:?} expected 200, got {status} {body}"
+    );
+    tag_value(&body, "Value")
+}
+
+/// RULE: the tags a decision reads are the ones the group carries AT THE INSTANT OF THE CALL,
+/// so a write that moves a group's tag into a grant's scope lifts the refusal for every later
+/// call on it — and the refusal before that write left every size member of the group exactly
+/// as it was, while the call after it moves only the member the request names.
+#[tokio::test]
+async fn a_tag_write_that_brings_a_group_into_scope_lifts_the_refusal() {
+    let (router, engine) = authorized_emulator();
+    let subnet = seed_subnets(&engine, 1)[0].id.clone();
+
+    // One row per spelling of the family: the decision re-reads the group's tags whichever
+    // spelling the grant names them under.
+    for (row, family) in RESOURCE_TAG_FAMILIES.iter().enumerate() {
+        let case = format!("a grant scoped by {family}{SCOPE_KEY}");
+        let group = format!("retagged-{row}");
+        given_group(&router, &subnet, &group, Some((SCOPE_KEY, "withheld"))).await;
+        let (akid, principal) = session_of(
+            &router,
+            &case,
+            &format!("retagged-{row}-role"),
+            &conditioned_grant(&tag_clause(family, "StringEquals", IN_SCOPE_VALUE)),
+        )
+        .await;
+
+        // One maximum size per row, so a served call is read back as this row's own change.
+        let asked = (row + 3).to_string();
+        let (arn, _) = reported_group(&case, &router, &group).await;
+        let before = reported_sizes(&case, &router, &group).await;
+        let refused = autoscaling_as(
+            &router,
+            &akid,
+            "UpdateAutoScalingGroup",
+            &[
+                p("AutoScalingGroupName", group.as_str()),
+                p("MaxSize", asked.as_str()),
+            ],
+        )
+        .await;
+        judge(
+            &case,
+            "UpdateAutoScalingGroup",
+            &principal,
+            &arn,
+            false,
+            &refused,
+        );
+        let after_refusal = reported_sizes(&case, &router, &group).await;
+        assert_eq!(
+            after_refusal, before,
+            "case {case:?}: the refused update must leave (MinSize, MaxSize, DesiredCapacity) \
+             at {before:?}, got {after_refusal:?}"
+        );
+
+        // The account's own credential brings the group's tag into the grant's scope.
+        let (status, retagged) = query(
+            &router,
+            "CreateOrUpdateTags",
+            &[
+                ("Tags.member.1.ResourceId", group.as_str()),
+                ("Tags.member.1.ResourceType", "auto-scaling-group"),
+                ("Tags.member.1.Key", SCOPE_KEY),
+                ("Tags.member.1.Value", IN_SCOPE_VALUE),
+            ],
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: the account's own retag must be served, got {status} {retagged}"
+        );
+        let read_back = reported_tag(&case, &router, &group, SCOPE_KEY).await;
+        assert_eq!(
+            read_back, IN_SCOPE_VALUE,
+            "case {case:?}: the group must report the tag it was just written, expected \
+             {IN_SCOPE_VALUE:?}, got {read_back:?}"
+        );
+
+        let served = autoscaling_as(
+            &router,
+            &akid,
+            "UpdateAutoScalingGroup",
+            &[
+                p("AutoScalingGroupName", group.as_str()),
+                p("MaxSize", asked.as_str()),
+            ],
+        )
+        .await;
+        judge(
+            &case,
+            "UpdateAutoScalingGroup",
+            &principal,
+            &arn,
+            true,
+            &served,
+        );
+        let after = reported_sizes(&case, &router, &group).await;
+        let expected = [before[0].clone(), asked.clone(), before[2].clone()];
+        assert_eq!(
+            after, expected,
+            "case {case:?}: the served update must move only the member it names, expected \
+             {expected:?}, got {after:?}"
+        );
     }
 }

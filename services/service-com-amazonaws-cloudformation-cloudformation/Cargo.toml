@@ -339,6 +339,12 @@ service-com-amazonaws-omics-omics = { workspace = true }
 # service mounted beside CloudFormation, or the create is refused and the stack fails — and each
 # resource the stack published is read back through that service's own wire.
 service-com-amazonaws-resiliencehubv2-ngrhservicecore = { workspace = true }
+# Amazon DataZone, for the `AWS::DataZone::Domain` and the project, environment profile and
+# project profile a stack really creates there (`state::provisioner::datazone_resources`): a
+# suite that deploys one must have its owning service mounted beside CloudFormation, or the
+# create is refused and the stack fails — and each resource the stack published is read back
+# through that service's own wire.
+service-com-amazonaws-datazone-datazone = { workspace = true }
 # AWS Clean Rooms and Clean Rooms ML, for the `AWS::CleanRooms::Collaboration`,
 # `AWS::CleanRooms::Membership`, `AWS::CleanRoomsML::ConfiguredModelAlgorithm` and
 # `AWS::CleanRoomsML::ConfiguredModelAlgorithmAssociation` a stack really creates there

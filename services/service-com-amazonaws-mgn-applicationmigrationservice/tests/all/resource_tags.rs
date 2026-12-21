@@ -40,7 +40,7 @@ const MAX_TAGS: usize = 50;
 
 /// The message Application Migration Service words a not-found refusal of a resource
 /// addressed by ARN with.
-const NOT_FOUND_MESSAGE: &str = "Resource was not found";
+pub(crate) const NOT_FOUND_MESSAGE: &str = "Resource was not found";
 
 /// `value` as ONE URI path segment or query value.
 ///
@@ -99,7 +99,7 @@ pub(crate) async fn untag_resource(
 }
 
 /// The `tags` member of `body` as a map; an absent member is NO tags.
-fn tags_of(body: &Value) -> BTreeMap<String, String> {
+pub(crate) fn tags_of(body: &Value) -> BTreeMap<String, String> {
     match &body["tags"] {
         Value::Null => BTreeMap::new(),
         Value::Object(pairs) => pairs

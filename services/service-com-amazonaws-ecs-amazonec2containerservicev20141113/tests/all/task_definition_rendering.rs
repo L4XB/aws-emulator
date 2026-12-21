@@ -13,9 +13,9 @@
 //! * `requiresAttributes` is DERIVED from the features the revision declares, one
 //!   container-agent capability per feature — including the log router a
 //!   `firelensConfiguration` names and the execution-role capability the `awslogs`
-//!   driver needs when the revision carries an `executionRoleArn` — deduplicated and
-//!   reported in the order the derivation takes them, and stays absent when it declares
-//!   none;
+//!   driver needs when the revision carries an `executionRoleArn` — beside the one the
+//!   network stack its containers are created on needs, deduplicated and
+//!   reported in the order the derivation takes them;
 //! * `compatibilities` reports the launch types the revision's parameters support, in the
 //!   order ECS reports them;
 //! * `DescribeTaskDefinition` always materialises its top-level `tags` list, whose
@@ -329,6 +329,10 @@ async fn requires_attributes_are_derived_from_the_features_the_revision_declares
     const SSM_SECRET: &str = "arn:aws:ssm:us-west-2:000000000000:parameter/prod/db";
     const DOCKER_1_18: &str = "com.amazonaws.ecs.capability.docker-remote-api.1.18";
     const DOCKER_1_19: &str = "com.amazonaws.ecs.capability.docker-remote-api.1.19";
+    /// The API version the agent creates a task's containers' networking through on the
+    /// container runtime's OWN (virtualized) network stack, which the `bridge` mode gives a
+    /// task.
+    const DOCKER_1_21: &str = "com.amazonaws.ecs.capability.docker-remote-api.1.21";
     const TASK_ENI: &str = "ecs.capability.task-eni";
     const EXECUTION_ROLE_AWSLOGS: &str = "ecs.capability.execution-role-awslogs";
     const DRIVER_AWSLOGS: &str = "com.amazonaws.ecs.capability.logging-driver.awslogs";
@@ -341,9 +345,9 @@ async fn requires_attributes_are_derived_from_the_features_the_revision_declares
         execution_role: bool,
         /// What each container of the revision declares beyond name/image/memory.
         containers: Vec<Value>,
-        /// The attribute names the row's features contribute, in order — the WHOLE list a
-        /// revision requires; empty means the features contribute none, and the member is
-        /// then absent.
+        /// The attribute names the row's FEATURES contribute, in order; what the network
+        /// stack the row's mode creates its containers on needs is appended below, so an
+        /// empty list means the features contribute none.
         expected: Vec<&'static str>,
     }
 
@@ -615,9 +619,14 @@ async fn requires_attributes_are_derived_from_the_features_the_revision_declares
         for (source, definition) in
             register_and_describe(&router, &format!("attributes-{index}"), request, case).await
         {
-            // The capabilities a row's features need are the WHOLE list: the mode a task's
-            // containers are created with contributes none of its own.
-            let expected: Vec<&str> = row.expected.clone();
+            // The capabilities a row's features need, then the one the network stack its
+            // containers are created on needs: the container runtime's own API version under
+            // `bridge`, where the rows that run in `awsvpc` name that stack's own
+            // capabilities themselves, in the place the derivation reports them.
+            let mut expected: Vec<&str> = row.expected.clone();
+            if row.network_mode == "bridge" && !expected.contains(&DOCKER_1_21) {
+                expected.push(DOCKER_1_21);
+            }
             let actual: Vec<String> = list(&definition, "requiresAttributes", case)
                 .iter()
                 .map(|attribute| {

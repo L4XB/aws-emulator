@@ -16,7 +16,8 @@
 //! strongest evidence the registry carries. The two members that select on cost and usage
 //! data itself, `Filter` and `SortBy`, cannot be served from the registry at all, so a
 //! request carrying either is answered 501 rather than with a page this service never
-//! filtered or ordered.
+//! filtered or ordered. `MaxResults` is coupled to `SortBy` by its own documentation and is
+//! refused without it, so no page size is applied to an unordered read either.
 //!
 //! ## Shape of an operation
 //!
@@ -257,30 +258,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let (from, to) = crate::state::report_period_window(&input.time_period)
             .map_err(crate::scaffolded::Scaffolded::validation)?;
 
-        // `Filter` selects on cost and usage data (an `Expression` over dimensions, tags
-        // and cost categories) and `SortBy` orders by cost metrics; this emulator holds no
-        // cost and usage data for either to be computed from. Answering as though one had
-        // been applied would report a page this service never filtered or ordered, so a
-        // request carrying either is answered honestly with 501 while a plain read is
-        // served from the registry as normal.
-        if input.filter.is_some() {
-            return Err(crate::scaffolded::Scaffolded::not_implemented(
-                "GetCostCategories with Filter",
-            ));
-        }
-        if input
-            .sort_by
-            .as_ref()
-            .is_some_and(|sort_by| !sort_by.is_empty())
-        {
-            return Err(crate::scaffolded::Scaffolded::not_implemented(
-                "GetCostCategories with SortBy",
-            ));
-        }
-
         // The page size the request asks for, refused below the shared minimum and above
         // this operation's own published quota rather than clamped: a clamped page size
-        // would answer a different request from the one the caller made.
+        // would answer a different request from the one the caller made. The value is
+        // weighed before the pair it belongs to, so a page size that is no page size at all
+        // is refused for that rather than for the member it arrived without.
         let page_size = match input.max_results {
             None => crate::state::UNPAGED,
             Some(requested) => {
@@ -295,6 +277,41 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 size
             }
         };
+
+        // `MaxResults` is usable only beside `SortBy` on this read: a page size names which
+        // part of an ORDERING to answer, so a request that asks for one without naming that
+        // ordering is refused rather than served an arbitrarily ordered page. The rule and
+        // its sentence are the shared ones, so every read whose member documents this pair
+        // refuses it identically.
+        if let Some(refusal) = crate::state::max_results_without_sort_by_refusal(
+            input.max_results,
+            input.sort_by.as_ref().map_or(0, Vec::len),
+        ) {
+            return Err(crate::scaffolded::Scaffolded::validation(refusal));
+        }
+
+        // `Filter` selects on cost and usage data (an `Expression` over dimensions, tags
+        // and cost categories) and `SortBy` orders by cost metrics; this emulator holds no
+        // cost and usage data for either to be computed from. Answering as though one had
+        // been applied would report a page this service never filtered or ordered, so a
+        // request carrying either is answered honestly with 501 while a plain read is
+        // served from the registry as normal. Both come AFTER the refusals above: a request
+        // the real service rejects outright is rejected here too, rather than answered with
+        // "not written yet".
+        if input.filter.is_some() {
+            return Err(crate::scaffolded::Scaffolded::not_implemented(
+                "GetCostCategories with Filter",
+            ));
+        }
+        if input
+            .sort_by
+            .as_ref()
+            .is_some_and(|sort_by| !sort_by.is_empty())
+        {
+            return Err(crate::scaffolded::Scaffolded::not_implemented(
+                "GetCostCategories with SortBy",
+            ));
+        }
 
         // A page resumes at the value its cursor names. An unreadable cursor is the failure
         // this operation models for the member, carrying the sentence a REPORT read words it

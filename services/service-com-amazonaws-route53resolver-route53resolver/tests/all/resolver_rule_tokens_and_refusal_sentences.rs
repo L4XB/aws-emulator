@@ -956,9 +956,12 @@ async fn an_unknown_filter_key_is_refused_with_the_coded_sentence() {
         ),
         (
             // The refusals of the configurations-for-DNSSEC slice close with
-            // the trace clause of the request.
+            // the trace clause of the request. That listing defines no filter
+            // key at all, so it has no name to serve and the empty string stands
+            // for "none" below; which keys it refuses is pinned by
+            // [`super::resolver_dnssec_config_listing`].
             "ListResolverDnssecConfigs",
-            "ResourceId",
+            "",
             "Direction",
             CODE_DNSSEC_INVALID_FILTER_KEY,
             true,
@@ -1009,13 +1012,16 @@ async fn an_unknown_filter_key_is_refused_with_the_coded_sentence() {
         }
 
         // The refusal is about the key: a name this listing's catalog carries
-        // is served on the same call.
-        ok(
-            &router,
-            operation,
-            json!({ "Filters": [{ "Name": valid_name, "Values": ["whatever"] }] }),
-        )
-        .await;
+        // is served on the same call. A listing that defines no key has none to
+        // serve.
+        if !valid_name.is_empty() {
+            ok(
+                &router,
+                operation,
+                json!({ "Filters": [{ "Name": valid_name, "Values": ["whatever"] }] }),
+            )
+            .await;
+        }
     }
 }
 

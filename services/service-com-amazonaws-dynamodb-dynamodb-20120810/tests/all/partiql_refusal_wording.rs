@@ -734,13 +734,29 @@ async fn a_transaction_states_the_slot_a_statement_was_sent_in() {
             ),
         ),
     ];
-    let well_formed = format!("UPDATE {TABLE} SET n = 2 WHERE pk = 'a'");
+    // The well-formed statement each slot before the malformed one carries, addressing an item
+    // of its OWN: "transaction requests cannot include multiple operations on one item", and the
+    // statements of a transaction are validated in the order the request lists them, so each
+    // statement standing before the malformed one has to be one the transaction would serve.
+    let well_formed = |at: usize| {
+        format!("UPDATE {TABLE} SET n = 2 WHERE pk = 'before{at}'")
+    };
 
     for (slot, (case, statement, sentence)) in defects.iter().enumerate() {
+        // The items those statements change, written before the transaction is sent.
+        for at in 0..slot {
+            ok(
+                &router,
+                "PutItem",
+                json!({"TableName": TABLE,
+                       "Item": {"pk": {"S": format!("before{at}")}, "n": {"N": "1"}}}),
+            )
+            .await;
+        }
         // The malformed statement is sent at its own index, after that many well-formed
         // ones, so the index the message states is a fact of the request.
         let mut statements: Vec<Value> = (0..slot)
-            .map(|_| json!({"Statement": well_formed}))
+            .map(|at| json!({"Statement": well_formed(at)}))
             .collect();
         statements.push(json!({"Statement": statement}));
         let (status, answered) = call(
@@ -771,7 +787,7 @@ async fn a_transaction_states_the_slot_a_statement_was_sent_in() {
     let read = ok(
         &router,
         "GetItem",
-        json!({"TableName": TABLE, "Key": {"pk": {"S": "a"}}}),
+        json!({"TableName": TABLE, "Key": {"pk": {"S": "before0"}}}),
     )
     .await;
     assert_eq!(

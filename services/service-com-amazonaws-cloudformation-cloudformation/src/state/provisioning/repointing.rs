@@ -129,12 +129,70 @@ pub(super) fn pairs_for(
 /// written. `None` is a document with no declaration to compare against (a rollback, a
 /// resumption, a revert, which deploy the stack's own records), and then every value is
 /// re-pointed.
+///
+/// ...and a value an intrinsic DID produce is re-pointed only with the pairs of the resources
+/// that intrinsic itself reads ([`pairs_read_by`], which `dependencies` is the reference relation
+/// for): an `Fn::Sub` over nothing but pseudo-parameters composes a string of the template's own,
+/// however much a resource the declaration merely waits for happens to be addressed the same way.
 pub(super) fn repoint_references(
     properties: &mut Value,
     declared: Option<&Value>,
+    dependencies: &Dependencies,
     minted: &[Minted],
 ) {
-    repoint_declared(properties, declared, minted, 0);
+    repoint_declared(properties, declared, dependencies, minted, 0);
+}
+
+/// The pairs of `minted` that ONE intrinsic function may have put another resource's identifier
+/// with: the ones belonging to a resource that intrinsic READS.
+///
+/// The rule: a resolved value is a reference to a resource only where the intrinsic that produced
+/// it reads that resource — a `Ref`, an `Fn::GetAtt` or an `Fn::Sub` variable naming it
+/// ([`crate::state::template::references`]) — so a value an intrinsic composed out of
+/// pseudo-parameters, template parameters and its own literal characters is the template's own
+/// text, whatever it coincides with. [`pairs_for`] answers the same question for a whole
+/// declaration, and can only answer it from the relation the deployment is ORDERED by, which
+/// counts a `DependsOn`: a declaration that merely WAITS for a resource is inside that relation
+/// while reading nothing of it. This is where the two are told apart, because the declaration
+/// says which of its values read the resource and which it wrote for itself — a container image
+/// written on this account's registry host out of `${AWS::AccountId}` and `${AWS::Region}` is the
+/// string the template asked for, and the one built on `${Repo.RepositoryUri}` is the address
+/// that registry announced.
+///
+/// HOW FAR along the reference relation a pair reaches is [`Minted::composed`]'s question, read
+/// here from the names this intrinsic itself reads: a stand-in CloudFormation COMPUTED reaches a
+/// value composed out of another resource of the same stack as well — a log-group name an
+/// `Fn::Sub` builds around a `Ref` to the group whose own name carries an identifier an API's
+/// service minted — while the NAME a declaration asked for reaches only a value naming that
+/// resource itself.
+pub(super) fn pairs_read_by(
+    declared: &Value,
+    dependencies: &Dependencies,
+    minted: &[Minted],
+) -> Vec<Minted> {
+    if minted.is_empty() {
+        return Vec::new();
+    }
+    let references = crate::state::template::references(declared);
+    let named = references.names();
+    if named.is_empty() {
+        return Vec::new();
+    }
+    // The closure is walked only where a pair asks for it, exactly as [`pairs_for`] walks it.
+    let mut reaches: BTreeSet<String> = BTreeSet::new();
+    if minted.iter().any(|minted| minted.composed) {
+        for name in &named {
+            reaches.extend(super::needed_by(dependencies, name));
+        }
+    }
+    minted
+        .iter()
+        .filter(|minted| {
+            named.contains(minted.of.as_str())
+                || (minted.composed && reaches.contains(&minted.of))
+        })
+        .cloned()
+        .collect()
 }
 
 /// [`repoint_references`] over one value, against the declaration that produced it, `depth`
@@ -153,6 +211,7 @@ pub(super) fn repoint_references(
 fn repoint_declared(
     properties: &mut Value,
     declared: Option<&Value>,
+    dependencies: &Dependencies,
     minted: &[Minted],
     depth: usize,
 ) {
@@ -165,16 +224,19 @@ fn repoint_declared(
     };
     match declared {
         // An intrinsic function is the one thing that can have resolved to another resource's
-        // identifier, so everything it produced is re-pointed. What one LOOKS like is the
-        // template language's own reading of it, so that is the one this asks
-        // ([`crate::state::template::is_intrinsic`]).
+        // identifier, so what it produced is re-pointed — with the pairs of the resources that
+        // intrinsic READS ([`pairs_read_by`]), since a value it composed out of
+        // pseudo-parameters, parameters and its own literals names no resource at all. What an
+        // intrinsic LOOKS like is the template language's own reading of it, so that is the one
+        // this asks ([`crate::state::template::is_intrinsic`]).
         Value::Object(members) if crate::state::template::is_intrinsic(members) => {
-            repoint(properties, minted, depth)
+            let read = pairs_read_by(declared, dependencies, minted);
+            repoint(properties, &read, depth)
         }
         Value::Object(stated) => match properties {
             Value::Object(members) => {
                 for (name, value) in members.iter_mut() {
-                    repoint_declared(value, stated.get(name), minted, depth + 1);
+                    repoint_declared(value, stated.get(name), dependencies, minted, depth + 1);
                 }
             }
             properties => repoint(properties, minted, depth),
@@ -182,7 +244,7 @@ fn repoint_declared(
         Value::Array(stated) => match properties {
             Value::Array(items) if items.len() == stated.len() => {
                 for (item, stated) in items.iter_mut().zip(stated) {
-                    repoint_declared(item, Some(stated), minted, depth + 1);
+                    repoint_declared(item, Some(stated), dependencies, minted, depth + 1);
                 }
             }
             properties => repoint(properties, minted, depth),
@@ -681,5 +743,162 @@ mod tests {
                 row.logical_id
             );
         }
+    }
+
+    /// WHICH values of a declaration a minted pair may re-point ([`pairs_read_by`]): the ones an
+    /// intrinsic that READS the minted resource produced. A value an intrinsic composed out of
+    /// pseudo-parameters, template parameters and its own literal characters names no resource,
+    /// so it stands exactly as the declaration resolved it — however much it coincides with a
+    /// stand-in, and whatever the declaration waits for.
+    ///
+    /// The rows differ along what the rule generalises over: the intrinsic that composed the
+    /// value (`Fn::Sub`, `Fn::Join`, `Ref`, `Fn::GetAtt`), WHAT it substituted (pseudo-parameters,
+    /// a template parameter, the resource itself, a resource that reads the resource), and both
+    /// kinds of stand-in — one CloudFormation computed, which reaches a value composed out of
+    /// another resource of the same stack, and the NAME a declaration asked for, which reaches
+    /// only a value naming that resource itself.
+    #[test]
+    fn only_a_value_whose_intrinsic_reads_the_minted_resource_is_re_pointed() {
+        struct Row {
+            case: &'static str,
+            /// The value as the TEMPLATE states it.
+            declared: Value,
+            /// Whether the pair's stand-in is one CloudFormation computed
+            /// ([`Minted::composed`]).
+            composed: bool,
+            /// Whether the pair applies to that value.
+            applies: bool,
+        }
+        // The repository is read by the mirror, the mirror by nothing else.
+        let dependencies: Dependencies = [("Mirror", ["Repo"])]
+            .into_iter()
+            .map(|(reader, reads)| {
+                (
+                    reader.to_string(),
+                    reads.iter().map(ToString::to_string).collect(),
+                )
+            })
+            .collect();
+        let rows = [
+            Row {
+                case: "an Fn::Sub over nothing but the pseudo-parameters",
+                declared: serde_json::json!({
+                    "Fn::Sub": "${AWS::AccountId}.dkr.ecr.${AWS::Region}.amazonaws.com/an-app:1"
+                }),
+                composed: true,
+                applies: false,
+            },
+            Row {
+                case: "an Fn::Join over the same pseudo-parameters",
+                declared: serde_json::json!({
+                    "Fn::Join": ["", [{"Ref": "AWS::AccountId"}, ".dkr.ecr.an-app"]]
+                }),
+                composed: true,
+                applies: false,
+            },
+            Row {
+                case: "an Fn::Sub naming a template parameter",
+                declared: serde_json::json!({"Fn::Sub": "${ImageTag}-an-app"}),
+                composed: true,
+                applies: false,
+            },
+            Row {
+                case: "an Fn::Sub reading an attribute of the minted resource",
+                declared: serde_json::json!({"Fn::Sub": "${Repo.RepositoryUri}:latest"}),
+                composed: true,
+                applies: true,
+            },
+            Row {
+                case: "an Fn::GetAtt of the minted resource",
+                declared: serde_json::json!({"Fn::GetAtt": ["Repo", "RepositoryUri"]}),
+                composed: true,
+                applies: true,
+            },
+            Row {
+                case: "a Ref to the minted resource",
+                declared: serde_json::json!({"Ref": "Repo"}),
+                composed: false,
+                applies: true,
+            },
+            Row {
+                case: "a computed stand-in, inside a value composed out of a resource that reads \
+                       the minted one",
+                declared: serde_json::json!({"Fn::Sub": "${Mirror}/an-app"}),
+                composed: true,
+                applies: true,
+            },
+            Row {
+                case: "a declared name, inside a value composed out of a resource that reads the \
+                       minted one",
+                declared: serde_json::json!({"Fn::Sub": "${Mirror}/an-app"}),
+                composed: false,
+                applies: false,
+            },
+        ];
+        for row in rows {
+            let case = row.case;
+            let pairs = vec![Minted {
+                composed: row.composed,
+                ..minted("Repo", "a-stand-in", "an-assigned-value")
+            }];
+            let applied = pairs_read_by(&row.declared, &dependencies, &pairs);
+            assert_eq!(
+                !applied.is_empty(),
+                row.applies,
+                "case {case:?}: expected the pair to {} {}, got {applied:?}",
+                match row.applies {
+                    true => "apply to",
+                    false => "be withheld from",
+                },
+                row.declared
+            );
+        }
+    }
+
+    /// The whole re-pointing over ONE declaration: the values an intrinsic composed for itself
+    /// reach the owning service as the declaration resolved them, and only the value whose
+    /// intrinsic read the minted resource carries what that service assigned — decided per VALUE,
+    /// so one declaration carries both.
+    #[test]
+    fn a_declaration_keeps_every_value_it_composed_without_reading_the_minted_resource() {
+        let dependencies = Dependencies::new();
+        let stand_in = "000000000000.dkr.ecr.us-west-2.amazonaws.com/an-app";
+        let assigned = "127.0.0.1:41161/an-app";
+        let pairs = vec![Minted {
+            composed: true,
+            tokenised: true,
+            ..minted("Repo", stand_in, assigned)
+        }];
+        let declared = serde_json::json!({
+            "ContainerDefinitions": [
+                {"Image": {"Fn::Sub": "${AWS::AccountId}.dkr.ecr.${AWS::Region}.amazonaws.com/an-app:latest"}},
+                {"Image": format!("{stand_in}:pinned")},
+                {"Image": {"Fn::Sub": "${Repo.RepositoryUri}:latest"}},
+            ],
+        });
+        let mut resolved = serde_json::json!({
+            "ContainerDefinitions": [
+                {"Image": format!("{stand_in}:latest")},
+                {"Image": format!("{stand_in}:pinned")},
+                {"Image": format!("{stand_in}:latest")},
+            ],
+        });
+        repoint_references(&mut resolved, Some(&declared), &dependencies, &pairs);
+        let images: Vec<&str> = resolved["ContainerDefinitions"]
+            .as_array()
+            .expect("the containers are a list")
+            .iter()
+            .map(|container| container["Image"].as_str().unwrap_or_default())
+            .collect();
+        let expected = [
+            format!("{stand_in}:latest"),
+            format!("{stand_in}:pinned"),
+            format!("{assigned}:latest"),
+        ];
+        assert_eq!(
+            images, expected,
+            "case {:?}: expected the images {expected:?}, got {images:?}",
+            "one declaration carrying a composed value, a literal and a reference"
+        );
     }
 }

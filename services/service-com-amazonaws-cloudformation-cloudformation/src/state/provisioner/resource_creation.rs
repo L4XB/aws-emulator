@@ -1574,6 +1574,22 @@ impl Provisioner {
                 ))
                 .await
             }
+            // A governance DOMAIN publishes `Tags` as the `Tags` map `CreateDomain` takes, so
+            // the domain a stack creates carries the tags CloudFormation gives it beside the
+            // ones its declaration asks for; the three resources a domain HOLDS carry no AWS
+            // tags at all. Boxed, as the arms that reach a service through another of this
+            // emulator's own are, so this arm's future does not widen the one every create is
+            // polled through.
+            Self::DataZoneResource(resource_kind) => {
+                Box::pin(create_datazone_resource(
+                    ctx,
+                    region,
+                    resource_kind,
+                    resource,
+                    propagated,
+                ))
+                .await
+            }
             // Every `AWS::SES::MailManager*` type publishes `Tags` as the `[{Key, Value}]`
             // list its create's own `Tags` member takes, so each resource a stack creates
             // carries the tags CloudFormation gives it beside the ones its declaration asks

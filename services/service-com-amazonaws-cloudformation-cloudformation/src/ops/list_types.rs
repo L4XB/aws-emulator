@@ -302,6 +302,66 @@ fn from_amazon(extension: &StoredExtension) -> bool {
     !extension.is_private() && extension.publisher_id.is_none()
 }
 
+/// Whether `records` already holds a record of the extension `extension` names.
+fn holds(records: &[&StoredExtension], extension: &StoredExtension) -> bool {
+    let key = registry::record_order_key(extension);
+    records
+        .iter()
+        .any(|held| registry::record_order_key(held) == key)
+}
+
+/// Whether the Region's public catalogue holds a record of the extension `extension` names.
+///
+/// The catalogue is held in the order a listing reports its records
+/// ([`registry::record_order_key`]), so the question is answered by searching that order
+/// rather than by walking every published extension.
+fn published_holds(published: &[StoredExtension], extension: &StoredExtension) -> bool {
+    let key = registry::record_order_key(extension);
+    published
+        .binary_search_by(|held| registry::record_order_key(held).cmp(&key))
+        .is_ok()
+}
+
+/// The account's own records merged into the Region's public catalogue, in the order a
+/// listing reports them ([`registry::record_order_key`]).
+///
+/// Both sequences are already in that order, so one walk of each puts every record of the
+/// registry in its place — the listing neither re-sorts the catalogue nor searches it record
+/// by record. A name the account's own registry holds a record for is reported from THAT
+/// record and the catalogue's is passed over: `RegisterType` reserves the `AWS` namespace, so
+/// the two cannot disagree about one extension, and a single read of such a name resolves
+/// the account's record too.
+fn merged_with_catalog<'a>(
+    own: Vec<&'a StoredExtension>,
+    published: &'a [StoredExtension],
+) -> Vec<&'a StoredExtension> {
+    let mut records: Vec<&StoredExtension> = Vec::with_capacity(own.len() + published.len());
+    let mut own = own.into_iter().peekable();
+    for record in published {
+        let mut shadowed = false;
+        // Every own record that sorts at or before this published one, which is where they
+        // belong in the listing; one that sorts AT it is the record this name is reported
+        // from.
+        while let Some(ordering) = own
+            .peek()
+            .map(|next| registry::record_order_key(next).cmp(&registry::record_order_key(record)))
+        {
+            if ordering.is_gt() {
+                break;
+            }
+            shadowed |= ordering.is_eq();
+            if let Some(next) = own.next() {
+                records.push(next);
+            }
+        }
+        if !shadowed {
+            records.push(record);
+        }
+    }
+    records.extend(own);
+    records
+}
+
 /// One registry record, at the version a summary reports, as the modelled `TypeSummary`.
 ///
 /// `publisher` is the publisher registration behind the record's `PublisherId`, where this
@@ -498,58 +558,44 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // stacks and change sets, neither of which this read reports.
         let store = state.lock();
 
-        // Both sources of the registry, in one list: the records this account's registry
-        // writers persisted, and the public extensions Amazon Web Services publishes,
-        // which are in every account's registry without anybody registering them. A
-        // published name this account's registry already holds a record for is reported
-        // once, from the stored record — `RegisterType` reserves the `AWS` namespace, so
-        // the two cannot disagree about one extension.
-        let mut records: Vec<StoredExtension> = store.extensions_in(&region).cloned().collect();
-        for published in registry::aws_published_all(&region) {
-            let already_held = records.iter().any(|stored| {
-                stored.type_kind == published.type_kind && stored.type_name == published.type_name
-            });
-            if !already_held {
-                records.push(published);
+        // Every source of the registry, in one list, ordered by what identifies a record in
+        // it ([`registry::record_order_key`]): the records this account's registry writers
+        // persisted, the public extensions Amazon Web Services publishes — which are in every
+        // account's registry without anybody registering them — and the HOOKS the live stacks
+        // of this Region have activated, which a template puts in this registry under the
+        // type-name alias it states. A single read resolves those three in that order
+        // ([`crate::ops::describe_type`]), so this listing of what the registry HOLDS reports
+        // one record per name, the same one that read describes.
+        //
+        // The records are BORROWED, from the store and from the Region's shared catalogue: a
+        // response carries at most `MaxResults` summaries, so copying every record of the
+        // registry to report one page of it is work nothing reads.
+        let published = registry::aws_published_all(&region);
+        let activated = store.activated_hook_extensions(&region);
+        let mut own: Vec<&StoredExtension> = store.extensions_in(&region).collect();
+        for extension in &activated {
+            if !holds(&own, extension) && !published_holds(&published, extension) {
+                own.push(extension);
             }
         }
-        // The registry's third source: the HOOKS the live stacks of this Region have activated,
-        // which a template puts in this registry under the type-name alias it states. A single
-        // read reports them ([`crate::ops::describe_type`]), so this listing of what the
-        // registry HOLDS reports them too — the two cannot disagree about which extensions
-        // exist.
-        for activated in store.activated_hook_extensions(&region) {
-            let already_held = records.iter().any(|stored| {
-                stored.type_kind == activated.type_kind && stored.type_name == activated.type_name
-            });
-            if !already_held {
-                records.push(activated);
-            }
-        }
-        // Ordered by what identifies an extension in this registry — its name, and its
-        // kind where one name is held by two kinds — so the order is a property of the
-        // records rather than of the walk, and the pages of one collection partition it.
-        records.sort_by(|left, right| {
-            (&left.type_name, &left.type_kind).cmp(&(&right.type_name, &right.type_kind))
+        own.sort_by(|left, right| {
+            registry::record_order_key(left).cmp(&registry::record_order_key(right))
         });
 
-        let summaries: Vec<TypeSummary> = records
-            .iter()
-            .filter_map(|extension| {
-                // The version a summary reports is the record's default version, since the
-                // request names none. A record holding no version has nothing registered
-                // under it, so the listing passes over it rather than reporting an
-                // extension with no registered version behind it.
-                let version = extension.default_version()?;
-                let publisher = extension
-                    .publisher_id
-                    .as_deref()
-                    .and_then(|publisher_id| store.publisher(Some(publisher_id)));
-                narrowing
-                    .admits(extension, version)
-                    .then(|| type_summary(extension, version, publisher))
-            })
-            .collect();
+        let listed: Vec<(&StoredExtension, &StoredTypeVersion)> =
+            merged_with_catalog(own, &published)
+                .into_iter()
+                .filter_map(|extension| {
+                    // The version a summary reports is the record's default version, since
+                    // the request names none. A record holding no version has nothing
+                    // registered under it, so the listing passes over it rather than
+                    // reporting an extension with no registered version behind it.
+                    let version = extension.default_version()?;
+                    narrowing
+                        .admits(extension, version)
+                        .then_some((extension, version))
+                })
+                .collect();
 
         // `MaxResults` is "the maximum number of results to be returned with a single
         // call", and the modelled range (1..100) is already enforced before this handler
@@ -557,13 +603,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let max_results = input
             .max_results
             .and_then(|max_results| usize::try_from(max_results).ok());
-        let (type_summaries, next_token) = crate::state::paginate_at_most(
+        let (page, next_token) = crate::state::paginate_at_most(
             crate::state::PageOf::TypeSummaries,
-            summaries,
+            listed,
             input.next_token.as_deref(),
             max_results,
         )
         .map_err(crate::scaffolded::Scaffolded::validation_error)?;
+
+        // The summaries of the records this page reports, built from the page rather than
+        // from the whole listing: the records past it are not in this response.
+        let type_summaries: Vec<TypeSummary> = page
+            .into_iter()
+            .map(|(extension, version)| {
+                let publisher = extension
+                    .publisher_id
+                    .as_deref()
+                    .and_then(|publisher_id| store.publisher(Some(publisher_id)));
+                type_summary(extension, version, publisher)
+            })
+            .collect();
 
         Ok(ListTypesOutput {
             type_summaries: Some(type_summaries),

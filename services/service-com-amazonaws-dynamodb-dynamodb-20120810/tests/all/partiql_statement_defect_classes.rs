@@ -258,6 +258,11 @@ async fn an_index_read_inside_a_transaction_is_refused_at_the_slot_that_carried_
 /// LANGUAGE's: its clause words and verbs, the operators it spells as words, the type names
 /// a value can be cast to, the date parts, the trim specifications and the names of its
 /// function special forms, rather than the subset this dialect's own clauses happen to read.
+///
+/// WHICH phrase a reserved word earns follows the POSITION as well: a position the grammar
+/// reads as a SIMPLE PATH — the paths a statement acts ON, the attribute an assignment names
+/// among them — reports the NAME it required, while the term positions report the keyword
+/// the word spells.
 #[tokio::test]
 async fn a_bare_word_where_a_name_belongs_is_diagnosed_by_the_word_it_spells() {
     let router = seeded().await;
@@ -285,32 +290,52 @@ async fn a_bare_word_where_a_name_belongs_is_diagnosed_by_the_word_it_spells() {
 
     // One statement per position a statement writes a NAME in: a projection item, a path
     // in a predicate, the attribute a `SET` assigns, the attribute a tuple names, and the
-    // index component of a source path.
-    type NamePosition = (&'static str, fn(&str) -> String);
+    // index component of a source path. The attribute an assignment names is the one position
+    // of these that the grammar reads as a SIMPLE PATH — the paths a statement acts ON, like
+    // the table a `FROM` clause names — and that position reports the NAME it required rather
+    // than the keyword the word spells; a word that spells one of the language's OPERATORS is
+    // the operator it is wherever it stands, that position included.
+    type NamePosition = (&'static str, fn(&str) -> String, bool);
     let positions: [NamePosition; 5] = [
-        ("the projection list of a SELECT", |word| {
-            format!("SELECT {word} FROM \"{TABLE}\"")
-        }),
-        ("a path in a WHERE clause", |word| {
-            format!("SELECT * FROM \"{TABLE}\" WHERE {word} = 1")
-        }),
-        ("the attribute an UPDATE assigns", |word| {
-            format!("UPDATE \"{TABLE}\" SET {word} = 1 WHERE pk = 'a'")
-        }),
-        ("an attribute of the tuple an INSERT carries", |word| {
-            format!("INSERT INTO \"{TABLE}\" VALUE {{{word}: 1}}")
-        }),
-        ("the index component of a source path", |word| {
-            format!("SELECT * FROM \"{TABLE}\".{word} WHERE pk = 'a'")
-        }),
+        (
+            "the projection list of a SELECT",
+            |word| format!("SELECT {word} FROM \"{TABLE}\""),
+            false,
+        ),
+        (
+            "a path in a WHERE clause",
+            |word| format!("SELECT * FROM \"{TABLE}\" WHERE {word} = 1"),
+            false,
+        ),
+        (
+            "the attribute an UPDATE assigns",
+            |word| format!("UPDATE \"{TABLE}\" SET {word} = 1 WHERE pk = 'a'"),
+            true,
+        ),
+        (
+            "an attribute of the tuple an INSERT carries",
+            |word| format!("INSERT INTO \"{TABLE}\" VALUE {{{word}: 1}}"),
+            false,
+        ),
+        (
+            "the index component of a source path",
+            |word| format!("SELECT * FROM \"{TABLE}\".{word} WHERE pk = 'a'"),
+            false,
+        ),
     ];
 
     for (group, word, phrase) in reserved {
-        for (position, write) in positions {
+        for (position, write, simple_path) in positions {
             let statement = write(word);
             let case = format!("{group} ({word}) as {position}");
             let (status, answered) =
                 call(&router, "ExecuteStatement", json!({"Statement": &statement})).await;
+            // A simple-path position reports the NAME it required of every reserved word but
+            // the OPERATORS, which are the operator they spell wherever they stand.
+            let phrase = match simple_path && phrase != "Unexpected operator" {
+                true => "Expected identifier for simple path",
+                false => phrase,
+            };
             let expected = parse_failure(phrase);
             assert_eq!(
                 (status, error_code(&answered).as_str(), message(&answered)),

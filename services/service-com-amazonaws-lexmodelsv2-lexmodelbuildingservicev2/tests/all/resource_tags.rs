@@ -67,12 +67,16 @@ fn tags_uri(resource_arn: &str) -> String {
 }
 
 /// `ListTagsForResource`: `GET /tags/{resourceARN}`.
-async fn list_tags(router: &MultiServiceRouter, resource_arn: &str) -> (u16, Value) {
+pub(crate) async fn list_tags(router: &MultiServiceRouter, resource_arn: &str) -> (u16, Value) {
     call(router, "GET", &tags_uri(resource_arn), None).await
 }
 
 /// `TagResource`: `POST /tags/{resourceARN}`.
-async fn tag(router: &MultiServiceRouter, resource_arn: &str, tags: &Value) -> (u16, Value) {
+pub(crate) async fn tag(
+    router: &MultiServiceRouter,
+    resource_arn: &str,
+    tags: &Value,
+) -> (u16, Value) {
     call(
         router,
         "POST",

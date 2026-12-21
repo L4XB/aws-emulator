@@ -48,18 +48,35 @@ pub fn project_name_conflict_message(project_id: &str) -> String {
     format!("Conflict with project {project_id}")
 }
 
-/// The `projectType` a project of `domain` reports.
+/// The `projectType` a project reports: `CLOSED` for a project created FROM a project
+/// profile, and the version of the domain it lives in for one created without.
 ///
-/// A project runs at the version of the domain it lives in — `DomainVersion` (V1 | V2,
-/// `smithy_query(query="shape",shape="DomainVersion")`) is the only such version this model
-/// declares, and a project exists inside exactly one domain — so the type a project reports
-/// is that domain's own version. The member is one the live wire renders and this model
-/// snapshot does not declare, so it is written at the protocol seam
-/// (`crate::service::recorded_response_members`) from the value resolved here.
+/// RECORDED behaviour throughout: the member is declared on no shape that reports a project
+/// (`smithy_query(query="operation",operation="GetProject,CreateProject,UpdateProject")`
+/// names `projectCategory` and no `projectType`), so its value set is recorded rather than
+/// modelled, and what the live wire reports is the KIND of project it is. A project created
+/// from a project profile — the profile-backed project a `projectProfileId` names, which
+/// provisions the environments the profile configures — is reported
+/// [`PROJECT_TYPE_CLOSED`]. A project created without one is reported as the version of the
+/// domain it runs at, which is the only kind of project such a domain holds — `DomainVersion`
+/// (V1 | V2, `smithy_query(query="shape",shape="DomainVersion")`) is the only version this
+/// model declares, and a project exists inside exactly one domain.
+///
+/// The member is one the live wire renders and this model snapshot does not declare, so it
+/// is written at the protocol seam (`crate::service::recorded_response_members`) from the
+/// value resolved here.
 #[must_use]
-pub fn project_type(domain: &Domain) -> String {
-    domain.domain_version.clone()
+pub fn project_type(domain: &Domain, project: &Project) -> String {
+    if project.project_profile_id.is_some() {
+        PROJECT_TYPE_CLOSED.to_string()
+    } else {
+        domain.domain_version.clone()
+    }
 }
+
+/// The `projectType` a project created from a project profile reports (recorded
+/// behaviour; see [`project_type`]).
+pub const PROJECT_TYPE_CLOSED: &str = "CLOSED";
 
 /// The membership the user that CREATED a project holds in it: the owner designation, for
 /// the DataZone user the project is attributed to.

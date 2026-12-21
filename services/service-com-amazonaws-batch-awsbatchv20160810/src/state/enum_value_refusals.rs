@@ -69,6 +69,14 @@ const JOB_QUEUE_TYPE_MEMBER: &str = "jobQueueType";
 /// order a queue whose work runs through SERVICE environments carries.
 const SERVICE_ENVIRONMENT_ORDER_MEMBER: &str = "serviceEnvironmentOrder";
 
+/// `ComputeResource$allocationStrategy` / `ComputeResourceUpdate$allocationStrategy`.
+const ALLOCATION_STRATEGY_MEMBER: &str = "allocationStrategy";
+
+/// The member an Amazon EKS security context carries its seccomp profile on
+/// (`EksContainerSecurityContext$seccompProfile`, `EksPodSecurityContext$seccompProfile`),
+/// whose own `type` is the member refused as a seccomp profile type.
+const SECCOMP_PROFILE_MEMBER: &str = "seccompProfile";
+
 /// The listing whose `jobStatus` refusal AWS states WITHOUT the frontend envelope
 /// (`smithy_query(query="operation", operation="ListServiceJobs")`): the service-job plane's
 /// own listing, recorded answering the sentence alone, where the job plane's listing of the
@@ -240,6 +248,25 @@ fn recorded_detail(refused: &RefusedEnumValue<'_>) -> Option<EnumValueRefusal> {
         // rejected type, and no valid-value list.
         (TYPE_MEMBER, Some(COMPUTE_RESOURCES_MEMBER)) => {
             Some(wrapped(format!("Invalid compute resource type {value}.")))
+        }
+        // `ComputeResource$allocationStrategy` (`CRAllocationStrategy`). Recorded for
+        // `CreateComputeEnvironment`: the rejected strategy and the compute-resource TYPE it
+        // is invalid for — a sibling member of the refused one, read out of the request
+        // document, since which strategies apply depends on the type ("this parameter isn't
+        // applicable to jobs that are running on Fargate resources"). No valid-value list.
+        (ALLOCATION_STRATEGY_MEMBER, Some(COMPUTE_RESOURCES_MEMBER)) => {
+            let compute_type = sibling_member(refused.body, &segments[..position], TYPE_MEMBER)?;
+            Some(wrapped(format!(
+                "Invalid compute resource allocation strategy {value} for type {compute_type}."
+            )))
+        }
+        // `EksSeccompProfile$type` (`EksSeccompProfileType`). Recorded for
+        // `RegisterJobDefinition`'s `eksProperties`: the validator reading the profile states
+        // one fixed sentence, naming neither the value it rejected nor the set it admits —
+        // the profile's own member name is what identifies the enum behind it, wherever in
+        // the pod or a container's security context the profile arrived.
+        (TYPE_MEMBER, Some(SECCOMP_PROFILE_MEMBER)) => {
+            Some(wrapped("Unsupported seccomp profile type.".to_string()))
         }
         // `ResourceRequirement$type` (`ResourceType`). Recorded for
         // `RegisterJobDefinition`'s `containerProperties.resourceRequirements` and for its
@@ -450,11 +477,21 @@ fn member_segments<'p>(segments: &[&'p str]) -> Vec<(usize, &'p str)> {
 /// `None` when the document cannot be read that way at all — nothing is guessed at, and the
 /// refusal falls back to the sentence that names no device.
 fn device_host_path(body: &[u8], device: &[&str]) -> Option<String> {
+    sibling_member(body, device, HOST_PATH_MEMBER)
+}
+
+/// The value of `member` on the structure the path segments `owner` address in the request
+/// document, stated up to [`MAX_ECHOED_LEN`].
+///
+/// This is how a sentence that names a SIBLING of the refused member reads that member: the
+/// validating walk hands over only the violation, so the sibling is read out of the document
+/// the request carried, at the structure the refused member itself arrived on. `None` when
+/// the document cannot be read that way at all — nothing is guessed at, and the refusal falls
+/// back to the sentence that names no sibling.
+fn sibling_member(body: &[u8], owner: &[&str], member: &str) -> Option<String> {
     let document: Value = ::serde_json::from_slice(body).ok()?;
-    let host_path = addressed(&document, device)?
-        .get(HOST_PATH_MEMBER)?
-        .as_str()?;
-    Some(echoed(host_path).to_string())
+    let value = addressed(&document, owner)?.get(member)?.as_str()?;
+    Some(echoed(value).to_string())
 }
 
 /// The longest a member this service reads out of the REQUEST is stated at in a refusal.
@@ -651,6 +688,23 @@ mod tests {
                 value: "IGNORE",
                 allowed: &["RETRY", "EXIT"],
                 expected: "EvaluateOnExit action must be from [exit, retry].",
+            },
+            Worded {
+                label: "RegisterJobDefinition a container's seccompProfile.type",
+                operation: "RegisterJobDefinition",
+                path: "eksProperties.podProperties.containers.1.member.securityContext.\
+                       seccompProfile.type",
+                value: "Default",
+                allowed: &["RuntimeDefault", "Localhost", "Unconfined"],
+                expected: "Unsupported seccomp profile type.",
+            },
+            Worded {
+                label: "RegisterJobDefinition the pod's seccompProfile.type",
+                operation: "RegisterJobDefinition",
+                path: "eksProperties.podProperties.securityContext.seccompProfile.type",
+                value: "runtimedefault",
+                allowed: &["RuntimeDefault", "Localhost", "Unconfined"],
+                expected: "Unsupported seccomp profile type.",
             },
         ];
 
@@ -892,6 +946,72 @@ mod tests {
                 "case {case}: expected the generic sentence, got {built:?}"
             );
         }
+    }
+
+    /// RULE (the sibling the allocation-strategy sentence names): the refusal names the
+    /// rejected strategy and the `type` of the compute resources that carried it, whichever
+    /// compute type the request stated — and falls back to the generic sentence when the
+    /// document holds no type to name.
+    #[test]
+    fn an_allocation_strategy_names_the_compute_type_it_is_invalid_for() {
+        let strategies = declared(&[
+            "BEST_FIT",
+            "BEST_FIT_PROGRESSIVE",
+            "BEST_FIT_PROGRESSIVE_ORDERED",
+            "SPOT_CAPACITY_OPTIMIZED",
+            "SPOT_PRICE_CAPACITY_OPTIMIZED",
+            "SPOT_CAPACITY_OPTIMIZED_PRIORITIZED",
+        ]);
+        let path = "computeResources.allocationStrategy";
+
+        // (case, the operation, the compute type the request states, the rejected strategy)
+        for (case, operation, compute_type, value) in [
+            (
+                "a create over EC2 capacity",
+                "CreateComputeEnvironment",
+                "EC2",
+                "LOWEST_PRICE",
+            ),
+            (
+                "a create over Spot capacity",
+                "CreateComputeEnvironment",
+                "SPOT",
+                "best_fit",
+            ),
+            (
+                "an update of a Fargate environment",
+                "UpdateComputeEnvironment",
+                "FARGATE",
+                "CAPACITY_OPTIMIZED",
+            ),
+        ] {
+            let body = ::serde_json::json!({
+                "computeEnvironmentName": "ce",
+                "computeResources": {"type": compute_type, "allocationStrategy": value},
+            })
+            .to_string();
+            let built = enum_value_detail(
+                &RefusedEnumValue::new(path, Some(value), &strategies)
+                    .in_request(operation, body.as_bytes()),
+            );
+            let expected =
+                format!("Invalid compute resource allocation strategy {value} for type {compute_type}.");
+            assert_eq!(
+                built, expected,
+                "case {case}: expected {expected:?}, got {built:?}"
+            );
+        }
+
+        let without_a_type = enum_value_detail(
+            &RefusedEnumValue::new(path, Some("LOWEST_PRICE"), &strategies)
+                .in_request("CreateComputeEnvironment", b"{}"),
+        );
+        assert_eq!(
+            without_a_type,
+            enum_membership_detail(path, &strategies),
+            "case a document holding no compute type: expected the generic sentence, got \
+             {without_a_type:?}"
+        );
     }
 
     /// RULE (what a refusal quotes is bounded): the device a permission refusal names is

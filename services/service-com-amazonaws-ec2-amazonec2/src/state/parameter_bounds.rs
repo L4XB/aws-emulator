@@ -26,6 +26,18 @@ pub const SMALLEST_PAGE_SIZE: i32 = 1;
 /// empty name, so an operator can see what the request actually sent.
 pub const UNNAMED_FILTER: &str = "null";
 
+/// The filter a `Filters` entry NAMES, as the refusals of this service quote it: the name the
+/// request gave, or [`UNNAMED_FILTER`] when the request carried no `Name` for the entry at all.
+///
+/// An entry that gives a filter's values and no name — the request a caller sends by forgetting
+/// the name — names NO filter, and EC2 quotes the absent name rather than leaving the quotes
+/// empty. The ONE reading of that member, so no two reads of this crate can quote an unnamed
+/// entry differently, and the name answered is always one the refusal can state. A `Name` the
+/// request DID carry is quoted as it stands, whatever it holds.
+pub fn named_filter(name: Option<&str>) -> &str {
+    name.unwrap_or(UNNAMED_FILTER)
+}
+
 /// How EC2 refuses a page size below the smallest one an operation publishes: HTTP 400
 /// `InvalidParameterValue`, in the sentence [`max_results_below_bound_message`] words —
 /// the value the request sent, in spaced parentheses, and the minimum that operation's
@@ -738,6 +750,32 @@ pub const RECORDED_PAGE_SIZE_WORDINGS: &[RecordedPageSizeRefusal] = &[
         wording: PageSizeWording::ValueForParameter {
             parameter: "MaxResults",
             clause: "than or equal to",
+        },
+    },
+    // The route table describe is recorded answering the code EC2 gives for a parameter value
+    // it cannot use rather than its own page-size code, in the sentence that names the member as
+    // the model declares it (`DescribeRouteTablesMaxResults`, `@range` 5..100, so the bound it
+    // states is its own) — the same pair the VPC describe beside it answers.
+    RecordedPageSizeRefusal {
+        input_shape: "DescribeRouteTablesRequest",
+        below_smallest_code: INVALID_PARAMETER_VALUE,
+        above_largest_code: INVALID_PARAMETER_VALUE,
+        wording: PageSizeWording::ValueForParameter {
+            parameter: "MaxResults",
+            clause: "than or equal to",
+        },
+    },
+    // The security group RULE describe is recorded answering that same code over the sentence
+    // every paged operation whose own wording is not recorded answers
+    // ([`DEFAULT_PAGE_SIZE_WORDING`], which spells the member in lowerCamel): the code is this
+    // operation's own fact, the wording is the service's default.
+    RecordedPageSizeRefusal {
+        input_shape: "DescribeSecurityGroupRulesRequest",
+        below_smallest_code: INVALID_PARAMETER_VALUE,
+        above_largest_code: INVALID_PARAMETER_VALUE,
+        wording: PageSizeWording::ValueForParameter {
+            parameter: DEFAULT_PAGE_SIZE_WORDING.0,
+            clause: DEFAULT_PAGE_SIZE_WORDING.1,
         },
     },
     // `DescribeTransitGatewayRouteTables` publishes a maximum of 1000 (`MaxResults`

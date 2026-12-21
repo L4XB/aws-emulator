@@ -2,26 +2,29 @@
 
 //! The ADDRESSES an `AWS::S3::Bucket` publishes, read off the stack that deployed it.
 //!
-//! The rule under test: every address a stack publishes for a bucket is an address THIS
-//! emulator answers on for THAT bucket. `DomainName`, `DualStackDomainName` and
-//! `RegionalDomainName` are each "the … DNS name of the specified bucket" and `WebsiteURL` is
-//! "the Amazon S3 website endpoint for the specified bucket" — every one of them a value a
-//! client DIALS: it feeds it to an SDK as an endpoint, to a CloudFront origin's `DomainName`,
-//! or to a plain HTTP client that composes `https://<it>/<key>`. A client on the machine this
-//! emulator runs on resolves none of AWS's endpoint hosts, so a published
-//! `<bucket>.s3.<Region>.amazonaws.com` is an address every request against it fails to
-//! CONNECT to instead of being served — or refused — by Amazon S3.
+//! The rule under test: every address a stack publishes for a bucket is the HOST Amazon S3
+//! serves that surface of the bucket under, in the form the type's *Return values* section
+//! publishes an example of — `DomainName` the global `<bucket>.s3.amazonaws.com`,
+//! `DualStackDomainName` the IPv6 `<bucket>.s3.dualstack.<Region>.amazonaws.com`,
+//! `RegionalDomainName` the Region's `<bucket>.s3.<Region>.amazonaws.com` and `WebsiteURL` the
+//! website endpoint's `http://<bucket>.s3-website-<Region>.amazonaws.com`. The bucket is a LABEL
+//! of each of them — the virtual-hosted address of its surface — which is what every client that
+//! reads one back relies on: an SDK, a CloudFront origin's `DomainName` and a
+//! `LoggingConfig$Bucket` each read the bucket's name out of the labels in front of the
+//! endpoint.
 //!
-//! So each case asserts both halves: the FORM of the published value (the endpoint this
-//! emulator is reached at, with the bucket addressed beneath it the way that endpoint serves a
-//! bucket), and that a request made AT that value really reaches the bucket the stack created —
-//! a write and a read back through it, and the refusal an UNSIGNED read of a private bucket
-//! earns there, which is what a client reading the published address directly is answered.
+//! So each case asserts both halves: the FORM of each published value, and that a request made
+//! AT the published REST address really reaches the bucket the stack created — a write and a
+//! read back through it, which is what the object store claims for the virtual-hosted address of
+//! a bucket it holds (`service::addressed_in_host`).
 //!
-//! What the rows span: the endpoint bases this emulator can be reached at (served on no port at
-//! all, a loopback address with a port, a bracketed IPv6 address with a port, a named host with
-//! a port), each with three bucket names of different shape — a plain one, one carrying dots,
-//! and one spelled like Amazon S3's own endpoint label.
+//! What the rows span: three bucket names of different shape — a plain one, one carrying dots
+//! (whose name is then several labels of the published host rather than one), and one spelled
+//! like Amazon S3's own endpoint label — each read back from an emulator reached at a different
+//! endpoint base (served on no port at all, two loopback addresses with a port, a bracketed IPv6
+//! address with a port, a named host with a port), because the address a bucket is published at
+//! is the bucket's own and not the endpoint's: the same four values are published whichever base
+//! the stack was deployed through.
 use smithy_server_runtime::{EndpointUrl, MultiServiceRouter, UNSERVED_URL_BASE};
 
 use crate::stack_lifecycle::{
@@ -29,27 +32,21 @@ use crate::stack_lifecycle::{
 };
 use service_com_amazonaws_cloudformation_cloudformation::state::status;
 
-/// The emulator bases a published address is read at: the base an emulator embedded in another
-/// process reports for itself ([`UNSERVED_URL_BASE`]), and the authority forms a served one is
-/// reached at — two loopback addresses, a bracketed IPv6 address, and a name.
-///
-/// `anonymous_reads_routed` says whether an UNSIGNED request to that authority is handed to a
-/// SERVICE at all, which is a property of the FRONT DOOR rather than of the published address:
-/// an unsigned request carries no credential scope, so the door resolves its route from the
-/// host, and it reads a key out of the first label of a NAMED host and out of the leading
-/// bracket of an IPv6 literal. A client dials an emulator at an ADDRESS, which is the form that
-/// resolves no key and leaves the claim to the service the path names.
-const SERVED_BASES: &[(&str, &str, bool)] = &[
-    ("served on no port at all", UNSERVED_URL_BASE, false),
-    ("a loopback address with a port", "https://127.0.0.1:9297", true),
-    ("another loopback address with a port", "https://127.0.0.2:38251", true),
-    ("a bracketed IPv6 address with a port", "https://[::1]:8443", false),
-    ("a named host with a port", "https://aws-emulator.test:9297", false),
+/// The emulator bases the published addresses are read at: the base an emulator embedded in
+/// another process reports for itself ([`UNSERVED_URL_BASE`]), and the authority forms a served
+/// one is reached at — two loopback addresses, a bracketed IPv6 address, and a name. None of
+/// them may change what the stack publishes for its bucket.
+const SERVED_BASES: &[(&str, &str)] = &[
+    ("served on no port at all", UNSERVED_URL_BASE),
+    ("a loopback address with a port", "https://127.0.0.1:9297"),
+    ("another loopback address with a port", "https://127.0.0.2:38251"),
+    ("a bracketed IPv6 address with a port", "https://[::1]:8443"),
+    ("a named host with a port", "https://aws-emulator.test:9297"),
 ];
 
-/// The bucket names the rule is read over: a plain name, one carrying dots (which stay inside
-/// one path segment's worth of name rather than becoming host labels), and one spelled like
-/// Amazon S3's own endpoint label.
+/// The bucket names the rule is read over: a plain name, one carrying dots (several labels of
+/// the published host, which is one bucket's name and not a host of its own), and one spelled
+/// like Amazon S3's own endpoint label.
 const BUCKETS: &[(&str, &str, &str)] = &[
     ("a plain name", "Plain", "published-plain-bucket"),
     ("a name carrying dots", "Dotted", "published.dotted.bucket"),
@@ -68,16 +65,40 @@ const BODY: &[u8] = b"<!doctype html><title>published</title>";
 const ANONYMOUS_READ_STATUS: u16 = 403;
 const ANONYMOUS_READ_CODE: &str = "AccessDenied";
 
-/// The reserved path Amazon S3 serves a bucket's STATIC-WEBSITE surface at on this emulator's own
-/// endpoint — the one that service publishes for it
-/// (`service::website_endpoint::website_plane_prefix`), read from that crate rather than spelled
-/// again here.
-fn website_path(bucket: &str) -> String {
-    ::service_com_amazonaws_s3_amazons3::service::website_endpoint::website_plane_prefix(bucket)
+/// The DNS suffix Amazon S3's endpoints live in, which every host it publishes for a bucket is
+/// named under — read from the template rules rather than spelled again here, so this suite and
+/// the values it reads back carry one spelling.
+const URL_SUFFIX: &str =
+    ::service_com_amazonaws_cloudformation_cloudformation::state::template::URL_SUFFIX;
+
+/// The four attributes that type publishes an address under, which every case reads back as an
+/// output of its stack.
+const ADDRESS_ATTRIBUTES: [&str; 4] =
+    ["DomainName", "DualStackDomainName", "RegionalDomainName", "WebsiteURL"];
+
+/// What each of [`ADDRESS_ATTRIBUTES`] must carry for `bucket` in `region`, in the form that
+/// type's *Return values* section publishes an example of (see this module's header) — paired
+/// with its attribute, in that same order.
+fn published_addresses(bucket: &str, region: &str) -> Vec<(&'static str, String)> {
+    vec![
+        ("DomainName", format!("{bucket}.s3.{URL_SUFFIX}")),
+        (
+            "DualStackDomainName",
+            format!("{bucket}.s3.dualstack.{region}.{URL_SUFFIX}"),
+        ),
+        (
+            "RegionalDomainName",
+            format!("{bucket}.s3.{region}.{URL_SUFFIX}"),
+        ),
+        (
+            "WebsiteURL",
+            format!("http://{bucket}.s3-website-{region}.{URL_SUFFIX}"),
+        ),
+    ]
 }
 
 /// The emulator served at `base`, which is what `ctx.endpoint()` answers and so what an address
-/// a handler PUBLISHES is built from.
+/// a handler PUBLISHES from the endpoint would be built from.
 fn router_served_at(base: &str) -> MultiServiceRouter {
     let mut router = router();
     router.set_url_base(
@@ -86,35 +107,26 @@ fn router_served_at(base: &str) -> MultiServiceRouter {
     router
 }
 
-/// The `host[:port]` of `base` — the authority every address published on that base carries.
-fn authority_of(base: &str) -> String {
-    ::service_common::data_plane_addressing::url_authority(base)
-        .trim_end_matches('/')
-        .to_string()
-}
-
 /// One answer of a request made AT a published address.
 struct Answered {
     status: u16,
     body: String,
 }
 
-/// Drive one request at the published address `address` (an `authority/<bucket>` value, with
-/// `path` appended beneath it), signed for `s3` when `signed` — which is how a client that was
-/// handed the address reaches it.
-async fn at_published_address(
+/// Drive one request at the published REST host `host`, with `path` beneath it, signed for `s3`
+/// when `signed` — which is how a client that was handed the address reaches it.
+async fn at_published_host(
     router: &MultiServiceRouter,
     method: &str,
-    address: &str,
+    host: &str,
     path: &str,
     body: &[u8],
     signed: bool,
 ) -> Answered {
-    let authority = address.split('/').next().unwrap_or(address).to_string();
     let mut request = http::Request::builder()
         .method(method)
-        .uri(format!("https://{address}{path}"))
-        .header("host", &authority);
+        .uri(format!("https://{host}{path}"))
+        .header("host", host);
     if signed {
         request = request.header(
             "authorization",
@@ -146,7 +158,7 @@ fn template() -> String {
     }
     template.push_str("Outputs:\n");
     for (_case, logical_id, _bucket) in BUCKETS {
-        for attribute in ["DomainName", "DualStackDomainName", "RegionalDomainName", "WebsiteURL"] {
+        for attribute in ADDRESS_ATTRIBUTES {
             template.push_str(&format!(
                 "  {logical_id}{attribute}:\n    Value: !GetAtt {logical_id}.{attribute}\n"
             ));
@@ -156,10 +168,9 @@ fn template() -> String {
 }
 
 #[tokio::test]
-async fn a_buckets_published_addresses_are_ones_this_emulator_serves_it_at() {
-    for (base_case, base, anonymous_reads_routed) in SERVED_BASES {
+async fn a_buckets_published_addresses_are_the_hosts_amazon_s3_serves_it_under() {
+    for (base_case, base) in SERVED_BASES {
         let router = router_served_at(base);
-        let authority = authority_of(base);
         let stack_name = "published-bucket-addresses";
 
         let (status_code, created) = create_stack(&router, stack_name, &template(), &[]).await;
@@ -182,77 +193,56 @@ async fn a_buckets_published_addresses_are_ones_this_emulator_serves_it_at() {
 
         for (bucket_case, logical_id, bucket) in BUCKETS {
             let case = format!("{base_case} / {bucket_case}");
-            // The three DNS-name attributes each publish the address this emulator serves the
-            // bucket's REST surface at: its own endpoint, with the bucket as the first path
-            // segment beneath it.
-            let expected = format!("{authority}/{bucket}");
-            for attribute in ["DomainName", "DualStackDomainName", "RegionalDomainName"] {
+            for (attribute, expected) in published_addresses(bucket, REGION) {
                 let published = output_value(&described, &format!("{logical_id}{attribute}"));
                 assert_eq!(
                     published.as_deref(),
                     Some(expected.as_str()),
-                    "case {case:?}: output {attribute} must publish the address this emulator \
-                     serves the bucket at, expected {expected:?}, got {published:?}"
+                    "case {case:?}: output {attribute} must publish the host Amazon S3 serves \
+                     that surface of the bucket under, expected {expected:?}, got {published:?}"
                 );
             }
-            // And the website attribute publishes the address of the OTHER surface, the one
-            // Amazon S3 serves a bucket's static website at on this emulator's own endpoint.
-            let expected_site = format!("https://{authority}{}", website_path(bucket));
-            let published_site = output_value(&described, &format!("{logical_id}WebsiteURL"));
-            assert_eq!(
-                published_site.as_deref(),
-                Some(expected_site.as_str()),
-                "case {case:?}: output WebsiteURL must publish the address this emulator serves \
-                 the bucket's website surface at, expected {expected_site:?}, got \
-                 {published_site:?}"
-            );
 
-            // The whole of the rule: a client handed the published address reaches the bucket
-            // the stack created there — it writes an object through it and reads it back.
+            // The whole of the rule: a client handed the published REST address reaches the
+            // bucket the stack created there — it writes an object through it and reads it back.
+            let host = format!("{bucket}.s3.{REGION}.{URL_SUFFIX}");
             let written =
-                at_published_address(&router, "PUT", &expected, &format!("/{KEY}"), BODY, true)
-                    .await;
+                at_published_host(&router, "PUT", &host, &format!("/{KEY}"), BODY, true).await;
             assert_eq!(
                 written.status, 200,
-                "case {case:?}: a write at the published address {expected:?} must answer 200, \
-                 got {} {}",
+                "case {case:?}: a write at the published address {host:?} must answer 200, got {} \
+                 {}",
                 written.status, written.body
             );
             let read =
-                at_published_address(&router, "GET", &expected, &format!("/{KEY}"), b"", true)
-                    .await;
+                at_published_host(&router, "GET", &host, &format!("/{KEY}"), b"", true).await;
             assert_eq!(
                 read.status, 200,
-                "case {case:?}: a read at the published address {expected:?} must answer 200, \
-                 got {} {}",
+                "case {case:?}: a read at the published address {host:?} must answer 200, got {} \
+                 {}",
                 read.status, read.body
             );
             assert_eq!(
                 read.body.as_bytes(),
                 BODY,
-                "case {case:?}: the object written through {expected:?} must read back, got {:?}",
+                "case {case:?}: the object written through {host:?} must read back, got {:?}",
                 read.body
             );
 
-            // And an UNSIGNED read of that private bucket is REFUSED there rather than failing
-            // to connect: the address answers, and what it answers is Amazon S3's own refusal.
-            // Asked on the bases whose authority the front door resolves no route key out of,
-            // for the reason [`SERVED_BASES`] gives.
-            if !anonymous_reads_routed {
-                continue;
-            }
+            // And an UNSIGNED read of that private bucket is REFUSED there rather than answered:
+            // the address answers, and what it answers is Amazon S3's own refusal, which is what
+            // a client reading the published address directly is told.
             let anonymous =
-                at_published_address(&router, "GET", &expected, &format!("/{KEY}"), b"", false)
-                    .await;
+                at_published_host(&router, "GET", &host, &format!("/{KEY}"), b"", false).await;
             assert_eq!(
                 anonymous.status, ANONYMOUS_READ_STATUS,
-                "case {case:?}: an unsigned read at {expected:?} must answer \
+                "case {case:?}: an unsigned read at {host:?} must answer \
                  {ANONYMOUS_READ_STATUS}, got {} {}",
                 anonymous.status, anonymous.body
             );
             assert!(
                 anonymous.body.contains(ANONYMOUS_READ_CODE),
-                "case {case:?}: an unsigned read at {expected:?} must be refused \
+                "case {case:?}: an unsigned read at {host:?} must be refused \
                  {ANONYMOUS_READ_CODE}, got {}",
                 anonymous.body
             );

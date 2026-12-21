@@ -221,10 +221,19 @@ type SetOperationCase<'a> = (
     Vec<&'a str>,
 );
 
-/// The longest domain the model's `FirewallDomainName` admits (length 1..255),
-/// written as DNS labels within the 63 octets RFC 1035 §2.3.4 allows: four
-/// 63-character labels joined by dots is exactly 255 characters.
+/// The longest domain a list can hold, written as DNS labels within the 63
+/// octets RFC 1035 §2.3.4 allows: a list holds every entry ROOTED, so the
+/// longest specification that still names a fully qualified name is one
+/// character short of the 255 the model's `FirewallDomainName` admits — three
+/// 63-character labels and one of 62, joined by dots.
 fn longest_domain() -> String {
+    let label = "a".repeat(63);
+    [label.clone(), label.clone(), label, "a".repeat(62)].join(".")
+}
+
+/// The same name one character longer: a value the member's own length admits
+/// and that names no domain once the root label is added to it.
+fn over_long_domain() -> String {
     let label = "a".repeat(63);
     [label.clone(), label.clone(), label.clone(), label].join(".")
 }
@@ -236,7 +245,7 @@ fn longest_domain() -> String {
 /// requested domains overlap the stored ones (disjoint, overlapping, equal,
 /// absent), the case they are written in, how many there are (none, one, many),
 /// and the shape of a domain (a wildcard, an underscored label, a single label,
-/// the longest the model allows).
+/// the longest a rooted name leaves room for).
 #[tokio::test]
 async fn one_update_applies_exactly_one_set_operation_to_the_stored_domains() {
     let longest = longest_domain();
@@ -334,7 +343,7 @@ async fn one_update_applies_exactly_one_set_operation_to_the_stored_domains() {
             vec![],
         ),
         (
-            "REPLACE with the longest domain the model allows",
+            "REPLACE with the longest domain a rooted name leaves room for",
             vec!["a.example.com"],
             "REPLACE",
             vec![longest.as_str()],
@@ -711,6 +720,7 @@ async fn a_domain_outside_the_documented_form_is_refused() {
     let id = seed_list(&router, "forms").await;
 
     let longest = longest_domain();
+    let over_long = over_long_domain();
     for (case, domain, accepted) in [
         ("a plain domain", "example.com", true),
         ("the optional leading asterisk", "*.example.com", true),
@@ -718,7 +728,8 @@ async fn a_domain_outside_the_documented_form_is_refused() {
         ("a single label", "localhost", true),
         ("hyphens and underscores", "a-b_c.example.com", true),
         ("the root label as a trailing dot", "example.com.", true),
-        ("the longest domain the model allows", longest.as_str(), true),
+        ("the longest domain a rooted name leaves room for", longest.as_str(), true),
+        ("one character past that length", over_long.as_str(), false),
         ("a space inside the name", "exa mple.com", false),
         ("a leading space", " example.com", false),
         ("a character the doc excludes", "exa/mple.com", false),

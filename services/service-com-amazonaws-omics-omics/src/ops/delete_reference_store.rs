@@ -4,7 +4,9 @@
 //! Retires the reference store `id` names from [`crate::state`]: the record and the tags
 //! held on it leave the registry, so every later call that resolves the id answers the
 //! modelled `ResourceNotFoundException` instead of reporting a store a caller has already
-//! deleted. An id the registry does not hold is that same 404.
+//! deleted. A store that still holds a reference genome is refused with the modelled
+//! `ConflictException` and left untouched — only an emptied store can be retired. An id the
+//! registry does not hold is that same 404.
 //!
 //! ## Shape of an operation
 //!
@@ -167,19 +169,32 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // report at this instant.
         registry.settle(now_ms);
 
+        // A store that still holds a reference genome is not empty, and its references are
+        // not reclaimed by deleting it: each is a resource of its own, readable by its own
+        // id, so the delete is refused until `DeleteReference` has emptied the store rather
+        // than discarding what it holds. The store itself is resolved first, so a store this
+        // emulator does not hold is still "not found" rather than reported as holding
+        // nothing.
+        if registry.reference_store(&input.id).is_some() && registry.holds_references(&input.id) {
+            crate::state::audit(
+                Self::NAME,
+                ctx,
+                crate::state::AuditOutcome::Conflict,
+                Some(&input.id),
+            );
+            return Err(DeleteReferenceStoreErrorModeled::ConflictException(
+                ConflictException {
+                    message: crate::state::RESOURCE_HAS_DEPENDENTS_MESSAGE.to_string(),
+                },
+            )
+            .into());
+        }
+
         // The record goes in one step, under the state module's own rule, so nothing is
         // left holding an id no later call can reach. A store this emulator does not hold
         // is "not found" — which is what a second delete of the same store answers too,
-        // the first having retired it. The references the store held and the import jobs
-        // that put them there go with it: each is readable only through the store that
-        // holds it.
-        //
-        // No `ConflictException` branch yet, although this operation refuses a store that
-        // still holds reference genomes: `DeleteReference` is still a scaffold in this
-        // crate, so nothing can empty a store that an import has filled, and refusing the
-        // store's own delete would leave a store no call could ever retire. The refusal
-        // belongs with the reference delete, where a caller first gains the means to
-        // satisfy it.
+        // the first having retired it. The import jobs that put this store's references
+        // there go with it: each is readable only through the store that holds it.
         let Some(store) = registry.remove_reference_store(&input.id) else {
             crate::state::audit(
                 Self::NAME,

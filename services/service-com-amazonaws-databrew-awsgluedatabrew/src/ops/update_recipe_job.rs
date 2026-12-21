@@ -1,15 +1,13 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op UpdateRecipeJob
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `UpdateRecipeJob`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`UpdateRecipeJob::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Replaces the definition of the RECIPE job [`crate::state`] holds under `Name` — the
+//! outputs it writes, the role it runs as, the capacity, retries and timeout it runs with,
+//! and the logging and encryption it applies — and stamps the job's last-modified pair, so
+//! a later read and the next run of it serve what this update wrote. The members it does
+//! not carry (the job's `Type`, the dataset and project it reads, the recipe version it
+//! applies, its ARN and its tags) are not an update's to change.
 //!
 //! ## Shape of an operation
 //!
@@ -103,10 +101,17 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-databrew-awsgluedatabre
 // here — hence the `UpdateRecipeJobError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.databrew#UpdateRecipeJob")]
+// `InternalServerException` (HTTP 500) is widened in: the service models it, this
+// operation does not list it, and it is the only honest answer for an engine that
+// holds no state — a mounting fault, never a client error.
+#[smithy_macros::operation_error(
+    "com.amazonaws.databrew#UpdateRecipeJob",
+    extra_errors = ["InternalServerException"]
+)]
 #[derive(Debug)]
 pub enum UpdateRecipeJobErrorModeled {
     AccessDeniedException(AccessDeniedException),
+    InternalServerException(InternalServerException),
     ResourceNotFoundException(ResourceNotFoundException),
     ValidationException(ValidationException),
 }
@@ -162,18 +167,75 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `UpdateRecipeJob` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(UpdateRecipeJobErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("UpdateRecipeJob"))
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            UpdateRecipeJobErrorModeled::InternalServerException(InternalServerException {
+                message: Some("DataBrew is mounted on an engine that holds no state".to_string()),
+            })
+        })?;
+
+        // A job WRITES what its run transforms, so an update that would leave it selecting
+        // no output at all is refused exactly as the create of such a job is
+        // (`crate::state::selects_no_output`): a job with nowhere to write is one no run
+        // could produce anything for.
+        if crate::state::selects_no_output(
+            input.outputs.as_deref(),
+            input.data_catalog_outputs.as_deref(),
+            input.database_outputs.as_deref(),
+        ) {
+            return Err(UpdateRecipeJobErrorModeled::ValidationException(ValidationException {
+                message: Some(crate::state::NO_OUTPUTS_SELECTED_MESSAGE.to_string()),
+            })
+            .into());
+        }
+
+        let region = crate::state::request_region(ctx);
+        // The updated job RUNS AS the role this request names (model: `RoleArn` — "the IAM
+        // role to be assumed when DataBrew runs the job"), so the role is resolved against
+        // this account's IAM, and the trust policy it carries, BEFORE anything is written,
+        // exactly as `CreateRecipeJob` resolves the role it stores. Awaited with no store
+        // guard held.
+        if crate::state::role_is_unassumable(ctx, &region, &input.role_arn).await {
+            return Err(UpdateRecipeJobErrorModeled::ValidationException(ValidationException {
+                message: Some(crate::state::untrusted_role_message(&input.role_arn)),
+            })
+            .into());
+        }
+
+        let definition = crate::state::RecipeJobDefinition {
+            outputs: input.outputs.clone().unwrap_or_default(),
+            data_catalog_outputs: input.data_catalog_outputs.clone().unwrap_or_default(),
+            database_outputs: input.database_outputs.clone().unwrap_or_default(),
+            role_arn: input.role_arn.clone(),
+            max_capacity: input.max_capacity,
+            max_retries: input.max_retries,
+            timeout: input.timeout,
+            encryption_mode: input.encryption_mode.clone(),
+            encryption_key_arn: input.encryption_key_arn.clone(),
+            log_subscription: input.log_subscription.clone(),
+        };
+        let now = ::std::time::SystemTime::now();
+        let principal = crate::state::request_principal();
+
+        let mut store = state.lock();
+        // This operation "modifies the definition of an existing DataBrew recipe job"
+        // (model: `UpdateRecipeJob`, `PUT /recipeJobs/{Name}`), so the resource it addresses
+        // is the recipe job of that name: a name under which the account holds no recipe
+        // job — none at all, or one of the other job type, which `UpdateProfileJob`
+        // modifies — resolves nothing here, and nothing is written for it.
+        let held = store
+            .jobs
+            .get_mut(&input.name)
+            .filter(|record| record.job_type == crate::state::RECIPE_JOB_TYPE);
+        let Some(record) = held else {
+            return Err(UpdateRecipeJobErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: Some(crate::state::not_found_message("Job", &input.name)),
+                },
+            )
+            .into());
+        };
+        record.apply_recipe_update(definition, now, principal);
+
+        Ok(UpdateRecipeJobOutput { name: input.name })
     }
 }

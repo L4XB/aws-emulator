@@ -71,8 +71,9 @@ const NO_APPLICATION_STATUS: u16 = 502;
 const PLAIN_TEXT: &str = "text/plain; charset=utf-8";
 
 /// The headers of the client's own request that describe a request BODY, which is
-/// not handed to the application: no body travels to it, so a length or a transfer
-/// encoding stating one would describe a body that is not there.
+/// not passed on as written: the body handed to the application is the one this
+/// plane read, so each engine states the length of exactly those bytes rather
+/// than repeating a length or a transfer encoding the client declared.
 const HEADERS_DESCRIBING_A_BODY: &[&str] = &["content-length", "transfer-encoding"];
 
 /// How a request ADDRESSES an environment, which is what decides WHICH
@@ -373,20 +374,32 @@ async fn serve<Eng: Send + Sync + 'static>(
     let request = GuestRequest {
         method: req.method().to_string(),
         path: application_path,
-        // No request BODY travels to the application: nothing of this plane reads
-        // one, so the headers that DESCRIBE one are left out too — an application
-        // is handed a request whose headers match the request it was handed,
-        // rather than one declaring a body that was never delivered.
+        // The headers that DESCRIBE the body are left out: the body handed over is
+        // the one below, so each engine states the length of what it really hands
+        // the application rather than passing on whatever the client declared.
         headers: req
             .headers()
             .iter()
             .map(|(name, value)| (name.to_string(), value.to_string()))
             .filter(|(name, _)| !HEADERS_DESCRIBING_A_BODY.contains(&name.as_str()))
             .collect(),
+        // The BYTES the client sent: the application is handed the body of the
+        // request it is serving, which is what a form submission, an upload or a
+        // posted document is made of. Every request of this plane carries its body
+        // IN MEMORY — the socket an environment's address is served on reads a
+        // bounded body before relaying it
+        // ([`crate::state::environment_plane_endpoint`]), and a request the router
+        // hands over carries the bytes it was dispatched with — so there is no
+        // stream here to collect.
+        body: req
+            .body()
+            .bytes()
+            .map(<[u8]>::to_vec)
+            .unwrap_or_default(),
     };
     // The deployment is read out of the store and the store released: the
     // application then RUNS with no guard held.
-    let (environment_id, deployed, streaming) = {
+    let (environment_id, region, deployed, streaming) = {
         let Some(state) = service_state(engine) else {
             return rendered(NO_APPLICATION_STATUS, PLAIN_TEXT, Vec::new());
         };
@@ -404,11 +417,21 @@ async fn serve<Eng: Send + Sync + 'static>(
         // no guard taken.
         let streaming = store.instance_log_streaming(&region, &environment_id);
         let deployed = store.serving_application(&environment_id);
-        (environment_id, deployed, streaming)
+        (environment_id, region, deployed, streaming)
     };
     let Some(deployed) = deployed else {
         return rendered(NO_APPLICATION_STATUS, PLAIN_TEXT, Vec::new());
     };
+    // What an AWS call the application makes travels over: the in-process
+    // callback, signing as the session of the role the environment's instances
+    // run as ([`crate::state::application_aws_access`]).
+    let deployed = deployed.running_as(crate::state::application_aws_access(
+        engine,
+        ctx.callback(),
+        Some(ctx.credential_store()),
+        &region,
+        &environment_id,
+    ));
     // TIMED around the run itself: how long the instance spent running the
     // application for this request is what the operating-system metrics the
     // health agent reports are measured from

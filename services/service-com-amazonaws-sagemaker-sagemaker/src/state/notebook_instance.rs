@@ -109,19 +109,20 @@ pub const NOTEBOOK_INSTANCE_STARTABLE_STATUSES: [&str; 1] = [NOTEBOOK_INSTANCE_S
 pub const NOTEBOOK_INSTANCE_STOPPABLE_STATUSES: [&str; 2] =
     [NOTEBOOK_INSTANCE_STATUS_PENDING, STATUS_IN_SERVICE];
 
-/// How SageMaker's notebook-instance READER states a `NotebookInstanceName` this account
-/// holds no instance under — never created, or already deleted.
+/// How SageMaker answers a `NotebookInstanceName` this account holds no instance under —
+/// never created, or already deleted — on every operation that only RESOLVES the stored
+/// record: the reader, the start and the update.
 ///
 /// A FIXED token carrying NOTHING from the request or from the store: the whole message is
 /// this word, which is the sentinel a client compares against to tell "this notebook is
 /// gone" from any other bad request, so a refusal that appended the ARN the name resolves to
 /// would never match it.
 ///
-/// Every OTHER notebook-instance operation — the ones that ACT on the instance: the stop,
-/// the delete, the presigned-URL mint and the tag calls that address its ARN — words the
-/// same fact as the resource-and-sentence form [`notebook_instance_does_not_exist`]
+/// The operations that act on the RUNNING compute instance or on its Jupyter server — the
+/// stop, the delete, the presigned-URL mint and the tag calls that address its ARN — word
+/// the same fact as the resource-and-sentence form [`notebook_instance_does_not_exist`]
 /// renders, because the subject of such a refusal is the instance the call could not act
-/// on: one resource, one fact, and the sentence each family is recorded answering it with.
+/// on: one fact, and the sentence each family is recorded answering it with.
 pub const NOTEBOOK_INSTANCE_RECORD_NOT_FOUND: &str = "RecordNotFound";
 
 /// How a notebook-instance operation states that the instance cannot take the transition

@@ -41,6 +41,11 @@ pub const STEP_MEMBER_ACTION: &str = "action";
 /// The member a step declares its own name as.
 pub const STEP_MEMBER_NAME: &str = "name";
 
+/// The member a step declares how many times the service tries its action as
+/// (`StepExecution$MaxAttempts`, "the maximum number of tries to run the action of the
+/// step"): a count, so a step declaring it declares a positive integer.
+pub const STEP_MEMBER_MAX_ATTEMPTS: &str = "maxAttempts";
+
 /// The members every step of a `mainSteps` body declares, in the order this service reports
 /// a step that declares none of them for.
 ///
@@ -67,6 +72,22 @@ pub fn missing_step_member_message(member: &str, line: usize, column: usize) -> 
     format!("Missing \"{member}\" in step detail. at Line: {line}, Column: {column}")
 }
 
+/// How this service states that a step of the submitted body declares a COUNT that is no
+/// positive integer: fixed text naming that member and the position its value lies at, both
+/// 1-based — the same shape as the sentence above, which is the one family of step-detail
+/// refusals.
+///
+/// RECORDED BEHAVIOUR: a `CreateDocument` whose Automation step declares a `maxAttempts` of
+/// zero is refused `InvalidDocumentContent` carrying this sentence and a position suffix, and
+/// nothing is stored under that name. The value itself is not repeated back — the sentence
+/// says which member is not a count and where.
+#[must_use]
+pub fn not_a_positive_integer_message(member: &str, line: usize, column: usize) -> String {
+    format!(
+        "\"{member}\" is not a positive integer in step detail. at Line: {line}, Column: {column}"
+    )
+}
+
 /// Where the body's own reading had reached when the top-level `schemaVersion` it declares
 /// was judged, as a 1-based line and column, or `None` for content declaring none (or
 /// content the parser cannot read, which [`super::parse_document_content`] has already
@@ -81,21 +102,28 @@ pub fn schema_version_position(content: &str) -> Option<(usize, usize)> {
 }
 
 /// Why one of the steps `content` declares is no step Systems Manager could run, or `None`
-/// when every step it declares carries the members a step is read by.
+/// when every step it declares carries the members a step is read by, each with a value that
+/// member may hold.
 ///
 /// Read over the parser's own event stream, so the position the refusal states is the
 /// parser's rather than one computed from the bytes: the steps are the elements of the
-/// top-level [`super::DOCUMENT_MAIN_STEPS`] sequence, and the position reported for a step
-/// missing a member is the one its declaration ENDS at. Content the parser cannot read at
-/// all is not this check's to refuse — [`super::parse_document_content`] has already
+/// top-level [`super::DOCUMENT_MAIN_STEPS`] sequence, the position reported for a step
+/// missing a member is the one its declaration ENDS at, and the position reported for a
+/// member whose value is no count is the value's own. Content the parser cannot read at all
+/// is not this check's to refuse — [`super::parse_document_content`] has already
 /// refused it — so a parse failure here yields `None`.
 ///
 /// Only the FIRST such step is reported: the sentence states one member of one step, which
-/// is what a caller corrects before the next is reached.
+/// is what a caller corrects before the next is reached. A declaration MISSING a member is
+/// reported before one whose value is unusable, because a step is read by its members first.
 #[must_use]
 pub fn step_detail_rejection(content: &str) -> Option<String> {
-    let (member, line, column) = walk(content)?.missing?;
-    Some(missing_step_member_message(member, line, column))
+    let scan = walk(content)?;
+    if let Some((member, line, column)) = scan.missing {
+        return Some(missing_step_member_message(member, line, column));
+    }
+    let (member, line, column) = scan.not_a_count?;
+    Some(not_a_positive_integer_message(member, line, column))
 }
 
 /// The walk over `content`'s event stream, or `None` for content this module does not walk
@@ -148,6 +176,9 @@ struct StepScan {
     /// The first missing member found, with the 1-based line and column its step's
     /// declaration ended at.
     missing: Option<(&'static str, usize, usize)>,
+    /// The first step member declaring a COUNT that is no positive integer, with the 1-based
+    /// line and column of the value itself.
+    not_a_count: Option<(&'static str, usize, usize)>,
     /// Whether the walk has just read the value of the body's top-level `schemaVersion`,
     /// so the NEXT event's position is the one its reading had reached.
     after_schema_version: bool,
@@ -242,6 +273,7 @@ impl MarkedEventReceiver for StepScan {
                 }
                 let depth = self.stack.len();
                 let mut read_schema_version = false;
+                let mut not_a_count = false;
                 if let Some(Frame::Mapping {
                     expect_key,
                     key,
@@ -260,10 +292,25 @@ impl MarkedEventReceiver for StepScan {
                         // nothing about the body's schema.
                         read_schema_version =
                             depth == 1 && key.as_deref() == Some(SCHEMA_VERSION_MEMBER);
+                        // A step's own count member is read where the step declares it: the
+                        // value has to be a positive integer, so a zero, a negative number
+                        // and anything that is no integer at all are each no count
+                        // ([`not_a_positive_integer_message`]). Only a member of a STEP's own
+                        // declaration is read this way, which is what `step_members` marks.
+                        not_a_count = step_members.is_some()
+                            && key.as_deref() == Some(STEP_MEMBER_MAX_ATTEMPTS)
+                            && !text.parse::<i64>().is_ok_and(|count| count > 0);
                         *expect_key = true;
                     }
                 }
                 self.after_schema_version = read_schema_version;
+                if not_a_count && self.not_a_count.is_none() {
+                    self.not_a_count = Some((
+                        STEP_MEMBER_MAX_ATTEMPTS,
+                        mark.line(),
+                        mark.col().saturating_add(1),
+                    ));
+                }
             }
             Event::Alias(_) => self.value_supplied(),
             Event::MappingEnd => {

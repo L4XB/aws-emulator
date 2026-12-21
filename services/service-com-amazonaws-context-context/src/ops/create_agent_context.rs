@@ -234,10 +234,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // admits the empty list, so this operation is where it is refused.
         if input.connection_mappings.is_empty() {
             return Err(CreateAgentContextErrorModeled::ValidationException(
-                crate::state::field_validation(
-                    "connectionMappings",
-                    "CreateAgentContext requires at least one connection mapping.",
-                ),
+                crate::state::minimum_entries("connectionMappings", 1, Self::NAME),
             )
             .into());
         }
@@ -280,7 +277,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Each referenced connection "must exist, be owned by your account, and be
         // ACTIVE", and the mapping's `type` is read-only — both answered from the
         // stored connection by the one rule the update shares.
-        let connection_mappings = match store.resolved_connection_mappings(&input.connection_mappings)
+        let connection_mappings = match store
+            .resolved_connection_mappings(&input.connection_mappings, &region)
         {
             Ok(resolved) => resolved,
             Err(crate::state::MappingRejection::NotFound(error)) => {

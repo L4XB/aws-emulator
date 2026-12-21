@@ -59,14 +59,15 @@
 //!   live wire carries it on each of them. A client that reads a subscription to decide
 //!   whether the grant has reached the consumer cannot otherwise tell "not pushed" from
 //!   "member dropped".
-//! * The read of one PROJECT states that project's type under `projectType`, a
-//!   `DomainVersion` (`smithy_query(query="shape",shape="DomainVersion")`: V1 | V2) the model
-//!   declares on no shape that reports a project
+//! * The read of one PROJECT states that project's type under `projectType`, a member the
+//!   model declares on no shape that reports a project
 //!   (`smithy_query(query="operation",operation="GetProject,CreateProject,UpdateProject")` and
 //!   `smithy_query(query="shape",shape="ProjectSummary")` name it nowhere), while the live
-//!   wire carries it on the read. The value is the version of the DOMAIN the project lives in
-//!   (`crate::state::project_type`), resolved by the read that reports it, so a client that
-//!   reads a project to decide what that project can do finds the version it runs at.
+//!   wire carries it on the read. The value is the KIND of project it is — closed for a
+//!   project created from a project profile, and otherwise the version of the DOMAIN the
+//!   project lives in (`crate::state::project_type`) — resolved by the read that reports it,
+//!   so a client that reads a project to decide what that project can do finds the kind it
+//!   is.
 //!
 //! A member the model does not declare cannot be a field of a generated shape, so it cannot
 //! be written from a handler. It is written HERE instead, at the one seam where this service
@@ -414,7 +415,7 @@ pub fn forget_resolved_response_members() {
     let _ = take_project_type();
 }
 
-/// Hold the type of the project being reported — the version of the domain it lives in
+/// Hold the type of the project being reported — the kind of project it is
 /// (`crate::state::project_type`).
 ///
 /// Replaces whatever was held, so one call's answer never leaks into another's.

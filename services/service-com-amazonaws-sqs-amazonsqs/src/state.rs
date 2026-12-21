@@ -3829,12 +3829,13 @@ pub fn queue_url_of_account(region: &str, account: &str, name: &str) -> String {
 pub const INVALID_ADDRESS_CODE: &str = "InvalidAddress";
 
 /// How Amazon SQS words the refusal of a value that is no queue address this endpoint
-/// serves, for the `address` that value names.
+/// serves, for the `address` that value named.
 ///
-/// RECORDED: a `GetQueueAttributes` whose `QueueUrl` names an endpoint no queue path
-/// follows is refused with exactly this sentence
-/// ([`queue_addressing::QueueAddress::NotForThisEndpoint`], whose address is
-/// [`queue_addressing::addressed_endpoint`]), and the same wording is what another service
+/// RECORDED: a `GetQueueAttributes` whose `QueueUrl` names an endpoint with no queue path
+/// under it, and a `SetQueueAttributes` whose `QueueUrl` is a queue ARN, are each refused
+/// with exactly this sentence
+/// ([`queue_addressing::QueueAddress::NotAnAddress`], whose address is
+/// [`queue_addressing::refused_address`]), and the same wording is what another service
 /// reports when the address a reference of its own resolves to is one nothing here answers
 /// for.
 ///

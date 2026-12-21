@@ -459,22 +459,29 @@ impl DbEngineEndpoint {
     /// dropped exactly as the ports are closed, and a second call REPLACES them — which is what
     /// a cluster whose names have moved needs (`ModifyDBCluster` renaming it), the names it
     /// published before being withdrawn with the records that held them.
+    /// Each plane takes every authority recorded for it, because ONE published name can be
+    /// reached at more than one address: an endpoint published as a NAME is dialled both by the
+    /// name itself and by the address a client that resolved it opens its connection to
+    /// ([`crate::state::vpc_instance_names::announce_instance_endpoint_name`]).
     pub(crate) fn answer_at_announced_names<Eng: Send + Sync + 'static>(
         &mut self,
         engine: &Eng,
-        writer: Option<String>,
-        reader: Option<String>,
+        writer: Vec<String>,
+        reader: Vec<String>,
     ) {
         let planes = [
-            writer.zip(Some(Arc::clone(&self.writing))),
-            reader.zip(self.reading.clone()),
+            (writer, Some(Arc::clone(&self.writing))),
+            (reader, self.reading.clone()),
         ];
         let mut announced = Vec::new();
-        for (authority, plane) in planes.into_iter().flatten() {
+        for (authorities, plane) in planes {
+            let Some(plane) = plane.filter(|_| !authorities.is_empty()) else {
+                continue;
+            };
             if let Some(records) =
                 ::service_common::dialable_data_planes::DialablePlanes::of(engine)
             {
-                announced.push(records.opening([authority], SIGNING_NAME, &plane));
+                announced.push(records.opening(authorities, SIGNING_NAME, &plane));
             }
         }
         self._announced = announced;
@@ -502,6 +509,12 @@ impl ComAmazonawsRdsAmazonrdsv19State {
     #[must_use]
     pub fn engine_endpoint(&self, key: &RegionalKey) -> Option<&DbEngineEndpoint> {
         self.db_engine_endpoints.get(key)
+    }
+
+    /// The same endpoint held MUTABLY, for the operation that records the addresses the control
+    /// plane publishes for it ([`super::announce_instance_endpoint_name`]).
+    pub fn engine_endpoint_mut(&mut self, key: &RegionalKey) -> Option<&mut DbEngineEndpoint> {
+        self.db_engine_endpoints.get_mut(key)
     }
 
     /// End every session open on the DB instance `key` names. Does nothing for an

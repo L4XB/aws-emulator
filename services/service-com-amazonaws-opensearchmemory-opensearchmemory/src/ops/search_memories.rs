@@ -1,15 +1,11 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op SearchMemories
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `SearchMemories`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`SearchMemories::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Ranks a space's current memories by how well they answer the request's `query`, within
+//! the one actor the request names and the strategies its selectors pick. The query
+//! language, the docs it runs over and the cursor a page is resumed from all live in
+//! [`crate::state::search`], shared with `SearchEvents`.
 //!
 //! ## Shape of an operation
 //!
@@ -117,6 +113,7 @@
 
 #[allow(unused_imports)]
 use super::types::*;
+use crate::state::{memories, search};
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -152,6 +149,13 @@ impl From<SearchMemoriesErrorModeled> for SearchMemoriesError {
     fn from(modeled: SearchMemoriesErrorModeled) -> Self {
         crate::scaffolded::Scaffolded::Modeled(modeled)
     }
+}
+
+/// Lift a refusal the query language answers into this operation's error channel: every one
+/// of them is the `ValidationException` the operation models, carrying the `reason` and the
+/// `fieldList` a client reads.
+fn refused(refusal: ValidationException) -> SearchMemoriesError {
+    SearchMemoriesErrorModeled::ValidationException(refusal).into()
 }
 
 /// The `SearchMemories` operation.
@@ -190,18 +194,152 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `SearchMemories` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(SearchMemoriesErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("SearchMemories"))
+        let _ = ctx;
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(SearchMemoriesErrorModeled::InternalServerException(
+                crate::state::store_unreachable("SearchMemories"),
+            )
+            .into());
+        };
+
+        // "The maximum number of memories to return, from 1 to 100. The default is 20."
+        let page_size = usize::try_from(
+            input
+                .max_results
+                .unwrap_or(crate::state::DEFAULT_PAGE_SIZE)
+                .clamp(crate::state::MIN_PAGE_SIZE, crate::state::MAX_PAGE_SIZE),
+        )
+        .unwrap_or(1);
+
+        // The whole query is validated BEFORE anything is read, so a query the service does
+        // not accept is refused rather than evaluated — "The service validates it".
+        let now = ::std::time::SystemTime::now();
+        search::check_query_body_size(&input.query, input.sort.as_ref()).map_err(refused)?;
+        let query =
+            search::parse_query(&input.query, now, search::Plane::Memories).map_err(refused)?;
+        let sort = search::parse_sort(input.sort.as_ref()).map_err(refused)?;
+
+        let mut store = state.lock();
+        store.settle_due(now);
+
+        let Some(space) = store
+            .spaces
+            .get(&input.space_id)
+            .filter(|space| space.serves_memories())
+        else {
+            return Err(SearchMemoriesErrorModeled::ResourceNotFoundException(
+                crate::state::space_contents_not_found(),
+            )
+            .into());
+        };
+
+        // "The strategies to search, as a list of selectors" — resolved against what the
+        // space declares before anything is read, so a selector naming a strategy of that
+        // type the space does not declare is refused rather than answered as no matches.
+        let selected = memories::selected_strategies(
+            space,
+            "memoryStrategies",
+            input.memory_strategies.as_deref(),
+        )
+        .map_err(refused)?;
+
+        // A cursor names a position in ONE ranking: the space, the actor, the strategies
+        // the request selected, the query and the sort together.
+        let narrowing: Vec<String> = selected.iter().flatten().cloned().collect();
+        let scope = search::search_scope(
+            &input.space_id,
+            &input.actor_id,
+            &narrowing,
+            &input.query,
+            input.sort.as_ref(),
+        );
+        let offset = match input.next_token.as_deref() {
+            None => 0,
+            Some(token) => match search::decode_offset_token(&scope, token) {
+                Some(offset) => offset,
+                None => {
+                    return Err(SearchMemoriesErrorModeled::ValidationException(
+                        crate::state::invalid_next_token(),
+                    )
+                    .into())
+                }
+            },
+        };
+        // "You can page through only a limited number of results. A request past that limit
+        // fails with ValidationException (reason invalidNextToken), and the message gives
+        // the limit."
+        if offset.saturating_add(page_size) > search::MAX_RESULT_WINDOW {
+            return Err(SearchMemoriesErrorModeled::ValidationException(
+                crate::state::invalid_field(
+                    "nextToken",
+                    format!(
+                        "You can page through at most {} search results. Narrow the search \
+                         with actorId, memoryStrategies or the query.",
+                        search::MAX_RESULT_WINDOW
+                    ),
+                    "invalidNextToken",
+                ),
+            )
+            .into());
+        }
+
+        // "the service ... limits the search ... to the actor in actorId", and to the
+        // strategies the selectors pick. A memory past its expiry is left out, and so is one
+        // that is still being indexed: `settle_due` above has already purged the first, and
+        // the second is not readable yet.
+        let mut hits: Vec<search::Hit> = space
+            .memories
+            .values()
+            .filter(|memory| memory.is_indexed())
+            .filter(|memory| memory.actor_id == input.actor_id)
+            .filter(|memory| {
+                selected
+                    .as_ref()
+                    .is_none_or(|names| names.contains(&memory.strategy_name))
+            })
+            .map(search::memory_doc)
+            .filter_map(|doc| query.score(&doc).map(|score| search::Hit { doc, score }))
+            .collect();
+        search::rank(&mut hits, &sort);
+
+        let page: Vec<&search::Hit> = hits.iter().skip(offset).take(page_size).collect();
+        // "If the results are larger than 5 MiB, the request fails with ValidationException
+        // (reason queryBodyTooLarge). Lower maxResults."
+        let bytes: usize = page.iter().map(|hit| hit.doc.response_bytes()).sum();
+        if bytes > search::MAX_RESULT_BYTES {
+            return Err(SearchMemoriesErrorModeled::ValidationException(
+                crate::state::invalid_field(
+                    "maxResults",
+                    format!(
+                        "The results are {bytes} bytes, which is more than the {} bytes a \
+                         response carries. Lower maxResults.",
+                        search::MAX_RESULT_BYTES
+                    ),
+                    "queryBodyTooLarge",
+                ),
+            )
+            .into());
+        }
+
+        // Each result is rendered from the record the ranking matched, read back out of the
+        // store under the id its doc carries.
+        let memories: Vec<MemorySearchSummary> = page
+            .iter()
+            .filter_map(|hit| {
+                space
+                    .memories
+                    .get(&hit.doc.id)
+                    .map(|memory| space.memory_search_summary(memory, hit.score))
+            })
+            .collect();
+        // A cursor is issued only when a matching memory is left after this page, so an
+        // exhausted search never hands one out.
+        let next_token = (hits.len() > offset.saturating_add(page_size))
+            .then(|| search::encode_offset_token(&scope, offset + page_size));
+
+        Ok(SearchMemoriesOutput {
+            memories,
+            next_token,
+        })
     }
 }

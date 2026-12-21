@@ -19,6 +19,11 @@
 //! list holding no entry, is refused with the operation's modelled `InvalidInputException`
 //! and stored not at all.
 //!
+//! `DataQualitySecurityConfiguration` names "the security configuration created with the data
+//! quality encryption option", so a create naming a configuration this account holds whose
+//! Data Quality encryption is not on is refused with that same `InvalidInputException` and
+//! registers nothing ([`crate::state::data_quality_encryption_defect`]).
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -231,6 +236,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         let mut store = state.lock();
+
+        // The security configuration this create names is the one the ruleset's assets would
+        // be encrypted under, so a configuration this account holds that was not created with
+        // the data quality encryption option backs no encrypted asset at all and the create is
+        // refused rather than registering a ruleset a client believes encrypted (see
+        // [`crate::state::data_quality_encryption_defect`]).
+        if let Some(message) = crate::state::data_quality_encryption_defect(
+            &store.security_configurations,
+            input.data_quality_security_configuration.as_deref(),
+        ) {
+            return Err(
+                CreateDataQualityRulesetErrorModeled::InvalidInputException(
+                    InvalidInputException {
+                        message: Some(message),
+                        from_federation_source: None,
+                    },
+                )
+                .into(),
+            );
+        }
 
         // "A unique name for the data quality ruleset": the name is the whole address of a
         // ruleset, so a create for a name already taken does not overwrite what is stored.

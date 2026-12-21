@@ -196,7 +196,7 @@ async fn assert_members_rule(rows: Vec<MemberCase>, member_in_message: fn(&Membe
 /// member="ScheduleExpression")`) and the wildcards table of the service's
 /// schedule-types reference.
 fn expression_cases() -> Vec<MemberCase> {
-    let rows: [(&str, &str, bool); 20] = [
+    let rows: [(&str, &str, bool); 24] = [
         ("a rate of minutes", "rate(5 minutes)", true),
         ("a rate of one minute", "rate(1 minute)", true),
         ("a rate of hours", "rate(12 hours)", true),
@@ -211,7 +211,14 @@ fn expression_cases() -> Vec<MemberCase> {
         ("a cron over a step", "cron(0/30 * * * ? *)", true),
         ("a cron on the last day of the month", "cron(0 8 L * ? *)", true),
         ("a cron of prose", "cron(not a cron)", false),
-        ("a cron of five fields", "cron(0 8 1 * ?)", false),
+        // The YEAR is the last of the documented fields and the one a body may leave
+        // out, so a body stating the five before it states a schedule.
+        ("a cron of five fields", "cron(0 8 1 * ?)", true),
+        ("a five-field cron naming every minute", "cron(* * * * ?)", true),
+        ("a five-field cron naming weekdays", "cron(15 10 ? * MON-FRI)", true),
+        // One field MORE than the format has is a field it does not have.
+        ("a cron of seven fields", "cron(0 0 8 1 * ? *)", false),
+        ("a cron of four fields", "cron(0 8 1 *)", false),
         ("a cron with a field nothing parses", "cron(0 8 1 * QQ *)", false),
         ("an empty cron", "cron()", false),
         ("an at instant", "at(2030-06-15T12:30:45)", true),

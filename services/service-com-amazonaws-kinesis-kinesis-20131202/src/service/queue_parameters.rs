@@ -16,7 +16,7 @@
 //! (`smithy_query(query="shape",shape="InvalidArgumentException")`).
 //!
 //! So the bounds those parameters carry are stated as that error, in AWS's sentence for the
-//! class of parameter, ahead of the envelope. Two classes, each general over the surface rather
+//! class of parameter, ahead of the envelope. The classes, each general over the surface rather
 //! than over the operations one report cited:
 //!
 //! * the BATCH SIZE: a request naming more entries than the `Entries` member's own `@length`
@@ -34,14 +34,23 @@
 //!   `service_common::validation_message::declared_range`, since a violation carries only the
 //!   bound the value missed);
 //! * the QUEUE the request addresses: a `QueueARN` outside the member's own `@length` is refused
-//!   with that length requirement, the value withheld, and one that IS an ARN of this service
-//!   naming a resource of another kind with the resource a queue is addressed by
-//!   ([`crate::state::queue_arn_resource_refusal`]). Every other value the member's own
-//!   `@pattern` excludes keeps the shared constraint envelope ([`super::validation`]), which
-//!   names the member and the expression it had to match; an ARN that expression ADMITS and no
-//!   queue of this request can be resolved by is answered by the handler behind this layer
-//!   ([`crate::state::queue_arn_form_refusal`]), which states the part of the queue ARN grammar
-//!   it breaks.
+//!   with that length requirement, the value withheld;
+//!
+//! A `QueueARN` the member's own `@pattern` excludes is answered by the OPERATION's own layer where
+//! that layer reads the queue ARN grammar, and by the modelled expression everywhere else — which
+//! of the two is the recorded answer of the operation the value arrived at, and no trait of the
+//! model states it:
+//!
+//! * on the DEAD-LETTER record operations ([`DEAD_LETTER_RECORD_OPERATIONS`]) the grammar is the
+//!   operation's own, so such a value is refused with the part of it the value breaks
+//!   ([`crate::state::queue_arn_value_refusal`]) — the same sentence the handler behind this layer
+//!   states for an ARN the expression ADMITS and no queue can be resolved by
+//!   ([`crate::state::queue_arn_form_refusal`]), so one defect reads alike whichever layer sees
+//!   it — as far as the value can be READ as an ARN of this service naming a resource;
+//! * on the live-queue record operations, and for a value no ARN of this service can be read out
+//!   of, the modelled expression is what the value broke and the refusal keeps the shared
+//!   constraint envelope ([`super::validation`]), which names the member and the expression it had
+//!   to match and nothing of the value.
 //!
 //! What is ENFORCED is still the model's and still the framework's: the violations handed here
 //! are the ones that walk found ([`super::stated_refusal`]), so this cannot refuse a request
@@ -112,6 +121,21 @@ const QUEUE_RECORD_OPERATIONS: &[&str] = &[
     "UpdateQueueRecordsVisibility",
 ];
 
+/// The operations of that surface that act on a queue's DEAD-LETTER records, whose own layer reads
+/// the queue ARN grammar where the live-queue ones leave a value the modelled expression excludes
+/// to that expression (the header).
+///
+/// Keyed by [`Operation::NAME`] like the surface itself, and checked against the MODEL by the
+/// tests below — they are exactly the queue record operations whose request shape is the
+/// dead-letter one — so an operation that joins or leaves this family is a test failure rather
+/// than a refusal silently worded by the other layer.
+const DEAD_LETTER_RECORD_OPERATIONS: &[&str] = &[
+    "AcknowledgeDeadLetterQueueRecords",
+    "ReceiveDeadLetterQueueRecords",
+    "RestoreDeadLetterQueueRecords",
+    "UpdateDeadLetterQueueRecordsVisibility",
+];
+
 /// This service's answer to the parameter bounds `violations` broke on the operation `O`, or
 /// `None` when `O` is not of this surface and when the refusal is about no bound stated here —
 /// which leaves it to the shared constraint envelope, where every other clause of this service
@@ -124,9 +148,10 @@ pub(super) fn refusal<O: Operation>(violations: &[Violation]) -> Option<Refused>
     if !QUEUE_RECORD_OPERATIONS.contains(&O::NAME) {
         return None;
     }
+    let dead_letter = DEAD_LETTER_RECORD_OPERATIONS.contains(&O::NAME);
     let message = violations
         .iter()
-        .find_map(|violation| stated(O::INPUT_SCHEMA, violation))?;
+        .find_map(|violation| stated(O::INPUT_SCHEMA, violation, dead_letter))?;
     Some(Refused {
         code: INVALID_ARGUMENT_EXCEPTION.to_owned(),
         message,
@@ -135,12 +160,16 @@ pub(super) fn refusal<O: Operation>(violations: &[Violation]) -> Option<Refused>
 
 /// The sentence `violation` earns on an input shape of this surface, or `None` when it is about
 /// none of the bounds stated here.
-fn stated(input: &Schema, violation: &Violation) -> Option<String> {
+///
+/// `dead_letter` is whether the operation is one of the DEAD-LETTER family, which decides how much
+/// of the queue ARN grammar its own layer names — the one clause of this module that follows the
+/// OPERATION rather than the surface (the header).
+fn stated(input: &Schema, violation: &Violation, dead_letter: bool) -> Option<String> {
     batch_size(violation)
         .or_else(|| entry_receipt_handle(violation))
         .or_else(|| parameter_range(input, violation))
         .or_else(|| queue_arn_length(violation))
-        .or_else(|| queue_arn_resource(violation))
+        .or_else(|| queue_arn_grammar(violation, dead_letter))
 }
 
 /// The sentence for a batch entry's `ReceiptHandle` the request supplies no usable value for: the
@@ -172,15 +201,7 @@ fn entry_receipt_handle(violation: &Violation) -> Option<String> {
     if supplies_no_value(violation) {
         return Some(absent_parameter_refusal(&parameter));
     }
-    let requirement = match &violation.kind {
-        ViolationKind::MaxLength(maximum) => {
-            format!("must have length less than or equal to {maximum}.")
-        }
-        ViolationKind::MinLength(minimum) => {
-            format!("must have length greater than or equal to {minimum}.")
-        }
-        _ => return None,
-    };
+    let requirement = length_requirement(&violation.kind)?;
     Some(withheld_parameter_value_refusal(&parameter, &requirement))
 }
 
@@ -197,19 +218,39 @@ fn absent_parameter_refusal(parameter: &str) -> String {
     format!("The request must contain the parameter {parameter}.")
 }
 
-/// The sentence for a `QueueARN` that is an ARN of this service naming a resource of another
-/// KIND: the resource a queue is addressed by
-/// ([`crate::state::queue_arn_resource_refusal`]), with the value withheld. Every other value the
-/// member's `@pattern` excludes is `None` here and keeps the shared constraint envelope, which
-/// names the member and the expression it had to match.
-fn queue_arn_resource(violation: &Violation) -> Option<String> {
-    if violation.path != path::member(QUEUE_ARN) {
+/// The sentence for a `QueueARN` the member's own `@pattern` excludes, on an operation of the
+/// DEAD-LETTER family, whose own parameter layer owns the queue ARN grammar: the part of that
+/// grammar the value breaks, with the value withheld
+/// ([`crate::state::queue_arn_value_refusal`]).
+///
+/// `None` on the live-queue family, whose layer reads no queue ARN grammar at all, and `None` for
+/// a value no ARN of this service can be read out of: both keep the shared constraint envelope,
+/// which names the member and the expression it had to match.
+fn queue_arn_grammar(violation: &Violation, dead_letter: bool) -> Option<String> {
+    if !dead_letter || violation.path != path::member(QUEUE_ARN) {
         return None;
     }
     if !matches!(violation.kind, ViolationKind::Pattern(_)) {
         return None;
     }
-    crate::state::queue_arn_resource_refusal(violation.value.as_deref()?)
+    crate::state::queue_arn_value_refusal(violation.value.as_deref()?)
+}
+
+/// The requirement clause a value outside a member's own `@length` earns: the bound it missed,
+/// stated as the requirement it is. `None` for every other class of violation.
+///
+/// One clause for every length bound this module states — the queue the request addresses and the
+/// record an entry names — so two members' bounds cannot be worded differently.
+fn length_requirement(kind: &ViolationKind) -> Option<String> {
+    match kind {
+        ViolationKind::MaxLength(maximum) => {
+            Some(format!("must have length less than or equal to {maximum}."))
+        }
+        ViolationKind::MinLength(minimum) => Some(format!(
+            "must have length greater than or equal to {minimum}."
+        )),
+        _ => None,
+    }
 }
 
 /// The sentence for a `QueueARN` outside the member's OWN `@length`: the length requirement the
@@ -217,23 +258,15 @@ fn queue_arn_resource(violation: &Violation) -> Option<String> {
 ///
 /// The member's length is its own bound, so a value that breaks it is answered for that bound
 /// and the value is not echoed: it is the one thing about the request already known to be too
-/// long to quote. A value the member's `@pattern` excludes is NOT stated here — it keeps the
-/// shared constraint envelope, which names the member and the expression it had to match — while
-/// an ARN that expression admits and no queue can be resolved by is answered by the HANDLER
-/// ([`crate::state::queue_arn_form_refusal`]).
+/// long to quote. A value the member's `@pattern` excludes is answered by
+/// [`queue_arn_grammar`] on the operations whose own layer reads that grammar and keeps the shared
+/// constraint envelope on every other, while an ARN that expression admits and no queue can be
+/// resolved by is answered by the HANDLER ([`crate::state::queue_arn_form_refusal`]).
 fn queue_arn_length(violation: &Violation) -> Option<String> {
     if violation.path != path::member(QUEUE_ARN) {
         return None;
     }
-    let requirement = match &violation.kind {
-        ViolationKind::MaxLength(maximum) => {
-            format!("must have length less than or equal to {maximum}.")
-        }
-        ViolationKind::MinLength(minimum) => {
-            format!("must have length greater than or equal to {minimum}.")
-        }
-        _ => return None,
-    };
+    let requirement = length_requirement(&violation.kind)?;
     Some(withheld_parameter_value_refusal(QUEUE_ARN, &requirement))
 }
 

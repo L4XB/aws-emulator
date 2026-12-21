@@ -226,7 +226,8 @@ async fn a_batch_runs_under_the_options_whichever_source_states_them() {
              alone, got {stored}"
         );
         assert_eq!(
-            stored, created,
+            stored,
+            crate::project_effective_configuration::as_reported(&created),
             "case {case:?}: StartBuildBatch must leave the stored project exactly as it was"
         );
     }

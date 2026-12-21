@@ -23,7 +23,9 @@ use service_com_amazonaws_ssm_amazonssm::state::ops_items::MAX_OPERATIONAL_DATA_
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::ops_items::{create_ok, get_ok, minimal, ops_item_arn};
-use crate::parameter_store::{call, call_in_region, error_code, router, ACCOUNT, REGION};
+use crate::parameter_store::{
+    call, call_in_region, error_code, error_message, router, ACCOUNT, REGION,
+};
 
 /// Every value the modelled `OpsItemStatus` enum declares (`smithy_query(query="shape",
 /// shape="OpsItemStatus")`), and so every status an edit may move an OpsItem to.
@@ -979,10 +981,11 @@ async fn an_ops_item_is_edited_only_through_its_own_region() {
     );
 }
 
-/// The `/aws/dedup` value of an OpsItem that is still open is that work item's: an edit
-/// that would point a second OpsItem at it is refused and told which OpsItem holds it,
-/// while an edit that keeps its own dedup string is served — and once the holder is no
-/// longer open, the dedup string is free.
+/// The `/aws/dedup` value is written by the CREATE and is the OpsItem's from then on: an edit
+/// that would point a second OpsItem at a work item is refused as the immutable data it would
+/// write, whether or not the holder is still open, while an edit that touches anything else is
+/// served and leaves both items' dedup data standing — and once the holder is no longer open,
+/// a CREATE is what takes the dedup string.
 #[tokio::test]
 async fn an_edit_cannot_claim_the_dedup_string_of_an_open_ops_item() {
     let router = router();
@@ -1015,13 +1018,14 @@ async fn an_edit_cannot_claim_the_dedup_string_of_an_open_ops_item() {
         );
         assert_eq!(
             error_code(&response),
-            "OpsItemAlreadyExistsException",
-            "case {dedup}: expected OpsItemAlreadyExistsException, got {response}"
+            "OpsItemInvalidParameterException",
+            "case {dedup}: expected OpsItemInvalidParameterException, got {response}"
         );
-        assert_eq!(
-            response["OpsItemId"].as_str(),
-            Some(holder.as_str()),
-            "case {dedup}: expected the refusal to name the OpsItem that holds it, got {response}"
+        assert!(
+            error_message(&response)
+                .starts_with("Dedup object in the Operational data cannot be updated."),
+            "case {dedup}: expected the refusal to state that the dedup object cannot be \
+             updated, got {response}"
         );
 
         // The holder keeps its own dedup string across an edit of its own.
@@ -1032,24 +1036,42 @@ async fn an_edit_cannot_claim_the_dedup_string_of_an_open_ops_item() {
         )
         .await;
 
-        // Resolving the holder finishes that work, so the dedup string is free again.
+        // Resolving the holder finishes that work, so the dedup string is free again — to a
+        // CREATE, which is where an OpsItem's dedup data is written.
         update_ok(
             &router,
             dedup,
             &json!({ "OpsItemId": holder, "Status": "Resolved" }),
         )
         .await;
-        update_ok(
+        // The edit is still refused, the holder's status notwithstanding: it is the MEMBER an
+        // edit may not write, not the collision, that refuses it.
+        let (status, response) = update(
             &router,
-            dedup,
             &json!({ "OpsItemId": claimant, "OperationalData": dedup_data(dedup) }),
         )
         .await;
-        let read = get_ok(&router, dedup, &claimant).await;
+        assert_eq!(
+            (status, error_code(&response)),
+            (400, "OpsItemInvalidParameterException".to_string()),
+            "case {dedup}: expected the edit to be refused once the holder was resolved too, \
+             got {status} {response}"
+        );
+        let mut successor = minimal(&format!("The next work item for {dedup}"));
+        successor["OperationalData"] = dedup_data(dedup);
+        let taken = ops_item_id(&create_ok(&router, dedup, &successor).await);
+        let read = get_ok(&router, dedup, &taken).await;
         assert_eq!(
             read["OperationalData"]["/aws/dedup"]["Value"].as_str(),
             Some(format!("{{\"dedupString\": \"{dedup}\"}}").as_str()),
             "case {dedup}: expected the dedup data to round-trip, got {read}"
+        );
+        // And the claimant still carries none: a refused edit writes nothing.
+        let unchanged = get_ok(&router, dedup, &claimant).await;
+        assert_eq!(
+            unchanged["OperationalData"]["/aws/dedup"],
+            Value::Null,
+            "case {dedup}: expected the claimant to carry no dedup data, got {unchanged}"
         );
     }
 }

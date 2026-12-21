@@ -88,8 +88,9 @@ const MSK_ARN_NAMESPACE: &str = "kafka";
 const MSK_CLUSTER_RESOURCE_TYPE: &str = "cluster";
 
 /// The `arnNamespace` of AWS Step Functions, whose state machines and executions
-/// are written under `states`.
-const STEP_FUNCTIONS_ARN_NAMESPACE: &str = "states";
+/// are written under `states` — the one statement of it this crate holds, beside
+/// the call a delivery to such a target makes.
+const STEP_FUNCTIONS_ARN_NAMESPACE: &str = super::subscriber_delivery::STATES_ARN_NAMESPACE;
 
 /// The `arnNamespace` an Amazon API Gateway stage is addressed under, the HTTP
 /// endpoint form of a target.
@@ -411,11 +412,17 @@ fn configured_values(invoke_configuration: &InvokeConfiguration) -> Vec<(String,
 /// one.
 ///
 /// A member of a target's parameters block carries "a literal or a JSONata
-/// expression", and the language delimits one expression with `{%` and `%}`, so
-/// a value that reaches for those delimiters is held to being ONE whole
-/// expression: the delimiters around the whole value with nothing outside them,
-/// and a text the language admits between them. A value that does not reach for
-/// them at all is the literal it is written as, and nothing is asked of it.
+/// expression", and the language delimits ONE expression with `{%` and `%}`, so
+/// the two forms are told apart by whether those delimiters enclose the WHOLE
+/// value: a value they enclose is an expression and has to be a text the
+/// language admits, and every other value is the literal it is written as —
+/// including one that merely EMBEDS the delimiters inside surrounding text,
+/// which is text the target is handed as it stands.
+///
+/// The classification is the DELIVERY's own ([`super::is_expression`]), so a
+/// value refused here is exactly a value a delivery would have evaluated and
+/// could not, and a value admitted as a literal here is carried as a literal
+/// there.
 ///
 /// The `Some` is the whole `Message` of the refusal, whose one variable part is
 /// the path of the member at fault.
@@ -428,23 +435,22 @@ pub fn configured_expression_fault(invoke_configuration: &InvokeConfiguration) -
 
 /// Why the value of the member at `path` is not one of the two forms, or `None`
 /// when it is.
+///
+/// The sentence states what is asked of a value written AS an expression — the
+/// delimiters around it, and a text the language admits between them — and
+/// nothing about a literal, of which nothing is asked.
 fn configured_value_fault(path: &str, value: &str) -> Option<String> {
     let open = super::EXPRESSION_OPEN;
     let close = super::EXPRESSION_CLOSE;
-    if !value.contains(open) && !value.contains(close) {
+    if !super::is_expression(value) {
         return None;
     }
-    let whole = value.len() > open.len() + close.len()
-        && value == value.trim()
-        && value.starts_with(open)
-        && value.ends_with(close);
-    if whole && super::expression_parse_failure(value).is_none() {
-        return None;
-    }
-    Some(format!(
-        "{path} is not a valid JSONata expression. It must be wrapped in {open} {close} \
-         delimiters with no surrounding whitespace and parse as JSONata."
-    ))
+    super::expression_parse_failure(value).map(|_| {
+        format!(
+            "{path} is not a valid JSONata expression. It must be wrapped in {open} {close} \
+             delimiters and parse as JSONata."
+        )
+    })
 }
 
 /// The whole `Message` of the refusal a subscriber naming a universal target
@@ -651,6 +657,67 @@ pub fn invocation_timeout_fault(invoke_configuration: &InvokeConfiguration) -> O
                 .is_none()
                 .then(|| INVOCATION_TIMEOUT_MESSAGE.to_string())
         })
+}
+
+/// The member a target's own per-batch maximum is read against, as the model
+/// spells it — the leading token of the refusal below.
+const MAX_BATCH_SIZE_MEMBER: &str = "BatchConfiguration.MaxBatchSize";
+
+/// The fewest events one batch may be sized at: the bottom of
+/// `BatchConfiguration$MaxBatchSize`'s `@range 1..500`, which is the same
+/// whichever target resolves the top of it.
+const MIN_MAX_BATCH_SIZE: i32 = 1;
+
+/// The most events ONE BATCH delivered to a target of each kind may carry, where
+/// the API that kind of target is invoked through takes fewer than the member's
+/// own modelled ceiling.
+///
+/// `BatchConfiguration$MaxBatchSize` is "Valid range is 1-500 (default: 10, or
+/// the target API's per-batch maximum)" and fewer events travel "when the batch
+/// window elapses or the target's per-batch limit is smaller", so the service
+/// RESOLVES the maximum of the target the subscriber names: a request above it
+/// configures a batch that target's API could never take, which is a request
+/// parameter that is not valid. A STATE MACHINE target is handed one batch per
+/// execution start and takes 100 events in it, the maximum recorded behaviour
+/// refuses 101 events against.
+///
+/// Each row is keyed by the parameters member that goes with the target kind
+/// ([`target_parameters_member`]), which is how a target's kind is read off its
+/// own ARN. A kind no row names resolves no maximum of its own, and a
+/// subscriber on such a target is held to the modelled ceiling alone.
+const TARGET_MAX_BATCH_SIZES: [(&str, i32); 1] = [(STEP_FUNCTIONS_PARAMETERS_MEMBER, 100)];
+
+/// The most events one batch delivered to the target `arn` may carry, or `None`
+/// for a target this service resolves no maximum of its own for.
+#[must_use]
+pub fn target_max_batch_size(arn: &str) -> Option<i32> {
+    let member = target_parameters_member(arn)?;
+    TARGET_MAX_BATCH_SIZES
+        .iter()
+        .find(|(kind, _)| *kind == member)
+        .map(|(_, maximum)| *maximum)
+}
+
+/// Why the batch size `batch_configuration` states is larger than the target
+/// `invoke_configuration` names can be invoked with, or `None` when it is inside
+/// that target's resolved maximum — including for every target that resolves
+/// none, whose batching the modelled range alone bounds.
+///
+/// The `Some` is the whole `Message` of the refusal: fixed text opening with the
+/// member at fault, whose variable parts are the bounds that target resolved.
+#[must_use]
+pub fn max_batch_size_fault(
+    invoke_configuration: &InvokeConfiguration,
+    batch_configuration: Option<&BatchConfiguration>,
+) -> Option<String> {
+    let maximum = target_max_batch_size(&invoke_configuration.target_arn)?;
+    let requested = batch_configuration.and_then(|batching| batching.max_batch_size)?;
+    (!(MIN_MAX_BATCH_SIZE..=maximum).contains(&requested)).then(|| {
+        format!(
+            "{MAX_BATCH_SIZE_MEMBER} must be between {MIN_MAX_BATCH_SIZE} and {maximum} for this \
+             target"
+        )
+    })
 }
 
 /// Why the target `invoke_configuration` names belongs to another account, or

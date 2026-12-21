@@ -136,6 +136,97 @@ pub fn sns(router: &MultiServiceRouter) -> aws_sdk_sns::Client {
     aws_sdk_sns::Client::from_conf(config)
 }
 
+/// The service principal Amazon SES publishes under when it reaches a topic this service bound —
+/// a receipt rule's action, or one class of an identity's notifications — and so the principal a
+/// topic's access policy names to say something about those publishes.
+///
+/// Here rather than in one suite because every suite about what a topic's access policy decides
+/// writes its statements about this one principal.
+pub const SES_SERVICE_PRINCIPAL: &str = "ses.amazonaws.com";
+
+/// An account that is NOT the one this emulator serves, for a statement scoped to another
+/// account.
+pub const ANOTHER_ACCOUNT: &str = "210987654321";
+
+/// The topic attribute carrying its access control policy, as `GetTopicAttributes` and
+/// `SetTopicAttributes` name it.
+pub const POLICY_ATTRIBUTE: &str = "Policy";
+
+/// A topic access policy document carrying `statements`.
+pub fn topic_policy(statements: serde_json::Value) -> serde_json::Value {
+    serde_json::json!({"Version": "2008-10-17", "Id": "case-policy", "Statement": statements})
+}
+
+/// One statement DENYING the Amazon SES service principal the publish on `topic_arn`.
+pub fn deny_ses_publish(topic_arn: &str) -> serde_json::Value {
+    serde_json::json!({
+        "Sid": "deny-ses-publish",
+        "Effect": "Deny",
+        "Principal": {"Service": SES_SERVICE_PRINCIPAL},
+        "Action": "sns:Publish",
+        "Resource": topic_arn,
+    })
+}
+
+/// One statement ALLOWING that same publish.
+pub fn allow_ses_publish(topic_arn: &str) -> serde_json::Value {
+    serde_json::json!({
+        "Sid": "allow-ses-publish",
+        "Effect": "Allow",
+        "Principal": {"Service": SES_SERVICE_PRINCIPAL},
+        "Action": "sns:Publish",
+        "Resource": topic_arn,
+    })
+}
+
+/// Create the topic `name` through Amazon SNS's OWN operation, and answer the ARN it minted.
+pub async fn create_sns_topic(router: &MultiServiceRouter, case: &str, name: &str) -> String {
+    sns(router)
+        .create_topic()
+        .name(name)
+        .send()
+        .await
+        .unwrap_or_else(|error| panic!("case {case:?}: creating the topic {name}: {error}"))
+        .topic_arn()
+        .unwrap_or_else(|| panic!("case {case:?}: the created topic has an ARN"))
+        .to_string()
+}
+
+/// Make `document` the access policy of the topic `topic_arn`, through Amazon SNS itself.
+pub async fn set_topic_policy(
+    router: &MultiServiceRouter,
+    case: &str,
+    topic_arn: &str,
+    document: &str,
+) {
+    sns(router)
+        .set_topic_attributes()
+        .topic_arn(topic_arn)
+        .attribute_name(POLICY_ATTRIBUTE)
+        .attribute_value(document)
+        .send()
+        .await
+        .unwrap_or_else(|error| panic!("case {case:?}: storing the topic's policy: {error}"));
+}
+
+/// The access policy the topic `topic_arn` reports, read through Amazon SNS itself.
+pub async fn stored_topic_policy(
+    router: &MultiServiceRouter,
+    case: &str,
+    topic_arn: &str,
+) -> String {
+    sns(router)
+        .get_topic_attributes()
+        .topic_arn(topic_arn)
+        .send()
+        .await
+        .unwrap_or_else(|error| panic!("case {case:?}: reading the topic's attributes: {error}"))
+        .attributes()
+        .and_then(|attributes| attributes.get(POLICY_ATTRIBUTE))
+        .cloned()
+        .unwrap_or_default()
+}
+
 /// The store as it stands once the clock has carried every requested
 /// verification through to `Success`.
 ///

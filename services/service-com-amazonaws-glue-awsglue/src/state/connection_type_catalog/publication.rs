@@ -117,10 +117,23 @@ pub fn connection_type_documentation_url(
     {
         return Some(format!("{DOCUMENTATION_ORIGIN}{page}"));
     }
-    Some(format!(
+    Some(connection_properties_section_url(connection_type))
+}
+
+/// The section of the service's own connection-properties documentation that describes what a
+/// connection of `connection_type` is configured with: the page the catalog documents the
+/// configuration of every type on, and the section of it named for the type, which is the
+/// type's own name in lower case.
+///
+/// The one place that composition lives, so the address a LISTING publishes for the type
+/// ([`connection_type_documentation_url`]) and the address a PROPERTY of that type is
+/// documented at (`crate::state::PropertySpec::documented`) cannot name different pages.
+#[must_use]
+pub fn connection_properties_section_url(connection_type: &str) -> String {
+    format!(
         "{DOCUMENTATION_ORIGIN}{CONNECTION_PROPERTIES_PAGE}#connection-properties-{}",
         connection_type.to_ascii_lowercase()
-    ))
+    )
 }
 
 /// The origin this service's own documentation is published on, which every published

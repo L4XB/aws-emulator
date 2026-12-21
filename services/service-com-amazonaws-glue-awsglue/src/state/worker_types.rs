@@ -16,7 +16,7 @@
 //! WHAT IS STATED HERE AND WHY. The set is the enumerated type's own values
 //! ([`DECLARED_WORKER_TYPES`]), written out in the order the MODEL DECLARES them, because the
 //! ORDER is part of the refusal: the layer in front of this service enumerates a value set
-//! from its own hash table (`as_glue_clause`, in this module's parent), and two values that
+//! from its own hash table (`as_glue_clauses_at`, in this module's parent), and two values that
 //! share a bucket of that table are listed in the order they were PUSHED onto it, which is the
 //! order the type declares them in. The generated, model-derived value set
 //! ([`MODEL_DECLARED_WORKER_TYPES`]) is sorted by value text rather than kept in declaration

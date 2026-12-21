@@ -144,18 +144,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
         })?;
         let region = crate::state::request_region(ctx.parts());
-        // Every step the walk has parked at was owed a run from the instant it reached it,
-        // whoever called next, so what is owed is performed before this read reports
-        // anything — with no store guard held, because an `aws:executeAwsApi` step
-        // dispatches a call into this emulator and an `aws:executeScript` step runs a
-        // script (`crate::state::automation::actions`).
-        crate::state::automation::actions::advance_automation_actions(
-            &*self.engine,
-            ctx,
-            &region,
-            Some(&input.automation_execution_id),
-        )
-        .await;
+        // A step the walk has parked at is the CLOCK's to run, not this read's: running an
+        // `aws:executeAwsApi` step dispatches a call into this emulator and an
+        // `aws:executeScript` step runs a script, and a report held open for either would
+        // answer a client in the span that work takes rather than in the span a read takes.
+        // So this read only makes sure a clock is running for the Region's executions
+        // (`crate::state::automation_bus_events::drive_automation_event_clock`, which starts
+        // one when none is) and reports what the clock has already materialised.
+        crate::state::automation_bus_events::drive_automation_event_clock(&self.engine, ctx);
         // What a step whose work is Amazon EC2's has reached in that service is owed at the
         // same instant whether or not anybody called, and only a CALL can learn it — so it
         // is driven here too, off the store lock

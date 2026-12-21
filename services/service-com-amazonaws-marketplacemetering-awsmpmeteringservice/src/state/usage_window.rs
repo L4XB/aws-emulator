@@ -18,8 +18,11 @@ pub const METER_USAGE_BACKDATING_SECS: i64 = 6 * 3600;
 
 /// How far in the past a `BatchMeterUsage` record's timestamp may be.
 ///
-/// Cited: `UsageRecord$Timestamp` — "Your application can meter usage for up to 24
-/// hours in the past."
+/// Cited: `BatchMeterUsage` — "Usage records aren't accepted 24 hours or more after an
+/// event." That span is the one `UsageRecord$Timestamp` states as "Your application can
+/// meter usage for up to 24 hours in the past", and the operation's own sentence is the
+/// one that says where it ends: an instant exactly this old is already "24 hours or more
+/// after an event" (see [`UsageWindow::limit_age_accepted`]).
 pub const BATCH_METER_USAGE_BACKDATING_SECS: i64 = 24 * 3600;
 
 /// How long after a billing month has ended usage dated inside it is still accepted.
@@ -34,6 +37,13 @@ pub const BILLING_CYCLE_GRACE_SECS: i64 = 6 * 3600;
 pub struct UsageWindow {
     /// How far in the past the reported instant may be.
     pub backdating_secs: i64,
+    /// Whether an instant whose age is exactly [`Self::backdating_secs`] is itself still
+    /// accepted — which is how far the operation's documented bound reaches.
+    ///
+    /// A bound worded as refusing records submitted "more than" the span after the event
+    /// accepts the instant at exactly the span; one worded as refusing records "N hours
+    /// or more after an event" refuses it.
+    pub limit_age_accepted: bool,
     /// Whether usage dated in a billing month that has ended stops being accepted once
     /// that month's grace period has passed.
     pub billing_cycle_grace: bool,
@@ -43,14 +53,23 @@ pub struct UsageWindow {
 ///
 /// No billing-cycle boundary: `MeterUsageRequest$Timestamp` documents the six-hour
 /// band alone, and the grace period is documented for the batch operation's records.
+/// The six-hour band's own edge is accepted: `MeterUsage` — "If you submit records more
+/// than six hours after events occur, the records won't be accepted", so a record exactly
+/// six hours after its event is not yet "more than six hours" after it.
 pub const METER_USAGE_WINDOW: UsageWindow = UsageWindow {
     backdating_secs: METER_USAGE_BACKDATING_SECS,
+    limit_age_accepted: true,
     billing_cycle_grace: false,
 };
 
 /// The window one `BatchMeterUsage` record's reported instant must fall in.
+///
+/// The band's edge is refused: `BatchMeterUsage` — "Usage records aren't accepted 24 hours
+/// or more after an event", so a record exactly 24 hours after its event is already out of
+/// range.
 pub const BATCH_METER_USAGE_WINDOW: UsageWindow = UsageWindow {
     backdating_secs: BATCH_METER_USAGE_BACKDATING_SECS,
+    limit_age_accepted: false,
     billing_cycle_grace: true,
 };
 
@@ -83,12 +102,22 @@ fn billing_month_start_secs(at_secs: i64) -> Option<i64> {
 /// the billing cycle: usage in the future, usage older than the backdating the window
 /// allows, and — where the window carries the grace period — usage dated in a billing
 /// month whose grace period has already passed.
+///
+/// The band is measured as the reported instant's AGE, because that is what each
+/// operation's documented bound is stated over, and whether the age equal to the band
+/// itself is still admitted is the window's own ([`UsageWindow::limit_age_accepted`]).
 pub fn usage_instant_out_of_bounds(
     timestamp_secs: i64,
     now_secs: i64,
     window: UsageWindow,
 ) -> bool {
-    if timestamp_secs > now_secs || timestamp_secs < now_secs - window.backdating_secs {
+    if timestamp_secs > now_secs {
+        return true;
+    }
+    let age_secs = now_secs.saturating_sub(timestamp_secs);
+    if age_secs > window.backdating_secs
+        || (age_secs == window.backdating_secs && !window.limit_age_accepted)
+    {
         return true;
     }
     if !window.billing_cycle_grace {
@@ -140,19 +169,92 @@ mod tests {
 
     #[test]
     fn the_band_holds_in_both_directions() {
-        let window = BATCH_METER_USAGE_WINDOW;
-        let rows: &[(&str, i64, bool)] = &[
-            ("now", 0, false),
-            ("a second in the future", 1, true),
-            ("one second inside the band", -window.backdating_secs + 1, false),
-            ("exactly at the band's edge", -window.backdating_secs, false),
-            ("one second past the band", -window.backdating_secs - 1, true),
+        // Both windows, each with the instants either side of its edge and the edge
+        // itself: a band reaches exactly as far as the operation's own wording of it, so
+        // the two windows differ on the edge second and agree everywhere else.
+        let rows: &[(&str, UsageWindow, i64, bool)] = &[
+            ("MeterUsage: now", METER_USAGE_WINDOW, 0, false),
+            ("MeterUsage: a second in the future", METER_USAGE_WINDOW, 1, true),
+            (
+                "MeterUsage: one second inside the band",
+                METER_USAGE_WINDOW,
+                -METER_USAGE_BACKDATING_SECS + 1,
+                false,
+            ),
+            // "If you submit records more than six hours after events occur, the records
+            // won't be accepted" — at exactly six hours it is not yet more than six.
+            (
+                "MeterUsage: exactly at the band's edge",
+                METER_USAGE_WINDOW,
+                -METER_USAGE_BACKDATING_SECS,
+                false,
+            ),
+            (
+                "MeterUsage: one second past the band",
+                METER_USAGE_WINDOW,
+                -METER_USAGE_BACKDATING_SECS - 1,
+                true,
+            ),
+            (
+                "MeterUsage: an hour past the band",
+                METER_USAGE_WINDOW,
+                -METER_USAGE_BACKDATING_SECS - 3600,
+                true,
+            ),
+            ("BatchMeterUsage: now", BATCH_METER_USAGE_WINDOW, 0, false),
+            (
+                "BatchMeterUsage: a second in the future",
+                BATCH_METER_USAGE_WINDOW,
+                1,
+                true,
+            ),
+            (
+                "BatchMeterUsage: one second inside the band",
+                BATCH_METER_USAGE_WINDOW,
+                -BATCH_METER_USAGE_BACKDATING_SECS + 1,
+                false,
+            ),
+            // "Usage records aren't accepted 24 hours or more after an event" — at
+            // exactly 24 hours the record is already 24 hours or more after its event.
+            (
+                "BatchMeterUsage: exactly at the band's edge",
+                BATCH_METER_USAGE_WINDOW,
+                -BATCH_METER_USAGE_BACKDATING_SECS,
+                true,
+            ),
+            (
+                "BatchMeterUsage: one second past the band",
+                BATCH_METER_USAGE_WINDOW,
+                -BATCH_METER_USAGE_BACKDATING_SECS - 1,
+                true,
+            ),
+            (
+                "BatchMeterUsage: an hour past the band",
+                BATCH_METER_USAGE_WINDOW,
+                -BATCH_METER_USAGE_BACKDATING_SECS - 3600,
+                true,
+            ),
         ];
-        for (case, offset, expected) in rows {
-            let actual = usage_instant_out_of_bounds(MID_MARCH + offset, MID_MARCH, window);
+        for (case, window, offset, expected) in rows {
+            let actual = usage_instant_out_of_bounds(MID_MARCH + offset, MID_MARCH, *window);
             assert_eq!(
                 actual, *expected,
                 "case {case:?}: expected out-of-bounds {expected}, got {actual}"
+            );
+        }
+    }
+
+    /// An instant far enough out to underflow plain subtraction is still judged by its
+    /// age, so no arithmetic edge turns an ancient instant into an accepted one.
+    #[test]
+    fn an_instant_beyond_arithmetic_is_out_of_every_band() {
+        for window in [METER_USAGE_WINDOW, BATCH_METER_USAGE_WINDOW] {
+            let actual = usage_instant_out_of_bounds(i64::MIN, MID_MARCH, window);
+            assert!(
+                actual,
+                "case the oldest representable instant with backdating \
+                 {}: expected out-of-bounds, got {actual}",
+                window.backdating_secs
             );
         }
     }
@@ -201,8 +303,8 @@ mod tests {
                 *timestamp,
                 *now,
                 UsageWindow {
-                    backdating_secs: BATCH_METER_USAGE_BACKDATING_SECS,
                     billing_cycle_grace: false,
+                    ..BATCH_METER_USAGE_WINDOW
                 },
             );
             assert!(
@@ -228,6 +330,27 @@ mod tests {
             usage_instant_problem(MID_MARCH - 60, MID_MARCH, BATCH_METER_USAGE_WINDOW),
             None,
             "case a minute ago: an instant inside the window is no problem"
+        );
+        // The edge second itself: a problem for the band that excludes it, none for the
+        // band that admits it.
+        let at_the_batch_edge = usage_instant_problem(
+            MID_MARCH - BATCH_METER_USAGE_BACKDATING_SECS,
+            MID_MARCH,
+            BATCH_METER_USAGE_WINDOW,
+        );
+        assert_eq!(
+            at_the_batch_edge.as_deref(),
+            Some("Timestamp 2026-03-14T12:00:00Z is out of allowed range"),
+            "case exactly 24 hours after the event: got {at_the_batch_edge:?}"
+        );
+        let at_the_meter_edge = usage_instant_problem(
+            MID_MARCH - METER_USAGE_BACKDATING_SECS,
+            MID_MARCH,
+            METER_USAGE_WINDOW,
+        );
+        assert_eq!(
+            at_the_meter_edge, None,
+            "case exactly six hours after the event: got {at_the_meter_edge:?}"
         );
     }
 }

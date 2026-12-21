@@ -119,9 +119,9 @@ pub(super) const ULTRAWARM_SINCE_ELASTICSEARCH: (u32, u32) = (6, 8);
 pub(super) const GRAVITON_SINCE_ELASTICSEARCH: (u32, u32) = (7, 9);
 
 /// The Elasticsearch release the FOURTH generation of the storage-optimized line is
-/// offered from — the NVMe-backed families of that generation, whose Graviton half
-/// (`im4gn`) and Intel half (`i4i`) the service offers alongside each other, so one gate
-/// states the generation rather than one per half.
+/// offered from — the NVMe-backed families of that generation, whose two Graviton halves
+/// (`im4gn`, the storage-dense one, and `i4g`) and Intel half (`i4i`) the service offers
+/// alongside each other, so one gate states the generation rather than one per half.
 ///
 /// Its value is the release the Graviton families are gated on
 /// ([`GRAVITON_SINCE_ELASTICSEARCH`]) and is stated apart from it because the generation,
@@ -180,10 +180,10 @@ pub(super) const FIFTH_GENERATION_SINCE_ELASTICSEARCH: (u32, u32) = (5, 1);
 /// oldest Elasticsearch releases the service still publishes offer every PREVIOUS
 /// generation — the burstable, general-purpose, compute-optimized, memory-optimized and
 /// storage-optimized families of that era — and neither of these two, which is what their
-/// recorded listing carries and what its LENGTH holds. Which generation group the catalog
-/// publishes a family in ([`catalog_rank`]) decides where it is listed and not which
-/// releases offer it, so a family the service added later is gated here whether it is
-/// published as a current or as a previous generation.
+/// recorded listing carries and what its LENGTH holds. Where the table HOLDING the catalog
+/// puts a family ([`entered_instance_types`], [`in_held_order`]) decides where it is listed
+/// and not which releases offer it, so a family the service added later is gated here
+/// whether it is published as a current or as a previous generation.
 pub(super) const INSTANCE_STORAGE_WAVE_SINCE_ELASTICSEARCH: (u32, u32) =
     FIFTH_GENERATION_SINCE_ELASTICSEARCH;
 
@@ -270,9 +270,19 @@ pub(super) const BURSTABLE_FAMILIES: [&str; 3] = ["t2", "t3", "t4g"];
 /// nodes rather than as data or master nodes, which is the `InstanceRole` they carry.
 pub(super) const ULTRAWARM_FAMILY: &str = "ultrawarm1";
 
-/// The node roles a general-purpose, compute-optimized or memory-optimized family
+/// The node roles a family the service publishes the dedicated-coordinator role for
 /// serves: a node of one holds the domain's data, is master-eligible, and can be
 /// provisioned as a dedicated coordinator node.
+///
+/// WHICH families those are is published by the service per FAMILY, exactly as every other
+/// property of a catalog entry is, and is read off the service's own listings rather than
+/// derived from a family's instance class or from where its data sits: the recorded
+/// listings carry the role for the general-purpose line and for most of the
+/// memory-optimized one — including the NVMe-backed sub-family of a memory-optimized
+/// generation — and carry it for no family of the compute-optimized line, whose entries
+/// report the two roles below. A caller reads this set to learn which tiers it may
+/// provision a type in, so a family's entry reports what the service publishes for it and
+/// nothing derived.
 pub(super) const ROLES_WITH_COORDINATOR: &[&str] = &[
     INSTANCE_ROLE_DATA,
     INSTANCE_ROLE_MASTER,
@@ -280,8 +290,10 @@ pub(super) const ROLES_WITH_COORDINATOR: &[&str] = &[
 ];
 
 /// The roles a family that is master-eligible but runs no dedicated coordinator node
-/// serves — a coordinator node holds none of the domain's data, so a storage-optimized
-/// family, a burstable one and a previous generation publish these two.
+/// serves — the compute-optimized line, the burstable families, the previous generations
+/// and the storage-optimized generations that predate the engine fork publish these two,
+/// as do the memory-optimized generations the service publishes the coordinator role for
+/// no size of ([`ROLES_WITH_COORDINATOR`] states where that set comes from).
 pub(super) const ROLES_DATA_AND_MASTER: &[&str] = &[INSTANCE_ROLE_DATA, INSTANCE_ROLE_MASTER];
 
 /// The roles a family published for the DATA TIER alone serves: its instances hold the
@@ -290,7 +302,8 @@ pub(super) const ROLES_DATA_AND_MASTER: &[&str] = &[INSTANCE_ROLE_DATA, INSTANCE
 ///
 /// The OpenSearch-optimized families are published that way, and so are the
 /// storage-optimized generations that arrived after the engines forked (`i7i`, `i8g`
-/// beside `i8ge`), whose recorded catalog entries carry the data role alone. The earlier
+/// beside `i8ge`) and the NVMe-backed memory-optimized generation that arrived with them
+/// (`r8gd`), whose recorded catalog entries carry the data role alone. The earlier
 /// storage-optimized generations stay master-eligible ([`ROLES_DATA_AND_MASTER`]), which
 /// is what their own entries report.
 pub(super) const ROLES_DATA_ONLY: &[&str] = &[INSTANCE_ROLE_DATA];
@@ -374,43 +387,12 @@ impl CatalogFamily {
     }
 }
 
-/// The instance families AWS publishes as PREVIOUS generation for this service — the
-/// generation before the current one, which it still offers. The published catalog
-/// lists them after the current generations, which is what [`catalog_rank`] uses them
-/// for. [`PREVIOUS_GENERATION_EBS_FAMILIES`] is the subset of them the magnetic volume
-/// sub-type is published for.
-pub(super) const PREVIOUS_GENERATION_FAMILIES: [&str; 8] = ["c4", "d2", "i2", "m3", "m4", "r3", "r4", "t2"];
-
-/// Where one family sits in the order the catalog is ENTERED into the table a layer holds
-/// it in ([`entered_instance_types`]): the current generations first, then the UltraWarm
-/// tier — which holds no hot-tier node and is published apart from them — then the previous
-/// generations, and inside a group by family name.
-///
-/// The GROUPING is the one AWS's supported-instance-types documentation for this
-/// service publishes: the current generations, the warm tier and the previous
-/// generations, in that order. The order of the families WITHIN a group is by name,
-/// which is the emulator's own statement — that page groups a generation's families by
-/// instance class rather than naming an order among them. What a listing is PUBLISHED in is
-/// not this order but the one the table holding the catalog is walked in
-/// ([`in_held_order`]), which this order decides only for two types sharing a bucket.
-pub(super) fn catalog_rank(entry: &CatalogFamily) -> (u8, &'static str) {
-    let group = if entry.family == ULTRAWARM_FAMILY {
-        1
-    } else if PREVIOUS_GENERATION_FAMILIES.contains(&entry.family) {
-        2
-    } else {
-        0
-    };
-    (group, entry.family)
-}
-
 /// The instance-type catalog the service publishes, one entry per instance FAMILY.
 ///
-/// It is entered into the table a layer holds it in in [`catalog_rank`]'s order — the
-/// generation grouping AWS's supported-instance-types documentation for this service
-/// publishes, by family name within a group — and each family's instance types smallest size
-/// first, so the order of the rows below is neither the order of a listing nor the order a
-/// refusal enumerates ([`in_held_order`] is both).
+/// It is entered into the table a layer holds it in in [`entered_instance_types`]'s order —
+/// family by family by name — and each family's instance types smallest size first, so the
+/// order of the rows below is neither the order of a listing nor the order a refusal
+/// enumerates ([`in_held_order`] is both).
 ///
 /// This is the service's own published content, so it is written out here rather than
 /// derived from `OpenSearchPartitionInstanceType`: a modelled value set carries neither
@@ -431,13 +413,16 @@ pub(super) fn catalog_rank(entry: &CatalogFamily) -> (u8, &'static str) {
 /// first: the Graviton4 and seventh-generation Intel families, the Graviton3 and Graviton2
 /// ones, the dense-storage families and the OpenSearch-optimized generations. A family is
 /// in this table because the service offers it, never because a release's listing happened
-/// to show it.
+/// to show it — and a family the service does NOT offer is absent however the compute
+/// service publishes its generation: the hot tier's compute-optimized line runs to the
+/// seventh-generation Intel family and no further, which is what the recorded listings of
+/// the current releases carry.
 ///
 /// A generation is published WHOLE: where the service offers one as more than one family —
 /// the EBS-backed and the NVMe-backed half of a memory-optimized generation (`r6g` beside
-/// `r6gd`, `r7g` beside `r7gd`), the Graviton and the Intel half of a storage-optimized one
-/// (`im4gn` beside `i4i`, `i8g` beside `i7i`) — every half is a row here, because a caller
-/// choosing an instance type is offered each of them.
+/// `r6gd`, `r7g` beside `r7gd`), the Graviton and the Intel halves of a storage-optimized
+/// one (`im4gn` and `i4g` beside `i4i`, `i8g` beside `i7i`) — every half is a row here,
+/// because a caller choosing an instance type is offered each of them.
 ///
 /// What is NOT published anywhere machine-readable, and is therefore the emulator's own
 /// statement of published content exactly as [`CLASS_HOURLY_RATE_PER_UNIT`] and
@@ -558,7 +543,9 @@ pub(super) const INSTANCE_TYPE_CATALOG: &[CatalogFamily] = &[
         roles: ROLES_DATA_AND_MASTER,
         releases: OfferedReleases::Every,
     },
-    // Compute optimized.
+    // Compute optimized: a compute-optimized instance is not published in the dedicated
+    // coordinator role ([`ROLES_WITH_COORDINATOR`]), so every family of this line serves
+    // the hot tier's other two roles.
     CatalogFamily {
         family: "c7i",
         instance_types: &[
@@ -571,22 +558,7 @@ pub(super) const INSTANCE_TYPE_CATALOG: &[CatalogFamily] = &[
             "c7i.16xlarge.search",
             "c7i.24xlarge.search",
         ],
-        roles: ROLES_WITH_COORDINATOR,
-        releases: OfferedReleases::SinceElasticsearch(CURRENT_FLEET_SINCE_ELASTICSEARCH),
-    },
-    CatalogFamily {
-        family: "c8g",
-        instance_types: &[
-            "c8g.large.search",
-            "c8g.xlarge.search",
-            "c8g.2xlarge.search",
-            "c8g.4xlarge.search",
-            "c8g.8xlarge.search",
-            "c8g.12xlarge.search",
-            "c8g.16xlarge.search",
-            "c8g.24xlarge.search",
-        ],
-        roles: ROLES_WITH_COORDINATOR,
+        roles: ROLES_DATA_AND_MASTER,
         releases: OfferedReleases::SinceElasticsearch(CURRENT_FLEET_SINCE_ELASTICSEARCH),
     },
     CatalogFamily {
@@ -599,7 +571,7 @@ pub(super) const INSTANCE_TYPE_CATALOG: &[CatalogFamily] = &[
             "c6g.8xlarge.search",
             "c6g.12xlarge.search",
         ],
-        roles: ROLES_WITH_COORDINATOR,
+        roles: ROLES_DATA_AND_MASTER,
         releases: OfferedReleases::SinceElasticsearch(GRAVITON_SINCE_ELASTICSEARCH),
     },
     CatalogFamily {
@@ -612,7 +584,7 @@ pub(super) const INSTANCE_TYPE_CATALOG: &[CatalogFamily] = &[
             "c5.9xlarge.search",
             "c5.18xlarge.search",
         ],
-        roles: ROLES_WITH_COORDINATOR,
+        roles: ROLES_DATA_AND_MASTER,
         releases: OfferedReleases::SinceElasticsearch(FIFTH_GENERATION_SINCE_ELASTICSEARCH),
     },
     CatalogFamily {
@@ -627,9 +599,13 @@ pub(super) const INSTANCE_TYPE_CATALOG: &[CatalogFamily] = &[
         roles: ROLES_DATA_AND_MASTER,
         releases: OfferedReleases::Every,
     },
-    // Memory optimized. A `d` suffix names the sub-family whose data sits on storage
-    // built into the instance ([`INSTANCE_STORAGE_FAMILIES`]) rather than on an
-    // attached volume; it serves the same roles as the family it belongs to.
+    // Memory optimized. A `d` suffix names the sub-family whose data sits on storage built
+    // into the instance ([`INSTANCE_STORAGE_FAMILIES`]) rather than on an attached volume.
+    // Each of them carries the role set the service publishes for THAT family
+    // ([`ROLES_WITH_COORDINATOR`]), which the recorded listings state per family rather than
+    // per class: the Graviton2 sub-family is master-eligible without the coordinator role,
+    // the Graviton3 one carries all three, and the Graviton4 one is published for the data
+    // tier alone.
     CatalogFamily {
         family: "r8g",
         instance_types: &[
@@ -659,7 +635,7 @@ pub(super) const INSTANCE_TYPE_CATALOG: &[CatalogFamily] = &[
             "r8gd.16xlarge.search",
             "r8gd.24xlarge.search",
         ],
-        roles: ROLES_WITH_COORDINATOR,
+        roles: ROLES_DATA_ONLY,
         releases: OfferedReleases::SinceElasticsearch(CURRENT_FLEET_SINCE_ELASTICSEARCH),
     },
     CatalogFamily {
@@ -718,7 +694,7 @@ pub(super) const INSTANCE_TYPE_CATALOG: &[CatalogFamily] = &[
             "r6gd.12xlarge.search",
             "r6gd.16xlarge.search",
         ],
-        roles: ROLES_WITH_COORDINATOR,
+        roles: ROLES_DATA_AND_MASTER,
         releases: OfferedReleases::SinceElasticsearch(GRAVITON_SINCE_ELASTICSEARCH),
     },
     CatalogFamily {
@@ -820,6 +796,19 @@ pub(super) const INSTANCE_TYPE_CATALOG: &[CatalogFamily] = &[
         ],
         roles: ROLES_DATA_ONLY,
         releases: OfferedReleases::SinceElasticsearch(CURRENT_FLEET_SINCE_ELASTICSEARCH),
+    },
+    CatalogFamily {
+        family: "i4g",
+        instance_types: &[
+            "i4g.large.search",
+            "i4g.xlarge.search",
+            "i4g.2xlarge.search",
+            "i4g.4xlarge.search",
+            "i4g.8xlarge.search",
+            "i4g.16xlarge.search",
+        ],
+        roles: ROLES_DATA_AND_MASTER,
+        releases: OfferedReleases::SinceElasticsearch(NVME_STORAGE_GEN4_SINCE_ELASTICSEARCH),
     },
     CatalogFamily {
         family: "i4i",
@@ -1156,14 +1145,20 @@ pub fn stated_instance_types() -> Vec<&'static str> {
 }
 
 /// Every instance type the service publishes in the order the tables above are FILLED with
-/// them: family by family in [`catalog_rank`]'s order, each family's instance types smallest
-/// size first.
+/// them: family by family BY NAME, each family's instance types smallest size first, with
+/// nothing ranking a family above its name.
 ///
 /// Not an order anything is published in — it decides the order of two types that share a
-/// bucket and nothing else ([`in_held_order`]).
+/// bucket and nothing else ([`in_held_order`]). There it is the ONLY thing that decides
+/// them, so it is read off the recorded listings rather than off a documentation page: a
+/// bucket the recordings show holding a previous generation beside a current one lists the
+/// previous generation FIRST — `r4.xlarge.search` ahead of `r6gd.16xlarge.search` — so the
+/// generation a family belongs to does not rank it, and the names alone do.
 fn entered_instance_types() -> Vec<&'static str> {
     let mut families: Vec<&'static CatalogFamily> = INSTANCE_TYPE_CATALOG.iter().collect();
-    families.sort_by_key(|entry| catalog_rank(entry));
+    // One row per family, so the key is unique and no two rows can need their written order
+    // kept.
+    families.sort_unstable_by_key(|entry| entry.family);
     families
         .into_iter()
         .flat_map(CatalogFamily::published_types)
@@ -1201,12 +1196,10 @@ pub fn offers_warm_storage(instance_type: &str) -> bool {
 /// publishes them, and NO role for a type the catalog does not publish — which names
 /// no instance type, so there is no instance to serve a role.
 ///
-/// The roles are the catalog entry's: the UltraWarm family serves the warm tier, a
-/// family published for the data tier alone — an OpenSearch-optimized one, or a
-/// storage-optimized generation that arrived after the engines forked — is a data node
-/// only, a general-purpose, compute- or
-/// memory-optimized instance can also be a dedicated coordinator node, and every other
-/// family is a data node and master-eligible. This is the ONE derivation of them, so
+/// The roles are the catalog entry's, which is where the service's own answer about a
+/// family lives: the role set is published PER FAMILY and is not derived from the family's
+/// instance class or from where its data sits ([`ROLES_WITH_COORDINATOR`] states what the
+/// recorded listings carry). This is the ONE reading of them, so
 /// the roles the instance-type catalog reports for a type are the roles the limit
 /// catalog below publishes limits for.
 pub fn instance_roles(instance_type: &str) -> Vec<&'static str> {
@@ -1336,8 +1329,8 @@ pub const LIMIT_DATA_NODES_WITHOUT_MASTER: &str = "MaximumNumberOfDataNodesWitho
 /// The instance families whose data sits on storage built into the instance rather than
 /// on an attached volume, so the only storage type they publish is
 /// [`STORAGE_TYPE_INSTANCE`].
-pub(super) const INSTANCE_STORAGE_FAMILIES: [&str; 12] = [
-    "d2", "i2", "i3", "i4i", "i7i", "i8g", "i8ge", "im4gn", "r3", "r6gd", "r7gd", "r8gd",
+pub(super) const INSTANCE_STORAGE_FAMILIES: [&str; 13] = [
+    "d2", "i2", "i3", "i4g", "i4i", "i7i", "i8g", "i8ge", "im4gn", "r3", "r6gd", "r7gd", "r8gd",
 ];
 
 /// The smallest EBS volume, in GiB, every sub-type publishes — the floor a volume size

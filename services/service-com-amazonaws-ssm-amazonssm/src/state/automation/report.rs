@@ -114,12 +114,15 @@ pub fn is_automation_execution_filter_key(key: &str) -> bool {
 /// is one.
 ///
 /// A filter value has to be a legal value of what it filters: a timestamp for the four
-/// instant keys, an `AutomationExecutionStatus` for the status key, an `AutomationType` for
-/// the type key and an `AutomationSubtype` for the subtype key — each the modelled enum of
-/// the member that key filters. A document-name prefix, an id, an action, a tag key and a
-/// resource group constrain nothing here: a value no execution carries selects no execution
-/// rather than refusing the read.
+/// instant keys, an `AutomationType` for the type key and an `AutomationSubtype` for the
+/// subtype key — each the modelled enum of the member that key filters. A document-name
+/// prefix, an id, an action, a tag key, a resource group and a STATUS constrain nothing here:
+/// a value no execution carries selects no execution rather than refusing the read
+/// ([`super::matched_not_validated_filter_key`]).
 pub fn automation_execution_filter_value_rejection(key: &str, value: &str) -> Option<String> {
+    if super::matched_not_validated_filter_key(key) {
+        return None;
+    }
     let takes = |what: String| Some(invalid_filter_value_message(key, value, &what));
     let one_of = |values: &[&str]| format!("one of [{}]", values.join(", "));
     match key {
@@ -129,14 +132,7 @@ pub fn automation_execution_filter_value_rejection(key: &str, value: &str) -> Op
         | FILTER_KEY_SCHEDULED_TIME_AFTER
             if parse_filter_instant(value).is_none() =>
         {
-            takes("a timestamp, for example 2024-07-07T00:00:00Z".to_string())
-        }
-        FILTER_KEY_EXECUTION_STATUS
-            if !crate::ops::types::AUTOMATION_EXECUTION_STATUS_VALUES.contains(&value) =>
-        {
-            takes(one_of(
-                crate::ops::types::AUTOMATION_EXECUTION_STATUS_VALUES,
-            ))
+            Some(super::unreadable_instant_filter_message(key, value))
         }
         FILTER_KEY_AUTOMATION_TYPE
             if !crate::ops::types::AUTOMATION_TYPE_VALUES.contains(&value) =>

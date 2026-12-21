@@ -549,8 +549,10 @@ fn create(
 /// The readings, in the order a refusal takes them: the ONE contract every call
 /// that writes a subscriber's `InvokeConfiguration` is held to
 /// ([`crate::state::invoke_configuration_fault`], which the update of a
-/// subscriber is held to as well), and then the batching a UNIVERSAL target has
-/// to state ([`crate::state::universal_target_batch_fault`]), which is about the
+/// subscriber is held to as well), the batching a UNIVERSAL target has to state
+/// ([`crate::state::universal_target_batch_fault`]) and the batch size its own
+/// target resolves a maximum for ([`crate::state::max_batch_size_fault`], which
+/// the update is held to as well) — the last two being about the
 /// `BatchConfiguration` this request carries rather than about the target
 /// configuration itself.
 fn invalid_input(input: &CreateSubscriberInput) -> Option<String> {
@@ -560,6 +562,12 @@ fn invalid_input(input: &CreateSubscriberInput) -> Option<String> {
     )
     .or_else(|| {
         crate::state::universal_target_batch_fault(
+            &input.invoke_configuration,
+            input.batch_configuration.as_ref(),
+        )
+    })
+    .or_else(|| {
+        crate::state::max_batch_size_fault(
             &input.invoke_configuration,
             input.batch_configuration.as_ref(),
         )

@@ -206,6 +206,33 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let now = crate::state::now_millis();
         let identifier = input.arn.clone();
 
+        // A `vpcConfig` is ONE attachment to ONE network, so the subnets and the security
+        // groups it names have to belong to the VPC it names — the rule
+        // `crate::state::vpc_config_violation` states, asked of the service that OWNS those
+        // resources before the stored fleet is touched. The member replaces the stored
+        // configuration WHOLE, so the request's own structure IS the one this update would
+        // leave behind; a request that replaces nothing keeps the configuration the fleet was
+        // stored with, which was judged when it was stored.
+        if let Some(vpc_config) = input.vpc_config.as_ref() {
+            let region = crate::state::request_region(ctx.parts());
+            if let Some(message) =
+                crate::state::vpc_config_violation(ctx, &region, vpc_config).await
+            {
+                crate::state::audit(
+                    Self::NAME,
+                    ctx.parts(),
+                    crate::state::AuditOutcome::ValidationRefused,
+                    Some(&identifier),
+                );
+                return Err(UpdateFleetErrorModeled::InvalidInputException(
+                    InvalidInputException {
+                        message: Some(message.to_string()),
+                    },
+                )
+                .into());
+            }
+        }
+
         let mut guard = state.lock();
         // One resolver for every fleet-addressing operation: an identifier resolves
         // only to the fleet it addresses exactly. It also materialises the transition

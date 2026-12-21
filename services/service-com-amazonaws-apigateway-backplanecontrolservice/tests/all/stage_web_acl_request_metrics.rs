@@ -14,6 +14,12 @@
 //! > over the window is exactly how many requests that dimension acted on; a dimension
 //! > whose flag is false enforces identically and reports no datapoint at all.
 //!
+//! > Beside those per-dimension series, a web ACL whose OWN `CloudWatchMetricsEnabled` is
+//! > true publishes one aggregate series, under the reserved `Rule` dimension value `ALL`,
+//! > holding one observation per request the web ACL SETTLED in the counter of the action
+//! > that settled it, so a client reads the stage's block rate without enumerating the
+//! > names of the web ACL's rules.
+//!
 //! Only a cross-service suite can pin that: the api and its stage are API Gateway's, the
 //! web ACL and the inspection are WAFv2's, and the series live in the CloudWatch
 //! emulator's own metric store — the one `ListMetrics` and `GetMetricStatistics` read —
@@ -105,6 +111,11 @@ const ORIGIN_MARK: &str = "origin";
 /// The `VisibilityConfig$MetricName` the WEB ACL's own dimension carries, which is the one
 /// the requests its `DefaultAction` decided are counted under.
 const WEB_ACL_METRIC: &str = "webAclDefault";
+
+/// The reserved `Rule` dimension value of the web ACL's own aggregate series: the one
+/// series that stands for every rule of the web ACL together, holding each request the web
+/// ACL settled under the counter of the action that settled it.
+const AGGREGATE_RULE: &str = "ALL";
 
 /// One emulator with API Gateway, WAFv2 and CloudWatch mounted on a single shared engine.
 struct Front {
@@ -350,6 +361,26 @@ struct Row {
     /// `Count` rule does not terminate the request, and a path no rule matches reaches the
     /// default action directly, so the web ACL's own dimension counts both.
     falls_through: bool,
+}
+
+impl Row {
+    /// The counter the web ACL's own aggregate counts this row's requests in, or `None`
+    /// when the row's requests go ON to the `DefaultAction`, which settles them instead.
+    ///
+    /// Independent of [`Self::metrics_enabled`]: the aggregate is the WEB ACL's series, so
+    /// the web ACL's own switch is what asks for it.
+    fn settled(&self) -> Option<&'static str> {
+        if self.falls_through {
+            return None;
+        }
+        match self.action {
+            Some("Block") => Some(BLOCKED_REQUESTS),
+            Some("Allow") => Some(ALLOWED_REQUESTS),
+            Some("Captcha") => Some(CAPTCHA_REQUESTS),
+            Some("Challenge") => Some(CHALLENGE_REQUESTS),
+            _ => None,
+        }
+    }
 }
 
 /// The table: one row per action a rule can apply, the two `CloudWatchMetricsEnabled: false`
@@ -709,6 +740,48 @@ async fn every_request_a_web_acl_decides_at_a_stage_is_answered_and_counted_into
              {held:?}"
         );
     }
+
+    // The web ACL's own AGGREGATE: one observation per request the web ACL settled, in the
+    // counter of the action that settled it — a terminating rule's action whatever that
+    // rule's own switch says, and the `DefaultAction`'s `Allow` for everything that reached
+    // it — so a reader gets the stage's block rate without enumerating rule names. A
+    // request a `Count` rule only matched was not settled by it, so the aggregate's
+    // counted-requests series stays empty.
+    for counter in EVERY_COUNTER {
+        let mut expected: f64 = ROWS
+            .iter()
+            .filter(|row| row.settled() == Some(counter))
+            .map(|row| row.requests as f64)
+            .sum();
+        if counter == ALLOWED_REQUESTS {
+            expected += decided_by_default;
+        }
+        let series = Series {
+            web_acl,
+            rule_metric: AGGREGATE_RULE,
+            region: REGION,
+            metric: counter,
+        };
+        let case = format!("the web ACL's {AGGREGATE_RULE} aggregate read as {counter}");
+        let held = front.held(&case, &series, at).await;
+        if expected == 0.0 {
+            assert_eq!(
+                held.datapoints, 0,
+                "case {case:?}: no request was settled with that action, so the series must \
+                 hold no datapoint at all, got {held:?}"
+            );
+            continue;
+        }
+        assert_eq!(
+            held.sum, expected,
+            "case {case:?}: expected Sum {expected} — one observation per request the web \
+             ACL settled with that action — got {held:?}"
+        );
+        assert_eq!(
+            held.samples, expected,
+            "case {case:?}: expected SampleCount {expected}, got {held:?}"
+        );
+    }
 }
 
 #[tokio::test]
@@ -782,14 +855,16 @@ async fn a_series_is_identified_by_the_web_acl_the_rule_and_the_region_together(
     }
 
     // Exactly the dimensions that acted AND asked for counters: every row with metrics on,
-    // plus the web ACL's own dimension. A row with the flag off is in no series at all,
-    // while its own enforcement is already proven above.
+    // plus the web ACL's own dimension and the web ACL's own aggregate of the requests it
+    // settled. A row with the flag off is in no series of its OWN, while its own enforcement
+    // is already proven above.
     let mut expected_rules: BTreeSet<String> = ROWS
         .iter()
         .filter(|row| row.metrics_enabled)
         .filter_map(|row| row.rule_metric.map(str::to_string))
         .collect();
     expected_rules.insert(WEB_ACL_METRIC.to_string());
+    expected_rules.insert(AGGREGATE_RULE.to_string());
     assert_eq!(
         rules_reported, expected_rules,
         "case listed for one web ACL: expected the series of the dimensions that acted with \

@@ -420,7 +420,11 @@ async fn the_tagging_quota_is_refused_for_the_secrets_state() {
         (
             "a create past the quota",
             "CreateSecret",
-            json!({"Name": "over-tagged", "Tags": tags(TAGS_PER_SECRET + 1)}),
+            json!({
+                "Name": "over-tagged",
+                "ClientRequestToken": token("over-tagged"),
+                "Tags": tags(TAGS_PER_SECRET + 1),
+            }),
         ),
     ];
     for (case, operation, body) in rows {
@@ -454,7 +458,11 @@ async fn a_tag_in_the_reserved_namespace_is_refused_naming_the_key() {
             ),
             (
                 "CreateSecret",
-                json!({"Name": format!("reserved-{}", key.len()), "Tags": [{"Key": key, "Value": "v"}]}),
+                json!({
+                    "Name": format!("reserved-{}", key.len()),
+                    "ClientRequestToken": token(key),
+                    "Tags": [{"Key": key, "Value": "v"}],
+                }),
             ),
         ];
         for (operation, body) in rows {
@@ -684,7 +692,11 @@ async fn a_tag_list_that_names_one_key_twice_is_refused() {
             let body = if operation == "TagResource" {
                 json!({"SecretId": "dupkey", "Tags": tags})
             } else {
-                json!({"Name": format!("dup-{}", label.replace(' ', "-")), "Tags": tags})
+                json!({
+                    "Name": format!("dup-{}", label.replace(' ', "-")),
+                    "ClientRequestToken": token(label),
+                    "Tags": tags,
+                })
             };
             let answered = err(&router, operation, body, &case).await;
             refused(&case, answered, PARAMETER, DUPLICATE_TAG_KEYS_MESSAGE);

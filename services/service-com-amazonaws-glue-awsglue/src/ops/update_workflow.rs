@@ -7,6 +7,11 @@
 //! one, and a member the request omits is left as it was. The update answers with the name
 //! it wrote to; `GetWorkflow` reads the patched record back.
 //!
+//! `MaxConcurrentRuns` is the ceiling on the runs of the workflow that may be in flight at
+//! once, so an update asking for a ceiling below one run
+//! ([`crate::state::MIN_WORKFLOW_MAX_CONCURRENT_RUNS`]) is refused with the operation's
+//! modelled `InvalidInputException` and leaves the stored definition exactly as it stood.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -182,9 +187,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         // `Name` is `@required` and every member's length, pattern and type are refused at
-        // the boundary, and the model constrains nothing else this update carries — so the
-        // only check left is the miss the STORE answers, above.
-        //
+        // the boundary, and the model constrains the number of concurrent runs not at all —
+        // so the CEILING this update asks for is judged here, after the workflow it addresses
+        // is resolved and BEFORE anything is written: a ceiling below one run admits no run of
+        // the workflow at all ([`crate::state::MIN_WORKFLOW_MAX_CONCURRENT_RUNS`]), so such an
+        // update leaves the stored definition exactly as it stood.
+        if let Some(message) =
+            crate::state::workflow_max_concurrent_runs_defect(input.max_concurrent_runs)
+        {
+            return Err(UpdateWorkflowErrorModeled::InvalidInputException(
+                InvalidInputException {
+                    message: Some(message),
+                    from_federation_source: None,
+                },
+            )
+            .into());
+        }
+
         // A request that names no member to change asks for no change: nothing is written,
         // so the workflow's `LastModifiedOn` is left where the last write that did change
         // something put it.

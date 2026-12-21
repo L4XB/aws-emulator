@@ -21,7 +21,10 @@
 //! `CREATE DATABASE` and `DROP DATABASE` are carried out here
 //! ([`ComAmazonawsRedshiftdataRedshiftdataState::apply_effect`]) rather than on
 //! the engine a statement runs on: that engine IS one database and has no notion
-//! of the warehouse's others.
+//! of the warehouse's others. So is what a statement of the USER family asks of
+//! the set of database users the warehouse itself holds
+//! ([`super::warehouse_users`]), for the same reason: that set belongs to the
+//! warehouse and not to the database the statement ran on.
 
 use super::*;
 
@@ -235,6 +238,30 @@ impl ComAmazonawsRedshiftdataRedshiftdataState {
                     .entry(target.key())
                     .or_default()
                     .insert(name.clone());
+                Ok(())
+            }
+            // The accounts a statement of the USER family changed, recorded for
+            // the WAREHOUSE: a database user is a principal of the warehouse and
+            // not of one of its databases ([`super::warehouse_users`]), and the
+            // database the statement ran on recorded it in its own catalogue of
+            // principals as the statement was carried out. Neither records a
+            // refusal: a statement that was refused reports none of these.
+            CatalogueEffect::CreateDatabaseUser { name, superuser } => {
+                let _held = self.record_warehouse_user(target, name, *superuser);
+                Ok(())
+            }
+            CatalogueEffect::AlterDatabaseUser {
+                name,
+                superuser,
+                renamed,
+            } => {
+                self.alter_warehouse_user(target, name, *superuser, renamed.as_deref());
+                Ok(())
+            }
+            CatalogueEffect::DropDatabaseUsers { names } => {
+                for name in names {
+                    self.forget_warehouse_user(target, name);
+                }
                 Ok(())
             }
         }

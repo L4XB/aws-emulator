@@ -344,15 +344,17 @@ async fn a_listed_transform_carries_the_create_and_the_documented_defaults() {
             }),
         ),
         (
-            // The sentence quoted above excepts `Standard`, so nothing overrides the
-            // figure the request named and nothing the client sent is discarded.
-            "a worker type with no DPU figure, and a capacity of its own",
+            // The sentence quoted above excepts `Standard`, which the model gives no
+            // per-worker figure, so a transform sized in those workers reports no figure of
+            // its own: `MaxCapacity` cannot be sent beside them
+            // (`crate::ml_transform_definition_refusals`).
+            "a worker type with no DPU figure",
             "ccc-standard-sized",
-            json!({ "WorkerType": "Standard", "NumberOfWorkers": 2, "MaxCapacity": 12.0 }),
+            json!({ "WorkerType": "Standard", "NumberOfWorkers": 2 }),
             json!({
                 "WorkerType": "Standard",
                 "NumberOfWorkers": 2,
-                "MaxCapacity": 12.0,
+                "MaxCapacity": Value::Null,
             }),
         ),
         (

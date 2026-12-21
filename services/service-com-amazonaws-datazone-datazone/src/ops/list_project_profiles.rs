@@ -194,6 +194,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         }
+        // The project-profile family exists only in the newer domain version, so a domain
+        // created at the older one does not serve this listing at all — refused for the
+        // domain's VERSION, before any pagination token is decoded.
+        if store.refuses_v2_only_api(&input.domain_identifier) {
+            return Err(ListProjectProfilesErrorModeled::ValidationException(
+                ValidationException {
+                    message: crate::state::API_NOT_SUPPORTED_FOR_DOMAIN_VERSION_MESSAGE
+                        .to_string(),
+                },
+            )
+            .into());
+        }
 
         // A token this service never issued satisfies `PaginationToken`'s modelled
         // length, so it is refused HERE — by the handler, after authorization — and not

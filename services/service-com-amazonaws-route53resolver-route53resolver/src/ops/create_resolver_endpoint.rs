@@ -255,6 +255,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
+        // `Name`'s pattern carries a negative lookahead the boundary validator's
+        // regex engine does not accept, so a name the MODELLED pattern excludes
+        // reaches this handler and is refused here instead, with the sentence
+        // the framework states for a constraint violation
+        // (`crate::state::name_pattern_violation`) and under the
+        // `ValidationException` such a violation travels as. Refused before the
+        // store is touched, so nothing is written.
+        if let Some(name) = input.name.as_deref() {
+            if !crate::state::name_satisfies_pattern(name) {
+                return Err(crate::scaffolded::Scaffolded::validation(
+                    crate::state::name_pattern_violation(name),
+                ));
+            }
+        }
+
         // Documented pairing: "OutpostArn ... If you specify this, you must also
         // specify a value for the PreferredInstanceType", and the converse on
         // `PreferredInstanceType`. The model cannot express it, so the service

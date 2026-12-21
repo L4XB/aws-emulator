@@ -28,7 +28,10 @@
 //!   service's own parameter errors;
 //! * a tiering selection's transition day count outside the modelled span is answered with
 //!   this service's own parameter-value shape, carrying the sentence that states the member
-//!   and the span's limits in its `Message` member.
+//!   and the span's limits in its `Message` member;
+//! * a notification configuration listing an event no vault can be subscribed to is answered
+//!   with that same shape, carrying the sentence that states the events a vault MAY be
+//!   notified of.
 //!
 //! So each of those operations is served behind a [`PreHandlerGate`], wired through
 //! [`Service::override_operation`](smithy_server_runtime::Service::override_operation) ahead

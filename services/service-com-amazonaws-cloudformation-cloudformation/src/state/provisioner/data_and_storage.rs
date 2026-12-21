@@ -30,10 +30,10 @@ mod bucket_acceleration;
 mod bucket_logging;
 
 /// The ADDRESSES that same type publishes as its return values — the three DNS names of its
-/// REST surface and its website URL — which are addresses this emulator has to answer on and so
-/// are a concern of their own.
+/// REST surface and its website URL — which are one concern of their own, read both by the
+/// create here and by the naming rules that resolve an `Fn::GetAtt` before the bucket exists.
 mod bucket_addresses;
-use bucket_addresses::published_bucket_addresses;
+pub(in crate::state) use bucket_addresses::s3_bucket_address_attributes;
 /// The `AWS::ECR::Repository` arms — the PRIVATE registry's repositories, which carry
 /// settings Amazon ECR writes through a call of its own — as one concern of their own.
 mod ecr_repositories;
@@ -2492,9 +2492,10 @@ pub(super) const NO_SUCH_BUCKET: &str = "NoSuchBucket";
 /// bucket are taken against the settings the template declared.
 ///
 /// What the create REPORTS is the set of addresses the bucket is published at
-/// ([`published_bucket_addresses`]): each of the four address attributes this type publishes is
-/// a value a client dials, so each carries an address this emulator answers on for the created
-/// bucket rather than a host of Amazon S3's own zone that resolves nowhere near this process.
+/// ([`s3_bucket_address_attributes`]): each of the four address attributes this type publishes
+/// carries the host Amazon S3 serves that surface of the bucket under, named for the bucket this
+/// create made — which is the same value the naming rules resolve an `Fn::GetAtt` of one to
+/// before the create has answered, since both read that one rule.
 pub(super) async fn create_bucket(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
@@ -2535,10 +2536,10 @@ pub(super) async fn create_bucket(
     if let Err(refusal) = Box::pin(configure_bucket(&client, resource, propagated)).await {
         return Err(discard_created_bucket(&client, bucket, refusal).await);
     }
-    // The ADDRESSES the bucket is published at, which are addresses this emulator answers on
-    // for it rather than the hosts Amazon S3's own zone would name
-    // ([`published_bucket_addresses`]).
-    Ok(Created::attributes(published_bucket_addresses(ctx, bucket)))
+    // The ADDRESSES the bucket is published at, in the form that type's "Return values" section
+    // publishes each of them in ([`s3_bucket_address_attributes`]) — the hosts Amazon S3 serves
+    // the bucket's surfaces under, named for the bucket this create really made.
+    Ok(Created::attributes(s3_bucket_address_attributes(region, bucket)))
 }
 
 /// Take away a bucket this create had already made, for a create one of its own follow-up

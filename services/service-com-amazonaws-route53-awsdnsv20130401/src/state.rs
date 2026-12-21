@@ -62,6 +62,10 @@ pub mod account_vpcs;
 /// that may not is refused with.
 pub mod vpc_association_authority;
 
+/// Whether the caller's IAM policies let a request act on a hosted zone's resource
+/// record sets, and the sentence a caller they do not is refused with.
+pub mod request_authorization;
+
 /// The DNSSEC key material a key-signing key publishes, computed from the public
 /// half of the customer managed key the KSK was created from.
 pub mod signing_key;
@@ -3842,6 +3846,22 @@ fn named_entries_that_are_not_objects(
 /// the ARN it holds.
 pub fn cidr_collection_arn(id: &str) -> String {
     global_resource_arn(&format!("cidrcollection/{id}"))
+}
+
+/// The ARN of the hosted zone `zone_id`, which is the resource an IAM policy
+/// scopes an action over that zone and its resource record sets to.
+///
+/// The model spells the layout itself where it tells a caller which ARN
+/// identifies a hosted zone — "`aws:SourceArn:
+/// arn:aws:route53:::hostedzone/hosted zone ID`"
+/// (smithy_query(query="doc",shape="com.amazonaws.route53#CreateQueryLoggingConfig"))
+/// — so it is the collection's layout ([`global_resource_arn`]) over the zone's
+/// own `hostedzone/<id>`. The id is normalized first ([`normalize_zone_id`]),
+/// because a caller may address a zone by the bare id or by the
+/// `/hostedzone/`-prefixed `Id` a response handed it back and both name one
+/// zone, so both have to be judged against one ARN.
+pub fn hosted_zone_arn(zone_id: &str) -> String {
+    global_resource_arn(&format!("hostedzone/{}", normalize_zone_id(zone_id)))
 }
 
 /// The ARN of the Route 53 resource whose path below the service is `resource`

@@ -100,7 +100,9 @@ struct RuleCase {
 /// The table spans what the rule generalises over: each `Action` the model's enum
 /// carries (`ALLOW`, `ALERT`, `BLOCK`), each `BlockResponse` a blocking rule may
 /// state (`NODATA`, `NXDOMAIN`, `OVERRIDE` with the three `BlockOverride*`
-/// members its doc requires), a `Qtype`, each
+/// members its doc requires), several `Qtype`s beside a rule that evaluates every
+/// query type (a group holds one rule per domain list and query type, so the
+/// rules sharing a list differ in theirs), each
 /// `FirewallDomainRedirectionAction`, a domain list this account created and one
 /// DNS Firewall publishes itself, and priorities out of ascending order so the
 /// reported order is the rule's and not the creation order.
@@ -143,6 +145,7 @@ async fn created_rules_are_listed_in_the_order_dns_firewall_processes_them() {
                 "BlockOverrideDomain": "safe.example.com.",
                 "BlockOverrideDnsType": "CNAME",
                 "BlockOverrideTtl": 60,
+                "Qtype": "CNAME",
             }),
         },
         RuleCase {
@@ -160,6 +163,7 @@ async fn created_rules_are_listed_in_the_order_dns_firewall_processes_them() {
                 "FirewallDomainListId": own_list,
                 "Action": "ALLOW",
                 "FirewallDomainRedirectionAction": "TRUST_REDIRECTION_DOMAIN",
+                "Qtype": "MX",
             }),
         },
         RuleCase {
@@ -169,6 +173,7 @@ async fn created_rules_are_listed_in_the_order_dns_firewall_processes_them() {
                 "FirewallDomainListId": own_list,
                 "Action": "ALLOW",
                 "FirewallDomainRedirectionAction": "INSPECT_REDIRECTION_DOMAIN",
+                "Qtype": "TXT",
             }),
         },
     ];
@@ -755,9 +760,10 @@ async fn an_association_is_read_back_by_the_id_the_service_minted() {
 /// An association's `Priority` is held to the values its doc publishes, and to
 /// one per VPC.
 ///
-/// The table walks both published bounds, a value inside them, and one past each
-/// bound; then the uniqueness rule, which is per VPC — the same priority is free
-/// in another VPC.
+/// The table walks the two values just inside the published bounds, a value
+/// between them, the bounds themselves — which the service keeps for itself — and
+/// one past each bound; then the uniqueness rule, which is per VPC: the same
+/// priority is free in another VPC.
 #[tokio::test]
 async fn an_association_priority_is_held_to_its_published_range() {
     let router = emulator();
@@ -765,9 +771,11 @@ async fn an_association_priority_is_held_to_its_published_range() {
     let highest = *ASSOCIATION_PRIORITY_RANGE.end();
 
     for (case, priority, admitted) in [
-        ("the lowest published value", lowest, true),
+        ("the lowest value a caller may set", lowest + 1, true),
         ("a value inside the range", (lowest + highest) / 2, true),
-        ("the highest published value", highest, true),
+        ("the highest value a caller may set", highest - 1, true),
+        ("the published floor, which is reserved", lowest, false),
+        ("the published ceiling, which is reserved", highest, false),
         ("one below the lowest", lowest - 1, false),
         ("one above the highest", highest + 1, false),
         ("zero, far below the range", 0, false),

@@ -809,6 +809,16 @@ pub const AWS_RESOURCE_TYPES: &[&str] = &[
     "AWS::DataBrew::Recipe",
     "AWS::DataBrew::Ruleset",
     "AWS::DataBrew::Schedule",
+    // Amazon DataZone. The governance DOMAIN and the three resources a domain holds — the
+    // PROJECT, the ENVIRONMENT PROFILE an environment is created from and the PROJECT PROFILE
+    // a project is created from — are each created in the owning control plane
+    // (`super::provisioner::datazone_resources`), through that service's own `CreateDomain`,
+    // `CreateProject`, `CreateEnvironmentProfile` and `CreateProjectProfile`, and removed by
+    // its matching `Delete…`.
+    crate::state::provisioner::datazone_resources::DATAZONE_DOMAIN,
+    crate::state::provisioner::datazone_resources::DATAZONE_ENVIRONMENT_PROFILE,
+    crate::state::provisioner::datazone_resources::DATAZONE_PROJECT,
+    crate::state::provisioner::datazone_resources::DATAZONE_PROJECT_PROFILE,
     // AWS DataSync
     "AWS::DataSync::Agent",
     "AWS::DataSync::LocationEFS",

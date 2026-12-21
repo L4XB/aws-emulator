@@ -82,10 +82,10 @@ const CATALOG_LEADS_WITH: &str = "m7i.2xlarge.search";
 
 /// The entries the catalog's walk puts after [`CATALOG_LEADS_WITH`], in that order.
 const CATALOG_FOLLOWS: [&str; 4] = [
-    "c8g.12xlarge.search",
+    "r5.24xlarge.search",
     "oi2.8xlarge.search",
     "r7i.12xlarge.search",
-    "c8g.8xlarge.search",
+    "i4g.16xlarge.search",
 ];
 
 /// How the accepted-value set the FRONT DOOR states opens — the other layer's walk of the

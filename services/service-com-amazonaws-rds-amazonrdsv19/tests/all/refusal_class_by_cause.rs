@@ -16,11 +16,11 @@
 //!    `ValidationException`, which is no Amazon RDS error code at all.
 //! 2. A call refused because the resource its required identifier NAMES does not exist is
 //!    answered by the class that operation's own front door words for it:
-//!    `ApplyPendingMaintenanceAction` judges its `ResourceIdentifier` as a parameter VALUE
-//!    rather than resolving it as a resource, so every value that resolves to no resource of
-//!    this endpoint — an ARN of this service naming a DB instance or a DB cluster included —
-//!    is a rule-1 refusal there: HTTP 400 `InvalidParameterValue` echoing the value the member
-//!    carried whole.
+//!    `ApplyPendingMaintenanceAction` names the resource it ACTS ON, so a value addressing a DB
+//!    instance or a DB cluster this endpoint does not hold is the modelled `ResourceNotFoundFault`
+//!    (HTTP 404) naming the identifier the ARN carries, while a value addressing no such resource
+//!    at all is a rule-1 refusal there: HTTP 400 `InvalidParameterValue` echoing the value the
+//!    member carried whole.
 //! 3. A call refused for the addressed resource's own lifecycle state keeps the modelled
 //!    state fault, and its sentence is worded from the record: a status the resource will
 //!    LEAVE states the state the call needs, and one it cannot leave names that status and
@@ -565,10 +565,11 @@ async fn a_refusal_of_what_the_request_carries_is_a_query_api_parameter_error() 
             code: INVALID_PARAMETER_VALUE,
             wording: Wording::Says("OptInType"),
         },
-        // `ApplyPendingMaintenanceAction`'s `ResourceIdentifier` is judged as a parameter VALUE
-        // rather than resolved as a resource, so a DB instance ARN of this Region and account
-        // naming nothing earns the rule-1 refusal echoing the whole ARN, exactly as a value that
-        // is no ARN at all does.
+        // `ApplyPendingMaintenanceAction`'s `ResourceIdentifier` names the resource the call ACTS
+        // ON, so a DB instance ARN of this Region and account naming nothing is reported as the
+        // missing resource it addresses — the modelled not-found fault naming the identifier the
+        // ARN carries — while a value that addresses no such resource, an ARN of no kind among
+        // them, earns the rule-1 refusal echoing the value whole.
         Row {
             case: "ApplyPendingMaintenanceAction over an ARN of a resource never created",
             action: "ApplyPendingMaintenanceAction",
@@ -577,12 +578,9 @@ async fn a_refusal_of_what_the_request_carries_is_a_query_api_parameter_error() 
                 "ApplyAction" => "system-update",
                 "OptInType" => "immediate",
             ],
-            status: 400,
-            code: INVALID_PARAMETER_VALUE,
-            wording: Wording::Exact(format!(
-                "Unknown resource: {}",
-                instance_arn("emu-rcls-absent")
-            )),
+            status: 404,
+            code: "ResourceNotFoundFault",
+            wording: Wording::Exact("Resource not found: emu-rcls-absent".to_string()),
         },
         Row {
             case: "ApplyPendingMaintenanceAction over a value that is no ARN at all",

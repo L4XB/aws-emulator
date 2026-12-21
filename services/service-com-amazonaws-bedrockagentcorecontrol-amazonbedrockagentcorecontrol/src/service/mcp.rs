@@ -70,7 +70,10 @@
 //! policies decide every `tools/call` before any target is reached, and decide again over the
 //! output of a tool that ran ([`policy_engine`]): a call they deny runs nothing and is
 //! answered with the JSON-RPC error a denied tool call carries, and an output they withhold is
-//! not handed back at all.
+//! not handed back at all. A policy whose statement names the IAM identity it decides about
+//! decides only the calls THAT identity signs, so the principal a request speaks for is read
+//! for the decision exactly as every other refusal of this endpoint reads it
+//! ([`crate::service::authorization::request_principal`]).
 //!
 //! A JSON-RPC notification is answered `202` with no body, as a request that expects no
 //! response must be.
@@ -420,8 +423,11 @@ impl<Eng: Send + Sync + 'static> GatewayMcpSurface<Eng> {
                 let projected = gateway.projected_tools(ctx).await;
                 // The call the gateway's policy engine decides, and its decision: taken
                 // BEFORE any target is reached, because it is the authorization boundary
-                // the call passes through, not a reading of what the target answered.
-                let called = policy_engine::CalledTool::of(request.params);
+                // the call passes through, not a reading of what the target answered. WHO
+                // calls is part of that call, read from the same place every other refusal
+                // of this endpoint names the principal from, with no store guard held.
+                let principal = super::authorization::request_principal(&*self.engine, ctx);
+                let called = policy_engine::CalledTool::of(request.params, &principal);
                 let denial = gateway.denied_by_policy(&called);
                 match (gateway.tool_call(request.params, &projected, &id), denial) {
                     // A call the TOOL's own contract refuses is a tool failure, which MCP
@@ -811,8 +817,10 @@ impl ServingGateway {
         match self.authorizer_type.as_str() {
             // "AWS_IAM - Authorize with your Amazon Web Services IAM credentials"
             // (`AuthorizerType`'s own documentation), so a request that presents none is
-            // refused before anything is served. Only PRESENCE is read here: the
-            // signature over a presented credential is verified by the emulator itself.
+            // refused before anything is served. Only the PRESENTATION is read here: whether
+            // the signature over a presented credential verifies is the emulator's own check,
+            // already made before this surface was reached
+            // ([`presents_a_sigv4_credential`]).
             //
             // "AUTHENTICATE_ONLY" admits the AUTHENTICATED caller and makes no
             // authorization decision of its own: the request has to carry a credential
@@ -820,7 +828,7 @@ impl ServingGateway {
             // interceptor, which runs with the call in hand and can answer the caller
             // itself.
             state::AUTHORIZER_TYPE_AWS_IAM | state::AUTHORIZER_TYPE_AUTHENTICATE_ONLY => {
-                (!carries_sigv4_credential(req)).then(unauthenticated)
+                (!presents_a_sigv4_credential(req)).then(unauthenticated)
             }
             // "NONE - No authorization".
             state::AUTHORIZER_TYPE_NONE => None,
@@ -1760,31 +1768,23 @@ fn authority_of(uri: &str) -> Option<&str> {
     })
 }
 
-/// Whether the request presents a SigV4 credential at all — in the `Authorization` header
-/// a signed SDK request carries, or in the `X-Amz-Credential` query parameter a presigned
-/// URL carries.
+/// Whether the request PRESENTS a SigV4 credential at all, in either of the two presentations
+/// SigV4 has — the `Authorization` header a signing client writes, or the `X-Amz-*` query
+/// parameters a presigned URL carries — read through the tree's ONE reading of that rule
+/// ([`::service_common::sigv4_presentation`]), so a header naming another scheme, or a field
+/// whose name merely resembles one of SigV4's, presents nothing.
 ///
-/// Only PRESENCE is read. Whether the signature over that credential is correct is the
-/// emulator's own check, never a service's.
-pub fn carries_sigv4_credential(req: &RtRequest) -> bool {
-    if req
-        .headers()
-        .get("authorization")
-        .is_some_and(|value| value.contains("Credential="))
-    {
-        return true;
-    }
-    request_query(req.uri())
-        .split('&')
-        .any(|pair| pair.starts_with("X-Amz-Credential="))
-}
-
-/// The query component of a request URI: everything after the first `?`.
-fn request_query(uri: &str) -> &str {
-    match uri.find('?') {
-        Some(mark) => &uri[mark + 1..],
-        None => "",
-    }
+/// This is a reading of the REQUEST and NOT an authentication result. Whether the signature over
+/// the presented credential verifies is the emulator's own check, made by its front door before
+/// this surface is reached: the surface declares the SigV4 scheme ([`DATA_PLANE_AUTH_SCHEMES`]),
+/// so the router authenticates the request against the credential store
+/// (`::smithy_server_runtime::MultiServiceRouter::authenticate`) and a request whose signature
+/// does not verify never reaches a handler — which is also why a service never checks a
+/// signature itself. What is left for a gateway's own inbound authorizer to decide is the
+/// request that presents NO credential, which is the 401 ([`unauthenticated`]) rather than a
+/// refusal of a credential.
+pub fn presents_a_sigv4_credential(req: &RtRequest) -> bool {
+    ::service_common::authentication_refusal::presented_credential(req).credential
 }
 
 #[cfg(test)]

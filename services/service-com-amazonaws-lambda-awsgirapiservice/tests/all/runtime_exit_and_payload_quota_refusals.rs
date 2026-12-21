@@ -21,7 +21,8 @@
 //!   DISCARDED, so the invocation after it pays an initialization of its own.
 //!
 //! The rows differ along what each rule generalises over: for the quota, the invocation TYPE
-//! the request names (none, each the model's enum admits) and the SIZE class around that
+//! the request names (none, each the model's enum admits, including the dry run, whose call
+//! hands no body to a runtime and so carries no payload quota) and the SIZE class around that
 //! type's own quota; for the runtime exit, the STATUS the exit takes (a failing one, another,
 //! zero, none at all) and the FORM the exit's argument has (a status, an object that is not
 //! one).
@@ -347,11 +348,19 @@ async fn a_payload_past_its_quota_is_refused_with_the_size_the_type_and_the_cap(
             SYNCHRONOUS_QUOTA + 4_096,
             Some(Refused::PayloadCap(SYNCHRONOUS_QUOTA)),
         ),
+        // The dry run runs nothing on this entry point, so there is no payload of its to hold
+        // to a quota: it is served at any size inside the entity ceiling.
         (
             "DryRun, one byte over the synchronous quota",
             Some("DryRun"),
             SYNCHRONOUS_QUOTA + 1,
-            Some(Refused::PayloadCap(SYNCHRONOUS_QUOTA)),
+            None,
+        ),
+        (
+            "DryRun, one byte over the asynchronous quota",
+            Some("DryRun"),
+            ASYNCHRONOUS_QUOTA + 1,
+            None,
         ),
         (
             "Event, exactly its own quota",

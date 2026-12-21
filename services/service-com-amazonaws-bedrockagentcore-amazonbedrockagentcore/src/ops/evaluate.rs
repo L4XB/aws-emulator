@@ -21,7 +21,9 @@
 //! repeated inside `evaluationInput.sessionSpans`, an id repeated inside
 //! `evaluationTarget`, or two `evaluationReferenceInputs` entries addressing one
 //! context all name a single unit twice, which is refused as a 400
-//! `ValidationException` instead of evaluated.
+//! `ValidationException` instead of evaluated. How MANY a request may name is the model's
+//! own bound on each list ([`within_modelled_lengths`]), applied here because the lists a
+//! UNION member carries reach the handler unmeasured.
 //!
 //! ## What a result carries
 //!
@@ -249,6 +251,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // names, which the control plane holds.
         let now = ::std::time::SystemTime::now();
 
+        // Every bound the model declares on a list this request carries inside a union
+        // member, which no walk ahead of this handler measures ([`within_modelled_lengths`]).
+        within_modelled_lengths(&input)?;
+
         // The evaluator the URI names is resolved BEFORE the body is read: asking for an
         // evaluator that does not exist is refused on that pre-condition alone, whatever
         // the request asked to have evaluated with it.
@@ -475,6 +481,94 @@ fn refused(member: &str, message: String, reason: &str) -> EvaluateError {
         }]),
     })
     .into()
+}
+
+/// The most ids one `evaluationTarget` names: both of its members are `@length(1..10)`
+/// (source: smithy_query query="shape" shape="EvaluationTarget,TraceIds,SpanIds"), so one
+/// request names at most ten units to evaluate.
+const MAX_TARGETED_IDS: i64 = 10;
+
+/// The fewest ids a stated `evaluationTarget` names, from that same bound: a union member
+/// that is set carries a list of at least one id.
+const MIN_TARGETED_IDS: i64 = 1;
+
+/// The most spans one request submits (`Spans` is `@length(1..20000)`, source: smithy_query
+/// query="shape" shape="Spans").
+const MAX_SUBMITTED_SPANS: i64 = 20_000;
+
+/// The fewest spans a request submits, from that same bound.
+const MIN_SUBMITTED_SPANS: i64 = 1;
+
+/// Hold every list this request carries INSIDE A UNION MEMBER to the `@length` bound the
+/// model declares for it.
+///
+/// A constraint of a member the framework's validating walk reads is refused ahead of this
+/// handler, but that walk reads a constraint off the member schema codegen attached the
+/// trait to, and a UNION member's schema carries none — so a list a union member carries
+/// reaches the handler unmeasured, whatever the model declares for it. This request carries
+/// two of them, the spans of `evaluationInput` and the ids of `evaluationTarget`, so the
+/// operation measures them itself, in the words the boundary states the same violation in
+/// ([`outside_modelled_length`]) and before anything the request asks for is read.
+fn within_modelled_lengths(input: &EvaluateInput) -> Result<(), EvaluateError> {
+    let EvaluationInput::sessionSpans(submitted) = &input.evaluation_input;
+    length_within(
+        SESSION_SPANS,
+        submitted.len(),
+        MIN_SUBMITTED_SPANS,
+        MAX_SUBMITTED_SPANS,
+    )?;
+    match input.evaluation_target.as_ref() {
+        Some(EvaluationTarget::traceIds(ids)) => length_within(
+            TARGET_TRACE_IDS,
+            ids.len(),
+            MIN_TARGETED_IDS,
+            MAX_TARGETED_IDS,
+        ),
+        Some(EvaluationTarget::spanIds(ids)) => {
+            length_within(TARGET_SPAN_IDS, ids.len(), MIN_TARGETED_IDS, MAX_TARGETED_IDS)
+        }
+        None => Ok(()),
+    }
+}
+
+/// `Ok` for a list of `held` entries inside `[minimum, maximum]`, and the refusal of one
+/// outside it.
+fn length_within(
+    member: &str,
+    held: usize,
+    minimum: i64,
+    maximum: i64,
+) -> Result<(), EvaluateError> {
+    let held = i64::try_from(held).unwrap_or(i64::MAX);
+    let broken = if held < minimum {
+        ::smithy_server_runtime::ViolationKind::MinLength(minimum)
+    } else if held > maximum {
+        ::smithy_server_runtime::ViolationKind::MaxLength(maximum)
+    } else {
+        return Ok(());
+    };
+    Err(outside_modelled_length(member, broken))
+}
+
+/// The refusal of a member outside a `@length` bound the model declares for it, worded by
+/// the one place this service states a broken requirement
+/// ([`crate::service::validation::stated_envelope`]) — so one bound does not read two ways
+/// depending on which layer measured the value, and a COLLECTION's refusal names the member
+/// path and the requirement with no count of a caller's own in it.
+fn outside_modelled_length(
+    member: &str,
+    broken: ::smithy_server_runtime::ViolationKind,
+) -> EvaluateError {
+    refused(
+        member,
+        crate::service::validation::stated_envelope(&[::smithy_server_runtime::Violation {
+            path: member.to_string(),
+            kind: broken,
+            value: None,
+            sensitive: false,
+        }]),
+        FIELD_VALIDATION_FAILED,
+    )
 }
 
 /// One submitted span, as this operation reads it.

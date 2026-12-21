@@ -4,15 +4,19 @@
 //! awsJson1_0.
 //!
 //! The rule under test: `UpdateEnvironmentConnector` resolves only a connector the
-//! service can still act on, so a connector whose deletion has already been accepted —
-//! whether by `DeleteEnvironmentConnector` or by the deletion of the environment that
-//! holds it — resolves to nothing, whatever the update asks for. The request is refused
-//! with the operation's modelled `ResourceNotFoundException` naming the connector the
-//! caller asked for ("The resource might not be specified correctly, or it may have a
-//! `state` of `DELETED`", `ResourceNotFoundException` doc), nothing about the record
-//! changes, and the deletion the service already owed still comes due — so the type the
-//! connector occupied really does become free for a new connector ("You can create only
-//! one connector of each type per environment", `CreateEnvironmentConnector` doc).
+//! service can still act on, so a connector whose OWN deletion has already been accepted
+//! through `DeleteEnvironmentConnector` resolves to nothing, whatever the update asks
+//! for. The request is refused with the operation's modelled `ResourceNotFoundException`
+//! naming the connector the caller asked for ("The resource might not be specified
+//! correctly, or it may have a `state` of `DELETED`", `ResourceNotFoundException` doc),
+//! nothing about the record changes, and the deletion the service already owed still
+//! comes due — so the type the connector occupied really does become free for a new
+//! connector ("You can create only one connector of each type per environment",
+//! `CreateEnvironmentConnector` doc).
+//!
+//! What the same update answers once the deletion of the ENVIRONMENT has been accepted is
+//! the shared gate's refusal instead, and `tests/all/connector_update_in_deleting_environment.rs`
+//! owns that rule.
 //!
 //! The harness (`emulator`, `call`, `create_settled`, `settle`) is the one
 //! `environment_lifecycle` already owns, so every test drives the service the way a
@@ -48,7 +52,7 @@ fn longest_fqdn() -> String {
 
 /// Create an environment with one connector of `connector_type` and return the
 /// environment id together with the `connectorId` the create minted.
-async fn environment_with_connector(
+pub(crate) async fn environment_with_connector(
     router: &Emulator,
     case: &str,
     connector_type: &str,
@@ -83,7 +87,7 @@ async fn environment_with_connector(
 }
 
 /// The record `ListEnvironmentConnectors` reports for one connector of an environment.
-async fn stored_connector(
+pub(crate) async fn stored_connector(
     router: &Emulator,
     case: &str,
     environment_id: &str,
@@ -300,67 +304,6 @@ async fn an_update_of_a_connector_whose_deletion_has_started_is_refused_and_writ
             body["connector"]["connectorId"],
             json!(connector_id),
             "case {case:?}: the replacement must be a new record, got {body}"
-        );
-    }
-}
-
-#[tokio::test]
-async fn an_update_of_a_connector_of_an_environment_being_deleted_is_refused() {
-    let router = emulator();
-
-    // Each row: the case and the member the update names with its new value. Deleting
-    // the environment starts the deletion of the connectors that belong to it, so those
-    // records are no longer connectors any update can act on either.
-    let rows: Vec<(&str, &str, String)> = vec![
-        (
-            "a new FQDN while the environment is being deleted",
-            "applianceFqdn",
-            "vcenter-2.evs.example.com".to_string(),
-        ),
-        (
-            "a new secret while the environment is being deleted",
-            "secretIdentifier",
-            SECRET_NAME.to_string(),
-        ),
-    ];
-
-    for (case, member, new_value) in rows {
-        let (environment, connector_id) =
-            environment_with_connector(&router, case, "VCENTER", "vcenter.evs.example.com").await;
-
-        let (status, body) = call(
-            &router,
-            "DeleteEnvironment",
-            &json!({ "environmentId": environment }),
-        )
-        .await;
-        assert_eq!(
-            status, 200,
-            "case {case:?}: the environment delete expected 200, got {status} {body}"
-        );
-        let deleting = stored_connector(&router, case, &environment, &connector_id).await;
-        assert_eq!(
-            deleting["state"],
-            json!("DELETING"),
-            "case {case:?}: the environment's deletion must start the connector's, got {deleting}"
-        );
-
-        let (status, body) = call(
-            &router,
-            "UpdateEnvironmentConnector",
-            &json!({
-                "environmentId": environment,
-                "connectorId": connector_id,
-                member: new_value,
-            }),
-        )
-        .await;
-        assert_connector_not_found(case, status, &body, &connector_id);
-
-        let after = stored_connector(&router, case, &environment, &connector_id).await;
-        assert_eq!(
-            after, deleting,
-            "case {case:?}: a refused update must write nothing, got {after}"
         );
     }
 }

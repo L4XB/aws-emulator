@@ -2396,6 +2396,15 @@ impl RegionState {
     /// ARN — the three members `GetApplication` accepts — to an `ApplicationId` stored
     /// IN THIS REGION.
     ///
+    /// Every member of the reference NARROWS what the lookup matches, exactly as the
+    /// reference spread over several optional members [`Self::resolve_database`] resolves
+    /// does: an `ApplicationId` named must be the application's id, an `ApplicationArn`
+    /// named must be its ARN, and an `AppRegistryArn` named must be the AppRegistry ARN
+    /// its registration is recorded under. An absent member narrows nothing, so each of
+    /// the three names its application on its own, while a reference whose members name
+    /// different applications — or no application at all — resolves to nothing rather
+    /// than to whichever member happens to be read first.
+    ///
     /// So a reference to an application of another Region resolves to nothing here,
     /// including an ARN: an application ARN embeds the Region it was registered in, so
     /// it cannot match a record of this one.
@@ -2405,27 +2414,26 @@ impl RegionState {
         application_arn: Option<&str>,
         app_registry_arn: Option<&str>,
     ) -> Option<String> {
-        if let Some(id) = application_id {
-            return self.applications.get(id).map(|app| app.id.clone());
+        if application_id.is_none() && application_arn.is_none() && app_registry_arn.is_none() {
+            return None;
         }
-        if let Some(arn) = application_arn {
-            return self
-                .applications
-                .values()
-                .find(|app| app.arn == arn)
-                .map(|app| app.id.clone());
-        }
-        if let Some(arn) = app_registry_arn {
+        // An `ApplicationId` the request names narrows the lookup to that application,
+        // which this Region holds under exactly that id; one that names none reaches
+        // every application of this Region, in id order.
+        let candidates: Vec<&StoredApplication> = match application_id {
+            Some(application_id) => ::std::vec![self.applications.get(application_id)?],
+            None => self.applications.values().collect(),
+        };
+        candidates
+            .into_iter()
             // The AppRegistry application a registration is recorded in is assigned to
             // that application alone ([`StoredApplication::app_registry_arn`]), so its
-            // ARN names exactly one application of this Region.
-            return self
-                .applications
-                .values()
-                .find(|app| app.app_registry_arn == arn)
-                .map(|app| app.id.clone());
-        }
-        None
+            // ARN names at most one application of this Region, as its own ARN does.
+            .find(|app| {
+                application_arn.is_none_or(|arn| app.arn == arn)
+                    && app_registry_arn.is_none_or(|arn| app.app_registry_arn == arn)
+            })
+            .map(|app| app.id.clone())
     }
 
     /// The applications of this Region a listing whose `ApplicationId` is OPTIONAL reports

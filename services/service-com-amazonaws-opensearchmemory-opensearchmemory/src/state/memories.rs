@@ -9,14 +9,14 @@
 //! [`Space::settle_memories`] rather than waited for: a freshly written memory becomes
 //! readable once indexing is due, and a memory past its expiry is purged.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::SystemTime;
 
 use ::aws_smithy_types::DateTime;
 
 use crate::ops::types::{
-    CreateMemoryDetail, Memory, MemoryStrategy, ResourceNotFoundException, SystemMetadata,
-    ValidationException,
+    CreateMemoryDetail, Memory, MemorySearchSummary, MemoryStrategy, ResourceNotFoundException,
+    StrategySelector, SystemMetadata, ValidationException,
 };
 
 use super::{epoch_millis_of, invalid_field, push_field, Space, SpaceStatus};
@@ -212,6 +212,76 @@ impl Space {
             metadata: memory.metadata_map(),
         }
     }
+
+    /// The `MemorySearchSummary` a search result renders for this record: the same
+    /// projection a read of the memory answers, plus the relevance score the ranking gave
+    /// it.
+    ///
+    /// `sourceEventIds` is "Absent for a memory created directly with `CreateMemory`",
+    /// which is how every memory this store holds came into being, so no result claims an
+    /// event it was derived from.
+    pub fn memory_search_summary(&self, memory: &StoredMemory, score: f64) -> MemorySearchSummary {
+        MemorySearchSummary {
+            memory_id: memory.memory_id.clone(),
+            memory_type: Some(memory.memory_type.clone()),
+            strategy_name: self
+                .declared_strategy(&memory.strategy_name)
+                .map(|_| memory.strategy_name.clone()),
+            content: Some(memory.content.clone()),
+            score: Some(score),
+            system_metadata: Some(memory.system_metadata()),
+            metadata: memory.metadata_map(),
+            source_event_ids: None,
+        }
+    }
+}
+
+/// The strategy names a `memoryStrategies` selector list narrows a search or a listing of
+/// memories to, or the refusal the list earns. `None` means every strategy of the space:
+/// "omitting `memoryStrategies` searches every strategy in the space".
+///
+/// The rules are the member's own: "Each selector names a memory type and, optionally,
+/// specific strategy names of that type. A space can hold several strategies of the same
+/// type. A selector without `memoryStrategyNames` searches every strategy of its type ... A
+/// name that is not a declared strategy of that type fails with `ValidationException`."
+pub fn selected_strategies(
+    space: &Space,
+    field: &str,
+    selectors: Option<&[StrategySelector]>,
+) -> Result<Option<BTreeSet<String>>, ValidationException> {
+    let Some(selectors) = selectors else {
+        return Ok(None);
+    };
+    let mut selected = BTreeSet::new();
+    for selector in selectors {
+        match selector.memory_strategy_names.as_deref() {
+            Some(names) => {
+                for name in names {
+                    if space
+                        .declared_strategy(name)
+                        .is_none_or(|strategy| strategy.r#type != selector.memory_type)
+                    {
+                        return Err(undeclared_strategy_of_type(
+                            field,
+                            &space.space_id,
+                            name,
+                            &selector.memory_type,
+                        ));
+                    }
+                    selected.insert(name.clone());
+                }
+            }
+            // "A selector without memoryStrategyNames searches every strategy of its type."
+            None => selected.extend(
+                space
+                    .memory_strategies
+                    .iter()
+                    .filter(|strategy| strategy.r#type == selector.memory_type)
+                    .filter_map(|strategy| strategy.name.clone()),
+            ),
+        }
+    }
+    Ok(Some(selected))
 }
 
 /// What a `CreateMemory` `clientToken` names: the memory the first request created, and
@@ -342,6 +412,25 @@ pub fn undeclared_strategy(field: &str, space_id: &str, name: &str) -> Validatio
     invalid_field(
         field,
         format!("Space {space_id} doesn't declare a memory strategy named {name}."),
+        "fieldValidationFailed",
+    )
+}
+
+/// The refusal a strategy name a SELECTOR names earns when the space declares no strategy
+/// of that type under it — whether it declares none at all or declares one of another type.
+///
+/// A selector always names the type together with the names, and the `memoryStrategies` doc
+/// states the answer for exactly that pair: "A name that is not a declared strategy of that
+/// type fails with `ValidationException`."
+pub fn undeclared_strategy_of_type(
+    field: &str,
+    space_id: &str,
+    name: &str,
+    memory_type: &str,
+) -> ValidationException {
+    invalid_field(
+        field,
+        format!("Space {space_id} doesn't declare a {memory_type} memory strategy named {name}."),
         "fieldValidationFailed",
     )
 }

@@ -12,9 +12,10 @@
 //!
 //! * `SNSTopicArn` is judged BEFORE the vault is resolved and before anything
 //!   is stored, so a refused call configures nothing: the model types the
-//!   member as `ARN` with no pattern, so a value that is not an ARN at all is a
-//!   parameter value this service refuses ([`crate::state::rejected_arn`])
-//!   rather than a topic it would publish to;
+//!   member as `ARN` with no pattern, so a value that is not an ARN at all is
+//!   refused in the fixed sentence AWS states for this condition
+//!   ([`crate::state::rejected_sns_topic_arn`]) rather than as a topic it would
+//!   publish to;
 //! * the named vault is resolved by the step every vault-scoped write shares
 //!   ([`crate::state::ComAmazonawsBackupCryocontrollerusermanagerState::visible_vault_mut`]),
 //!   which decides access before existence, so a vault the caller cannot see is
@@ -33,7 +34,10 @@
 //! The event list is stored exactly as stated: every entry is a token of the
 //! model's `BackupVaultEvent` enum by the time this handler runs, since the
 //! framework's boundary validator holds each one to that set, and the list has
-//! no part this service fills in.
+//! no part this service fills in. An entry OUTSIDE that set is refused ahead of
+//! that boundary ([`refused_at_the_boundary`]), because AWS Backup words this
+//! condition itself — over the events a vault may be notified of — rather than
+//! with the constraint report the boundary builds.
 //!
 //! Shared types live in `super::types`; the error channel in `crate::scaffolded`.
 //!
@@ -160,6 +164,42 @@ impl<Eng> PutBackupVaultNotifications<Eng> {
     }
 }
 
+/// The schema of the error shape this operation's parameter-value refusal serializes as, so
+/// the gated refusal below renders exactly as the same shape returned from the handler does:
+/// the generated static the operation's own error channel names that variant by.
+static INVALID_PARAMETER_VALUE_EXCEPTION_SCHEMA: &::aws_smithy_schema::Schema =
+    &SCHEMA_INVALID_PARAMETER_VALUE_EXCEPTION;
+
+/// The wire error code that shape carries (`__type` / `x-amzn-errortype`): its own Smithy
+/// shape name, which is what the framework names a modelled error by.
+const INVALID_PARAMETER_VALUE_EXCEPTION: &str = "InvalidParameterValueException";
+
+/// What `PutBackupVaultNotifications` answers the violations that refuse a request before its
+/// handler runs, asked BEFORE the framework's boundary answers them
+/// (`crate::service::pre_handler`).
+///
+/// `BackupVaultEvents` is a list of an ENUMERATED type, so the boundary would refuse an entry
+/// outside that set with the constraint report it builds — which quotes the member's path
+/// inside the request, the value submitted and the whole set in brackets. AWS Backup refuses
+/// it with its own sentence instead ([`crate::state::unselectable_backup_vault_event`]), which
+/// states the events a vault MAY be notified of and nothing of the request, and configures the
+/// vault either way with nothing.
+///
+/// Every other refusal is left to the boundary: an absent `SNSTopicArn`, `BackupVaultEvents`
+/// or `BackupVaultName` is a parameter the request is missing, and a `BackupVaultName` outside
+/// the pattern the model declares is that member's value.
+pub fn refused_at_the_boundary(
+    violations: &[::aws_smithy_schema_server::constraints::Violation],
+) -> Option<crate::service::pre_handler::Answer> {
+    let refusal = crate::state::unselectable_backup_vault_event(violations)?;
+    Some(crate::service::pre_handler::Answer {
+        body: Box::new(refusal),
+        schema: INVALID_PARAMETER_VALUE_EXCEPTION_SCHEMA,
+        code: INVALID_PARAMETER_VALUE_EXCEPTION,
+        status: crate::service::pre_handler::REFUSAL_STATUS,
+    })
+}
+
 impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_runtime::Operation
     for PutBackupVaultNotifications<Eng>
 {
@@ -182,9 +222,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The topic is judged before the vault is resolved and before anything
         // is stored, so a refused call leaves the vault configured exactly as
-        // it was: the member names a topic by ARN, and the check is the one
-        // every `ARN`-typed member of this service shares.
-        if let Some(refusal) = crate::state::rejected_arn("SNSTopicArn", &input.sns_topic_arn) {
+        // it was: the member names a topic by ARN, and AWS Backup states this
+        // condition in its own fixed sentence
+        // ([`crate::state::rejected_sns_topic_arn`]).
+        if let Some(refusal) = crate::state::rejected_sns_topic_arn(&input.sns_topic_arn) {
             return Err(
                 PutBackupVaultNotificationsErrorModeled::InvalidParameterValueException(refusal)
                     .into(),

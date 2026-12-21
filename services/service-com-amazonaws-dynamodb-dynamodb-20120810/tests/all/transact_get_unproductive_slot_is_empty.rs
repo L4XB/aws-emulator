@@ -3,17 +3,14 @@
 //! The BODY `TransactGetItems` answers for a get that produced no attribute, driven end to end
 //! over the wire.
 //!
-//! RULE under test: a `TransactGetItems` slot carries its one optional `Item` member wherever its
-//! get came to at least one name-value pair — holding the map that get's projection came to — and
-//! is the `ItemResponse` with nothing in it wherever the get came to none, a key that retrieved no
-//! item and an item whose projection named no location of it alike ("If a requested item could not
-//! be retrieved,
-//! the corresponding ItemResponse object is Null, or if the requested item has no projected
-//! attributes, the corresponding ItemResponse object is an empty Map",
-//! `TransactGetItems$Responses`: two clauses, one wire shape). So a client reading the
-//! slots positionally tells a get that produced pairs from one that produced none by that
-//! member, and what the member holds tells it what the projection came to — which is what the
-//! tests below drive.
+//! RULE under test: a `TransactGetItems` slot carries its one optional `Item` member whatever its
+//! get came to — holding the map that get's projection came to, and the map with nothing in it
+//! wherever the get came to no pair, a key that retrieved no
+//! item and an item whose projection named no location of it alike ("if the requested item has no
+//! projected attributes, the corresponding ItemResponse object is an empty Map",
+//! `TransactGetItems$Responses`). So a client reading the
+//! slots positionally reads what each get's projection came to off the map its slot carries —
+//! which is what the tests below drive.
 //!
 //! The rows span what the rule generalises over: WHY the get produced no pair (a key that holds
 //! no item, a top-level attribute the item does not hold, that attribute behind an alias, a
@@ -98,19 +95,19 @@ impl Read {
 }
 
 /// Every reason a get of this table produces no name-value pair, each with the whole
-/// `ItemResponse` its slot must be: the object with no member at all, whether the key retrieved no
-/// item or the projection named no location of the item it found.
+/// `ItemResponse` its slot must be: the member holding the map with nothing in it, whether the key
+/// retrieved no item or the projection named no location of the item it found.
 fn unproductive() -> Vec<(&'static str, Read, Value)> {
     vec![
         (
             "a key that holds no item",
             Read::of("nothing", "note"),
-            json!({}),
+            json!({"Item": {}}),
         ),
         (
             "a key that holds no item, projected on an attribute no item holds",
             Read::of("nothing", "absent"),
-            json!({}),
+            json!({"Item": {}}),
         ),
         (
             "a key that holds no item, read with no projection at all",
@@ -119,12 +116,12 @@ fn unproductive() -> Vec<(&'static str, Read, Value)> {
                 projection: None,
                 names: None,
             },
-            json!({}),
+            json!({"Item": {}}),
         ),
         (
             "an attribute the stored item does not hold",
             Read::of("seed", "absent"),
-            json!({}),
+            json!({"Item": {}}),
         ),
         (
             "that attribute behind an alias",
@@ -133,27 +130,27 @@ fn unproductive() -> Vec<(&'static str, Read, Value)> {
                 projection: Some("#a"),
                 names: Some(json!({"#a": "absent"})),
             },
-            json!({}),
+            json!({"Item": {}}),
         ),
         (
             "a nested document path that resolves to nothing",
             Read::of("seed", "doc.nope"),
-            json!({}),
+            json!({"Item": {}}),
         ),
         (
             "a list index past the end of a stored list",
             Read::of("seed", "parts[9]"),
-            json!({}),
+            json!({"Item": {}}),
         ),
         (
             "a path through a scalar, which holds no member",
             Read::of("seed", "note.nope"),
-            json!({}),
+            json!({"Item": {}}),
         ),
         (
             "several paths that all resolve to nothing",
             Read::of("seed", "absent, doc.nope, parts[9]"),
-            json!({}),
+            json!({"Item": {}}),
         ),
     ]
 }
@@ -237,13 +234,13 @@ async fn two_unproductive_gets_in_one_transaction_each_report_their_own_slot() {
     // transaction.
     for (case, read, slot) in unproductive() {
         // The neighbour retrieved its item and projected no attribute of it, so it came to no pair
-        // either and its slot carries no member.
+        // either and its slot carries the map with nothing in it.
         let beside = Read::of("other", "vanished");
         let responses = transacted(&router, &[read, beside]).await;
         assert_eq!(
             responses,
-            json!([slot.clone(), {}]),
-            "case {case:?}: expected the body [{slot},{{}}], got {responses}"
+            json!([slot.clone(), {"Item": {}}]),
+            "case {case:?}: expected the body [{slot},{{\"Item\":{{}}}}], got {responses}"
         );
     }
 }

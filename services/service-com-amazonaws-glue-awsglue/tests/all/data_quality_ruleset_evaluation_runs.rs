@@ -17,7 +17,7 @@
 //! result id per ruleset it evaluated and a run whose table the catalog has lost fails
 //! carrying the catalog's own miss. A start naming a ruleset this account holds none of is
 //! refused as bad input, a start addressing a table the catalog holds nothing for is refused
-//! as the missing entity it is, and a start repeating a `ClientToken` an earlier start
+//! as the input member naming no table that it is, and a start repeating a `ClientToken` an earlier start
 //! already used is refused as the duplicate it is — a token stands for one start — while two
 //! runs of one ruleset over one table are both accepted, each computing its own results.
 //!
@@ -36,6 +36,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use serde_json::{json, Value};
+use service_com_amazonaws_glue_awsglue::state::messages;
 use service_com_amazonaws_glue_awsglue::state::{
     ComAmazonawsGlueAwsglueState, DataQualityRulesetEvaluationRunEntry,
     DATA_QUALITY_EVALUATION_RUN_ENGINE, DATA_QUALITY_RESULT_ID_PREFIX,
@@ -817,9 +818,9 @@ async fn a_start_naming_a_ruleset_this_account_does_not_hold_is_refused() {
 }
 
 /// A start addresses the table the run would read: a data source the catalog holds nothing
-/// for is the operation's modelled miss, carrying the catalog's own reason, whether it is the
+/// for is bad input, carrying the service's own fixed absent-entity sentence, whether it is the
 /// run's own data source or one of the additional ones; and a data source that names neither
-/// kind of Glue table is bad input.
+/// kind of Glue table is bad input too.
 #[tokio::test]
 async fn a_start_whose_data_source_the_catalog_does_not_hold_is_refused() {
     let (router, engine) = emulator_with_engine();
@@ -835,8 +836,8 @@ async fn a_start_whose_data_source_the_catalog_does_not_hold_is_refused() {
                 &["evaluated-ruleset"],
                 json!({}),
             ),
-            "EntityNotFoundException",
-            "Database no_such_db not found.".to_string(),
+            "InvalidInputException",
+            messages::DATA_QUALITY_DATA_SOURCE_NOT_FOUND.to_string(),
         ),
         (
             "a table the database does not hold",
@@ -845,20 +846,20 @@ async fn a_start_whose_data_source_the_catalog_does_not_hold_is_refused() {
                 &["evaluated-ruleset"],
                 json!({}),
             ),
-            "EntityNotFoundException",
-            "Table no_such_table not found.".to_string(),
+            "InvalidInputException",
+            messages::DATA_QUALITY_DATA_SOURCE_NOT_FOUND.to_string(),
         ),
         (
-            // The refusal names the table as the catalog KEYS it — the Hive-compatible
-            // fold a name is stored and looked up under — not as this request spelled it.
+            // One wording answers every data source that resolved to nothing, so the casing
+            // the request spelled the table in makes no difference to it.
             "a missing table spelled in mixed case",
             start_body(
                 &glue_table_source("Evaluated_DB", "No_Such_Table", json!({})),
                 &["evaluated-ruleset"],
                 json!({}),
             ),
-            "EntityNotFoundException",
-            "Table no_such_table not found.".to_string(),
+            "InvalidInputException",
+            messages::DATA_QUALITY_DATA_SOURCE_NOT_FOUND.to_string(),
         ),
         (
             "a catalog of another account",
@@ -871,8 +872,8 @@ async fn a_start_whose_data_source_the_catalog_does_not_hold_is_refused() {
                 &["evaluated-ruleset"],
                 json!({}),
             ),
-            "EntityNotFoundException",
-            "Database evaluated_db not found.".to_string(),
+            "InvalidInputException",
+            messages::DATA_QUALITY_DATA_SOURCE_NOT_FOUND.to_string(),
         ),
         (
             "an additional data source the catalog does not hold",
@@ -883,8 +884,8 @@ async fn a_start_whose_data_source_the_catalog_does_not_hold_is_refused() {
                     "reference": { "GlueTable": { "DatabaseName": "evaluated_db",
                                                   "TableName": "absent_table" } } } }),
             ),
-            "EntityNotFoundException",
-            "Table absent_table not found.".to_string(),
+            "InvalidInputException",
+            messages::DATA_QUALITY_DATA_SOURCE_NOT_FOUND.to_string(),
         ),
         (
             "a data source naming neither kind of table",

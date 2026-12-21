@@ -1536,17 +1536,35 @@ pub fn availability_status(expiration_time: Option<i64>, now_secs: i64) -> &'sta
 /// The message this service's `ResourceNotFoundException` carries for a resource the
 /// catalog does not hold: `"<Resource> not found"`, and nothing else.
 ///
-/// The message is request-INDEPENDENT. Recorded behavior establishes it: three
+/// The whole message is request-INDEPENDENT wherever an operation's recorded refusal
+/// carries no identifier. Recorded behavior establishes that for the by-id reads: three
 /// independent recordings of `GetListing` with three DIFFERENT well-formed but unknown
 /// `listingId`s all answered the identical message "Listing not found", so the message
 /// names only the kind of resource that was missing and discloses neither the requested
-/// id nor the catalog it was looked up in.
+/// id nor the catalog it was looked up in. An operation whose recorded refusal DOES name
+/// the identifier builds its message from [`not_found_message_naming_id`] instead.
 ///
 /// `id_member` is the input member the lookup was made by (`"listingId"`,
 /// `"offerSetId"`), and the resource is named [`resource_name`] spells it — the model's
 /// own name for the resource, never English prose about it.
 pub fn not_found_message(id_member: &str) -> String {
     format!("{} not found", resource_name(id_member))
+}
+
+/// The message a refusal that NAMES the identifier it was asked for carries:
+/// [`not_found_message`]'s fixed text, then `": "`, then the identifier exactly as the
+/// request spelled it — `"<Resource> not found: <id>"`.
+///
+/// Whether a refusal names the identifier is a property of the OPERATION, not of the id:
+/// recorded behavior shows the attribute read of a listing (`ListListingAttributes`)
+/// answering an absent id with the id appended, while the recorded by-id reads
+/// (`GetListing`, `GetOfferSet`, `ListFulfillmentOptions`) answer with the fixed text
+/// alone, which is what [`not_found_message`] serves. What this function fixes is the
+/// variable part: it is ALWAYS the identifier taken verbatim from the request, never a
+/// constant and never a value of this service's own, so a caller fanning one operation out
+/// over several ids can tell WHICH id was missing.
+pub fn not_found_message_naming_id(id_member: &str, id: &str) -> String {
+    format!("{}: {id}", not_found_message(id_member))
 }
 
 /// The resource an id member identifies, named as the model names it: the member's name

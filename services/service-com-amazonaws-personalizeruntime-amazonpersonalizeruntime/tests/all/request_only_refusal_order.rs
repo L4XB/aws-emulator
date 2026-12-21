@@ -149,11 +149,11 @@ fn unresolvable(arn: &str) -> String {
 const NO_INFERENCE_TARGET: &str = "campaignArn or recommenderArn required.";
 
 /// `GetActionRecommendations`'s refusal for a request that names no campaign at all: the
-/// member whose presence that handler requires, named by the one absent-member clause this
-/// service states for that class, with no value — the same dialect
-/// [`absent_promotion_member`] states (`absent_member_constraint_clause.rs` owns the rule).
+/// invalid-reference sentence that operation words with the member's resource kind, with the
+/// value the request did not send reported as `null`
+/// (`absent_member_constraint_clause.rs` owns the rule).
 fn no_campaign_named() -> String {
-    absent_member_clause("campaignArn")
+    "The given campaign ARN is invalid: null".to_string()
 }
 
 /// The refusal for `numResults` past the maximum that applies to the request: the member

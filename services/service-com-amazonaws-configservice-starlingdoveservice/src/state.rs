@@ -2756,6 +2756,13 @@ impl ComAmazonawsConfigserviceStarlingdoveserviceState {
 pub mod resource_evaluation;
 pub use resource_evaluation::*;
 
+// Whether a resource definition is an instance of the CloudFormation schema of the
+// resource type it is submitted for — the question `StartResourceEvaluation` answers
+// before it starts an execution — lives in `state/resource_configuration_schema.rs` and
+// is re-exported here, so a handler reaches its names as `crate::state::<name>`.
+pub mod resource_configuration_schema;
+pub use resource_configuration_schema::*;
+
 // The Config query language — the SQL `SELECT` command a select operation takes, and
 // the configuration-item documents it is run over — lives in `state/select_query.rs`
 // for the same reason as `resource_evaluation` above, and is re-exported here so a

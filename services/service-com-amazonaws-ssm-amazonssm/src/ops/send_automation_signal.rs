@@ -158,17 +158,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
         })?;
         let region = crate::state::request_region(ctx.parts());
-        // Everything the execution was already owed is performed before the signal is
-        // judged, so the state the signal is applied to is the state the clock had already
-        // brought it to — a step the walk parked at runs whether or not anybody polled
-        // (`crate::state::automation::actions`).
-        crate::state::automation::actions::advance_automation_actions(
-            &*self.engine,
-            ctx,
-            &region,
-            Some(&input.automation_execution_id),
-        )
-        .await;
+        // A step the walk parked at runs on the CLOCK, whether or not anybody polled, so the
+        // state this signal is judged against is the state the clock has already brought the
+        // execution to; what this call makes sure of is that such a clock is running
+        // (`crate::state::automation_bus_events::drive_automation_event_clock`) rather than
+        // being held open for the work itself.
+        crate::state::automation_bus_events::drive_automation_event_clock(&self.engine, ctx);
 
         let signal_type = input.signal_type.as_str();
         let payload = input.payload.clone().unwrap_or_default();
@@ -459,18 +454,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         );
 
         // A signal that carried the walk on may have reached a step whose action a host run
-        // performs, and that run was owed from the instant the walk reached it — so it is
-        // performed here rather than left for whoever reads the execution next.
-        crate::state::automation::actions::advance_automation_actions(
-            &*self.engine,
-            ctx,
-            &region,
-            Some(&input.automation_execution_id),
-        )
-        .await;
-        // The statuses this signal and the runs it set off moved the execution and its steps
-        // to are owed to EventBridge ([`crate::state::automation_bus_events`]), published
-        // with no guard of this store held.
+        // performs. That run is the CLOCK's, which has been running since the start
+        // ([`crate::state::automation_bus_events::drive_automation_event_clock`], made sure of
+        // above): this call answers the signal rather than being held open for the API call or
+        // the script the step parked at.
+        // The statuses this signal moved the execution and its steps to are owed to
+        // EventBridge ([`crate::state::automation_bus_events`]), published with no guard of
+        // this store held.
         crate::state::automation_bus_events::publish_due_automation_events(
             &self.engine,
             ctx.callback(),

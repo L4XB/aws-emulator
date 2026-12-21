@@ -58,7 +58,11 @@
 //! A step that declares a `timeoutSeconds` is held to it whatever it is waiting for: the
 //! window opens when the step does and a step still running when it closes ends `TimedOut`,
 //! which ends the execution `TimedOut` when that step is critical
-//! ([`AutomationExecutionRecord::time_out_step`]).
+//! ([`AutomationExecutionRecord::time_out_step`]). A step that declares a `maxAttempts` is
+//! given that many TRIES of its action: a try that fails does not fail the step while another
+//! is left, so the walk runs its action again
+//! ([`AutomationExecutionRecord::retry_failed_step`]) and the step is failed only once its
+//! tries are spent.
 //!
 //! # Rate control
 //!
@@ -425,7 +429,8 @@ pub const ACTION_CLAIM_LEASE: Duration = Duration::from_secs(120);
 /// a runbook's own steps make.
 pub const MAX_STEP_ENTRIES: usize = MAX_STEP_RECORDS + runbook::MAX_RUNBOOK_STEPS * 2;
 
-/// How many step execution records ONE execution holds.///
+/// How many step execution records ONE execution holds.
+///
 /// A runbook declares at most [`runbook::MAX_RUNBOOK_STEPS`] steps, and an `aws:loop`
 /// MATERIALISES one record per step of its body per iteration — so the records an execution
 /// holds are a product of what the content declares and how many times it is iterated.
@@ -440,6 +445,15 @@ pub const MAX_STEP_RECORDS: usize = runbook::MAX_RUNBOOK_STEPS * 10;
 /// ([`AutomationExecutionRecord::close_loops_left`]) descend as far as the content does, so
 /// the descent carries its own bound.
 pub const MAX_LOOP_NESTING: usize = 16;
+
+/// How many tries of ONE step's action this emulator performs, whatever its `maxAttempts`
+/// declares.
+///
+/// CHOSEN, not an AWS limit: the count comes from caller-supplied content, so a runbook could
+/// otherwise ask one step to be run an unbounded number of times. Well above the retries a
+/// runbook waiting for a resource to settle declares, and far below what would keep one
+/// execution's walk going without end ([`MAX_STEP_ENTRIES`] bounds that too).
+pub const MAX_STEP_ATTEMPTS: u32 = 50;
 
 /// How this service states that a step's ACTION came to a failure.
 ///
@@ -543,31 +557,78 @@ pub fn duplicate_step_execution_filter_key<'a>(
 /// when it is one.
 ///
 /// A filter value has to be a legal value of what it filters: a timestamp for the two
-/// instant keys, an `AutomationExecutionStatus` for the status key — which is what
-/// `StepExecution$StepStatus` carries — and a number for the parent-iteration key, which
-/// filters `ParentStepDetails$Iteration`. A name, an id and an action constrain nothing
-/// here: a value no step carries selects no step rather than refusing the read.
+/// instant keys and a number for the parent-iteration key, which filters
+/// `ParentStepDetails$Iteration`. A name, an id, an action and a STATUS constrain nothing
+/// here: a value no step carries selects no step rather than refusing the read
+/// ([`matched_not_validated_filter_key`]).
 pub fn step_execution_filter_value_rejection(key: &str, value: &str) -> Option<String> {
+    if matched_not_validated_filter_key(key) {
+        return None;
+    }
     let takes = |what: String| Some(invalid_filter_value_message(key, value, &what));
     match key {
         STEP_FILTER_KEY_START_TIME_BEFORE | STEP_FILTER_KEY_START_TIME_AFTER
             if super::commands::parse_filter_instant(value).is_none() =>
         {
-            takes("a timestamp, for example 2024-07-07T00:00:00Z".to_string())
-        }
-        STEP_FILTER_KEY_STEP_EXECUTION_STATUS
-            if !crate::ops::types::AUTOMATION_EXECUTION_STATUS_VALUES.contains(&value) =>
-        {
-            takes(format!(
-                "one of [{}]",
-                crate::ops::types::AUTOMATION_EXECUTION_STATUS_VALUES.join(", ")
-            ))
+            Some(unreadable_instant_filter_message(key, value))
         }
         STEP_FILTER_KEY_PARENT_STEP_ITERATION if value.parse::<u32>().is_err() => {
             takes("a step iteration number".to_string())
         }
         _ => None,
     }
+}
+
+/// The instant member an automation report's filter key narrows by, or `None` for a key that
+/// narrows by something else.
+///
+/// Such a key is the MEMBER it filters followed by the side of it the value bounds — the
+/// execution report's `StartTime…`/`ScheduledTime…` keys and the step report's `StartTime…`
+/// ones — so the member is the key without that suffix. It is what the refusal of an
+/// unreadable value names ([`unreadable_instant_filter_message`]) and what carries ONE bound
+/// ([`duplicate_filter_values_rejection`]).
+pub fn instant_filter_member(key: &str) -> Option<&str> {
+    key.strip_suffix("Before")
+        .or_else(|| key.strip_suffix("After"))
+        .filter(|member| member.ends_with("Time"))
+}
+
+/// How the Automation reports word the refusal of a filter value their key cannot read as an
+/// instant: the member the key narrows by and the value that was sent, with the one format
+/// the service asks such a value to be written in.
+///
+/// RECORDED BEHAVIOUR: a `StartTimeAfter` value that is not an ISO 8601 instant is refused
+/// `InvalidFilterValue` with this sentence, which names the MEMBER (`StartTime`) rather than
+/// the filter key and the value exactly as the request wrote it.
+pub fn unreadable_instant_filter_message(key: &str, value: &str) -> String {
+    let member = instant_filter_member(key).unwrap_or(key);
+    format!(
+        "Fail to parse the {member} filter value: {value}. Please use date time in format \
+         2018-01-01T00:00:00Z"
+    )
+}
+
+/// Why a filter cannot carry the values it carries, or `None` when it may.
+///
+/// A key that bounds an instant ([`instant_filter_member`]) is ONE bound: two values would be
+/// two answers to the same question, so the filter is refused rather than served under one of
+/// them. Every other key carries a SET of values of the member it narrows by, so it may carry
+/// as many as the model admits.
+pub fn duplicate_filter_values_rejection(key: &str, values: &[String]) -> Option<String> {
+    (instant_filter_member(key).is_some() && values.len() > 1)
+        .then(|| format!("Cannot specify duplicate filter values for {key}"))
+}
+
+/// Whether `key` names a filter whose value is MATCHED against what the records hold rather
+/// than validated against the enum of the member it narrows by: the status keys of the two
+/// Automation reports (`ExecutionStatus` and `StepExecutionStatus`).
+///
+/// RECORDED BEHAVIOUR: a status filter value that names no `AutomationExecutionStatus` is
+/// served HTTP 200 with an empty page rather than refused, so such a value selects no record
+/// instead of being held to the enum.
+pub fn matched_not_validated_filter_key(key: &str) -> bool {
+    key == STEP_FILTER_KEY_STEP_EXECUTION_STATUS
+        || key == report::FILTER_KEY_EXECUTION_STATUS
 }
 
 /// How this slice words the refusal of a filter value its key cannot carry: the value that
@@ -795,6 +856,12 @@ pub struct StepExecutionRecord {
     /// ([`StepExecutionRecord::min_required_approvals`]). Empty for every other step and for
     /// an approval step nobody has approved.
     pub approvals: Vec<String>,
+    /// How many tries of this step's action have FAILED so far, which is what the step's own
+    /// `maxAttempts` is counted against ([`AutomationExecutionRecord::retry_failed_step`]).
+    /// Zero for a step that has not failed a try. Not on the wire: what a read reports is the
+    /// number of tries the step was GIVEN (`StepExecution$MaxAttempts`), as the runbook
+    /// declared it.
+    pub failed_attempts: u32,
 }
 
 /// The host run one step is parked for: what to run it with, and whether a call is running
@@ -835,6 +902,7 @@ impl StepExecutionRecord {
             loop_run: None,
             returns_to: None,
             approvals: Vec::new(),
+            failed_attempts: 0,
         }
     }
 
@@ -2030,6 +2098,15 @@ impl AutomationExecutionRecord {
         failure: StepFailure,
         timed_out: bool,
     ) -> Walked {
+        // "maxAttempts: The number of times the step should be retried in case of failure"
+        // (`StepExecution$MaxAttempts`): a step the runbook gave more than one try is not
+        // failed until its tries are spent, so another try is begun here rather than the
+        // step being ended ([`Self::retry_failed_step`]). A step that outlived its own
+        // `timeoutSeconds` is not retried: what ended it is the WINDOW the runbook gave it,
+        // which another try inside the same window would only run out of again.
+        if !timed_out && self.retry_failed_step(index, &failure) {
+            return Walked::Moved(Some(index));
+        }
         self.end_step(index, now, status);
         let Some(step) = self.steps.get_mut(index) else {
             return Walked::Moved(None);
@@ -2055,6 +2132,50 @@ impl AutomationExecutionRecord {
         }
         // "Abort will fail the automation when the step fails", which is the default.
         self.step_after(index, None, now, true)
+    }
+
+    /// Give the step at `index` ANOTHER try of its action, answering whether one was left.
+    ///
+    /// "maxAttempts: The number of times the step should be retried in case of failure"
+    /// (`StepExecution$MaxAttempts`), so a step the runbook gave more than one try has failed
+    /// only once every try has: the step is opened again — its inputs resolved and its window
+    /// opened afresh, the way starting a step does it ([`Self::open_step`]) — and its action
+    /// run again. What the try that failed came to is kept on the step while the next one
+    /// runs, so a read taken between two tries says what the last one came to rather than
+    /// reporting nothing at all.
+    ///
+    /// How many tries this emulator performs for one step is bounded besides
+    /// ([`MAX_STEP_ATTEMPTS`]), like everything else one execution may ask of this store.
+    fn retry_failed_step(&mut self, index: usize, failure: &StepFailure) -> bool {
+        let Some(step) = self.steps.get_mut(index) else {
+            return false;
+        };
+        // A declaration that names no count, or one below a single try, is one try: the step
+        // runs once and is failed by it.
+        let declared = step
+            .definition
+            .max_attempts
+            .and_then(|declared| u32::try_from(declared).ok())
+            .unwrap_or(1)
+            .clamp(1, MAX_STEP_ATTEMPTS);
+        let failed = step.failed_attempts.saturating_add(1);
+        step.failed_attempts = failed;
+        if failed >= declared {
+            return false;
+        }
+        step.failure_message = Some(failure.message.clone());
+        step.failure = Some(failure.clone());
+        // Nothing of the try that failed stands in for the work the next one has to do: the
+        // step goes back to where a step the walk has not run yet stands, and the walk starts
+        // it again.
+        step.status = STATUS_PENDING.to_string();
+        step.ended_at = None;
+        step.due_at = None;
+        step.timeout_at = None;
+        step.host_action = None;
+        step.instance_state = None;
+        step.outputs = BTreeMap::new();
+        true
     }
 
     /// Where the walk goes after the step at `index`: the step `named` names, or the one

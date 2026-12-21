@@ -4027,6 +4027,15 @@ pub struct Bounds {
     /// How much of [`super::GUEST_WAIT_HOST_SPAN`] the waits of this run have really spent,
     /// in nanoseconds.
     host_waiting: AtomicU64,
+    /// How much of this host's own time the waits the HANDLER asked for have really spent, in
+    /// nanoseconds — the part of [`Self::host_waiting`] taken inside the invoke phase.
+    ///
+    /// A wait is the handler's OWN time and is charged to the function's `Timeout` in full,
+    /// while the rest of the host time the phase takes is this emulator interpreting the
+    /// handler and is charged only past the span that is allowed ([`Self::spent_at`]), so the
+    /// two are counted apart. The waits of the INIT phase are not the handler's and are
+    /// counted on their own ([`Self::init_waiting`]).
+    invoke_waiting: AtomicU64,
     /// How long this run has sat SUSPENDED on a callback of the durable execution it is the
     /// run of ([`Self::suspend`]), in nanoseconds — a span charged to neither the function's
     /// `Timeout` nor this host's ceiling on one run, and bounded by
@@ -4099,6 +4108,7 @@ impl Bounds {
             spending: AtomicBool::new(false),
             waived_waiting: AtomicU64::new(0),
             host_waiting: AtomicU64::new(0),
+            invoke_waiting: AtomicU64::new(0),
             suspended: AtomicU64::new(0),
             nested_invocations: AtomicU64::new(0),
             init_waiting: AtomicU64::new(0),
@@ -4250,15 +4260,16 @@ impl Bounds {
     }
 
     /// The span of THIS HOST's own time the run may be held for: the span its function's
-    /// `Timeout` allows it, held to the most of this host one run may take
-    /// ([`Clock::host_span`]).
+    /// `Timeout` allows it, held to the floor this emulator's own interpreting is allowed and to
+    /// the most of this host one run may take ([`Clock::host_span`]).
     fn host_span(&self) -> Duration {
         self.clock.host_span(self.wall_clock)
     }
 
-    /// How much of the span its `Timeout` allows the handler this run has spent: the host time
-    /// its work has taken, plus the waits it asked for that this host did not wait out
-    /// ([`Self::wait`]).
+    /// How much of the span its `Timeout` allows the handler this run has spent: the waits the
+    /// handler asked for, the invocations it waited on, and the host time its own work has
+    /// taken past what this emulator's interpreting is allowed
+    /// ([`super::INTERPRETATION_HOST_FLOOR`]).
     fn spent_against_the_timeout(&self) -> Duration {
         self.spent_at(self.remaining())
     }
@@ -4271,9 +4282,22 @@ impl Bounds {
     /// charges a wait against the span and holds it inside what is left of the deadline — does
     /// its whole arithmetic at one instant: read twice, the gap between the two readings would
     /// be waived off every wait as a span no bound withheld.
+    ///
+    /// The span is the HANDLER's own doing and never this emulator's speed. A WAIT the handler
+    /// asked for is charged in full, whether this host waited it out ([`Self::invoke_waiting`])
+    /// or not ([`Self::waived_waiting`]), and so is an invocation it made and waited on
+    /// ([`Self::nested_invocations`]); the rest of the host time the phase has taken is this
+    /// emulator INTERPRETING the handler, which is charged only past the span that is allowed
+    /// for it — so a handler whose own work is bounded is never reported to have run past its
+    /// `Timeout` because this host was slow or loaded, while one that never ends spends that
+    /// allowance and then its whole span.
     fn spent_at(&self, remaining: Duration) -> Duration {
+        let waited = Duration::from_nanos(self.invoke_waiting.load(Ordering::Relaxed));
         self.host_span()
             .saturating_sub(remaining)
+            .saturating_sub(waited)
+            .saturating_sub(self.clock.interpretation_allowance(self.wall_clock))
+            .saturating_add(waited)
             .saturating_add(Duration::from_nanos(
                 self.waived_waiting.load(Ordering::Relaxed),
             ))
@@ -4335,6 +4359,11 @@ impl Bounds {
             .saturating_sub(Duration::from_nanos(self.host_waiting.load(Ordering::Relaxed)));
         let really = held.min(remaining).min(host_left);
         self.host_waiting
+            .fetch_add(nanoseconds(really), Ordering::Relaxed);
+        // What this host really waited out inside the handler's own phase: the handler's own
+        // time rather than this emulator's speed, so it is charged to the function's `Timeout`
+        // in full ([`Self::spent_at`]).
+        self.invoke_waiting
             .fetch_add(nanoseconds(really), Ordering::Relaxed);
         self.waived_waiting
             .fetch_add(nanoseconds(held.saturating_sub(really)), Ordering::Relaxed);

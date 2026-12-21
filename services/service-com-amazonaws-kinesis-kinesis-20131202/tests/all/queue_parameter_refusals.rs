@@ -20,8 +20,11 @@
 //!   outside the member's own `@length`;
 //! * a receive parameter outside its `@range` names the value as submitted, the member as the API
 //!   spells it and the interval the member admits;
-//! * a `QueueARN` that is no well-formed queue ARN names the parameter and the part of the ARN
-//!   grammar the value breaks, and one outside the member's own `@length` names that length.
+//! * a `QueueARN` outside the member's own `@length` names the parameter and that length; and one
+//!   the member's own `@pattern` excludes is refused by the layer that reads the queue ARN grammar
+//!   — the dead-letter record operations name the part of it the value breaks, while the live-queue
+//!   ones, and every value no ARN of this service can be read out of, keep the shared constraint
+//!   envelope.
 //!
 //! The operations of the queue CONTROL plane (`CreateQueue`, `DeleteQueue`, `DescribeQueue`,
 //! `UpdateQueue`, `ListQueues`) declare `ValidationException` themselves and keep the shared
@@ -275,29 +278,79 @@ async fn a_receive_parameter_outside_its_range_is_refused_with_the_interval() {
     }
 }
 
-/// A `QueueARN` outside the member's own `@length` is refused with that LENGTH requirement, and
-/// one outside its own `@pattern` keeps the shared constraint envelope — over both receives and
-/// every batch operation.
-///
-/// The rows differ along which bound of the member is broken and how: a value the member's
-/// modelled `@pattern` (`^arn:aws.*:kinesis:.*:\d{12}:queue/\S+$`) excludes — no ARN at all,
-/// another service's, a resource of another kind, an account segment that is not 12 digits, a
-/// name carrying a separator — and a value past its `@length` of 1..2048.
+/// A `QueueARN` outside the member's own `@length` is refused with that LENGTH requirement, over
+/// both receives and every batch operation — the member's length is its own bound, so the surface
+/// states it as the parameter error it declares whatever else the value is.
 #[tokio::test]
-async fn a_queue_arn_outside_the_members_own_bounds_is_refused_for_that_bound() {
+async fn a_queue_arn_outside_the_members_own_length_is_refused_for_that_bound() {
     let emulator = Emulator::new();
 
-    // The expression the envelope names, as the front door publishes it: the member's `@pattern`
-    // without the anchors of a whole-value match.
-    let expression = r"arn:aws.*:kinesis:.*:\d{12}:queue/\S+";
+    // The member's own `@length` of 1..2048, past its maximum: an ARN padded out with a queue
+    // name, which is otherwise in the form the expression admits.
+    let arn = queue_arn(&"q".repeat(2048));
+    let expected = arn_form_message("must have length less than or equal to 2048.");
+    for operation in RECEIVE_OPERATIONS {
+        let (status, response) = emulator.call(operation, &json!({ "QueueARN": arn })).await;
+        assert_eq!(
+            status, 400,
+            "case {operation}: expected the parameter refusal, got {status} with body {response}"
+        );
+        let code = error_code(&response);
+        assert_eq!(
+            code, INVALID_ARGUMENT_EXCEPTION,
+            "case {operation}: expected {INVALID_ARGUMENT_EXCEPTION}, got {code:?} in {response}"
+        );
+        let message = error_message(&response);
+        assert_eq!(
+            message, expected,
+            "case {operation}: expected {expected:?}, got {message:?}"
+        );
+    }
+    for (operation, entry) in batch_operations() {
+        let (status, response) = emulator
+            .call(
+                operation,
+                &json!({ "QueueARN": arn, "Entries": [entry.clone()] }),
+            )
+            .await;
+        assert_eq!(
+            status, 400,
+            "case {operation}: expected the parameter refusal, got {status} with body {response}"
+        );
+        let code = error_code(&response);
+        assert_eq!(
+            code, INVALID_ARGUMENT_EXCEPTION,
+            "case {operation}: expected {INVALID_ARGUMENT_EXCEPTION}, got {code:?} in {response}"
+        );
+        let message = error_message(&response);
+        assert_eq!(
+            message, expected,
+            "case {operation}: expected {expected:?}, got {message:?}"
+        );
+    }
+}
 
-    // Each row: the case, the ARN, the error code it earns, and the message that states the bound.
-    let cases: Vec<(&str, String, &str, String)> = vec![
+/// A `QueueARN` the member's own `@pattern` excludes is refused by the layer that reads the queue
+/// ARN grammar: the DEAD-LETTER record operations name the part of it the value breaks, as far as
+/// the value can be read as an ARN of this service naming a resource, while the live-queue record
+/// operations — and every value no such ARN can be read out of — keep the shared constraint
+/// envelope naming the member and the expression it had to match.
+///
+/// The rows differ along which part of the ARN the value breaks — no ARN at all, another service's,
+/// a resource segment naming no resource, an account segment that is not 12 digits, a resource of
+/// another kind, a resource naming no queue, and a name carrying a separator — and every row is
+/// driven against every operation of the surface.
+#[tokio::test]
+async fn a_queue_arn_outside_its_expression_is_refused_by_the_layer_that_reads_the_grammar() {
+    let emulator = Emulator::new();
+
+    // Each row: the case, the ARN, and the part of the grammar a dead-letter operation names —
+    // `None` where every operation of the surface keeps the constraint envelope.
+    let cases: Vec<(&str, String, Option<&str>)> = vec![
         (
             "a value that is no ARN at all",
             "not-an-arn".to_string(),
-            VALIDATION_EXCEPTION,
-            envelope_pattern_message(expression),
+            None,
         ),
         (
             "another service's ARN",
@@ -305,8 +358,25 @@ async fn a_queue_arn_outside_the_members_own_bounds_is_refused_for_that_bound() 
                 "arn:aws:firehose:{REGION}:{}:queue/q",
                 engine::EMULATOR_ACCOUNT_ID
             ),
-            VALIDATION_EXCEPTION,
-            envelope_pattern_message(expression),
+            None,
+        ),
+        (
+            "a resource segment naming no resource",
+            format!(
+                "arn:aws:kinesis:{REGION}:{}:a-queue",
+                engine::EMULATOR_ACCOUNT_ID
+            ),
+            None,
+        ),
+        (
+            "an account id of thirteen digits",
+            format!("arn:aws:kinesis:{REGION}:0000000000000:queue/q"),
+            Some("account ID must be 12 digits."),
+        ),
+        (
+            "an account id of five digits",
+            format!("arn:aws:kinesis:{REGION}:12345:queue/q"),
+            Some("account ID must be 12 digits."),
         ),
         (
             "a resource that is not a queue",
@@ -314,14 +384,15 @@ async fn a_queue_arn_outside_the_members_own_bounds_is_refused_for_that_bound() 
                 "arn:aws:kinesis:{REGION}:{}:stream/s",
                 engine::EMULATOR_ACCOUNT_ID
             ),
-            INVALID_ARGUMENT_EXCEPTION,
-            arn_form_message("resource must start with 'queue/'."),
+            Some("resource must start with 'queue/'."),
         ),
         (
-            "an account id of thirteen digits",
-            format!("arn:aws:kinesis:{REGION}:0000000000000:queue/q"),
-            VALIDATION_EXCEPTION,
-            envelope_pattern_message(expression),
+            "a resource naming no queue",
+            format!(
+                "arn:aws:kinesis:{REGION}:{}:queue/",
+                engine::EMULATOR_ACCOUNT_ID
+            ),
+            Some("missing queue name."),
         ),
         (
             "a queue name carrying a separator",
@@ -329,36 +400,14 @@ async fn a_queue_arn_outside_the_members_own_bounds_is_refused_for_that_bound() 
                 "arn:aws:kinesis:{REGION}:{}:queue/a queue",
                 engine::EMULATOR_ACCOUNT_ID
             ),
-            VALIDATION_EXCEPTION,
-            envelope_pattern_message(expression),
-        ),
-        (
-            // The member's own `@length` of 1..2048 is its own bound, and the surface states it
-            // as the parameter error it declares.
-            "a queue name padded past the member's own length",
-            queue_arn(&"q".repeat(2048)),
-            INVALID_ARGUMENT_EXCEPTION,
-            arn_form_message("must have length less than or equal to 2048."),
+            Some("queue name contains invalid characters."),
         ),
     ];
-    for (case, arn, expected_code, expected) in cases {
+    for (case, arn, in_dead_letter) in cases {
         for operation in RECEIVE_OPERATIONS {
             let case = format!("{operation}/{case}");
             let (status, response) = emulator.call(operation, &json!({ "QueueARN": arn })).await;
-            assert_eq!(
-                status, 400,
-                "case {case}: expected the parameter refusal, got {status} with body {response}"
-            );
-            let code = error_code(&response);
-            assert_eq!(
-                code, expected_code,
-                "case {case}: expected {expected_code}, got {code:?} in {response}"
-            );
-            let message = error_message(&response);
-            assert_eq!(
-                message, expected,
-                "case {case}: expected {expected:?}, got {message:?}"
-            );
+            assert_refused_by_the_reading_layer(operation, &case, status, &response, in_dead_letter);
         }
         for (operation, entry) in batch_operations() {
             let case = format!("{operation}/{case}");
@@ -368,17 +417,42 @@ async fn a_queue_arn_outside_the_members_own_bounds_is_refused_for_that_bound() 
                     &json!({ "QueueARN": arn, "Entries": [entry.clone()] }),
                 )
                 .await;
-            assert_eq!(
-                status, 400,
-                "case {case}: expected the parameter refusal, got {status} with body {response}"
-            );
-            let code = error_code(&response);
-            assert_eq!(
-                code, expected_code,
-                "case {case}: expected {expected_code}, got {code:?} in {response}"
-            );
+            assert_refused_by_the_reading_layer(operation, &case, status, &response, in_dead_letter);
         }
     }
+}
+
+/// That one refusal, asserted as the layer serving `operation` words it: the parameter error naming
+/// the part of the grammar a dead-letter operation reads, and the constraint envelope elsewhere.
+fn assert_refused_by_the_reading_layer(
+    operation: &str,
+    case: &str,
+    status: u16,
+    response: &Value,
+    in_dead_letter: Option<&str>,
+) {
+    // The expression the envelope names, as the front door publishes it: the member's `@pattern`
+    // without the anchors of a whole-value match.
+    let expression = r"arn:aws.*:kinesis:.*:\d{12}:queue/\S+";
+    let reason = in_dead_letter.filter(|_| operation.contains("DeadLetter"));
+    let (expected_code, expected) = match reason {
+        Some(reason) => (INVALID_ARGUMENT_EXCEPTION, arn_form_message(reason)),
+        None => (VALIDATION_EXCEPTION, envelope_pattern_message(expression)),
+    };
+    assert_eq!(
+        status, 400,
+        "case {case}: expected the refusal, got {status} with body {response}"
+    );
+    let code = error_code(response);
+    assert_eq!(
+        code, expected_code,
+        "case {case}: expected {expected_code}, got {code:?} in {response}"
+    );
+    let message = error_message(response);
+    assert_eq!(
+        message, expected,
+        "case {case}: expected {expected:?}, got {message:?}"
+    );
 }
 
 /// A batch entry's `ReceiptHandle` the request supplies no usable value for is refused with the

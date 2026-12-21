@@ -118,12 +118,19 @@ const SEQUENCE_STORE_UNTOUCHED: &[&str] = &[
 // ---------------------------------------------------------------------------
 
 /// `POST /workflow/{id}` — the modelled `UpdateWorkflow` binding.
-async fn update_workflow(router: &MultiServiceRouter, id: &str, body: &Value) -> (u16, Value) {
+///
+/// This module owns the update harness, so the routes a suite asserting an update's own
+/// refusals reuses are `pub(crate)`.
+pub(crate) async fn update_workflow(
+    router: &MultiServiceRouter,
+    id: &str,
+    body: &Value,
+) -> (u16, Value) {
     call(router, "POST", &format!("/workflow/{id}"), Some(body)).await
 }
 
 /// `POST /workflow/{workflowId}/version`.
-async fn create_version(
+pub(crate) async fn create_version(
     router: &MultiServiceRouter,
     workflow_id: &str,
     body: &Value,
@@ -138,7 +145,7 @@ async fn create_version(
 }
 
 /// `GET /workflow/{workflowId}/version/{versionName}`.
-async fn get_version(
+pub(crate) async fn get_version(
     router: &MultiServiceRouter,
     workflow_id: &str,
     version_name: &str,
@@ -154,7 +161,7 @@ async fn get_version(
 
 /// `POST /workflow/{workflowId}/version/{versionName}` — the modelled
 /// `UpdateWorkflowVersion` binding.
-async fn update_version(
+pub(crate) async fn update_version(
     router: &MultiServiceRouter,
     workflow_id: &str,
     version_name: &str,
@@ -298,7 +305,9 @@ fn workflow_cases() -> Vec<UpdateCase> {
             create: json!({
                 "name": "resized workflow",
                 "description": "before the update",
-                "storageType": STORAGE_TYPES[1],
+                // A capacity goes with the STATIC storage type: one named beside DYNAMIC
+                // storage is refused (see the dynamic-storage suite).
+                "storageType": STORAGE_TYPES[0],
                 "storageCapacity": 100,
             }),
             update: json!({
@@ -521,7 +530,9 @@ fn version_cases() -> Vec<UpdateCase> {
             case: "3.0.0",
             create: json!({
                 "description": "version before the update",
-                "storageType": STORAGE_TYPES[1],
+                // A capacity goes with the STATIC storage type, for the same reason as on
+                // the workflow table.
+                "storageType": STORAGE_TYPES[0],
                 "storageCapacity": 100,
             }),
             update: json!({

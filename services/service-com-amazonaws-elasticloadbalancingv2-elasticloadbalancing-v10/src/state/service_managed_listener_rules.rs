@@ -276,8 +276,6 @@ fn managed_health_check() -> HealthCheckConfig {
         path: None,
         // "If the target group protocol is … HTTP or HTTPS, the default is 30 seconds."
         interval_seconds: 30,
-        // Nobody asked for that cadence: it is the default the provision settles it at.
-        interval_configured: false,
         // A recorded `CreateTargetGroup` of an HTTP target group answers 5, which is the
         // contract where the member's own sentence disagrees with it — the same reading
         // [`crate::ops::create_target_group`] takes of this default.

@@ -428,11 +428,13 @@ async fn a_request_the_listing_will_not_take_is_refused_with_its_own_message() {
             message: QUEUE_DOES_NOT_EXIST_MESSAGE.to_string(),
         },
         Refusal {
+            // This endpoint answers for one account's addresses, so another account's is no
+            // address it serves at all — the addressing fault, not an absent queue.
             case: "another account's queue of a name this account has",
             request: json!({"QueueUrl": format!("https://{HOST}/{OTHER_ACCOUNT}/refusing-dlq")}),
-            status: 400,
-            code: "QueueDoesNotExist",
-            message: QUEUE_DOES_NOT_EXIST_MESSAGE.to_string(),
+            status: 404,
+            code: "InvalidAddress",
+            message: format!("The address https://{HOST}/ is not valid for this endpoint."),
         },
         Refusal {
             case: "a bare name no queue of this account carries",

@@ -5,11 +5,11 @@
 //!
 //! RULE under test: the optional `Item` member of an `ItemResponse` holds the map that slot's
 //! read projected to, and each reader of that envelope decides WHEN there is no member at all on
-//! its own operation's output: a `TransactGetItems` get carries it wherever the slot's read came to
-//! at least one name-value pair, so a get whose projection named no location of the item it FOUND
-//! is the object with no member, exactly as a key that retrieved no item is — while a statement of
-//! a PartiQL read transaction carries it wherever its key MATCHED a row, so that same read is the
-//! member holding the map with nothing in it. One transaction answers every slot shape
+//! its own operation's output: a `TransactGetItems` get carries it whatever the slot's read came
+//! to, so a get whose projection named no location of the item it FOUND and a get whose key
+//! retrieved no item both report the member holding the map with nothing in it — while a statement
+//! of a PartiQL read transaction carries it wherever its key MATCHED a row, so a key that matched
+//! none is the object with no member at all. One transaction answers every slot shape
 //! at once.
 //!
 //! The suites beside this one pin each shape per reader
@@ -88,14 +88,15 @@ async fn one_answer_carries_every_slot_shape_in_request_order() {
     let router = seeded().await;
 
     let pairs = json!({"Item": {"note": {"S": "hello"}}});
-    // The slot `TransactGetItems` reports for an item it RETRIEVED and projected no location of: no
-    // member at all, because that read came to no name-value pair.
-    let unprojected_get = json!({});
-    // What the PartiQL read transaction reports for the same read: the member holding the map with
-    // nothing in it, because its key MATCHED a row and only the projection came to nothing.
+    // The slot `TransactGetItems` reports for an item it RETRIEVED and projected no location of:
+    // the member holding the map with nothing in it, because that read came to no name-value pair.
+    let unprojected_get = json!({"Item": {}});
+    // What the PartiQL read transaction reports for the same read: the same map, because its key
+    // MATCHED a row and only the projection came to nothing.
     let unprojected_statement = json!({"Item": {}});
-    // The slot BOTH readers report for a key that holds no item: nothing was retrieved, so neither
-    // carries the member.
+    // The slot each reader reports for a key that holds no item: this operation carries its member
+    // whatever the get came to, while the statement carries none for a key that matched no row.
+    let no_item_get = json!({"Item": {}});
     let no_item = json!({});
     // Each row: the reads, the whole body `TransactGetItems` must answer with, and the whole body
     // the PartiQL read transaction must answer with — one set of reads through both readers.
@@ -107,7 +108,7 @@ async fn one_answer_carries_every_slot_shape_in_request_order() {
                 Read { partition: "seed", projection: "absent" },
                 Read { partition: "gone", projection: "note" },
             ],
-            json!([pairs.clone(), unprojected_get.clone(), no_item.clone()]),
+            json!([pairs.clone(), unprojected_get.clone(), no_item_get.clone()]),
             json!([pairs.clone(), unprojected_statement.clone(), no_item.clone()]),
         ),
         (
@@ -117,7 +118,7 @@ async fn one_answer_carries_every_slot_shape_in_request_order() {
                 Read { partition: "seed", projection: "absent" },
                 Read { partition: "other", projection: "note" },
             ],
-            json!([no_item.clone(), unprojected_get.clone(), pairs.clone()]),
+            json!([no_item_get.clone(), unprojected_get.clone(), pairs.clone()]),
             json!([no_item.clone(), unprojected_statement.clone(), pairs.clone()]),
         ),
         (
@@ -127,7 +128,7 @@ async fn one_answer_carries_every_slot_shape_in_request_order() {
                 Read { partition: "seed", projection: "absent" },
                 Read { partition: "missing", projection: "absent" },
             ],
-            json!([no_item.clone(), unprojected_get, no_item.clone()]),
+            json!([no_item_get.clone(), unprojected_get, no_item_get]),
             json!([no_item.clone(), unprojected_statement, no_item]),
         ),
         (

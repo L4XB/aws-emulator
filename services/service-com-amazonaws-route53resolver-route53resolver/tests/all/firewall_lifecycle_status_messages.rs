@@ -668,7 +668,8 @@ struct AssociationCase {
     /// `CreatorRequestId`, in forms of different shapes.
     creator_request_id: &'static str,
     /// `Priority`, from the band `AssociateFirewallRuleGroup$Priority`
-    /// publishes: "the allowed values for Priority are between 100 and 9900".
+    /// publishes ("the allowed values for Priority are between 100 and 9900"),
+    /// whose two bound values the service keeps for itself.
     priority: i32,
     /// `MutationProtection` as the request names it, or `None` to leave it to
     /// the default the operation documents.
@@ -685,10 +686,10 @@ struct AssociationCase {
 fn association_cases() -> Vec<AssociationCase> {
     vec![
         AssociationCase {
-            case: "the lowest published priority, protection left to its default",
+            case: "the lowest priority a caller may set, protection left to its default",
             name: "assoc-low-bound",
             creator_request_id: "req-low",
-            priority: 100,
+            priority: 101,
             mutation_protection: None,
             update: json!({ "Priority": 2_000 }),
         },
@@ -701,10 +702,10 @@ fn association_cases() -> Vec<AssociationCase> {
             update: json!({ "Name": "renamed_by_the_update", "Priority": 3_300 }),
         },
         AssociationCase {
-            case: "the highest published priority, protection asked for",
+            case: "the highest priority a caller may set, protection asked for",
             name: "assoc_high_bound",
             creator_request_id: "r",
-            priority: 9_900,
+            priority: 9_899,
             mutation_protection: Some("ENABLED"),
             update: json!({ "MutationProtection": "DISABLED" }),
         },

@@ -450,15 +450,19 @@ pub fn permission_already_attached_message(attached: &str) -> String {
 /// resource share" (`DisassociateResourceSharePermission`'s own documentation): the
 /// resources of a type a share shares are governed by the permissions the share holds
 /// for that type, so removing the last of them would leave them governed by nothing.
-/// The message names the permission the request asked to remove and the resource type
-/// whose resources are using it.
+/// "A resource share can have only one permission per resource type"
+/// (`AssociateResourceSharePermission$replace`), so the last one is the permission in
+/// effect for that type on the share — its DEFAULT permission for the type, which is how
+/// RAM names it in this refusal, whether the share was given it by name or derives it
+/// from the type it shares. The fixed sentence interpolates the permission the request
+/// asked to remove and the resource type whose resources are using it.
 pub fn last_permission_for_resource_type_message(
     permission_arn: &str,
     resource_type: &str,
 ) -> String {
     format!(
-        "The permission {permission_arn} cannot be disassociated because it is the last \
-         permission being used by resources of type {resource_type} in the share."
+        "The default permission {permission_arn} cannot be disassociated because it is the \
+         last permission being used by resources of type {resource_type} in the share."
     )
 }
 

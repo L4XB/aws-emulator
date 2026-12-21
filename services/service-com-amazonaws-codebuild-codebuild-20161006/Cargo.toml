@@ -102,6 +102,12 @@ flate2 = "1"
 # client is needed — the emulator supplies the transport, so the SDK's own HTTPS stack is
 # left out and the client can reach nothing off this process.
 aws-sdk-eventbridge = { version = "1", default-features = false }
+# The AWS SDK for Amazon EC2, driven over the same in-process callback: a project's and a
+# fleet's `vpcConfig` attaches them to subnets and security groups of a VPC, and those are
+# EC2's resources, so which VPC each one belongs to is asked of the service that owns them
+# (`DescribeSubnets` / `DescribeSecurityGroups`) before the attachment is stored
+# (`crate::state::vpc_network`). A LIBRARY: it opens no connection of its own here.
+aws-sdk-ec2 = { version = "1", default-features = false }
 # `roxmltree`: the test-result and code-coverage files a build's `reports` sections declare
 # are XML documents the build's own commands wrote (JUnit, NUnit, TestNG, Visual Studio,
 # JaCoCo, Cobertura, Clover), and roxmltree is the pure-Rust, read-only XML reader this
@@ -139,6 +145,11 @@ service-com-amazonaws-s3-amazons3 = { workspace = true }
 # through the AWS SDK over the in-process callback, never through these crates.
 service-com-amazonaws-eventbridge-awsevents = { workspace = true }
 service-com-amazonaws-sqs-amazonsqs = { workspace = true }
+# The suite that drives whether a project's or a fleet's `vpcConfig` may be stored mounts the
+# service that OWNS the network it names: Amazon EC2 holds the VPCs, the subnets and the
+# security groups the suite builds its rows out of, and reports which VPC each one belongs to.
+# Test-only: the service code reaches EC2 through the AWS SDK over the in-process callback.
+service-com-amazonaws-ec2-amazonec2 = { workspace = true }
 
 [lints]
 workspace = true

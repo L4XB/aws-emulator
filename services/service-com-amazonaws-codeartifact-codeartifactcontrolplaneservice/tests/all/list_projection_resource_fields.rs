@@ -231,17 +231,12 @@ async fn every_listed_domain_reports_the_key_it_was_created_against() {
     );
     let alias_arn = format!("arn:aws:kms:{REGION}:{ACCOUNT}:{alias}");
 
-    // A reference KMS holds no key for: a key of the caller's own, in an account or key store
-    // this emulator does not keep, which is recorded as the caller wrote it. That fallback is
-    // this service's own documented policy (`state::domain_encryption`), not a modelled rule:
-    // the row is here because it puts another VALUE in the listing, and whether AWS refuses
-    // such a reference is not what it asserts.
-    let foreign = format!("arn:aws:kms:{REGION}:{ACCOUNT}:key/not-a-key-this-store-holds");
-
     // The rows differ along the FORM of the reference the create named — none, a bare key id,
-    // the key's own ARN, an alias name, an alias ARN, a reference naming no key here — and
-    // along WHICH key it names, so one listing holds two different keys, two spellings of one
-    // key, and two domains sharing the managed key.
+    // the key's own ARN, an alias name, an alias ARN — and along WHICH key it names, so one
+    // listing holds two different keys, two spellings of one key, and two domains sharing the
+    // managed key. A reference KMS resolves to no key is not among them: such a create is
+    // refused rather than listed, which
+    // `tests/all/domain_encryption_key_contract.rs` pins.
     let cases = vec![
         KeyCase {
             label: "no key named: the managed key of the account and Region",
@@ -278,12 +273,6 @@ async fn every_listed_domain_reports_the_key_it_was_created_against() {
             domain: "listproj-by-arn",
             reference: Some(second_arn.clone()),
             expected: Expected::Key(second_arn.clone()),
-        },
-        KeyCase {
-            label: "a reference this store holds no key for",
-            domain: "listproj-foreign",
-            reference: Some(foreign.clone()),
-            expected: Expected::Key(foreign.clone()),
         },
     ];
 

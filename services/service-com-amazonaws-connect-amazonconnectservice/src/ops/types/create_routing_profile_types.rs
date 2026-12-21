@@ -11,7 +11,16 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-connect-amazonconnectservice.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.connect#CreateRoutingProfileRequest")]
+// `skip_validation = ["InstanceId"]`: this operation checks the path label itself, before it
+// resolves anything, and refuses one it cannot accept with its OWN modelled
+// `InvalidParameterException` naming that member — so the boundary validator must not refuse
+// the label's `@length` with a framework `ValidationException` first. `skip_validation` drops
+// only that member's constraint traits; every other member of this shape is still validated at
+// the boundary.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.connect#CreateRoutingProfileRequest",
+    skip_validation = ["InstanceId"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct CreateRoutingProfileInput {
     pub instance_id: String,

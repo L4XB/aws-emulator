@@ -2,7 +2,9 @@
 
 //! @op DeleteStage
 //! IMPLEMENTED: removes the [`crate::state::Stage`] record its api holds under the
-//! requested `StageName`. This is the ONLY file to touch for this operation.
+//! requested `StageName`, unless API Gateway manages that stage — a managed stage is the
+//! service's own, so the delete is accepted and removes nothing. This is the ONLY file to
+//! touch for this operation.
 //!
 //! ## Shape of an operation
 //!
@@ -175,6 +177,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(not_found(crate::state::invalid_identifier_message(
                 crate::state::STAGE_RESOURCE,
             )));
+        }
+
+        // A stage API Gateway MANAGES is the service's own rather than the caller's: it is
+        // minted WITH the api, not asked for, and the api keeps serving requests on it ("If
+        // you created an API using quick create, the $default stage is managed by API
+        // Gateway", `Stage$ApiGatewayManaged`). So a delete that addresses such a stage is
+        // accepted — the same empty success every delete of this service answers — and
+        // removes NOTHING: the managed stage stays listed, readable and patchable under the
+        // name it already had, with the deployment it serves. Only the delete of the api
+        // that owns it takes it away, with the rest of what quick create minted. This
+        // mirrors `crate::ops::delete_route` for the managed route of the same api.
+        //
+        // This is about who OWNS the record, so it is read off the record
+        // (`Stage::api_gateway_managed`) rather than off the stage's name or the way its api
+        // was created: a stage the CALLER created under the same `$default` name is its own
+        // and is removed here like any other.
+        if api
+            .stages
+            .get(&input.stage_name)
+            .is_some_and(|stage| stage.api_gateway_managed)
+        {
+            return Ok(DeleteStageOutput);
         }
 
         // The stage record is the whole of what a stage is: the deployment it serves is

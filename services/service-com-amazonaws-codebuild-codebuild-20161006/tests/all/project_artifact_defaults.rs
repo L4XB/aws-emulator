@@ -5,12 +5,17 @@
 //! [`super::project_build_lifecycle`] owns.
 //!
 //! The rule under test: a project's `artifacts` are STORED with the members CodeBuild
-//! supplies rather than the client — the output artifact's `name`, which is the project's
-//! own name when the request names none, `namespaceType` resolved to `NONE`, `packaging` to
-//! `NONE` and `encryptionDisabled` to `false` — so the create's answer and every later read
-//! report the destination a build of the project would upload to, whatever `ArtifactsType`
-//! it is. A member the request DID carry is stored as sent, and an update that replaces the
-//! artifacts resolves the replacement the same way the create resolved what it replaced.
+//! supplies rather than the client, and WHICH members those are is the destination's own
+//! `type` — the type is what decides which of them the destination has a value for at all. A
+//! bucket destination composes its object key out of them, so it carries all four (the
+//! output artifact's `name`, which is the project's own name when the request names none,
+//! `namespaceType` resolved to `NONE`, `packaging` to `NONE` and `encryptionDisabled` to
+//! `false`); a destination whose output location CodePipeline manages composes no key, so it
+//! carries every one of them but the `namespaceType` that exists only to put the build's id
+//! in that key; and a destination that produces no build output at all carries none of them,
+//! so a read reports nothing but the type it was created with. A member the request DID carry
+//! is stored as sent, and an update that replaces the artifacts resolves the replacement the
+//! same way the create resolved what it replaced.
 //!
 //! The rows span what the rule generalises over: every published `ArtifactsType`
 //! (`smithy_query(query="shape",shape="ArtifactsType")`: CODEPIPELINE | S3 |
@@ -25,7 +30,7 @@ use crate::project_build_lifecycle::{create_project, emulator};
 // The sibling suite owns the rest of the same resolution rule (the cache, the key, the
 // timeouts, the environment and the source flags), so its project reader and its update
 // helper are shared rather than copied.
-use crate::project_effective_configuration::{fetch_project, update_project};
+use crate::project_effective_configuration::{as_reported, fetch_project, update_project};
 use crate::read_response_shape::at;
 
 /// The `ArtifactPackaging` a destination that names none is stored with, from the default
@@ -49,25 +54,28 @@ fn rows() -> Vec<Row> {
     vec![
         (
             // The artifacts type whose output location CodePipeline manages: the members
-            // are still resolved, because a read reports the configuration rather than
-            // only what the request carried.
+            // CodeBuild still derives are resolved, while the namespace — the member that
+            // exists only to put the build's id in an object key CodeBuild composes — is not,
+            // because this destination composes no key.
             "artifacts CodePipeline manages, nothing but the type",
             json!({"type": "CODEPIPELINE"}),
             vec![
                 ("type", json!("CODEPIPELINE")),
-                ("namespaceType", json!(DEFAULT_NAMESPACE_TYPE)),
+                ("namespaceType", Value::Null),
                 ("packaging", json!(DEFAULT_PACKAGING)),
                 ("encryptionDisabled", json!(false)),
             ],
         ),
         (
+            // The type that produces no build output: no member of the destination has a
+            // value, so the stored record is the type and nothing else.
             "no artifacts at all, nothing but the type",
             json!({"type": "NO_ARTIFACTS"}),
             vec![
                 ("type", json!("NO_ARTIFACTS")),
-                ("namespaceType", json!(DEFAULT_NAMESPACE_TYPE)),
-                ("packaging", json!(DEFAULT_PACKAGING)),
-                ("encryptionDisabled", json!(false)),
+                ("namespaceType", Value::Null),
+                ("packaging", Value::Null),
+                ("encryptionDisabled", Value::Null),
             ],
         ),
         (
@@ -146,9 +154,13 @@ fn rows() -> Vec<Row> {
     ]
 }
 
-/// The artifact name a row expects: the one its request carried, or the project's own
-/// name when it carried none.
+/// The artifact name a row expects: the one its request carried, the project's own
+/// name when it carried none, and no name at all for the destination type that produces no
+/// build output and so has no artifact to name.
 fn expected_name(request: &Value, project: &str) -> Value {
+    if request["type"] == json!("NO_ARTIFACTS") {
+        return Value::Null;
+    }
     match request["name"].as_str() {
         Some(name) => json!(name),
         None => json!(project),
@@ -184,7 +196,8 @@ async fn a_stored_project_states_the_artifact_members_the_service_resolved() {
         // record the create stored.
         let fetched = fetch_project(&router, &name).await;
         assert_eq!(
-            fetched, created,
+            fetched,
+            as_reported(&created),
             "case {case:?}: BatchGetProjects must report the stored project verbatim, got \
              {fetched}"
         );
@@ -243,7 +256,8 @@ async fn an_update_resolves_the_artifact_members_of_the_destination_it_replaces(
 
         let fetched = fetch_project(&router, &name).await;
         assert_eq!(
-            fetched, updated,
+            fetched,
+            as_reported(&updated),
             "case {case:?}: BatchGetProjects must report the updated record, got {fetched}"
         );
     }

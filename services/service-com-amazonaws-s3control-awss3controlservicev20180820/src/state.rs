@@ -84,6 +84,10 @@ pub mod input_refusals;
 /// The RESOLUTION every instant a document of this service reports is rendered
 /// at, and which elements report one.
 pub mod reported_instants;
+/// Which identifiers this service's request PATHS can carry — the form the
+/// service assigns each one in, read while the URI is resolved to a resource and
+/// so before any shape is validated or any store is read.
+pub mod path_identifiers;
 
 /// One stored access point: everything `GetAccessPoint`, `ListAccessPoints` and
 /// `GetAccessPointPolicy` report, recorded by `CreateAccessPoint`.

@@ -11,9 +11,8 @@
 //!    `@sensitive`.
 //! 2. `GetActionRecommendations` carries no `@required` on `campaignArn`, so a request
 //!    that names no campaign reaches the handler; it is `InvalidInputException`
-//!    (HTTP 400) stating the one constraint clause this service answers a member a
-//!    HANDLER requires and the request left out with — the member path and the
-//!    absent-member requirement, and no value
+//!    (HTTP 400) stating the invalid-reference sentence that operation words with the
+//!    member's resource kind, with the value the request did not send reported as `null`
 //!    (`absent_member_constraint_clause.rs` owns that rule).
 
 use serde_json::json;
@@ -22,9 +21,7 @@ use service_com_amazonaws_personalizeruntime_amazonpersonalizeruntime::state::{
     MAX_NUM_RESULTS, MAX_NUM_RESULTS_WITH_METADATA,
 };
 
-use crate::support::{
-    absent_member_clause, Emulator, ACTION_RECOMMENDATIONS, PERSONALIZE_RANKING, RECOMMENDATIONS,
-};
+use crate::support::{Emulator, ACTION_RECOMMENDATIONS, PERSONALIZE_RANKING, RECOMMENDATIONS};
 
 /// The modelled `@pattern` on `Arn`, which `campaignArn`, `recommenderArn` and
 /// `filterArn` all target:
@@ -546,12 +543,12 @@ async fn every_boundary_clause_names_the_member_and_the_requirement_and_echoes_n
 }
 
 #[tokio::test]
-async fn a_request_that_names_no_campaign_earns_the_clause_naming_that_member() {
+async fn a_request_that_names_no_campaign_earns_the_invalid_reference_sentence() {
     let emulator = Emulator::new();
 
     // `GetActionRecommendations$campaignArn` carries no `@required`, so an absent member
-    // reaches the handler and is refused there — as the member the handler requires and the
-    // request left out, named by its own path, with nothing of the request in the sentence.
+    // reaches the handler and is refused there — as the reference to a campaign it is not,
+    // worded with the member's resource kind and the value the request did not send.
     let rows = [
         (
             "campaignArn absent",
@@ -582,7 +579,7 @@ async fn a_request_that_names_no_campaign_earns_the_clause_naming_that_member() 
             (400, "InvalidInputException", "InvalidInputException"),
             "case {case}: expected 400 InvalidInputException, got {refusal:?}"
         );
-        let expected = absent_member_clause("campaignArn");
+        let expected = "The given campaign ARN is invalid: null";
         assert_eq!(
             refusal.message, expected,
             "case {case}: expected {expected:?}, got {:?}",

@@ -24,7 +24,9 @@
 //! it holds nothing under. The counter-cases in
 //! `a_call_that_has_a_message_to_compose_is_still_weighed_whole` are what keep this from
 //! disabling those gates: the same request with ONE well-formed entry beside the defective
-//! ones is still refused whole by each of them.
+//! ones is still refused whole by each of them — except the SET's own sending switch, which
+//! stops that entry's message and is reported in its own result slot
+//! (`tests/all/bulk_entry_result_slots.rs`).
 //!
 //! The per-entry wording itself is pinned beside the other per-entry results in
 //! `tests/all/send_bulk_email.rs` and `tests/all/send_request_validation.rs`.
@@ -324,10 +326,12 @@ enum Account {
 
 impl Account {
     /// The refusal a call that HAS a message to compose gets in this state, as
-    /// `(status, error code, message)`, or `None` for the state that sends it.
+    /// `(status, error code, message)`, or `None` for the state that sends it — which
+    /// includes the PAUSED set, whose switch stops each MESSAGE and is reported in that
+    /// entry's own result ([`Account::well_formed_entry`]).
     fn refusal(self) -> Option<(u16, &'static str, String)> {
         match self {
-            Account::AbleToSend => None,
+            Account::AbleToSend | Account::PausedConfigurationSet => None,
             Account::UnverifiedSender => Some((
                 400,
                 "MessageRejected",
@@ -344,11 +348,6 @@ impl Account {
                 "NotFoundException",
                 format!("Configuration set <{ABSENT_SET}> does not exist."),
             )),
-            Account::PausedConfigurationSet => Some((
-                400,
-                "SendingPausedException",
-                format!("Sending is paused for configuration set {PAUSED_SET}"),
-            )),
             Account::SendingPaused => Some((
                 400,
                 "SendingPausedException",
@@ -361,6 +360,24 @@ impl Account {
                 "NotFoundException",
                 format!("Template {ABSENT_TEMPLATE} does not exist."),
             )),
+        }
+    }
+
+    /// What the WELL-FORMED entry of a call this account state serves reports, as
+    /// `(BulkEmailStatus, Error, whether a MessageId is answered)`.
+    ///
+    /// A state that serves the call sends that entry. The one state that serves the CALL and
+    /// sends no message is the paused configuration set: `BulkEmailStatus` carries
+    /// `CONFIGURATION_SET_SENDING_PAUSED` for exactly that, so the switch is reported in the
+    /// entry's own slot (`tests/all/bulk_entry_result_slots.rs`).
+    fn well_formed_entry(self) -> (&'static str, String, bool) {
+        match self {
+            Account::PausedConfigurationSet => (
+                "CONFIGURATION_SET_SENDING_PAUSED",
+                format!("Sending is paused for configuration set {PAUSED_SET}"),
+                false,
+            ),
+            _ => ("SUCCESS", String::new(), true),
         }
     }
 
@@ -630,15 +647,18 @@ async fn a_call_that_has_a_message_to_compose_is_still_weighed_whole() {
                     3,
                     "case {account:?}: expected one result per entry, got {results:?}"
                 );
+                let (status, error, minted) = account.well_formed_entry();
                 assert_eq!(
-                    results[1].0, "SUCCESS",
-                    "case {account:?}: expected the well-formed entry to be sent, got \
-                     {results:?}"
+                    (results[1].0.as_str(), results[1].2.as_str()),
+                    (status, error.as_str()),
+                    "case {account:?}: expected the well-formed entry to report what became \
+                     of it, got {results:?}"
                 );
-                assert!(
+                assert_eq!(
                     !results[1].1.is_empty(),
-                    "case {account:?}: expected the sent entry to answer a MessageId, got \
-                     {results:?}"
+                    minted,
+                    "case {account:?}: expected a MessageId on the well-formed entry to be \
+                     {minted}, got {results:?}"
                 );
                 for index in [0, 2] {
                     assert_eq!(

@@ -48,6 +48,13 @@ aws-sdk-kinesis = { version = "1", default-features = false }
 # HTTPS stack and runtime are left out and nothing off this process is reachable.
 aws-sdk-dynamodb = { version = "1", default-features = false }
 
+# A `firehose` topic-rule action puts the selected message onto its delivery stream with
+# `PutRecord` / `PutRecordBatch` (`state::rules_engine::firehose_action`), through the one
+# construction of that client this tree has (`service_common::firehose_client`): the SDK's
+# generated client only, over the emulator's own in-process callback, so nothing off this
+# process is reachable.
+aws-sdk-firehose = { version = "1", default-features = false }
+
 # `chrono`: `parse_time(<format>, <time>)` of the AWS IoT SQL library writes an instant out
 # through a date pattern (`state::rule_expression::library`), so the calendar arithmetic that
 # turns milliseconds since the epoch into a year, a month and a day is this maintained crate's
@@ -174,9 +181,15 @@ service-com-amazonaws-kinesis-kinesis-20131202 = { workspace = true }
 # `dynamoDBv2` action's write is observed where a client observes it, as the item that
 # table's own `GetItem` serves (`tests/all/topic_rule_dynamodb_actions.rs`).
 service-com-amazonaws-dynamodb-dynamodb-20120810 = { workspace = true }
-# The Amazon S3 service, mounted beside IoT on one engine so the input file a bulk thing
-# provisioning task names is an object staged with `PutObject`.
+# Amazon S3, mounted beside IoT on one engine so the input file a bulk thing
+# provisioning task names is an object staged with `PutObject`, and so the object a
+# `firehose` rule action's delivery stream writes is read where a client reads it
+# (`tests/all/topic_rule_firehose_action.rs`).
 service-com-amazonaws-s3-amazons3 = { workspace = true }
+# Amazon Data Firehose, mounted beside IoT and Amazon S3 on one engine: a `firehose` rule
+# action's records are observed where a client observes them, as the object the delivery
+# stream's own destination holds.
+service-com-amazonaws-firehose-firehose-20150804 = { workspace = true }
 # The AWS Lambda service, mounted beside IoT on one engine — exactly as the assembled
 # emulator mounts them — because `TestInvokeAuthorizer` runs the authorizer by calling a
 # function that service holds.

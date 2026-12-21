@@ -42,6 +42,53 @@ impl ContainerShell {
         })
     }
 
+    /// The FIELDS one word of a command line comes to: what it expands to
+    /// ([`Self::expand_word`]), SPLIT the way a shell splits the result of an expansion it
+    /// performed on an UNQUOTED word.
+    ///
+    /// "The shell shall … treat as a field … the results of expansions" (POSIX, Field
+    /// Splitting), so one written word can come to SEVERAL arguments — which is what
+    /// `printf 'x%.0s' $(seq 1 100)` and `for i in $(seq 1 100)` are written for — and to NONE
+    /// when the expansion came to nothing. A word whose expansion is QUOTED is one field
+    /// however many separators its value carries ("the result shall be one field", which is
+    /// what `"$held"` is written for), and so is a word carrying no expansion at all: the
+    /// grammar has already split the program's line into words, so the separators inside such a
+    /// word were quoted when it was read.
+    ///
+    /// WHICH words split, and what their text splits ON, is this workspace's ONE reading of
+    /// field splitting ([`::service_common::posix_shell_session::splits_into_fields`] and
+    /// [`::service_common::posix_shell_session::separated_fields`]) — the same one every other
+    /// session of this workspace that performs caller-supplied shell text splits by, so a
+    /// program written as a retry loop counts the same numbers wherever it runs. The separators
+    /// are the ones this session publishes
+    /// ([`::service_common::posix_shell_session::FIELD_SEPARATOR_VARIABLE`]) and the blanks a
+    /// shell starts with where it publishes none; "if the value of IFS is null, no field
+    /// splitting shall be performed".
+    pub(super) fn expand_word_fields<'a>(
+        &'a mut self,
+        word: &str,
+    ) -> ShellFuture<'a, Option<Vec<String>>> {
+        let word = word.to_string();
+        Box::pin(async move {
+            let expanded = self.expand_word(&word).await?;
+            if !::service_common::posix_shell_session::splits_into_fields(&word) {
+                return Some(vec![expanded]);
+            }
+            let separators = self
+                .named_value(::service_common::posix_shell_session::FIELD_SEPARATOR_VARIABLE)
+                .unwrap_or_else(|| {
+                    ::service_common::posix_shell_session::DEFAULT_FIELD_SEPARATORS.to_string()
+                });
+            if separators.is_empty() {
+                return Some(vec![expanded]);
+            }
+            Some(::service_common::posix_shell_session::separated_fields(
+                &expanded,
+                &separators,
+            ))
+        })
+    }
+
     /// [`Self::expand_word`]'s walk over the pieces a word parsed into, with `depth` levels
     /// of quoting left: a word nested past [`MAX_WORD_DEPTH`] has no expansion here, so
     /// this walk's own recursion stays in range whatever the word nests.
@@ -153,7 +200,11 @@ impl ContainerShell {
     /// SPECIAL parameters a session answers about itself are resolved too: `$?`, "the decimal
     /// exit status of the most recent pipeline", `$0`, "the name of the shell or shell script",
     /// `$#`, "the number of positional parameters", and `$@`/`$*`, those parameters — joined by
-    /// one space, since field splitting is a form this session does not perform. The length form
+    /// one space, which is what `$*` states ("the first character of the value of the IFS
+    /// variable" between them); the two forms expand alike here, so an unquoted `$@` comes to
+    /// one field per operand through the splitting every unquoted expansion is subject to
+    /// ([`Self::expand_word_fields`]) rather than through a boundary of its own, and a QUOTED
+    /// `$@` is the one field that join makes. The length form
     /// and the two that remove a prefix or a suffix matching a pattern are this workspace's one
     /// reading of them ([`::service_common::posix_shell_parameter_expansion`]), which the other
     /// session of this workspace resolves through as well; every other form — a substring, a
@@ -241,8 +292,9 @@ impl ContainerShell {
                     ),
                 indirect: false,
             } => {
-                // "@" and "*": the positional parameters, joined by one space — this session
-                // performs no field splitting, so both forms expand to the same word.
+                // "@" and "*": the positional parameters, joined by one space, which is the
+                // separator `$*` names; the fields an unquoted one comes to are the splitting's
+                // ([`Self::expand_word_fields`]), so both forms expand to the same text here.
                 Some(
                     self.positional
                         .iter()

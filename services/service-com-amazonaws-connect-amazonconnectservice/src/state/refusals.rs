@@ -654,6 +654,24 @@ pub fn duplicate_prompt_name(name: &str) -> DuplicateResourceException {
     }
 }
 
+/// Connect's refusal for a routing profile `Name` the instance already holds: the modelled
+/// `DuplicateResourceException` (HTTP 409) carrying `A routing profile with the name <Name>
+/// already exists`.
+///
+/// Fixed text (`A routing profile with the name `, ` already exists`) plus one variable part —
+/// the `Name` the REQUEST carried, which is the thing that was already taken. A routing
+/// profile's name is unique within its instance, so every operation of this plane that takes
+/// one states this sentence. It is the sentence shape the resource planes of this service
+/// whose duplicate refusal names the member state ([`duplicate_contact_flow_name`] is the
+/// other); each plane words its own, and the two are not interchangeable.
+pub fn duplicate_routing_profile_name(name: &str) -> DuplicateResourceException {
+    DuplicateResourceException {
+        message: Some(format!(
+            "A routing profile with the name {name} already exists"
+        )),
+    }
+}
+
 /// The envelope Connect's request validation states a member-level constraint violation in:
 /// `1 validation error detected: Value at '<member>' failed to satisfy constraint: <rule>`.
 ///

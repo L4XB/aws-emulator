@@ -189,7 +189,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         use crate::state::{
             caller_region, date_time, domain_not_found_message, first_foreign_pass_role,
             first_unassumable_role, now_ms, single_sign_on_output, unable_to_assume_role_message,
-            StoredSingleSignOn, CROSS_ACCOUNT_PASS_ROLE_MESSAGE, DOMAIN_SCOPE_DENIED_MESSAGE,
+            not_permitted_message, StoredSingleSignOn, CROSS_ACCOUNT_PASS_ROLE_MESSAGE,
         };
 
         // The roles this update would make the domain run AS, in the order the request
@@ -234,11 +234,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // scope itself: a permission is held on a domain, so a caller holds none on an
         // identifier this store serves no domain for, and the update is denied instead of
         // being answered with an existence report — the answer `GetDomain` and `DeleteDomain`
-        // give the same identifier. The denial of a domain-level request says nothing
-        // further; see `DOMAIN_SCOPE_DENIED_MESSAGE`.
+        // give the same identifier. The denial NAMES the operation it refused, the wording
+        // every other operation of this service denies a request with
+        // (`crate::state::not_permitted_message`); the read and the delete of the domain
+        // itself are the two this service is recorded answering with no text at all (see
+        // `crate::state::DOMAIN_SCOPE_DENIED_MESSAGE`).
         if !store.authorizes_domain(&input.identifier) {
             return Err(UpdateDomainErrorModeled::AccessDeniedException(AccessDeniedException {
-                message: DOMAIN_SCOPE_DENIED_MESSAGE.to_string(),
+                message: not_permitted_message(Self::NAME),
             })
             .into());
         }

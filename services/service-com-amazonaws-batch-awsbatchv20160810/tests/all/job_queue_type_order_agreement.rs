@@ -207,13 +207,15 @@ async fn a_create_must_carry_the_environment_order_its_type_runs_on() {
 async fn a_create_whose_type_and_order_agree_is_accepted() {
     let batch = Batch::new();
     let compute = compute_environment(&batch, "ce-agree").await;
-    let service = service_environment(&batch, "se-agree").await;
 
     let mut accepted = 0usize;
     for (index, (job_queue_type, order)) in rows().into_iter().enumerate() {
         if wanted_detail(job_queue_type, order).is_some() {
             continue;
         }
+        // A service environment serves ONE job queue, so every accepted row over a service
+        // order names an environment of its own.
+        let service = service_environment(&batch, &format!("se-agree-{index}")).await;
         let case = format!(
             "a create stating {} over {order:?}",
             job_queue_type.unwrap_or("<no jobQueueType>")

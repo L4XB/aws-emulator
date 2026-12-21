@@ -20,7 +20,10 @@
 //! validation AWS performs first, and before anything the request names is looked up.
 //! The enrollment is the account's own persisted state, read where this emulator holds
 //! it ([`crate::state::just_in_time_node_access`]), so a caller that sets the workflow
-//! up is enrolled on its next Update.
+//! up is enrolled on its next Update. A store that cannot be reached answers that
+//! question with nothing at all, and such a call gets the modeled
+//! `InternalServerException` (500) rather than the denial above: "not enrolled" is a
+//! fact about the account, and an unreachable store establishes no fact.
 //!
 //! GATED on the CALLER too, and ahead of that: a principal whose identity-based IAM
 //! policies do not allow this action is refused with the same modeled error and its own
@@ -44,7 +47,9 @@
 //! That handle is resolved LAST, after each gate above, because every one of them is a
 //! question about the request, the caller or the account rather than about the stored
 //! record: so a store this emulator cannot reach is reported to a call nothing earlier
-//! refused, and never in place of the refusal an earlier stage owes.
+//! refused, and never in place of the refusal an earlier stage owes. A gate that reads
+//! ANOTHER service's store says the same of that store: it reports what it could not read
+//! as the same modelled server error, never as a refusal of its own.
 //!
 //! `ctx` ([`smithy_server_runtime::OperationContext`]) carries request metadata only.
 //!
@@ -239,17 +244,37 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // so a caller that sets the workflow up is enrolled on its next Update, and one
         // that tears it down is refused again. Asked before this service's own store
         // guard is taken, the way the authorization decision above is.
-        if !crate::state::just_in_time_node_access::account_is_enrolled(
+        //
+        // THE GATE ANSWERS A QUESTION, OR IT ANSWERS NOTHING: the enrollment is held in
+        // another store, so this emulator's own inability to reach that store is neither
+        // "enrolled" nor "not enrolled" — it is a failure of the emulator, reported as the
+        // modelled server error the way every store handle this crate cannot obtain is
+        // (`crate::state::service_state`), never as a denial claiming the account is not
+        // enrolled, which nothing established.
+        match crate::state::just_in_time_node_access::account_is_enrolled(
             &*self.engine,
             ctx.parts(),
         ) {
-            audit(Self::NAME, ctx, AuditOutcome::AccessDenied);
-            return Err(UpdateConnectionRecordingPreferencesErrorModeled::AccessDeniedException(
-                AccessDeniedException {
-                    message: crate::state::JUST_IN_TIME_NODE_ACCESS_DISABLED.to_string(),
-                },
-            )
-            .into());
+            Some(true) => {}
+            Some(false) => {
+                audit(Self::NAME, ctx, AuditOutcome::AccessDenied);
+                return Err(UpdateConnectionRecordingPreferencesErrorModeled::AccessDeniedException(
+                    AccessDeniedException {
+                        message: crate::state::JUST_IN_TIME_NODE_ACCESS_DISABLED.to_string(),
+                    },
+                )
+                .into());
+            }
+            None => {
+                audit(Self::NAME, ctx, AuditOutcome::StoreUnavailable);
+                return Err(UpdateConnectionRecordingPreferencesErrorModeled::InternalServerException(
+                    InternalServerException {
+                        message: crate::state::just_in_time_node_access::ENROLLMENT_STORE_UNAVAILABLE
+                            .to_string(),
+                    },
+                )
+                .into());
+            }
         }
 
         // THIS service's own store, reached only once every gate above has passed: the

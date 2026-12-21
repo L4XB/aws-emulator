@@ -339,6 +339,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ) {
                 return Err(feature_unavailable_in_tier(message));
             }
+            // An email MFA code is an email the POOL sends, so it goes out through
+            // the pool's own email sender: a pool sending through Amazon Cognito's
+            // built-in email account cannot deliver it, so the factor is refused on
+            // such a pool rather than configured as one nothing would send
+            // ([`crate::state::email_mfa_sender_refusal`]). Asked after the plan,
+            // because a pool whose plan excludes the factor altogether is told that
+            // first, and before the first write, so the refusal leaves the pool
+            // exactly as the call found it.
+            if let Some(message) =
+                crate::state::email_mfa_sender_refusal(&pool.email_configuration)
+            {
+                return Err(invalid_parameter(message.to_string()));
+            }
         }
 
         pool.mfa_configuration = mfa_configuration;

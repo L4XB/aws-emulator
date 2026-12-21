@@ -28,7 +28,11 @@
 //!
 //! The rows differ along what the rule composes the answer from: the canary share
 //! the first increment moves, the function and the alias the AppSpec names (so no
-//! id is a prefix of another), and the versions it moves between. The harness is
+//! id is a prefix of another), and the versions it moves between. How LONG the
+//! canary is held for is not one of those, so every row asks for the one window a
+//! case that reads inside a window asks for
+//! ([`super::lambda_traffic_shifting::HOLDING_INTERVAL_MINUTES`]): every read below
+//! answers only while that increment holds. The harness is
 //! [`super::lambda_traffic_shifting`]'s, with Lambda mounted beside CodeDeploy on
 //! one engine, so every case goes through the front door a client uses.
 
@@ -38,7 +42,8 @@ use crate::codedeploy_lifecycle::{
     error_code, poll_deployment_until, Emulator, DEFAULT_REGION, POLL_DEADLINE, POLL_INTERVAL,
 };
 use crate::lambda_traffic_shifting::{
-    appspec_revision, function_with_alias, lambda_group, traffic_routing, SHIFT_WINDOW_DEADLINE,
+    appspec_revision, function_with_alias, lambda_group, traffic_routing,
+    HOLDING_INTERVAL_MINUTES, SHIFT_WINDOW_DEADLINE,
 };
 
 /// The `TargetStatus` a target of a deployment that is still running reports
@@ -64,10 +69,6 @@ struct Canary {
     /// `canaryPercentage`: the share of the traffic the first of the two
     /// increments moves.
     canary_percentage: i32,
-    /// `canaryInterval`, in minutes: how long the first increment is held for,
-    /// which is the window every read below is taken in. Minutes the caller asked
-    /// for, so it is comfortably longer than the reads take.
-    canary_interval: i64,
 }
 
 /// Create a deployment of `revision`, answering the id CodeDeploy minted.
@@ -105,7 +106,11 @@ async fn read_target(emulator: &Emulator, deployment: &str, target_id: &str) -> 
 ///
 /// Waits for the CONDITION — the weight the first increment puts there — rather
 /// than for a span of time: the increment is carried out whether or not anybody
-/// polls.
+/// polls. A share PAST the canary's is not a condition still to come: the
+/// deployment has carried out a later increment of its shift, so the window this
+/// read is taken in has closed and no later read brings the canary's share back —
+/// the case says exactly that, at once, rather than waiting out a budget it can no
+/// longer be satisfied inside.
 async fn target_once_canary_holds(
     emulator: &Emulator,
     deployment: &str,
@@ -120,6 +125,12 @@ async fn target_once_canary_holds(
         if status == 200 && reported == Some(weight) {
             return target;
         }
+        assert!(
+            status != 200 || reported.is_none_or(|reported| reported <= weight),
+            "case {case:?}: expected the canary's share {weight} of the traffic on the target, \
+             but the deployment has already carried out a later increment of its shift, so the \
+             window this read is taken in has closed, last read {status} {target:?}"
+        );
         assert!(
             std::time::Instant::now() < deadline,
             "case {case:?}: expected the canary's share {weight} of the traffic on the target \
@@ -148,7 +159,6 @@ async fn a_lambda_target_reads_back_while_its_canary_holds_and_after_a_stop() {
             target_version: "2",
             versions: 2,
             canary_percentage: 10,
-            canary_interval: 5,
         },
         Canary {
             case: "a quarter of the traffic, on another alias of a differently named function",
@@ -163,7 +173,6 @@ async fn a_lambda_target_reads_back_while_its_canary_holds_and_after_a_stop() {
             target_version: "3",
             versions: 3,
             canary_percentage: 25,
-            canary_interval: 10,
         },
         Canary {
             case: "half the traffic, on an alias whose name repeats the function's",
@@ -173,7 +182,6 @@ async fn a_lambda_target_reads_back_while_its_canary_holds_and_after_a_stop() {
             target_version: "2",
             versions: 2,
             canary_percentage: 50,
-            canary_interval: 5,
         },
     ];
 
@@ -206,7 +214,7 @@ async fn a_lambda_target_reads_back_while_its_canary_holds_and_after_a_stop() {
             Some(traffic_routing(
                 "TimeBasedCanary",
                 i64::from(row.canary_percentage),
-                row.canary_interval,
+                HOLDING_INTERVAL_MINUTES,
             )),
             &json!({}),
         )

@@ -275,30 +275,16 @@ pub(crate) fn return_values(
         // "Ref returns the bucket name"; Fn::GetAtt: Arn, DomainName,
         // DualStackDomainName, RegionalDomainName, WebsiteURL — each one a DNS name S3
         // serves the bucket under, in the form that type's "Return values" section
-        // publishes an example of: `DomainName`
-        // "mystack-mybucket-kdwwxmddtr2g.s3.amazonaws.com" (the IPv4 DNS name),
-        // `DualStackDomainName`
-        // "mystack-mybucket-kdwwxmddtr2g.s3.dualstack.us-east-2.amazonaws.com" (the IPv6
-        // one), `RegionalDomainName`
-        // "mystack-mybucket-kdwwxmddtr2g.s3.us-east-2.amazonaws.com" and `WebsiteURL`
-        // "http://mystack-mybucket-kdwwxmddtr2g.s3-website-us-east-2.amazonaws.com" (the
-        // bucket's website endpoint). An Amazon S3 bucket ARN carries neither a region nor
-        // an account id (`arn:aws:s3:::<bucket>`).
+        // publishes an example of, read through the ONE rule for those four values
+        // (`crate::state::provisioner::s3_bucket_address_attributes`) so the value resolved
+        // before the bucket exists and the one its create reports are the same address. An
+        // Amazon S3 bucket ARN carries neither a region nor an account id
+        // (`arn:aws:s3:::<bucket>`).
         S3_BUCKET => {
             attributes.insert("Arn".to_string(), format!("arn:{PARTITION}:s3:::{name}"));
-            attributes.insert("DomainName".to_string(), format!("{name}.s3.{URL_SUFFIX}"));
-            attributes.insert(
-                "DualStackDomainName".to_string(),
-                format!("{name}.s3.dualstack.{region}.{URL_SUFFIX}"),
-            );
-            attributes.insert(
-                "RegionalDomainName".to_string(),
-                format!("{name}.s3.{region}.{URL_SUFFIX}"),
-            );
-            attributes.insert(
-                "WebsiteURL".to_string(),
-                format!("http://{name}.s3-website-{region}.{URL_SUFFIX}"),
-            );
+            attributes.extend(crate::state::provisioner::s3_bucket_address_attributes(
+                region, name,
+            ));
             (name.to_string(), attributes)
         }
         // "Ref returns the table bucket ARN": this type's primary identifier is its
@@ -4982,6 +4968,14 @@ pub(crate) fn return_values(
         // version and a flow's alias — carried beside each other ([`bedrock_authoring`]).
         BEDROCK_PROMPT | BEDROCK_PROMPT_VERSION | BEDROCK_FLOW_VERSION | BEDROCK_FLOW_ALIAS => {
             bedrock_authoring::row(declared, name, scope, budget, attributes)
+        }
+        // Amazon DataZone's own control plane: the governance domain and the project,
+        // environment profile and project profile a domain holds, whose rows live beside each
+        // other ([`datazone`]) rather than inline here.
+        other if crate::state::provisioner::datazone_resources::resource_of(other).is_some() => {
+            datazone::datazone_return_values(
+                other, properties, region, name, scope, budget, attributes,
+            )
         }
         _ => (name.to_string(), attributes),
     }

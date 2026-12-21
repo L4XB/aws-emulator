@@ -466,29 +466,142 @@ fn names_a_served_endpoint(host: &str) -> bool {
 /// decide it between them — `tests/all/presigned_object_reads.rs` pins what a read of such
 /// an address is answered (`NoSuchBucket`, the code Amazon S3 answers a bucket that does not
 /// exist with, about the bucket the HOST named).
+///
+/// A bucket whose own name carries DOTS is addressed the same way, and its name is then several
+/// labels of the host rather than one ([`dotted_address_in_host`]): "a bucket name can consist
+/// of … lowercase letters, numbers, dots (.), and hyphens" (Amazon S3 User Guide, *Bucket naming
+/// rules*), and such a bucket is served at `<bucket>.s3.<Region>.amazonaws.com` like any other,
+/// so the whole of the name in front of the endpoint is the address.
+///
+/// The ONE-LABEL reading above LEADS, and the dotted one answers only for a host whose first
+/// label addresses no bucket this emulator holds: the first label is what the framework resolves
+/// a routing key from and what every other seam of this service reads, so a host whose first
+/// label IS a bucket it holds is read as that bucket. Where the emulator holds both `a` and
+/// `a.b`, `a.b.s3.<Region>.amazonaws.com` is therefore read as `a` with `b` as the first segment
+/// of the key — the one place this reading is narrower than Amazon S3's, which resolves the
+/// whole name in front of its endpoint label.
 pub(crate) fn addressed_in_host<'h>(
     host: &'h str,
     path: &str,
     addresses_a_bucket: &dyn Fn(&str) -> bool,
 ) -> Option<&'h str> {
-    let (label, endpoint) = host_style_label(host)?;
-    if !addresses_a_bucket(label) {
+    if let Some((label, endpoint)) = host_style_label(host) {
+        if addresses_a_bucket(label) {
+            // The host IS the label put in front of an endpoint this emulator is reached at,
+            // so the label is the bucket and the whole path is the key — whatever its first
+            // segment names.
+            if names_a_served_endpoint(endpoint) {
+                return Some(label);
+            }
+            // Otherwise what the PATH addresses decides, and only a first segment reaching
+            // ANOTHER bucket than the label does is read as the bucket. Compared as the request
+            // spelled each: a bucket name needs no escaping in a host label or in a path
+            // segment, so the two texts are comparable as they stand.
+            let contradicts_the_host =
+                |segment: &str| segment != label && addresses_a_bucket(segment);
+            if first_path_segment(path).is_some_and(contradicts_the_host) {
+                return None;
+            }
+            return Some(label);
+        }
+    }
+    // The first label alone reaches no bucket, so what the host carries in front of an endpoint
+    // may be a DOTTED bucket name rather than a label and a host behind it.
+    dotted_address_in_host(host, addresses_a_bucket)
+}
+
+/// The ADDRESS a virtual-hosted-style request carries in the labels of `host` in front of an
+/// endpoint this emulator is reached at, for an address of MORE THAN ONE label — a bucket whose
+/// own name carries dots.
+///
+/// Read from the RIGHT, so the address is every label in front of the endpoint rather than the
+/// first of them: a bucket named `logs.example.com` is served at
+/// `logs.example.com.s3.<Region>.amazonaws.com`, and the LONGEST of this reading's candidates —
+/// the longest prefix of the host that names an address this emulator serves a bucket at — is
+/// the one the request addressed, since a shorter one would answer about a different bucket
+/// whose name is a prefix of it. A host whose FIRST LABEL alone addresses a bucket never reaches
+/// this reading at all: [`addressed_in_host`] takes that reading first, for the reason its own
+/// documentation gives.
+///
+/// What makes the labels in front of a remainder an ADDRESS, in the order the three questions
+/// are asked — each one bounding the work the next may do, because this runs at the ROUTING seam
+/// on a `Host` the caller wrote:
+///
+/// * the whole value is a host at all, no longer than a DNS name may be
+///   (`service_common::data_plane_addressing::is_host_shaped`, the tree's one reading of that
+///   question), so the number of split points a crafted header can offer is bounded;
+/// * the candidate is SHAPED like a bucket name ([`bucket_name_shaped`], which bounds it to the
+///   63 characters a name may carry and admits no other character), which is the same bound the
+///   one-label reading applies and costs no allocation;
+/// * the remainder begins with Amazon S3's OWN endpoint label ([`names_the_s3_endpoint_label`])
+///   and is an endpoint this emulator is reached at ([`names_a_served_endpoint`]) — a bucket's
+///   dotted name is addressed in front of THIS service's endpoint, so no other host offers a
+///   candidate at all, and the store is asked about one only then.
+///
+/// `None` for a host carrying no such address, which leaves the request addressed the way its
+/// PATH names a bucket.
+fn dotted_address_in_host<'h>(
+    host: &'h str,
+    addresses_a_bucket: &dyn Fn(&str) -> bool,
+) -> Option<&'h str> {
+    // Any userinfo in front of the host is no part of the name, exactly as it is not for the
+    // one-label reading ([`host_style_label`]).
+    let host = host.rsplit('@').next().unwrap_or(host);
+    if !::service_common::data_plane_addressing::is_host_shaped(host) {
         return None;
     }
-    // The host IS the label put in front of an endpoint this emulator is reached at, so the
-    // label is the bucket and the whole path is the key — whatever its first segment names.
-    if names_a_served_endpoint(endpoint) {
-        return Some(label);
+    let first = host.find('.')?;
+    for (at, _) in host.rmatch_indices('.') {
+        // An address of ONE label is the reading [`addressed_in_host`] already took.
+        if at <= first {
+            break;
+        }
+        let (address, rest) = host.split_at(at);
+        if !bucket_name_shaped(address) {
+            continue;
+        }
+        let Some(endpoint) = rest.strip_prefix('.') else {
+            continue;
+        };
+        if names_the_s3_endpoint_label(endpoint)
+            && names_a_served_endpoint(endpoint)
+            && addresses_a_bucket(address)
+        {
+            return Some(address);
+        }
     }
-    // Otherwise what the PATH addresses decides, and only a first segment reaching ANOTHER
-    // bucket than the label does is read as the bucket. Compared as the request spelled each:
-    // a bucket name needs no escaping in a host label or in a path segment, so the two texts
-    // are comparable as they stand.
-    let contradicts_the_host = |segment: &str| segment != label && addresses_a_bucket(segment);
-    if first_path_segment(path).is_some_and(contradicts_the_host) {
-        return None;
-    }
-    Some(label)
+    None
+}
+
+/// Amazon S3's own endpoint LABEL, which every host it serves a bucket's objects under carries
+/// in front of the Region and the zone: `<bucket>.s3.<Region>.amazonaws.com`.
+const S3_ENDPOINT_LABEL: &str = "s3";
+
+/// Whether the FIRST label of `endpoint` is Amazon S3's own ([`S3_ENDPOINT_LABEL`]): the label
+/// itself, or that label carrying the Region or the Zonal surface behind it
+/// (`s3-<region>`, `s3express-<zone>`), which are the spellings that service publishes an
+/// endpoint host under.
+///
+/// What tells the labels in FRONT of a remainder — a dotted bucket name — from an ordinary host
+/// whose own labels name no bucket, without asking the store about either.
+fn names_the_s3_endpoint_label(endpoint: &str) -> bool {
+    let label = endpoint.split('.').next().unwrap_or(endpoint);
+    label == S3_ENDPOINT_LABEL
+        || label
+            .strip_prefix(S3_ENDPOINT_LABEL)
+            .is_some_and(|rest| rest.starts_with('-') || rest.starts_with("express"))
+}
+
+/// Whether the routing key `key` the framework resolved NAMES the address `bucket` that a
+/// request's host carries ([`addressed_in_host`]).
+///
+/// The framework reads that key off the FIRST LABEL of a host naming no service, so the key is
+/// the whole address for a bucket whose name is one label and its first label for a bucket whose
+/// name carries dots — one bucket's name being several labels of the host it is addressed at.
+/// Comparing the key with that first label is therefore the same question for both, and still
+/// keeps a request whose credential named ANOTHER service's key out of this reading.
+fn key_names_the_addressed_bucket(key: &str, bucket: &str) -> bool {
+    bucket.split('.').next() == Some(key)
 }
 
 /// `path` with `bucket` put back in front of it, which is the PATH-STYLE address of the same
@@ -3162,10 +3275,11 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
             // `Authorization` header and no presigned credential scope, the only routable
             // signal left is the host — whose first label is the BUCKET, not a service, so
             // the resolved key is that bucket's name and no service would claim the request
-            // at all. It is this service's when that label addresses a bucket this emulator
-            // holds ([`addressed_in_host`]); requiring the resolved key to BE that label is
-            // what keeps a request signed for another service (whose own key the credential
-            // named) out of this branch.
+            // at all. It is this service's when the labels in front of the endpoint address a
+            // bucket this emulator holds ([`addressed_in_host`]); requiring the resolved key to
+            // NAME that address ([`key_names_the_addressed_bucket`]) is what keeps a request
+            // signed for another service (whose own key the credential named) out of this
+            // branch.
             //
             // That reading alone cannot tell this service's address from ANOTHER service's
             // endpoint while a bucket is named after that service — `fsx.<region>` is the
@@ -3182,7 +3296,7 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
                                 self.addresses_a_bucket(name)
                             })
                         })
-                        .is_some_and(|bucket| key == bucket)
+                        .is_some_and(|bucket| key_names_the_addressed_bucket(&key, bucket))
             }
             // A request whose ONLY credential is a query-string one the framework's routing
             // key does not read: the legacy presigned form, whose three parameters

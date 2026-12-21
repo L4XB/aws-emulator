@@ -64,6 +64,8 @@
         "DisplayName": { "target": "com.amazonaws.glue#DisplayName" },
         "DataType": { "target": "smithy.api#String" },
         "Phase": { "target": "smithy.api#String" },
+        "Order": { "target": "smithy.api#Integer" },
+        "DocumentationUrl": { "target": "com.amazonaws.glue#UrlString" },
         "Validations": { "target": "com.amazonaws.glue#Validations" },
         "ConditionallyRequired": { "target": "com.amazonaws.glue#PropertyConditions" },
         "__type": { "target": "smithy.api#String" }

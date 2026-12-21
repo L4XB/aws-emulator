@@ -11,7 +11,8 @@
 //!    bytes)`, naming the size the request actually carried, that invocation type and that
 //!    quota, while one past the serialized-request-entity ceiling of the invoke action is
 //!    never read as a payload and carries `Request must be smaller than <quota> bytes for the
-//!    <operation> operation`. The rows span the invocation type (named, not named) and the
+//!    <operation> operation`. The rows span the invocation type (named, not named, and the
+//!    dry run, which hands no body to a runtime and so passes no payload quota at all) and the
 //!    size class (under, exactly at, one byte over, far over each ceiling).
 //! 2. **A Lambda function is a REGIONAL resource, so a `FunctionName` given as a full ARN
 //!    whose Region field is not the endpoint's names a function this endpoint cannot reach**
@@ -360,11 +361,19 @@ async fn a_payload_past_its_invocation_types_quota_names_the_size_the_type_and_t
             SYNCHRONOUS_QUOTA + 4_096,
             Some("RequestResponse"),
         ),
+        // The dry run hands no body to a runtime, so no payload quota refuses it and the
+        // sentence never names it: inside the entity ceiling it is served at any size.
+        (
+            "DryRun, one byte over the asynchronous quota",
+            Some("DryRun"),
+            ASYNCHRONOUS_QUOTA + 1,
+            None,
+        ),
         (
             "DryRun, one byte over the synchronous quota",
             Some("DryRun"),
             SYNCHRONOUS_QUOTA + 1,
-            Some("DryRun"),
+            None,
         ),
         (
             "Event, exactly its own quota",

@@ -454,6 +454,11 @@ pub(super) const OPTION_DESCRIPTIONS: &[OptionDescription] = &[
     // aws:elasticbeanstalk:sqsd — the worker tier's Amazon SQS daemon.
     (
         "aws:elasticbeanstalk:sqsd",
+        "ConnectTimeout",
+        "Number of seconds to wait for a connection to the application to be established.",
+    ),
+    (
+        "aws:elasticbeanstalk:sqsd",
         "ErrorVisibilityTimeout",
         "Number of seconds to wait before Amazon SQS makes a message whose processing failed \
          visible again.",

@@ -20,7 +20,13 @@
 //!    function's payload. The rows span the classes of document (object, array, string,
 //!    number, literal, a template whose pseudo parameters stand inside strings, none at all)
 //!    and the classes of text that is none (prose, a truncated value, a document with trailing
-//!    text, another notation's quoting, an unquoted member name).
+//!    text, another notation's quoting, an unquoted member name);
+//! 3. a member the invocation carries as BASE64-ENCODED JSON whose text is not that — the
+//!    client information a `LAMBDA` task passes its function
+//!    (`MaintenanceWindowLambdaParameters$ClientContext`), handed to `Invoke` as its
+//!    `ClientContext`, which that operation takes as base64 whose document is an OBJECT. The
+//!    rows span text that is no base64 at all, base64 whose bytes are no document, base64 of
+//!    each class of document that is not an object, and base64 of objects, padded and unpadded.
 //!
 //! An accepted registration is read back through `GetMaintenanceWindowTask`, and a refused one
 //! leaves the window's tasks exactly as they were, so neither refusal is asserted on its status
@@ -79,6 +85,12 @@ const MISMATCH_MESSAGE: &str = "Task Invocation Parameters must contain an entry
 /// task type whose block it belongs to.
 fn not_json_message(member: &str, task_type: &str) -> String {
     format!("The {member} parameter for {task_type} must be valid JSON.")
+}
+
+/// What a write refusing text that is no base64-encoded JSON document says, naming the member
+/// stated and the task type whose block it belongs to.
+fn not_base64_json_message(member: &str, task_type: &str) -> String {
+    format!("The {member} parameter for {task_type} must be valid base64-encoded JSON.")
 }
 
 /// Create a window at [`REGION`]'s endpoint and answer the id it minted.
@@ -546,4 +558,150 @@ async fn the_mismatched_block_refusal_is_one_fixed_sentence_on_both_writes() {
             "case {member:?}: expected the mismatch refusal to differ from {other:?}"
         );
     }
+}
+
+/// RULE, half 3: the client information a `LAMBDA` task passes its function travels as the
+/// `ClientContext` of the `Invoke` the task dispatches, which is BASE64-ENCODED JSON whose
+/// document is an OBJECT — the members the runtime builds the function's context from — so a
+/// value that is not that is refused 400 `ValidationException` with nothing registered, and one
+/// that is both is stored and read back.
+///
+/// The rows differ along what the rule generalises over: text that is no base64 at all, base64
+/// whose bytes are no document, base64 of each class of JSON document that is NOT an object,
+/// and base64 of objects — padded and unpadded, since the member's own quota (3,583 bytes) is
+/// no multiple of three and a caller sizing a context to it sends a value no padded alphabet
+/// can spell.
+#[tokio::test]
+async fn a_lambda_client_context_is_held_to_being_base64_encoded_json() {
+    let router = router();
+    let case = "the client-context table";
+    let window_id = window(&router, case, "lambda-client-context").await;
+    let task_arn = "arn:aws:lambda:us-west-2:123456789012:function:maintenance";
+    let refusal = not_base64_json_message("ClientContext", "Lambda");
+
+    /// Base64 of `text`, as a client's own encoder writes it.
+    fn encoded(text: &str) -> String {
+        use base64::Engine as _;
+        base64::engine::general_purpose::STANDARD.encode(text)
+    }
+
+    /// The same, with the padding a client sizing its context to the member's own quota
+    /// leaves off.
+    fn unpadded(text: &str) -> String {
+        use base64::Engine as _;
+        base64::engine::general_purpose::STANDARD_NO_PAD.encode(text)
+    }
+
+    // (case, the ClientContext value, whether the registration is admitted)
+    let rows: Vec<(&str, String, bool)> = vec![
+        (
+            "a plain key=value string, which is no base64 at all",
+            "custom=refused".to_string(),
+            false,
+        ),
+        (
+            "a JSON object sent unencoded",
+            json!({"custom": {"stage": "probe"}}).to_string(),
+            false,
+        ),
+        (
+            "base64 whose bytes are prose rather than a document",
+            encoded("not a document"),
+            false,
+        ),
+        (
+            "base64 of a truncated document",
+            encoded("{\"custom\":"),
+            false,
+        ),
+        (
+            "base64 of a document with trailing text after it",
+            encoded("{\"custom\":{}} and more"),
+            false,
+        ),
+        (
+            "base64 of an array, which carries no context members",
+            encoded("[1, 2, 3]"),
+            false,
+        ),
+        (
+            "base64 of a bare literal",
+            encoded("null"),
+            false,
+        ),
+        (
+            "base64 of a number",
+            encoded("7"),
+            false,
+        ),
+        (
+            "base64 of an object, which is what a client sends",
+            encoded(&json!({"custom": {"stage": "probe"}}).to_string()),
+            true,
+        ),
+        (
+            "base64 of an empty object",
+            encoded("{}"),
+            true,
+        ),
+        (
+            "an object whose base64 carries no padding",
+            unpadded(&json!({"env": {"platform": "window"}}).to_string()),
+            true,
+        ),
+    ];
+
+    let mut registered: Vec<String> = Vec::new();
+    for (why, context, admitted) in rows {
+        let parameters = json!({"Lambda": {"ClientContext": context}});
+        let body = register_body(&window_id, "LAMBDA", task_arn, &parameters);
+        if admitted {
+            let window_task_id = register_ok(&router, why, &body).await;
+            assert_eq!(
+                reported_parameters(&router, why, &window_id, &window_task_id).await,
+                parameters,
+                "case {why:?}: expected the read to report the context the register stated"
+            );
+            registered.push(window_task_id);
+        } else {
+            assert_refused(
+                &router,
+                why,
+                "RegisterTaskWithMaintenanceWindow",
+                &body,
+                &refusal,
+            )
+            .await;
+        }
+        // Nothing but the admitted registrations is held by the window, so a refused one wrote
+        // no task at all.
+        let mut expected = registered.clone();
+        expected.sort();
+        assert_eq!(
+            task_ids_of(&router, why, &window_id).await,
+            expected,
+            "case {why:?}: expected the window to hold only the tasks the admitted registers \
+             created"
+        );
+    }
+
+    // The same rule holds for the UPDATE of a task that already carries a context: the
+    // structure both writes are held to is the one structure.
+    let window_task_id = registered
+        .first()
+        .cloned()
+        .expect("a context the register admitted");
+    let unencoded = json!({"Lambda": {"ClientContext": "custom=refused"}});
+    assert_refused(
+        &router,
+        "updating a task's context to one that is not base64",
+        "UpdateMaintenanceWindowTask",
+        &json!({
+            "WindowId": window_id,
+            "WindowTaskId": window_task_id,
+            "TaskInvocationParameters": unencoded,
+        }),
+        &refusal,
+    )
+    .await;
 }

@@ -359,6 +359,20 @@ pub fn rendered_template(
     Ok(message)
 }
 
+/// Whether `template_data` is replacement data a template of this account CAN be rendered
+/// over: the JSON object `TemplateData` documents.
+///
+/// The reading itself is [`rendering_data`]'s, so what a caller is told about its
+/// replacement values before a message is accepted and what the rendering of that message
+/// would do with them cannot disagree — a bulk send reports a destination whose values
+/// are no such object as that destination's own failure
+/// ([`crate::ops::send_bulk_templated_email`]) instead of accepting a message no
+/// rendering could be performed for.
+#[must_use]
+pub fn is_rendering_data(template_data: &str) -> bool {
+    rendering_data(template_data).is_ok()
+}
+
 /// The replacement values `template_data` carries, as the data a rendering reads.
 ///
 /// `TemplateData` "is a JSON object, typically consisting of key-value pairs in which the keys

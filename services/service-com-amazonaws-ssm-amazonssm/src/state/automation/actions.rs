@@ -13,23 +13,27 @@
 //!
 //! # When a parked step runs
 //!
-//! The instant the walk reached it. Running the step was owed to the execution from then on,
-//! whoever calls next, so every operation that reports or signals an automation performs
-//! what is owed before it answers ([`advance_automation_actions`]) — exactly as the walk
-//! itself is materialised before a read reports it, and beside the sibling drive the one
-//! action whose work is another service's needs ([`super::instance_state::drive_due`], which
-//! the same operations call). A client watching what a runbook DOES — the resource a step
-//! writes, the rule its status change reaches — calls nothing of this service at all, so the
-//! in-process clock this store runs performs those owed runs too
-//! ([`crate::state::automation_bus_events::drive_automation_event_clock`]): an execution
-//! progresses whether or not anybody reads it. What ONE pass performs is bounded three ways, so
-//! a request's cost does not grow with what the Region holds: it performs the owed runs of the
-//! execution the request is ABOUT (and of the children a rate-controlled one runs, whose outcome
-//! is that parent's own status), at most [`MAX_ACTIONS_PER_CALL`] of them, and only while it has
+//! The instant the walk reached it, on the service's own CLOCK — not inside whatever request
+//! comes next. Running such a step dispatches a call into this emulator or runs
+//! caller-supplied code, and a report held open for that work would answer its caller in the
+//! span the work takes rather than in the span a read takes, so the runs are performed by the
+//! in-process clock this store runs
+//! ([`crate::state::automation_bus_events::drive_automation_event_clock`]), which wakes often
+//! enough to pick a parked step up as soon as the walk parks at it. Every operation that
+//! reports or signals an automation makes sure such a clock is RUNNING and then answers from
+//! what the clock has already materialised — exactly as the walk itself is materialised before
+//! a read reports it, and beside the sibling drive of the one action whose work is another
+//! service's ([`super::instance_state::drive_due`], which those same operations call because
+//! only a call can learn what that service has reached). A client watching what a runbook DOES
+//! — the resource a step writes, the rule its status change reaches — calls nothing of this
+//! service at all, which is the same reason the clock owns these runs: an execution progresses
+//! whether or not anybody reads it. What ONE pass performs is bounded three ways, so the work
+//! does not grow with what the Region holds: it performs the owed runs of the executions the
+//! pass is ABOUT, at most [`MAX_ACTIONS_PER_CALL`] of them, and only while it has
 //! [`ACTIONS_CALL_CEILING`] left; the rest stay owed for the next pass. One action's own run
 //! is bounded beside those by what is LEFT of the step's own `timeoutSeconds` window
-//! ([`within`]): a step is not run past the window the runbook gave it. A step one call TOOK
-//! is not taken by another until that caller has recorded it or its claim has lapsed
+//! ([`within`]): a step is not run past the window the runbook gave it. A step one pass TOOK is
+//! not taken by another until that pass has recorded it or its claim has lapsed
 //! ([`super::ACTION_CLAIM_LEASE`]), so one step's action runs once.
 //!
 //! A step's own call is dispatched back into this same emulator, so it may reach an operation
@@ -346,19 +350,20 @@ pub enum ActionOutcome {
 /// walk has parked at, in turn, bounded by [`MAX_ACTIONS_PER_CALL`] and
 /// [`ACTIONS_CALL_CEILING`].
 ///
-/// `about` is the execution the REQUEST is about, which narrows what this call performs to
-/// that execution and the children a rate-controlled one runs — so a read of one automation
-/// is not held up performing the runs another automation of the same Region is owed. `None`
-/// is every execution of the Region, which is what a report OF the Region is about.
+/// `about` narrows what this pass performs to one execution and the children a rate-controlled
+/// one runs; `None` is every execution of the Region, which is what the clock's own pass is
+/// about.
 ///
-/// Called by every operation that reports or signals an automation, BEFORE it reads the
-/// store, with no guard held — the lock is taken to claim a step and again to record what
-/// its run came to, and never across the run itself.
+/// Called by the in-process CLOCK ([`crate::state::automation_bus_events`]) rather than by a
+/// request: a report is answered in the span a read takes, never in the span the API call or
+/// the script a step parked at takes. The store's guard is not held across a run — the lock is
+/// taken to claim a step and again to record what its run came to.
 pub async fn advance_automation_actions<Eng: Send + Sync + 'static>(
     engine: &Eng,
     ctx: &::smithy_server_runtime::OperationContext<'_>,
     region: &str,
     about: Option<&str>,
+    clock: Option<u64>,
 ) {
     let Some(state) = crate::state::service_state(engine) else {
         return;
@@ -374,6 +379,17 @@ pub async fn advance_automation_actions<Eng: Send + Sync + 'static>(
             // Everything the clock already owed at `now` is materialised first, because
             // what the walk has reached is what decides whether a step is parked at all.
             store.materialize_due(now);
+            // A run is the one thing this pass spends a span of its own on, so the clock
+            // records a HEARTBEAT before it begins one: a clock that recorded nothing while
+            // it waited for a run would be taken for one that ended, and aborted where it
+            // stands with the step it had taken left claimed and nothing recorded for it
+            // (`crate::state::automation_bus_events`). A pass whose claim another clock has
+            // taken over stands down here instead of performing one more run beside it.
+            if clock
+                .is_some_and(|generation| !store.automation_clock_still_held(generation, now))
+            {
+                return;
+            }
             store.claim_automation_action(region, about, now)
         };
         let Some(claimed) = claimed else {
@@ -400,10 +416,19 @@ pub async fn advance_automation_actions<Eng: Send + Sync + 'static>(
             "an automation step's action was performed"
         );
         let now = SystemTime::now();
-        state
-            .lock()
-            .record_automation_action(&claimed, outcome, now);
-        if parked {
+        let still_held = {
+            let mut store = state.lock();
+            // The run is over, so the heartbeat above is recorded again before the outcome is
+            // taken down: what the run came to is this pass's to record even where another
+            // clock has since taken the claim over.
+            let still_held = clock
+                .is_none_or(|generation| store.automation_clock_still_held(generation, now));
+            store.record_automation_action(&claimed, outcome, now);
+            still_held
+        };
+        // A pass whose claim has moved stops here rather than beginning another run beside the
+        // clock that took it.
+        if parked || !still_held {
             return;
         }
     }

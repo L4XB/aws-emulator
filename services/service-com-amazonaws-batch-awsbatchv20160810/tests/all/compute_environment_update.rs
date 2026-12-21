@@ -54,16 +54,24 @@ fn role_arn(name: &str) -> String {
 
 /// The compute resources a `MANAGED` environment is created with here: the two required
 /// members of `ComputeResource` (`type`, `maxvCpus`) plus the ones the rows patch.
+///
+/// `minvCpus` is left out for the compute type whose capacity the Amazon ECS Managed
+/// Instances provider owns: the member does not apply to it
+/// (`state::inapplicable_compute_resource_detail`), so a create naming it is refused and no
+/// row here is about that rule.
 fn managed_compute_resources(compute_type: &str) -> Value {
-    json!({
+    let mut resources = json!({
         "type": compute_type,
-        "minvCpus": 2,
         "maxvCpus": 16,
         "desiredvCpus": 4,
         "instanceTypes": ["optimal"],
         "subnets": ["subnet-1111"],
         "securityGroupIds": ["sg-1111"],
-    })
+    });
+    if compute_type != state::CR_TYPE_ECS_MANAGED_INSTANCES {
+        resources["minvCpus"] = json!(2);
+    }
+    resources
 }
 
 /// Create the compute environment `name` from `members` (everything but the name);

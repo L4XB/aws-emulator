@@ -85,8 +85,6 @@
 //! * `ThrottlingException` (HTTP 400) — The request was throttled. Try again in a few
 //!   minutes.
 
-use std::collections::HashSet;
-
 #[allow(unused_imports)]
 use super::types::*;
 
@@ -177,11 +175,35 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         };
 
-        // Resolve and bound every filter BEFORE touching the store, exactly as
-        // `ListResolverEndpoints` does: a request carrying more filter terms
-        // than any query needs is refused up front rather than multiplying the
-        // scan the store lock is held for, and a name outside the catalog is
-        // refused rather than silently ignored.
+        // `Filter$Name`'s doc publishes the valid filter keys PER ACTION, and
+        // this listing is not among the actions it names
+        // (`crate::state::listing_defines_no_filter_key`): it selects on no
+        // member, so every key a request states is outside its vocabulary and is
+        // refused — under THIS listing's own service error code and closed with
+        // the trace clause of the request, exactly as an unknown key of a
+        // listing that does define some is. A filter read as one this listing
+        // does not define would otherwise answer a page that does not answer the
+        // query that was asked. Decided BEFORE the store is touched, and before
+        // the bounds below, which are about how much work a filter set asks for.
+        if let Some(filter) = input.filters.iter().flatten().next() {
+            if crate::state::listing_defines_no_filter_key(Self::NAME) {
+                return Err(
+                    ListResolverDnssecConfigsErrorModeled::InvalidParameterException(
+                        crate::state::traced_invalid_filter_name(
+                            crate::state::RSLVR_CODE_DNSSEC_CONFIG_FILTER_KEY,
+                            filter.name.as_deref().unwrap_or_default(),
+                            &trace_root,
+                        ),
+                    )
+                    .into(),
+                );
+            }
+        }
+
+        // The filter set a request may carry is bounded for the same reason
+        // `ListResolverEndpoints` bounds its own: a request carrying more filter
+        // terms than any query needs is refused up front rather than multiplying
+        // the scan the store lock is held for.
         let requested_filters = input.filters.as_ref().map_or(0, Vec::len);
         if requested_filters > crate::state::MAX_FILTERS {
             return Err(
@@ -218,29 +240,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
-        let mut filters: Vec<(crate::state::DnssecConfigFilterKey, HashSet<String>)> = Vec::new();
-        for filter in input.filters.iter().flatten() {
-            let name = filter.name.clone().unwrap_or_default();
-            let Some(key) = crate::state::DnssecConfigFilterKey::parse(&name) else {
-                // Under THIS listing's own service error code, and closed with
-                // the trace clause of the request: the code of an unknown
-                // filter key is the listing's, and the refusals of this slice
-                // carry that clause.
-                return Err(
-                    ListResolverDnssecConfigsErrorModeled::InvalidParameterException(
-                        crate::state::traced_invalid_filter_name(
-                            crate::state::RSLVR_CODE_DNSSEC_CONFIG_FILTER_KEY,
-                            &name,
-                            &trace_root,
-                        ),
-                    )
-                    .into(),
-                );
-            };
-            let values = filter.values.clone().unwrap_or_default();
-            filters.push((key, values.into_iter().collect()));
-        }
-
         // "Lists the configurations for DNSSEC validation that are associated
         // with the current Amazon Web Services account" — and
         // `ResolverDnssecConfigs`' doc bounds what that collection holds: "It
@@ -261,20 +260,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .filter(|record| {
                     record.validation_status_at(now) != crate::state::DNSSEC_STATUS_DISABLED
                 })
-                // Filters combine with AND; one matches when the value the
-                // configuration presents for that member is among its values.
-                .filter(|record| {
-                    filters
-                        .iter()
-                        .all(|(key, values)| record.matches_filter(*key, values, now))
-                })
                 .map(|record| record.to_dnssec_config(now))
                 .collect();
 
-            // The cursor is scoped to this query: the collection it indexes is
-            // the FILTERED one, so a cursor minted under a different `Filters`
-            // (or under none) is not a cursor this query accepts.
-            let scope = crate::state::dnssec_config_list_scope(&filters);
+            // The cursor is scoped to this query, as every listing's is; this
+            // listing selects on no member, so there is one query of the
+            // collection and a cursor another listing minted is not one it
+            // accepts.
+            let scope = crate::state::dnssec_config_list_scope();
             crate::state::paginate(
                 listed,
                 &scope,

@@ -22,10 +22,15 @@
 //! refuses a name on the strength of a ruleset store that does not exist yet.
 //!
 //! The covered table is NOT required to exist for the run to be accepted: this operation
-//! models no `EntityNotFoundException` (unlike `StartDataQualityRulesetEvaluationRun`,
-//! which models one for its rulesets), so a data source the catalog holds nothing for is
-//! recorded and the run FAILS when the clock settles it, carrying the catalog's own miss
+//! models no `EntityNotFoundException` at all, so a data source the catalog holds nothing for
+//! is recorded and the run FAILS when the clock settles it, carrying the catalog's own miss
 //! as its `ErrorString`.
+//!
+//! `DataQualitySecurityConfiguration` names "the security configuration created with the data
+//! quality encryption option", so a start naming a configuration this account holds whose Data
+//! Quality encryption is not on is refused with the operation's modelled
+//! `InvalidInputException` and records no run
+//! ([`crate::state::data_quality_encryption_defect`]).
 //!
 //! ## Shape of an operation
 //!
@@ -217,6 +222,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let now = ::std::time::SystemTime::now();
         let mut store = state.lock();
+
+        // The security configuration this start names is the one the run's results would be
+        // encrypted under — "the security configuration created with the data quality
+        // encryption option" — so a configuration this account holds whose Data Quality
+        // encryption is not on backs no encrypted result and the start is refused with nothing
+        // recorded (see [`crate::state::data_quality_encryption_defect`]).
+        if let Some(message) = crate::state::data_quality_encryption_defect(
+            &store.security_configurations,
+            input.data_quality_security_configuration.as_deref(),
+        ) {
+            return Err(
+                StartDataQualityRuleRecommendationRunErrorModeled::InvalidInputException(
+                    InvalidInputException {
+                        message: Some(message),
+                        from_federation_source: None,
+                    },
+                )
+                .into(),
+            );
+        }
+
         // Everything the clock already owed the stored runs is materialised before they
         // are consulted, so a run the clock has already finished does not count as one in
         // flight and does not hold a ruleset name it never created.

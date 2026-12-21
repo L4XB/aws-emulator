@@ -182,7 +182,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // "Specify either add or delete, but not both": a rule about which members hold
         // together, which the model cannot express, so it is stated here and refused
-        // before anything is looked up or changed.
+        // before anything is looked up or changed. The fault is the COMBINATION rather
+        // than either member on its own, so each half of the rule is refused against the
+        // request itself — the `fieldList` entry the service answers for it names the
+        // empty path (`crate::state::text_search::REQUEST_PATH`).
         // An `add` naming no configuration at all is accepted and changes nothing: the
         // model bounds `MetadataConfigurationAdd$textSearchConfigurations` at `@length`
         // 0..10 — zero is a value it admits — while the delete side is 1..10, so a delete
@@ -194,9 +197,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             (None, Some(delete)) => {
                 Update::Delete(delete.text_search_configurations.unwrap_or_default())
             }
-            _ => {
-                return Err(refusal(crate::state::LookupError::invalid_request(
-                    crate::state::text_search::EXACTLY_ONE_UPDATE,
+            (Some(_), Some(_)) => {
+                return Err(refusal(crate::state::LookupError::invalid(
+                    crate::state::text_search::REQUEST_PATH,
+                    crate::state::text_search::BOTH_UPDATES,
+                )))
+            }
+            (None, None) => {
+                return Err(refusal(crate::state::LookupError::invalid(
+                    crate::state::text_search::REQUEST_PATH,
+                    crate::state::text_search::NO_UPDATE,
                 )))
             }
         };
@@ -234,24 +244,34 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         match update {
-            // Each key named becomes searchable with the analyzer its language selects,
-            // replacing whatever configuration the index carried for that key. "Amazon S3
-            // Vectors begins building the corresponding full-text indexes after the update
-            // is accepted", so each one starts BUILDING and serves queries once its
-            // backfill is due.
+            // Each key named becomes searchable with the analyzer its language selects —
+            // a key the index does not already make searchable, since the rule below
+            // refuses the rest. "Amazon S3 Vectors begins building the corresponding
+            // full-text indexes after the update is accepted", so each one starts
+            // BUILDING and serves queries once its backfill is due.
             Update::Add(configurations) => {
-                let keys: ::std::collections::BTreeSet<&str> = configurations
-                    .iter()
-                    .map(|configuration| configuration.metadata_key.as_str())
-                    .collect();
-                let after = index
-                    .text_search_configurations
-                    .iter()
-                    .filter(|record| !keys.contains(record.metadata_key.as_str()))
-                    .count()
-                    + keys.len();
+                // "Specify no more than one configuration for each metadata key": a key
+                // the index already makes searchable is not re-configurable through
+                // `add`, and one request cannot name the same key twice either. The whole
+                // request is refused and the stored configurations are left exactly as
+                // they were — no analyzer is rebuilt and no key flips back to BUILDING.
+                // Checked BEFORE the bound below and before any mutation, so the count
+                // that bound is taken on is one configuration per key named.
+                if crate::state::text_search::duplicates_a_key(
+                    &index.text_search_configurations,
+                    configurations
+                        .iter()
+                        .map(|configuration| configuration.metadata_key.as_str()),
+                ) {
+                    return Err(refusal(crate::state::LookupError::invalid(
+                        crate::state::text_search::ADD_CONFIGURATIONS_PATH,
+                        crate::state::text_search::CONFIGURATION_ALREADY_EXISTS,
+                    )));
+                }
+                let after = index.text_search_configurations.len() + configurations.len();
                 if after > crate::state::text_search::MAX_TEXT_SEARCH_CONFIGURATIONS {
-                    return Err(refusal(crate::state::LookupError::invalid_request(
+                    return Err(refusal(crate::state::LookupError::invalid(
+                        crate::state::text_search::ADD_CONFIGURATIONS_PATH,
                         crate::state::text_search::too_many_configurations(),
                     )));
                 }
@@ -264,10 +284,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 }
             }
             // Each key named stops being searchable. A key the index does not make
-            // searchable is already in the state the request asks for, so the delete
-            // succeeds without reporting it — the S3 family answers a delete of what is
-            // not there as success.
+            // searchable carries no configuration to delete, so the whole request is
+            // refused and nothing is removed — an update is not a desired-state apply on
+            // this side either.
             Update::Delete(keys) => {
+                if crate::state::text_search::missing_a_key(
+                    &index.text_search_configurations,
+                    keys.iter().map(|key| key.metadata_key.as_str()),
+                ) {
+                    return Err(refusal(crate::state::LookupError::invalid(
+                        crate::state::text_search::DELETE_CONFIGURATIONS_PATH,
+                        crate::state::text_search::CONFIGURATION_DOES_NOT_EXIST,
+                    )));
+                }
                 for key in keys {
                     crate::state::text_search::remove(
                         &mut index.text_search_configurations,

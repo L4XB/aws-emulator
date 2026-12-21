@@ -22,9 +22,19 @@
 //! languages take: an explicit `forbid` that holds denies the call whatever permits it, a
 //! call no `permit` applies to is denied by default, and only a call some `permit` applies
 //! to and no `forbid` denies is allowed. A statement's scope says what it decides about —
-//! the ACTION is the tool as the gateway publishes it (`<targetName>___<toolName>`) and the
-//! RESOURCE is the gateway itself — and its `when guardrails` block, where it carries one,
-//! says what the content of the call has to be for it to hold.
+//! the PRINCIPAL is the IAM identity the call was signed by, named by its ARN, the ACTION is
+//! the tool as the gateway publishes it (`<targetName>___<toolName>`) and the RESOURCE is the
+//! gateway itself — and its `when guardrails` block, where it carries one, says what the
+//! content of the call has to be for it to hold.
+//!
+//! The identity a call presents is the one its credential speaks for: for a call signed by an
+//! assumed-role session, the ROLE it was assumed from — named either as IAM holds the role or as
+//! the assumed-role ARN the sessions of it extend — and not the session, which is the credential
+//! the call was made with rather than the identity behind it. So a statement naming that role
+//! covers every session of it, whatever session name it was opened under, while one naming a
+//! single session names an identity no call presents and therefore covers none. A statement
+//! whose principal position covers nothing is a statement that does not apply to the call, so a
+//! caller a `permit` does not name falls to the default deny.
 //!
 //! A `suppressOutput` statement decides the OTHER half: it is evaluated once the tool has
 //! run, over the output it produced, and a statement that holds withholds that output from
@@ -92,6 +102,13 @@ const ACTION_ENTITY_TYPE: &str = "AgentCore::Action::";
 /// ([`crate::state::POLICY_RESOURCE_ENTITY_TYPE`]).
 const RESOURCE_ENTITY_TYPE: &str = "AgentCore::Gateway::";
 
+/// The entity type a statement's PRINCIPAL position names an IAM identity by, which is the
+/// type a position restricted to the identity type as a whole names.
+///
+/// An identity is named by its ARN inside it, which is the value a position constrained to one
+/// identity is decided on ([`named_identity`]).
+const PRINCIPAL_ENTITY_TYPE: &str = "AgentCore::IamEntity";
+
 /// The longest statement text this reader reads: the model's own ceiling on one
 /// (`Statement` is 1..10000 characters, `smithy_query query=shape shape=Statement`), in
 /// bytes, so a text past what the model admits is never walked.
@@ -152,12 +169,16 @@ pub(super) fn attached(
     })
 }
 
-/// The call a gateway's policy engine decides: the tool as the gateway publishes it and the
-/// arguments the call carries.
+/// The call a gateway's policy engine decides: the tool as the gateway publishes it, who is
+/// calling it, and the arguments the call carries.
 #[derive(Debug)]
 pub(super) struct CalledTool<'c> {
     /// `<targetName>___<toolName>`, which is what a statement's action position names.
     pub(super) name: &'c str,
+    /// The IAM identity whose credential signed the call, as this service resolves a caller
+    /// everywhere else ([`crate::service::authorization::request_principal`]), which is what a
+    /// statement's principal position is decided against.
+    pub(super) principal: &'c str,
     /// The call's own `arguments` object, which a screened data path resolves against.
     pub(super) arguments: Value,
 }
@@ -165,9 +186,10 @@ pub(super) struct CalledTool<'c> {
 impl<'c> CalledTool<'c> {
     /// The call a `tools/call`'s `params` makes: the tool it names and the arguments it
     /// carries, read exactly as the dispatch reads them, so the decision is taken about the
-    /// call that would be served.
-    pub(super) fn of(params: Option<&'c Value>) -> Self {
+    /// call that would be served, as made by `principal`.
+    pub(super) fn of(params: Option<&'c Value>, principal: &'c str) -> Self {
         Self {
+            principal,
             name: params
                 .and_then(|params| params.get("name"))
                 .and_then(Value::as_str)
@@ -212,7 +234,7 @@ impl AttachedPolicyEngine {
             .statements
             .iter()
             .filter(|statement| statement.decides_the_call())
-            .filter(|statement| statement.applies_to(gateway_arn, called.name))
+            .filter(|statement| statement.applies_to(gateway_arn, called))
         {
             match statement.holds(&called.arguments, None) {
                 Held::Yes if statement.effect == Effect::Forbid => {
@@ -257,7 +279,7 @@ impl AttachedPolicyEngine {
             .statements
             .iter()
             .filter(|statement| statement.effect == Effect::SuppressOutput)
-            .filter(|statement| statement.applies_to(gateway_arn, called.name))
+            .filter(|statement| statement.applies_to(gateway_arn, called))
         {
             match statement.holds(&called.arguments, Some(produced)) {
                 Held::Yes | Held::MissingField(_) | Held::Unevaluated => {
@@ -276,6 +298,9 @@ struct Statement {
     /// The policy the statement came from, which a denial it decides names.
     policy_id: String,
     effect: Effect,
+    /// The IAM identity the statement's principal position names, by ARN, or `None` where that
+    /// position constrains nothing.
+    principal: Option<String>,
     /// The tool the statement's action position names, or `None` where that position
     /// constrains nothing.
     action: Option<String>,
@@ -362,21 +387,36 @@ impl Statement {
 
     /// One statement off a PARSED Cedar policy, or `None` for one this surface cannot
     /// decide: a condition over entity attributes it resolves no entities for, a principal
-    /// position it cannot resolve, or a scope naming an entity of another type.
+    /// position naming an entity it resolves no identity for, or a scope naming an entity of
+    /// another type.
     fn of_cedar(policy_id: &str, policy: &::cedar_policy::Policy) -> Option<Self> {
-        let conditional = policy.to_json().is_ok_and(|rendered| {
-            rendered["conditions"]
-                .as_array()
-                .is_some_and(|conditions| !conditions.is_empty())
-        });
-        if conditional
-            || !matches!(
-                policy.principal_constraint(),
-                ::cedar_policy::PrincipalConstraint::Any
-            )
-        {
+        // A rendering this reader could not obtain says nothing about whether the statement
+        // carries a condition, so it is a statement it cannot read rather than one with no
+        // condition.
+        let Ok(rendered) = policy.to_json() else {
+            return None;
+        };
+        let conditional = rendered["conditions"]
+            .as_array()
+            .is_some_and(|conditions| !conditions.is_empty());
+        if conditional {
             return None;
         }
+        let principal = match policy.principal_constraint() {
+            ::cedar_policy::PrincipalConstraint::Any => None,
+            // `==` names the identity itself and `in` names one it belongs to; either way the
+            // position is decided on the identity the reference names.
+            ::cedar_policy::PrincipalConstraint::Eq(named)
+            | ::cedar_policy::PrincipalConstraint::In(named) => Some(identity_named_by(&named)?),
+            // A position restricted to the identity TYPE covers every identity of it, which is
+            // every caller this surface resolves one for.
+            ::cedar_policy::PrincipalConstraint::Is(entity_type)
+                if entity_type.to_string() == PRINCIPAL_ENTITY_TYPE =>
+            {
+                None
+            }
+            _ => return None,
+        };
         let action = match policy.action_constraint() {
             ::cedar_policy::ActionConstraint::Any => None,
             ::cedar_policy::ActionConstraint::Eq(action) => {
@@ -387,8 +427,12 @@ impl Statement {
         let resource = match policy.resource_constraint() {
             // A position restricted to the gateway TYPE covers every gateway of it, which
             // is the constraint this plane's own write guard requires
-            // (`crate::state::policy_definition_defect`).
-            ::cedar_policy::ResourceConstraint::Any | ::cedar_policy::ResourceConstraint::Is(_) => {
+            // (`crate::state::policy_definition_defect`); one restricted to any OTHER type
+            // names no gateway, so it is a position this reader cannot decide.
+            ::cedar_policy::ResourceConstraint::Any => None,
+            ::cedar_policy::ResourceConstraint::Is(entity_type)
+                if entity_type.to_string() == RESOURCE_ENTITY_TYPE.trim_end_matches("::") =>
+            {
                 None
             }
             ::cedar_policy::ResourceConstraint::Eq(resource) => {
@@ -402,6 +446,7 @@ impl Statement {
                 ::cedar_policy::Effect::Permit => Effect::Permit,
                 ::cedar_policy::Effect::Forbid => Effect::Forbid,
             },
+            principal,
             action,
             resource,
             condition: None,
@@ -415,6 +460,7 @@ impl Statement {
         Self {
             policy_id: policy_id.to_string(),
             effect: Effect::Forbid,
+            principal: None,
             action: None,
             resource: None,
             condition: None,
@@ -463,11 +509,13 @@ impl Statement {
         let Some((scope, tail)) = split_at_close(rest, '(', ')') else {
             return unreadable;
         };
+        let mut principal = None;
         let mut action = None;
         let mut resource = None;
         for position in split_top_level(&scope, ',') {
             match read_position(position.trim()) {
                 Some(Position::Unconstrained) => {}
+                Some(Position::Principal(named)) => principal = Some(named),
                 Some(Position::Action(named)) => action = Some(named),
                 Some(Position::Resource(named)) => resource = Some(named),
                 None => return unreadable,
@@ -485,6 +533,7 @@ impl Statement {
         Self {
             policy_id: policy_id.to_string(),
             effect,
+            principal,
             action,
             resource,
             condition,
@@ -498,19 +547,20 @@ impl Statement {
         matches!(self.effect, Effect::Permit | Effect::Forbid)
     }
 
-    /// Whether this statement's scope covers a call of `tool` on the gateway `gateway_arn`.
+    /// Whether this statement's scope covers `called` on the gateway `gateway_arn`.
     ///
     /// A position the statement leaves unconstrained covers every value there is, which is
-    /// what a bare `action` or `resource` means in both languages; a statement this reader
-    /// could not read covers the call, so that what it might have decided is never passed
-    /// over.
-    fn applies_to(&self, gateway_arn: &str, tool: &str) -> bool {
+    /// what a bare `principal`, `action` or `resource` means in both languages; a statement
+    /// this reader could not read covers the call, so that what it might have decided is never
+    /// passed over.
+    fn applies_to(&self, gateway_arn: &str, called: &CalledTool<'_>) -> bool {
         if self.unreadable {
             return true;
         }
-        self.action
+        self.principal
             .as_ref()
-            .is_none_or(|named| named == tool)
+            .is_none_or(|named| principal_covers(named, called.principal))
+            && self.action.as_ref().is_none_or(|named| named == called.name)
             && self
                 .resource
                 .as_ref()
@@ -533,21 +583,25 @@ impl Statement {
 /// What one position of a statement's scope constrains.
 enum Position {
     Unconstrained,
+    Principal(String),
     Action(String),
     Resource(String),
 }
 
 /// What `position` of a scope constrains, or `None` for a constraint this reader cannot
-/// read — a principal it cannot resolve, a set it cannot enumerate.
+/// read — an entity it resolves no identity for, a set it cannot enumerate.
 fn read_position(position: &str) -> Option<Position> {
     let (variable, constraint) = match position.find(char::is_whitespace) {
         Some(at) => (&position[..at], position[at..].trim()),
         None => (position, ""),
     };
     match variable {
-        // A principal position constrains WHO calls, which this surface resolves no entity
-        // for: a statement that constrains it cannot be decided here.
-        "principal" => constraint.is_empty().then_some(Position::Unconstrained),
+        // A principal position constrains WHO calls, which is the identity the call was
+        // signed by.
+        "principal" => read_principal_constraint(constraint).map(|named| match named {
+            Some(named) => Position::Principal(named),
+            None => Position::Unconstrained,
+        }),
         "action" => read_constraint(constraint, ACTION_ENTITY_TYPE).map(|named| match named {
             Some(named) => Position::Action(named),
             None => Position::Unconstrained,
@@ -579,6 +633,124 @@ fn read_constraint(constraint: &str, entity_type: &str) -> Option<Option<String>
     let named = constraint.strip_prefix("==")?.trim();
     let identifier = named.strip_prefix(entity_type)?.trim();
     Some(Some(unquote(identifier)?.to_string()))
+}
+
+/// The IAM identity one PRINCIPAL position names: `Some(Some(arn))` for a position
+/// constrained to one identity, `Some(None)` for one constrained to nothing or to the identity
+/// type as a whole, and `None` for a constraint this reader cannot read.
+fn read_principal_constraint(constraint: &str) -> Option<Option<String>> {
+    if constraint.is_empty() {
+        return Some(None);
+    }
+    // `is <Type>` restricts the position to a type rather than to one entity of it, which
+    // covers every identity of that type.
+    if let Some(named) = constraint.strip_prefix("is ") {
+        return named
+            .trim()
+            .trim_end_matches("::")
+            .eq(PRINCIPAL_ENTITY_TYPE)
+            .then_some(None);
+    }
+    // `==` names the identity itself and `in` names one it belongs to; either way the position
+    // is decided on the identity the reference names.
+    let named = constraint
+        .strip_prefix("==")
+        .or_else(|| constraint.strip_prefix("in "))?;
+    Some(Some(named_identity(named.trim())?.to_string()))
+}
+
+/// The IAM identity the entity reference `reference` of a principal position names: the ARN
+/// inside `<PRINCIPAL_ENTITY_TYPE>::"<arn>"`, kept only where it is one that names an identity.
+///
+/// The entity TYPE is required, exactly as the action and resource positions require theirs
+/// ([`read_constraint`]): a reference of another type names no IAM identity, so the statement
+/// stays unreadable and denies the call rather than being decided on a reference this surface
+/// resolves nothing for. The ARN is read off the FIRST `::"` after it, because an identity ARN
+/// carries `::` of its own inside the quotes.
+fn named_identity(reference: &str) -> Option<&str> {
+    let typed = reference.trim().strip_prefix(PRINCIPAL_ENTITY_TYPE)?;
+    let (empty, quoted) = typed.split_once("::\"")?;
+    empty.is_empty().then_some(())?;
+    let named = quoted.trim_end().strip_suffix('"')?;
+    names_an_identity(named).then_some(named)
+}
+
+/// The IAM identity the entity `uid` of a parsed CEDAR principal position names, read off the
+/// parsed type and id rather than off the rendered reference.
+fn identity_named_by(uid: &::cedar_policy::EntityUid) -> Option<String> {
+    if uid.type_name().to_string() != PRINCIPAL_ENTITY_TYPE {
+        return None;
+    }
+    let named = <::cedar_policy::EntityId as AsRef<str>>::as_ref(uid.id());
+    names_an_identity(named).then(|| named.to_string())
+}
+
+/// Whether `named` is an ARN that names an IAM identity at all: a role or a user of this
+/// account, or a session assumed from one of its roles. Read through the tree's own readings of
+/// each form, so a statement is read exactly where it names an identity — whether or not that
+/// identity is one a call ever presents ([`principal_covers`]).
+fn names_an_identity(named: &str) -> bool {
+    named_role(named).is_some()
+        || ::service_common::iam_role::user_name(named).is_some()
+        || ::service_common::iam_role::assumed_role_session_role_name(named).is_some()
+}
+
+/// The ROLE `named` names, where it names a role rather than one session of one: IAM's own
+/// `arn:<partition>:iam::<account>:role<path><name>`, and the
+/// `arn:<partition>:sts::<account>:assumed-role/<role name>` that every session ARN of that
+/// role extends with its own session name.
+///
+/// Both name the same role: one as IAM holds it, the other in the namespace the sessions of it
+/// are named in — which is the form a statement about a role, whichever session it is acting
+/// under, is written in.
+fn named_role(named: &str) -> Option<&str> {
+    ::service_common::iam_role::role_name(named).or_else(|| assumed_role_without_a_session(named))
+}
+
+/// The role name the STS assumed-role ARN `named` carries, when it names the role and NO
+/// session of it (`arn:<partition>:sts::<account>:assumed-role/<role name>`).
+///
+/// Read under the conditions the session form is read under
+/// ([`::service_common::iam_role::assumed_role_session_role_name`]): an STS identity ARN is
+/// partition-global, and one naming another account names no identity of this one. A value
+/// carrying a further segment is a SESSION of the role rather than the role itself, which that
+/// reading answers for, so the two never answer for the same value.
+fn assumed_role_without_a_session(named: &str) -> Option<&str> {
+    let arn = ::service_common::arn::parse_of(named, "sts")?;
+    if !arn.region.is_empty() {
+        return None;
+    }
+    if !arn.account.is_empty() && arn.account != ::emulator_server::emulator_account_id() {
+        return None;
+    }
+    let role = arn
+        .resource
+        .strip_prefix(ASSUMED_ROLE_RESOURCE)?
+        .strip_prefix('/')?;
+    (!role.is_empty() && !role.contains('/')).then_some(role)
+}
+
+/// The resource type an STS assumed-role ARN carries, which the role name follows.
+const ASSUMED_ROLE_RESOURCE: &str = "assumed-role";
+
+/// Whether a principal position naming the identity `named` covers a call signed by
+/// `principal`.
+///
+/// A role is never acted as directly: a caller that assumed one signs as a SESSION of it
+/// (`arn:<partition>:sts::<account>:assumed-role/<role name>/<session name>`), and the identity
+/// such a call speaks for is the ROLE — so the identity a statement has to name for it to cover
+/// the call is that role, in either of the two forms one role is named by ([`named_role`]),
+/// whatever session name the caller's own session was opened under. A statement naming one
+/// SESSION names an identity no call presents, so it covers none: the session is the credential
+/// the call was made with, not the identity it speaks for.
+///
+/// Every other caller presents its own identity, so a statement covers its calls exactly where
+/// it names it.
+fn principal_covers(named: &str, principal: &str) -> bool {
+    match ::service_common::iam_role::assumed_role_session_role_name(principal) {
+        Some(role) => named_role(named).is_some_and(|named_role| named_role == role),
+        None => named == principal,
+    }
 }
 
 /// The guardrails block `tail` carries, or `None` for a condition this reader cannot read.
@@ -967,6 +1139,17 @@ mod tests {
     /// The tool a statement of these tests names.
     const TOOL: &str = "target___postNote";
 
+    /// The identity a call of these tests is signed by: a session of [`CALLER_ROLE`].
+    const CALLER: &str =
+        "arn:aws:sts::000000000000:assumed-role/probe-caller/first-session";
+
+    /// The role [`CALLER`] is a session of, as IAM holds it.
+    const CALLER_ROLE: &str = "arn:aws:iam::000000000000:role/probe-caller";
+
+    /// The same role in the namespace its SESSIONS are named in: the assumed-role ARN every
+    /// session ARN of it extends with its own session name.
+    const CALLER_ASSUMED_ROLE: &str = "arn:aws:sts::000000000000:assumed-role/probe-caller";
+
     /// One engine in `ENFORCE` mode carrying `policies`.
     fn engine(policies: &[(&str, &str)]) -> AttachedPolicyEngine {
         AttachedPolicyEngine {
@@ -978,10 +1161,11 @@ mod tests {
         }
     }
 
-    /// A call of [`TOOL`] carrying `arguments`.
+    /// A call of [`TOOL`] carrying `arguments`, made by [`CALLER`].
     fn call(arguments: Value) -> CalledTool<'static> {
         CalledTool {
             name: TOOL,
+            principal: CALLER,
             arguments,
         }
     }
@@ -1254,6 +1438,7 @@ mod tests {
         for (case, gateway, tool, allowed) in rows {
             let called = CalledTool {
                 name: tool,
+                principal: CALLER,
                 arguments: json!({}),
             };
             let actual = in_force.refuses_call(gateway, &called);
@@ -1262,6 +1447,204 @@ mod tests {
                 allowed,
                 "case {case:?}: expected allowed={allowed}, got {actual:?}"
             );
+        }
+    }
+
+    /// One engine in `ENFORCE` mode carrying `text` as its only policy, read in `language`.
+    fn engine_of(language: &str, text: &str) -> AttachedPolicyEngine {
+        AttachedPolicyEngine {
+            enforced: true,
+            statements: if language == "cedar" {
+                Statement::read_cedar("iam-1515151515", text)
+            } else {
+                Statement::read_all("iam-1515151515", text)
+            },
+        }
+    }
+
+    /// A statement decides only the calls the IAM identity its principal position NAMES makes,
+    /// and the identity a call signed by an assumed-role session presents is the ROLE: a
+    /// statement naming that role, in either form one role is named by, covers every session of
+    /// it whatever session name it was opened under, while one naming a single SESSION names an
+    /// identity no call presents and covers none. A caller no statement covers falls to the
+    /// default deny.
+    #[test]
+    fn a_statement_decides_only_the_calls_of_the_principal_it_names() {
+        // (case, the identity the statement names, the identity the call is signed by, whether
+        // the call is allowed)
+        let rows: [(&str, &str, &str, bool); 14] = [
+            (
+                "the very session the statement names, which is the credential and not the \
+                 identity behind it",
+                CALLER,
+                CALLER,
+                false,
+            ),
+            (
+                "another session of the same role",
+                CALLER,
+                "arn:aws:sts::000000000000:assumed-role/probe-caller/second-session",
+                false,
+            ),
+            (
+                "a session of another role",
+                CALLER,
+                "arn:aws:sts::000000000000:assumed-role/other-caller/first-session",
+                false,
+            ),
+            (
+                "a session of the role the statement names",
+                CALLER_ROLE,
+                CALLER,
+                true,
+            ),
+            (
+                "the same role under another session name",
+                CALLER_ROLE,
+                "arn:aws:sts::000000000000:assumed-role/probe-caller/third-session",
+                true,
+            ),
+            (
+                "the same role under a session name carrying a separator",
+                CALLER_ROLE,
+                "arn:aws:sts::000000000000:assumed-role/probe-caller/team/fourth",
+                true,
+            ),
+            (
+                "a session of a role the statement does not name",
+                CALLER_ROLE,
+                "arn:aws:sts::000000000000:assumed-role/other-caller/first-session",
+                false,
+            ),
+            (
+                "the role as IAM holds it under a path",
+                "arn:aws:iam::000000000000:role/service-role/probe-caller",
+                CALLER,
+                true,
+            ),
+            (
+                "the user the statement names",
+                "arn:aws:iam::000000000000:user/probe",
+                "arn:aws:iam::000000000000:user/probe",
+                true,
+            ),
+            (
+                "a user beside the session that called",
+                "arn:aws:iam::000000000000:user/probe",
+                CALLER,
+                false,
+            ),
+            (
+                "a session of the role the statement names as an assumed role",
+                CALLER_ASSUMED_ROLE,
+                CALLER,
+                true,
+            ),
+            (
+                "another session of that same assumed role",
+                CALLER_ASSUMED_ROLE,
+                "arn:aws:sts::000000000000:assumed-role/probe-caller/fifth-session",
+                true,
+            ),
+            (
+                "a session of an assumed role the statement does not name",
+                CALLER_ASSUMED_ROLE,
+                "arn:aws:sts::000000000000:assumed-role/other-caller/first-session",
+                false,
+            ),
+            (
+                "a session whose role name merely starts with the one named",
+                CALLER_ASSUMED_ROLE,
+                "arn:aws:sts::000000000000:assumed-role/probe-caller-two/first-session",
+                false,
+            ),
+        ];
+
+        for (case, named, principal, allowed) in rows {
+            let text = format!(
+                "permit (principal == AgentCore::IamEntity::\"{named}\", action == \
+                 AgentCore::Action::\"{TOOL}\", resource == AgentCore::Gateway::\"{GATEWAY}\");"
+            );
+            for language in ["dogwood", "cedar"] {
+                let called = CalledTool {
+                    name: TOOL,
+                    principal,
+                    arguments: json!({}),
+                };
+                let actual = engine_of(language, &text).refuses_call(GATEWAY, &called);
+                let expected = (!allowed).then(|| NO_POLICY_APPLIES.to_string());
+                assert_eq!(
+                    actual, expected,
+                    "case {case:?} ({language}): expected {expected:?}, got {actual:?}"
+                );
+            }
+        }
+    }
+
+    /// A principal position restricted to the identity TYPE covers every caller, and one
+    /// naming an entity this surface resolves no identity for cannot be decided at all, so the
+    /// call under it is denied rather than served on an evaluation nothing performed.
+    #[test]
+    fn a_principal_position_that_resolves_no_identity_denies_the_call() {
+        // (case, the principal position the permit carries, whether the call is allowed)
+        let rows: [(&str, String, bool); 7] = [
+            (
+                "restricted to the identity type",
+                format!("principal is {PRINCIPAL_ENTITY_TYPE}"),
+                true,
+            ),
+            (
+                "the role the caller is a session of, by membership",
+                format!("principal in AgentCore::IamEntity::\"{CALLER_ROLE}\""),
+                true,
+            ),
+            (
+                "the assumed role the caller is a session of, by membership",
+                format!("principal in AgentCore::IamEntity::\"{CALLER_ASSUMED_ROLE}\""),
+                true,
+            ),
+            (
+                "an entity named by no ARN at all",
+                "principal == AgentCore::IamEntity::\"probe-caller\"".to_string(),
+                false,
+            ),
+            (
+                "a group, which no request speaks for",
+                "principal == AgentCore::IamEntity::\"arn:aws:iam::000000000000:group/probes\""
+                    .to_string(),
+                false,
+            ),
+            (
+                "a role of another account",
+                "principal == AgentCore::IamEntity::\"arn:aws:iam::123456789012:role/probe-caller\""
+                    .to_string(),
+                false,
+            ),
+            (
+                "the caller's own role under an entity type that names no identity",
+                format!("principal == AgentCore::Gateway::\"{CALLER_ROLE}\""),
+                false,
+            ),
+        ];
+
+        for (case, position, allowed) in rows {
+            let text = format!(
+                "permit ({position}, action == AgentCore::Action::\"{TOOL}\", resource == \
+                 AgentCore::Gateway::\"{GATEWAY}\");"
+            );
+            for language in ["dogwood", "cedar"] {
+                let called = CalledTool {
+                    name: TOOL,
+                    principal: CALLER,
+                    arguments: json!({}),
+                };
+                let actual = engine_of(language, &text).refuses_call(GATEWAY, &called);
+                assert_eq!(
+                    actual.is_none(),
+                    allowed,
+                    "case {case:?} ({language}): expected allowed={allowed}, got {actual:?}"
+                );
+            }
         }
     }
 

@@ -18,7 +18,7 @@
 //!
 //! The rows span WHERE in the address the one-character edit lands (the name's last
 //! character, its first, an interior character's case, an interior separator, a character
-//! dropped, a character appended, and a digit of the owner account id), WHICH operation
+//! dropped and a character appended), WHICH operation
 //! resolves the address (reads, a write, a receive and the delete that would destroy the
 //! live queue if resolution were loose) and WHICH of this API's two wire surfaces the
 //! request arrived on, each with its own fixed sentence. The live queue answering before
@@ -115,10 +115,15 @@ fn edited_names() -> Vec<(&'static str, String)> {
 }
 
 /// Every address one character away from the live queue's url, as `(case, url, probed)`:
-/// the name edits above, and the one edit that lands in the owner account id instead.
-/// `probed` is the value the caller supplied that the refusal may not report back.
+/// the name edits above. `probed` is the value the caller supplied that the refusal may not
+/// report back.
+///
+/// An edit landing in the OWNER ACCOUNT id is deliberately not among them: this endpoint
+/// answers for one account's addresses, so such an edit makes the value no address it serves
+/// at all rather than one naming an absent queue, and that class belongs to the addressing
+/// suite (`tests/all/queue_url_endpoint_form.rs`).
 fn near_miss_urls() -> Vec<(String, String, String)> {
-    let mut rows: Vec<(String, String, String)> = edited_names()
+    edited_names()
         .into_iter()
         .map(|(case, name)| {
             (
@@ -127,14 +132,7 @@ fn near_miss_urls() -> Vec<(String, String, String)> {
                 name,
             )
         })
-        .collect();
-    let neighbour = neighbouring_account();
-    rows.push((
-        "a url with one digit of the owner account id replaced".to_string(),
-        format!("https://{HOST}/{neighbour}/{LIVE_QUEUE_NAME}"),
-        neighbour,
-    ));
-    rows
+        .collect()
 }
 
 /// The operations each address is driven through on the JSON surface: two reads, a write,

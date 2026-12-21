@@ -5,8 +5,10 @@
 //! [`crate::state`], leaves every member it omits unchanged, and answers from the record
 //! it just wrote. A `SourceParameters`/`EnrichmentParameters`/`TargetParameters` object the
 //! request NAMES replaces the stored one of that member in full, so a field it omits returns
-//! to its system default, and a value sent EMPTY — an `InputTemplate` that is the empty
-//! string, `FilterCriteria` carrying no pattern — clears the member rather than being stored.
+//! to its system default — except the `BatchSize` a source is polled with, which stays in
+//! force until a request states another — and a value sent EMPTY — an `InputTemplate` that is
+//! the empty string, `FilterCriteria` carrying no pattern — clears the member rather than
+//! being stored.
 //! An unknown name is `NotFoundException` (404); a pipe already
 //! mid-transition is `ConflictException` (409); `SourceParameters` the pipe's source
 //! cannot have, and a configuration the resources it names cannot hold (a `Target` naming a
@@ -494,6 +496,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// id — and they too are carried over from the stored object of the same source type, because
 /// no request can restate them; an update that has no stored object to carry them from is
 /// REFUSED, because the source cannot hold the parameters as sent.
+///
+/// `BatchSize` is carried over as well. It is not a field of the object the request restates
+/// but the size the pipe POLLS its source with, which this service already reports as the
+/// value in force rather than as what one request happened to state
+/// ([`crate::state::SourceTypeMember::report_effective_batch_size`]): once a pipe has been
+/// configured with one, that size stays in force until a request states another, and the
+/// system default applies only to a pipe that was never configured with any.
 fn updated_source_parameters(
     update: &UpdatePipeSourceParameters,
     stored: Option<&PipeSourceParameters>,
@@ -518,7 +527,7 @@ fn updated_source_parameters(
         let old = stored_kinesis(stored)
             .ok_or_else(|| invalid_source_parameter("KinesisStreamParameters", source_type))?;
         merged.kinesis_stream_parameters = Some(PipeSourceKinesisStreamParameters {
-            batch_size: new.batch_size,
+            batch_size: new.batch_size.or(old.batch_size),
             dead_letter_config: new.dead_letter_config.clone(),
             on_partial_batch_item_failure: new.on_partial_batch_item_failure.clone(),
             maximum_batching_window_in_seconds: new.maximum_batching_window_in_seconds,
@@ -533,7 +542,7 @@ fn updated_source_parameters(
         let old = stored_dynamo_db(stored)
             .ok_or_else(|| invalid_source_parameter("DynamoDBStreamParameters", source_type))?;
         merged.dynamo_db_stream_parameters = Some(PipeSourceDynamoDBStreamParameters {
-            batch_size: new.batch_size,
+            batch_size: new.batch_size.or(old.batch_size),
             dead_letter_config: new.dead_letter_config.clone(),
             on_partial_batch_item_failure: new.on_partial_batch_item_failure.clone(),
             maximum_batching_window_in_seconds: new.maximum_batching_window_in_seconds,
@@ -545,11 +554,12 @@ fn updated_source_parameters(
     }
     if let Some(new) = update.sqs_queue_parameters.as_ref() {
         // `SqsQueueParameters` is the one branch whose read shape has no member the update
-        // shape lacks, so it carries nothing over at all — and a queue source has a legal
-        // configuration with none of its members, so an update is free to install the object
-        // where the pipe holds none.
+        // shape lacks, so the batch size in force is all it carries over — and a queue source
+        // has a legal configuration with none of its members, so an update is free to install
+        // the object where the pipe holds none.
+        let old = stored_sqs(stored);
         merged.sqs_queue_parameters = Some(PipeSourceSqsQueueParameters {
-            batch_size: new.batch_size,
+            batch_size: new.batch_size.or(old.and_then(|old| old.batch_size)),
             maximum_batching_window_in_seconds: new.maximum_batching_window_in_seconds,
         });
     }
@@ -561,7 +571,7 @@ fn updated_source_parameters(
             // carries this object carries the credentials the broker is read under.
             credentials: new.credentials.clone(),
             queue_name: old.queue_name.clone(),
-            batch_size: new.batch_size,
+            batch_size: new.batch_size.or(old.batch_size),
             maximum_batching_window_in_seconds: new.maximum_batching_window_in_seconds,
         });
     }
@@ -572,7 +582,7 @@ fn updated_source_parameters(
             credentials: new.credentials.clone(),
             queue_name: old.queue_name.clone(),
             virtual_host: old.virtual_host.clone(),
-            batch_size: new.batch_size,
+            batch_size: new.batch_size.or(old.batch_size),
             maximum_batching_window_in_seconds: new.maximum_batching_window_in_seconds,
         });
     }
@@ -584,7 +594,7 @@ fn updated_source_parameters(
             Some(PipeSourceManagedStreamingKafkaParameters {
                 topic_name: old.topic_name.clone(),
                 starting_position: old.starting_position.clone(),
-                batch_size: new.batch_size,
+                batch_size: new.batch_size.or(old.batch_size),
                 maximum_batching_window_in_seconds: new.maximum_batching_window_in_seconds,
                 consumer_group_id: old.consumer_group_id.clone(),
                 credentials: new.credentials.clone(),
@@ -597,7 +607,7 @@ fn updated_source_parameters(
             topic_name: old.topic_name.clone(),
             starting_position: old.starting_position.clone(),
             additional_bootstrap_servers: old.additional_bootstrap_servers.clone(),
-            batch_size: new.batch_size,
+            batch_size: new.batch_size.or(old.batch_size),
             maximum_batching_window_in_seconds: new.maximum_batching_window_in_seconds,
             consumer_group_id: old.consumer_group_id.clone(),
             credentials: new.credentials.clone(),
@@ -662,6 +672,10 @@ fn stored_kinesis(
     stored: Option<&PipeSourceParameters>,
 ) -> Option<&PipeSourceKinesisStreamParameters> {
     stored?.kinesis_stream_parameters.as_ref()
+}
+
+fn stored_sqs(stored: Option<&PipeSourceParameters>) -> Option<&PipeSourceSqsQueueParameters> {
+    stored?.sqs_queue_parameters.as_ref()
 }
 
 fn stored_dynamo_db(

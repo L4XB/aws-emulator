@@ -5,11 +5,11 @@
 //!
 //! RULE under test: an `ItemResponse` carries one optional `Item` member and nothing else
 //! (`smithy_query(query="shape", shape="ItemResponse")`), and a `TransactGetItems` get carries it
-//! exactly where its own read came to at least one name-value pair — "If a requested item could not
-//! be retrieved, the corresponding ItemResponse object is Null, or if the requested item has no
+//! whatever its own read came to, holding the map with nothing in it where that read came to no
+//! name-value pair — "if the requested item has no
 //! projected attributes, the corresponding ItemResponse object is an empty Map"
-//! (`TransactGetItems$Responses`: two clauses, one wire shape, the object with no member in it).
-//! The decision is a fact of the ONE element, so it holds in every position and at every element
+//! (`TransactGetItems$Responses`).
+//! The map is a fact of the ONE element, so it holds in every position and at every element
 //! count, a transaction whose elements ALL came to no pair included: there is no position whose
 //! slot is decided by its neighbours.
 //!
@@ -94,8 +94,9 @@ fn element(key: &str, projection: &str) -> Value {
     }})
 }
 
-/// The element at position `at`, and the whole `ItemResponse` it earns: no member at all where its
-/// read came to no pair, the member holding the pairs where it came to some.
+/// The element at position `at`, and the whole `ItemResponse` it earns: the member holding the map
+/// with nothing in it where its read came to no pair, and the member holding the pairs where it
+/// came to some.
 fn slot(at: usize, comes_to_a_pair: bool) -> (Value, Value) {
     if comes_to_a_pair {
         (
@@ -104,7 +105,7 @@ fn slot(at: usize, comes_to_a_pair: bool) -> (Value, Value) {
         )
     } else {
         let (key, projection) = pairless_read(at);
-        (element(&key, &projection), json!({}))
+        (element(&key, &projection), json!({"Item": {}}))
     }
 }
 

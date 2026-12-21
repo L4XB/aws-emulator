@@ -85,6 +85,11 @@ pub const STEP_FUNCTIONS_INPUT_MEMBER: &str = "Input";
 /// (`MaintenanceWindowLambdaParameters$Payload`).
 pub const LAMBDA_PAYLOAD_MEMBER: &str = "Payload";
 
+/// The member of the `LAMBDA` block carrying the client information the invocation passes the
+/// function (`MaintenanceWindowLambdaParameters$ClientContext`), which travels as the
+/// base64-encoded JSON `Invoke$ClientContext` takes.
+pub const LAMBDA_CLIENT_CONTEXT_MEMBER: &str = "ClientContext";
+
 /// The member name of the block that MATCHES `task_type`, or `None` for a type outside the
 /// modelled `MaintenanceWindowTaskType` enum (which the centralized walk has already refused).
 #[must_use]
@@ -147,6 +152,17 @@ pub fn not_a_json_document_message(member: &str, task_type: &str) -> String {
     )
 }
 
+/// How a write reports a member the invocation carries as base64-encoded JSON whose text is
+/// not that: the member the caller stated it on, and the task type whose block that member
+/// belongs to.
+#[must_use]
+pub fn not_base64_json_message(member: &str, task_type: &str) -> String {
+    format!(
+        "The {member} parameter for {} must be valid base64-encoded JSON.",
+        task_type_words(task_type)
+    )
+}
+
 /// Why `parameters` are parameters no `task_type` task could be registered with, or `None`
 /// where they are parameters it can.
 ///
@@ -195,6 +211,34 @@ pub fn invocation_parameters_violation(
         if !is_json_document(payload) {
             return Some(not_a_json_document_message(
                 LAMBDA_PAYLOAD_MEMBER,
+                TASK_TYPE_LAMBDA,
+            ));
+        }
+    }
+
+    // "Pass client-specific information to the Lambda function that you are invoking. You can
+    // then process the client information in your Lambda function as you choose through the
+    // context variable": the context travels to the function as the `ClientContext` of the
+    // `Invoke` one dispatch of the task makes
+    // ([`super::maintenance_window_task_calls`]), so what it has to be is what THAT member has
+    // to be — base64-encoded JSON whose document is an OBJECT, the members of which the
+    // runtime builds the function's context from — read through that operation's own reading
+    // of it rather than a second one here
+    // (`service_com_amazonaws_lambda_awsgirapiservice::state::invocation_client_context`), down
+    // to its indifference to the value's padding. A value that is not one is a context no
+    // invocation of this task could ever carry. The modelled length admits nothing empty
+    // (`length 1..8000`).
+    if let Some(context) = parameters
+        .lambda
+        .as_ref()
+        .and_then(|block| block.client_context.as_deref())
+        .filter(|context| !context.is_empty())
+    {
+        if ::service_com_amazonaws_lambda_awsgirapiservice::state::invocation_client_context::client_context_document(context)
+            .is_none()
+        {
+            return Some(not_base64_json_message(
+                LAMBDA_CLIENT_CONTEXT_MEMBER,
                 TASK_TYPE_LAMBDA,
             ));
         }

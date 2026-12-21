@@ -677,10 +677,13 @@ async fn get_application_refuses_only_the_request_that_names_no_identifier() {
             "case {case}: an identifier IS present, got {reply:?}"
         );
 
-        // `ApplicationId` and `ApplicationArn` name the registered application, so those
-        // subsets are answered; the AppRegistry-only subset resolves to nothing and is
-        // refused as an unresolvable reference, not as a missing one.
-        if members & 0b011 != 0 {
+        // `ApplicationId` and `ApplicationArn` name the registered application, so the
+        // subsets carrying only those are answered; every member present NARROWS what the
+        // lookup matches (`tests/all/application_reference_narrowing.rs` spans that rule),
+        // so any subset carrying this AppRegistry ARN — which this Region's registration
+        // does not answer — resolves to nothing whatever the other members name, and is
+        // refused as an unresolvable reference rather than as a missing one.
+        if members & 0b100 == 0 {
             assert_eq!(
                 reply.status, 200,
                 "case {case}: a resolvable reference is answered, got {reply:?}"
@@ -694,13 +697,21 @@ async fn get_application_refuses_only_the_request_that_names_no_identifier() {
                 "case {case}: expected the registered application, got {reply:?}"
             );
         } else {
+            // The refusal has ONE slot for the reference, filled in member order.
+            let reference = if members & 0b001 != 0 {
+                REGISTERED_ID
+            } else if members & 0b010 != 0 {
+                arn.as_str()
+            } else {
+                APP_REGISTRY_ARN
+            };
             assert_eq!(
                 reply.status, 400,
                 "case {case}: an AppRegistry ARN matching nothing is refused, got {reply:?}"
             );
             assert_eq!(
                 stated.as_deref(),
-                Some(validation_refusal_message(APP_REGISTRY_ARN).as_str()),
+                Some(validation_refusal_message(reference).as_str()),
                 "case {case}: expected the unresolved-reference wording, got {reply:?}"
             );
         }

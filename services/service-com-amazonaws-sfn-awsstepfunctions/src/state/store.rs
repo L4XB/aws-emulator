@@ -2981,6 +2981,18 @@ impl ComAmazonawsSfnAwsstepfunctionsState {
             Some(map_run) => (map_run.aborted_items, map_run.aborted_executions),
             None => (0, 0),
         };
+        // And so does the instant it STARTED: "the date when the Map Run started" is the
+        // instant its `Map` state was entered, which happened once. An entry that CARRIES
+        // THE RUN ON reports the offset IT entered the state at — however far into the
+        // execution the clock made that entry — so the record keeps the instant it already
+        // carries, and a client polling `DescribeMapRun` never sees the run's own start,
+        // nor the window it reports between that instant and its `stopDate`, move under it.
+        // A REDRIVE is the other way round: it RE-RUNS the state, so the run it produces
+        // begins where that re-run entered it, exactly as its redrive date says.
+        let start_date = match held.filter(|_| !counts_a_redrive) {
+            Some(map_run) => map_run.start_date,
+            None => plan.start_date,
+        };
         let mut record = MapRun {
             arn: arn.clone(),
             execution_arn: execution_arn.to_string(),
@@ -2990,7 +3002,7 @@ impl ComAmazonawsSfnAwsstepfunctionsState {
             // status when the clock says it did, exactly as its execution does:
             // a caller reading straight after the start sees it RUNNING.
             status: MAP_RUN_STATUS_RUNNING.to_string(),
-            start_date: plan.start_date,
+            start_date,
             stop_date: None,
             // A run whose items are NOT all done owes the clock no status at all: what
             // its items will produce is not known, because a child of it is waiting at

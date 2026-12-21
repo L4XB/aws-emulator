@@ -42,25 +42,48 @@ pub const RSLVR_CODE_ASSOCIATION_PRIORITY_RESERVED: &str = "RSLVR-02017";
 /// priority at all, i.e. one at or beyond [`ASSOCIATION_PRIORITY_CEILING`].
 pub const RSLVR_CODE_ASSOCIATION_PRIORITY_NOT_VALID: &str = "RSLVR-02018";
 
+/// Whether `priority` is one a CALLER may set: inside the published band
+/// ([`ASSOCIATION_PRIORITY_RANGE`]) and at neither of its bounds, which the
+/// service keeps for itself.
+///
+/// The band the doc publishes is stated as the numbers a priority lies
+/// "between", and the service reads that literally: a request AT either bound is
+/// answered with the reserved sentence that quotes the band
+/// ([`RSLVR_CODE_ASSOCIATION_PRIORITY_RESERVED`]), so the values a caller may use
+/// are the ones strictly inside it. The published numbers stay what the refusal
+/// QUOTES — they are the band's bounds — and this is what it admits.
+pub fn association_priority_is_usable(priority: i32) -> bool {
+    priority > *ASSOCIATION_PRIORITY_RANGE.start()
+        && priority < *ASSOCIATION_PRIORITY_RANGE.end()
+}
+
 /// The `ValidationException` a rule-group association's `Priority` is refused
 /// with, or `None` for a priority the service admits.
 ///
 /// The band itself is `AssociateFirewallRuleGroup$Priority`'s published one
-/// ([`ASSOCIATION_PRIORITY_RANGE`]), and the update takes the same values: "you
-/// can change the priority setting for a rule group association after you create
-/// it" says nothing about which values it may take. A priority outside the band
-/// is refused in one of TWO ways, which is why this is one function and not a
-/// range check in each handler:
+/// ([`ASSOCIATION_PRIORITY_RANGE`]), whose BOUNDS the service keeps for itself
+/// ([`association_priority_is_usable`]), and the update takes the same values:
+/// "you can change the priority setting for a rule group association after you
+/// create it" says nothing about which values it may take. A priority the
+/// service does not admit is refused in one of TWO ways, which is why this is one
+/// function and not a range check in each handler:
 ///
-/// * a value the setting takes but the service keeps back is reported as
-///   RESERVED, and the sentence quotes the band a caller may use — never the
-///   value that was asked for, which the service does not name;
+/// * a value the setting takes but the service keeps back — outside the band, or
+///   at one of its bounds — is reported as RESERVED, and the sentence quotes the
+///   band a caller may use, never the value that was asked for, which the
+///   service does not name;
 /// * a value at or beyond [`ASSOCIATION_PRIORITY_CEILING`] is reported as not
 ///   valid, and the sentence quotes that bound.
 ///
-/// Both sentences are fixed text behind the service's own code for the fault.
-pub fn association_priority_fault(priority: i32) -> Option<ValidationException> {
-    if ASSOCIATION_PRIORITY_RANGE.contains(&priority) {
+/// Both sentences are fixed text behind the service's own code for the fault,
+/// and both close with the trace clause of the request ([`traced_message`]), as
+/// every refusal this slice answers does ([`association_priority_in_use`]) —
+/// the clause belongs to the exception body and not to the fault it reports.
+pub fn association_priority_fault(
+    priority: i32,
+    trace_root: &str,
+) -> Option<ValidationException> {
+    if association_priority_is_usable(priority) {
         return None;
     }
     let message = if priority >= ASSOCIATION_PRIORITY_CEILING {
@@ -85,7 +108,7 @@ pub fn association_priority_fault(priority: i32) -> Option<ValidationException> 
         )
     };
     Some(ValidationException {
-        message: Some(message),
+        message: Some(traced_message(message, trace_root)),
     })
 }
 

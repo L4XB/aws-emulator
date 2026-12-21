@@ -29,9 +29,9 @@
 //! still report as no key of its own.
 //!
 //! Each suite asserts that over a TABLE spanning the class: both scopes, one domain
-//! to the documented maximum of five, the shortest and the longest domain the model
-//! allows, and the punctuation `TokenDomain`'s pattern permits — with each scope kept
-//! well inside [`MAX_API_KEYS_PER_SCOPE`], the bound a mint is refused past.
+//! to the documented maximum of five, the shortest domain the model allows and the longest
+//! one key's data carries, and the punctuation `TokenDomain`'s pattern permits — with each
+//! scope kept well inside [`MAX_API_KEYS_PER_SCOPE`], the bound a mint is refused past.
 //!
 //! Every call goes through the router's front door, the same door an SDK uses; the
 //! only direct call into the crate is [`is_api_key_shaped`], used to assert that a
@@ -41,8 +41,8 @@ use std::collections::BTreeSet;
 
 use serde_json::{json, Value};
 use service_com_amazonaws_wafv2_awswaf_20190729::state::{
-    is_api_key_shaped, MAX_API_KEYS_PER_SCOPE, MAX_TOKEN_DOMAINS_PER_API_KEY, SCOPE_CLOUDFRONT,
-    SCOPE_REGIONAL,
+    api_key_data_bytes, is_api_key_shaped, MAX_API_KEYS_PER_SCOPE, MAX_API_KEY_DATA_BYTES,
+    MAX_TOKEN_DOMAINS_PER_API_KEY, SCOPE_CLOUDFRONT, SCOPE_REGIONAL,
 };
 
 use crate::web_acl_lifecycle::Waf;
@@ -64,6 +64,14 @@ const MAX_API_KEY_LENGTH: usize = 2048;
 /// (`smithy_query(query="shape",shape="TokenDomain")` → `length 1..253`, pattern
 /// `^[\w\.\-/]+$`).
 const MAX_TOKEN_DOMAIN_LENGTH: usize = 253;
+
+/// The longest a SINGLE token domain can be and still be a whole key's definition: one
+/// key's data bound (`MAX_API_KEY_DATA_BYTES`) less the record's own fixed fields, which is
+/// narrower than [`MAX_TOKEN_DOMAIN_LENGTH`] — a key carries only as much data as its
+/// sealing seals — so the narrower of the two is what a single domain is minted up to.
+fn widest_single_domain() -> usize {
+    (MAX_API_KEY_DATA_BYTES - api_key_data_bytes(&[])).min(MAX_TOKEN_DOMAIN_LENGTH)
+}
 
 /// The modelled refusal for a key the scope asked holds no record for
 /// (`smithy_query(query="operation",operation="GetDecryptedAPIKey")` →
@@ -96,7 +104,7 @@ struct Definition {
 fn definitions() -> Vec<Definition> {
     let longest_domain = format!(
         "{}.example.com",
-        "d".repeat(MAX_TOKEN_DOMAIN_LENGTH - ".example.com".len())
+        "d".repeat(widest_single_domain() - ".example.com".len())
     );
     let five_domains: Vec<String> = (0..MAX_TOKEN_DOMAINS_PER_API_KEY)
         .map(|index| format!("app{index}.example.com"))
@@ -118,7 +126,7 @@ fn definitions() -> Vec<Definition> {
             token_domains: five_domains,
         },
         Definition {
-            case: "the longest domain the model allows",
+            case: "the longest domain one key's data carries",
             scope: SCOPE_REGIONAL,
             token_domains: vec![longest_domain],
         },

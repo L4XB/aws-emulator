@@ -43,6 +43,7 @@
 mod immutable_profile_type;
 mod map_value_clauses;
 mod path_label_order;
+mod quoted_maps;
 mod unenforced_treatments_bound;
 
 use aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse};
@@ -94,9 +95,11 @@ const ANY_RUN: &str = ".*";
 /// all — the rows that opt out of the end-anchor drop [`quoted_pattern`] otherwise applies.
 ///
 /// A service's `@pattern` clause quotes the expression that service PUBLISHES for the
-/// member's shape — the `Pattern` its API reference documents — and one API can publish both
-/// forms: for most of this service's shapes the expression without the `$` that closes it,
-/// and for the one below the model's own text. Which of the two a shape is published with
+/// member's shape — the `Pattern` its API reference documents — and one API can publish
+/// several forms: for most of this service's shapes the expression without the `$` that
+/// closes it, for the one below the model's own text, and for the shapes
+/// [`PUBLISHED_UNANCHORED_AT_THE_OPEN`] lists the expression without either anchor. Which of
+/// them a shape is published with
 /// cannot be read off the text, because both are spelled `^…$` in the model, so it is
 /// reference data about the SHAPE — keyed by the EXPRESSION, since what is published belongs
 /// to the shape and so holds for every member targeting it, in any operation and in whatever
@@ -110,6 +113,29 @@ const ANY_RUN: &str = ".*";
 /// created under (`CreateExtension$Name`) and the name of a parameter it accepts
 /// (`ParameterMap`'s key), whose refusal quotes the expression as the model declares it.
 const PUBLISHED_AS_DECLARED: &[&str] = &[r"^[^\/#:\n]{1,64}$"];
+
+/// The expressions this service publishes with NEITHER of the anchors its model writes
+/// around them — the rows that drop the `^` opening the expression on top of the `$` closing
+/// it that [`quoted_pattern`] drops for every row.
+///
+/// The same keying, and for the same reason, as [`PUBLISHED_AS_DECLARED`]: which of the forms
+/// a shape is published with cannot be read off the expression's text — `^[a-z0-9]{4,7}$` and
+/// `^[a-zA-Z0-9\.\-]+$` are the same shape of expression and are published differently — so it
+/// is reference data about the SHAPE, keyed by the EXPRESSION, which makes it hold for every
+/// member targeting that shape, in any operation and in whatever binding carried the value.
+/// The DROP itself is `service_common::validation::unanchored_at_the_open`'s, called rather
+/// than restated here, and the CHECK stays the model's pattern as written.
+///
+/// The rows, both read with `smithy_query(query="shape", shape="Id,Arn")`:
+///
+/// * `Id`, `^[a-z0-9]{4,7}$` — the identifier this service mints for every resource it
+///   creates, carried by `ExtensionAssociationId` and by every output id;
+/// * `Arn`, the ARN expression below — carried by `ListExtensionAssociations$ResourceIdentifier`,
+///   by the tagging operations' `ResourceArn` and by every ARN this service reports.
+const PUBLISHED_UNANCHORED_AT_THE_OPEN: &[&str] = &[
+    r"^[a-z0-9]{4,7}$",
+    r"^arn:(aws[a-zA-Z-]*)?:[a-z]+:((eusc-)?[a-z]{2}((-gov)|(-iso([a-z]?)))?-[a-z]+-\d{1})?:(\d{12})?:[a-zA-Z0-9-_/:.]+$",
+];
 
 /// A `@pattern` requirement as this service quotes it: the expression the WHOLE value has
 /// to satisfy.
@@ -154,8 +180,21 @@ const PUBLISHED_AS_DECLARED: &[&str] = &[r"^[^\/#:\n]{1,64}$"];
 /// (which drops the anchor at BOTH ends, the rendering those services' own recordings
 /// show): AppConfig's refusals keep the leading `^` of an expression that does not pin its
 /// own ends, so quoting a pattern is part of this service's validation-message dialect and
-/// is stated here, for every operation at once.
+/// is stated here, for every operation at once — for every shape but the ones this service
+/// publishes without that opening anchor TOO, which are [`PUBLISHED_UNANCHORED_AT_THE_OPEN`]'s
+/// rows, read off the MODEL's expression rather than off what the rendering below made of it.
 fn quoted_pattern(pattern: &str) -> String {
+    let quoted = quoted_with_the_models_open_anchor(pattern);
+    if PUBLISHED_UNANCHORED_AT_THE_OPEN.contains(&pattern) {
+        return service_common::validation::unanchored_at_the_open(&quoted);
+    }
+    quoted
+}
+
+/// [`quoted_pattern`] before the opening anchor is decided: the expression the whole value
+/// must satisfy with the `^` the model wrote still on it, which is this dialect's default and
+/// what every shape outside [`PUBLISHED_UNANCHORED_AT_THE_OPEN`] is quoted as.
+fn quoted_with_the_models_open_anchor(pattern: &str) -> String {
     if PUBLISHED_AS_DECLARED.contains(&pattern) {
         return pattern.to_string();
     }
@@ -455,7 +494,11 @@ const CONSTRAINT_REFUSAL_CODE: &str = "BadRequestException";
 ///   `@http` URI pattern);
 /// * the MEMBER a constraint one of a map's VALUES broke is stated at, which is the MAP
 ///   member carrying the value shape's whole declared set ([`map_value_clauses`]) rather
-///   than the entry the walk found it at.
+///   than the entry the walk found it at;
+/// * the MAP a clause about a map MEMBER quotes, which is the one the request carried,
+///   rendered from its entries in the order this service states them, except at a member the
+///   model marks `@sensitive` ([`quoted_maps`]) — the validating walk stores its own summary
+///   of that map's SIZE instead, which is no value any caller sent.
 ///
 /// Clauses are stated once per distinct text, so one offending map — whose every entry earns
 /// the same grouped clause — is ONE validation error, and the envelope counts what it states.
@@ -466,6 +509,7 @@ fn constraint_refusal(
     input_schema: &'static ::aws_smithy_schema::Schema,
 ) -> Option<RtResponse> {
     let grouped = map_value_clauses::stated_clauses(&violations, req, input_schema);
+    let violations = quoted_maps::quoting_submitted_maps(violations, req, input_schema);
     let ordered: Vec<Violation> = path_label_order::in_stated_order(input_schema, &violations)
         .into_iter()
         .cloned()
@@ -928,18 +972,22 @@ mod tests {
     /// without that pair, an end the model anchors around an expression that does not keeps
     /// the model's text there except the trailing `$`, which goes, and an end the model
     /// leaves open is spelled with the unconstrained run `.*`. Nothing else about the
-    /// expression is touched — and an expression this service PUBLISHES as the model declares
-    /// it keeps that text whole ([`super::PUBLISHED_AS_DECLARED`]).
+    /// expression is touched — and WHICH form a shape is published with is reference data
+    /// about the shape, read off the model's expression: one kept whole, anchors and all
+    /// ([`super::PUBLISHED_AS_DECLARED`]), and the ones quoted without the opening `^` too
+    /// ([`super::PUBLISHED_UNANCHORED_AT_THE_OPEN`]).
     ///
     /// The rows are every distinct SHAPE of `@pattern` this service's model carries
-    /// (`smithy_query(query="shape", shape="FlagKey,Id,DeploymentStrategyId,VersionLabel,Arn")`
+    /// (`smithy_query(query="shape", shape="FlagKey,Id,DeploymentStrategyId,VersionLabel,Arn,TreatmentKey")`
     /// and `smithy_query(query="operation", operation="CreateConfigurationProfile")` for the
     /// role-ARN and type members), plus the regex constructs that can hide an anchor: an
-    /// escaped dollar, a dollar inside the expression, and each half-anchored form.
+    /// escaped dollar, a dollar inside the expression, and each half-anchored form. The two
+    /// published-unanchored rows sit beside expressions built the SAME way that keep their
+    /// `^`, so the rows show the form is the shape's and not the text's.
     #[test]
     fn a_pattern_is_quoted_as_the_whole_value_expression() {
         // (case, the modelled expression, the expression a clause quotes)
-        let rows: [(&str, &str, &str); 13] = [
+        let rows: [(&str, &str, &str); 15] = [
             (
                 "the experiment flag key",
                 r"^[a-z][a-zA-Z0-9_-]{1,64}$",
@@ -952,7 +1000,17 @@ mod tests {
                 r"^[^\/#:\n]{1,64}$",
                 r"^[^\/#:\n]{1,64}$",
             ),
-            ("a minted resource id", r"^[a-z0-9]{4,7}$", r"^[a-z0-9]{4,7}"),
+            // `Id` and `Arn` are published with neither anchor, so the clause quotes the
+            // expression bare.
+            ("a minted resource id", r"^[a-z0-9]{4,7}$", r"[a-z0-9]{4,7}"),
+            // A treatment key is one character class and a quantifier under the model's two
+            // anchors, exactly as a minted id is, and is published with its `^`: which form a
+            // shape takes is not readable off the expression's text.
+            (
+                "an experiment treatment key",
+                r"^[a-zA-Z0-9]{1,8}$",
+                r"^[a-zA-Z0-9]{1,8}",
+            ),
             // Branches that carry anchors of their own already demand the whole value, so
             // the pair the model wrote around them is its wrapping and goes with both
             // ends; the expression's own interior anchors are quoted as modelled.
@@ -964,8 +1022,15 @@ mod tests {
             ("a version label", r"[^0-9]", r".*[^0-9].*"),
             (
                 "a resource ARN",
-                r"^arn:(aws[a-zA-Z-]*)?:[a-z]+:(\d{12})?:[a-zA-Z0-9-_/:.]+$",
-                r"^arn:(aws[a-zA-Z-]*)?:[a-z]+:(\d{12})?:[a-zA-Z0-9-_/:.]+",
+                r"^arn:(aws[a-zA-Z-]*)?:[a-z]+:((eusc-)?[a-z]{2}((-gov)|(-iso([a-z]?)))?-[a-z]+-\d{1})?:(\d{12})?:[a-zA-Z0-9-_/:.]+$",
+                r"arn:(aws[a-zA-Z-]*)?:[a-z]+:((eusc-)?[a-z]{2}((-gov)|(-iso([a-z]?)))?-[a-z]+-\d{1})?:(\d{12})?:[a-zA-Z0-9-_/:.]+",
+            ),
+            // An ARN expression that is NOT the one the model declares for `Arn` keeps its
+            // `^`: the row is keyed by the whole expression, not by what it looks like.
+            (
+                "an IAM role ARN",
+                r"^((arn):(aws|aws-cn|aws-iso|aws-iso-[a-z]{1}|aws-us-gov|aws-eusc):(iam)::\d{12}:role[/].*)$",
+                r"^((arn):(aws|aws-cn|aws-iso|aws-iso-[a-z]{1}|aws-us-gov|aws-eusc):(iam)::\d{12}:role[/].*)",
             ),
             (
                 "a configuration profile type",

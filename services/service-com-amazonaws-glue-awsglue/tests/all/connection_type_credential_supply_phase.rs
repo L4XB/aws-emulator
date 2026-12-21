@@ -4,12 +4,13 @@
 //! conditions that make one required.
 //!
 //! RULE: in the authentication configuration a connection-type read answers, a descriptor
-//! reports the phase its own value is SUPPLIED at — a value the service itself supplies and
-//! the caller only reads (`PROPERTY_TYPE` `READ_ONLY`) is supplied during the authentication
-//! exchange, so it reports `AUTHENTICATION`, while a value the caller states on the create
-//! is supplied at `CONNECTION_CREATION` — and a credential that only ONE grant's leg calls
-//! for reports the grants it is required for as conditions rather than being reported
-//! required of every create of the type.
+//! reports the phase its own value is SUPPLIED at — the connector's AUTHORIZATION exchange
+//! (`AUTHENTICATION`) for a value that exchange itself consumes, which is every value the
+//! service publishes for the connector and the choices the exchange is made with, and the
+//! create (`CONNECTION_CREATION`) for a value the caller states on it — and a credential that
+//! only ONE grant's leg, or only one of the two client applications, calls for reports the
+//! cases it is required in as conditions rather than being reported required of every create
+//! of the type.
 //!
 //! Every call goes over the wire through the shared [`crate::wire`] harness, so what is
 //! asserted is HTTP behaviour and not a direct call into a handler.
@@ -213,12 +214,34 @@ const ROWS: &[Row] = &[
                 let supplied_by_the_service = string_list(&descriptor, "PropertyTypes")
                     .iter()
                     .any(|property_type| property_type == READ_ONLY);
-                let expected = if supplied_by_the_service {
+                if supplied_by_the_service {
                     read_only_seen += 1;
-                    AUTHENTICATION
-                } else {
-                    CONNECTION_CREATION
-                };
+                }
+                // The phase a descriptor of a connector the service SHIPS reports is the one
+                // the catalog records for that member ([`EXPECTED_OAUTH2`]), because a member
+                // the authorization exchange itself consumes is due before the connection
+                // exists whoever supplies its value. A descriptor the catalog records no
+                // phase for — every credential of a REGISTERED connector, and the account's
+                // own credentials of a shipped one — reports the phase that follows who
+                // supplies the value.
+                let expected = EXPECTED_OAUTH2
+                    .iter()
+                    .find(|expected| {
+                        expected.key == key
+                            && member == "OAuth2Properties"
+                            // An endpoint of the provider's follows who supplies it: the
+                            // service where the connector publishes the addresses, and the
+                            // caller where it publishes none.
+                            && !["TokenUrl", "AuthorizationCodeUrl"].contains(&key.as_str())
+                    })
+                    .map_or(
+                        if supplied_by_the_service {
+                            AUTHENTICATION
+                        } else {
+                            CONNECTION_CREATION
+                        },
+                        |expected| expected.phase,
+                    );
                 assert_eq!(
                     descriptor.get("Phase").and_then(Value::as_str),
                     Some(expected),
@@ -275,8 +298,8 @@ async fn a_credential_one_grant_calls_for_names_the_grants_it_is_required_for() 
         let configuration = &read["AuthenticationConfiguration"];
         let oauth2 = &configuration["OAuth2Properties"];
 
-        // The three properties of the AUTHORIZATION_CODE leg alone.
-        for key in ["AuthorizationCodeUrl", "AuthorizationCode", "Scope"] {
+        // The four properties of the AUTHORIZATION_CODE leg alone.
+        for key in ["AuthorizationCodeUrl", "AuthorizationCode", "Scope", "Prompt"] {
             let descriptor = &oauth2[key];
             let grants = required_for_grants(descriptor);
             assert_eq!(
@@ -305,32 +328,83 @@ async fn a_credential_one_grant_calls_for_names_the_grants_it_is_required_for() 
             Some(true),
             "case {case:?}: the grant is required of every create, got {grant}"
         );
-        // The address of the provider's token endpoint is one the SERVICE publishes for the
-        // connector, so a create states none of its own and the descriptor states no
-        // condition either.
+        // A client application's own properties are due of the create that authorizes through
+        // THAT application, so each states both the application and the grant whose leg
+        // presents it.
+        for (key, client_application) in [
+            ("USER_MANAGED_CLIENT_APPLICATION_CLIENT_SECRET", "false"),
+            ("UserManagedClientApplicationClientId", "false"),
+            ("AWSManagedClientApplicationReference", "true"),
+        ] {
+            let descriptor = &oauth2[key];
+            let conditions = descriptor["ConditionallyRequired"]
+                .as_array()
+                .unwrap_or_else(|| {
+                    panic!("case {case:?}: {key} must state the cases it is due in, got {descriptor}")
+                });
+            assert_eq!(
+                conditions.len(),
+                1,
+                "case {case:?}: {key} is due in one case, got {descriptor}"
+            );
+            assert_eq!(
+                conditions[0][CLIENT_APPLICATION_CONDITION].as_str(),
+                Some(client_application),
+                "case {case:?}: {key} is due of the create that authorizes through its own \
+                 client application, got {descriptor}"
+            );
+            assert_eq!(
+                conditions[0][GRANT_CONDITION].as_str(),
+                Some(AUTHORIZATION_CODE),
+                "case {case:?}: {key} is presented in the {AUTHORIZATION_CODE} leg, got \
+                 {descriptor}"
+            );
+        }
+        // The address of the provider's token endpoint is one the SERVICE publishes wherever
+        // the connector's catalog records the addresses, and then the create states none of
+        // its own and the descriptor states no condition either.
         let token_url = &oauth2["TokenUrl"];
         assert!(
             token_url.get("ConditionallyRequired").is_none(),
-            "case {case:?}: the token URL is published by the service, so it states no \
-             condition, got {token_url}"
+            "case {case:?}: the token URL states no condition, got {token_url}"
         );
+        let published_endpoints = !token_url["AllowedValues"].is_null();
         assert_eq!(
             token_url.get("Required").and_then(Value::as_bool),
-            Some(false),
-            "case {case:?}: the token URL is published by the service rather than supplied by \
-             the caller, got {token_url}"
+            Some(!published_endpoints),
+            "case {case:?}: the token URL has to be stated only where the connector publishes \
+             no address of its own, got {token_url}"
         );
-
-        // The code the caller carries back is a value the caller supplies, as is the address
-        // it is issued at, which the create picks out of the addresses the connector
-        // publishes; the scopes asked for are the service's own.
-        for key in ["AuthorizationCode", "AuthorizationCodeUrl"] {
+        if published_endpoints {
+            // An address the connector publishes is one the caller reads; one it publishes
+            // none for is the tenant's own, so the caller states it and its form is published
+            // instead.
             assert_eq!(
-                string_list(&oauth2[key], "PropertyTypes"),
+                string_list(token_url, "PropertyTypes"),
+                vec![READ_ONLY.to_string()],
+                "case {case:?}: a published token URL is supplied by the service, got {oauth2}"
+            );
+        } else {
+            assert_eq!(
+                string_list(token_url, "PropertyTypes"),
                 vec!["USER_INPUT".to_string()],
-                "case {case:?}: {key} is a value the caller states, got {oauth2}"
+                "case {case:?}: an unpublished token URL is stated by the caller, got {oauth2}"
+            );
+            assert_eq!(
+                token_url["Validations"][0]["ValidationType"].as_str(),
+                Some("REGEX"),
+                "case {case:?}: a token URL the caller states publishes the form it takes, got \
+                 {token_url}"
             );
         }
+
+        // The code the caller carries back is a value the caller supplies; the scopes asked
+        // for are the service's own.
+        assert_eq!(
+            string_list(&oauth2["AuthorizationCode"], "PropertyTypes"),
+            vec!["USER_INPUT".to_string()],
+            "case {case:?}: AuthorizationCode is a value the caller states, got {oauth2}"
+        );
         assert_eq!(
             string_list(&oauth2["Scope"], "PropertyTypes"),
             vec![READ_ONLY.to_string()],
@@ -346,6 +420,9 @@ async fn a_credential_one_grant_calls_for_names_the_grants_it_is_required_for() 
     }
 }
 
+/// The member of the OAuth2 configuration a condition names the client application under.
+const CLIENT_APPLICATION_CONDITION: &str = "UseAWSManagedClientApplication";
+
 /// One expected OAuth2 descriptor of a shipped connector: the key it is reported under, how
 /// its value is supplied and the phase that makes it due.
 struct Expected {
@@ -356,10 +433,13 @@ struct Expected {
 
 /// The whole OAuth2 descriptor set of a shipped OAuth2 connector, written out per key so a
 /// descriptor typed the wrong way is caught here and not only inferred from the answer's own
-/// `PropertyTypes`: the grant, the address the user is sent to, the authorization-code leg's
-/// code and the client application the caller manages are the caller's, and the provider's
-/// token endpoint, the scopes asked for and the client application this service registered
-/// are the service's own.
+/// `PropertyTypes`: the grant, the authorization-code leg's code, the redirect it comes back
+/// to and the client application the caller manages are the caller's; the provider's
+/// endpoints, the scopes asked for, the prompt the user is shown and the client application
+/// this service registered are the service's own. The PHASE is the one the catalog records
+/// per member: every value the authorization exchange itself consumes — the provider's
+/// endpoints, the scopes, the prompt and the choice of client application — is due in that
+/// exchange, and the rest when the connection is created.
 const EXPECTED_OAUTH2: &[Expected] = &[
     Expected {
         key: "OAuth2GrantType",
@@ -373,8 +453,8 @@ const EXPECTED_OAUTH2: &[Expected] = &[
     },
     Expected {
         key: "AuthorizationCodeUrl",
-        property_type: "USER_INPUT",
-        phase: CONNECTION_CREATION,
+        property_type: READ_ONLY,
+        phase: AUTHENTICATION,
     },
     Expected {
         key: "AuthorizationCode",
@@ -392,6 +472,11 @@ const EXPECTED_OAUTH2: &[Expected] = &[
         phase: AUTHENTICATION,
     },
     Expected {
+        key: "Prompt",
+        property_type: READ_ONLY,
+        phase: AUTHENTICATION,
+    },
+    Expected {
         key: "UserManagedClientApplicationClientId",
         property_type: "USER_INPUT",
         phase: CONNECTION_CREATION,
@@ -401,16 +486,18 @@ const EXPECTED_OAUTH2: &[Expected] = &[
         property_type: "SECRET",
         phase: CONNECTION_CREATION,
     },
+    // The reference to the client application this service registered is stated on the
+    // create of a connection that authorizes through it.
     Expected {
         key: "AWSManagedClientApplicationReference",
         property_type: READ_ONLY,
-        phase: AUTHENTICATION,
+        phase: CONNECTION_CREATION,
     },
     // The keys a CREATE states each of the same values under.
     Expected {
         key: "UseAWSManagedClientApplication",
         property_type: "USER_INPUT",
-        phase: CONNECTION_CREATION,
+        phase: AUTHENTICATION,
     },
     Expected {
         key: "AWS_MANAGED_CLIENT_APPLICATION_CLIENT_ID",
@@ -421,6 +508,11 @@ const EXPECTED_OAUTH2: &[Expected] = &[
         key: "USER_MANAGED_CLIENT_APPLICATION_CLIENT_SECRET",
         property_type: "SECRET",
         phase: CONNECTION_CREATION,
+    },
+    Expected {
+        key: "OAuthScopes",
+        property_type: "USER_INPUT",
+        phase: AUTHENTICATION,
     },
     Expected {
         key: "ACCESS_TOKEN",
@@ -439,30 +531,48 @@ const EXPECTED_OAUTH2: &[Expected] = &[
     },
 ];
 
-/// Every OAuth2 descriptor of a shipped OAuth2 connector is the expected one, key by key.
+/// Every OAuth2 descriptor of a shipped OAuth2 connector is the expected one, key by key, and
+/// every credential of one is published as a SECRET and as nothing else: the place a
+/// credential may be held instead of on the connection is the secret the configuration's own
+/// `SecretArn` names, not a second type on the credential.
 #[tokio::test]
 async fn the_oauth2_descriptors_of_a_shipped_connector_are_the_expected_set() {
     let router = emulator();
-    for connection_type in ["ADOBEANALYTICS", "SERVICENOW"] {
+    // A connector whose provider's endpoints the catalog publishes, and one it records none
+    // for, whose caller states them instead.
+    for connection_type in ["SERVICENOW", "ADOBEANALYTICS"] {
         let case = connection_type;
         let read = describe(&router, connection_type).await;
         let oauth2 = &read["AuthenticationConfiguration"]["OAuth2Properties"];
+        let publishes_endpoints = !oauth2["TokenUrl"]["AllowedValues"].is_null();
         for Expected {
             key,
             property_type,
             phase,
         } in EXPECTED_OAUTH2
         {
+            // An address the connector publishes none of is the one the caller states.
+            let endpoint = ["TokenUrl", "AuthorizationCodeUrl"].contains(key);
+            let (property_type, phase) = if endpoint && !publishes_endpoints {
+                ("USER_INPUT", CONNECTION_CREATION)
+            } else {
+                (*property_type, *phase)
+            };
             let descriptor = &oauth2[key];
             assert_eq!(
                 descriptor.get("PropertyType").and_then(Value::as_str),
-                Some(*property_type),
+                Some(property_type),
                 "case {case:?}: {key} is supplied as {property_type}, got {descriptor}"
             );
             assert_eq!(
                 descriptor.get("Phase").and_then(Value::as_str),
-                Some(*phase),
+                Some(phase),
                 "case {case:?}: {key} is supplied at {phase}, got {descriptor}"
+            );
+            assert_eq!(
+                string_list(descriptor, "PropertyTypes"),
+                vec![property_type.to_string()],
+                "case {case:?}: {key} states the one type it is supplied as, got {descriptor}"
             );
         }
     }

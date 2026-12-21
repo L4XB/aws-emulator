@@ -5,24 +5,27 @@
 //! band is refused with.
 //!
 //! The rule under test: a rule-group association's `Priority` has to fall in the
-//! band the service publishes for callers, and a value outside it is refused
-//! `ValidationException` with one of TWO service-coded sentences — a value the
-//! setting takes but the service keeps back is reported as RESERVED, quoting the
-//! band a caller may use, while a value at or beyond the bound the service states
-//! for the setting is reported as not valid, quoting that bound. Neither
-//! sentence names the value that was asked for, and both are the same for every
+//! band the service publishes for callers, at NEITHER of its bounds, and a value
+//! the service does not admit is refused `ValidationException` with one of TWO
+//! service-coded sentences — a value the setting takes but the service keeps back
+//! is reported as RESERVED, quoting the band a caller may use, while a value at
+//! or beyond the bound the service states for the setting is reported as not
+//! valid, quoting that bound. Neither
+//! sentence names the value that was asked for, both close with the trace clause
+//! of the request, and both are the same for every
 //! operation that writes a `Priority`: `AssociateFirewallRuleGroup` and
 //! `UpdateFirewallRuleGroupAssociation`.
 //!
 //! The band and the bound are recorded behavior: `Priority` carries no `range`
 //! in the model (`smithy_query(query="shape",shape="Priority")`), and
 //! `AssociateFirewallRuleGroup$Priority`'s doc publishes only the usable band
-//! ("the allowed values for Priority are between 100 and 9900").
+//! ("the allowed values for Priority are between 100 and 9900"), whose two
+//! numbers a request may not state themselves.
 //!
 //! The table spans what the rule generalises over: where the value falls — far
-//! below the band, each published bound and the value just outside it on either
-//! side, the stated bound itself and values beyond it up to the largest integer
-//! the wire carries — and both operations for every row.
+//! below the band, each published bound and the value just inside and just
+//! outside it on either side, the stated bound itself and values beyond it up to
+//! the largest integer the wire carries — and both operations for every row.
 //!
 //! Every case goes over the wire the service actually speaks (awsJson1_1,
 //! `POST /` with `X-Amz-Target: Route53Resolver.<OperationName>`), through the
@@ -32,18 +35,21 @@
 
 use serde_json::{json, Value};
 
-use super::harness::{call, emulator, error_type, ok, settled_association, string_member, Emulator};
+use super::harness::{
+    call, emulator, error_type, ok, settled_association, string_member, traced_message, Emulator,
+};
 
-/// The whole message a priority the service keeps back is refused with, written
-/// out here rather than built from the emulator's own constants so the wording
-/// itself is what this suite pins: the service error code in square brackets,
-/// the fault sentence, and the sentence quoting the band a caller may use. The
-/// quoted numbers are the service's own band bounds and no part of the request.
+/// The sentence a priority the service keeps back is refused with, before the
+/// trace clause it closes with — written out here rather than built from the
+/// emulator's own constants so the wording itself is what this suite pins: the
+/// service error code in square brackets, the fault sentence, and the sentence
+/// quoting the band a caller may use. The quoted numbers are the service's own
+/// band bounds and no part of the request.
 const RESERVED: &str = "[RSLVR-02017] The priority value you provided is reserved. \
                         Provide a number between \"100\" and \"9900\".";
 
-/// The whole message a priority at or beyond the bound the service states for
-/// the setting is refused with, quoting that bound.
+/// The sentence a priority at or beyond the bound the service states for the
+/// setting is refused with, quoting that bound.
 const NOT_VALID: &str =
     "[RSLVR-02018] The Priority you provided is not valid. Provide a number smaller than \"10000\".";
 
@@ -92,6 +98,11 @@ const ROWS: &[Row] = &[
     Row {
         case: "the published floor",
         priority: 100,
+        refusal: Some(RESERVED),
+    },
+    Row {
+        case: "the smallest priority a caller may set",
+        priority: 101,
         refusal: None,
     },
     Row {
@@ -100,9 +111,14 @@ const ROWS: &[Row] = &[
         refusal: None,
     },
     Row {
+        case: "the largest priority a caller may set",
+        priority: 9_899,
+        refusal: None,
+    },
+    Row {
         case: "the published ceiling",
         priority: 9_900,
-        refusal: None,
+        refusal: Some(RESERVED),
     },
     Row {
         case: "one above the published ceiling",
@@ -225,13 +241,20 @@ async fn a_priority_outside_the_published_band_is_refused_with_its_coded_sentenc
             "case {case:?}: the refusal must name ValidationException, got {parsed}"
         );
         let message = string_member(&parsed, "Message");
+        let (stated, trace) = traced_message(&message).unwrap_or_else(|| {
+            panic!("case {case:?}: the refusal must close with its trace clause, got {message:?}")
+        });
         // The comparison is against the FIXED sentence, which is what shows the
         // priority that was asked for is not named anywhere in it: two rows of
         // one class differ in the value and not in the message.
         assert_eq!(
-            &message, expected,
+            stated, *expected,
             "case {case:?}: AssociateFirewallRuleGroup must state the service's sentence for this \
              priority, got {message:?}"
+        );
+        assert!(
+            !trace.is_empty(),
+            "case {case:?}: the clause must carry this request's trace id, got {message:?}"
         );
 
         let (status, parsed) = call(
@@ -253,8 +276,11 @@ async fn a_priority_outside_the_published_band_is_refused_with_its_coded_sentenc
             "case {case:?}: the refusal must name ValidationException, got {parsed}"
         );
         let message = string_member(&parsed, "Message");
+        let (stated, _) = traced_message(&message).unwrap_or_else(|| {
+            panic!("case {case:?}: the refusal must close with its trace clause, got {message:?}")
+        });
         assert_eq!(
-            &message, expected,
+            stated, *expected,
             "case {case:?}: the update must state the very same sentence as the associate, got \
              {message:?}"
         );
@@ -335,9 +361,9 @@ async fn every_priority_inside_the_published_band_is_admitted() {
         );
         settled_association(&router, &id, case).await;
 
-        // The other published bound of the band is a value the update admits
-        // too, so what the band governs is the value and not the operation.
-        let moved_to = if *priority == 100 { 9_900 } else { 100 };
+        // The other end of the band is a value the update admits too, so what
+        // the band governs is the value and not the operation.
+        let moved_to = if *priority == 101 { 9_899 } else { 101 };
         let changed = ok(
             &router,
             "UpdateFirewallRuleGroupAssociation",

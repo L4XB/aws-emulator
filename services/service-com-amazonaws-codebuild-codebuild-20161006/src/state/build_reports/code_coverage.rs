@@ -133,6 +133,167 @@ const SIMPLECOV_COVERAGE: &str = "coverage";
 /// the per-file entry rather than as the entry itself.
 const SIMPLECOV_LINES: &str = "lines";
 
+/// The LCOV tracefile line that opens one source file's record, naming the file the lines
+/// below it were counted in: `SF:<path to the source file>`.
+const LCOV_SOURCE_FILE: &str = "SF:";
+/// The LCOV tracefile line stating ONE line of the source file and how many times the tests
+/// reached it: `DA:<line number>,<execution count>[,<checksum>]`.
+const LCOV_LINE_DATUM: &str = "DA:";
+/// The LCOV tracefile line stating ONE conditional branch and whether the tests took it:
+/// `BRDA:<line number>,<block>,<branch>,<taken>`, where `taken` is `-` for a branch of a line
+/// the tests never reached and otherwise the number of times it was taken.
+const LCOV_BRANCH_DATUM: &str = "BRDA:";
+/// The LCOV tracefile line stating how many lines of the source file were instrumented:
+/// `LF:<count>`.
+const LCOV_LINES_FOUND: &str = "LF:";
+/// The LCOV tracefile line stating how many of them the tests reached: `LH:<count>`.
+const LCOV_LINES_HIT: &str = "LH:";
+/// The LCOV tracefile line stating how many conditional branches were instrumented:
+/// `BRF:<count>`.
+const LCOV_BRANCHES_FOUND: &str = "BRF:";
+/// The LCOV tracefile line stating how many of them the tests took: `BRH:<count>`.
+const LCOV_BRANCHES_HIT: &str = "BRH:";
+/// The LCOV tracefile line that closes one source file's record.
+const LCOV_END_OF_RECORD: &str = "end_of_record";
+/// The `taken` value a `BRDA` line states for a branch of a line the tests never reached, so
+/// the branch was not taken at all.
+const LCOV_BRANCH_NOT_TAKEN: &str = "-";
+
+/// What one source file's LCOV record counted, as its own lines state it.
+///
+/// A record states its counts twice over: once per line and branch (`DA`, `BRDA`) and once as
+/// the record's own totals (`LF`/`LH`, `BRF`/`BRH`). The per-datum lines are preferred where
+/// the record carries them — they are what the totals are summed from — and a record that
+/// carries only the totals is read from those, so a tracefile written either way counts the
+/// same.
+#[derive(Debug, Default, Clone, Copy)]
+struct LcovRecord {
+    /// Lines the `DA` data counted as reached, and as not reached.
+    line_data: Option<(i64, i64)>,
+    /// Branches the `BRDA` data counted as taken, and as not taken.
+    branch_data: Option<(i64, i64)>,
+    /// The `LF` total.
+    lines_found: Option<i64>,
+    /// The `LH` total.
+    lines_hit: Option<i64>,
+    /// The `BRF` total.
+    branches_found: Option<i64>,
+    /// The `BRH` total.
+    branches_hit: Option<i64>,
+}
+
+impl LcovRecord {
+    /// What this record counted, per dimension.
+    fn tally(self) -> CoverageTally {
+        CoverageTally {
+            lines: self
+                .line_data
+                .or_else(|| valid_and_covered(self.lines_found, self.lines_hit)),
+            branches: self
+                .branch_data
+                .or_else(|| valid_and_covered(self.branches_found, self.branches_hit)),
+        }
+    }
+}
+
+/// Add one `(covered, missed)` observation to `counts`, starting the dimension's count when
+/// this is its first.
+fn observe(counts: &mut Option<(i64, i64)>, covered: bool) {
+    let (reached, missed) = counts.unwrap_or((0, 0));
+    *counts = Some(if covered {
+        (reached.saturating_add(1), missed)
+    } else {
+        (reached, missed.saturating_add(1))
+    });
+}
+
+/// The whole number the rest of a tracefile line states after `prefix`.
+fn lcov_count(line: &str, prefix: &str) -> Option<i64> {
+    line.strip_prefix(prefix)?.trim().parse::<i64>().ok()
+}
+
+/// What a LCOV tracefile counted: the total of what every source-file record in it counted.
+///
+/// The tracefile is the format `geninfo` writes and `genhtml` reads — one record per source
+/// file, opened by `SF:` and closed by `end_of_record` — so a report declared in it is read
+/// as its records' own counts added up.
+pub(super) fn lcov(document: &str) -> CoverageTally {
+    let mut tally = CoverageTally::default();
+    for (_, counted) in lcov_files(document) {
+        tally = tally.added(counted);
+    }
+    tally
+}
+
+/// Each SOURCE FILE a LCOV tracefile counted: one entry per `SF:` record, keyed by the path
+/// that record names. A file several records name is the total of what each counted in it.
+pub(super) fn lcov_files(document: &str) -> Vec<FileTally> {
+    let mut counted: BTreeMap<String, CoverageTally> = BTreeMap::new();
+    let mut path: Option<String> = None;
+    let mut record = LcovRecord::default();
+    for line in document.lines() {
+        let line = line.trim();
+        if let Some(stated) = line.strip_prefix(LCOV_SOURCE_FILE) {
+            // A record that opens while one is still open closes it: the tracefile's own
+            // `end_of_record` is what normally closes one, and a writer that omitted it still
+            // counted the file it named.
+            if let Some(path) = path.take() {
+                add_file(&mut counted, path, record.tally());
+            }
+            record = LcovRecord::default();
+            path = stated_path(Some(stated));
+            continue;
+        }
+        if line == LCOV_END_OF_RECORD {
+            if let Some(path) = path.take() {
+                add_file(&mut counted, path, record.tally());
+            }
+            record = LcovRecord::default();
+            continue;
+        }
+        if let Some(datum) = line.strip_prefix(LCOV_LINE_DATUM) {
+            // `DA:<line>,<count>[,<checksum>]`: the second field is how many times the tests
+            // reached that line, so a line they reached is one with a count above zero.
+            if let Some(hits) = datum.split(',').nth(1).map(str::trim) {
+                if let Ok(hits) = hits.parse::<i64>() {
+                    observe(&mut record.line_data, hits > 0);
+                }
+            }
+            continue;
+        }
+        if let Some(datum) = line.strip_prefix(LCOV_BRANCH_DATUM) {
+            // `BRDA:<line>,<block>,<branch>,<taken>`: `-` is a branch of a line the tests
+            // never reached, and a count above zero is one they took.
+            if let Some(taken) = datum.split(',').nth(3).map(str::trim) {
+                let took = taken != LCOV_BRANCH_NOT_TAKEN
+                    && taken.parse::<i64>().is_ok_and(|times| times > 0);
+                observe(&mut record.branch_data, took);
+            }
+            continue;
+        }
+        if let Some(count) = lcov_count(line, LCOV_LINES_FOUND) {
+            record.lines_found = Some(count);
+            continue;
+        }
+        if let Some(count) = lcov_count(line, LCOV_LINES_HIT) {
+            record.lines_hit = Some(count);
+            continue;
+        }
+        if let Some(count) = lcov_count(line, LCOV_BRANCHES_FOUND) {
+            record.branches_found = Some(count);
+            continue;
+        }
+        if let Some(count) = lcov_count(line, LCOV_BRANCHES_HIT) {
+            record.branches_hit = Some(count);
+        }
+    }
+    // A tracefile whose last record was not closed still counted the file it named.
+    if let Some(path) = path.take() {
+        add_file(&mut counted, path, record.tally());
+    }
+    counted.into_iter().collect()
+}
+
 /// What a JaCoCo XML report counted.
 ///
 /// A JaCoCo report states its counters at every level — the report, each package, each class
@@ -491,6 +652,97 @@ fn attribute_count(element: ::roxmltree::Node<'_, '_>, attribute: &str) -> Optio
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// RULE: a LCOV tracefile is read as what its source-file records counted — the lines and
+    /// branches each record states, from its per-datum lines where it carries them and from
+    /// its own totals otherwise — with one `CodeCoverage` entry per file the tracefile names.
+    ///
+    /// The rows differ along what the rule generalises over: which dimensions a record
+    /// states, whether the counts come from the `DA`/`BRDA` data or from the `LF`/`LH` and
+    /// `BRF`/`BRH` totals, how many records the tracefile holds, whether the last one is
+    /// closed by `end_of_record`, a branch the tests never reached (`-`) beside one they took,
+    /// and a file counted by two records.
+    #[test]
+    fn a_tracefile_is_read_as_the_records_it_holds() {
+        // (case, the tracefile, the whole tally, the per-file tallies)
+        type Row = (&'static str, &'static str, CoverageTally, Vec<FileTally>);
+        let lines = |covered: i64, missed: i64| CoverageTally {
+            lines: Some((covered, missed)),
+            branches: None,
+        };
+        let rows: Vec<Row> = vec![
+            (
+                "one record stating its lines per datum",
+                "TN:\nSF:src/a.js\nDA:1,3\nDA:2,0\nDA:3,1\nend_of_record\n",
+                lines(2, 1),
+                vec![("src/a.js".to_string(), lines(2, 1))],
+            ),
+            (
+                "one record stating only its own totals",
+                "SF:src/b.js\nLF:10\nLH:7\nBRF:4\nBRH:1\nend_of_record\n",
+                CoverageTally {
+                    lines: Some((7, 3)),
+                    branches: Some((1, 3)),
+                },
+                vec![(
+                    "src/b.js".to_string(),
+                    CoverageTally {
+                        lines: Some((7, 3)),
+                        branches: Some((1, 3)),
+                    },
+                )],
+            ),
+            (
+                "a record whose branches state which were taken",
+                "SF:src/c.js\nDA:1,1\nBRDA:1,0,0,2\nBRDA:1,0,1,0\nBRDA:2,0,0,-\n\
+                 end_of_record\n",
+                CoverageTally {
+                    lines: Some((1, 0)),
+                    branches: Some((1, 2)),
+                },
+                vec![(
+                    "src/c.js".to_string(),
+                    CoverageTally {
+                        lines: Some((1, 0)),
+                        branches: Some((1, 2)),
+                    },
+                )],
+            ),
+            (
+                "two records, the last one not closed",
+                "SF:src/d.js\nDA:1,1\nend_of_record\nSF:src/e.js\nDA:1,0\nDA:2,0\n",
+                lines(1, 2),
+                vec![
+                    ("src/d.js".to_string(), lines(1, 0)),
+                    ("src/e.js".to_string(), lines(0, 2)),
+                ],
+            ),
+            (
+                "one file counted by two records",
+                "SF:src/f.js\nDA:1,1\nend_of_record\nSF:src/f.js\nDA:2,0\nend_of_record\n",
+                lines(1, 1),
+                vec![("src/f.js".to_string(), lines(1, 1))],
+            ),
+            (
+                "a tracefile holding no record at all",
+                "TN:nothing\n",
+                CoverageTally::default(),
+                Vec::new(),
+            ),
+        ];
+        for (case, document, expected, per_file) in rows {
+            let tally = lcov(document);
+            assert_eq!(
+                tally, expected,
+                "case {case:?}: expected the tally {expected:?}, got {tally:?}"
+            );
+            let files = lcov_files(document);
+            assert_eq!(
+                files, per_file,
+                "case {case:?}: expected the per-file tallies {per_file:?}, got {files:?}"
+            );
+        }
+    }
 
     /// RULE: each published schema's own totals are what a coverage report is read from, as
     /// the covered and uncovered count of each dimension the file states.

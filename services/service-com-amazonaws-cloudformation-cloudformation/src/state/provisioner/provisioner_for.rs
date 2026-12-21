@@ -693,6 +693,12 @@ pub(in crate::state) fn provisioner_for(resource_type: &str) -> Option<Provision
             .or_else(|| {
                 cases_resources::resource_of(resource_type).map(Provisioner::CasesResource)
             })
+            // The four Amazon DataZone types are catalogued beside their own arms the same
+            // way ([`datazone_resources`]).
+            .or_else(|| {
+                datazone_resources::resource_of(resource_type)
+                    .map(Provisioner::DataZoneResource)
+            })
             // The five AWS Service Catalog CONSTRAINT types are catalogued beside their own
             // arms the same way ([`service_catalog_constraints`]).
             .or_else(|| {

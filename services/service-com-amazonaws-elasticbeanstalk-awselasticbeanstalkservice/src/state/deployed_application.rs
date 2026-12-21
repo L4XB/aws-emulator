@@ -350,6 +350,15 @@ pub struct DeployedApplication {
     /// consecutive requests reach the same one
     /// ([`super::application_process`]).
     pub process: ProcessIdentity,
+    /// What the application reaches the rest of this emulator THROUGH when it
+    /// makes an AWS call of its own: the in-process callback, signing as the
+    /// session of the role the environment's instances run as
+    /// ([`super::application_identity`]).
+    ///
+    /// `None` where the caller has not resolved one, and then the application
+    /// locates no credential and makes no AWS call — the position an application
+    /// run with no seam at all is in.
+    pub aws: Option<::service_com_amazonaws_lambda_awsgirapiservice::state::execution::AwsAccess>,
 }
 
 /// What serving ONE request produced: the response the client is answered with,
@@ -368,6 +377,20 @@ pub struct Served {
 }
 
 impl DeployedApplication {
+    /// The same application, making its own AWS calls through `aws`: the seam the
+    /// caller resolved for the environment whose instances run it
+    /// ([`super::application_identity::application_aws_access`]).
+    #[must_use]
+    pub fn running_as(
+        mut self,
+        aws: Option<
+            ::service_com_amazonaws_lambda_awsgirapiservice::state::execution::AwsAccess,
+        >,
+    ) -> Self {
+        self.aws = aws;
+        self
+    }
+
     /// START the application: run its entry point with no request to serve, which
     /// is what applies the deployment's own configuration to the instance and
     /// starts the bundle's web process on it.
@@ -531,7 +554,13 @@ impl DeployedApplication {
     /// Perform one run of the deployed application in the process the
     /// environment's instance runs it as.
     async fn served(&self, run: PlatformRun) -> Option<GuestRun> {
-        served_by_the_process(&self.process, run, self.environment.clone()).await
+        served_by_the_process_as(
+            &self.process,
+            run,
+            self.environment.clone(),
+            self.aws.clone(),
+        )
+        .await
     }
 
     /// The file of the bundle a request path addresses: the path with its leading

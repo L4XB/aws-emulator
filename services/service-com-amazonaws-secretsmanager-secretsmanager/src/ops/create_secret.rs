@@ -272,6 +272,130 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // carry and a caller's may not — the reserved name and the AWS-applied tags — and
         // nothing else about how the secret is created.
         let owner = crate::state::service_owned::requesting_owner(&*self.engine, ctx);
+
+        // "The secret name can contain ASCII letters, numbers, and the following
+        // characters: /_+=.@-". The model declares no pattern for `NameType`,
+        // so the stated character set is enforced here — and it is what keeps the
+        // name a safe literal inside the ARN this operation allocates.
+        //
+        // The two readings a name gets are two refusals
+        // ([`crate::state::unusable_secret_name`]): a name outside that set is a value that
+        // failed the rules for the member, which is the constraint refusal the boundary
+        // answers a name outside `NameType`'s own bounds with
+        // (`crate::state::INVALID_SECRET_NAME_MESSAGE`); a name BUILT from the set which
+        // this create may not have — the reserved `<service>!…` form, which is only the
+        // owning service's own create to carry — is a parameter refusal naming the name
+        // (`crate::state::INVALID_CREATE_SECRET_NAME_MESSAGE`).
+        if let Some(unusable) = crate::state::unusable_secret_name(&input.name, owner.as_ref()) {
+            return Err(match unusable {
+                crate::state::UnusableSecretName::OutsideTheStatedCharacters => {
+                    crate::scaffolded::Scaffolded::validation(
+                        crate::state::INVALID_SECRET_NAME_MESSAGE,
+                    )
+                }
+                crate::state::UnusableSecretName::InTheReservedNamespace => {
+                    invalid_parameter(crate::state::INVALID_CREATE_SECRET_NAME_MESSAGE)
+                }
+            });
+        }
+
+        // The Region the caller signed for, and the ARN this create allocates for the
+        // secret: the ARN the account already holds a secret of that name under, else the
+        // name plus the six random characters a secret's ARN ends in. Allocated here,
+        // before anything is read or stored, because it is the resource the authorization
+        // decision below is made against — a create addresses the secret it creates.
+        //
+        // ONE instant stands for this whole create — the allocation, the removals the clock
+        // has already made due, and the dates the secret is stamped with — so what the ARN
+        // was allocated against and what the store holds when the secret lands cannot
+        // disagree: a name whose secret is removed as of this instant is a free name, and
+        // the secret created under it gets fresh characters.
+        let now = ::std::time::SystemTime::now();
+        let region = crate::state::request_region(ctx.parts());
+        let arn = crate::state::authorization::created_secret_arn(
+            &*self.engine,
+            &region,
+            &input.name,
+            now,
+        );
+        // IAM authorizes every call to this service against the caller's
+        // identity-based policies BEFORE the operation reads or writes anything, so a
+        // caller no policy allows creates nothing. The members this create states —
+        // the name, the description, the encryption key, the tags it attaches and the
+        // Regions it replicates to — travel with the decision, so a grant conditioned
+        // on a mandated tag admits only a create that carries it.
+        crate::state::authorization::authorize_create(
+            &*self.engine,
+            ctx,
+            Self::NAME,
+            &arn,
+            &input.name,
+            crate::state::condition_keys::Conditions::none()
+                .text(
+                    crate::state::condition_keys::NAME_KEY,
+                    Some(input.name.as_str()),
+                )
+                .text(
+                    crate::state::condition_keys::DESCRIPTION_KEY,
+                    input.description.as_deref(),
+                )
+                .text(
+                    crate::state::condition_keys::KMS_KEY_ID_KEY,
+                    input.kms_key_id.as_deref(),
+                )
+                .request_tags(input.tags.as_deref())
+                .replica_regions(input.add_replica_regions.as_deref())
+                .flag(
+                    crate::state::condition_keys::FORCE_OVERWRITE_REPLICA_KEY,
+                    Some(input.force_overwrite_replica_secret),
+                ),
+        )?;
+
+        // A create whose NAME the account already holds a secret under is answered for that
+        // name before the rest of its parameters are judged: the name is the identity the
+        // create asks for, so a caller whose request is also malformed is told the name is
+        // taken — which is what tells it to read the existing secret or pick another name,
+        // where a parameter refusal would send it to re-send the same taken name. The same
+        // answer is given again under the store's guard below, since the guard is released
+        // while the initial value is sealed ([`answer_existing`]).
+        let state = crate::state::service_state(&*self.engine).ok_or_else(state_unavailable)?;
+        // "If you include SecretString or SecretBinary then Secrets Manager
+        // creates an initial secret version and automatically attaches the
+        // staging label AWSCURRENT to it" — so a secret created with no value
+        // has no version at all, and no `VersionId` to report.
+        let value = crate::state::envelope::SecretValue::from_request(
+            input.secret_string.as_ref(),
+            input.secret_binary.as_ref(),
+        );
+        // A create stakes the secret's initial version, and "this parameter
+        // specifies the unique identifier for the new version. [...] If you
+        // generate a raw HTTP request to the Secrets Manager service endpoint,
+        // then you must generate a ClientRequestToken and include it in the
+        // request." (`CreateSecretRequest$ClientRequestToken`, this service's
+        // Smithy model.) The service sees only the request, so a token the client
+        // never generated is a missing one: the create is refused before anything
+        // is stored, rather than staking the secret under a version id the caller
+        // never chose and cannot retry with.
+        //
+        // The token is read before the NAME is answered for: it is the identifier the
+        // create stakes the secret under and the one a retry replays, so a request that
+        // names none is refused for that whichever secret the account already holds.
+        let Some(version_id) = input.client_request_token.clone() else {
+            return Err(missing_client_request_token());
+        };
+
+        {
+            let mut store = state.lock();
+            store.expire_due(now);
+            if let Some(existing) = store.named(&region, &input.name) {
+                return answer_existing(
+                    existing,
+                    input.client_request_token.as_deref(),
+                    value.as_ref(),
+                );
+            }
+        }
+
         // "A list of tags to attach to the secret. Each tag is a key and value
         // pair": a tag's key is its identity, and the `aws:` prefix is reserved
         // for AWS's own tags — the same rules `TagResource` applies.
@@ -365,82 +489,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        // "The secret name can contain ASCII letters, numbers, and the following
-        // characters: /_+=.@-". The model declares no pattern for `NameType`,
-        // so the documented charset is enforced here — and it is what keeps the
-        // name a safe literal inside the ARN this operation allocates.
-        // A name in the reserved `<service>!…` form is one only that service's own create
-        // may carry; for every other caller it is a name outside the documented charset,
-        // and is refused as one.
-        //
-        // A name the service cannot use is a value that failed the rules for that member,
-        // which is the constraint refusal (`ValidationException`) the boundary validator
-        // answers a name outside `NameType`'s own bounds with — the same code and the same
-        // fixed sentence for every unusable name, whichever half of the rule it broke (see
-        // `crate::state::INVALID_SECRET_NAME_MESSAGE` and this service's
-        // `override_refusal`).
-        let named_well = match &owner {
-            Some(owner) => owner.may_name(&input.name),
-            None => crate::state::is_valid_secret_name(&input.name),
-        };
-        if !named_well {
-            return Err(crate::scaffolded::Scaffolded::validation(
-                crate::state::INVALID_SECRET_NAME_MESSAGE,
-            ));
-        }
-
-        // The Region the caller signed for, and the ARN this create allocates for the
-        // secret: the ARN the account already holds a secret of that name under, else the
-        // name plus the six random characters a secret's ARN ends in. Allocated here,
-        // before anything is read or stored, because it is the resource the authorization
-        // decision below is made against — a create addresses the secret it creates.
-        //
-        // ONE instant stands for this whole create — the allocation, the removals the clock
-        // has already made due, and the dates the secret is stamped with — so what the ARN
-        // was allocated against and what the store holds when the secret lands cannot
-        // disagree: a name whose secret is removed as of this instant is a free name, and
-        // the secret created under it gets fresh characters.
-        let now = ::std::time::SystemTime::now();
-        let region = crate::state::request_region(ctx.parts());
-        let arn = crate::state::authorization::created_secret_arn(
-            &*self.engine,
-            &region,
-            &input.name,
-            now,
-        );
-        // IAM authorizes every call to this service against the caller's
-        // identity-based policies BEFORE the operation reads or writes anything, so a
-        // caller no policy allows creates nothing. The members this create states —
-        // the name, the description, the encryption key, the tags it attaches and the
-        // Regions it replicates to — travel with the decision, so a grant conditioned
-        // on a mandated tag admits only a create that carries it.
-        crate::state::authorization::authorize_create(
-            &*self.engine,
-            ctx,
-            Self::NAME,
-            &arn,
-            &input.name,
-            crate::state::condition_keys::Conditions::none()
-                .text(
-                    crate::state::condition_keys::NAME_KEY,
-                    Some(input.name.as_str()),
-                )
-                .text(
-                    crate::state::condition_keys::DESCRIPTION_KEY,
-                    input.description.as_deref(),
-                )
-                .text(
-                    crate::state::condition_keys::KMS_KEY_ID_KEY,
-                    input.kms_key_id.as_deref(),
-                )
-                .request_tags(input.tags.as_deref())
-                .replica_regions(input.add_replica_regions.as_deref())
-                .flag(
-                    crate::state::condition_keys::FORCE_OVERWRITE_REPLICA_KEY,
-                    Some(input.force_overwrite_replica_secret),
-                ),
-        )?;
-
         // "Either SecretString or SecretBinary must have a value, but not both."
         if input.secret_string.is_some() && input.secret_binary.is_some() {
             return Err(CreateSecretErrorModeled::InvalidParameterException(
@@ -506,15 +554,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
-        let state = crate::state::service_state(&*self.engine).ok_or_else(state_unavailable)?;
-        // "If you include SecretString or SecretBinary then Secrets Manager
-        // creates an initial secret version and automatically attaches the
-        // staging label AWSCURRENT to it" — so a secret created with no value
-        // has no version at all, and no `VersionId` to report.
-        let value = crate::state::envelope::SecretValue::from_request(
-            input.secret_string.as_ref(),
-            input.secret_binary.as_ref(),
-        );
         // What a version may hold is bounded by the SIZE of the value, not by how
         // many characters it spells, so a value past that ceiling is refused with
         // the modelled `LimitExceededException` and the sentence stating the bound
@@ -531,19 +570,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         }
-        // A create stakes the secret's initial version, and "this parameter
-        // specifies the unique identifier for the new version. [...] If you
-        // generate a raw HTTP request to the Secrets Manager service endpoint,
-        // then you must generate a ClientRequestToken and include it in the
-        // request." (`CreateSecretRequest$ClientRequestToken`, this service's
-        // Smithy model.) The service sees only the request, so a token the client
-        // never generated is a missing one: the create is refused before anything
-        // is stored, rather than staking the secret under a version id the caller
-        // never chose and cannot retry with.
-        let Some(version_id) = input.client_request_token.clone() else {
-            return Err(missing_client_request_token());
-        };
-
         // What this create is refused for, decided under the store's guard;
         // sealing the initial value is a call to KMS, which cannot be made while
         // the guard is held.

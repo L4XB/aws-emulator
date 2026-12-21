@@ -28,6 +28,9 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::domain_repository_lifecycle::create_repository;
+// KMS, mounted beside CodeArtifact on one engine, for the row whose create pins an
+// `encryptionKey`: such a key has to be one KMS holds.
+use crate::domain_resource_fields::{emulator_with_kms, kms};
 use crate::harness::{call, create_domain, emulator, Answer, ACCOUNT, REGION};
 
 /// Every value `DomainStatus` models, in model order.
@@ -153,7 +156,13 @@ struct DomainCase {
 /// differ between rows), and whether the caller pinned an `encryptionKey`.
 #[tokio::test]
 async fn delete_domain_answers_with_the_terminal_status() {
-    let router = emulator();
+    let router = emulator_with_kms();
+    let (status, key) = kms(&router, "CreateKey", json!({})).await;
+    assert_eq!(status, 200, "setup: expected CreateKey 200, got {key}");
+    let pinned_key = key["KeyMetadata"]["Arn"]
+        .as_str()
+        .unwrap_or_else(|| panic!("setup: CreateKey reports no Arn: {key}"))
+        .to_string();
 
     let cases = [
         DomainCase {
@@ -166,9 +175,7 @@ async fn delete_domain_answers_with_the_terminal_status() {
             label: "hyphenated name, one repository, pinned key",
             domain: "delete-status".to_string(),
             repositories: 1,
-            encryption_key: Some(format!(
-                "arn:aws:kms:{REGION}:{ACCOUNT}:key/11111111-2222-3333-4444-555555555555"
-            )),
+            encryption_key: Some(pinned_key.clone()),
         },
         DomainCase {
             label: "longest name, three repositories, AWS-managed key",

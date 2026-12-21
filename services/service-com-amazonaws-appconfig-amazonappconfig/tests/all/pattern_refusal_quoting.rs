@@ -4,13 +4,15 @@
 //!
 //! The rule under test, one level more general than any single request: a constraint
 //! violation is the modelled `BadRequestException` (HTTP 400) whose message states the
-//! member and the expression the value had to satisfy — and the expression is the one the
-//! WHOLE value must match: an expression the model's two anchors enclose which already pins
-//! ITS OWN ENDS is quoted without that pair, an end the model anchors around an expression
-//! that does not keeps the model's text there except the trailing `$`, which goes, and an
-//! end the model leaves OPEN is spelled with the unconstrained run `.*` it admits.
-//! Everything else in the expression is quoted as modelled: a leading `^`, and the anchors a
-//! branch of the expression carries of its own.
+//! member and the expression the value had to satisfy — and the expression is the one this
+//! service PUBLISHES for the member's shape: an expression the model's two anchors enclose
+//! which already pins ITS OWN ENDS is quoted without that pair, an end the model anchors
+//! around an expression that does not keeps the model's text there except the trailing `$`,
+//! which goes, an end the model leaves OPEN is spelled with the unconstrained run `.*` it
+//! admits, and a shape this service publishes with no anchor at all is quoted with its
+//! leading `^` dropped too. Which of those forms a shape takes is reference data about the
+//! SHAPE (`src/service.rs`'s two published-form tables), so it holds for every member
+//! targeting it, in any operation and in whatever binding carried the value.
 //!
 //! Only the RENDERING drops that anchor. The CHECK still runs the model's pattern as
 //! written, which the table pins with a value that satisfies the QUOTED expression over a
@@ -18,9 +20,12 @@
 //! is served.
 //!
 //! The rows span what the rule generalises over: the shape of the modelled expression
-//! (anchored at both ends, anchored inside its own branches, carrying no anchor), where
-//! the member is bound (a body member, a nested-structure member, an `@httpHeader`, an
-//! `@httpLabel`), and the operation behind it. Every pattern is the model's own, read with
+//! (anchored at both ends, anchored inside its own branches, carrying no anchor), the
+//! published form of the shape it belongs to (the trailing anchor dropped, the text kept
+//! whole, both anchors dropped), where the member is bound (a body member, a
+//! nested-structure member, an `@httpHeader`, an `@httpLabel`, an `@httpQuery`), how the
+//! value breaks the expression (one character too many, too few, one outside the admitted
+//! set) and the operation behind it. Every pattern is the model's own, read with
 //! `smithy_query` and named per row.
 
 use serde_json::{json, Value};
@@ -29,6 +34,7 @@ use crate::appconfig_workflow::{
     create_application, create_environment, create_flags_profile, create_profile, json_call,
     router, send, Answer,
 };
+use crate::resource_tags::pct;
 
 /// One request that breaks a `@pattern`, and the expression its refusal must quote.
 struct Quoted {
@@ -107,6 +113,18 @@ async fn a_pattern_refusal_quotes_the_whole_value_expression() {
     // holds for every member targeting the shape).
     const EXTENSION_NAME: &str = r"^[^\/#:\n]{1,64}$";
     const EXTENSION_NAME_QUOTED: &str = r"^[^\/#:\n]{1,64}$";
+    // `smithy_query(query="shape", shape="Id")` — the minted-identifier shape, which this
+    // service publishes with NEITHER anchor (`src/service.rs`'s
+    // `PUBLISHED_UNANCHORED_AT_THE_OPEN`), so its clause quotes the expression bare. Keyed by
+    // the expression, so every member targeting `Id` reads alike.
+    const RESOURCE_ID: &str = r"^[a-z0-9]{4,7}$";
+    const RESOURCE_ID_QUOTED: &str = r"[a-z0-9]{4,7}";
+    // `smithy_query(query="shape", shape="Arn")` — published with neither anchor too.
+    const RESOURCE_ARN: &str = r"^arn:(aws[a-zA-Z-]*)?:[a-z]+:((eusc-)?[a-z]{2}((-gov)|(-iso([a-z]?)))?-[a-z]+-\d{1})?:(\d{12})?:[a-zA-Z0-9-_/:.]+$";
+    const RESOURCE_ARN_QUOTED: &str = r"arn:(aws[a-zA-Z-]*)?:[a-z]+:((eusc-)?[a-z]{2}((-gov)|(-iso([a-z]?)))?-[a-z]+-\d{1})?:(\d{12})?:[a-zA-Z0-9-_/:.]+";
+    // An ARN whose service part is not lowercase, so it breaks `Arn` while satisfying that
+    // shape's 20..2048 length bound: one clause, not two.
+    let miscased_arn = "arn:aws:AppConfig:us-east-1:000000000000:application/zq0zq0z";
     // `smithy_query(query="shape", shape="Monitor")`: a monitor's `AlarmRoleArn` targets
     // `RoleArn`, so this clause is stated at a LIST ELEMENT's own member.
     let monitor_alarm = "arn:aws:cloudwatch:us-east-1:000000000000:alarm:a";
@@ -246,6 +264,71 @@ async fn a_pattern_refusal_quotes_the_whole_value_expression() {
             value: "an-extension/child".to_string(),
             modelled: EXTENSION_NAME,
             quoted: EXTENSION_NAME_QUOTED,
+        },
+        // `Id` and `Arn`, the two shapes published with neither anchor: each is driven
+        // through more than one operation and more than one binding, and along more than
+        // one way of breaking the expression (one character too many, a character outside
+        // the admitted set), because the published form belongs to the shape.
+        Quoted {
+            case: "DeleteExtensionAssociation on an id one character past the pattern"
+                .to_string(),
+            method: "DELETE",
+            uri: "/extensionassociations/zq0zq0zq".to_string(),
+            body: Value::Null,
+            headers: Vec::new(),
+            member: "extensionAssociationId",
+            value: "zq0zq0zq".to_string(),
+            modelled: RESOURCE_ID,
+            quoted: RESOURCE_ID_QUOTED,
+        },
+        Quoted {
+            case: "GetExtensionAssociation on an id carrying an uppercase letter".to_string(),
+            method: "GET",
+            uri: "/extensionassociations/zq0Zq0".to_string(),
+            body: Value::Null,
+            headers: Vec::new(),
+            member: "extensionAssociationId",
+            value: "zq0Zq0".to_string(),
+            modelled: RESOURCE_ID,
+            quoted: RESOURCE_ID_QUOTED,
+        },
+        Quoted {
+            case: "UpdateExtensionAssociation on an id below the pattern's length".to_string(),
+            method: "PATCH",
+            uri: "/extensionassociations/zq0".to_string(),
+            body: json!({}),
+            headers: Vec::new(),
+            member: "extensionAssociationId",
+            value: "zq0".to_string(),
+            modelled: RESOURCE_ID,
+            quoted: RESOURCE_ID_QUOTED,
+        },
+        Quoted {
+            case: "ListExtensionAssociations on an @httpQuery resource identifier that is \
+                   not an ARN"
+                .to_string(),
+            method: "GET",
+            uri: format!(
+                "/extensionassociations?resource_identifier={}",
+                pct(miscased_arn)
+            ),
+            body: Value::Null,
+            headers: Vec::new(),
+            member: "resourceIdentifier",
+            value: miscased_arn.to_string(),
+            modelled: RESOURCE_ARN,
+            quoted: RESOURCE_ARN_QUOTED,
+        },
+        Quoted {
+            case: "ListTagsForResource on an @httpLabel ARN that is not an ARN".to_string(),
+            method: "GET",
+            uri: format!("/tags/{}", pct(miscased_arn)),
+            body: Value::Null,
+            headers: Vec::new(),
+            member: "resourceArn",
+            value: miscased_arn.to_string(),
+            modelled: RESOURCE_ARN,
+            quoted: RESOURCE_ARN_QUOTED,
         },
     ];
 
@@ -417,6 +500,32 @@ async fn the_check_is_still_the_models_own_pattern() {
         !message.contains(r".*)$") && !message.contains(r"]+$"),
         "neither clause may quote an end anchor, got {message:?}"
     );
+
+    // The same for a shape published with NEITHER anchor: values the model's `Id` admits
+    // (`^[a-z0-9]{4,7}$`, so the shortest and the longest the quantifier allows, and one
+    // mixing letters with digits) pass the check and reach the lookup, which answers the
+    // modelled 404 rather than a constraint refusal.
+    for id in ["zq0z", "zq0zq0z", "0000"] {
+        let answer = json_call(
+            &router,
+            "GET",
+            &format!("/extensionassociations/{id}"),
+            &Value::Null,
+        )
+        .await;
+        assert_eq!(
+            answer.status,
+            404,
+            "case {id:?}: an id the model admits must reach the lookup, got {} / {}",
+            answer.status,
+            String::from_utf8_lossy(&answer.body)
+        );
+        let text = message_of(&answer).unwrap_or_default();
+        assert!(
+            !text.contains("regular expression pattern"),
+            "case {id:?}: expected no constraint clause on an admitted id, got {text:?}"
+        );
+    }
 }
 
 /// The refusal's message, in the member this service's model declares for it.

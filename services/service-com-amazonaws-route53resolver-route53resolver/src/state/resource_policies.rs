@@ -132,6 +132,62 @@ pub const RESOLVER_RULE_SHARED_ACTIONS: &[&str] = &[
     "route53resolver:ListResolverRuleAssociations",
 ];
 
+/// The operations a share of one Resolver query logging configuration
+/// delegates, as the `Actions` section of its sharing policy names them.
+///
+/// The model lists them for the member that carries the document:
+/// `smithy_query(query="doc",shape="PutResolverQueryLogConfigPolicyRequest",member="ResolverQueryLogConfigPolicy")`
+/// — "you can specify the following operations in the `Actions` section of the
+/// statement" — so a configuration's share delegates both sides of associating
+/// it with a VPC and the listing, and nothing that changes or deletes it.
+pub const QUERY_LOG_CONFIG_SHARED_ACTIONS: &[&str] = &[
+    "route53resolver:AssociateResolverQueryLogConfig",
+    "route53resolver:DisassociateResolverQueryLogConfig",
+    "route53resolver:ListResolverQueryLogConfigs",
+];
+
+/// Whether every action `policy` grants is one of `delegated` — the operations a
+/// share of that kind of resource may delegate.
+///
+/// The model states which operations a document "can specify" in its action
+/// section, so an action beyond that set asks for a share the service cannot
+/// make and the document is not attached; which of them a document names is the
+/// caller's to choose. That is what distinguishes this reading from
+/// [`attachable_sharing_policy`], where the recorded behaviour of the OTHER
+/// sharing planes is that the document has to delegate the whole set.
+///
+/// The values are read exactly as [`attachable_sharing_policy`] reads them
+/// ([`::service_common::iam_policy::action_values`], which reads `Action` and its
+/// complement in both the string and the list form), so the order they are
+/// written in and a repeated action change nothing; a document that names no
+/// action at all is outside the policy grammar and is refused before this is
+/// asked.
+pub fn sharing_policy_grants_only(policy: &str, delegated: &[&str]) -> bool {
+    ::service_common::iam_policy::action_values(policy)
+        .iter()
+        .all(|action| delegated.contains(&action.as_str()))
+}
+
+/// Whether every resource `policy` names is the one the write is attaching it to.
+///
+/// `PutResolverRulePolicy$ResolverRulePolicy`'s doc states it: "In the `Resource`
+/// section of the statement, specify the ARN for the rule that you want to share
+/// with another account. Specify the same ARN that you specified in `Arn`." A
+/// document whose statement names another resource asks for a share of something
+/// other than the resource being shared, so the service does not attach it. A
+/// statement naming no resource at all states nothing to disagree with and is
+/// left to the rest of the reading.
+///
+/// The values are the RESOURCE elements of every statement — `Resource` and its
+/// complement `NotResource`, read by
+/// [`::service_common::iam_policy::resource_element_values`] — so the form they
+/// are written in changes nothing.
+pub fn sharing_policy_names_only_resource(policy: &str, arn: &str) -> bool {
+    ::service_common::iam_policy::resource_element_values(policy)
+        .iter()
+        .all(|resource| resource == arn)
+}
+
 /// Whether `policy` is a document a sharing write attaches to a resource whose
 /// share delegates `delegated`: an IAM resource-based policy document that names
 /// those operations in its action elements and no other.

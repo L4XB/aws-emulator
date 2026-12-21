@@ -10,10 +10,11 @@
 //!
 //! The rules under test:
 //!
-//! 1. The published catalog is every instance family of the modelled `InstanceType`
-//!    enum, on every value of the modelled `PaymentOption` enum, for each term the
+//! 1. The published catalog is every instance family a Dedicated Host can be allocated
+//!    for — the families the catalog offers a host-supported instance size of — on every
+//!    value of the modelled `PaymentOption` enum, for each term the
 //!    duration members document (one year and three years), each entry carrying an
-//!    `hro-<17 hex>` id that is unique within the catalog.
+//!    `hro-<17 hex>` id that is unique within the catalog and no `currencyCode` element.
 //! 2. A payment option names WHEN the term is paid for, so for one term the three
 //!    options split the same total: `AllUpfront` quotes no hourly price, `NoUpfront` no
 //!    upfront price, `PartialUpfront` half each way — and a three-year term's total is
@@ -75,7 +76,8 @@ struct Offering {
     offering_id: String,
     instance_family: String,
     payment_option: String,
-    currency_code: String,
+    /// The `currencyCode` element the item carried, which AWS's own offerings carry none of.
+    currency_code: Option<String>,
     duration: i64,
     /// The hourly price, in thousandths of the currency — see [`milli`].
     hourly_price_milli: i64,
@@ -130,7 +132,7 @@ fn offerings(case: &str, body: &str) -> Vec<Offering> {
                 offering_id: member("offeringId"),
                 instance_family: member("instanceFamily"),
                 payment_option: member("paymentOption"),
-                currency_code: member("currencyCode"),
+                currency_code: element(item, "currencyCode"),
                 duration: member("duration")
                     .parse()
                     .unwrap_or_else(|_| panic!("case {case:?}: a numeric duration in {item:?}")),
@@ -188,15 +190,17 @@ async fn walk(
     }
 }
 
-/// The instance families the catalog is expected to cover: the family of every instance
-/// type the modelled `InstanceType` enum declares
-/// (`crate::ops::types::INSTANCE_TYPE_VALUES`, from
-/// `smithy_query(query="shape",shape="InstanceType")`), split by the service's own
-/// `instance_family_of`, which is the same catalog `DescribeInstanceTypeOfferings`
-/// reports offerings for.
+/// The instance families the catalog is expected to cover: every family the instance-type
+/// catalog offers a size of ON A DEDICATED HOST, since a reservation covers "the instance
+/// family on the Dedicated Host that the reservation can be associated with"
+/// (`Purchase$InstanceFamily`). The families are split off the modelled `InstanceType` enum
+/// (`crate::ops::types::INSTANCE_TYPE_VALUES`) by the service's own `instance_family_of`, and
+/// the support flag is the catalog fact `DescribeInstanceTypes` publishes as
+/// `InstanceTypeInfo$DedicatedHostsSupported`.
 fn expected_families() -> BTreeSet<String> {
     ec2::ops::types::INSTANCE_TYPE_VALUES
         .iter()
+        .filter(|instance_type| ec2::state::instance_type_supports_dedicated_hosts(instance_type))
         .map(|instance_type| ec2::state::instance_family_of(instance_type).to_string())
         .collect()
 }
@@ -219,14 +223,16 @@ fn field(name: &str, value: &str) -> Vec<(String, String)> {
 // Rule 1: the published catalog
 // ---------------------------------------------------------------------------
 
-/// The catalog is exactly every modelled instance family × every modelled payment option
-/// × the one-year and three-year terms, each entry under a unique `hro-<17 hex>` id.
+/// The catalog is exactly every host-capable instance family × every modelled payment option
+/// × the one-year and three-year terms, each entry under a unique `hro-<17 hex>` id and with
+/// no `currencyCode` element.
 ///
-/// The families and options are read from the value lists the model generated, so the
-/// assertion is over the whole class rather than over a sample: a family the model
-/// declares but the emulator withheld, and an offering it published for something the
-/// model does not declare, both fail here. The catalog spans more than one page, so it is
-/// collected over a `NextToken` walk.
+/// The families and options are read from the value lists the model generated and the
+/// catalog's own Dedicated Hosts support flag, so the assertion is over the whole class
+/// rather than over a sample: a family the catalog offers a host size of but the emulator
+/// withheld, and an offering it published for a family no Dedicated Host exists for, both
+/// fail here. The catalog spans more than one page, so it is collected over a `NextToken`
+/// walk.
 #[tokio::test]
 async fn the_catalog_is_every_family_option_and_term() {
     let (router, _engine) = super::ec2_query::emulator();
@@ -279,12 +285,21 @@ async fn the_catalog_is_every_family_option_and_term() {
         reported.difference(&expected).take(8).collect::<Vec<_>>()
     );
 
-    // Entries the issue this suite closes did not cite, pinned by name.
+    // Entries the issue this suite closes did not cite, pinned by name: families a Dedicated
+    // Host can be allocated for, and — for the rule that a family with no host-offered size is
+    // priced for nothing — families of the previous generations that predate Dedicated Hosts
+    // altogether.
     for pinned in ["mac1", "r5b", "u-6tb1"] {
         assert!(
             families.contains(pinned),
-            "case catalog: expected {pinned:?} among the modelled families, got {}",
+            "case catalog: expected {pinned:?} among the host-capable families, got {}",
             families.len()
+        );
+    }
+    for absent in ["c1", "m1", "t1"] {
+        assert!(
+            !families.contains(absent),
+            "case catalog: no Dedicated Host runs {absent:?}, so no offering may cover it"
         );
     }
 
@@ -306,8 +321,8 @@ async fn the_catalog_is_every_family_option_and_term() {
             "case catalog: an offering id reads hro-<17 lowercase hex>, got {offering:?}"
         );
         assert_eq!(
-            offering.currency_code, "USD",
-            "case catalog: the only modelled CurrencyCodeValues value is USD, got {offering:?}"
+            offering.currency_code, None,
+            "case catalog: AWS's own offering items carry no currencyCode element, got {offering:?}"
         );
     }
 }
@@ -922,9 +937,9 @@ async fn an_offering_id_that_is_not_one_is_refused() {
 #[tokio::test]
 async fn a_next_token_walk_reports_every_offering_once() {
     let (router, _engine) = super::ec2_query::emulator();
-    // `c5*` keeps the walk to a few dozen offerings while still spanning several
+    // `c5*` and `m5*` keep the walk to a few dozen offerings while still spanning several
     // families, so a small page size means many pages.
-    let narrowing = || filters(&[("instance-family", &["c5*"])]);
+    let narrowing = || filters(&[("instance-family", &["c5*", "m5*"])]);
 
     let (status, body) = describe(&router, &narrowing()).await;
     assert_eq!(status, 200, "case unpaged: expected 200, got {status} {body}");

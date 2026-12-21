@@ -156,52 +156,42 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                      image version to delete.",
                 ))
             }
-            (Some(version), None) => Selection::Version(version),
-            (None, Some(alias)) => Selection::Alias(alias),
+            (Some(version), None) => crate::state::ImageVersionSelector::Version(version),
+            (None, Some(alias)) => crate::state::ImageVersionSelector::Alias(alias),
         };
 
         let region = crate::state::request_region(ctx);
-        let image_arn = crate::state::resource_arn(
-            &region,
-            crate::state::IMAGE_ARN_KIND,
-            &input.image_name,
-        );
 
         let mut store = state.lock();
 
-        // A version only exists as a version OF an image, so an `ImageName` no image is
-        // stored under resolves nothing, and is reported exactly as the image reader
-        // reports it.
-        if !store.images.contains_key(&input.image_name) {
-            return Err(DeleteImageVersionErrorModeled::ResourceNotFound(ResourceNotFound {
-                message: Some(crate::state::image_does_not_exist(&image_arn)),
-            })
-            .into());
-        }
-
         // The selection resolves against the image's stored versions: an explicit
         // `Version` is the version number itself, an `Alias` is the version that alias is
-        // attached to.
+        // attached to. A version only exists as a version OF an image, so an `ImageName` no
+        // image is stored under resolves nothing either.
         let selected = match selection {
-            Selection::Version(version) => store
+            crate::state::ImageVersionSelector::Version(version) => store
                 .image_versions
                 .contains_key(&(input.image_name.clone(), version))
                 .then_some(version),
-            Selection::Alias(alias) => store
+            crate::state::ImageVersionSelector::Alias(alias) => store
                 .versions_of(&input.image_name)
                 .find(|version| version.aliases.iter().any(|held| held == alias))
                 .map(|version| version.version),
+            // Unreachable: the match above admits no latest-version selection, which this
+            // operation documents no default for.
+            crate::state::ImageVersionSelector::Latest => None,
         };
 
         let Some(selected) = selected else {
-            // The image is there but holds no version the selection resolves to —
-            // including one a previous delete already released — so the resource being
-            // accessed is not found, named by what of it could not be resolved.
+            // Nothing the selection resolves to is stored — the image holds no such version
+            // (including one a previous delete already released), or no image is stored
+            // under the name at all — so the resource being accessed is not found, named by
+            // the resource the REQUEST ADDRESSED, as the sibling reader names it.
             return Err(DeleteImageVersionErrorModeled::ResourceNotFound(ResourceNotFound {
                 message: Some(selection.not_found_message(
                     &region,
                     &input.image_name,
-                    &image_arn,
+                    store.images.contains_key(&input.image_name),
                 )),
             })
             .into());
@@ -243,29 +233,4 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     }
 }
 
-/// Which of the two selectors a request used to name ONE version of an image. They are
-/// alternatives, so the resolution reads one of them instead of two `Option`s whose
-/// remaining combinations the handler already refused.
-#[derive(Debug, Clone, Copy)]
-enum Selection<'request> {
-    Version(i32),
-    Alias(&'request str),
-}
 
-impl Selection<'_> {
-    /// The `ResourceNotFound` message for a selection that resolves to no stored version
-    /// of the image, worded as the sibling reader words the same failure: a version
-    /// identified by its NUMBER is named by that version's own ARN, while an alias
-    /// determines no ARN and so is named beside the image's.
-    fn not_found_message(&self, region: &str, image_name: &str, image_arn: &str) -> String {
-        match self {
-            Self::Version(version) => crate::state::image_version_does_not_exist(
-                &crate::state::image_version_arn(region, image_name, *version),
-            ),
-            Self::Alias(alias) => crate::state::image_version_not_resolved(
-                image_arn,
-                &format!("alias \"{alias}\""),
-            ),
-        }
-    }
-}

@@ -1024,9 +1024,14 @@ pub fn validate_monetization_filters(
                 .iter()
                 .find(|value| !allowed.contains(&value.as_str()))
             {
-                return Err(invalid_parameter_exception_without_field(
+                // The value is at fault, so the refusal names it and the vocabulary it
+                // has to come from ([`invalid_filter_value_reason`]) — and, like every
+                // other filter refusal, the scope field token, the field WAF reports for
+                // a member of the query itself.
+                return Err(invalid_parameter_exception(
+                    FIELD_SCOPE_VALUE,
                     value,
-                    &format!("{} takes one of {}", filter.name, allowed.join(", ")),
+                    &invalid_filter_value_reason(&filter.name, value, allowed),
                 ));
             }
         }

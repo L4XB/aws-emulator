@@ -200,12 +200,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `CreatorRequestId` is "a unique string that identifies the request and
         // that allows you to retry failed requests without the risk of running
         // the operation twice": a repeat of a request id that already created a
-        // domain list resolves to THAT list and creates nothing.
+        // domain list resolves to THAT list and creates nothing, while a
+        // DIFFERENT request wearing a token already spent is refused — the token
+        // identifies one request, so it is not available to a second one, and
+        // the list the first one made keeps the name it was made with
+        // (`crate::state::creator_request_is_a_retry`, which is the comparison
+        // the service's own refusal names).
         if let Some(existing_id) = store
             .firewall_domain_list_creator_request_ids
             .get(&input.creator_request_id)
         {
             if let Some(record) = store.firewall_domain_lists.get(existing_id) {
+                if !crate::state::creator_request_is_a_retry(&input.name, &record.name) {
+                    return Err(CreateFirewallDomainListErrorModeled::ValidationException(
+                        crate::state::firewall_creator_request_id_exists(
+                            &record.id,
+                            &crate::state::request_trace_root(&ctx.parts().headers),
+                        ),
+                    )
+                    .into());
+                }
                 return Ok(CreateFirewallDomainListOutput {
                     firewall_domain_list: Some(record.to_domain_list(now)),
                 });

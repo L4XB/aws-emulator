@@ -207,20 +207,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // Every domain must satisfy the requirements the member's doc states;
         // the modelled length (1..255) is already enforced by the time a
-        // handler runs, the character and label rules are not.
-        if let Some(malformed) = input
+        // handler runs, the character and label rules are not — and neither is
+        // the length of the name a specification BECOMES once the list roots it
+        // (`crate::state::firewall_domain_names_a_domain`), which is why a value
+        // the member's own length admits can still name no domain. The service
+        // reports one fault for every way a value fails to name a domain, so the
+        // first offending value is reported as the example of it and nothing is
+        // written.
+        if let Some(invalid) = input
             .domains
             .iter()
-            .find(|domain| !crate::state::firewall_domain_is_wellformed(domain))
+            .find(|domain| !crate::state::firewall_domain_names_a_domain(domain))
         {
             return Err(UpdateFirewallDomainsErrorModeled::ValidationException(
-                ValidationException {
-                    message: Some(format!(
-                        "Domains carries {malformed:?}, which is not a domain specification: a \
-                         domain may start with an asterisk and otherwise carries only letters, \
-                         digits, hyphens and underscores in dot-separated labels"
-                    )),
-                },
+                crate::state::firewall_domains_not_valid(invalid, &trace_root),
             )
             .into());
         }
@@ -296,6 +296,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 ),
             )
             .into());
+        }
+
+        // "DENY … Specify fully qualified domain names. Wildcards aren't
+        // accepted": a denial marks domains the rule OBSERVED as denied, and
+        // every observed domain is a name a VPC resolved, so there is nothing a
+        // wildcard could name. The offending value is reported with the
+        // service's own coded sentence for that fault
+        // (`crate::state::auto_allowlist_deny_wildcard`) and nothing is written
+        // — the list keeps the entry the request asked to deny.
+        if operation == crate::state::FIREWALL_DOMAIN_OPERATION_DENY {
+            if let Some(wildcard) = input
+                .domains
+                .iter()
+                .find(|domain| crate::state::firewall_domain_is_wildcard(domain))
+            {
+                return Err(UpdateFirewallDomainsErrorModeled::ValidationException(
+                    crate::state::auto_allowlist_deny_wildcard(wildcard, &trace_root),
+                )
+                .into());
+            }
         }
 
         // The requested domains, CANONICALIZED (a fully qualified name, rooted

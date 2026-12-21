@@ -3592,6 +3592,40 @@ pub fn ipam_pool_does_not_exist<E>(ipam_pool_id: &str) -> Scaffolded<E> {
     )
 }
 
+/// `()` if the account holds an IPAM pool under `ipam_pool_id`, or the refusal resolving it
+/// gives: [`INVALID_IPAM_POOL_ID_MALFORMED`] with [`invalid_id_message`] for a value that is no
+/// pool id at all, and [`INVALID_IPAM_POOL_ID_NOT_FOUND`] with the sentence
+/// [`id_not_found_message`] builds around [`IPAM_POOL_ID_KIND`] for one of that form the store
+/// holds no pool under.
+///
+/// The ONE resolution of the pool a READ OF ITS ALLOCATIONS is of — the FORM of the id before
+/// the lookup, so "not an id of this kind" is never reported as "no such pool" — so the two
+/// places that resolve it cannot drift apart: the handler itself, and the answer this service
+/// gives in front of dispatch, where the framework's walk would otherwise refuse that
+/// operation's page size first ([`crate::service::resolution_order`]).
+///
+/// A READ: the caller holds the store and has already applied the moves the clock owes it
+/// ([`ComAmazonawsEc2Amazonec2State::materialize_due_transitions`]), so a pool a delete has
+/// taken away is gone whoever asks.
+pub fn require_known_ipam_pool<E>(
+    store: &ComAmazonawsEc2Amazonec2State,
+    ipam_pool_id: &str,
+) -> Result<(), Scaffolded<E>> {
+    require_well_formed_id(
+        IPAM_POOL_ID_PREFIX,
+        ipam_pool_id,
+        INVALID_IPAM_POOL_ID_MALFORMED,
+    )?;
+    if store.ipam_pools.contains_key(ipam_pool_id) {
+        return Ok(());
+    }
+    Err(id_not_found(
+        INVALID_IPAM_POOL_ID_NOT_FOUND,
+        IPAM_POOL_ID_KIND,
+        ipam_pool_id,
+    ))
+}
+
 /// `InvalidIpamScopeId.NotFound` (HTTP 400): the request named an IPAM scope id this account
 /// holds no scope for — the code AWS answers a `CreateIpamPool` naming an unknown scope
 /// with, as the wire corpus records.

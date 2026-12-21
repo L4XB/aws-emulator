@@ -184,7 +184,12 @@ async fn dispatch(
 }
 
 /// One API Gateway control-plane call that has to be accepted with `expected`.
-async fn apigw(
+///
+/// `pub(crate)` for the reason [`emulator`] gives: a sibling suite that stands its own api up
+/// on this harness ([`crate::stage_access_log_refusal_response_length`]) addresses the control
+/// plane the same way, so one caller is what keeps two suites from disagreeing about how it is
+/// reached.
+pub(crate) async fn apigw(
     router: &MultiServiceRouter,
     case: &str,
     method: &str,
@@ -276,12 +281,28 @@ pub(crate) async fn invoke(
     verb: &str,
     path: &str,
 ) -> Answered {
+    invoke_presenting(router, api, stage, verb, path, &[]).await
+}
+
+/// [`invoke`], with `presented` carried beside the media type: the headers a row of a sibling
+/// suite presents to the gate it addresses — an authorizer's identity source, say — which a
+/// request to a published invoke URL carries as ordinary fields.
+pub(crate) async fn invoke_presenting(
+    router: &MultiServiceRouter,
+    api: &str,
+    stage: &str,
+    verb: &str,
+    path: &str,
+    presented: &[(&str, &str)],
+) -> Answered {
+    let mut headers: Vec<(&str, &str)> = vec![("content-type", "application/json")];
+    headers.extend_from_slice(presented);
     dispatch(
         router,
         verb,
         &format!("{api}.execute-api.{REGION}.amazonaws.com"),
         &format!("/{stage}{path}"),
-        &[("content-type", "application/json")],
+        &headers,
         Bytes::new(),
     )
     .await
@@ -428,7 +449,10 @@ pub(crate) async fn install_account_role(router: &MultiServiceRouter) {
 }
 
 /// Point the stage's access logging at `group`, rendered by `format`.
-async fn configure_access_logging(
+///
+/// `pub(crate)` because every suite that asserts a delivered record points a stage at its
+/// destination the same way ([`crate::stage_access_log_refusal_response_length`]).
+pub(crate) async fn configure_access_logging(
     router: &MultiServiceRouter,
     api: &str,
     stage: &str,

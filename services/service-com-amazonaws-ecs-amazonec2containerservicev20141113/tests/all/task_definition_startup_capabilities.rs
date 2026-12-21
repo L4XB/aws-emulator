@@ -45,6 +45,10 @@ const CONTAINER_HEALTH_CHECK: &str = "ecs.capability.container-health-check";
 const CONTAINER_ORDERING: &str = "ecs.capability.container-ordering";
 const DOCKER_1_29: &str = "com.amazonaws.ecs.capability.docker-remote-api.1.29";
 const DOCKER_1_18: &str = "com.amazonaws.ecs.capability.docker-remote-api.1.18";
+/// The API version the agent creates a task's containers' networking through on the
+/// container runtime's OWN (virtualized) network stack, which the documented default mode
+/// the rows below run in gives a task.
+const DOCKER_1_21: &str = "com.amazonaws.ecs.capability.docker-remote-api.1.21";
 const TASK_ENI: &str = "ecs.capability.task-eni";
 
 /// The launch types a revision may report, spelled out here: the members of the
@@ -151,18 +155,19 @@ struct Row {
 }
 
 /// The rows, over a revision whose task runs in the documented default network mode — so the
-/// only capabilities in play are the ones the way its containers start and stop needs.
+/// capabilities in play are the ones the way its containers start and stop needs, beside the
+/// one that mode's own network stack needs.
 fn rows() -> Vec<Row> {
     vec![
         Row {
             case: "a container that is neither probed nor ordered",
             containers: json!([container("app", json!({}))]),
-            expected: vec![],
+            expected: vec![DOCKER_1_21],
         },
         Row {
             case: "a probed container",
             containers: json!([container("app", json!({ "healthCheck": health_check() }))]),
-            expected: vec![CONTAINER_HEALTH_CHECK],
+            expected: vec![CONTAINER_HEALTH_CHECK, DOCKER_1_21],
         },
         Row {
             case: "a container that starts after another",
@@ -173,17 +178,17 @@ fn rows() -> Vec<Row> {
                 ),
                 container("init", json!({ "essential": false })),
             ]),
-            expected: vec![CONTAINER_ORDERING, DOCKER_1_29],
+            expected: vec![CONTAINER_ORDERING, DOCKER_1_21, DOCKER_1_29],
         },
         Row {
             case: "a container that gives up on its dependencies after a wait",
             containers: json!([container("app", json!({ "startTimeout": 30 }))]),
-            expected: vec![CONTAINER_ORDERING, DOCKER_1_29],
+            expected: vec![CONTAINER_ORDERING, DOCKER_1_21, DOCKER_1_29],
         },
         Row {
             case: "a container that is killed if it does not stop on its own",
             containers: json!([container("app", json!({ "stopTimeout": 30 }))]),
-            expected: vec![CONTAINER_ORDERING, DOCKER_1_29],
+            expected: vec![CONTAINER_ORDERING, DOCKER_1_21, DOCKER_1_29],
         },
         Row {
             case: "one container both probed and ordered",
@@ -194,6 +199,7 @@ fn rows() -> Vec<Row> {
             expected: vec![
                 CONTAINER_HEALTH_CHECK,
                 CONTAINER_ORDERING,
+                DOCKER_1_21,
                 DOCKER_1_29,
             ],
         },
@@ -209,6 +215,7 @@ fn rows() -> Vec<Row> {
             expected: vec![
                 CONTAINER_HEALTH_CHECK,
                 CONTAINER_ORDERING,
+                DOCKER_1_21,
                 DOCKER_1_29,
             ],
         },
@@ -219,7 +226,7 @@ fn rows() -> Vec<Row> {
                 container("sidecar", json!({ "stopTimeout": 20 })),
                 container("plain", json!({})),
             ]),
-            expected: vec![CONTAINER_ORDERING, DOCKER_1_29],
+            expected: vec![CONTAINER_ORDERING, DOCKER_1_21, DOCKER_1_29],
         },
     ]
 }
@@ -237,8 +244,8 @@ async fn startup_capabilities_follow_the_members_the_containers_declare() {
         for (source, definition) in
             register_and_read(&router, &format!("startcap{index}"), request, case).await
         {
-            // The capabilities a row's features need are the WHOLE list: nothing is
-            // required of a revision for its own sake.
+            // The capabilities a row's features need are the WHOLE list, beside the one the
+            // network stack its containers are created on needs.
             let expected: Vec<&str> = row.expected.clone();
             let actual = required_attributes(&definition, case);
             assert_eq!(

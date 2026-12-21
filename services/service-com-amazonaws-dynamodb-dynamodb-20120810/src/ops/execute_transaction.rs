@@ -258,6 +258,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // a collection's members — before the statement is parsed.
         let mut parsed: Vec<crate::state::PartiqlStatement> =
             Vec::with_capacity(input.transact_statements.len());
+        // The refusal a statement that does NOT parse earns, kept until the statements BEFORE
+        // it have been validated: the statements of a transaction are validated in the order
+        // the request lists them, so a transaction is refused for the FIRST statement that has
+        // a defect, and a statement that reads as none is one more defect of the statement it
+        // is — not one that precedes a defect of a statement standing before it
+        // ([`statement_shape_defect`] states the same for the rules the statement's shape
+        // settles). Nothing past the statement that did not parse is read: the text that
+        // follows a defect it stopped at says nothing the parse could use.
+        let mut deferred: Option<crate::state::RequestError> = None;
         for (slot, entry) in input.transact_statements.iter().enumerate() {
             // "An optional parameter that returns the item attributes for a PartiQL
             // ParameterizedStatement operation that failed a condition check": the
@@ -278,43 +287,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // A statement of a transaction is refused as the SLOT it was sent in: the
             // statement's own defect, behind the position the request stated it at, so a
             // caller carrying several statements can tell which of them is wrong.
-            let statement = crate::state::parse_statement(&entry.statement, &parameters)
-                .map_err(|error| lift(in_slot(slot, error)))?;
-            // A read addressed at an INDEX is admitted by no transaction: the statement
-            // is well formed and names the index's own key, and it is the index that a
-            // transaction cannot read — so the refusal is the top-level validation of
-            // this request, behind the slot that carried the statement, and nothing of
-            // the transaction is attempted or cancelled.
-            if matches!(
-                &statement,
-                crate::state::PartiqlStatement::Select(select) if select.index.is_some()
-            ) {
-                return Err(lift(in_slot(
-                    slot,
-                    crate::state::RequestError::Validation(
-                        INDEX_READ_IN_TRANSACTION_MESSAGE.to_string(),
-                    ),
-                )));
+            match crate::state::parse_statement(&entry.statement, &parameters) {
+                Ok(statement) => parsed.push(statement),
+                Err(error) => {
+                    deferred = Some(in_slot(slot, error));
+                    break;
+                }
             }
-            // A statement of a transaction reports no item of its own: "the entire
-            // transaction must succeed or fail", so a write of one commits with the rest
-            // and there is no per-statement image for a `RETURNING` clause to project.
-            // A clause that asks for one is refused BEFORE anything is applied, behind
-            // the slot that carried it, so the transaction commits nothing.
-            if statement.returning().is_some() {
-                return Err(lift(in_slot(
-                    slot,
-                    crate::state::RequestError::Validation(
-                        RETURNING_IN_TRANSACTION_MESSAGE.to_string(),
-                    ),
-                )));
-            }
-            parsed.push(statement);
         }
 
         // "The entire transaction must consist of either read statements or write
         // statements, you cannot mix both in one transaction" — a rule about the
         // REQUEST, so a mixed transaction is refused whole and nothing of it is applied.
+        // Read over the statements that PARSED, which is every one of them unless one did
+        // not: what a statement that reads as none would have been is nothing this rule can
+        // be decided on, and such a request is refused for that statement or for one before
+        // it either way ([`deferred`]).
         let reads = parsed
             .iter()
             .filter(|statement| matches!(statement, crate::state::PartiqlStatement::Select(_)))
@@ -352,7 +340,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // rather than applied again, and different statements are the documented
         // mismatch. Both decisions precede every predicate below, because a retry must
         // not be judged against the state its own first attempt left.
-        if let Some(token) = token {
+        // A request carrying a statement that did not parse is refused, so it is no replay
+        // of anything: a token stands for the transaction it was first used for, and this
+        // request states none.
+        if let (None, Some(token)) = (&deferred, token) {
             if let Some(completed) = store.recorded_transaction(&region, token).cloned() {
                 if completed.actions != canonical {
                     return Err(
@@ -403,6 +394,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 &region,
                 now,
                 &parsed,
+                input.transact_statements.len(),
+                deferred,
                 requested_capacity,
             );
         }
@@ -415,6 +408,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             now,
             &input.transact_statements,
             &parsed,
+            deferred,
             token,
             &canonical,
             requested_capacity,
@@ -472,6 +466,41 @@ const INDEX_READ_IN_TRANSACTION_MESSAGE: &str =
 /// transaction carrying one changes nothing.
 const RETURNING_IN_TRANSACTION_MESSAGE: &str =
     "RETURNING clause is not supported in ExecuteTransaction.";
+
+/// The refusal one statement's own SHAPE earns — the facts of its text a transaction settles
+/// before it resolves anything of that statement — or `None` for a statement that states
+/// neither of them.
+///
+/// Two rules are about the statement and nothing else: a read addressed at an INDEX is
+/// admitted by no transaction ([`INDEX_READ_IN_TRANSACTION_MESSAGE`]), and a statement of a
+/// transaction has no image of its own for a `RETURNING` clause to project
+/// ([`RETURNING_IN_TRANSACTION_MESSAGE`]). Both refuse the CALL — behind the slot that carried
+/// the statement — and nothing of the transaction is attempted or cancelled.
+///
+/// Asked PER STATEMENT, at the top of that statement's own turn, so the statements of a
+/// transaction are validated in the order the request lists them: a transaction whose
+/// statements each break a rule is refused for the FIRST of them, whichever rule that one
+/// broke — the shape rules here, or the rules only the addressed table settles. Asked before
+/// the statement's table is resolved, so WHICH rule one statement is refused for does not
+/// depend on what the store holds.
+fn statement_shape_defect(
+    statement: &crate::state::PartiqlStatement,
+) -> Option<crate::state::RequestError> {
+    if matches!(
+        statement,
+        crate::state::PartiqlStatement::Select(select) if select.index.is_some()
+    ) {
+        return Some(crate::state::RequestError::Validation(
+            INDEX_READ_IN_TRANSACTION_MESSAGE.to_string(),
+        ));
+    }
+    if statement.returning().is_some() {
+        return Some(crate::state::RequestError::Validation(
+            RETURNING_IN_TRANSACTION_MESSAGE.to_string(),
+        ));
+    }
+    None
+}
 
 /// One statement's refusal, reported against the slot the request sent that statement
 /// in.
@@ -548,6 +577,12 @@ fn read_transaction<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
     region: &str,
     now: ::std::time::SystemTime,
     parsed: &[crate::state::PartiqlStatement],
+    // `elements`: how many statements the REQUEST carried, which is how many reasons a
+    // cancellation lists — one per member, whether or not every member parsed. `deferred`: the
+    // refusal a statement that did not parse earns, answered once every statement BEFORE it has
+    // been validated (`ExecuteTransaction::handle`).
+    elements: usize,
+    deferred: Option<crate::state::RequestError>,
     requested_capacity: Option<&str>,
 ) -> Result<ExecuteTransactionOutput, ExecuteTransactionError> {
     let mut responses: Vec<ItemResponse> = Vec::with_capacity(parsed.len());
@@ -566,9 +601,14 @@ fn read_transaction<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
                 MIXED_TRANSACTION_MESSAGE,
             ));
         };
+        // What this statement's own SHAPE settles, before anything of it is resolved
+        // ([`statement_shape_defect`]).
+        if let Some(defect) = statement_shape_defect(statement) {
+            return Err(lift(in_slot(at, defect)));
+        }
         // A table a statement names that this region does not hold is a failure OF THAT
         // STATEMENT, the same way it is for a write ([`cancelled_absent_table`]).
-        let absent = |error| cancelled_absent_table(at, parsed.len(), error);
+        let absent = |error| cancelled_absent_table(at, elements, error);
         let name = crate::state::resolve_table_name_in(&select.table, region).map_err(absent)?;
         let table = store.active_table(region, &name, now).map_err(absent)?;
         // A table the policies in force do not let this caller act on with this
@@ -683,6 +723,12 @@ fn read_transaction<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
             ),
         });
     }
+    // Every statement that parsed has now been validated, so a statement that did NOT is the
+    // first defect left to report ([`deferred`]): the read is refused and nothing of it is
+    // reported.
+    if let Some(defect) = deferred {
+        return Err(lift(defect));
+    }
     // The read capacity each table is provisioned for bounds a PartiQL read transaction
     // exactly as it bounds `TransactGetItems`: every table is asked whether it has capacity
     // BEFORE any of them is debited, so a refused transaction leaves every budget where it
@@ -744,11 +790,14 @@ fn write_transaction<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
     now: ::std::time::SystemTime,
     entries: &[ParameterizedStatement],
     parsed: &[crate::state::PartiqlStatement],
+    // `deferred`: the refusal a statement that did not parse earns, answered once every
+    // statement BEFORE it has been validated (`ExecuteTransaction::handle`).
+    deferred: Option<crate::state::RequestError>,
     token: Option<&str>,
     canonical: &str,
     requested_capacity: Option<&str>,
 ) -> Result<ExecuteTransactionOutput, ExecuteTransactionError> {
-    let elements = parsed.len();
+    let elements = entries.len();
     // Pass one resolves every statement against the stored items and reads its
     // predicate, writing NOTHING: a transaction only lands once all of it is known to be
     // applicable.
@@ -756,12 +805,29 @@ fn write_transaction<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
     let mut keyed: ::std::collections::BTreeSet<(String, crate::state::ItemKey)> =
         ::std::collections::BTreeSet::new();
     for (at, (entry, statement)) in entries.iter().zip(parsed).enumerate() {
+        // What this statement's own SHAPE settles, before anything of it is resolved
+        // ([`statement_shape_defect`]).
+        if let Some(defect) = statement_shape_defect(statement) {
+            return Err(lift(in_slot(at, defect)));
+        }
         // A refusal the ITEM this statement writes carries against the TABLE's own
         // schema — a key attribute of a type the table does not declare for it, its own
         // key's or a secondary index's — is decided when the transaction prepares that
         // item, so it cancels the transaction. A refusal about the VALUE the request
         // carried needs no table to decide, so it stays a request-level refusal.
         let keying = |error| cancelled_by_element(at, elements, error);
+        // How a bad KEY is answered: the cancellation of this statement where the table's own
+        // key schema decided it, and the request-level refusal where the clause's own shape
+        // did ([`crate::state::KeyRefusal`] owns which is which).
+        let key_refusal = |refusal: crate::state::KeyRefusal| {
+            let cancels = refusal.cancels();
+            let error = refusal.into_error();
+            if cancels {
+                cancelled_by_element(at, elements, error)
+            } else {
+                lift(error)
+            }
+        };
         // Every refusal about the item a statement's change would LEAVE is that STATEMENT's
         // failure and cancels the transaction ([`keying`]) — the documented item-size ceiling
         // excepted ([`crate::state::ITEM_UPDATE_SIZE_EXCEEDED_MESSAGE`]), which refuses the
@@ -852,7 +918,9 @@ fn write_transaction<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
                 table.check_index_key_types(&item).map_err(keying)?;
                 table.check_index_key_values(&item).map_err(lift)?;
                 table.check_vector_attributes(&item).map_err(lift)?;
-                let key = table.key_of_statement_item(&item).map_err(keying)?;
+                let key = table
+                    .key_of_transact_statement_item(&item)
+                    .map_err(key_refusal)?;
                 let before = table.items.get(&key).cloned();
                 // An `INSERT` is a put that must not replace, so a primary key that
                 // already holds an item is a KEY COLLISION this statement cannot get
@@ -880,7 +948,8 @@ fn write_transaction<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
                 let (key, partition_key, sort_key) = {
                     let table = store.active_table(region, &name, now).map_err(lift)?;
                     (
-                        crate::state::singleton_key(table, &update.filter).map_err(lift)?,
+                        crate::state::transact_singleton_key(table, &update.filter)
+                            .map_err(key_refusal)?,
                         table.partition_key_name().to_string(),
                         table.sort_key_name().map(ToString::to_string),
                     )
@@ -988,7 +1057,8 @@ fn write_transaction<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
                 let (key, condition) = {
                     let table = store.active_table(region, &name, now).map_err(lift)?;
                     (
-                        crate::state::singleton_key(table, &delete.filter).map_err(lift)?,
+                        crate::state::transact_singleton_key(table, &delete.filter)
+                            .map_err(key_refusal)?,
                         crate::state::parsed_condition_beside_the_key(table, &delete.filter)
                             .map_err(lift)?,
                     )
@@ -1050,11 +1120,11 @@ fn write_transaction<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
                 let (key, condition) = {
                     let table = store.active_table(region, &name, now).map_err(lift)?;
                     (
-                        crate::state::singleton_key(table, filter).map_err(|error| {
-                            if error.message() == crate::state::MANDATORY_KEY_EQUALITY_MESSAGE {
+                        crate::state::transact_singleton_key(table, filter).map_err(|refusal| {
+                            if refusal.message() == crate::state::MANDATORY_KEY_EQUALITY_MESSAGE {
                                 return malformed();
                             }
-                            lift(in_slot(at, error))
+                            key_refusal(refusal)
                         })?,
                         crate::state::parsed_condition_beside_the_key(table, filter)
                             .map_err(|error| lift(in_slot(at, error)))?,
@@ -1096,6 +1166,14 @@ fn write_transaction<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
             ));
         }
         planned.push(prepared);
+    }
+
+    // Every statement that parsed has now been resolved, so a statement that did NOT is the
+    // first defect left to report ([`deferred`]): the call is refused and nothing of the
+    // transaction is applied. Stated before the predicates are weighed, because a request
+    // carrying a statement that reads as none is refused rather than cancelled.
+    if let Some(defect) = deferred {
+        return Err(lift(defect));
     }
 
     // "All of which must either succeed or fail": one unmet predicate cancels the whole

@@ -340,6 +340,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // A service environment serves ONE quota-management job queue, so an update may not
+        // attach this queue to an environment ANOTHER queue already holds — the same rule the
+        // create applies, read against the queue this request reconfigures, whose own
+        // attachment is not a second one.
+        if let Some(entries) = service_environment_order.as_deref() {
+            if let Some(detail) =
+                state.service_environment_attached_elsewhere(entries, Some(&name))
+            {
+                return Err(UpdateJobQueueErrorModeled::ClientException(
+                    batch::client_exception(detail),
+                )
+                .into());
+            }
+        }
+
         // `schedulingPolicyArn`: "Once a job queue is created, the fair-share scheduling
         // policy can be replaced but not removed", and a queue created without one "can't
         // have a fair-share scheduling policy added".

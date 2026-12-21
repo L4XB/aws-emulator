@@ -964,6 +964,22 @@ impl Provisioner {
             ))
             .await
             .map(Some),
+            // `UpdateDomain` and `UpdateProject` each reconfigure the Amazon DataZone resource
+            // the stack created by the identity the stack published, so a changed declaration
+            // of any member those calls take is applied to that resource rather than replacing
+            // it. The two PROFILES answer `Ok(None)`: this emulator's Amazon DataZone serves
+            // no update of either yet, so a changed declaration of one is reported as NOT
+            // applied rather than as a success that dropped it. A domain's tags travel
+            // separately ([`Self::retag`]). Boxed, as the arms that reach a service through
+            // another of this emulator's own are.
+            Self::DataZoneResource(resource_kind) => Box::pin(update_datazone_resource(
+                ctx,
+                region,
+                resource_kind,
+                resource,
+                declared,
+            ))
+            .await,
             // `UpdateStage` changes the stage a stack created by the ARN that service minted,
             // taking a new name and a new auto-participant-recording configuration, and
             // `UpdateIngestConfiguration` changes the stage an ingest configuration is
@@ -2080,6 +2096,23 @@ impl Provisioner {
             // emulator's own are.
             Self::ResilienceHubV2(resource_kind) => {
                 Box::pin(retag_resiliencehubv2_resource(
+                    ctx,
+                    region,
+                    resource_kind,
+                    resource,
+                    declared,
+                    propagated,
+                ))
+                .await
+            }
+            // A governance DOMAIN's tags are Amazon DataZone's own `TagResource` and
+            // `UntagResource`: `CreateDomain`'s `Tags` map applies to the domain that call
+            // creates, and `UpdateDomain` carries no tags at all, so this is where the set a
+            // domain is to end up carrying is reconciled. The three resources a domain holds
+            // carry no AWS tags, which that arm decides from the kind it carries. Boxed, as
+            // the arms that reach a service through another of this emulator's own are.
+            Self::DataZoneResource(resource_kind) => {
+                Box::pin(retag_datazone_resource(
                     ctx,
                     region,
                     resource_kind,

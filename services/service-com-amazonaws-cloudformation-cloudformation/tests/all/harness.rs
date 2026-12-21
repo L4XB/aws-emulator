@@ -534,6 +534,12 @@ pub fn router_with_engine() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>)
     router.register_service(
         service_com_amazonaws_inspector2_inspector2::EmulatedService::new(Arc::clone(&engine)),
     );
+    // Amazon DataZone, for the `AWS::DataZone::Domain` and the project, environment profile and
+    // project profile a stack really creates there, so a suite that deploys one reads each
+    // resource back through that service's own wire, by the identity the stack publishes.
+    router.register_service(
+        service_com_amazonaws_datazone_datazone::EmulatedService::new(Arc::clone(&engine)),
+    );
     (router, engine)
 }
 
@@ -568,14 +574,22 @@ pub const SERVICE_ID_HEX_DIGITS: usize = 17;
 /// fixes the hexadecimal part, so the rule is the FORM. `prefix` carries the ARN's head
 /// where the value is an ARN that ends in such an identifier.
 pub fn is_service_assigned_id(value: &str, prefix: &str) -> bool {
+    is_assigned_id(value, prefix, SERVICE_ID_HEX_DIGITS, |c| {
+        c.is_ascii_hexdigit() && !c.is_ascii_uppercase()
+    })
+}
+
+/// The general form of that scan, for a service whose own pattern fixes another alphabet or
+/// another width: `<prefix>-` plus `width` characters, each one `admits` accepts.
+///
+/// [`is_service_assigned_id`] is this with the hexadecimal alphabet and the width an Amazon EC2
+/// id carries. A suite about a service that draws its ids from a wider alphabet (Amazon VPC
+/// Lattice's `[0-9a-z]`) asks the same question here, with the alphabet and width ITS model
+/// fixes, rather than keeping a second copy of the scan.
+pub fn is_assigned_id(value: &str, prefix: &str, width: usize, admits: fn(char) -> bool) -> bool {
     value
         .strip_prefix(&format!("{prefix}-"))
-        .is_some_and(|digits| {
-            digits.len() == SERVICE_ID_HEX_DIGITS
-                && digits
-                    .chars()
-                    .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
-        })
+        .is_some_and(|drawn| drawn.len() == width && drawn.chars().all(admits))
 }
 
 /// Wait past the instant a stack operation's terminal status becomes due.

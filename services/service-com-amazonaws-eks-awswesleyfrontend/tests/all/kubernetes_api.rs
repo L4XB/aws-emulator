@@ -257,11 +257,20 @@ fn presigned_caller_identity(access_key_id: &str, cluster: Option<&str>) -> Stri
 
 /// `url` as the token a client presents it in.
 fn token_of(url: &str) -> String {
-    let encoded = aws_smithy_types::base64::encode(url.as_bytes())
+    format!("Bearer k8s-aws-v1.{}", base64url(url.as_bytes()))
+}
+
+/// `bytes` in the base64url form a compact token's segment carries them in: the two
+/// alphabet substitutions and the dropped padding of RFC 7515 §2.
+///
+/// The ONE place this crate's suites write that form, so a client of this emulator builds
+/// every token the same way — the `k8s-aws-v1.` token above and the ID token of an
+/// identity provider ([`crate::kubernetes_oidc_identity_provider_tokens`]) alike.
+pub(crate) fn base64url(bytes: &[u8]) -> String {
+    aws_smithy_types::base64::encode(bytes)
         .replace('+', "-")
         .replace('/', "_")
-        .replace('=', "");
-    format!("Bearer k8s-aws-v1.{encoded}")
+        .replace('=', "")
 }
 
 /// The token a client built from the ACCOUNT's own published credential presents,

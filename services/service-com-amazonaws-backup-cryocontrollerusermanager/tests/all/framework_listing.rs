@@ -69,7 +69,10 @@ fn names(body: &Value) -> Vec<String> {
 ///
 /// The control names are the published Backup Audit Manager control
 /// identifiers, taken in order, so a row asking for three controls carries
-/// three DISTINCT ones (a framework may not repeat a control name).
+/// three DISTINCT ones (a framework may not repeat a control name). Each
+/// control is SCOPED to the framework's own name: a framework is unique by the
+/// number and scope of its controls, so two frameworks of one account may not
+/// state the same ones.
 fn framework_request(name: &str, controls: usize, description: Option<&str>) -> Value {
     const CONTROL_NAMES: [&str; 5] = [
         "BACKUP_RECOVERY_POINT_ENCRYPTED",
@@ -82,7 +85,10 @@ fn framework_request(name: &str, controls: usize, description: Option<&str>) -> 
         "FrameworkName": name,
         "FrameworkControls": CONTROL_NAMES[..controls]
             .iter()
-            .map(|control| json!({"ControlName": control}))
+            .map(|control| json!({
+                "ControlName": control,
+                "ControlScope": {"ComplianceResourceIds": [name]},
+            }))
             .collect::<Vec<Value>>(),
     });
     if let Some(description) = description {

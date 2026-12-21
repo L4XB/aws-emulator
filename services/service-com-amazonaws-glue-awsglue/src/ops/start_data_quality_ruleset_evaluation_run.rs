@@ -10,9 +10,11 @@
 //! Every ruleset the start lists has to EXIST: a start naming a ruleset this account holds
 //! none of is refused with the operation's modelled `InvalidInputException`, carrying the
 //! catalog's own ruleset miss, and records no run. So is a `DataSource` the request carries
-//! no Glue table in. The table each of those data sources addresses has to exist too — it is
-//! what the run would read — and a start that addresses none is refused with the operation's
-//! modelled `EntityNotFoundException`, "a specified entity does not exist".
+//! no Glue table in, and so is a data source whose table the catalog holds nothing for — the
+//! table each of those data sources addresses is what the run would read, and a value of an
+//! input member naming no table is a bad request, refused with the service's own fixed
+//! absent-entity sentence ([`crate::state::messages::DATA_QUALITY_DATA_SOURCE_NOT_FOUND`])
+//! and leaving no run for that table.
 //!
 //! The run is recorded in `STARTING`, and the clock owes it its terminal status one span
 //! later ([`crate::state::DATA_QUALITY_RULESET_EVALUATION_RUN_SETTLES_AFTER`]) — so a caller
@@ -285,24 +287,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // The tables the run would read have to be there: the data source of an evaluation
             // run is "the data source (Glue table) associated with this run", so a start that
             // addresses one the catalog holds nothing for addresses an entity that does not
-            // exist. The refusal carries the catalog's own miss, and the data sources are
-            // resolved in the order the run records them.
+            // exist. That is a value of an INPUT member resolving to nothing rather than a miss
+            // of the run the call addresses, so it is refused as bad input, with the service's
+            // own fixed sentence for an entity it did not find — the same whichever data source
+            // missed, so nothing of the table is disclosed — and the data sources are resolved
+            // in the order the run records them.
             for evaluated in ::std::iter::once(&primary_table).chain(additional_tables.iter()) {
-                if let Some(miss) = store.catalog_table_miss(
-                    &evaluated.region,
-                    &evaluated.catalog_id,
-                    &evaluated.database_name,
-                    &evaluated.table_name,
-                ) {
-                    return Err(
-                        StartDataQualityRulesetEvaluationRunErrorModeled::EntityNotFoundException(
-                            EntityNotFoundException {
-                                message: Some(miss),
-                                from_federation_source: None,
-                            },
-                        )
-                        .into(),
-                    );
+                if store
+                    .catalog_table_miss(
+                        &evaluated.region,
+                        &evaluated.catalog_id,
+                        &evaluated.database_name,
+                        &evaluated.table_name,
+                    )
+                    .is_some()
+                {
+                    return Err(invalid_input(
+                        crate::state::messages::DATA_QUALITY_DATA_SOURCE_NOT_FOUND.to_string(),
+                    ));
                 }
             }
 
@@ -321,17 +323,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 })
                 .map(crate::state::TableDataPlan::of)
             else {
-                return Err(
-                    StartDataQualityRulesetEvaluationRunErrorModeled::EntityNotFoundException(
-                        EntityNotFoundException {
-                            message: Some(crate::state::messages::table_not_found(
-                                &primary_table.table_name,
-                            )),
-                            from_federation_source: None,
-                        },
-                    )
-                    .into(),
-                );
+                return Err(invalid_input(
+                    crate::state::messages::DATA_QUALITY_DATA_SOURCE_NOT_FOUND.to_string(),
+                ));
             };
             crate::state::DataQualityEvaluationPlan { rulesets, table }
         };

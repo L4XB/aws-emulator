@@ -6,14 +6,15 @@
 //! awsJson1_0 body, through the same `MultiServiceRouter` the production router uses).
 //!
 //! RULE: **the accounts a requester may be answered an invoice profile for are exactly the
-//! account its request is SIGNED FOR together with the accounts this service's STORED
+//! accounts this service's STORED
 //! configurations link into its organization — each live invoice unit's `InvoiceReceiver` and
 //! every retained rule's `LinkedAccounts` — and no
 //! others. The operation is documented "This gets the invoice profile associated with a set of
 //! accounts. The accounts must be linked accounts under the requester management account
 //! organization" (`smithy_query(query="doc", shape="BatchGetInvoiceProfile")`), which scopes the
-//! read to the requester's own organization: the requester is inside it whatever is stored, and
-//! for every other account id the linkage is a stored fact. A request naming
+//! read to the LINKED accounts of that organization rather than to its management account, so
+//! for every account id — the one the request is signed for included — the linkage is a stored
+//! fact. A request naming
 //! an id outside the set is refused WHOLE with the modelled `AccessDeniedException`
 //! (HTTP 403), naming the requester and the first such id in request order, and reports no
 //! `Profiles` member at all.**
@@ -23,7 +24,7 @@
 //! the ids each source links, the ids a delete took back out, an id named only as a
 //! `BillSourceAccounts` entry, an id named nowhere, and the account the request is signed for
 //! in both roles: linked by a configuration in one world and named only as a bill-source entry
-//! in the other, where the identity alone keeps it readable.
+//! in the other, where nothing keeps it readable.
 //!
 //! The wire harness is the one `wire_envelope_and_error_detail.rs` builds; `tests/all/main.rs`
 //! picks this file up, so it is reached through `crate::<suite>`.
@@ -113,7 +114,7 @@ async fn create_unit(
 }
 
 /// One organization to assert the invariant over: what its writes left LINKED, the accounts a
-/// requester may be READ about (those links plus the account its request is signed for), and the
+/// requester may be READ about (exactly those links), and the
 /// whole universe of ids the rows probe (the readable ones and the ones outside the set).
 struct World {
     linked: BTreeSet<String>,
@@ -198,11 +199,9 @@ async fn build(router: &MultiServiceRouter, link_the_signing_account: bool) -> W
         }
     }
 
-    // What the requester may be answered about: the stored links, plus the account its request
-    // is authenticated for, which is readable in both worlds — by a configuration in the one
-    // that links it, and by the identity alone in the other.
-    let mut readable = linked.clone();
-    readable.insert(own.clone());
+    // What the requester may be answered about: exactly the stored links. The account its
+    // request is authenticated for is readable only in the world whose configuration links it.
+    let readable = linked.clone();
 
     World {
         linked,
@@ -290,11 +289,10 @@ async fn assert_refused(
     );
 }
 
-/// RULE: the readable set is exactly the union of the account the request is signed for and the
-/// accounts stored configurations link, so
+/// RULE: the readable set is exactly the set of accounts stored configurations link, so
 /// every id of a world's universe is answered when that set holds it and refused by name when
-/// it does not — the account the request is signed for being readable in both worlds, whether or
-/// not a configuration names it.
+/// it does not — the account the request is signed for being readable in the world whose
+/// configuration names it and refused in the world whose does not.
 #[tokio::test]
 async fn the_readable_accounts_are_exactly_the_union_of_the_stored_links() {
     let own = own_account();

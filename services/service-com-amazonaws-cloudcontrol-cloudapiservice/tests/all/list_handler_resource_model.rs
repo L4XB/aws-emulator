@@ -10,7 +10,10 @@
 //!    provider definition schema states under `handlers.list` — so a `ListResources` whose
 //!    `ResourceModel` does not carry one of those properties is refused with the modelled
 //!    `InvalidRequestException`, naming the type, that handler's input and the property the
-//!    validator looked for, rather than answered with a page.** An empty page would say "the
+//!    validator looked for, rather than answered with a page.** Those requirements hold at EVERY
+//!    level the handler schema defines, so a model that names the kind of resource the handler is
+//!    called with but not the keys that kind is addressed by is refused for the key missing from
+//!    THAT object, named by its JSON pointer. An empty page would say "the
 //!    account holds none of this type", which is a different fact from "this type is
 //!    enumerated through a resource you have to name", and inventory tooling acts on it.
 //! 2. **An action whose handler the type's provider does not declare is refused with
@@ -51,9 +54,16 @@ const REFUSAL_STATUS: u16 = 400;
 /// over the whole handler catalogue (`super::catalogued_type_registry_records`) reads it from here
 /// rather than writing it again.
 pub(crate) fn missing_input(type_name: &str, property: &str) -> String {
+    missing_input_at(type_name, "#", property)
+}
+
+/// The same message for a key missing from a NESTED object of the model, named by its JSON
+/// pointer: a handler schema states requirements at every level it defines, so the location is
+/// part of what the refusal reports.
+fn missing_input_at(type_name: &str, location: &str, property: &str) -> String {
     format!(
         "Missing or invalid ResourceModel property in {type_name} list handler request \
-         input.Required property:  (#: required key [{property}] not found)"
+         input.Required property:  ({location}: required key [{property}] not found)"
     )
 }
 
@@ -149,6 +159,121 @@ async fn a_listing_whose_model_the_list_handler_needs_is_refused_without_it() {
             .cc(
                 "ListResources",
                 Emulator::list_request(type_name, None, None, model.as_ref()),
+            )
+            .await;
+        assert_eq!(
+            (status, code(&body)),
+            (200, String::new()),
+            "case {case:?}: expected the listing to be served, got {body:?}"
+        );
+        assert!(
+            descriptions(&body).is_empty(),
+            "case {case:?}: nothing was created, so the page must be empty, got {body:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_resource_too_partial_to_address_anything_is_refused_where_it_is_partial() {
+    let emulator = Emulator::new();
+    // The handler schema's requirements hold at EVERY level it defines, so a listing that names
+    // the KIND of Data Catalog resource the handler is called with, but not the keys that kind is
+    // addressed by, is refused for the key missing from that object — named by its JSON pointer
+    // rather than by the root. The rows differ along the kind of resource and along which key of
+    // it the model left out.
+    //
+    // (case, the type, the resource the model named, the pointer and the key)
+    let refused: Vec<(&str, &str, Value, &str, &str)> = vec![
+        (
+            "a database named by its catalog alone",
+            PRINCIPAL_PERMISSIONS,
+            json!({ "Database": { "CatalogId": "000000000000" } }),
+            "#/Resource/Database",
+            "Name",
+        ),
+        (
+            "an empty database",
+            TAG_ASSOCIATION,
+            json!({ "Database": {} }),
+            "#/Resource/Database",
+            "Name",
+        ),
+        (
+            "a table named without its database",
+            PRINCIPAL_PERMISSIONS,
+            json!({ "Table": { "Name": "orders" } }),
+            "#/Resource/Table",
+            "DatabaseName",
+        ),
+        (
+            "a table with columns named without its own name",
+            PRINCIPAL_PERMISSIONS,
+            json!({ "TableWithColumns": { "DatabaseName": "sales", "ColumnWildcard": {} } }),
+            "#/Resource/TableWithColumns",
+            "Name",
+        ),
+        (
+            "an LF-tag named by its key alone",
+            PRINCIPAL_PERMISSIONS,
+            json!({ "LFTag": { "TagKey": "classification" } }),
+            "#/Resource/LFTag",
+            "TagValues",
+        ),
+    ];
+
+    for (case, type_name, resource, location, property) in refused {
+        let model = json!({ "Resource": resource });
+        let (status, body) = emulator
+            .cc(
+                "ListResources",
+                Emulator::list_request(type_name, None, None, Some(&model)),
+            )
+            .await;
+        let expected = missing_input_at(type_name, location, property);
+        assert_eq!(
+            (status, code(&body), message(&body)),
+            (
+                REFUSAL_STATUS,
+                "InvalidRequestException".to_string(),
+                expected.clone()
+            ),
+            "case {case:?}: expected HTTP {REFUSAL_STATUS} InvalidRequestException \
+             {expected:?}, got {status} with body {body:?}"
+        );
+    }
+
+    // The controls: each kind named the way the owning service addresses it is SERVED, so the
+    // refusals above are about the object the model left incomplete and not about the kind.
+    let served: Vec<(&str, Value)> = vec![
+        (
+            "a table named by its database and a wildcard",
+            json!({ "Table": { "DatabaseName": "sales", "TableWildcard": {} } }),
+        ),
+        (
+            "a table with its columns",
+            json!({
+                "TableWithColumns": {
+                    "DatabaseName": "sales",
+                    "Name": "orders",
+                    "ColumnNames": ["total"],
+                }
+            }),
+        ),
+        (
+            "an LF-tag named by its key and values",
+            json!({ "LFTag": { "TagKey": "classification", "TagValues": ["public"] } }),
+        ),
+        (
+            "the catalog itself, which is addressed by nothing",
+            json!({ "Catalog": {} }),
+        ),
+    ];
+    for (case, resource) in served {
+        let model = json!({ "Resource": resource });
+        let (status, body) = emulator
+            .cc(
+                "ListResources",
+                Emulator::list_request(PRINCIPAL_PERMISSIONS, None, None, Some(&model)),
             )
             .await;
         assert_eq!(

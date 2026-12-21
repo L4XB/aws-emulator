@@ -445,7 +445,19 @@ async fn batch_serves_only_the_caller_iam_allows() {
     .await;
     let job_id = submitted["jobId"].as_str().unwrap_or_default().to_string();
     // Another queue of the same account, which no row below addresses: what the
-    // resource-scoped grant is written about.
+    // resource-scoped grant is written about. A service environment serves ONE
+    // quota-management job queue, so this queue is created over an environment of its own.
+    served(
+        &router,
+        "fixture",
+        "/v1/createserviceenvironment",
+        &json!({
+            "serviceEnvironmentName": "se-authz-elsewhere",
+            "serviceEnvironmentType": SAGEMAKER_TRAINING,
+            "capacityLimits": [{"maxCapacity": 10, "capacityUnit": "NUM_INSTANCES"}],
+        }),
+    )
+    .await;
     let elsewhere = served(
         &router,
         "fixture",
@@ -454,7 +466,9 @@ async fn batch_serves_only_the_caller_iam_allows() {
             "jobQueueName": "q-elsewhere",
             "priority": 1,
             "jobQueueType": SAGEMAKER_TRAINING,
-            "serviceEnvironmentOrder": [{"order": 1, "serviceEnvironment": "se-authz"}],
+            "serviceEnvironmentOrder": [
+                {"order": 1, "serviceEnvironment": "se-authz-elsewhere"},
+            ],
         }),
     )
     .await;

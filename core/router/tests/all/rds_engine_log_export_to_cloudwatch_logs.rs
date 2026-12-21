@@ -879,6 +879,13 @@ fn a_member_instances_engine_log_goes_to_its_clusters_group_in_its_own_stream() 
                         "DBClusterIdentifier" => CLUSTER,
                         "Engine" => "aurora-postgresql",
                         "DBInstanceClass" => "db.r6g.large",
+                        // The session below is opened from OUTSIDE the member's VPC, which is
+                        // what `PubliclyAccessible` asks for: such an instance publishes an
+                        // address a client out there dials, where one reachable only inside its
+                        // VPC publishes the name its VPC's DNS answers with a private address
+                        // (`all/rds_instance_endpoint_name_resolves_in_its_vpc.rs` and the rds
+                        // crate's `tests/all/served_private_instance_endpoint_names.rs`).
+                        "PubliclyAccessible" => "true",
                     ],
                 )
                 .await

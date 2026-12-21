@@ -1,8 +1,16 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! Which `IndexMode` a vector index can be moved to, and the refusal for one it cannot.
+//! Which `IndexMode` a vector index can be moved to, which mode a query of one may be
+//! processed in, and the refusal for a mode that is not available.
 //!
-//! `UpdateIndexModeInput$indexMode` states both halves of the rule: `ENHANCED`
+//! Two questions about the same enum. The first is ASSIGNMENT: which mode an index (or a
+//! bucket's default for its indexes) can be given, decided by the vector bucket's creation
+//! time ([`ModeMember::refusal_if_unsupported`]). The second is PROCESSING: which mode a
+//! query may ask an index to be processed in, decided by the mode that index already
+//! carries ([`query_mode_refusal`]). Both are refused in the input member the mode arrived
+//! in.
+//!
+//! `UpdateIndexModeInput$indexMode` states both halves of the assignment rule: `ENHANCED`
 //! "applies metadata filters before the vector search" and is available to every vector
 //! index, while `CLASSIC` "applies metadata filters during the vector search. You can
 //! specify CLASSIC only for a vector index in a vector bucket created before September
@@ -98,6 +106,44 @@ impl ModeMember {
         (requested == super::INDEX_MODE_CLASSIC && !classic_available(bucket_creation_time))
             .then(|| crate::state::LookupError::invalid(self.path, self.message))
     }
+}
+
+/// The `ValidationException` message for a query that asks to be processed in `CLASSIC`
+/// against a vector index in `ENHANCED` mode.
+///
+/// AWS's own sentence for this refusal, word for word: it names the two members the rule
+/// holds between and the two modes, and interpolates nothing from the request or the store
+/// — no index name, bucket name or ARN. The status (400) and the error code
+/// (`ValidationException`) are the requirements either way, and the refusal is attributed
+/// to the member the mode arrived in, so its `fieldList` carries one entry for
+/// [`QUERY_MODE_PATH`].
+pub const QUERY_MODE_CLASSIC_ON_ENHANCED: &str =
+    "queryMode cannot be CLASSIC when indexMode is ENHANCED";
+
+/// The member a query names the mode it wants to be processed in, as the model spells it:
+/// the `path` of the one `fieldList` entry [`QUERY_MODE_CLASSIC_ON_ENHANCED`] carries.
+pub const QUERY_MODE_PATH: &str = "queryMode";
+
+/// The refusal a query earns for asking to be processed in `requested` against an index
+/// carrying `index_mode` — `None` where that index admits the processing mode asked for.
+///
+/// `QueryVectorsInput$queryMode` is "the mode to use to process the query. If you don't
+/// specify a query mode, the operation uses the mode that's currently configured for the
+/// vector index", and of its two values `CLASSIC` "applies metadata filters during the
+/// vector search. You can't specify CLASSIC for an ENHANCED index"
+/// (`smithy_query(query="operation",operation="QueryVectors")`). So a query that asks an
+/// `ENHANCED` index to process it the `CLASSIC` way is inadmissible — whatever the result
+/// would have been — while a query naming no mode asks for the index's own mode and one
+/// naming `ENHANCED` asks for the mode every index can process, so neither is ever
+/// refused.
+pub fn query_mode_refusal(
+    requested: Option<&str>,
+    index_mode: &str,
+) -> Option<crate::state::LookupError> {
+    (requested == Some(super::INDEX_MODE_CLASSIC) && index_mode == super::INDEX_MODE_ENHANCED)
+        .then(|| {
+            crate::state::LookupError::invalid(QUERY_MODE_PATH, QUERY_MODE_CLASSIC_ON_ENHANCED)
+        })
 }
 
 /// The member `UpdateIndexMode` takes a vector index's new mode in.
@@ -233,6 +279,89 @@ mod tests {
                         member.path
                     );
                 }
+            }
+        }
+    }
+
+    /// A query is refused exactly when it asks an index for a processing mode that index
+    /// does not admit — `CLASSIC` against an `ENHANCED` index — and the refusal names the
+    /// member the mode arrived in. Every other pairing of the model's `IndexMode` values,
+    /// and a query naming no mode at all, is admissible.
+    #[test]
+    fn a_query_is_refused_exactly_the_mode_its_index_does_not_admit() {
+        // (case, the mode the query names, the index's own mode, refused)
+        let rows: Vec<(&str, Option<&str>, &str, bool)> = vec![
+            (
+                "CLASSIC asked of an ENHANCED index",
+                Some(INDEX_MODE_CLASSIC),
+                INDEX_MODE_ENHANCED,
+                true,
+            ),
+            (
+                "ENHANCED asked of an ENHANCED index",
+                Some(INDEX_MODE_ENHANCED),
+                INDEX_MODE_ENHANCED,
+                false,
+            ),
+            (
+                "CLASSIC asked of a CLASSIC index",
+                Some(INDEX_MODE_CLASSIC),
+                INDEX_MODE_CLASSIC,
+                false,
+            ),
+            (
+                "ENHANCED asked of a CLASSIC index",
+                Some(INDEX_MODE_ENHANCED),
+                INDEX_MODE_CLASSIC,
+                false,
+            ),
+            (
+                "no mode named against an ENHANCED index",
+                None,
+                INDEX_MODE_ENHANCED,
+                false,
+            ),
+            (
+                "no mode named against a CLASSIC index",
+                None,
+                INDEX_MODE_CLASSIC,
+                false,
+            ),
+        ];
+
+        for (case, requested, index_mode, refused) in rows {
+            let refusal = query_mode_refusal(requested, index_mode);
+            assert_eq!(
+                refusal.is_some(),
+                refused,
+                "case {case:?}: the query must be {}, got {refusal:?}",
+                if refused { "refused" } else { "admitted" }
+            );
+            if let Some(refusal) = refusal {
+                assert!(
+                    !refusal.is_not_found(),
+                    "case {case:?}: the refusal is the invalid-input one, got {refusal:?}"
+                );
+                let rendered = refusal.validation_exception();
+                let fields: Vec<(String, String)> = rendered
+                    .field_list
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|field| (field.path, field.message))
+                    .collect();
+                assert_eq!(
+                    (rendered.message.as_str(), fields.as_slice()),
+                    (
+                        QUERY_MODE_CLASSIC_ON_ENHANCED,
+                        [(
+                            QUERY_MODE_PATH.to_string(),
+                            QUERY_MODE_CLASSIC_ON_ENHANCED.to_string()
+                        )]
+                        .as_slice()
+                    ),
+                    "case {case:?}: the refusal must name queryMode in fieldList and repeat \
+                     the sentence"
+                );
             }
         }
     }

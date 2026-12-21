@@ -61,8 +61,9 @@ pub const IMAGE_ARN_KIND: &str = "image";
 /// inside the service's sentence, built from the request's `ImageName`.
 ///
 /// Stated once so every refusal that reports a MISSING IMAGE words it the same way —
-/// `DescribeImage`, `DeleteImage` and the `CreateImageVersion` / `DescribeImageVersion`
-/// that can only resolve a version of an image that exists.
+/// `DescribeImage`, `DeleteImage`, the `CreateImageVersion` that can only add a version to
+/// an image that exists, and the version selections that name no version of their own
+/// ([`ImageVersionSelector::not_found_message`]).
 pub fn image_does_not_exist(image_arn: &str) -> String {
     format!("Image with ARN {image_arn} does not exist")
 }
@@ -73,8 +74,8 @@ pub fn image_does_not_exist(image_arn: &str) -> String {
 /// image's.
 ///
 /// Stated once so every refusal that reports a MISSING IMAGE VERSION words it the same
-/// way: the `DescribeImageVersion` reader and the `DeleteImageVersion` that resolves the
-/// same `Version`.
+/// way: the `DescribeImageVersion` reader, the `UpdateImageVersion` and the
+/// `DeleteImageVersion` that resolve the same `Version`.
 pub fn image_version_does_not_exist(version_arn: &str) -> String {
     format!("ImageVersion with ARN {version_arn} does not exist")
 }
@@ -103,6 +104,68 @@ pub fn image_version_arn(region: &str, image_name: &str, version: i32) -> String
         "image-version",
         &format!("{}/{version}", image_name.to_lowercase()),
     )
+}
+
+/// How a request names ONE version of an image: by its NUMBER, by an ALIAS attached to it,
+/// or — the describe's and the update's documented default — by asking for the LATEST
+/// version of the image.
+///
+/// The three are alternatives, so a resolution reads one of them rather than two `Option`s
+/// whose remaining combinations each handler already refused, and the refusal for a
+/// selection that resolves to nothing is worded once, in
+/// [`ImageVersionSelector::not_found_message`], for every operation that resolves a version
+/// this way.
+#[derive(Debug, Clone, Copy)]
+pub enum ImageVersionSelector<'request> {
+    Version(i32),
+    Alias(&'request str),
+    Latest,
+}
+
+impl<'request> ImageVersionSelector<'request> {
+    /// Which version a request's `Version` and `Alias` members select.
+    ///
+    /// `Version` wins when both arrived, because the handlers that take both members refuse
+    /// that combination before they resolve anything; a request carrying neither asks for
+    /// the latest version. Stated here so the mapping from request members to selection
+    /// lives beside the wording it decides.
+    #[must_use]
+    pub fn from_request(version: Option<i32>, alias: Option<&'request str>) -> Self {
+        match (version, alias) {
+            (Some(version), _) => Self::Version(version),
+            (None, Some(alias)) => Self::Alias(alias),
+            (None, None) => Self::Latest,
+        }
+    }
+
+    /// The message a `ResourceNotFound` carries when this selection resolves to no stored
+    /// image version, for `image_name` in `region`, given whether the image ITSELF is
+    /// stored.
+    ///
+    /// A refusal names the resource the REQUEST ADDRESSED: a request carrying a `Version`
+    /// addresses that version, so it is named by its own ARN whether the missing part is
+    /// the version or the image it would belong to — the parent's absence is still the
+    /// version's absence, and a client parsing the message to decide between creating the
+    /// image and creating the version reads the entity it asked for. A selection that
+    /// determines no version ARN at all — an alias, or the latest version — falls back to
+    /// the image: an image no store holds is named by the image's own ARN, and an image
+    /// that IS stored by what of it could not be resolved.
+    #[must_use]
+    pub fn not_found_message(&self, region: &str, image_name: &str, image_exists: bool) -> String {
+        let image_arn = resource_arn(region, IMAGE_ARN_KIND, image_name);
+        match self {
+            Self::Version(version) => image_version_does_not_exist(&image_version_arn(
+                region,
+                image_name,
+                *version,
+            )),
+            Self::Alias(_) | Self::Latest if !image_exists => image_does_not_exist(&image_arn),
+            Self::Alias(alias) => {
+                image_version_not_resolved(&image_arn, &format!("alias \"{alias}\""))
+            }
+            Self::Latest => image_version_not_resolved(&image_arn, "any version"),
+        }
+    }
 }
 
 /// A custom SageMaker AI image created by `CreateImage`, as `DescribeImage` replays it

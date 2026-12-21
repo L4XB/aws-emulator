@@ -364,15 +364,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
         if let Some(interval) = input.health_check_interval_seconds {
             group.health_check.interval_seconds = interval;
-            // A cadence this request ASKED for, so it is the one the checks of this group
-            // are spaced by from here on, whatever the create settled
-            // (`crate::state::target_health::health_check_interval`).
-            group.health_check.interval_configured = true;
-            // The spacing of the checks is what decides when each registration's next one
-            // comes due, and the one this modify stores applies from now on: a registration
-            // whose pending check was scheduled under the OLD spacing is re-based, so a
-            // caller that shortens the interval does not have to wait out the longer span it
-            // replaced ([`crate::state::target_health`]).
+            // What decides when each registration's next check comes due is the spacing this
+            // emulator's clock owes it, and a write to the health check is in force from the
+            // moment it is made: a registration whose pending check sits further off than one
+            // such spacing is brought forward to it, so no caller waits out a schedule written
+            // before this write ([`crate::state::target_health`]).
             group.reschedule_checks(now);
         }
         if let Some(timeout) = input.health_check_timeout_seconds {

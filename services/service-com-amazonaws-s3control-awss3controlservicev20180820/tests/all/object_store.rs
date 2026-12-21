@@ -125,6 +125,106 @@ impl ObjectStore {
         (Self { router }, engine)
     }
 
+    /// Amazon S3, S3 Control and KMS on one shared engine.
+    ///
+    /// The key an object is encrypted under is KMS's own record, and Amazon S3
+    /// resolves a write's key reference against it before it stores anything — so
+    /// a suite that pins what a batch job's `S3UpdateObjectEncryption` action does
+    /// to an object's encryption mounts KMS beside the two, creates its keys
+    /// through KMS's own operations ([`Self::kms`]) and lets the job's tasks be
+    /// answered by that resolution rather than by a key nothing holds.
+    pub(crate) fn with_kms() -> Self {
+        let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
+        let mut router = MultiServiceRouter::new();
+        router.set_request_authentication(false);
+        router.register_service(
+            service_com_amazonaws_s3control_awss3controlservicev20180820::EmulatedService::new(
+                Arc::clone(&engine),
+            ),
+        );
+        router.register_service(service_com_amazonaws_s3_amazons3::EmulatedService::new(
+            Arc::clone(&engine),
+        ));
+        router.register_service(
+            service_com_amazonaws_kms_trentservice::EmulatedService::new(engine),
+        );
+        Self { router }
+    }
+
+    /// One KMS call over the shared engine, as `(status, body)`. KMS is an
+    /// `awsJson1_1` service reached by `X-Amz-Target: TrentService.<Operation>`.
+    pub(crate) async fn kms(&self, region: &str, operation: &str, body: &str) -> (u16, String) {
+        let host = format!("kms.{region}.amazonaws.com");
+        let request = ::http::Request::builder()
+            .method("POST")
+            .uri(format!("https://{host}/"))
+            .header("host", &host)
+            .header("content-type", "application/x-amz-json-1.1")
+            .header("x-amz-target", format!("TrentService.{operation}"))
+            .header(
+                "authorization",
+                format!(
+                    "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20260101/{region}/kms/aws4_request, \
+                     SignedHeaders=host;x-amz-target, Signature=0123456789abcdef"
+                ),
+            )
+            .body(::bytes::Bytes::from(body.to_owned()))
+            .expect("the request builds");
+        let response = self.router.dispatch(request).await;
+        (
+            response.status().as_u16(),
+            String::from_utf8_lossy(response.body()).into_owned(),
+        )
+    }
+
+    /// One path-style Amazon S3 request carrying `headers`, answered with its
+    /// status, its own headers and its body.
+    ///
+    /// The headers are a parameter because the encryption an object is stored
+    /// under travels in them, and so does the encryption a read reports.
+    pub(crate) async fn s3_with_headers(
+        &self,
+        region: &str,
+        method: &str,
+        path: &str,
+        headers: &[(&str, &str)],
+        body: &[u8],
+    ) -> Reply {
+        let host = format!("s3.{region}.amazonaws.com");
+        let mut builder = ::http::Request::builder()
+            .method(method)
+            .uri(format!("https://{host}{path}"))
+            .header("host", &host)
+            .header(
+                "authorization",
+                format!(
+                    "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20260101/{region}/s3/aws4_request, \
+                     SignedHeaders=host, Signature=0123456789abcdef"
+                ),
+            );
+        for (name, value) in headers {
+            builder = builder.header(*name, *value);
+        }
+        let request = builder
+            .body(::bytes::Bytes::copy_from_slice(body))
+            .expect("the request builds");
+        let response = self.router.dispatch(request).await;
+        Reply {
+            status: response.status().as_u16(),
+            headers: response
+                .headers()
+                .iter()
+                .map(|(name, value)| {
+                    (
+                        name.as_str().to_ascii_lowercase(),
+                        String::from_utf8_lossy(value.as_bytes()).to_string(),
+                    )
+                })
+                .collect(),
+            body: String::from_utf8_lossy(response.body()).into_owned(),
+        }
+    }
+
     /// One S3 Control call, signed for `region` and made for the emulator's own
     /// account.
     pub(crate) async fn s3control(

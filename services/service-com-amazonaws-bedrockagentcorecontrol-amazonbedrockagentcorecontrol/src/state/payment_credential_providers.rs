@@ -56,7 +56,7 @@ use super::*;
 use crate::ops::types::{
     AmazonPayConfigurationOutput, CoinbaseCdpConfigurationOutput,
     CreatePaymentCredentialProviderOutput, GetPaymentCredentialProviderOutput,
-    PayPalConfigurationOutput, PaymentProviderConfigurationInput,
+    PayPalConfigurationOutput, PaymentCredentialProviderItem, PaymentProviderConfigurationInput,
     PaymentProviderConfigurationOutput, ResourceNotFoundException, Secret, SecretReference,
     StripeConfigurationOutput, StripePrivyConfigurationOutput,
     UpdatePaymentCredentialProviderOutput, ValidationException,
@@ -1150,6 +1150,21 @@ impl PaymentCredentialProviderRecord {
             provider_configuration_output: read.provider_configuration_output,
             created_time: read.created_time,
             last_updated_time: read.last_updated_time,
+        }
+    }
+
+    /// This provider as `ListPaymentCredentialProviders` reports it: the members
+    /// `PaymentCredentialProviderItem` declares, off the same record the create
+    /// and every read answer from, so a page entry and a read of the provider it
+    /// names cannot disagree. The item shape declares no configuration and no
+    /// tags, so a page reports neither.
+    pub fn item(&self) -> PaymentCredentialProviderItem {
+        PaymentCredentialProviderItem {
+            name: self.name.clone(),
+            credential_provider_vendor: self.configuration.vendor().to_string(),
+            credential_provider_arn: self.credential_provider_arn.clone(),
+            created_time: timestamp(self.created_at),
+            last_updated_time: timestamp(self.updated_at),
         }
     }
 

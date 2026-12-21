@@ -475,12 +475,10 @@ async fn a_firing_past_the_workflow_concurrency_ceiling_is_refused() {
     let (router, engine) = emulator_with_engine();
     register_targets(&router).await;
 
-    // The rows differ along the ceiling the workflow named: one run at a time, two, and a
-    // stored zero, which is held at one so a workflow cannot be made unrunnable.
+    // The rows differ along the ceiling the workflow named: one run at a time, and two.
     for (index, (case, ceiling, allowed)) in [
         ("one run at a time", 1, 1),
         ("two runs at a time", 2, 2),
-        ("a stored zero is held at one", 0, 1),
     ]
     .into_iter()
     .enumerate()

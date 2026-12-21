@@ -176,9 +176,9 @@ async fn a_deployed_distribution_grants_log_delivery_on_the_bucket_it_logs_into(
         );
         let named = xml_text(&logging, "Bucket").unwrap_or_default();
         assert!(
-            named.ends_with(&format!("/{bucket}")),
-            "case {case:?}: expected the logging bucket to be the estate bucket's address, got \
-             {named:?}"
+            named.starts_with(&format!("{bucket}.")),
+            "case {case:?}: expected the logging bucket to be the estate bucket's published \
+             host, got {named:?}"
         );
     }
 }

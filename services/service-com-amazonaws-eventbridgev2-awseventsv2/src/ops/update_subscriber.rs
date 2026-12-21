@@ -368,6 +368,30 @@ fn apply(
         .into());
     }
 
+    // And the batch SIZE this update leaves the subscriber with is held to the
+    // same contract a create's is ([`crate::state::max_batch_size_fault`]): how
+    // many events one batch may carry follows from the API the target is invoked
+    // through, and the target a subscriber invokes is fixed at creation, so a
+    // batch size the create would have refused cannot be installed by an update
+    // either. Read as the update LEAVES it — the configuration the request
+    // carries, or the stored one it keeps — and before anything is written, so a
+    // refused update changes nothing.
+    let batch_configuration = match input.batch_configuration.as_ref() {
+        Some(requested) => Some(requested.clone()),
+        None => subscriber.batch_configuration.clone(),
+    };
+    if let Some(reason) = crate::state::max_batch_size_fault(
+        &invoke_configuration,
+        batch_configuration.as_ref(),
+    ) {
+        return Err(UpdateSubscriberErrorModeled::InvalidInputException(
+            InvalidInputException {
+                message: Some(reason),
+            },
+        )
+        .into());
+    }
+
     // The role is the one thing a request does not merely NAME but acts under:
     // "IAM role the service assumes to invoke the target. Must belong to the
     // calling account", so a value naming a role of another account is one no

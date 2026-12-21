@@ -394,7 +394,8 @@ async fn invalidating_a_cache_resets_a_held_project_and_refuses_an_absent_one() 
         // changed.
         let read = read_project(&router, &name).await;
         assert_eq!(
-            read, created,
+            read,
+            crate::project_effective_configuration::as_reported(&created),
             "case {case:?}: a reset must leave the project as it was, got {read}"
         );
 

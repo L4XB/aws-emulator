@@ -549,13 +549,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .map_or(absent, |defect| defect.refusal)
             })
             .map_err(lift)?;
-        // The one rule about the paths this query names that the table settles: a key
-        // attribute is declared as a scalar, so a path that reaches inside one addresses
-        // no location this table can hold ([`crate::state::check_scalar_key_paths`]).
-        // Asked of the PROJECTION here, where the table's key schema is in hand; the
-        // filter's own paths are held to it below, after the rule about which attributes
-        // THAT member may speak of at all.
-        crate::state::check_scalar_key_paths(table, selection.projected_paths()).map_err(lift)?;
+        // The one rule about the PROJECTION this query names that the table settles: a key
+        // attribute of the key schema the query ADDRESSES is declared as a scalar, so a path
+        // that reaches inside one addresses no location the query can report
+        // ([`crate::state::check_scalar_addressed_key_paths`]). The filter's own paths are
+        // held to the same schema below, after the rule about which attributes THAT member
+        // may speak of at all.
+        crate::state::check_scalar_addressed_key_paths(
+            table,
+            input.index_name.as_deref(),
+            selection.projected_paths(),
+        )
+        .map_err(lift)?;
         // A table the policies in force do not let this caller read answers the denial,
         // not its items — decided against the partition the key condition selects and the
         // attributes this query asks for. The partition attribute is the TABLE's, which is
@@ -647,8 +652,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the rule above has already refused every path of, whole or dereferenced, so a path
         // reaching inside a key attribute of an INDEX this query does not read through
         // addresses an ordinary attribute of the walk and is served
-        // ([`crate::state::check_scalar_filter_key_paths`]).
-        crate::state::check_scalar_filter_key_paths(
+        // ([`crate::state::check_scalar_addressed_key_paths`]).
+        crate::state::check_scalar_addressed_key_paths(
             table,
             input.index_name.as_deref(),
             filter.document_paths(),

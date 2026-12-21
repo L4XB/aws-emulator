@@ -50,9 +50,11 @@
 //! IAM's own sentence does.
 //!
 //! A decision taken against the ARN of a resource is taken under that resource's own CONDITION
-//! CONTEXT as well: the tags the resource carries are the values of its
-//! `aws:ResourceTag/<key>` keys ([`RESOURCE_TAG_KEYS`]), so a grant written only for resources
-//! tagged one way applies to exactly those and no others. The values are read from the same
+//! CONTEXT as well: the tags the resource carries are the values of its resource-tag condition
+//! keys ([`RESOURCE_TAG_KEYS`]) — the global `aws:ResourceTag/<key>` and this service's own
+//! `autoscaling:ResourceTag/<key>` spelling of the same family alike — so a grant written only
+//! for resources tagged one way applies to exactly those and no others, whichever spelling it
+//! names. The values are read from the same
 //! store the resource itself is read from, beside the ARN and in the same lookup
 //! ([`Addressed`]), which is why the context cannot be read off a different resource than the
 //! one judged. Beside them stand the keys the CALLER publishes about itself — the tags the
@@ -134,21 +136,33 @@ const EXPIRED_CREDENTIAL_PRINCIPAL: &str = "an expired session credential";
 /// resource. See the module docs for the documented rule this is the one test of.
 const ACCOUNT_WIDE_READ_PREFIX: &str = "Describe";
 
-/// The global condition-key FAMILY whose values are the tags the addressed resource carries:
-/// `aws:ResourceTag/<key>`, the key "you can use … to control access to Amazon Web Services
-/// resources based on the tags on those resources" (IAM, global condition context keys).
+/// The condition-key FAMILIES whose values are the tags the addressed resource carries. One
+/// tag answers a key of EVERY family, named after the tag's own key, because each family is
+/// another SPELLING of the same fact about the resource rather than another fact:
+/// [`RESOURCE_TAG_PREFIX`], the global `aws:ResourceTag/<key>`, and
+/// [`SERVICE_RESOURCE_TAG_PREFIX`], this service's own spelling of it.
 ///
-/// Published — rather than only supplied — so a key of the family the resource carries NO tag
+/// Published — rather than only supplied — so a key of a family the resource carries NO tag
 /// under is answered as absent rather than left undecided: the decision then rests on the one
-/// absence rule IAM states, the same for every service handed the same documents. It is
+/// absence rule IAM states, the same for every service handed the same documents. They are
 /// published only where the tags of the addressed resource are KNOWN
-/// ([`Addressed::tagged`]), because elsewhere the family's absence from the context would mean
+/// ([`Addressed::tagged`]), because elsewhere a family's absence from the context would mean
 /// "not read" rather than "the resource carries none".
-const RESOURCE_TAG_KEYS: &[&str] = &[RESOURCE_TAG_PREFIX];
+const RESOURCE_TAG_KEYS: &[&str] = &[RESOURCE_TAG_PREFIX, SERVICE_RESOURCE_TAG_PREFIX];
 
 /// The prefix one member of [`RESOURCE_TAG_KEYS`] is named by: the family, then the tag key
 /// itself.
 const RESOURCE_TAG_PREFIX: &str = "aws:ResourceTag/";
+
+/// The same family spelled in this service's OWN condition-key namespace:
+/// `autoscaling:ResourceTag/<key>`, which filters access by the tags attached to an Auto
+/// Scaling group ("Condition keys for Amazon EC2 Auto Scaling", IAM Service Authorization
+/// Reference, whose namespace is this service's `arnNamespace` — the same [`ACTION_PREFIX`]
+/// its actions carry).
+///
+/// It holds the tags of the SAME resource the global spelling does, so a grant scoped by a
+/// group's tag reaches the same groups whichever spelling it is written with.
+const SERVICE_RESOURCE_TAG_PREFIX: &str = "autoscaling:ResourceTag/";
 
 /// The global condition-key FAMILY whose values are the tags the CALLING PRINCIPAL carries,
 /// each member named after the tag key it holds: `aws:PrincipalTag/Department` holds "the tag
@@ -273,21 +287,21 @@ impl Addressed {
         }
     }
 
-    /// A resource whose tags are KNOWN, so the decision answers the whole
-    /// `aws:ResourceTag/<key>` family for it: a key it carries a tag under holds that tag's
-    /// value, and every other key of the family is absent.
+    /// A resource whose tags are KNOWN, so the decision answers every resource-tag family
+    /// ([`RESOURCE_TAG_KEYS`]) for it: a key it carries a tag under holds that tag's value,
+    /// under each spelling of the family, and every other key of each family is absent.
     fn tagged(resource: String, tags: &[crate::ops::types::Tag]) -> Self {
         Self {
             resource,
             context: tags
                 .iter()
-                .map(|tag| {
-                    (
-                        format!("{RESOURCE_TAG_PREFIX}{}", tag.key),
-                        // A tag the request stated no value for carries the empty one, which
-                        // is the value every read of that tag reports.
-                        tag.value.clone().unwrap_or_default(),
-                    )
+                .flat_map(|tag| {
+                    // A tag the request stated no value for carries the empty one, which is
+                    // the value every read of that tag reports.
+                    let value = tag.value.clone().unwrap_or_default();
+                    RESOURCE_TAG_KEYS
+                        .iter()
+                        .map(move |family| (format!("{family}{}", tag.key), value.clone()))
                 })
                 .collect(),
             published: RESOURCE_TAG_KEYS.to_vec(),

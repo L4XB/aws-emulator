@@ -22,7 +22,8 @@
 //!    whichever of the four spellings it used (key id, key ARN, alias name, alias ARN),
 //!    and a create that names none reports the Amazon Web Services managed key of the
 //!    account and Region, which KMS itself then answers for. Every later read of the
-//!    domain reports that same key.
+//!    domain reports that same key. What a key KMS cannot resolve, or cannot be used,
+//!    answers instead is `tests/all/domain_encryption_key_contract.rs`.
 //! 3. `ResourcePolicy$revision` is the digest of the document STORED under it — base64 of
 //!    its SHA-256 — so the same document always reports the same token, other bytes report
 //!    another, and the token a caller read is the precondition that matches exactly while
@@ -243,6 +244,24 @@ fn policy(answer: &Answer) -> &Value {
 async fn the_asset_bucket_arn_is_the_service_bucket_of_the_region() {
     let router = emulator_with_kms();
 
+    // A key of the caller's own, created and aliased through KMS itself: the row that names
+    // a key has to name one KMS HOLDS, since a create whose `encryptionKey` resolves to no
+    // key is refused (`tests/all/domain_encryption_key_contract.rs`).
+    let caller_alias = "alias/some-caller-key";
+    let (status, key) = kms(&router, "CreateKey", json!({})).await;
+    assert_eq!(status, 200, "setup: expected CreateKey 200, got {key}");
+    let key_id = key["KeyMetadata"]["KeyId"]
+        .as_str()
+        .unwrap_or_else(|| panic!("setup: CreateKey reports no KeyId: {key}"))
+        .to_string();
+    let (status, aliased) = kms(
+        &router,
+        "CreateAlias",
+        json!({ "AliasName": caller_alias, "TargetKeyId": key_id }),
+    )
+    .await;
+    assert_eq!(status, 200, "setup: expected CreateAlias 200, got {aliased}");
+
     // Rows differ along what a per-domain derivation would have varied over: the name's
     // length (the modelled extremes of `DomainName`, len 2..50), its character classes,
     // and whether the create named an encryption key at all.
@@ -254,7 +273,7 @@ async fn the_asset_bucket_arn_is_the_service_bucket_of_the_region() {
         (
             "a create that names its own key",
             "keyed-domain".to_string(),
-            Some("alias/some-caller-key"),
+            Some(caller_alias),
         ),
     ];
 
@@ -351,13 +370,10 @@ async fn the_domain_reports_the_key_it_is_encrypted_with() {
     assert_eq!(status, 200, "expected CreateAlias 200, got {answer:?}");
     let alias_arn = format!("arn:aws:kms:{REGION}:{ACCOUNT}:{alias}");
 
-    // A reference KMS holds no key for: the caller's own key, in a store this emulator
-    // does not keep, which is recorded as the caller wrote it.
-    let foreign = format!("arn:aws:kms:{REGION}:{ACCOUNT}:key/not-a-key-this-store-holds");
-
     // Rows differ along the FORM of the reference (none, key id, key ARN, alias name,
-    // alias ARN, a reference naming no key here) — the dimension the rule generalises
-    // over.
+    // alias ARN) — the dimension the rule generalises over. A reference KMS resolves to no
+    // key is not among them: such a create is refused rather than recorded, which
+    // `tests/all/domain_encryption_key_contract.rs` pins.
     let rows: Vec<(&str, String, Option<String>, String)> = vec![
         (
             "no key named: the managed key of the account and Region",
@@ -394,12 +410,6 @@ async fn the_domain_reports_the_key_it_is_encrypted_with() {
             "by-alias-arn".to_string(),
             Some(alias_arn.clone()),
             key_arn.clone(),
-        ),
-        (
-            "a reference this store holds no key for",
-            "by-foreign-key".to_string(),
-            Some(foreign.clone()),
-            foreign.clone(),
         ),
     ];
 

@@ -42,6 +42,14 @@
 //! ([`INIT_PHASE_LIMIT`]), which is waited out beside the handler's `Timeout` and charged to
 //! neither the deadline the run is stopped at nor the time the handler is told it has left.
 //!
+//! What the handler's own span is spent BY is the handler's own doing: the waits it asks for
+//! and the invocations it makes. The host time this emulator spends INTERPRETING it is not
+//! the handler's, so a run is held for at least a floor of this host's own time
+//! ([`INTERPRETATION_HOST_FLOOR`]) and its work is charged to its span only past what that
+//! floor gave it — a handler whose own work is bounded is never reported to have run past its
+//! `Timeout` because this host was loaded, and one that never ends is stopped on that span all
+//! the same.
+//!
 //! WHICH invocations pay that phase is the POOL's reading, and it is the same for both
 //! engines: an environment is initialized once per [`warm_pool::EnvironmentKey`] and then
 //! serves invocation after invocation, exactly as Lambda keeps one — the invocation that finds
@@ -588,11 +596,12 @@ pub fn run_memory_claim_mb(memory_size: i32) -> u32 {
 /// This is the HOST's ceiling, not the function's: a `Timeout` reaching the hours the member
 /// admits would otherwise hold a request open for that long. The span the run is JUDGED against
 /// is the function's own clamped `Timeout` ([`run_budget`]) — which is what a run that really
-/// spends it is reported to have run past — while this is the host time it may really take, so
-/// a handler configured for a longer span is still stopped here, under the bound that ended it
-/// ([`stop_at_a_fallen_deadline`]) rather than under a timeout it never reached. A WAIT the
-/// handler asks for is spent inside that span and really passes on this host, up to
-/// [`GUEST_WAIT_HOST_SPAN`].
+/// spends it is reported to have run past — while this is the host time it may really take: that
+/// span, held to this floor below ([`INTERPRETATION_HOST_FLOOR`]) and to this ceiling above
+/// ([`run_host_span`]), so a handler configured for a longer span is still stopped here, under
+/// the bound that ended it ([`stop_at_a_fallen_deadline`]) rather than under a timeout it never
+/// reached. A WAIT the handler asks for is spent inside that span and really passes on this
+/// host, up to [`GUEST_WAIT_HOST_SPAN`].
 ///
 /// The wait a caller makes runs from the moment this invocation holds the memory to run in —
 /// beside the initialization of the execution environment the handler is called in, which is
@@ -615,6 +624,56 @@ pub const HOST_WAIT_CEILING: Duration = Duration::from_secs(30);
 /// being held for a span its configuration never asked for. So a wait longer than this spends
 /// this much of the host and the rest of it against the run's own span alone.
 pub const GUEST_WAIT_HOST_SPAN: Duration = Duration::from_secs(20);
+
+/// The LEAST of THIS HOST's own time the handler's own phase is given, whatever span its
+/// function's `Timeout` states — this emulator's allowance for INTERPRETING that handler.
+///
+/// The `Timeout` is "the amount of time (in seconds) that Lambda allows a function to run
+/// before stopping it", and what it bounds is the HANDLER's own run: the waits it asks for,
+/// the invocations it makes and the work it does. This emulator runs that handler in an
+/// interpreter of its own, which does in a second what a machine-code runtime does in
+/// milliseconds and slows down further with every other suite of a build running beside it,
+/// so the host time one run takes is a reading of this process's own speed rather than of the
+/// function's logic. A run is therefore held for at least this much of this host
+/// ([`run_host_span`]), and the host time it spends WORKING is charged to its `Timeout` only
+/// past what that floor gave it over the configured span ([`python::Bounds::spent_at`],
+/// [`node::Bounds::spent_against_the_timeout`]) — so a handler whose own work is bounded is
+/// never reported to have run past its `Timeout` because this emulator was slow to interpret
+/// it, while one that never ends spends that span all the same and is stopped on it.
+///
+/// It allows for this emulator's own speed and for nothing of the run's: a WAIT the handler
+/// asks for, and an invocation it makes and waits on, are the handler's own time and are
+/// charged to the `Timeout` in full, so a handler that waits past its span runs out of it
+/// exactly as it does on AWS.
+///
+/// EMULATOR-CHOSEN and stated as a FLOOR for the same reason [`INIT_PHASE_HOST_SPAN`] and
+/// [`ENVIRONMENT_BUILD_SPAN`] are generous: what it allows for is this process's own work on
+/// whatever host it is running on. A span of its own ABOVE this floor is already room for
+/// that work, so it stands exactly as it is and this allows nothing further; and the most of
+/// this host one run may take still bounds the whole ([`HOST_WAIT_CEILING`]).
+pub const INTERPRETATION_HOST_FLOOR: Duration = Duration::from_secs(12);
+
+/// The span of THIS HOST's own time a run whose handler is given `run_span` may really take:
+/// at least the floor this emulator's own interpreting is allowed
+/// ([`INTERPRETATION_HOST_FLOOR`]), at most the most of this host one run may take
+/// ([`HOST_WAIT_CEILING`]), and the run's own span in between.
+///
+/// The ONE reading of that span, so the deadline a run is held to, the allowance its own
+/// span is charged past ([`run_clock::Clock::interpretation_allowance`]) and the wait a
+/// caller outside this crate makes on a run of its own cannot come to read it differently.
+#[must_use]
+pub const fn run_host_span(run_span: Duration) -> Duration {
+    let held = if run_span.as_nanos() < INTERPRETATION_HOST_FLOOR.as_nanos() {
+        INTERPRETATION_HOST_FLOOR
+    } else {
+        run_span
+    };
+    if held.as_nanos() > HOST_WAIT_CEILING.as_nanos() {
+        HOST_WAIT_CEILING
+    } else {
+        held
+    }
+}
 
 /// How long the EXECUTION ENVIRONMENT one invocation runs in may take to be initialized,
 /// which the function's own `Timeout` does not bound.
@@ -2241,14 +2300,16 @@ fn platform_error_class(completion: &Completion) -> Option<&'static str> {
 /// Which bound ended a run whose DEADLINE has fallen: `spent` is how much of its own span the
 /// run has had, and `configured` the span its function's `Timeout` allows it.
 ///
-/// The deadline a run is judged against is that configured span held to the most of this host's
-/// own time one run may take ([`HOST_WAIT_CEILING`], applied by [`run_clock::Clock::host_span`]),
-/// so for a function configured for longer than that ceiling the deadline that falls is this
-/// EMULATOR's bound rather than the function's. The two are reported differently — a run stopped
-/// at its `Timeout` is reported under the sandbox's timeout class and states the span it ran past
-/// ([`stopped_message`]), while a run this emulator gave up on is reported as the bound it is
-/// ([`Stop::HostCeiling`]) — so the bound a run is reported to have been stopped on is the one
-/// that really ended it, and no handler is said to have outlasted a span it never reached.
+/// The deadline a run is held to is that configured span held to the floor this emulator's own
+/// interpreting is allowed ([`INTERPRETATION_HOST_FLOOR`]) and to the most of this host's own
+/// time one run may take ([`HOST_WAIT_CEILING`], both applied by [`run_host_span`] through
+/// [`run_clock::Clock::host_span`]), so for a function configured for longer than that ceiling
+/// the deadline that falls is this EMULATOR's bound rather than the function's. The two are
+/// reported differently — a run stopped at its `Timeout` is reported under the sandbox's timeout
+/// class and states the span it ran past ([`stopped_message`]), while a run this emulator gave up
+/// on is reported as the bound it is ([`Stop::HostCeiling`]) — so the bound a run is reported to
+/// have been stopped on is the one that really ended it, and no handler is said to have outlasted
+/// a span it never reached.
 fn stop_at_a_fallen_deadline(spent: Duration, configured: Duration) -> Stop {
     if spent >= configured {
         Stop::Deadline

@@ -32,7 +32,13 @@
 //!   origin never sees the fields at all. Each flag is read as the control plane STORED it: the
 //!   content type section's as its own request submitted it, and the query argument section's as
 //!   the configuration's one posture, which is that same submitted content type flag
-//!   (`field_level_encryption_query_arg_forwarding.rs` states that rule).
+//!   (`field_level_encryption_query_arg_forwarding.rs` states that rule);
+//! * a request a profile IS selected for has its body READ in the format the mapping names, so a
+//!   body that is not well formed in that format names no field the profile could designate:
+//!   such a request is a bad request the edge terminates itself with `400`, `X-Cache: Error from
+//!   cloudfront` and `Server: CloudFront` — the marker that says the edge, not the origin,
+//!   answered — and the origin never sees it, while a body that is well formed under the same
+//!   rule is encrypted and forwarded however its values are escaped.
 //!
 //! The rows differ along what those rules generalise over: the form of the pattern that
 //! designates a field (the whole name, a prefix wildcard, a name no pattern covers, a name that
@@ -102,6 +108,10 @@ const PROFILE_QUERY_ARG: &str = "fle-profile";
 /// produced itself.
 const MISS: &str = "Miss from cloudfront";
 const ERROR: &str = "Error from cloudfront";
+
+/// The `Server` an answer the EDGE produced itself names: CloudFront's own fixed marker, which
+/// is what tells a client the edge and not the origin answered.
+const EDGE_SERVER: &str = "CloudFront";
 
 /// How many octets the modulus of a 2048-bit RSA key is, which is how long every ciphertext one
 /// of its encryptions produces is — so the base64 the origin receives for a designated field is
@@ -392,6 +402,9 @@ fn distribution_xml(
 struct Posted {
     status: u16,
     x_cache: String,
+    /// The `Server` the answer names, which is the marker that tells a client the EDGE produced
+    /// it rather than the origin.
+    server: String,
     body: String,
 }
 
@@ -414,15 +427,20 @@ async fn post_form(
         .expect("the viewer request is well formed");
     let response = topology.router.dispatch(request).await;
     let status = response.status().as_u16();
-    let x_cache = response
-        .headers()
-        .get("x-cache")
-        .and_then(|value| value.to_str().ok())
-        .unwrap_or_default()
-        .to_string();
+    let header = |name: &str| {
+        response
+            .headers()
+            .get(name)
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or_default()
+            .to_string()
+    };
+    let x_cache = header("x-cache");
+    let server = header("server");
     Posted {
         status,
         x_cache,
+        server,
         body: String::from_utf8_lossy(&response.into_body()).to_string(),
     }
 }
@@ -567,6 +585,13 @@ fn assert_refused(answered: &Posted, case: &str, plaintext: &str) {
         answered.status,
         answered.x_cache,
         answered.body
+    );
+    // And the answer NAMES the edge as what produced it: a client that routes an edge-generated
+    // refusal differently from an origin's reads this marker to tell them apart.
+    assert_eq!(
+        answered.server, EDGE_SERVER,
+        "case {case:?}: expected the refusal to name {EDGE_SERVER:?} as its server, got {:?}",
+        answered.server
     );
     assert!(
         !answered.body.contains(ECHO_MARKER),
@@ -1195,4 +1220,164 @@ async fn the_profile_selected_for_a_request_decides_which_of_its_fields_are_encr
         &content_type_client,
     );
     assert_verbatim(&received, case, "card_number", "5500005555555559");
+}
+
+// ---------------------------------------------------------------------------
+// A body the mapped format cannot be read in
+// ---------------------------------------------------------------------------
+
+/// One body posted under the mapped content type, and what the edge must make of it.
+struct ParseRow {
+    case: &'static str,
+    /// The body exactly as the viewer spells it on the wire — never re-serialised, so the row
+    /// states the spelling under test.
+    body: &'static str,
+    /// The designated field this body carries, and the value it stands for once the body's own
+    /// encoding is read.
+    designated: (&'static str, &'static str),
+    /// Whether the body is WELL FORMED in the mapped format, which is whether the edge can read
+    /// the fields the profile designates out of it at all.
+    readable: bool,
+}
+
+/// The rows: the readable ones differ along the form of the escape the value is spelled with,
+/// and the unreadable ones along WHERE the percent sign that is no escape sits (a designated
+/// value, another field's value, a field name, the very end of the body) and HOW it is spelled
+/// (two characters that are not hexadecimal digits, one digit, none at all, one digit and one
+/// other, doubled).
+const PARSED_BODIES: &[ParseRow] = &[
+    ParseRow {
+        case: "a body carrying no escape at all",
+        body: "secret_field=4111111111111111&other_field=plain",
+        designated: ("secret_field", "4111111111111111"),
+        readable: true,
+    },
+    ParseRow {
+        case: "escapes in upper-case digits in a designated value",
+        body: "card_number=%34%31%31%31&other_field=plain",
+        designated: ("card_number", "4111"),
+        readable: true,
+    },
+    ParseRow {
+        case: "an escape in lower-case digits in a designated value",
+        body: "secret_field=pass%7eword&other_field=plain",
+        designated: ("secret_field", "pass~word"),
+        readable: true,
+    },
+    ParseRow {
+        case: "an escaped percent sign beside the plus the format spells a space with",
+        body: "secret_field=100%25+off&other_field=plain",
+        designated: ("secret_field", "100% off"),
+        readable: true,
+    },
+    ParseRow {
+        case: "an escape whose digits are not hexadecimal, in a designated value",
+        body: "card_number=%ZZ11&secret_field=4111111111111111",
+        designated: ("secret_field", "4111111111111111"),
+        readable: false,
+    },
+    ParseRow {
+        case: "an escape of one digit at the end of the body",
+        body: "secret_field=4111111111111111&other_field=%4",
+        designated: ("secret_field", "4111111111111111"),
+        readable: false,
+    },
+    ParseRow {
+        case: "a bare percent sign at the end of the body",
+        body: "secret_field=4111111111111111&other_field=100%",
+        designated: ("secret_field", "4111111111111111"),
+        readable: false,
+    },
+    ParseRow {
+        case: "an escape with one hexadecimal digit and one other",
+        body: "secret_field=4111111111111111&other_field=%G0",
+        designated: ("secret_field", "4111111111111111"),
+        readable: false,
+    },
+    ParseRow {
+        case: "a doubled percent sign",
+        body: "other_field=%%41&secret_field=4111111111111111",
+        designated: ("secret_field", "4111111111111111"),
+        readable: false,
+    },
+    ParseRow {
+        case: "an escape in a field NAME",
+        body: "secret_field=4111111111111111&%ZZname=ada",
+        designated: ("secret_field", "4111111111111111"),
+        readable: false,
+    },
+];
+
+/// RULE: a behaviour whose field-level encryption configuration selects a profile for a request
+/// has to READ that request's body in the format the mapping names in order to encrypt the
+/// fields the profile designates, so a body that is not well formed in that format is a bad
+/// request: the edge terminates it itself with `400`, names itself in `Server`, and makes no
+/// origin request — while a body that IS well formed under the same rule, however its values are
+/// escaped, is encrypted and forwarded.
+///
+/// The rows are [`PARSED_BODIES`], posted under the one content type the configuration maps, so
+/// the only thing differing between a refused and a forwarded row is whether the body can be
+/// read.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_form_body_the_mapped_format_cannot_be_read_in_is_refused_by_the_edge() {
+    let topology = Topology::new();
+    let case = "a form POST whose body the mapped format cannot be read in";
+    let function = "cf-edge-fle-parse";
+    let origin = topology
+        .public_function_url_host_running(case, function, FORM_ECHO_SOURCE)
+        .await;
+    let client = ClientKeyPair::generate();
+    let public_key = created_public_key(&topology, case, "fle-body-parsing", &client).await;
+    let profile =
+        created_profile(&topology, case, "fle-body-parsing", &public_key, &PATTERNS).await;
+    let config = created_config(
+        &topology,
+        case,
+        &FleConfig {
+            reference: "fle-body-parsing",
+            content_types: &[(FORM_MEDIA_TYPE, &profile)],
+            // A content type the configuration does not map is forwarded, which is what keeps
+            // this test about the BODY: the rows' content type is the mapped one throughout.
+            forward_unknown_content_type: true,
+            query_args: None,
+        },
+    )
+    .await;
+    let (id, _arn, edge) = topology
+        .created_distribution(
+            case,
+            &distribution_xml("fle-body-parsing", &origin, &config, &[]),
+        )
+        .await;
+    // The propagation the CLOCK owes this configuration is polled for, never waited out.
+    topology.awaited_deployment(case, &id).await;
+    let domain = edge.domain.clone();
+
+    for row in PARSED_BODIES {
+        let answered = post_form(&topology, &domain, "/post", FORM_MEDIA_TYPE, row.body).await;
+        let (name, value) = row.designated;
+        if !row.readable {
+            assert_refused(&answered, row.case, value);
+            continue;
+        }
+        assert_eq!(
+            (answered.status, answered.x_cache.as_str()),
+            (200, MISS),
+            "case {:?}: expected the origin's 200 with X-Cache {MISS:?}, got {} with {:?} (body \
+             {:?})",
+            row.case,
+            answered.status,
+            answered.x_cache,
+            answered.body
+        );
+        // A body the edge forwarded is answered by the ORIGIN, so the answer does not name the
+        // edge as what produced it.
+        assert_ne!(
+            answered.server, EDGE_SERVER,
+            "case {:?}: expected an answer the origin produced, got one naming {EDGE_SERVER:?}",
+            row.case
+        );
+        let raw = received_body(&answered.body, row.case);
+        assert_encrypted(&fields(&raw), &raw, row.case, name, value, &client);
+    }
 }

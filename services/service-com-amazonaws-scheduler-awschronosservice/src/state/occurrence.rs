@@ -35,7 +35,7 @@ use std::time::{Duration, SystemTime};
 use ::chrono::TimeZone;
 
 use super::schedule_definition::{
-    normalised_cron, AT_EXPRESSION_FORMAT, CRON_FIELDS, RATE_UNITS,
+    documented_cron_fields, normalised_cron, AT_EXPRESSION_FORMAT, RATE_UNITS,
 };
 
 /// The zone an expression is read in when the schedule names none.
@@ -187,15 +187,12 @@ fn rate_period(body: &str) -> Option<Duration> {
 /// The schedule a `cron(...)` body states, or `None` for a body the shared parser's
 /// grammar does not read.
 ///
-/// The six documented fields become the seven-field form that grammar reads through
-/// the write path's own normalisation ([`normalised_cron`]), so both sides read one
-/// expression.
+/// The documented fields are read exactly as the write path reads them
+/// ([`documented_cron_fields`], which fills in the YEAR a body leaves out) and become the
+/// seven-field form that grammar reads through the write path's own normalisation
+/// ([`normalised_cron`]), so both sides read one expression.
 fn cron_schedule(body: &str) -> Option<::cron::Schedule> {
-    let fields: Vec<&str> = body.split_whitespace().collect();
-    if fields.len() != CRON_FIELDS {
-        return None;
-    }
-    normalised_cron(&fields).parse().ok()
+    normalised_cron(&documented_cron_fields(body)?).parse().ok()
 }
 
 #[cfg(test)]
@@ -289,8 +286,17 @@ mod tests {
         // 2030-01-01T00:00:00Z, a Tuesday.
         let from = epoch(1_893_456_000);
         // (case, expression, zone, the next occurrence as seconds since the epoch)
-        let rows: [(&str, &str, Option<&str>, u64); 4] = [
+        let rows: [(&str, &str, Option<&str>, u64); 6] = [
             ("every minute", "cron(* * * * ? *)", None, 1_893_456_060),
+            // A body stating no YEAR names its instants in every year, so it names the
+            // same ones its six-field twin does.
+            ("every minute, stating no year", "cron(* * * * ?)", None, 1_893_456_060),
+            (
+                "one hour of the day, stating no year",
+                "cron(0 8 * * ?)",
+                None,
+                1_893_456_000 + 8 * 3_600,
+            ),
             ("one hour of the day", "cron(0 8 * * ? *)", None, 1_893_456_000 + 8 * 3_600),
             // 08:00 in UTC-05:00 is 13:00 UTC on that date.
             (
@@ -324,7 +330,8 @@ mod tests {
             ("no form at all", "every 5 minutes", None),
             ("a rate of zero", "rate(0 minutes)", None),
             ("a rate in a unit nothing measures", "rate(5 fortnights)", None),
-            ("a cron of five fields", "cron(0 8 1 * ?)", None),
+            // One field MORE than the format documents, which is a field it does not have.
+            ("a cron of seven fields", "cron(0 0 8 1 * ? *)", None),
             // The service's own cron dialect, which the shared grammar does not read.
             ("a cron on the last day of the month", "cron(0 8 L * ? *)", None),
             ("an at instant that is not one", "at(not-an-instant)", None),

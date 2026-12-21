@@ -1068,9 +1068,10 @@ pub enum AuditOutcome {
     AccessDenied,
     /// There was no configured singleton to report or remove (404).
     NotFound,
-    /// The service could not serve the call (500): its own store was unreachable, or the
-    /// call was answered by no branch of an operation and with no status one of the
-    /// refusals above carries.
+    /// The service could not serve the call (500): a store it had to read was unreachable
+    /// — its own, or the one a gate reads another service's state from — or the call was
+    /// answered by no branch of an operation and with no status one of the refusals above
+    /// carries.
     StoreUnavailable,
 }
 

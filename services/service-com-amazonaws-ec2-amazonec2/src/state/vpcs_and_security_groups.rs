@@ -282,6 +282,9 @@ impl ComAmazonawsEc2Amazonec2State {
         self.dhcp_options.insert(
             dhcp_options_id.clone(),
             DhcpOptions {
+                // The kind of set the VPC API created ([`DHCP_OPTIONS_TYPE_VPC`]), carried on
+                // the record so the describe reports it from state.
+                r#type: Some(DHCP_OPTIONS_TYPE_VPC.to_string()),
                 owner_id: Some(::engine::emulator_account_id().to_string()),
                 tags: Some(tags),
                 dhcp_options_id: Some(dhcp_options_id.clone()),
@@ -338,6 +341,9 @@ impl ComAmazonawsEc2Amazonec2State {
         self.dhcp_options.insert(
             dhcp_options_id.clone(),
             DhcpOptions {
+                // The Region's default set is a set of the VPC API too, so it carries the same
+                // kind as a caller-created one ([`DHCP_OPTIONS_TYPE_VPC`]).
+                r#type: Some(DHCP_OPTIONS_TYPE_VPC.to_string()),
                 owner_id: Some(::engine::emulator_account_id().to_string()),
                 // Nothing has tagged the set the service created for the account.
                 tags: Some(Vec::new()),

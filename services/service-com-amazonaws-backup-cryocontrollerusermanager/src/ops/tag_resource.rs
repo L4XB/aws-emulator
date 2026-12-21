@@ -165,6 +165,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(TagResourceErrorModeled::InvalidParameterValueException(refusal).into());
         }
 
+        // The keys the write states are judged before the resource is resolved
+        // and before anything is written, by the one reading of that rule this
+        // service shares (`crate::state::rejected_tag_keys`): a key in the
+        // namespace AWS assigns tags from is not one a caller may state, so the
+        // resource keeps exactly the tags it carried.
+        if let Some(refusal) = crate::state::rejected_tag_keys(
+            crate::state::tag_key_origin(ctx),
+            input.tags.keys().map(String::as_str),
+        ) {
+            return Err(TagResourceErrorModeled::InvalidParameterValueException(refusal).into());
+        }
+
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             TagResourceErrorModeled::ServiceUnavailableException(ServiceUnavailableException {
                 message: Some("the backup vault store is unavailable".to_string()),
@@ -191,16 +203,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .filter(|key| !tags.contains_key(key.as_str()))
             .count();
         if tags.len().saturating_add(merged) > crate::state::MAX_TAGS_PER_RESOURCE {
-            return Err(TagResourceErrorModeled::LimitExceededException(
-                LimitExceededException {
-                    message: Some(format!(
-                        "this emulator keeps at most {} tags on one resource",
-                        crate::state::MAX_TAGS_PER_RESOURCE
-                    )),
-                    ..Default::default()
-                },
-            )
-            .into());
+            return Err(
+                TagResourceErrorModeled::LimitExceededException(crate::state::too_many_tags())
+                    .into(),
+            );
         }
         for (key, value) in input.tags {
             tags.insert(key, value);

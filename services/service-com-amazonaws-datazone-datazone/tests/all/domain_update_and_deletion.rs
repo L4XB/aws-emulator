@@ -24,6 +24,10 @@
 //!    (`smithy_query(query="shape",shape="DomainStatus")`: AVAILABLE | CREATING |
 //!    CREATION_FAILED | DELETED | DELETING | DELETION_FAILED), whichever of its flags the
 //!    request carries, and the domain's record is then reaped.
+//! 5. An identifier this store serves no domain for is DENIED before any existence is
+//!    reported, and each of the three operations addressed BY a domain identifier words that
+//!    denial as it is recorded: the update names the operation it refused, the read and the
+//!    delete carry no message at all.
 
 use serde_json::{json, Value};
 
@@ -343,31 +347,104 @@ async fn a_role_this_account_cannot_pass_is_refused_as_a_pass_role_denial() {
     }
 }
 
+/// One row of the denial table: the operation addressed BY a domain identifier, the request
+/// it takes, and the `message` member its denial is recorded carrying.
+struct DeniedCall {
+    case: &'static str,
+    operation: &'static str,
+    method: &'static str,
+    body: Option<Value>,
+    expected_message: Option<String>,
+}
+
 /// An identifier this store serves no domain for is DENIED rather than answered with an
-/// existence report, and the denial of a domain-level request carries no message at all.
+/// existence report, and each of the three operations whose own identifier IS the domain
+/// words that denial the way it is recorded: the UPDATE names the operation it refused, the
+/// READ and the DELETE say nothing at all.
+///
+/// The rows differ along what the rule spans: which of the three operations is addressed
+/// (with the method and body each takes), and the shape of the identifier no domain is
+/// served for.
 #[tokio::test]
 async fn an_identifier_no_domain_is_served_for_is_denied() {
     let dz = Emulator::new();
-    let answered = dz
-        .call(
-            "PUT",
-            "/v2/domains/dzd_never-created",
-            Some(json!({ "name": "nothing to rename" })),
-        )
-        .await;
-    assert_eq!(
-        (answered.status, answered.error_code.as_str()),
-        (403, "AccessDeniedException"),
-        "expected the update to be denied, got {} {:?}",
-        answered.status,
-        answered.body
-    );
-    assert_eq!(
-        answered.body.get("message"),
-        None,
-        "a domain-level denial carries no message, got {:?}",
-        answered.body
-    );
+    // The wording of a denial inside a domain, as the service states it: the one every
+    // domain-scoped operation of this service answers with, read from the service's own
+    // helper so a drift between it and the value on the wire fails here.
+    let named = |operation: &str| {
+        Some(service_com_amazonaws_datazone_datazone::state::not_permitted_message(operation))
+    };
+    let calls = vec![
+        DeniedCall {
+            case: "the update of a domain nothing serves",
+            operation: "UpdateDomain",
+            method: "PUT",
+            body: Some(json!({ "name": "nothing to rename" })),
+            expected_message: named("UpdateDomain"),
+        },
+        DeniedCall {
+            case: "the read of a domain nothing serves",
+            operation: "GetDomain",
+            method: "GET",
+            body: None,
+            expected_message: None,
+        },
+        DeniedCall {
+            case: "the delete of a domain nothing serves",
+            operation: "DeleteDomain",
+            method: "DELETE",
+            body: None,
+            expected_message: None,
+        },
+    ];
+    // Identifiers that satisfy `DomainId`'s modelled pattern and that this store serves no
+    // domain for, so the request reaches the authorization the rule is about.
+    let identifiers = [
+        ("a hyphenated tail", "dzd-never-created"),
+        ("an underscored tail", "dzd_never_created"),
+        ("a tail of digits", "dzd_00000000000000"),
+    ];
+
+    for DeniedCall {
+        case,
+        operation,
+        method,
+        body,
+        expected_message,
+    } in calls
+    {
+        for (shape, identifier) in identifiers {
+            let answered = dz
+                .call(method, &format!("/v2/domains/{identifier}"), body.clone())
+                .await;
+            assert_eq!(
+                (answered.status, answered.error_code.as_str()),
+                (403, "AccessDeniedException"),
+                "case {case:?} ({shape}): expected {operation} to be denied, got {} {:?}",
+                answered.status,
+                answered.body
+            );
+            let message = answered
+                .body
+                .get("message")
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            assert_eq!(
+                message, expected_message,
+                "case {case:?} ({shape}): expected the recorded denial message \
+                 {expected_message:?}, got {:?}",
+                answered.body
+            );
+            // Nothing of the identifier the caller addressed is in the answer.
+            assert!(
+                message
+                    .as_ref()
+                    .is_none_or(|text| !text.contains(identifier)),
+                "case {case:?} ({shape}): the denial names nothing the caller sent, got \
+                 {message:?}"
+            );
+        }
+    }
 }
 
 /// RULE 4: the delete reports the terminal status it reaches, whichever flags the request

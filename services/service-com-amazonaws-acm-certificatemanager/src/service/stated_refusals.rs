@@ -41,15 +41,17 @@
 use aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse};
 use aws_smithy_schema::Schema;
 use aws_smithy_schema_server::ProtocolError;
+use service_common::audited_operation::AuditedTable;
 use service_common::unapplied_patterns::{
     stated_together_keeping_clause_order, unapplied_violations_under, NestedBodyShapes,
 };
 use smithy_server_runtime::{
-    BoxFuture, ErasedOperation, Operation, OperationContext, OperationRoutingTable, Refused,
-    ServerHttpProtocol, Service, Violation,
+    BoxFuture, ErasedOperation, Operation, OperationContext, Refused, ServerHttpProtocol, Service,
+    Violation,
 };
 use std::sync::Arc;
 
+use super::management_events::{call_kind, AcmAudit};
 use super::StatedBy;
 
 /// How this layer reads one request for the violations the framework's own walk finds, bound
@@ -96,50 +98,52 @@ impl ServedOperation {
 ///
 /// The one generic step, and deliberately the smallest: everything about stating a refusal is
 /// read off `O` here and travels as data, so the work itself is compiled once.
-pub(super) fn wrap<O>(operation: O, stated_by: StatedBy) -> Box<dyn ErasedOperation>
+pub(super) fn wrapping<O>(operation: O, stated_by: StatedBy) -> StatedPerOperation
 where
     O: Operation + ErasedOperation + 'static,
 {
-    Box::new(StatedPerOperation {
+    StatedPerOperation {
         operation: Box::new(operation),
         served: ServedOperation::of::<O>(stated_by),
-    })
+    }
 }
 
-/// Every modelled operation whose refusals this module states, each keyed by the routing key
-/// the protocol resolves — the key the generated table uses.
+/// Wire one `crate::ops::<module>::<Operation>` per line into `table`, each served AUDITED
+/// behind this layer under the certificate surface's wording.
+macro_rules! stated_certificate_operations {
+    ($table:expr, $engine:expr, $($module:ident :: $operation:ident),+ $(,)?) => {
+        $(
+            $table.serve_behind(
+                crate::ops::$module::$operation::new(::std::sync::Arc::clone($engine)),
+                call_kind(stringify!($operation)),
+                |audited, _pre_dispatch| wrapping(audited, StatedBy::Certificates),
+            );
+        )+
+    };
+}
+
+/// Add the two certificate operations whose inputs declare an expression the framework's
+/// boundary cannot apply to `table`, each served behind the layer that states it — every
+/// member of `RequestCertificate` and `ResendValidationEmail` that carries a domain name.
+/// They keep the certificate surface's wording; what the wrapper adds for them is the
+/// requirement itself.
+///
+/// The whole ACME surface takes the same layer under its own wording
+/// ([`super::acme_refusals`]), and the Certificate inventory surface needs no walk of its own
+/// ([`super::inventory_refusals`]); each module owns its own membership.
 ///
 /// Built from the SAME shared engine the generated entry threads into its own copy of these
 /// operations, so a wrapped operation reads and writes the one store.
-///
-/// Two groups, for the two facts the module header states: the whole ACME surface
-/// ([`super::acme_refusals`]), whose clauses are worded by the layer that quotes the submitted
-/// value, and the two certificate operations whose inputs declare an expression the boundary
-/// cannot apply — every member of `RequestCertificate` and `ResendValidationEmail` that
-/// carries a domain name. The second group keeps the certificate surface's wording; what the
-/// wrapper adds for them is the requirement itself. (The Certificate inventory surface needs
-/// neither, so it is served without a walk of its own — [`super::inventory_refusals`].)
-pub(super) fn stated_operations<Eng: Send + Sync + 'static>(
+pub(super) fn add_stated_certificate_operations<Eng: Send + Sync + 'static>(
+    table: &mut AuditedTable<AcmAudit<Eng>>,
     engine: &Arc<Eng>,
-) -> OperationRoutingTable {
-    let mut table = OperationRoutingTable::new();
-    super::acme_refusals::add_acme_operations(&mut table, engine);
-    super::inventory_refusals::add_inventory_operations(&mut table, engine);
-    table.add_operation(
-        "RequestCertificate",
-        wrap(
-            crate::ops::request_certificate::RequestCertificate::new(Arc::clone(engine)),
-            StatedBy::Certificates,
-        ),
+) {
+    stated_certificate_operations!(
+        table,
+        engine,
+        request_certificate::RequestCertificate,
+        resend_validation_email::ResendValidationEmail,
     );
-    table.add_operation(
-        "ResendValidationEmail",
-        wrap(
-            crate::ops::resend_validation_email::ResendValidationEmail::new(Arc::clone(engine)),
-            StatedBy::Certificates,
-        ),
-    );
-    table
 }
 
 /// One modelled operation, served so that a request it refuses states every constraint that
@@ -152,7 +156,7 @@ pub(super) fn stated_operations<Eng: Send + Sync + 'static>(
 /// The operation behind it is held ERASED, for the reason [`ServedOperation`] carries function
 /// pointers: nothing this wrapper does is about which type carried the request, so it is ONE
 /// type and its body is compiled once rather than once per operation.
-struct StatedPerOperation {
+pub(super) struct StatedPerOperation {
     operation: Box<dyn ErasedOperation>,
     served: ServedOperation,
 }

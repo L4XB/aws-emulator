@@ -97,24 +97,42 @@ pub const DEFAULT_ARTIFACT_PACKAGING: &str = "NONE";
 /// encrypted", so a destination that does not set it has its output encrypted.
 pub const DEFAULT_ENCRYPTION_DISABLED: bool = false;
 
+/// The `ArtifactsType` whose output location CodePipeline manages rather than CodeBuild:
+/// "CODEPIPELINE: The build project has build output generated through CodePipeline"
+/// (`ProjectArtifacts$type`), so the destination's own `location`, `path` and `namespaceType`
+/// "are ignored if specified, because CodePipeline manages its build output names instead".
+pub const ARTIFACTS_TYPE_CODEPIPELINE: &str = "CODEPIPELINE";
+
+/// The `ArtifactsType` that produces no build output at all: "NO_ARTIFACTS: The build
+/// project does not produce any build output" (`ProjectArtifacts$type`).
+pub const ARTIFACTS_TYPE_NO_ARTIFACTS: &str = "NO_ARTIFACTS";
+
 /// `artifacts` as the SERVICE resolves them for the project named `project_name`: every
 /// member CodeBuild supplies rather than the client, stated with the value the
 /// destination is actually configured with.
 ///
-/// `ProjectArtifacts$name` is "the pattern that CodeBuild uses to name and store the
-/// output artifact" and nothing in the shape makes it `@required`: the project's one
-/// primary output artifact is named after the project itself when the request names no
-/// name, which is the only name the service has for it. `namespaceType`, `packaging` and
-/// `encryptionDisabled` resolve to the values their own documentation states for a
-/// destination that leaves them unset ([`DEFAULT_ARTIFACT_NAMESPACE`],
-/// [`DEFAULT_ARTIFACT_PACKAGING`],
-/// [`DEFAULT_ENCRYPTION_DISABLED`]). The resolution is independent of the artifacts TYPE
-/// — a type that manages its own output location still reports the configuration it would
-/// upload with — so the same three members are stated for every `ArtifactsType`. The
-/// members' own documentation withholds a VALUE for the types that upload nothing of
-/// their own ("this value is ignored if specified"), which says what the setting does
-/// rather than whether a read states it, and nothing shows the service stating them for
-/// one type and omitting them for another.
+/// WHICH members those are is decided by the destination's TYPE, because the type is what
+/// decides which of them the destination has a value for at all. The model states it per
+/// member: for a destination that produces no build output "this value is ignored if
+/// specified, because no build output is produced", and for one whose output location
+/// another service manages the name, path and namespace "are ignored if specified, because
+/// CodePipeline manages its build output names instead". So:
+///
+/// * a destination that produces NO output ([`ARTIFACTS_TYPE_NO_ARTIFACTS`]) has no value for
+///   any of them, and a read reports nothing but the type it was created with;
+/// * a destination whose output goes to a BUCKET ([`ARTIFACTS_TYPE_S3`]) has a value for all
+///   of them, because the object key CodeBuild composes is built out of them
+///   ([`super::destination_of`]): the output artifact is named after the project itself when
+///   the request names no name — "the pattern that CodeBuild uses to name and store the
+///   output artifact", which nothing in the shape makes `@required`, and the project's own
+///   name is the only name the service has for it — and `namespaceType`, `packaging` and
+///   `encryptionDisabled` resolve to the values their own documentation states for a
+///   destination that leaves them unset ([`DEFAULT_ARTIFACT_NAMESPACE`],
+///   [`DEFAULT_ARTIFACT_PACKAGING`], [`DEFAULT_ENCRYPTION_DISABLED`]);
+/// * a destination CODEPIPELINE manages ([`ARTIFACTS_TYPE_CODEPIPELINE`]) composes no key of
+///   its own, so it has no NAMESPACE — the member that exists only to put the build's id in
+///   that key — while the name CodeBuild derives, the packaging and the encryption flag are
+///   resolved as for any other destination.
 ///
 /// A SECONDARY entry is left as the request wrote it: each one is a destination of its
 /// own, told apart by its `artifactIdentifier` rather than by the project's name, so the
@@ -124,16 +142,21 @@ pub fn effective_artifacts(
     mut artifacts: ProjectArtifacts,
     project_name: &str,
 ) -> ProjectArtifacts {
+    if artifacts.r#type == ARTIFACTS_TYPE_NO_ARTIFACTS {
+        return artifacts;
+    }
     artifacts.name = Some(
         artifacts
             .name
             .unwrap_or_else(|| project_name.to_string()),
     );
-    artifacts.namespace_type = Some(
-        artifacts
-            .namespace_type
-            .unwrap_or_else(|| DEFAULT_ARTIFACT_NAMESPACE.to_string()),
-    );
+    if artifacts.r#type != ARTIFACTS_TYPE_CODEPIPELINE {
+        artifacts.namespace_type = Some(
+            artifacts
+                .namespace_type
+                .unwrap_or_else(|| DEFAULT_ARTIFACT_NAMESPACE.to_string()),
+        );
+    }
     artifacts.packaging = Some(
         artifacts
             .packaging
@@ -327,6 +350,125 @@ pub struct GroupArtifacts {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// RULE: which artifact members a stored destination states is decided by its TYPE —
+    /// a destination that produces no output states none of them, one whose output location
+    /// CodePipeline manages states every one but the namespace, and one bound for a bucket
+    /// states all of them.
+    ///
+    /// The rows span the published `ArtifactsType` catalogue
+    /// (`smithy_query(query="shape",shape="ArtifactsType")`: CODEPIPELINE | S3 |
+    /// NO_ARTIFACTS), each with the members the request leaves unset and with one it carries,
+    /// so the resolution is told apart from what the request already stated.
+    #[test]
+    fn the_resolved_artifact_members_are_the_ones_the_destination_type_has() {
+        let bare = |r#type: &str| ProjectArtifacts {
+            r#type: r#type.to_string(),
+            location: None,
+            path: None,
+            namespace_type: None,
+            name: None,
+            packaging: None,
+            override_artifact_name: None,
+            encryption_disabled: None,
+            artifact_identifier: None,
+            bucket_owner_access: None,
+        };
+        // (case, the configured destination, the name, namespace, packaging and encryption
+        // flag the stored record must state)
+        type Row = (
+            &'static str,
+            ProjectArtifacts,
+            Option<&'static str>,
+            Option<&'static str>,
+            Option<&'static str>,
+            Option<bool>,
+        );
+        let rows: Vec<Row> = vec![
+            (
+                "a destination that produces no build output",
+                bare(ARTIFACTS_TYPE_NO_ARTIFACTS),
+                None,
+                None,
+                None,
+                None,
+            ),
+            (
+                "a destination CodePipeline manages",
+                bare(ARTIFACTS_TYPE_CODEPIPELINE),
+                Some("a-project"),
+                None,
+                Some(DEFAULT_ARTIFACT_PACKAGING),
+                Some(DEFAULT_ENCRYPTION_DISABLED),
+            ),
+            (
+                "a destination bound for a bucket",
+                ProjectArtifacts {
+                    location: Some("out-bucket".to_string()),
+                    ..bare(ARTIFACTS_TYPE_S3)
+                },
+                Some("a-project"),
+                Some(DEFAULT_ARTIFACT_NAMESPACE),
+                Some(DEFAULT_ARTIFACT_PACKAGING),
+                Some(DEFAULT_ENCRYPTION_DISABLED),
+            ),
+            (
+                "a bucket destination that states its own naming members",
+                ProjectArtifacts {
+                    location: Some("out-bucket".to_string()),
+                    name: Some("bundle.zip".to_string()),
+                    namespace_type: Some("BUILD_ID".to_string()),
+                    packaging: Some("ZIP".to_string()),
+                    encryption_disabled: Some(true),
+                    ..bare(ARTIFACTS_TYPE_S3)
+                },
+                Some("bundle.zip"),
+                Some("BUILD_ID"),
+                Some("ZIP"),
+                Some(true),
+            ),
+            (
+                // A member stated on a destination that produces no output stays as stated:
+                // nothing is resolved for it, and nothing it carried is dropped either.
+                "a destination that produces no output but states a name",
+                ProjectArtifacts {
+                    name: Some("stated.zip".to_string()),
+                    ..bare(ARTIFACTS_TYPE_NO_ARTIFACTS)
+                },
+                Some("stated.zip"),
+                None,
+                None,
+                None,
+            ),
+        ];
+        for (case, configured, name, namespace, packaging, encryption_disabled) in rows {
+            let resolved = effective_artifacts(configured, "a-project");
+            assert_eq!(
+                resolved.name.as_deref(),
+                name,
+                "case {case:?}: expected the artifact name {name:?}, got {:?}",
+                resolved.name
+            );
+            assert_eq!(
+                resolved.namespace_type.as_deref(),
+                namespace,
+                "case {case:?}: expected the namespace {namespace:?}, got {:?}",
+                resolved.namespace_type
+            );
+            assert_eq!(
+                resolved.packaging.as_deref(),
+                packaging,
+                "case {case:?}: expected the packaging {packaging:?}, got {:?}",
+                resolved.packaging
+            );
+            assert_eq!(
+                resolved.encryption_disabled,
+                encryption_disabled,
+                "case {case:?}: expected the encryption flag {encryption_disabled:?}, got {:?}",
+                resolved.encryption_disabled
+            );
+        }
+    }
 
     /// RULE: the naming members of a reported artifact are the configured value in lower
     /// camel case.

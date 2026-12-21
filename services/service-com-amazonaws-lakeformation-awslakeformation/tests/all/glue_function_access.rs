@@ -11,17 +11,20 @@
 //! Four rules are pinned here, each over a TABLE of inputs rather than one request:
 //!
 //! * the ARN a request names a function by is READ — a value that is not the ARN of a Glue
-//!   user-defined function is refused with the service's unsupported-ARN sentence, whatever
-//!   way it fails to be one;
+//!   user-defined function is refused with the sentence naming the member and the form it
+//!   has to take, whatever way it fails to be one;
 //! * the function has to be one the Data Catalog could hold: a database the catalog does
 //!   not hold is the modelled `EntityNotFoundException`, while a catalog this emulator
 //!   holds nothing for is no evidence either way;
-//! * `EXECUTE` on the FUNCTION is what decides access ("you must have the EXECUTE
-//!   permission on every function in the list", "you must have the EXECUTE permission on
-//!   the function"), held in the caller's own name, through the group every IAM principal
-//!   belongs to, through a wildcard over the database's functions, or as an administrator
-//!   of the catalog — and a permission on anything else, the containing database included,
-//!   decides nothing;
+//! * Lake Formation has to GOVERN the function — "you can grant permissions only on
+//!   functions whose `GovernanceMode` is `LAKE_FORMATION`" — and a function IAM alone
+//!   governs is refused with HTTP 400 naming it, whoever asks, before any permission is
+//!   weighed; then `EXECUTE` on the FUNCTION is what decides access ("you must have the
+//!   EXECUTE permission on every function in the list", "you must have the EXECUTE
+//!   permission on the function"), held in the caller's own name, through the group every
+//!   IAM principal belongs to, through a wildcard over the database's functions, or as an
+//!   administrator of the catalog — and a permission on anything else, the containing
+//!   database included, decides nothing;
 //! * what is handed out is fresh: the session context reports the duration it was asked
 //!   for, and no two vends hand back the same credentials.
 
@@ -48,12 +51,13 @@ const ACCESS_OPERATIONS: [&str; 2] = [
 /// vend addresses one.
 const SESSION_CONTEXT: &str = "GetGlueFunctionSessionContext";
 
-/// The sentence Lake Formation refuses a `ResourceArn` that is not an Amazon Resource Name
-/// of the expected form with: wholly fixed text, with no part taken from the request.
+/// The sentence Lake Formation refuses a value that is not the ARN of a user-defined
+/// function with: fixed text naming the MEMBER a function is addressed by and the form it has
+/// to take, with no part taken from the request.
 ///
 /// Spelled out here rather than read back out of the crate, like the other refusal
 /// sentences the permission suites compare against.
-const UNSUPPORTED_ARN: &str = "Un-supported resource arn format";
+const INVALID_UDF_ARN: &str = "UserDefinedFunctionArn must be a valid UDF ARN.";
 
 /// The sentence a call whose Data Catalog does not hold the database it named draws.
 const DATABASE_NOT_FOUND: &str = "Database not found.";
@@ -62,6 +66,12 @@ const DATABASE_NOT_FOUND: &str = "Database not found.";
 /// text followed by the function's own name.
 fn insufficient_permissions(function: &str) -> String {
     format!("Insufficient Lake Formation permission(s) on {function}")
+}
+
+/// What a request for access to a function Lake Formation does not GOVERN is refused with:
+/// fixed text around the function's own name.
+fn not_a_governed_function(function: &str) -> String {
+    format!("UserDefinedFunction: {function} is not a LakeFormation-governed function")
 }
 
 /// The ARN of the user-defined function `name` in `database`, in this account's catalog:
@@ -228,7 +238,7 @@ async fn the_arn_a_function_is_named_by_is_read_or_refused() {
             );
             assert_eq!(
                 payload.get("Message").and_then(Value::as_str),
-                Some(UNSUPPORTED_ARN),
+                Some(INVALID_UDF_ARN),
                 "case {case:?} on {operation}: expected the service's own wording, got \
                  {payload:?}"
             );
@@ -240,17 +250,21 @@ async fn the_arn_a_function_is_named_by_is_read_or_refused() {
 async fn a_function_in_a_database_the_catalog_does_not_hold_is_not_found() {
     // The database is what the Data Catalog can be asked about, so the rows differ along
     // what it says: a database it holds (the function resolves, and the call is decided by
-    // the permission instead), one it does not hold at all, and a catalog this emulator
-    // holds nothing for — where nothing is known about the contents, so the absence of the
-    // database is no evidence and the call is again decided by the permission.
+    // the function's governance instead), one it does not hold at all, and a catalog this
+    // emulator holds nothing for — where nothing is known about the contents, so the absence
+    // of the database is no evidence and the call is again decided by the governance.
+    //
+    // Nothing is granted on any of these functions, so every one of them that resolves is a
+    // function IAM alone governs — the entity question is answered BEFORE that one, which is
+    // what these rows pin.
     let account = account_catalog();
     let held = "analytics";
     let cases: Vec<(&str, String, u16, &str)> = vec![
         (
             "a database the catalog holds",
             function_arn(held, "scorer"),
-            403,
-            "AccessDeniedException",
+            400,
+            "InvalidInputException",
         ),
         (
             "a database the catalog does not hold",
@@ -261,20 +275,20 @@ async fn a_function_in_a_database_the_catalog_does_not_hold_is_not_found() {
         (
             "a database spelled in another case, which the catalog folds",
             function_arn("ANALYTICS", "scorer"),
-            403,
-            "AccessDeniedException",
+            400,
+            "InvalidInputException",
         ),
         (
             "a catalog in another account",
             "arn:aws:glue:us-east-1:210987654321:userDefinedFunction/nowhere/scorer".to_string(),
-            403,
-            "AccessDeniedException",
+            400,
+            "InvalidInputException",
         ),
         (
             "a catalog that is not an account at all",
             format!("arn:aws:glue:us-east-1:{account}-federated:userDefinedFunction/nowhere/scorer"),
-            403,
-            "AccessDeniedException",
+            400,
+            "InvalidInputException",
         ),
     ];
 
@@ -318,6 +332,9 @@ enum Fixture {
     },
     /// The caller is designated an administrator of the data lake.
     Administrator,
+    /// The caller is designated an administrator of the data lake, and the function is one
+    /// Lake Formation governs: another principal holds `EXECUTE` on it.
+    AdministratorOfAGovernedFunction,
 }
 
 /// Who a row grants to.
@@ -342,6 +359,20 @@ enum Resource {
     TheDatabase,
 }
 
+/// What one row of the table expects the call to answer.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Answer {
+    /// Access is handed out: the session context, or the credential set.
+    HandedOut,
+    /// The function is one Lake Formation governs and the caller holds too little on it:
+    /// HTTP 403 `AccessDeniedException`.
+    Denied,
+    /// The function is not one Lake Formation governs at all — no Lake Formation permission
+    /// has been recorded on it — so there is no permission of this service's to weigh: HTTP
+    /// 400 `InvalidInputException` naming the function.
+    NotGoverned,
+}
+
 #[tokio::test]
 async fn execute_on_the_function_is_what_decides_access() {
     let database = "analytics";
@@ -351,8 +382,13 @@ async fn execute_on_the_function_is_what_decides_access() {
     // another function, EXECUTE on every function of the database, EXECUTE held by the
     // group the caller belongs to, EXECUTE held by somebody else, ALL on the containing
     // database, and the administrator who holds everything implicitly.
-    let cases: Vec<(&str, Fixture, u16)> = vec![
-        ("nothing granted", Fixture::Nothing, 403),
+    //
+    // A row whose fixture records NO Lake Formation permission on the function itself is a
+    // row about a function IAM alone governs — "you can grant permissions only on functions
+    // whose GovernanceMode is LAKE_FORMATION" — which is answered before any permission is
+    // weighed, whoever is asking, the administrator of the catalog included.
+    let cases: Vec<(&str, Fixture, Answer)> = vec![
+        ("nothing granted", Fixture::Nothing, Answer::NotGoverned),
         (
             "EXECUTE on the function",
             Fixture::Granted {
@@ -360,7 +396,7 @@ async fn execute_on_the_function_is_what_decides_access() {
                 resource: Resource::TheFunction,
                 permissions: &["EXECUTE"],
             },
-            200,
+            Answer::HandedOut,
         ),
         (
             "ALL on the function",
@@ -369,7 +405,7 @@ async fn execute_on_the_function_is_what_decides_access() {
                 resource: Resource::TheFunction,
                 permissions: &["ALL"],
             },
-            200,
+            Answer::HandedOut,
         ),
         (
             "EXECUTE beside another permission",
@@ -378,7 +414,7 @@ async fn execute_on_the_function_is_what_decides_access() {
                 resource: Resource::TheFunction,
                 permissions: &["DESCRIBE", "EXECUTE"],
             },
-            200,
+            Answer::HandedOut,
         ),
         (
             "DESCRIBE but not EXECUTE",
@@ -387,7 +423,7 @@ async fn execute_on_the_function_is_what_decides_access() {
                 resource: Resource::TheFunction,
                 permissions: &["DESCRIBE"],
             },
-            403,
+            Answer::Denied,
         ),
         (
             "EXECUTE on another function of the database",
@@ -396,7 +432,7 @@ async fn execute_on_the_function_is_what_decides_access() {
                 resource: Resource::AnotherFunction,
                 permissions: &["EXECUTE"],
             },
-            403,
+            Answer::NotGoverned,
         ),
         (
             "EXECUTE on every function of the database",
@@ -405,7 +441,7 @@ async fn execute_on_the_function_is_what_decides_access() {
                 resource: Resource::EveryFunction,
                 permissions: &["EXECUTE"],
             },
-            200,
+            Answer::HandedOut,
         ),
         (
             "EXECUTE held by the group every IAM principal belongs to",
@@ -414,7 +450,7 @@ async fn execute_on_the_function_is_what_decides_access() {
                 resource: Resource::TheFunction,
                 permissions: &["EXECUTE"],
             },
-            200,
+            Answer::HandedOut,
         ),
         (
             "EXECUTE held by another principal",
@@ -423,7 +459,7 @@ async fn execute_on_the_function_is_what_decides_access() {
                 resource: Resource::TheFunction,
                 permissions: &["EXECUTE"],
             },
-            403,
+            Answer::Denied,
         ),
         (
             "ALL on the database that contains the function",
@@ -432,12 +468,21 @@ async fn execute_on_the_function_is_what_decides_access() {
                 resource: Resource::TheDatabase,
                 permissions: &["ALL"],
             },
-            403,
+            Answer::NotGoverned,
         ),
-        ("an administrator of the data lake", Fixture::Administrator, 200),
+        (
+            "an administrator of the data lake, on a function IAM governs",
+            Fixture::Administrator,
+            Answer::NotGoverned,
+        ),
+        (
+            "an administrator of the data lake, on a function Lake Formation governs",
+            Fixture::AdministratorOfAGovernedFunction,
+            Answer::HandedOut,
+        ),
     ];
 
-    for (case, fixture, expected_status) in &cases {
+    for (case, fixture, expected) in &cases {
         for operation in ACCESS_OPERATIONS {
             // A fresh emulator per row and per operation, so what is read can only be
             // about the grant this row made.
@@ -446,6 +491,17 @@ async fn execute_on_the_function_is_what_decides_access() {
             match fixture {
                 Fixture::Nothing => {}
                 Fixture::Administrator => {
+                    designate_administrator(&router, case, &caller()).await;
+                }
+                Fixture::AdministratorOfAGovernedFunction => {
+                    grant(
+                        &router,
+                        case,
+                        &format!("arn:aws:iam::{}:role/other-engine", account_catalog()),
+                        &on_function(database, function),
+                        &["EXECUTE"],
+                    )
+                    .await;
                     designate_administrator(&router, case, &caller()).await;
                 }
                 Fixture::Granted {
@@ -472,21 +528,33 @@ async fn execute_on_the_function_is_what_decides_access() {
 
             let arn = function_arn(database, function);
             let (status, payload) = call(&router, operation, &access_body(operation, &arn)).await;
+            let (expected_status, expected_code, expected_message) = match expected {
+                Answer::HandedOut => (200, "", String::new()),
+                Answer::Denied => (
+                    403,
+                    "AccessDeniedException",
+                    insufficient_permissions(function),
+                ),
+                Answer::NotGoverned => (
+                    400,
+                    "InvalidInputException",
+                    not_a_governed_function(function),
+                ),
+            };
             assert_eq!(
-                status, *expected_status,
+                status, expected_status,
                 "case {case:?} on {operation}: expected {expected_status}, got {status} \
                  {payload:?}"
             );
-            if *expected_status == 403 {
+            if *expected != Answer::HandedOut {
                 assert_eq!(
                     error_code(&payload),
-                    "AccessDeniedException",
-                    "case {case:?} on {operation}: expected AccessDeniedException, got \
-                     {payload:?}"
+                    expected_code,
+                    "case {case:?} on {operation}: expected {expected_code}, got {payload:?}"
                 );
                 assert_eq!(
                     payload.get("Message").and_then(Value::as_str),
-                    Some(insufficient_permissions(function).as_str()),
+                    Some(expected_message.as_str()),
                     "case {case:?} on {operation}: expected the service's own wording, got \
                      {payload:?}"
                 );
@@ -857,6 +925,17 @@ async fn a_session_context_covers_every_function_it_names() {
         "the fixture",
         &caller(),
         &on_function(database, "scorer"),
+        &["EXECUTE"],
+    )
+    .await;
+    // `ranker` is a function Lake Formation governs too — somebody else holds EXECUTE on it
+    // — so a context asked for it is decided by the caller's permission rather than by the
+    // function's governance.
+    grant(
+        &router,
+        "the fixture",
+        &format!("arn:aws:iam::{}:role/other-engine", account_catalog()),
+        &on_function(database, "ranker"),
         &["EXECUTE"],
     )
     .await;

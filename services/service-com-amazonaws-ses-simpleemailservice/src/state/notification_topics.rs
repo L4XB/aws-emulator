@@ -13,13 +13,16 @@
 //! ([`super::event_destination_targets`], [`super::receipt_destinations`]), and the same
 //! question, asked once there ([`super::receipt_destinations::topic_answer`]).
 //!
-//! A topic that IS there is a destination only while Amazon SES may publish to it, and a topic
-//! standing on a customer managed key publishes nothing Amazon SES may not seal under that key:
-//! the key's own policy is the second authority over the publish, read once for every pre-flight
-//! of this service ([`super::topic_encryption_key`]). A topic whose key withholds the seal takes
-//! no notification at all, so it is refused in the same member, with the same sentence, as a
-//! value naming no topic: to the caller both are the one fault that the value names no topic
-//! notifications could reach.
+//! A topic that IS there is a destination only while Amazon SES may publish to it, and TWO
+//! documents decide that. The topic's OWN access policy is the first
+//! ([`super::receipt_destinations::access_policy_withholds_publish`]): a topic whose policy
+//! denies this service principal the publish takes no notification at all. A topic standing on a
+//! customer managed key publishes nothing Amazon SES may not seal under that key, so the key's
+//! own policy is the second, read once for every pre-flight of this service
+//! ([`super::topic_encryption_key`]). A topic either document withholds the publish from is one
+//! no notification could ever reach, so it is refused in the same member, with the same
+//! sentence, as a value naming no topic: to the caller all of them are the one fault that the
+//! value names no topic notifications could reach.
 //!
 //! The question is put the way the framework documents a handler reaching another emulated
 //! service ([`smithy_server_runtime::OperationContext::callback`]): the AWS SDK over the
@@ -58,8 +61,8 @@ pub fn invalid_sns_topic_message(sns_topic: &str) -> String {
 }
 
 /// Why the notification topic `topic_arn` is not one Amazon SES could publish to, and `None`
-/// when Amazon SNS holds it and nothing withholds the publish — or when nothing establishes
-/// otherwise.
+/// when Amazon SNS holds it and neither the topic's own access policy nor the key it seals its
+/// messages under withholds the publish — or when nothing establishes otherwise.
 ///
 /// `region` is the Region the REQUEST is signed for, which is the Region the topic belongs to:
 /// no text of a request chooses which endpoint is asked. `identity_arn` names the identity whose
@@ -83,6 +86,15 @@ pub async fn unreachable_notification_topic(
             super::receipt_destinations::TopicAnswer::Unanswered => return None,
             super::receipt_destinations::TopicAnswer::Held(attributes) => attributes,
         };
+    // The topic's own access policy, read exactly as it is read for every other topic this
+    // service binds a publish to.
+    if super::receipt_destinations::access_policy_withholds_publish(
+        &attributes,
+        topic_arn,
+        identity_arn,
+    ) {
+        return Some(invalid_sns_topic_message(topic_arn));
+    }
     super::topic_encryption_key::key_withholds_publish(ctx, region, &attributes, identity_arn)
         .await
         .then(|| invalid_sns_topic_message(topic_arn))

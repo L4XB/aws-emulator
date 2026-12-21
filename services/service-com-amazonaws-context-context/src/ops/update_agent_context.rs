@@ -210,6 +210,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let state = crate::state::service_state(&*self.engine)
             .ok_or_else(|| crate::scaffolded::Scaffolded::validation(STORE_UNAVAILABLE))?;
         let endpoint = ctx.endpoint();
+        let region = crate::state::request_region(ctx);
         let now = ::std::time::SystemTime::now();
         let mut store = state.lock();
 
@@ -221,10 +222,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .is_none()
         {
             return Err(UpdateAgentContextErrorModeled::ResourceNotFoundException(
-                crate::state::agent_context_not_found(
-                    &crate::state::request_region(ctx),
-                    &input.agent_context_id,
-                ),
+                crate::state::agent_context_not_found(&region, &input.agent_context_id),
             )
             .into());
         }
@@ -235,7 +233,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the replacement set BEFORE anything is written.
         let replacement_mappings = match input.connection_mappings.as_deref() {
             None => None,
-            Some(mappings) => match store.resolved_connection_mappings(mappings) {
+            Some(mappings) => match store.resolved_connection_mappings(mappings, &region) {
                 Ok(resolved) => Some(resolved),
                 Err(crate::state::MappingRejection::NotFound(error)) => {
                     return Err(
@@ -250,10 +248,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let Some(record) = store.settled_agent_context(&input.agent_context_id, now) else {
             return Err(UpdateAgentContextErrorModeled::ResourceNotFoundException(
-                crate::state::agent_context_not_found(
-                    &crate::state::request_region(ctx),
-                    &input.agent_context_id,
-                ),
+                crate::state::agent_context_not_found(&region, &input.agent_context_id),
             )
             .into());
         };

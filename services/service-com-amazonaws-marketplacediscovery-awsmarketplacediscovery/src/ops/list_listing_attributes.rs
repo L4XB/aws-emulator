@@ -206,15 +206,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .map_err(ListListingAttributesError::validation)?;
 
         // The attributes belong to a listing, so an id the catalog does not hold is the
-        // modelled 404 rather than an empty page. The message follows the ONE rule this
-        // service's `ResourceNotFoundException` follows everywhere
-        // (`crate::state::not_found_message`): it names the resource the lookup was made
-        // by, as the model names it, and discloses neither the requested id nor the catalog
-        // it was looked up in.
+        // modelled 404 rather than an empty page. This read's recorded refusal NAMES the
+        // identifier it was asked for, so the message is built from the requested id
+        // (`crate::state::not_found_message_naming_id`): the resource as the model names
+        // it, then the `listingId` verbatim from the request, and nothing else — no
+        // catalog, no prose about the lookup.
         let listing = state.listings.get(&input.listing_id).ok_or_else(|| {
             ListListingAttributesErrorModeled::ResourceNotFoundException(
                 ResourceNotFoundException {
-                    message: Some(crate::state::not_found_message("listingId")),
+                    message: Some(crate::state::not_found_message_naming_id(
+                        "listingId",
+                        &input.listing_id,
+                    )),
                 },
             )
         })?;

@@ -60,6 +60,24 @@ pub(crate) async fn fetch_project(router: &MultiServiceRouter, name: &str) -> Va
     body["projects"][0].clone()
 }
 
+/// The record a write of a project ECHOED, as a later READ of that project reports it.
+///
+/// The two differ in exactly one member: a write answers the record it stored, while a read
+/// states the project's TAG SET — present and empty for a project that holds no tag, because
+/// `Project$tags` is a list the model admits zero entries in and a report of a resource states
+/// the set it holds. Everything else a read reports is the stored record itself, which is what
+/// the comparisons below are for.
+///
+/// `pub(crate)`: every suite that compares a write's answer with a later read goes through
+/// this, rather than each restating which member the two differ in.
+pub(crate) fn as_reported(written: &Value) -> Value {
+    let mut reported = written.clone();
+    if let Value::Object(members) = &mut reported {
+        members.entry("tags").or_insert_with(|| json!([]));
+    }
+    reported
+}
+
 /// `UpdateProject` for `name` with `extra`'s members merged in, asserting it succeeded.
 ///
 /// `pub(crate)`: shared with that same sibling suite, for the same reason.
@@ -202,10 +220,11 @@ async fn a_stored_project_states_the_configuration_the_service_resolved() {
         }
 
         // The defaults are PERSISTED, not computed per answer: the read reports the very
-        // record the create stored.
+        // record the create stored, with the tag set a read states ([`as_reported`]).
         let fetched = fetch_project(&router, &name).await;
         assert_eq!(
-            fetched, created,
+            fetched,
+            as_reported(&created),
             "case {case:?}: BatchGetProjects must report the stored project verbatim, \
              got {fetched}"
         );
@@ -333,7 +352,8 @@ async fn an_update_resolves_the_defaults_of_the_setting_it_replaces() {
 
         let fetched = fetch_project(&router, &name).await;
         assert_eq!(
-            fetched, updated,
+            fetched,
+            as_reported(&updated),
             "case {case:?}: BatchGetProjects must report the updated record, got {fetched}"
         );
     }

@@ -346,9 +346,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // Nobody has deleted this gateway, so the clock owes no removal.
             removal_due_at: None,
             tags: crate::state::sorted_map(input.tags),
-            workload_identity_details: Some(WorkloadIdentityDetails {
-                workload_identity_arn: crate::state::workload_identity_arn(&region, &gateway_id),
-            }),
+            // The gateway runs under a workload identity minted 1:1 with it: the create
+            // WRITES that identity into the account's workload-identity directory, so the
+            // ARN reported here is one this account really holds.
+            workload_identity_details: Some(store.materialise_workload_identity(
+                &region,
+                &gateway_id,
+                now,
+            )),
             targets: ::std::collections::BTreeMap::new(),
             // A new gateway throttles nothing until a rate limit is written on
             // it (`BatchPutGatewayRateLimits`): `CreateGateway` carries none.

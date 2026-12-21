@@ -189,6 +189,33 @@ fn is_domain_label(value: &str) -> bool {
             .all(|character| character.is_ascii_alphanumeric() || character == '-')
 }
 
+/// Whether `value` is a domain name in DNS's PREFERRED NAME SYNTAX: a domain name
+/// ([`is_domain_name`]) each of whose labels also begins and ends with a letter or a
+/// digit.
+///
+/// A hyphen joins characters INSIDE a label and cannot stand at either end of one —
+/// labels "must start with a letter, end with a letter or digit, and have as interior
+/// characters only letters, digits, and hyphen" (RFC 1035's preferred name syntax, whose
+/// first character RFC 1123 relaxes to a digit). The stricter reading is its own
+/// predicate rather than a tightening of [`is_domain_name`] because the two answer
+/// different questions: whether a value can be the domain half of an ADDRESS a receiving
+/// system might still accept, and whether it is a name a DNS zone is published under —
+/// which is what a service recording a domain as a resource of its own holds a caller to.
+#[must_use]
+pub fn is_preferred_domain_name(value: &str) -> bool {
+    is_domain_name(value)
+        && value.split('.').all(|label| {
+            label
+                .chars()
+                .next()
+                .is_some_and(|first| first.is_ascii_alphanumeric())
+                && label
+                    .chars()
+                    .next_back()
+                    .is_some_and(|last| last.is_ascii_alphanumeric())
+        })
+}
+
 /// Whether `value` is a dot-atom: one or more non-empty atoms of the ASCII letters,
 /// digits and [`ATOM_PUNCTUATION`], separated by single `.`s.
 ///
@@ -201,4 +228,53 @@ fn is_dot_atom(value: &str) -> bool {
                 character.is_ascii_alphanumeric() || ATOM_PUNCTUATION.contains(character)
             })
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{is_domain_name, is_preferred_domain_name};
+
+    /// The preferred name syntax is the domain-name form with one more requirement on
+    /// each label, so it admits exactly the names a DNS zone is published under.
+    #[test]
+    fn the_preferred_name_syntax_refuses_a_label_edged_with_a_hyphen() {
+        // The rows differ along what the rule generalises over: where the hyphen sits
+        // (inside a label, at the start, at the end), which label of the name carries
+        // it (the first, a middle one, the top-level one), and how many labels the
+        // name has.
+        //
+        // (the name, whether it is a domain name, whether it is in the preferred syntax)
+        let rows = [
+            ("example.com", true, true),
+            ("a-label.example.com", true, true),
+            ("a-b-c.d-e.example.co.uk", true, true),
+            ("9to5.example.com", true, true),
+            ("-leading.example.com", true, false),
+            ("trailing-.example.com", true, false),
+            ("sub.-leading.example.com", true, false),
+            ("sub.trailing-.example.com", true, false),
+            ("example.-com", true, false),
+            ("example.com-", true, false),
+            // Not a domain name at all, so not in the preferred syntax either.
+            ("example", false, false),
+            ("example..com", false, false),
+            ("exam ple.com", false, false),
+            ("example.123", false, false),
+            ("", false, false),
+        ];
+        for (name, domain_name, preferred) in rows {
+            assert_eq!(
+                is_domain_name(name),
+                domain_name,
+                "case {name:?}: expected is_domain_name={domain_name}, got {}",
+                is_domain_name(name)
+            );
+            assert_eq!(
+                is_preferred_domain_name(name),
+                preferred,
+                "case {name:?}: expected is_preferred_domain_name={preferred}, got {}",
+                is_preferred_domain_name(name)
+            );
+        }
+    }
 }

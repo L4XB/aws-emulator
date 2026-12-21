@@ -269,9 +269,9 @@ async fn rotation_rules_fix_the_next_rotation_date() {
             10.0 * DAY,
         ),
         (
-            "a rate in days at the documented thousand-day maximum",
-            json!({"ScheduleExpression": "rate(1000 days)"}),
-            1000.0 * DAY,
+            "a rate in days one short of the thousand-day ceiling",
+            json!({"ScheduleExpression": "rate(999 days)"}),
+            999.0 * DAY,
         ),
     ];
 
@@ -470,7 +470,11 @@ async fn rotation_rules_the_service_does_not_allow_are_refused() {
             json!({"ScheduleExpression": "rate(2 hours)"}),
         ),
         (
-            "a rate one day past the documented thousand-day maximum",
+            "a rate at the thousand-day ceiling the rate stops short of",
+            json!({"ScheduleExpression": "rate(1000 days)"}),
+        ),
+        (
+            "a rate one day past that ceiling",
             json!({"ScheduleExpression": "rate(1001 days)"}),
         ),
         (

@@ -16,7 +16,10 @@
 //! each descriptor either adds a key no connector of that family carries (the tenant keys of
 //! a multi-tenant SaaS product, the options its own API takes) or states that connector's own
 //! descriptor for a key the family publishes a shared one for (the prose, the values and the
-//! default of its API version). A connection type no profile is recorded for publishes its
+//! default of its API version). What a descriptor records is everything the catalog publishes
+//! about that key: beside the values and the default, the label it is published under, the
+//! position it is presented at, the phase its value is due at, the form the value takes and
+//! the page it is documented on. A connection type no profile is recorded for publishes its
 //! family's shared descriptors alone, because the catalog holds nothing else about it.
 
 use super::*;
@@ -34,14 +37,18 @@ pub enum SuppliedBy {
     Service,
 }
 
-/// One value a published property admits: the value as a request writes it, and what that
-/// value IS where the catalog publishes an account of it.
+/// One value a published property admits: the value as a request writes it, what that
+/// value IS where the catalog publishes an account of it, and the label the catalog publishes
+/// it under.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PublishedValue {
     /// The value itself.
     pub value: &'static str,
     /// What the value is, or `None` where the catalog publishes nothing but the value.
     pub description: Option<&'static str>,
+    /// The label the catalog publishes the value under — the environment of the product it
+    /// addresses, say — or `None` where the value AS WRITTEN is its only name.
+    pub display_name: Option<&'static str>,
 }
 
 /// One value the catalog publishes no account of beyond the value itself.
@@ -49,6 +56,7 @@ pub const fn value(value: &'static str) -> PublishedValue {
     PublishedValue {
         value,
         description: None,
+        display_name: None,
     }
 }
 
@@ -57,12 +65,39 @@ pub const fn described_value(value: &'static str, description: &'static str) -> 
     PublishedValue {
         value,
         description: Some(description),
+        display_name: None,
     }
 }
 
+impl PublishedValue {
+    /// The same value, under the label the catalog publishes it under: what the value
+    /// addresses — the environment of the product, the version of the provider's API — rather
+    /// than the value as written, which a client would otherwise have to render to a user.
+    pub const fn named(mut self, display_name: &'static str) -> Self {
+        self.display_name = Some(display_name);
+        self
+    }
+}
+
+/// One value a published property admits, as a reported document carries it: the value, what
+/// it is, and the label the catalog publishes it under — the value as written where the
+/// catalog publishes no other label.
+#[must_use]
+pub fn published_allowed_value(published: &PublishedValue) -> AllowedValue {
+    let mut admitted = allowed_value(
+        published.value,
+        published.description.map(ToString::to_string),
+    );
+    if let Some(display_name) = published.display_name {
+        admitted.display_name = Some(display_name.to_string());
+    }
+    admitted
+}
+
 /// One descriptor a connector publishes: the key a request addresses the value by, what the
-/// value is, whether it has to be supplied, who supplies it, the values it admits, the value
-/// it takes when none is supplied, and the data operations it applies to.
+/// value is, whether it has to be supplied, who supplies it, the phase it is supplied at, the
+/// values it admits, the value it takes when none is supplied, the data operations it applies
+/// to, the form its value takes and where it is documented.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PropertySpec {
     /// The key the value is addressed by, which is the descriptor's own name.
@@ -80,6 +115,30 @@ pub struct PropertySpec {
     /// The data operations the property applies to, or the empty list for one that applies to
     /// every operation of the type.
     pub data_operation_scopes: &'static [&'static str],
+    /// The label the catalog publishes the property under, or `None` where it publishes none
+    /// of its own and the label is the one composed from the key.
+    pub display_name: Option<&'static str>,
+    /// The phase the value is supplied at, where the catalog records one for this property
+    /// rather than leaving it to follow who supplies the value: a property the connector's
+    /// AUTHORIZATION exchange itself consumes is due before the connection exists.
+    pub phase: Option<&'static str>,
+    /// The form the value must take, where the catalog publishes one: the pattern a client
+    /// matches the value against, with what the pattern requires of it.
+    pub validation: Option<PublishedForm>,
+    /// Whether the catalog documents the property on the section of this service's own
+    /// connection-properties documentation that describes the connection type
+    /// ([`connection_properties_section_url`]).
+    pub documented: bool,
+}
+
+/// The form a published property's value must take: the pattern the catalog publishes and
+/// what that pattern requires of the value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PublishedForm {
+    /// The pattern the value is matched against.
+    pub pattern: &'static str,
+    /// What the pattern requires of the value.
+    pub description: &'static str,
 }
 
 impl PropertySpec {
@@ -93,6 +152,10 @@ impl PropertySpec {
             allowed_values: &[],
             default_value: None,
             data_operation_scopes: &[],
+            display_name: None,
+            phase: None,
+            validation: None,
+            documented: false,
         }
     }
 
@@ -133,10 +196,45 @@ impl PropertySpec {
         self
     }
 
+    /// The same descriptor, under the label the catalog publishes the property under.
+    pub const fn labelled(mut self, display_name: &'static str) -> Self {
+        self.display_name = Some(display_name);
+        self
+    }
+
+    /// The same descriptor, of a value the connector's AUTHORIZATION exchange itself consumes
+    /// — the environment of the product it authorizes against, the tenant the provider's
+    /// authorization URL is built from — and which is therefore due at that phase rather than
+    /// when the connection is created.
+    pub const fn supplied_at_authentication(mut self) -> Self {
+        self.phase = Some(PHASE_AUTHENTICATION);
+        self
+    }
+
+    /// The same descriptor, whose value takes this form: the pattern the catalog publishes
+    /// for it and what that pattern requires.
+    pub const fn matching(mut self, pattern: &'static str, description: &'static str) -> Self {
+        self.validation = Some(PublishedForm {
+            pattern,
+            description,
+        });
+        self
+    }
+
+    /// The same descriptor, documented on the section of this service's own documentation
+    /// that describes the connection type it belongs to.
+    pub const fn documented(mut self) -> Self {
+        self.documented = true;
+        self
+    }
+
     /// This descriptor as the document reports it: the property every catalog descriptor is
     /// built by ([`property`]), carrying the values, default and scopes recorded for it.
+    ///
+    /// `documentation_url` is where the catalog documents the connection type this descriptor
+    /// belongs to, which is the page a property it records as documented names.
     #[must_use]
-    pub fn property(&self) -> Property {
+    pub fn property(&self, documentation_url: &str) -> Property {
         let mut reported = match self.supplied_by {
             SuppliedBy::Caller => property(
                 self.name,
@@ -156,21 +254,10 @@ impl PropertySpec {
             }
         };
         if !self.allowed_values.is_empty() {
-            let admitted: Vec<&str> = self
-                .allowed_values
-                .iter()
-                .map(|admitted| admitted.value)
-                .collect();
-            reported = allowing(reported, &admitted);
             reported.allowed_values = Some(
                 self.allowed_values
                     .iter()
-                    .map(|admitted| {
-                        allowed_value(
-                            admitted.value,
-                            admitted.description.map(ToString::to_string),
-                        )
-                    })
+                    .map(published_allowed_value)
                     .collect(),
             );
         }
@@ -179,6 +266,19 @@ impl PropertySpec {
         }
         if !self.data_operation_scopes.is_empty() {
             reported = scoped(reported, self.data_operation_scopes);
+        }
+        if let Some(display_name) = self.display_name {
+            reported = labelled(reported, display_name);
+        }
+        if let Some(phase) = self.phase {
+            reported = supplied_at(reported, phase);
+        }
+        if let Some(form) = self.validation {
+            reported.validations =
+                Some(vec![regex_validation(form.pattern, form.description)]);
+        }
+        if let Some(documentation_url) = self.documented.then_some(documentation_url) {
+            reported = documented(reported, documentation_url);
         }
         reported
     }
@@ -264,7 +364,11 @@ impl ConnectorProfile {
         &self,
         family_properties: HashMap<String, Property>,
     ) -> HashMap<String, Property> {
-        published_over(family_properties, self.connection_properties)
+        published_in_order(
+            family_properties,
+            self.connection_properties,
+            &connection_properties_section_url(self.connection_type),
+        )
     }
 
     /// The script options of this connector, over the ones its family publishes.
@@ -273,7 +377,11 @@ impl ConnectorProfile {
         &self,
         family_options: HashMap<String, Property>,
     ) -> HashMap<String, Property> {
-        published_over(family_options, self.connection_options)
+        published_over(
+            family_options,
+            self.connection_options,
+            &connection_properties_section_url(self.connection_type),
+        )
     }
 }
 
@@ -283,9 +391,30 @@ impl ConnectorProfile {
 fn published_over(
     mut shared: HashMap<String, Property>,
     published: &[PropertySpec],
+    documentation_url: &str,
 ) -> HashMap<String, Property> {
     for spec in published {
-        shared.insert(spec.name.to_string(), spec.property());
+        shared.insert(spec.name.to_string(), spec.property(documentation_url));
+    }
+    shared
+}
+
+/// The same descriptors, each published at the POSITION the connector's own catalog lists it
+/// at, the first of them at `1`: the order the catalog records a connector's create
+/// properties in is the order a client collects them in, which is what a console renders the
+/// fields of its form in. A SCRIPT option is addressed by its key in a map a job writes, so
+/// the catalog publishes no position for one.
+fn published_in_order(
+    mut shared: HashMap<String, Property>,
+    published: &[PropertySpec],
+    documentation_url: &str,
+) -> HashMap<String, Property> {
+    for (position, spec) in published.iter().enumerate() {
+        let order = i32::try_from(position + 1).unwrap_or(i32::MAX);
+        shared.insert(
+            spec.name.to_string(),
+            ordered(spec.property(documentation_url), order),
+        );
     }
     shared
 }
@@ -314,9 +443,44 @@ const INSTANCE_URL: &str = "INSTANCE_URL";
 /// The environments of a product a connection may be created against, where the product runs
 /// a separate one for the customer's own trials of it.
 const PRODUCT_ENVIRONMENTS: &[PublishedValue] = &[
-    described_value("PRODUCTION", "The production environment of the product."),
-    described_value("SANDBOX", "The customer's own test environment of the product."),
+    described_value(
+        PRODUCTION_ENVIRONMENT,
+        "The production environment of the product.",
+    ),
+    described_value(
+        SANDBOX_ENVIRONMENT,
+        "The customer's own test environment of the product.",
+    ),
 ];
+
+/// The environment of a product its customers' own data lives in, as the catalog names it —
+/// the name an environment is published under wherever the document names one: as a value the
+/// environment selector admits, and as the label of the address of the authorization server
+/// that environment is authorized against.
+pub const PRODUCTION_ENVIRONMENT: &str = "Production";
+
+/// The environment a customer tests against; see [`PRODUCTION_ENVIRONMENT`].
+pub const SANDBOX_ENVIRONMENT: &str = "Sandbox";
+
+/// The two values a property that takes a boolean admits, each under the label a console
+/// renders it as, because the value as written is the literal a request sends rather than a
+/// word a user reads.
+const BOOLEAN_CHOICES: &[PublishedValue] = &[
+    described_value("true", "True").named("True"),
+    described_value("false", "False").named("False"),
+];
+
+/// The form the short code of a Commerce Cloud realm is written in: the realm's own
+/// identifier, which is written as letters, digits and separators and addresses the
+/// provider's token endpoint.
+const SHORT_CODE_PATTERN: &str = r"^[a-zA-Z0-9_-]+$";
+
+/// The form the id of a Commerce Cloud organization is written in: the prefix the provider
+/// writes such an id under, followed by the realm and instance it names.
+const ORGANIZATION_ID_PATTERN: &str = r"^f_ecom_[a-zA-Z0-9_]+$";
+
+/// The form the id of a Commerce Cloud site is written in: the site's own identifier.
+const SITE_ID_PATTERN: &str = r"^[a-zA-Z0-9_-]+$";
 
 /// One row per connector whose own catalog this service records, over the shared descriptors
 /// of the family the connector's type is reached by.
@@ -329,40 +493,52 @@ const PRODUCT_ENVIRONMENTS: &[PublishedValue] = &[
 pub const CONNECTOR_PROFILES: &[ConnectorProfile] = &[
     profile("SALESFORCE")
         .properties(&[
-            PropertySpec::new(
-                INSTANCE_URL,
-                "The URL of the Salesforce instance this connection reads.",
-            )
-            .required(),
+            PropertySpec::new(INSTANCE_URL, "Enter your Salesforce instance URL.")
+                .required()
+                // The address of a tenant's own instance takes the form every address of
+                // this document does ([`ENDPOINT_URL_PATTERN`]).
+                .matching(ENDPOINT_URL_PATTERN, URL_VALIDATION_DESCRIPTION)
+                .documented(),
             PropertySpec::new(
                 "SALESFORCE_ENVIRONMENT",
-                "The Salesforce environment the instance runs in.",
+                "Select the Salesforce environment to connect to.",
             )
+            .required()
+            // The environment decides which of the provider's authorization servers the user
+            // is sent to, so it is supplied in that exchange rather than on the create.
+            .supplied_at_authentication()
             .admitting(PRODUCT_ENVIRONMENTS)
-            .defaulting_to("PRODUCTION"),
+            .defaulting_to(PRODUCTION_ENVIRONMENT)
+            .documented(),
         ])
         .options(&[
             api_version("Select the Salesforce API version.").required(),
             PropertySpec::new(
                 "TRANSFER_MODE",
-                "The Salesforce API the records are transferred through.",
+                "Select the Salesforce API the records are transferred through.",
             )
             .admitting(&[
-                described_value("BULKV2", "The Salesforce Bulk API."),
-                described_value("REST_SYNC", "The Salesforce REST API."),
-            ]),
+                described_value("AUTOMATIC", "The API the record volume calls for.")
+                    .named("Automatic"),
+                described_value("BULKV2", "The Salesforce Bulk API.").named("Bulk API"),
+                described_value("REST_SYNC", "The Salesforce REST API.").named("REST API"),
+            ])
+            .defaulting_to("AUTOMATIC")
+            .scoped_to(&[DATA_OPERATION_READ]),
             PropertySpec::new(
                 "ALLOW_SKIP_COMPOUND_FIELDS",
-                "Whether the compound fields of an entity are skipped rather than read.",
+                "Select whether the compound fields of an entity are skipped rather than read.",
             )
-            .admitting(&[value("true"), value("false")])
-            .defaulting_to("false"),
+            .admitting(BOOLEAN_CHOICES)
+            .defaulting_to("false")
+            .scoped_to(&[DATA_OPERATION_READ]),
             PropertySpec::new(
                 "FAIL_ON_FIRST_ERROR",
-                "Whether a write stops at the first record Salesforce rejects.",
+                "Select whether a transfer stops at the first record Salesforce rejects.",
             )
-            .admitting(&[value("true"), value("false")])
-            .defaulting_to("false"),
+            .admitting(BOOLEAN_CHOICES)
+            .defaulting_to("false")
+            .scoped_to(&[DATA_OPERATION_READ]),
         ])
         .authorization_urls(SALESFORCE_AUTHORIZATION_URLS)
         .token_urls(SALESFORCE_TOKEN_URLS)
@@ -376,10 +552,15 @@ pub const CONNECTOR_PROFILES: &[ConnectorProfile] = &[
             .required(),
             PropertySpec::new(
                 "SALESFORCE_ENVIRONMENT",
-                "The Salesforce environment the business unit runs in.",
+                "Select the Salesforce environment to connect to.",
             )
+            .required()
+            // The same selector the other products of this vendor publish, and for the same
+            // reason: it decides which of the provider's authorization servers the user is
+            // sent to, so it is supplied in that exchange.
+            .supplied_at_authentication()
             .admitting(PRODUCT_ENVIRONMENTS)
-            .defaulting_to("PRODUCTION"),
+            .defaulting_to(PRODUCTION_ENVIRONMENT),
         ])
         .authorization_urls(SALESFORCE_AUTHORIZATION_URLS)
         .token_urls(SALESFORCE_TOKEN_URLS)
@@ -402,28 +583,34 @@ pub const CONNECTOR_PROFILES: &[ConnectorProfile] = &[
         .properties(&[
             PropertySpec::new(
                 "SHORT_CODE",
-                "The short code of the Salesforce Commerce Cloud realm this connection reads.",
+                "Enter the short code of your Commerce Cloud realm.",
             )
-            .required(),
+            .required()
+            // The realm's short code is what the provider's token endpoint is addressed by,
+            // so it is supplied in the authorization exchange and not on the create.
+            .supplied_at_authentication()
+            .matching(SHORT_CODE_PATTERN, "Entry must be in valid short code format"),
             PropertySpec::new(
                 "ORGANIZATION_ID",
-                "The id of the Salesforce Commerce Cloud organization this connection reads.",
+                "Enter the organization ID of your Commerce Cloud instance.",
             )
-            .required(),
+            .required()
+            .matching(
+                ORGANIZATION_ID_PATTERN,
+                "Entry must be in valid organization ID format",
+            ),
             PropertySpec::new(
                 "SITE_ID",
-                "The id of the Salesforce Commerce Cloud site this connection reads.",
+                "Enter the site ID of your Commerce Cloud instance.",
             )
-            .required(),
+            .required()
+            .matching(SITE_ID_PATTERN, "Entry must be in valid site ID format"),
         ])
         .authorization_urls(&[described_value(
             "https://account.demandware.com/dwsso/oauth2/authorize",
-            "SalesforceCommerceCloud Production authorization code URL.",
-        )])
-        .token_urls(&[described_value(
-            "https://account.demandware.com/dwsso/oauth2/access_token",
-            "SalesforceCommerceCloud Production token URL.",
-        )]),
+            "SalesforceCommerceCloud Production auth code URL.",
+        )
+        .named(PRODUCTION_ENVIRONMENT)]),
     profile("FACEBOOKADS")
         .options(&[api_version("Select the Facebook Ads API version.")
             .required()
@@ -829,28 +1016,35 @@ const REGION_OPTION: PropertySpec = PropertySpec::new(
     "The Region the service is reached in, when it is not the Region the job runs in.",
 );
 
-/// The address of the Salesforce authorization server, one per environment of the product.
+/// The address of the Salesforce authorization server, one per environment of the product,
+/// each under the label of the environment it authorizes against
+/// ([`PRODUCTION_ENVIRONMENT`]).
 const SALESFORCE_AUTHORIZATION_URLS: &[PublishedValue] = &[
     described_value(
         "https://login.salesforce.com/services/oauth2/authorize",
-        "Salesforce Production authorization code URL.",
-    ),
+        "Salesforce Production auth code URL.",
+    )
+    .named(PRODUCTION_ENVIRONMENT),
     described_value(
         "https://test.salesforce.com/services/oauth2/authorize",
-        "Salesforce Sandbox authorization code URL.",
-    ),
+        "Salesforce Sandbox auth code URL.",
+    )
+    .named(SANDBOX_ENVIRONMENT),
 ];
 
-/// The address of the Salesforce token endpoint, one per environment of the product.
+/// The address of the Salesforce token endpoint, one per environment of the product; see
+/// [`SALESFORCE_AUTHORIZATION_URLS`].
 const SALESFORCE_TOKEN_URLS: &[PublishedValue] = &[
     described_value(
         "https://login.salesforce.com/services/oauth2/token",
         "Salesforce Production token URL.",
-    ),
+    )
+    .named(PRODUCTION_ENVIRONMENT),
     described_value(
         "https://test.salesforce.com/services/oauth2/token",
         "Salesforce Sandbox token URL.",
-    ),
+    )
+    .named(SANDBOX_ENVIRONMENT),
 ];
 
 /// The address of Google's own authorization server, which every connector reading a Google

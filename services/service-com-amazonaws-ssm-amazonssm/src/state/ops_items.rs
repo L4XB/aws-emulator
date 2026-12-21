@@ -666,6 +666,56 @@ pub fn dedup_string(operational_data: &BTreeMap<String, OpsItemDataValue>) -> Op
     Some(parsed.get(DEDUP_STRING_MEMBER)?.as_str()?.to_string())
 }
 
+/// Why an edit may not write the operational data it carries, or `None` when the
+/// deduplication data it would leave behind is the one the OpsItem already carries.
+///
+/// RECORDED BEHAVIOUR: an OpsItem's deduplication data is written when the item is CREATED
+/// and is immutable from then on — an edit that writes another value under the reserved dedup
+/// key ([`DEDUP_OPERATIONAL_DATA_KEY`]), or that names that key among the keys to remove, is
+/// refused `OpsItemInvalidParameterException` with [`DEDUP_IMMUTABLE_MESSAGE`] and the item
+/// keeps the dedup string it was created with. Every other operational-data key is an edit's
+/// to add, change and remove.
+///
+/// The refusal names the member the edit asked through, so a caller is told which of the two
+/// to drop: the removal list for a delete, the map itself for a write. An edit that re-sends
+/// the value the item already holds asks for no change at all and is not refused.
+pub fn dedup_update_rejection(
+    held: &BTreeMap<String, OpsItemDataValue>,
+    additions: &BTreeMap<String, OpsItemDataValue>,
+    to_delete: &[String],
+) -> Option<ParameterRejection> {
+    if to_delete
+        .iter()
+        .any(|key| key == DEDUP_OPERATIONAL_DATA_KEY)
+        && held.contains_key(DEDUP_OPERATIONAL_DATA_KEY)
+    {
+        return Some(invalid_parameter(
+            "OperationalDataToDelete",
+            DEDUP_IMMUTABLE_MESSAGE.to_string(),
+        ));
+    }
+    let written = additions.get(DEDUP_OPERATIONAL_DATA_KEY)?;
+    let stands = held.get(DEDUP_OPERATIONAL_DATA_KEY);
+    (stands.map(|value| &value.value) != Some(&written.value)).then(|| {
+        invalid_parameter("OperationalData", DEDUP_IMMUTABLE_MESSAGE.to_string())
+    })
+}
+
+/// What an edit that would change an OpsItem's deduplication data is refused with: wholly
+/// fixed text naming the data it may not touch, with nothing of the request in it.
+pub const DEDUP_IMMUTABLE_MESSAGE: &str = "Dedup object in the Operational data cannot be \
+     updated.";
+
+/// What a write whose dedup string an OPEN OpsItem already carries is refused with.
+///
+/// RECORDED BEHAVIOUR: fixed text followed by the id of the OpsItem the write deduplicated
+/// against — read off this store's own record of that item, which is also what the refusal's
+/// `OpsItemId` member names — so a caller handed the refusal can act on the work item that
+/// already stands for this work.
+pub fn ops_item_already_exists_message(ops_item_id: &str) -> String {
+    format!("OpsItem already exists., existing opsitem id: {ops_item_id}")
+}
+
 /// Mint an OpsItem id in the form the modelled `OpsItemId` pattern requires:
 /// `oi-` followed by [`OPS_ITEM_ID_HEX_DIGITS`] lowercase hex digits.
 ///

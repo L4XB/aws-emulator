@@ -178,18 +178,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let _ = &self.engine;
 
         // "An optional filter that restricts the response to a single
-        // `FirewallRuleType` variant. Supported values: ...". The variant names
-        // are a closed vocabulary, so one outside it is refused rather than
-        // answered with an empty page.
-        if let Some(rule_type) = input.rule_type.as_deref() {
-            if !crate::state::FIREWALL_RULE_TYPE_NAMES.contains(&rule_type) {
-                return Err(ListFirewallRuleTypesErrorModeled::ValidationException(
-                    crate::state::unsupported_rule_type_filter(),
-                )
-                .into());
-            }
-        }
-
+        // `FirewallRuleType` variant." The filter's shape is a plain string
+        // bounded only by `@length` 0..128 and NOT an enum
+        // (`smithy_query(query="shape",shape="RuleTypeName")`), so the only
+        // constraint on the value is that length — which the framework's own
+        // validating walk enforces before this handler runs, with the standard
+        // constraint clause. A well-formed value naming no variant the catalog
+        // publishes therefore selects nothing and is answered as the empty page
+        // it is, rather than refused.
         let definitions = crate::state::published_firewall_rule_types(input.rule_type.as_deref());
 
         // The catalog is a fixed collection in a fixed order, and the cursor is

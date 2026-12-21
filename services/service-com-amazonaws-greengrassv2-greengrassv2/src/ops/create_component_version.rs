@@ -231,7 +231,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // document, and asking the service that owns a Lambda function about one of
         // its versions, are the work this handler does that is not O(1), so neither
         // runs inside the critical section every other request waits on.
-        let recipe = match source {
+        let mut recipe = match source {
             RecipeSource::Inline(recipe_bytes) => match st::parse_recipe(&recipe_bytes) {
                 Ok(recipe) => recipe,
                 Err(refused) => {
@@ -289,18 +289,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         };
 
-        // Validating the recipe is exactly what the resolution above did — the parse
-        // of a submitted document, or the derivation of one from the Lambda function
-        // version that was imported — and it is now done: the version is DEPLOYABLE
-        // from the instant that resolution finished. That instant is after `now`,
-        // which is when the request was accepted and which is the instant this
-        // operation's own response reports the version's state at — so the create
-        // answers the non-terminal `REQUESTED` and every call after it sees the
-        // validated version. The floor keeps the two instants apart even if the wall
-        // clock steps backwards between them.
-        let validated_at =
-            ::std::time::SystemTime::now().max(now + st::MIN_VALIDATION_GAP);
-
         // IAM decides whether this caller may publish this version, and it decides before
         // the catalog is touched: the resource the request addresses is the component the
         // recipe names, so this gate follows the resolution that read that name and precedes
@@ -313,6 +301,60 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &st::component_name_arn(&region, &recipe.component_name),
         )
         .map_err(CreateComponentVersionErrorModeled::AccessDeniedException)?;
+
+        // The rest of validating the recipe is READING the artifacts it declares: IoT
+        // Greengrass fetches each one from the account's object store as part of the create,
+        // which is what decides whether the version can be published at all and what the
+        // stored artifact's `Digest` is (`st::artifact_validation`). Done before anything is
+        // stored, and with no guard held, so a version is never published with an artifact
+        // nothing backs and the reads do not run inside the critical section.
+        recipe.stored_recipe =
+            match st::artifact_validation::stored_recipe_with_artifact_digests(
+                ctx, &region, &recipe,
+            )
+            .await
+            {
+                Ok(stored) => stored,
+                // The artifacts a recipe names are the recipe's own, so an artifact this
+                // account's store will not serve is a fact about the submitted recipe: the
+                // modelled `ValidationException` (400), in the sentence IoT Greengrass words
+                // a recipe-validation failure in, with nothing published.
+                Err(st::ArtifactError::Unreadable(uris)) => {
+                    return Err(invalid(
+                        st::unreadable_artifacts_message(&uris),
+                        "OTHER",
+                        None,
+                    ))
+                }
+                // This emulator's OWN bound on how many artifacts one create reads, which is
+                // a fact about what the request asked to be read, named at the member that
+                // carried it — as every other recipe bound is (`refuse_recipe`).
+                Err(st::ArtifactError::OutOfBounds(detail)) => {
+                    return Err(invalid(
+                        detail,
+                        "FIELD_VALIDATION_FAILED",
+                        Some(recipe_member(&input)),
+                    ))
+                }
+                Err(st::ArtifactError::Unrenderable) => {
+                    return Err(unavailable(
+                        "the digests of the recipe's artifacts could not be written into it",
+                    ))
+                }
+            };
+
+        // Validating the recipe is exactly what the resolution above did — the parse
+        // of a submitted document, or the derivation of one from the Lambda function
+        // version that was imported, and then the read of every artifact it declares —
+        // and it is now done: the version is DEPLOYABLE
+        // from the instant that resolution finished. That instant is after `now`,
+        // which is when the request was accepted and which is the instant this
+        // operation's own response reports the version's state at — so the create
+        // answers the non-terminal `REQUESTED` and every call after it sees the
+        // validated version. The floor keeps the two instants apart even if the wall
+        // clock steps backwards between them.
+        let validated_at =
+            ::std::time::SystemTime::now().max(now + st::MIN_VALIDATION_GAP);
 
         let mut store = state.lock();
         store.expire_tokens(now);
@@ -472,6 +514,17 @@ fn output_for(
         component_version: entry.component_version.clone(),
         creation_timestamp: crate::state::to_datetime(entry.creation_timestamp),
         status: entry.status_at(now),
+    }
+}
+
+/// WHICH member of the request carried the recipe, which is the member a refusal about that
+/// recipe's content names: the document the caller submitted, or the Lambda function version
+/// the service derived one from. The two are exclusive, which the resolution above has
+/// already held this request to.
+fn recipe_member(input: &CreateComponentVersionInput) -> &'static str {
+    match input.inline_recipe.is_some() {
+        true => "inlineRecipe",
+        false => "lambdaFunction",
     }
 }
 

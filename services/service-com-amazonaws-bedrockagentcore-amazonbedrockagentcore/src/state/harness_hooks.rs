@@ -196,7 +196,8 @@ pub struct HookEventContext<'r> {
     pub actor_id: Option<&'r str>,
     /// The CONVERSATION the invocation carries, as the wire spells it
     /// ([`conversation_json`]) — what a hook attached to the start of the loop decides
-    /// about, carried in the event's `context`.
+    /// about, carried in the event's `context` as far as one event carries of it
+    /// ([`carried_conversation`]).
     pub messages: &'r Value,
 }
 
@@ -408,8 +409,9 @@ fn bounded_reason(reason: &str) -> String {
 
 /// The event one hook target is invoked with: which hook it is, which point of the loop it
 /// was raised at, the invocation it belongs to, and the CONTEXT it decides on — the
-/// conversation the invocation carries and, for a hook about a tool call, the tool request
-/// that call is for.
+/// conversation the invocation carries, how long that conversation is and whether the
+/// messages carried are all of it, and, for a hook about a tool call, the tool request that
+/// call is for.
 ///
 /// Carries nothing the invocation did not: no credential of this emulator's, and nothing
 /// beyond the invocation's own input and the tool request a tool hook exists to decide on.
@@ -419,7 +421,17 @@ fn hook_event_payload(
     context: HookEventContext<'_>,
     tool_call: Option<&HookToolCall>,
 ) -> Vec<u8> {
-    let mut decided_on = json!({"messages": context.messages});
+    // The conversation the invocation carried, cut to what one event carries of it
+    // ([`carried_conversation`]). The SIZE of the conversation travels with it, so a target
+    // reads how long the conversation was from the event rather than by measuring the
+    // messages it was handed, and the flag beside it says whether those are all of them.
+    let held: &[Value] = context.messages.as_array().map_or(&[], Vec::as_slice);
+    let carried = carried_conversation(held);
+    let mut decided_on = json!({
+        "messages": carried,
+        MESSAGE_COUNT_CONTEXT_MEMBER: held.len(),
+        CONTEXT_TRUNCATED_MEMBER: carried.len() < held.len(),
+    });
     if let (Some(members), Some(call)) = (decided_on.as_object_mut(), tool_call) {
         members.insert(TOOL_NAME_CONTEXT_MEMBER.to_string(), json!(call.name));
         members.insert(TOOL_TYPE_CONTEXT_MEMBER.to_string(), json!(call.tool_type));
@@ -445,6 +457,26 @@ fn hook_event_payload(
         members.insert("actorId".to_string(), json!(actor_id));
     }
     payload.to_string().into_bytes()
+}
+
+/// What one hook event carries of the conversation `held`: the whole of it while it fits
+/// the event's own budget ([`MAX_HOOK_EVENT_CONTEXT_BYTES`]), and the MOST RECENT message
+/// alone once it does not — the one the decision at this point of the loop is about.
+///
+/// Recorded behaviour: a conversation past that size reaches a hook target cut to its newest
+/// message, with the truncation flag set and the count still stating every message the
+/// request carried. An empty conversation carries nothing.
+fn carried_conversation(held: &[Value]) -> &[Value] {
+    match conversation_bytes(held) <= MAX_HOOK_EVENT_CONTEXT_BYTES {
+        true => held,
+        false => &held[held.len().saturating_sub(1)..],
+    }
+}
+
+/// How much of the event's budget the conversation `held` takes: the bytes its own JSON
+/// encoding is, which is what the event hands the target.
+fn conversation_bytes(held: &[Value]) -> usize {
+    held.iter().map(|message| message.to_string().len()).sum()
 }
 
 /// The member of a hook event that names the POINT of the agent loop the event was raised
@@ -478,6 +510,36 @@ const TOOL_TYPE_CONTEXT_MEMBER: &str = "toolType";
 const TOOL_USE_ID_CONTEXT_MEMBER: &str = "toolUseId";
 /// See [`TOOL_NAME_CONTEXT_MEMBER`].
 const TOOL_INPUT_CONTEXT_MEMBER: &str = "toolInput";
+
+/// The members of a hook event's `context` that state HOW BIG the conversation the
+/// invocation carried is, beside the messages the event hands on: how many messages the
+/// request held ([`MESSAGE_COUNT_CONTEXT_MEMBER`]) and whether the ones carried are fewer
+/// than that ([`CONTEXT_TRUNCATED_MEMBER`]).
+///
+/// Both travel with every hook event, at whichever point it was raised: a target that
+/// sizes or logs the conversation reads the count rather than measuring the messages it
+/// was handed, and the flag is what tells a bounded view of the conversation from the
+/// whole of it — which is the only way a target can tell "three messages" from "three of
+/// many".
+///
+/// The event a hook function receives is a Lambda event rather than a modelled shape, so
+/// these member NAMES come from the behaviour recorded for a `lambda` hook target, which is
+/// handed the request's message count and the truncation flag under the event's `context`;
+/// the VALUES are counted off the conversation the request carried.
+const MESSAGE_COUNT_CONTEXT_MEMBER: &str = "messageCount";
+/// See [`MESSAGE_COUNT_CONTEXT_MEMBER`].
+const CONTEXT_TRUNCATED_MEMBER: &str = "truncated";
+
+/// How much of the conversation one hook event carries before it is cut: 64 KiB of it.
+///
+/// `HarnessMessages` declares no `@length` of its own (source: `smithy_query(query="shape",
+/// shape="HarnessMessages")`), so the conversation an invocation carries is sized by the
+/// REQUEST and the event a hook target is handed would otherwise grow with it. This is the
+/// size recorded for a hook event's context: a conversation past it reaches the target cut
+/// ([`carried_conversation`]), which is what [`CONTEXT_TRUNCATED_MEMBER`] states and what
+/// leaves [`MESSAGE_COUNT_CONTEXT_MEMBER`] the only statement of how long the conversation
+/// really was.
+const MAX_HOOK_EVENT_CONTEXT_BYTES: usize = 64 * 1024;
 
 /// The `hookEventId` one applied decision is reported under.
 ///
@@ -663,6 +725,151 @@ mod tests {
                     decided_on.get(member).is_none(),
                     "case {point:?}: expected no {member} where there is no tool call, got \
                      {decided_on}"
+                );
+            }
+        }
+    }
+
+    /// A conversation of `messages` messages whose own encoding is exactly `bytes` long: the
+    /// padding of its LAST message is grown one character at a time, and one character of
+    /// padding is one byte of the encoding, so a row can ask for a conversation at a bound
+    /// and one a single byte past it.
+    ///
+    /// Each message states what it is under its first content block and carries the padding
+    /// in a second one, so the message a row reads is recognisable whatever its size.
+    fn conversation_of(messages: usize, bytes: usize) -> Value {
+        let held = |padding: &str| {
+            Value::Array(
+                (0..messages)
+                    .map(|at| {
+                        json!({
+                            "role": "user",
+                            "content": [
+                                {"text": format!("said {at}")},
+                                {"text": if at + 1 == messages { padding } else { "" }},
+                            ],
+                        })
+                    })
+                    .collect::<Vec<Value>>(),
+            )
+        };
+        let base = conversation_bytes(held("").as_array().expect("an array"));
+        assert!(
+            base <= bytes,
+            "a conversation of {messages} messages is at least {base} bytes, so none of \
+             {bytes} can be built"
+        );
+        held(&"x".repeat(bytes - base))
+    }
+
+    /// RULE: every hook event states HOW LONG the conversation the invocation carried is and
+    /// whether the messages it hands on are all of it — the count is the request's own,
+    /// whatever the event carries of the conversation, which is the whole of it while it fits
+    /// the event's budget and its newest message alone once it does not.
+    ///
+    /// The rows span what the rule generalises over: the number of messages, the size of the
+    /// conversation — inside the budget, exactly at it, one byte past it and far past it —
+    /// and the point of the loop the event was raised at.
+    #[test]
+    fn a_hook_event_states_the_conversations_size_beside_the_messages_it_carries() {
+        let call = HookToolCall {
+            tool_use_id: "tooluse_0000000000000001".to_string(),
+            name: "lookup_code".to_string(),
+            tool_type: "inline_function".to_string(),
+            input: json!({"station": "dock-5"}),
+        };
+        // (case, messages the request carried, bytes the conversation is, messages the event
+        // carries of it)
+        let rows: Vec<(&str, usize, usize, usize)> = vec![
+            ("one short message", 1, 128, 1),
+            ("a short conversation", 3, 512, 3),
+            (
+                "a conversation exactly at the budget",
+                3,
+                MAX_HOOK_EVENT_CONTEXT_BYTES,
+                3,
+            ),
+            (
+                "a conversation one byte past the budget",
+                3,
+                MAX_HOOK_EVENT_CONTEXT_BYTES + 1,
+                1,
+            ),
+            (
+                "a conversation far past the budget",
+                7,
+                MAX_HOOK_EVENT_CONTEXT_BYTES * 4,
+                1,
+            ),
+            (
+                "one message of its own past the budget",
+                1,
+                MAX_HOOK_EVENT_CONTEXT_BYTES + 1,
+                1,
+            ),
+            ("many short messages", 64, 4096, 64),
+        ];
+        for (case, sent, bytes, expected_carried) in rows {
+            let messages = conversation_of(sent, bytes);
+            let context = HookEventContext {
+                harness_arn:
+                    "arn:aws:bedrock-agentcore:us-east-1:000000000000:harness/h-0123456789",
+                harness_id: "h-0123456789",
+                runtime_session_id: "session",
+                actor_id: None,
+                messages: &messages,
+            };
+            for (point, tool_call) in [
+                (HOOK_EVENT_BEFORE_INVOCATION, None),
+                (HOOK_EVENT_BEFORE_TOOL_CALL, Some(&call)),
+            ] {
+                let hook = ConfiguredHook {
+                    name: "screen".to_string(),
+                    event: point,
+                    target: ConfiguredHookTarget::Asynchronous,
+                };
+                let payload = hook_event_payload("event-id", &hook, context, tool_call);
+                let handed: Value =
+                    ::serde_json::from_slice(&payload).expect("the event is a JSON document");
+                let decided_on = handed.get("context").cloned().unwrap_or(Value::Null);
+                let carried = decided_on
+                    .get("messages")
+                    .and_then(Value::as_array)
+                    .map_or(0, Vec::len);
+                let case = format!("{case} at {point}");
+                assert_eq!(
+                    (
+                        decided_on
+                            .get(MESSAGE_COUNT_CONTEXT_MEMBER)
+                            .and_then(Value::as_u64),
+                        decided_on
+                            .get(CONTEXT_TRUNCATED_MEMBER)
+                            .and_then(Value::as_bool),
+                        carried,
+                    ),
+                    (
+                        u64::try_from(sent).ok(),
+                        Some(expected_carried < sent),
+                        expected_carried,
+                    ),
+                    "case {case:?}: expected the event to state the {sent} messages the \
+                     request carried and to hand on {expected_carried} of them, got the \
+                     context members {:?}",
+                    decided_on
+                        .as_object()
+                        .map(|members| members.keys().collect::<Vec<&String>>())
+                );
+                // What it hands on ENDS the conversation: the newest messages are the ones a
+                // decision at this point is about.
+                let first_carried = decided_on["messages"][0]["content"][0]["text"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_string();
+                assert_eq!(
+                    first_carried,
+                    format!("said {}", sent - expected_carried),
+                    "case {case:?}: expected the carried messages to end the conversation, got \
+                     the first one as {first_carried:?}"
                 );
             }
         }

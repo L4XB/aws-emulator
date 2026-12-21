@@ -191,7 +191,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let page_size = usize::try_from(
             input
                 .max_results
-                .unwrap_or(crate::state::DEFAULT_LIST_EVENTS_PAGE_SIZE)
+                .unwrap_or(crate::state::DEFAULT_PAGE_SIZE)
                 .clamp(crate::state::MIN_PAGE_SIZE, crate::state::MAX_PAGE_SIZE),
         )
         .unwrap_or(1);

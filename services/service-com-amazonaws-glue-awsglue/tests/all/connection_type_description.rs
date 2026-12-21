@@ -488,10 +488,11 @@ const FAMILY_ROWS: &[FamilyRow] = &[
     },
     FamilyRow {
         connection_type: "SALESFORCE",
-        // The family's own key for the base address of the source, and the key this
-        // CONNECTOR publishes for the instance it reads — the one part of the row that
-        // follows the connector rather than the way its source is reached.
-        required_properties: &["ENDPOINT", "INSTANCE_URL"],
+        // The family's own key for the base address of the source, and the two keys this
+        // CONNECTOR publishes — the instance it reads and the environment that instance runs
+        // in — which are the part of the row that follows the connector rather than the way
+        // its source is reached.
+        required_properties: &["ENDPOINT", "INSTANCE_URL", "SALESFORCE_ENVIRONMENT"],
         authentication_types: &["OAUTH2"],
         data_operations: &["READ"],
         // The catalog publishes the Spark connector Glue ships for this source, and no other

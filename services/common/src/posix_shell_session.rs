@@ -2298,13 +2298,7 @@ impl ShellSession {
             expanded
                 .fields()
                 .iter()
-                .flat_map(|field| {
-                    field
-                        .split(|character| separators.contains(character))
-                        .filter(|part| !part.is_empty())
-                        .map(str::to_string)
-                        .collect::<Vec<String>>()
-                })
+                .flat_map(|field| separated_fields(field, &separators))
                 .collect(),
         )
     }

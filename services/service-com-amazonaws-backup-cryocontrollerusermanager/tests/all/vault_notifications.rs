@@ -41,9 +41,10 @@ use crate::vault_and_backup_job::{
 pub(crate) const NO_NOTIFICATIONS: &str =
     "Failed reading notifications from database for Backup vault";
 
-/// The sentence this service refuses a member whose value it cannot accept
-/// with, for the member that carries the topic.
-const TOPIC_INVALID: &str = "Parameter SNSTopicArn is invalid.";
+/// The WHOLLY FIXED sentence AWS states for "the topic this configuration names
+/// is not a topic": it names neither the member it was decided on nor the value
+/// it refused, and it ends in no full stop.
+const TOPIC_INVALID: &str = "Provided SNS topic ARN is invalid";
 
 /// Every token the model's `BackupVaultEvent` enum lists, in model order
 /// (`smithy_query(query="shape", shape="BackupVaultEvent")`): the catalog a

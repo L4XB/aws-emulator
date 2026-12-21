@@ -444,9 +444,9 @@ pub const REQUESTED_RESOURCE_NOT_FOUND: &str = "Requested resource not found.";
 /// period.
 ///
 /// A separate template from the fixed [`NOTEBOOK_INSTANCE_RECORD_NOT_FOUND`] token the
-/// READER of this resource answers, because the service words the two differently — the
-/// same split the processing-job family has between its read and its update templates. The
-/// reader's token is a sentinel carrying nothing of the request; these calls name the
+/// calls that only RESOLVE the record answer — the reader, the start and the update —
+/// because the service words the two differently. That token is a sentinel carrying
+/// nothing of the request; these calls name the
 /// resource they could not act on, so the ARN the requested name resolves to in the Region
 /// the request signed for is interpolated.
 #[must_use]

@@ -197,7 +197,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // guard is out of scope — whichever branch was taken — before the Amazon EC2
         // termination below is awaited: a call into another service is never made while this
         // service's guard is held.
-        let (shut_down, released_instances, released_groups) = {
+        let (shut_down, released_instances) = {
             let mut store = state.lock();
 
             // Resolve every id AND decide protection BEFORE changing anything, so a request
@@ -235,10 +235,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // instances Amazon EMR launched are terminated in the service that OWNS them,
             // rather than left running for a cluster that is gone.
             let mut released_instances: Vec<String> = Vec::new();
-            // And the placement groups Amazon EMR created for those clusters: a group created
-            // for a cluster is released with it, so nothing of the cluster is left behind in
-            // Amazon EC2.
-            let mut released_groups: Vec<String> = Vec::new();
             for job_flow_id in &input.job_flow_ids {
                 if let Some(cluster) = store.cluster_mut(job_flow_id, now) {
                     if cluster.begin_termination(now) {
@@ -249,23 +245,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                                 .iter()
                                 .map(|instance| instance.ec2_instance_id.clone()),
                         );
-                        let placement = crate::state::LaunchPlacement::of(cluster);
-                        released_groups.extend(
-                            placement
-                                .placement_groups
-                                .iter()
-                                .map(|(role, _)| placement.placement_group_name_for(role)),
-                        );
                     }
                 }
             }
             drop(store);
-            (shut_down, released_instances, released_groups)
+            (shut_down, released_instances)
         };
 
         let region = crate::state::request_region(ctx.parts());
         crate::state::terminate_cluster_instances(ctx, &region, &released_instances).await;
-        crate::state::release_cluster_placement_groups(ctx, &region, &released_groups).await;
+        // And the placement groups Amazon EMR created for those clusters: a group created for a
+        // cluster is released with it, so nothing of the cluster is left behind in Amazon EC2.
+        // The release is OWED rather than made here, because Amazon EC2 only deletes a group
+        // once it holds no member — "you must terminate all instances in the placement group
+        // before you can delete the placement group" (`DeletePlacementGroup`) — and the
+        // terminations just asked for take Amazon EC2's own span to carry out. So it is asked
+        // for here and asked for again, by this call and by every later reader of the cluster,
+        // until Amazon EC2 takes it
+        // ([`crate::state::settle_released_cluster_placement_groups`]).
+        crate::state::settle_released_cluster_placement_groups(
+            ctx.callback(),
+            &*self.engine,
+            &region,
+        )
+        .await;
         // The ingress Amazon EMR authorized onto the security groups it was handed is NOT
         // among what a shutdown releases: those groups are the caller's, so the rules stay on
         // them and revoking them is the caller's own call

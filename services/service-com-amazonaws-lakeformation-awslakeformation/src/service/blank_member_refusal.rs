@@ -35,7 +35,7 @@
 //! member set), so no member-length violation can be raised for it and this seam can never
 //! name the shape at an operation whose error set omits it.
 
-use ::smithy_server_runtime::{Refusal, Refused, Violation, ViolationKind};
+use ::smithy_server_runtime::{Refused, Violation, ViolationKind};
 
 /// The modelled error this service answers invalid input with, as `x-amzn-errortype` names
 /// the shape.
@@ -47,10 +47,7 @@ const COLLECTION_STEP: &str = "member";
 
 /// The modelled refusal for a request the boundary turned away because a member of it holds
 /// no content, or `None` for every other refusal — which keeps the framework's own wording.
-pub fn blank_member(refusal: &Refusal) -> Option<Refused> {
-    let Refusal::Invalid(violations) = refusal else {
-        return None;
-    };
+pub fn blank_member(violations: &[Violation]) -> Option<Refused> {
     let blank = violations.iter().find(|violation| holds_no_content(violation))?;
     Some(Refused {
         code: INVALID_INPUT_EXCEPTION.to_string(),
@@ -77,7 +74,7 @@ fn holds_no_content(violation: &Violation) -> bool {
 /// index and [`COLLECTION_STEP`], so the member is the last segment that names one and the
 /// model's own spelling is that segment with its first character restored — the inverse of
 /// the lowercasing the path applies, which touches the first character alone.
-fn member_name(path: &str) -> String {
+pub(super) fn member_name(path: &str) -> String {
     let named = path
         .split('.')
         .rfind(|segment| {

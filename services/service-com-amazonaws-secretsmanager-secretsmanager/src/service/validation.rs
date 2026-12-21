@@ -8,7 +8,7 @@
 //! has them ([`crate::service`] owns that seam). The envelope over those clauses, each clause
 //! itself, the `@pattern` rendering and the grouping of a constraint a list's ELEMENTS broke
 //! are the SHARED ones ([`service_common::validation_message`]), so this service cannot word
-//! one constraint differently from the next; what lives here is only the five choices that
+//! one constraint differently from the next; what lives here is only the six choices that
 //! are this service's own, and the first three are made by handing the violations through
 //! before that shared rendering runs:
 //!
@@ -55,7 +55,12 @@
 //! * a rule broken on the KMS key reference a request carries is not a rule this service
 //!   checks at all: the reference is handed to KMS, so the refusal is the one that path
 //!   answered — the standard report under [`KMS_VALIDATION_PREFIX`], quoting the reference as
-//!   the request sent it ([`through_the_kms_path`]).
+//!   the request sent it ([`through_the_kms_path`]); and
+//! * where ONE member broke several of its requirements, the clauses state the EXPRESSION it
+//!   must match ahead of the bounds on it, with the members themselves left where the
+//!   validating walk found them
+//!   ([`service_common::validation_message::in_pattern_first_order`]) — only the order is
+//!   this service's, each clause staying the shared one.
 //!
 //! One reading sits beside those: WHICH members a clause states no value for, which is the
 //! model's answer rather than a choice ([`WITHHELD_MEMBERS`]).
@@ -627,7 +632,15 @@ pub(super) fn reword_quoting(
     if let Some(stated) = through_the_kms_path(violations) {
         return Some(stated);
     }
-    let stated: Vec<Violation> = violations.iter().map(as_stated).collect();
+    // One member that broke several rules states the EXPRESSION it must match ahead of the
+    // bounds on it, which is the order this service's reports are recorded in; the members
+    // themselves keep the order the walk found them in
+    // ([`service_common::validation_message::in_pattern_first_order`]).
+    let stated: Vec<Violation> =
+        service_common::validation_message::in_pattern_first_order(violations)
+            .into_iter()
+            .map(as_stated)
+            .collect();
     // Read only for a violation one of a list's elements earned: a refusal with none never
     // walks the request a second time.
     let lists = if stated

@@ -209,18 +209,15 @@ impl ComAmazonawsEc2Amazonec2State {
             .security_groups
             .get(group_id)
             .and_then(|group| group.vpc_id.clone());
-        let mut found: Vec<String> = self
-            .instances
-            .values()
-            .filter(|instance| {
-                instance.state != InstanceStateName::Terminated
-                    && instance
-                        .security_groups
-                        .iter()
-                        .any(|(id, _)| id.as_deref() == Some(group_id))
-            })
-            .map(|instance| instance.instance_id.clone())
-            .collect();
+        // WHICH groups an instance holds is asked of the ONE reading of that
+        // ([`Self::instances_with_security_group`], over
+        // [`Self::instance_security_groups`]) — the groups applied to its PRIMARY network
+        // interface, with the launch's own list only for an instance this store holds no
+        // interface for — and not of the list its launch named: a group swapped off that
+        // interface is not a group the instance holds any more, so it has no dependent object
+        // and the delete goes through, exactly as `DescribeInstances` already reports the
+        // instance in the group that replaced it.
+        let mut found: Vec<String> = self.instances_with_security_group(group_id);
         // A network interface holds the groups it names for as long as the interface is
         // stored, attached to an instance or not: a stored interface is a reference to the
         // group, and there is no interface state that stops being one — so unlike an

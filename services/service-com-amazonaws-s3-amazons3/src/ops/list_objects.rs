@@ -319,6 +319,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // number the caller asked for.
         let page_limit = max_keys.min(MAX_KEYS_PER_PAGE) as usize;
 
+        // What another service's clock has already made due for THIS store is handed over
+        // before the listing is read, for the reason
+        // [`crate::ops::list_objects_v2`] states: a delivery owed to the destination bucket
+        // from the instant its window closed is materialised by the read that would otherwise
+        // answer without it ([`::service_common::due_object_deliveries`]).
+        ::service_common::due_object_deliveries::hand_over_due_objects(
+            &*self.engine,
+            ctx.callback(),
+        )
+        .await;
+
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             crate::scaffolded::Scaffolded::unmodeled(
                 "InternalError",

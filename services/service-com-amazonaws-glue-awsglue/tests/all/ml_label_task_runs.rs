@@ -445,15 +445,15 @@ async fn a_label_file_the_object_store_does_not_serve_fails_the_run() {
     let (router, engine) = emulator().await;
     let transform = given_transform(&router, "unreadable", Value::Null).await;
     // Rows differ along WHY the object store serves no label file at that path: no such
-    // object, no such bucket, and an object that is no label file at all.
-    stage_label_file(&router, &input_path("empty-file"), "").await;
+    // object, and no such bucket. (An object holding no row at all is refused at the START
+    // instead — see [`crate::ml_label_import_refusal`] — because the request then names a file
+    // there is nothing to import from.)
     let rows: &[(&str, String)] = &[
         ("no such object", input_path("never-staged")),
         (
             "no such bucket",
             "s3://glue-ml-labels-missing/uploads/labels.csv".to_string(),
         ),
-        ("an object holding no header", input_path("empty-file")),
     ];
 
     for (case, path) in rows {

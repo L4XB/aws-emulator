@@ -30,7 +30,7 @@
 //!    REQUEST this write really makes, whose server-side-encryption headers are the ones the
 //!    resolved result configuration asks for ([`write_conditions`]). A write the policies
 //!    in force refuse is a write that does not happen, so the execution settles FAILED
-//!    carrying that refusal ([`write_access_denied`]) and the location is left as it was —
+//!    carrying that refusal ([`result_write_denied_reason`]) and the location is left as it was —
 //!    rather than reporting a success whose results were never persisted.
 //! 4. **The bucket has to be owned by the account the submission expects.** A submission may
 //!    name the account it expects to own the destination, and Athena makes its Amazon S3
@@ -168,45 +168,39 @@ pub fn unverifiable_output_bucket(bucket: &str) -> String {
 /// (`s3_state`'s own expected-owner guard).
 ///
 /// The sentence is Athena's own for a write made under an expectation about the
-/// destination's owner that the destination does not meet ([`expected_owner_denied`]).
+/// destination's owner that the destination does not meet ([`result_write_denied_reason`]).
 pub fn expected_owner_refusal(expected: Option<&str>, uri: &str) -> Option<String> {
     let expected = expected?.trim();
     if expected.is_empty() || expected == ::engine::emulator_account_id() {
         return None;
     }
-    Some(expected_owner_denied(uri))
+    Some(result_write_denied_reason(uri))
 }
 
-/// The `StateChangeReason` an execution settles FAILED with when the write of its results to
-/// `uri` was made under an expectation about the destination's OWNER that the destination
-/// does not meet: fixed text around that object.
+/// The `StateChangeReason` an execution settles FAILED with when Amazon S3 refused Athena's
+/// write of its results to `uri`: fixed text around that object.
 ///
-/// It names what the caller has to check — the bucket's permissions, the expected owner, and
-/// the key results are encrypted under — because a write refused for an expectation the
-/// caller set is not a permission the caller is missing, so the refusal can say only that the
-/// write was denied and which of the three to look at. RECORDED behaviour.
-pub fn expected_owner_denied(uri: &str) -> String {
+/// ONE sentence for the whole class, whatever refused the write — the permissions in force on
+/// the object ([`write_refusal`]) or an expectation about the destination's owner the
+/// destination does not meet ([`expected_owner_refusal`]). RECORDED behaviour:
+/// `QueryExecutionStatus$StateChangeReason` is "further detail about the status of the query"
+/// and the model fixes no string, and what Athena states for a denied result write is this
+/// lead-in, the url the write addressed, and the three remediation sentences naming what the
+/// caller has to check — the bucket's permissions, the expected bucket owner, and the key the
+/// results are encrypted under. It cannot say WHICH of the three it was, because the write it
+/// made came back denied and nothing in that answer tells it apart, which is why one wording
+/// covers every condition that denies it.
+///
+/// The only part that comes from the request and the state is that url: the bucket and prefix
+/// the submission's output location resolved, and the object this execution's own id names
+/// under them.
+pub fn result_write_denied_reason(uri: &str) -> String {
     format!(
         "Access denied when writing output to url: {uri} . Please ensure you are allowed to \
          access the S3 bucket. If specifying an expected bucket owner, confirm the bucket is \
          owned by the expected account. If you are encrypting query results with KMS key, \
          please ensure you are allowed to access your KMS key"
     )
-}
-
-/// The `StateChangeReason` an execution settles FAILED with when the PERMISSIONS in force
-/// refused Athena's own write of its results to `uri`: wholly fixed text followed by that
-/// object, and nothing after it.
-///
-/// RECORDED behaviour — `QueryExecutionStatus$StateChangeReason` is a free string the model
-/// says nothing about, so the recording is the requirement. Athena names the LOCATION the
-/// write addressed, which is the only part the request and the state decide: the bucket and
-/// prefix the submission's output location resolved, and the object this execution's own id
-/// names under them. Each condition that refuses the write reports its own sentence, so a
-/// client classifying a failure by the reason's prefix tells a denied result write from a
-/// destination whose owner is not the one the submission expected ([`expected_owner_denied`]).
-pub fn write_access_denied(uri: &str) -> String {
-    format!("Access denied when writing to location: {uri}")
 }
 
 /// Why the caller may not write the result object `uri` names, or `None` when the policies in
@@ -266,7 +260,7 @@ pub fn write_refusal<Eng: Send + Sync + 'static>(
             published: s3_service::authorization::OBJECT_WRITE_CONDITION_KEYS,
         },
     )
-    .then(|| write_access_denied(uri))
+    .then(|| result_write_denied_reason(uri))
 }
 
 /// Evaluate a result read under the requesting principal, including the actual
@@ -467,13 +461,7 @@ mod tests {
             "s3://denied/0b1a.txt",
             "s3://other/deep/prefix/0b1a.csv",
         ] {
-            let stated = write_access_denied(uri);
-            let expected = format!("Access denied when writing to location: {uri}");
-            assert_eq!(
-                stated, expected,
-                "case {uri:?}: expected {expected:?}, got {stated:?}"
-            );
-            let stated = expected_owner_denied(uri);
+            let stated = result_write_denied_reason(uri);
             let expected = format!(
                 "Access denied when writing output to url: {uri} . Please ensure you are \
                  allowed to access the S3 bucket. If specifying an expected bucket owner, \
@@ -488,38 +476,46 @@ mod tests {
         }
     }
 
-    /// RULE: a result write the PERMISSIONS in force refused reports the location the write
-    /// addressed and nothing after it, so a client that classifies a failure by the reason's
-    /// prefix tells it from the refusal of a destination whose owner is not the one the
-    /// submission expected.
+    /// RULE: a result write Amazon S3 refused reports ONE sentence whatever refused it — the
+    /// lead-in, the url the write addressed and the three remediation sentences — because the
+    /// denied write tells the conditions apart for nobody, so a client reads the same text for
+    /// a bucket policy, an identity policy and an expected owner the destination does not meet.
     ///
     /// The rows differ along the destination the write addressed: the prefix under the
     /// bucket, how deep it is, the object's own extension, and a location with no prefix at
     /// all.
     #[test]
-    fn a_denied_result_write_reports_only_the_location_it_addressed() {
+    fn a_denied_result_write_reports_one_sentence_whatever_denied_it() {
         for uri in [
             "s3://denied/results/0b1a.csv",
             "s3://denied/0b1a.txt",
             "s3://other/deep/prefix/0b1a.csv",
             "s3://results-eu/a/b/c/7f2e-41aa.csv",
         ] {
-            let stated = write_access_denied(uri);
+            let stated = result_write_denied_reason(uri);
+            assert!(
+                stated.starts_with(&format!("Access denied when writing output to url: {uri} . ")),
+                "case {uri:?}: expected the lead-in and the url the write addressed, got \
+                 {stated:?}"
+            );
+            for remediation in [
+                "Please ensure you are allowed to access the S3 bucket.",
+                "If specifying an expected bucket owner, confirm the bucket is owned by the \
+                 expected account.",
+                "If you are encrypting query results with KMS key, please ensure you are \
+                 allowed to access your KMS key",
+            ] {
+                assert!(
+                    stated.contains(remediation),
+                    "case {uri:?}: expected the remediation sentence {remediation:?}, got \
+                     {stated:?}"
+                );
+            }
             assert_eq!(
                 stated,
-                format!("Access denied when writing to location: {uri}"),
-                "case {uri:?}: expected the location alone after the fixed text, got {stated:?}"
-            );
-            assert!(
-                !stated.contains("Please ensure"),
-                "case {uri:?}: the permissions refusal carries no advisory sentences, got \
-                 {stated:?}"
-            );
-            assert_ne!(
-                stated,
-                expected_owner_denied(uri),
-                "case {uri:?}: the two conditions must report different sentences, got \
-                 {stated:?}"
+                expected_owner_refusal(Some("000000000001"), uri).unwrap_or_default(),
+                "case {uri:?}: every condition that denies the write states the same sentence, \
+                 got {stated:?}"
             );
         }
     }

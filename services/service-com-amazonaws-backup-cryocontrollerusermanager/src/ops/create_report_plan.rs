@@ -212,16 +212,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // request past the number of items it allows.
         let tags = input.report_plan_tags.unwrap_or_default();
         if tags.len() > crate::state::MAX_TAGS_PER_RESOURCE {
-            return Err(CreateReportPlanErrorModeled::LimitExceededException(
-                LimitExceededException {
-                    message: Some(format!(
-                        "a resource may carry at most {} tags",
-                        crate::state::MAX_TAGS_PER_RESOURCE
-                    )),
-                    ..Default::default()
-                },
-            )
-            .into());
+            return Err(
+                CreateReportPlanErrorModeled::LimitExceededException(crate::state::too_many_tags())
+                    .into(),
+            );
+        }
+        // And the KEYS of that set are judged before any of it is stored, by the
+        // one reading of that rule this service shares
+        // (`crate::state::rejected_tag_keys`): a key in the namespace AWS
+        // assigns tags from is not one a caller may state.
+        if let Some(refusal) = crate::state::rejected_tag_keys(
+            crate::state::tag_key_origin(ctx),
+            tags.keys().map(String::as_str),
+        ) {
+            return Err(
+                CreateReportPlanErrorModeled::InvalidParameterValueException(refusal).into(),
+            );
         }
 
         let mut store = state.lock();

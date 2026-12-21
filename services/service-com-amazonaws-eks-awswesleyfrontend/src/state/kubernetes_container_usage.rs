@@ -66,6 +66,16 @@
 //! exactly the container a real cluster reports as using almost none of its request. A run
 //! that is still going is reported at the rate it is running at, and one that is OVER
 //! falls out of the reading as the window moves past its span.
+//!
+//! A program with NO END OF ITS OWN is still going for as long as its container runs: a
+//! loop the session performing it stopped at its own command budget
+//! ([`super::kubernetes_container_run::ContainerRun::is_unending`]) is a program the
+//! container has not finished, so every window of its run counts the rate it is running
+//! at — which is what a container burning CPU does on a real cluster, and why a workload
+//! under continuous load goes on measuring above its target utilisation rather than
+//! falling back to nothing one window after its pods started. A container that is no
+//! longer running performs nothing whatever its program was, which is what stops such a
+//! reading.
 
 use ::std::collections::BTreeMap;
 use ::std::time::{Duration, SystemTime};
@@ -117,6 +127,10 @@ struct WorkBurst {
     at: SystemTime,
     over: Duration,
     cpu: Duration,
+    /// Whether the run this burst is of has NO END OF ITS OWN, so the container is still
+    /// performing it: every window of such a run counts the rate it is being performed
+    /// at, rather than the part of a finished span the window still covers.
+    ongoing: bool,
 }
 
 impl WorkBurst {
@@ -140,8 +154,9 @@ impl WorkBurst {
             return Duration::ZERO;
         }
         let ends = self.at.checked_add(self.over).unwrap_or(self.at);
-        let counted = match ends > now {
-            // Still being performed: one window of the rate it is running at.
+        let counted = match self.ongoing || ends > now {
+            // Still being performed — a run whose span has not passed, and one with no end
+            // of its own: one window of the rate it is running at.
             true => self.over.min(USAGE_WINDOW),
             // Over: the part of its span this window still covers.
             false => match ends.duration_since(self.at.max(from)) {
@@ -177,7 +192,9 @@ impl PodWork {
     /// command a client ran inside the container. A count of none records nothing, because
     /// nothing was performed.
     pub fn performed_commands(&mut self, container: &str, at: SystemTime, commands: usize) {
-        self.performed_work(container, at, Duration::ZERO, commands);
+        // Observed performed and DONE: a command a client ran inside the container is work
+        // of one instant, not a run the container goes on performing.
+        self.performed_work(container, at, Duration::ZERO, false, commands);
     }
 
     /// Record that `commands` commands were performed inside `container` over the span
@@ -187,19 +204,40 @@ impl PodWork {
     /// starting the container's own program, which runs for as long as that program takes.
     /// The cost belongs to the span rather than to its first instant, so a reading counts
     /// the part of it its own window covers.
+    ///
+    /// `ongoing` is whether that program has no end of its own, so the container is STILL
+    /// performing it: such a run is reported at the rate it is running at for as long as
+    /// the container runs, rather than falling out of the reading one window later.
     pub fn performed_work(
         &mut self,
         container: &str,
         at: SystemTime,
         over: Duration,
+        ongoing: bool,
         commands: usize,
     ) {
+        if commands == 0 && !ongoing {
+            return;
+        }
+        let bursts = self.containers.entry(container.to_string()).or_default();
+        // A container performs ONE standing run at a time: the program it is running is
+        // the one it is running NOW, so a performance of it REPLACES the one before it
+        // rather than adding to it — which is what lets a reading follow that program's
+        // work up and down as what it does changes, and what leaves a container whose
+        // program now does nothing measuring nothing.
+        if ongoing {
+            bursts.retain(|burst| !burst.ongoing);
+        }
         if commands == 0 {
             return;
         }
         let cpu = CPU_PER_COMMAND.saturating_mul(u32::try_from(commands).unwrap_or(u32::MAX));
-        let bursts = self.containers.entry(container.to_string()).or_default();
-        bursts.push(WorkBurst { at, over, cpu });
+        bursts.push(WorkBurst {
+            at,
+            over,
+            cpu,
+            ongoing,
+        });
         // The record holds the most RECENT work: a reading only ever covers the window,
         // so the bursts that fall out of it first are the ones to give up.
         if bursts.len() > MAX_BURSTS_PER_CONTAINER {
@@ -411,7 +449,87 @@ mod tests {
         ];
         for (case, commands, began, over, expected) in rows {
             let mut work = PodWork::default();
-            work.performed_work("app", now - *began, *over, *commands);
+            work.performed_work("app", now - *began, *over, false, *commands);
+            let spent = work.cpu_within_window("app", now);
+            let reported = as_cpu_share(spent).rendered();
+            assert_eq!(
+                reported, *expected,
+                "case {case:?}: expected {expected:?} of CPU, got {reported:?}"
+            );
+        }
+    }
+
+    /// RULE: a program with NO END OF ITS OWN is still being performed, so every window of
+    /// its run counts the rate it is running at — the same commands recorded as a run that
+    /// ENDED fall out of the reading as the window moves past its span.
+    ///
+    /// The rows differ along what the rule generalises over: whether the run has an end of
+    /// its own, how long ago it began (inside the window, one window ago and several
+    /// windows ago) and the span it was performed over (shorter than a window and longer
+    /// than one).
+    #[test]
+    fn a_run_with_no_end_of_its_own_keeps_being_reported_at_its_rate() {
+        let now = SystemTime::UNIX_EPOCH + Duration::from_secs(3_600);
+        // (the case, whether the run has no end of its own, when it began, the span it was
+        // performed over, the figure) — a thousand commands cost ten CPU-seconds in every
+        // row, so what differs is how much of that cost the window ending now counts.
+        let rows: &[(&str, bool, Duration, Duration, &str)] = &[
+            (
+                "a loop with no end, just started",
+                true,
+                Duration::from_millis(100),
+                Duration::from_millis(500),
+                "666m",
+            ),
+            (
+                "a loop with no end, a window ago",
+                true,
+                USAGE_WINDOW,
+                Duration::from_millis(500),
+                "666m",
+            ),
+            (
+                "a loop with no end, many windows ago",
+                true,
+                USAGE_WINDOW * 20,
+                Duration::from_millis(500),
+                "666m",
+            ),
+            (
+                // A run with no end of its own that WAITS between its commands spends the
+                // same cost over a far longer span, so one window of it counts that much
+                // less — the rate is what is reported, in both directions.
+                "a waiting loop with no end, many windows ago",
+                true,
+                USAGE_WINDOW * 20,
+                USAGE_WINDOW * 10,
+                "66m",
+            ),
+            (
+                "a program that ended, just started",
+                false,
+                Duration::from_millis(100),
+                Duration::from_millis(500),
+                "666m",
+            ),
+            (
+                "a program that ended, just past the window",
+                false,
+                USAGE_WINDOW + Duration::from_secs(1),
+                Duration::from_millis(500),
+                "0",
+            ),
+            (
+                "a program that ended, many windows ago",
+                false,
+                USAGE_WINDOW * 20,
+                Duration::from_millis(500),
+                "0",
+            ),
+        ];
+        for (case, ongoing, began, over, expected) in rows {
+            let mut work = PodWork::default();
+            work.performed_work("app", now - *began, *over, *ongoing, 1_000);
             let spent = work.cpu_within_window("app", now);
             let reported = as_cpu_share(spent).rendered();
             assert_eq!(

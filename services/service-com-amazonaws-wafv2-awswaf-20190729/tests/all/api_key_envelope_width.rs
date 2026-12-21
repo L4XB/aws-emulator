@@ -24,13 +24,15 @@
 //! The sibling suite `crate::api_key_token_form` asserts the value's alphabet and that it
 //! decrypts back to its definition; this one asserts the one arithmetic both rest on, over
 //! a TABLE spanning what the width generalises over: how many domains a definition names
-//! (one to the documented maximum of five), how long each is (the shortest and the longest
-//! `TokenDomain` allows, and widths between), and which scope the key lives in.
+//! (one to the documented maximum of five), how long each is (the shortest `TokenDomain`
+//! allows and the longest one key's data carries, and widths between), and which scope the
+//! key lives in.
 
 use serde_json::json;
 use service_com_amazonaws_wafv2_awswaf_20190729::state::{
-    API_KEY_ENVELOPE_OVERHEAD_LEN, API_KEY_RECORD_OVERHEAD_LEN, MAX_API_KEYS_PER_SCOPE,
-    MAX_TOKEN_DOMAINS_PER_API_KEY, SCOPE_CLOUDFRONT, SCOPE_REGIONAL,
+    api_key_data_bytes, API_KEY_ENVELOPE_OVERHEAD_LEN, API_KEY_RECORD_OVERHEAD_LEN,
+    MAX_API_KEYS_PER_SCOPE, MAX_API_KEY_DATA_BYTES, MAX_TOKEN_DOMAINS_PER_API_KEY,
+    SCOPE_CLOUDFRONT, SCOPE_REGIONAL,
 };
 
 use crate::web_acl_lifecycle::Waf;
@@ -42,6 +44,14 @@ const MAX_TOKEN_DOMAIN_LENGTH: usize = 253;
 
 /// The shortest it allows; see [`MAX_TOKEN_DOMAIN_LENGTH`].
 const MIN_TOKEN_DOMAIN_LENGTH: usize = 1;
+
+/// The longest a SINGLE token domain can be and still be a whole key's definition: one
+/// key's data bound (`MAX_API_KEY_DATA_BYTES`) less the record's own fixed fields, which
+/// is narrower than [`MAX_TOKEN_DOMAIN_LENGTH`] — a key carries only as much data as its
+/// sealing seals — so the narrower of the two is what a single domain is minted up to.
+fn widest_single_domain() -> usize {
+    (MAX_API_KEY_DATA_BYTES - api_key_data_bytes(&[])).min(MAX_TOKEN_DOMAIN_LENGTH)
+}
 
 /// One definition a key is minted over: what the row is called, the scope it lives in
 /// and the token domains it names.
@@ -102,17 +112,23 @@ async fn mint(waf: &Waf, definition: &Definition) -> String {
         .to_string()
 }
 
-/// One row per domain WIDTH: a definition of one domain, spanning `TokenDomain`'s own
-/// bounds and widths between them.
+/// One row per domain WIDTH: a definition of one domain, spanning the bounds it is minted
+/// between and widths in between them.
 fn width_rows() -> Vec<Definition> {
-    [MIN_TOKEN_DOMAIN_LENGTH, 2, 23, 97, MAX_TOKEN_DOMAIN_LENGTH]
-        .into_iter()
-        .map(|width| Definition {
-            case: format!("a single domain of {width} characters"),
-            scope: SCOPE_REGIONAL,
-            domains: vec![domain_of_width("w", width)],
-        })
-        .collect()
+    [
+        MIN_TOKEN_DOMAIN_LENGTH,
+        2,
+        23,
+        97,
+        widest_single_domain(),
+    ]
+    .into_iter()
+    .map(|width| Definition {
+        case: format!("a single domain of {width} characters"),
+        scope: SCOPE_REGIONAL,
+        domains: vec![domain_of_width("w", width)],
+    })
+    .collect()
 }
 
 /// One row per domain COUNT, from one domain to the documented maximum of five, plus the
@@ -129,9 +145,9 @@ fn count_rows() -> Vec<Definition> {
         })
         .collect();
     rows.push(Definition {
-        case: "the longest domain the model allows, in the other scope".to_string(),
+        case: "the longest domain one key's data carries, in the other scope".to_string(),
         scope: SCOPE_CLOUDFRONT,
-        domains: vec![domain_of_width("x", MAX_TOKEN_DOMAIN_LENGTH)],
+        domains: vec![domain_of_width("x", widest_single_domain())],
     });
     rows
 }

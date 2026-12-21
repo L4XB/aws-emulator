@@ -33,7 +33,10 @@
 //! name an OPERATION for it — `Service::override_operation`, the one seam that sees the
 //! BODY, where the `Action` and `Version` fields say which API the request is for — so a
 //! service claiming here has to recognise its OWN API's request there, and no other's.
-//! [`names_no_service`] is how that seam tells the two kinds of claim apart.
+//! [`names_no_service`] is how that seam tells the two kinds of claim apart, and
+//! [`states_another_query_api`] is the one reading of which API such a request states: the
+//! answer every claimant of the shared form applies, so one request is served by one API even
+//! where two of those APIs publish an action of the same name.
 //!
 //! ## An `X-Amz-Target` is not one of this protocol's routing signals
 //!
@@ -226,6 +229,113 @@ fn declares_form_encoded_body(parts: &http::request::Parts) -> bool {
                 .trim()
                 .eq_ignore_ascii_case(QUERY_CONTENT_TYPE)
         })
+}
+
+// ---------------------------------------------------------------------------
+// WHICH API a request in the shared form states
+// ---------------------------------------------------------------------------
+
+/// The parameter an AWS Query API request names its operation in.
+pub const ACTION_PARAMETER: &str = "Action";
+
+/// The parameter it names the API VERSION it is for in.
+pub const VERSION_PARAMETER: &str = "Version";
+
+/// The bytes a request states its parameter list as: the form-encoded body it `POST`s, or its
+/// QUERY STRING for a request that sends its parameters in the URI — the form a SigV4 presigned
+/// call takes, which carries no body at all ("you can use query parameters to … authenticate
+/// the request", AWS General Reference, *Authenticating requests: using query parameters*).
+///
+/// So the list is the body where the request has one and the query string where it has not.
+/// `None` is a body that is not available as bytes at all, which states no list a front door can
+/// read.
+#[must_use]
+pub fn parameter_list(req: &RtRequest) -> Option<&[u8]> {
+    let body = req.body().bytes()?;
+    if body.is_empty() {
+        return Some(request_query(req).as_bytes());
+    }
+    Some(body)
+}
+
+/// The request's own query string, without the `?` that introduces it; empty for a request
+/// whose URI carries none.
+fn request_query(req: &RtRequest) -> &str {
+    req.uri().split_once('?').map_or("", |(_, query)| query)
+}
+
+/// The value the request's parameter list binds to `name`, decoded.
+///
+/// Read through this crate's one reader of a form-encoded pair list
+/// ([`crate::bound_query_parameter`]), which decodes a pair's NAME as well as its value, so a
+/// layer reading a parameter before anything is deserialized and the protocol's own
+/// deserializer cannot disagree about which parameter a request bound. The two parameters read
+/// through it here — [`ACTION_PARAMETER`] and [`VERSION_PARAMETER`] — carry values from a
+/// character set a client does not escape.
+#[must_use]
+pub fn stated_parameter(req: &RtRequest, name: &str) -> Option<String> {
+    let list = ::std::str::from_utf8(parameter_list(req)?).ok()?;
+    crate::bound_query_parameter(list, name)
+}
+
+/// The action names more than ONE emulated AWS Query API publishes, each with the signing name
+/// of the API an unattributed request naming it with no version states.
+///
+/// A request claimed by the shared wire form alone states the API it is for in its `Version`
+/// (see [`states_another_query_api`]). One that states NO version states nothing but its
+/// action, and for these names that is not enough to tell the two APIs apart: Amazon EC2's
+/// model and Amazon ElastiCache's both declare them. Which API such a request is read as is a
+/// fact about two models rather than about either service, so it is recorded here once — as the
+/// API whose own API Reference publishes the action under that bare name, which for the four
+/// EBS snapshot actions is Amazon EC2 (ElastiCache documents its own as cache snapshots, and
+/// every SDK of either API sends the `Version` that settles it outright).
+///
+/// Without this, both APIs claim such a request and both name an operation for it, and the
+/// router answers neither — the two claimants are refused as ambiguous, which is an answer no
+/// client of either API can read.
+const ACTIONS_MORE_THAN_ONE_API_PUBLISHES: [(&str, &str); 4] = [
+    ("CopySnapshot", "ec2"),
+    ("CreateSnapshot", "ec2"),
+    ("DeleteSnapshot", "ec2"),
+    ("DescribeSnapshots", "ec2"),
+];
+
+/// Whether `req` states an AWS Query API that is NOT the one whose signing name is
+/// `signing_name` and whose API version is `api_version`.
+///
+/// The question a service that claims the SHARED wire form has to answer about a request the
+/// form alone brought it, so that one request is served by one API (see the [module
+/// docs](self)). Three things together, so nothing but another API's request is given up:
+///
+/// * the request names NO service in any routing signal ([`names_no_service`]) — a request that
+///   names this endpoint is this endpoint's however it spells its action, and one that names
+///   another service was never claimed here;
+/// * its parameter list names an `Action`, so it is a call of some query API rather than a
+///   request of a surface a service serves beside its API; and
+/// * what it states about WHICH API: a non-empty `Version` that is not this API's states
+///   another API outright, and no version at all states another API only for an action more
+///   than one emulated query API publishes, where that catalog records which
+///   ([`ACTIONS_MORE_THAN_ONE_API_PUBLISHES`]).
+///
+/// A service answering `true` leaves the request to the API it states: the router's arbitration
+/// between claimants reads each claimant's own definition, so such a service answers that the
+/// request names none of its protocols
+/// (`smithy_server_runtime::ErasedServiceDefinition::wire_protocol`) and names no operation for
+/// it (`Service::override_operation`).
+#[must_use]
+pub fn states_another_query_api(req: &RtRequest, signing_name: &str, api_version: &str) -> bool {
+    if !names_no_service(req) {
+        return false;
+    }
+    let Some(action) = stated_parameter(req, ACTION_PARAMETER) else {
+        return false;
+    };
+    match stated_parameter(req, VERSION_PARAMETER).filter(|version| !version.is_empty()) {
+        Some(version) => version != api_version,
+        None => ACTIONS_MORE_THAN_ONE_API_PUBLISHES
+            .iter()
+            .any(|(shared, states)| *shared == action && *states != signing_name),
+    }
 }
 
 #[cfg(test)]
@@ -513,6 +623,192 @@ mod tests {
                 actual, row.claimed,
                 "case {:?}: expected the claim to be {}, got {actual}",
                 row.case, row.claimed
+            );
+        }
+    }
+
+    /// Two of the APIs whose requests arrive in the shared form, as the rows below read them:
+    /// the one that publishes the shared snapshot actions under their bare names, and a peer
+    /// that publishes four of those names too.
+    const EC2: (&str, &str) = ("ec2", "2016-11-15");
+    const ELASTICACHE: (&str, &str) = ("elasticache", "2015-02-02");
+
+    /// One request in the shared wire form, as the runtime API carries it: a `POST /` of
+    /// `parameters`, with the `Authorization` header `header` when it carries one, to `host`.
+    fn posted(host: &str, header: Option<&str>, parameters: &[(&str, &str)]) -> RtRequest {
+        let body = parameters
+            .iter()
+            .map(|(name, value)| format!("{name}={value}"))
+            .collect::<Vec<String>>()
+            .join("&");
+        let mut request = ::http::Request::builder()
+            .method("POST")
+            .uri("/")
+            .header("host", host)
+            .header("content-type", QUERY_CONTENT_TYPE);
+        if let Some(header) = header {
+            request = request.header("authorization", header);
+        }
+        let request = request
+            .body(::aws_smithy_types::body::SdkBody::from(body))
+            .expect("a well-formed request");
+        RtRequest::try_from(request).expect("a request the runtime API accepts")
+    }
+
+    /// RULE: a request the shared form alone claimed states the API it is for in its `Version`,
+    /// and for an action more than one emulated API publishes with no version stated, the
+    /// catalog states which API it is read as — so exactly one claimant keeps any one request.
+    ///
+    /// The rows span what the rule generalises over: which version is stated (each API's own,
+    /// none, an empty one), whether the action is one both APIs publish, which API is asking,
+    /// whether an action is named at all, and which signal names a service (none, an endpoint
+    /// host, a credential scope).
+    #[test]
+    fn one_claimant_of_the_shared_form_keeps_each_request() {
+        /// One row: the request, the API asking about it, and whether that API must give it up.
+        struct Row<'r> {
+            case: &'static str,
+            host: &'r str,
+            header: Option<&'r str>,
+            parameters: Vec<(&'r str, &'r str)>,
+            /// The signing name and API version of the service asking.
+            asking: (&'r str, &'r str),
+            states_another_api: bool,
+        }
+        let scope = "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20260101/us-west-2/ec2/\
+                     aws4_request, SignedHeaders=host, Signature=00";
+        let shared = vec![("Action", "DescribeSnapshots")];
+        let rows: Vec<Row<'_>> = vec![
+            Row {
+                case: "a shared action under one API's version, asked by that API",
+                host: LOOPBACK,
+                header: None,
+                parameters: vec![("Action", "DescribeSnapshots"), ("Version", EC2.1)],
+                asking: EC2,
+                states_another_api: false,
+            },
+            Row {
+                case: "the same request, asked by the peer that publishes the action too",
+                host: LOOPBACK,
+                header: None,
+                parameters: vec![("Action", "DescribeSnapshots"), ("Version", EC2.1)],
+                asking: ELASTICACHE,
+                states_another_api: true,
+            },
+            Row {
+                case: "a shared action under the peer's own version, asked by the peer",
+                host: LOOPBACK,
+                header: None,
+                parameters: vec![("Action", "DescribeSnapshots"), ("Version", ELASTICACHE.1)],
+                asking: ELASTICACHE,
+                states_another_api: false,
+            },
+            Row {
+                case: "the same request, asked by the other API",
+                host: LOOPBACK,
+                header: None,
+                parameters: vec![("Action", "DescribeSnapshots"), ("Version", ELASTICACHE.1)],
+                asking: EC2,
+                states_another_api: true,
+            },
+            Row {
+                case: "a shared action with NO version, asked by the API the catalog names",
+                host: LOOPBACK,
+                header: None,
+                parameters: shared.clone(),
+                asking: EC2,
+                states_another_api: false,
+            },
+            Row {
+                case: "a shared action with NO version, asked by the peer",
+                host: LOOPBACK,
+                header: None,
+                parameters: shared.clone(),
+                asking: ELASTICACHE,
+                states_another_api: true,
+            },
+            Row {
+                case: "a shared action whose version is EMPTY, which states no API",
+                host: LOOPBACK,
+                header: None,
+                parameters: vec![("Action", "DescribeSnapshots"), ("Version", "")],
+                asking: ELASTICACHE,
+                states_another_api: true,
+            },
+            Row {
+                case: "an action only the asking API publishes, with no version",
+                host: LOOPBACK,
+                header: None,
+                parameters: vec![("Action", "DescribeCacheClusters")],
+                asking: ELASTICACHE,
+                states_another_api: false,
+            },
+            Row {
+                case: "an action only the other API publishes, with no version",
+                host: LOOPBACK,
+                header: None,
+                parameters: vec![("Action", "DescribeSecurityGroups")],
+                asking: EC2,
+                states_another_api: false,
+            },
+            Row {
+                case: "no action at all, which is no call of a query API",
+                host: LOOPBACK,
+                header: None,
+                parameters: vec![("Version", ELASTICACHE.1)],
+                asking: EC2,
+                states_another_api: false,
+            },
+            Row {
+                case: "another API's version, on a request that reached the asking API's own \
+                       endpoint host",
+                host: "ec2.us-west-2.amazonaws.com",
+                header: None,
+                parameters: vec![("Action", "DescribeSnapshots"), ("Version", ELASTICACHE.1)],
+                asking: EC2,
+                states_another_api: false,
+            },
+            Row {
+                case: "another API's version, on a request whose credential scope names the \
+                       asking API",
+                host: LOOPBACK,
+                header: Some(scope),
+                parameters: vec![("Action", "DescribeSnapshots"), ("Version", ELASTICACHE.1)],
+                asking: EC2,
+                states_another_api: false,
+            },
+        ];
+        for row in &rows {
+            let request = posted(row.host, row.header, &row.parameters);
+            let actual = states_another_query_api(&request, row.asking.0, row.asking.1);
+            assert_eq!(
+                actual, row.states_another_api,
+                "case {:?}: expected {} to give the request up == {}, got {actual}",
+                row.case, row.asking.0, row.states_another_api
+            );
+        }
+    }
+
+    /// Every entry of the catalog names an API by the signing name the claimants ask with, and
+    /// no action is listed twice — two entries for one name would make the answer depend on the
+    /// order they are read in.
+    #[test]
+    fn the_catalog_names_one_api_per_shared_action() {
+        for (action, states) in ACTIONS_MORE_THAN_ONE_API_PUBLISHES {
+            assert!(
+                !states.is_empty()
+                    && states
+                        .chars()
+                        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-'),
+                "case {action:?}: the API is named by its signing name, got {states:?}"
+            );
+            let listed = ACTIONS_MORE_THAN_ONE_API_PUBLISHES
+                .iter()
+                .filter(|(shared, _)| *shared == action)
+                .count();
+            assert_eq!(
+                listed, 1,
+                "case {action:?}: expected exactly one entry for the action, got {listed}"
             );
         }
     }

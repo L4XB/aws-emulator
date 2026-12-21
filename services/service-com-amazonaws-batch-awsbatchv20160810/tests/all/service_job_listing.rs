@@ -169,8 +169,10 @@ fn submissions() -> Vec<Submission> {
 /// created around.
 async fn fixture(batch: &Batch) -> (String, String, i64) {
     let environment = service_environment(batch, "se-listing").await;
+    // A service environment serves ONE job queue, so the empty queue beside it has its own.
+    let empty_environment = service_environment(batch, "se-listing-empty").await;
     let filled = sagemaker_queue(batch, "q-listing", &environment).await;
-    let empty = sagemaker_queue(batch, "q-listing-empty", &environment).await;
+    let empty = sagemaker_queue(batch, "q-listing-empty", &empty_environment).await;
     let base = state::now_millis();
     for submission in submissions() {
         submit_pinned(batch, "q-listing", base, &submission).await;

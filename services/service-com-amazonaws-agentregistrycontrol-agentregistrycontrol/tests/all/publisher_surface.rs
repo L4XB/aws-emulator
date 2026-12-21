@@ -1487,8 +1487,15 @@ async fn an_accepted_publisher_delete_changes_nothing_a_read_reports_until_the_p
         // Wait on the CONDITION the removal is: every look until then reports the publisher
         // the delete found, and the delete repeated in that window is refused rather than
         // performed again.
+        //
+        // A publisher only ever goes from present to gone, so the three looks are ordered to
+        // make that monotone: the LISTING is taken first and the single read after it, so a
+        // read that still answers 200 was taken at a LATER instant than a listing that must
+        // therefore still have carried the publisher. Once the read answers 404 the listing is
+        // taken again, after it, for the same reason.
         let started = std::time::Instant::now();
         loop {
+            let listed = call(&router, "GET", "/publishers", None).await;
             let read = call(
                 &router,
                 "GET",
@@ -1503,7 +1510,11 @@ async fn an_accepted_publisher_delete_changes_nothing_a_read_reports_until_the_p
                 None,
             )
             .await;
-            let listed = call(&router, "GET", "/publishers", None).await;
+            let listed = if read.status == 404 {
+                call(&router, "GET", "/publishers", None).await
+            } else {
+                listed
+            };
             let items = listed.body["items"].as_array().cloned().unwrap_or_default();
             let listed_statuses: Vec<&str> = items
                 .iter()

@@ -787,7 +787,8 @@ async fn the_catch_all_route_is_exported_under_its_own_key() {
     // "If you don't specify a routeKey, a default route of $default is created. The
     // $default route acts as a catch-all for any request made to your API"
     // (`CreateApi$RouteKey`): that key names neither a method nor a path, so the document
-    // carries it as a path item under the key itself, with the catch-all method key. Both
+    // carries it as a path item under that key beneath the slash every path of a Paths Object
+    // begins with, with the catch-all method key. Both
     // sides of the axis: an api holding ONLY the catch-all, and one holding it beside a
     // route of the `{Method} {Path}` form.
     for (case, keys) in [
@@ -830,7 +831,7 @@ async fn the_catch_all_route_is_exported_under_its_own_key() {
             .iter()
             .map(|key| match key.split_once(' ') {
                 Some((_, path)) => path.to_string(),
-                None => (*key).to_string(),
+                None => format!("/{key}"),
             })
             .collect();
         expected.sort();
@@ -842,7 +843,7 @@ async fn the_catch_all_route_is_exported_under_its_own_key() {
         // The catch-all answers every method, so its operation is declared under the key a
         // definition spells the catch-all method with, carrying the route's own backend.
         let catch_all = document
-            .pointer("/paths/$default/x-amazon-apigateway-any-method")
+            .pointer("/paths/~1$default/x-amazon-apigateway-any-method")
             .unwrap_or_else(|| {
                 panic!("case {case:?}: the catch-all must declare its operation: {document}")
             });

@@ -1,29 +1,34 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The TRANSPORT clause of a notification destination's own resource policy, judged against the
-//! publication Amazon S3 really makes to it.
+//! The clause a notification destination's own resource policy carries BESIDE the grant, judged
+//! against the publication Amazon S3 really makes to it.
 //!
 //! RULE under test: **a destination's resource policy is decided FOR THE REQUEST THE PUBLICATION
 //! ITSELF MAKES — Amazon S3's own service principal, acting for the publishing bucket and the
-//! account that owns it, over an encrypted transport — so the decision carries a value for every
-//! global condition key that request answers for, `aws:SecureTransport` among them, and declares
-//! each of them as a key it models. A statement conditioned on one of those keys is therefore
-//! DECIDED rather than left undecided: the guardrail AWS publishes for a resource that requires
-//! encrypted transport — a `Deny` of every principal whose request did NOT arrive over TLS —
-//! does not apply to the publication and the grant beside it stands, while a statement whose
-//! clause DOES hold for the publication applies to it, and a clause over a key the publication
-//! answers nothing for still leaves its statement undecided and so still refuses.**
+//! account that owns it, over an encrypted transport and over no client network path at all —
+//! so the decision answers every global condition key that request answers for, whether with a
+//! value (`aws:SecureTransport`, and that an AWS service principal is what makes the call) or
+//! with NO value (the requester's address and the VPC path, which such a call travels none of),
+//! and declares each of them as a key it models. A statement conditioned on one of those keys is
+//! therefore DECIDED rather than left undecided: the guardrail AWS publishes for a resource that
+//! requires encrypted transport — a `Deny` of every principal whose request did NOT arrive over
+//! TLS — and the network guardrail confining the destination's DIRECT callers to a set of
+//! addresses do not apply to the publication and the grant beside them stands, while a statement
+//! whose clause DOES hold for the publication applies to it, and a clause over a key the
+//! publication answers nothing for still leaves its statement undecided and so still refuses.**
 //!
-//! Why that is the rule: `aws:SecureTransport` is "whether the request was sent using SSL" (AWS
-//! General Reference, *Global condition context keys*), and a destination's policy is what
+//! Why that is the rule: `aws:SecureTransport` is "whether the request was sent using SSL" and
+//! `aws:SourceIp` "the requester's IP address" (AWS General Reference, *Global condition context
+//! keys*), and a destination's policy is what
 //! `PutBucketNotificationConfiguration` validates each destination against — "after Amazon S3
 //! receives this request, it first verifies that any Amazon Simple Notification Service (Amazon
 //! SNS) or Amazon Simple Queue Service (Amazon SQS) destination exists, and that the bucket owner
 //! has permission to publish to it by sending a test notification … If the message fails, the
 //! entire PUT action will fail, and Amazon S3 will not add the configuration to your bucket". The
 //! publication is made over the same encrypted transport every call this emulator serves arrives
-//! on, so the key has a value, and a decision taken without it reads the guardrail `Deny` as a
-//! statement that MIGHT apply — which the shared evaluator reads fail-closed, refusing a
+//! on, so that key has a value, and it is made from inside the service rather than over a
+//! connection, so the network keys have none; a decision taken without either reads such a `Deny`
+//! as a statement that MIGHT apply — which the shared evaluator reads fail-closed, refusing a
 //! destination whose policy grants the publication outright.
 //!
 //! Two other crates hold the destinations and the documents the decision is read from — Amazon
@@ -35,10 +40,20 @@
 //! context the publication answers it with.
 //!
 //! The rows differ along what the rule generalises over: which destination kind holds the policy
-//! (a queue, a topic), which EFFECT the conditioned statement states (`Allow`, `Deny`), which
-//! OPERATOR states the clause (`Bool`, `Null`, `StringEquals`), whether the value stated is the
+//! (a queue, a topic), which KEY the clause names (the transport, the requester's address, the
+//! VPC path, what kind of principal calls, and one key the publication answers nothing for),
+//! which EFFECT the conditioned statement states (`Allow`, `Deny`), which
+//! OPERATOR states the clause (`Bool`, `Null`, `StringEquals`, `IpAddress`, `NotIpAddress`),
+//! whether the value stated is the
 //! one the publication carries or the other one, and whether the key is one the publication
-//! answers for at all. A Lambda destination holds no such policy to carry: a function's
+//! answers for at all.
+//!
+//! One case is driven end to end beside the table
+//! ([`a_destination_denying_its_direct_callers_by_address_still_takes_the_notifications`]): a
+//! queue carrying the grant beside a `Deny` of the very address a CLIENT of this emulator calls
+//! from refuses that client's own send and still takes this bucket's notifications — the
+//! publication's own service and the service that holds the queue answering the same thing about
+//! the same request. A Lambda destination holds no such policy to carry: a function's
 //! resource-based policy is assembled from `AddPermission` grants, which state `Allow` and carry
 //! no `Deny`, so there is no guardrail statement to write on one.
 
@@ -70,9 +85,29 @@ const SOURCE_ARN_KEY: &str = "aws:SourceArn";
 const SOURCE_ACCOUNT_KEY: &str = "aws:SourceAccount";
 const SECURE_TRANSPORT_KEY: &str = "aws:SecureTransport";
 
-/// A global condition key no publication of this emulator carries a value for, so a clause over
-/// it can be decided by nothing — the row that pins the fail-closed reading still in force.
-const UNANSWERED_KEY: &str = "aws:SourceVpc";
+/// The condition keys the publication answers by carrying NO value: it is a call Amazon S3
+/// makes from inside the service, over no client connection and through no customer network, so
+/// "`aws:SourceIp` — the requester's IP address" and "`aws:SourceVpce` — the endpoint
+/// identifier" (AWS General Reference, *Global condition context keys*) have no value to carry,
+/// and a clause over one is decided from that absence.
+const SOURCE_IP_KEY: &str = "aws:SourceIp";
+const SOURCE_VPC_ENDPOINT_KEY: &str = "aws:SourceVpce";
+
+/// The condition key saying the call is made BY a service: "`aws:PrincipalIsAWSService` —
+/// indicates whether the call to your resource is being made directly by an Amazon Web Services
+/// service principal" (same reference), which a publication answers `true`.
+const PRINCIPAL_IS_AWS_SERVICE_KEY: &str = "aws:PrincipalIsAWSService";
+
+/// A global condition key no publication of this emulator carries a value for and which it does
+/// not model either, so a clause over it can be decided by nothing — the row that pins the
+/// fail-closed reading still in force. "`aws:PrincipalOrgID` — the identifier of the
+/// organization in AWS Organizations to which the requesting principal belongs" (same
+/// reference), which "does not apply to service principals".
+const UNANSWERED_KEY: &str = "aws:PrincipalOrgID";
+
+/// The address range a clause confining a destination's DIRECT callers states, from the block
+/// RFC 5737 reserves for documentation.
+const DOCUMENTATION_BLOCK: &str = "203.0.113.0/24";
 
 /// The event class every configuration below is notified of: "you can enable notifications for
 /// every event of a type by using the wildcard" (`Event`).
@@ -176,6 +211,22 @@ enum Form {
     TheGuardrailAlone,
     /// The grant beside a `Deny` conditioned on a key the publication answers nothing for.
     GrantBehindADenyOnAnUnansweredKey,
+    /// The grant beside the NETWORK guardrail a destination carries for its direct callers:
+    /// a `Deny` of the addresses they may not reach it from, which the publication travels
+    /// none of.
+    GrantBehindAnAddressDeny,
+    /// The same shape the other way round: a `Deny` of every caller OUTSIDE that range, which
+    /// a request carrying no address at all is one of.
+    GrantBehindADenyOutsideAnAddressRange,
+    /// The grant beside a `Deny` of every caller that reached the destination through no VPC
+    /// endpoint.
+    GrantBehindADenyOfRequestsOutsideAVpc,
+    /// The grant beside a `Deny` of every call an Amazon Web Services service principal makes,
+    /// which the publication is one of.
+    GrantBehindADenyOfServicePrincipals,
+    /// The grant itself conditioned on an address the publication could only carry if it came
+    /// over a client connection.
+    GrantConditionedOnAnAddress,
 }
 
 impl Form {
@@ -216,9 +267,47 @@ impl Form {
                 publication_deny(
                     kind,
                     resource,
-                    json!({"StringEquals": {UNANSWERED_KEY: "vpc-0dcba9876543210ff"}}),
+                    json!({"StringEquals": {UNANSWERED_KEY: "o-a1b2c3d4e5"}}),
                 ),
             ],
+            Self::GrantBehindAnAddressDeny => vec![
+                grant(kind, resource, bucket, None),
+                publication_deny(
+                    kind,
+                    resource,
+                    json!({"IpAddress": {SOURCE_IP_KEY: DOCUMENTATION_BLOCK}}),
+                ),
+            ],
+            Self::GrantBehindADenyOutsideAnAddressRange => vec![
+                grant(kind, resource, bucket, None),
+                publication_deny(
+                    kind,
+                    resource,
+                    json!({"NotIpAddress": {SOURCE_IP_KEY: DOCUMENTATION_BLOCK}}),
+                ),
+            ],
+            Self::GrantBehindADenyOfRequestsOutsideAVpc => vec![
+                grant(kind, resource, bucket, None),
+                publication_deny(
+                    kind,
+                    resource,
+                    json!({"Null": {SOURCE_VPC_ENDPOINT_KEY: "true"}}),
+                ),
+            ],
+            Self::GrantBehindADenyOfServicePrincipals => vec![
+                grant(kind, resource, bucket, None),
+                publication_deny(
+                    kind,
+                    resource,
+                    json!({"Bool": {PRINCIPAL_IS_AWS_SERVICE_KEY: "true"}}),
+                ),
+            ],
+            Self::GrantConditionedOnAnAddress => vec![grant(
+                kind,
+                resource,
+                bucket,
+                Some(json!({"IpAddress": {SOURCE_IP_KEY: DOCUMENTATION_BLOCK}})),
+            )],
         };
         json!({ "Version": "2012-10-17", "Statement": statements }).to_string()
     }
@@ -271,6 +360,12 @@ fn guardrail(kind: Kind, resource: &str, condition: Value) -> Value {
 /// A `Deny` of the PUBLICATION under `condition`: the Amazon S3 service principal, on the one
 /// action a notification to this destination kind performs — see [`guardrail`] for why the rows
 /// whose clause holds state the deny this narrowly.
+///
+/// A row whose clause is about the NETWORK PATH states it this narrowly as well, whichever way
+/// the clause falls: the destination's own service decides the attribute READ Amazon S3 makes
+/// against this same document, and it answers the network keys for that read from the connection
+/// the read arrived on, so a broad deny over one of them would make the verdict that service's
+/// refusal of the read rather than the decision this suite is about.
 fn publication_deny(kind: Kind, resource: &str, condition: Value) -> Value {
     json!({
         "Sid": "DenyS3PublishUnderTheClause",
@@ -336,6 +431,36 @@ fn rows() -> Vec<Row> {
         (
             "the grant behind a deny over a key the publication answers nothing for",
             Form::GrantBehindADenyOnAnUnansweredKey,
+            false,
+            false,
+        ),
+        (
+            "the grant behind a deny of the addresses direct callers may not reach it from",
+            Form::GrantBehindAnAddressDeny,
+            false,
+            true,
+        ),
+        (
+            "the grant behind a deny of every caller outside one address range",
+            Form::GrantBehindADenyOutsideAnAddressRange,
+            false,
+            false,
+        ),
+        (
+            "the grant behind a deny of every caller that reached no VPC endpoint",
+            Form::GrantBehindADenyOfRequestsOutsideAVpc,
+            false,
+            false,
+        ),
+        (
+            "the grant behind a deny of every call a service principal makes",
+            Form::GrantBehindADenyOfServicePrincipals,
+            false,
+            false,
+        ),
+        (
+            "the grant itself conditioned on an address the publication carries none of",
+            Form::GrantConditionedOnAnAddress,
             false,
             false,
         ),
@@ -765,6 +890,158 @@ fn destinations_behind_the_tls_guardrail_are_validated_and_then_published_to() {
             let key = "CategoryA/the-object.txt";
             put_object(&router, case, bucket, key).await;
             let bodies = awaited(&router, case, &queue_url, |body| body.contains(key)).await;
+            let keys: Vec<String> = bodies
+                .iter()
+                .filter_map(|text| serde_json::from_str::<Value>(text).ok())
+                .flat_map(|parsed| parsed["Records"].as_array().cloned().unwrap_or_default())
+                .map(|record| {
+                    record["s3"]["object"]["key"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_string()
+                })
+                .collect();
+            assert!(
+                keys.iter().any(|named| named == key),
+                "case {case:?}: the queue must take the record for {key:?}, took {keys:?}"
+            );
+        })
+    });
+}
+
+/// The address every connection to this emulator is made from, and so the value
+/// [`SOURCE_IP_KEY`] answers for a CLIENT's own call — which is what a policy confining a
+/// destination's direct callers to a network is written over.
+const CLIENT_ADDRESS: &str = "127.0.0.1";
+
+/// One Amazon SQS call that may be REFUSED: the status and the parsed body, whichever it is.
+async fn sqs_attempt(
+    router: &MultiServiceRouter,
+    operation: &str,
+    body: &Value,
+) -> (u16, Value) {
+    let request = http::Request::builder()
+        .method("POST")
+        .uri("/")
+        .header("host", format!("sqs.{REGION}.amazonaws.com"))
+        .header("content-type", "application/x-amz-json-1.0")
+        .header("x-amz-target", format!("AmazonSQS.{operation}"))
+        .header("authorization", authorization("sqs"))
+        .body(bytes::Bytes::from(body.to_string()))
+        .expect("a well-formed request");
+    let response = Box::pin(router.dispatch(request)).await;
+    let status = response.status().as_u16();
+    let parsed: Value = if response.body().is_empty() {
+        Value::Null
+    } else {
+        serde_json::from_slice(response.body()).unwrap_or(Value::Null)
+    };
+    (status, parsed)
+}
+
+#[test]
+fn a_destination_denying_its_direct_callers_by_address_still_takes_the_notifications() {
+    driven("s3-destination-address-perimeter", || {
+        Box::pin(async {
+            let case = "a queue granting the publication beside a deny of its direct callers' \
+                        own address";
+            let router = build_router();
+            let bucket = "s3-address-perimeter-bucket";
+            create_bucket(&router, case, bucket).await;
+            let created = sqs(
+                &router,
+                case,
+                "CreateQueue",
+                &json!({ "QueueName": "s3-address-perimeter-queue" }),
+            )
+            .await;
+            let url = created["QueueUrl"]
+                .as_str()
+                .unwrap_or_else(|| panic!("case {case:?}: expected a QueueUrl, got {created}"))
+                .to_string();
+            let reported_arn = sqs(
+                &router,
+                case,
+                "GetQueueAttributes",
+                &json!({ "QueueUrl": url, "AttributeNames": ["QueueArn"] }),
+            )
+            .await;
+            let arn = reported_arn["Attributes"]["QueueArn"]
+                .as_str()
+                .unwrap_or_else(|| {
+                    panic!("case {case:?}: expected a QueueArn, got {reported_arn}")
+                })
+                .to_string();
+
+            // The grant the publication needs, beside a deny of the SEND every principal may
+            // make from the address a client of this emulator calls from — the perimeter the
+            // recorded scenario writes on the queue.
+            let document = json!({
+                "Version": "2012-10-17",
+                "Statement": [
+                    grant(Kind::Queue, &arn, bucket, None),
+                    {
+                        "Sid": "DenyDirectCallersByAddress",
+                        "Effect": "Deny",
+                        "Principal": {"AWS": "*"},
+                        "Action": Kind::Queue.action(),
+                        "Resource": arn,
+                        "Condition": {
+                            "IpAddress": {SOURCE_IP_KEY: format!("{CLIENT_ADDRESS}/32")}
+                        },
+                    },
+                ],
+            })
+            .to_string();
+            sqs(
+                &router,
+                case,
+                "SetQueueAttributes",
+                &json!({ "QueueUrl": url, "Attributes": { "Policy": document } }),
+            )
+            .await;
+
+            // The configuration is INSTALLED: the publication is no direct caller of the queue,
+            // so the deny is about none of it and the grant beside it stands.
+            let container = [configuration(Kind::Queue, "the-destination", &arn, "ev/")];
+            let answered = put_notification(&router, bucket, &container, false).await;
+            assert_eq!(
+                answered.status, 200,
+                "case {case:?}: the container must be recorded with HTTP 200, got {} with {}",
+                answered.status, answered.body
+            );
+            let held = reported(&router, case, bucket, Kind::Queue).await;
+            assert_eq!(
+                held,
+                vec![arn.clone()],
+                "case {case:?}: expected the bucket to report the destination, got {held:?}"
+            );
+
+            // The very same policy REFUSES a client sending to the queue itself from that
+            // address: the deny is about the direct call, which is the request it names.
+            let (status, refusal) = sqs_attempt(
+                &router,
+                "SendMessage",
+                &json!({ "QueueUrl": url, "MessageBody": "a direct send from the denied address" }),
+            )
+            .await;
+            assert_eq!(
+                status, 403,
+                "case {case:?}: a direct send from the denied address must be refused HTTP 403, \
+                 got {status} with {refusal}"
+            );
+
+            // And the publication reaches the queue: the install's own test notification, and
+            // then the object event the configuration in force publishes.
+            let seen = awaited(&router, case, &url, |body| body.contains(TEST_EVENT)).await;
+            assert!(
+                seen.iter().any(|body| body.contains(TEST_EVENT)),
+                "case {case:?}: installing the container must send the queue the {TEST_EVENT} \
+                 probe, saw {seen:?}"
+            );
+            let key = "ev/the-object.txt";
+            put_object(&router, case, bucket, key).await;
+            let bodies = awaited(&router, case, &url, |body| body.contains(key)).await;
             let keys: Vec<String> = bodies
                 .iter()
                 .filter_map(|text| serde_json::from_str::<Value>(text).ok())

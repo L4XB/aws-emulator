@@ -2,8 +2,9 @@
 
 //! @op DeleteIntegration
 //! IMPLEMENTED: removes the [`crate::state::Integration`] record its api holds under the
-//! requested `IntegrationId`, unless a route of that api is still wired to it. This is the
-//! ONLY file to touch for this operation.
+//! requested `IntegrationId`, unless a route of that api is still wired to it or API
+//! Gateway manages it — a managed integration is the service's own, so the delete is
+//! accepted and removes nothing. This is the ONLY file to touch for this operation.
 //!
 //! ## Shape of an operation
 //!
@@ -188,6 +189,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(not_found(crate::state::invalid_identifier_message(
                 crate::state::INTEGRATION_RESOURCE,
             )));
+        }
+
+        // An integration API Gateway MANAGES is the service's own rather than the caller's:
+        // it is minted WITH the api, not asked for, and the api goes on proxying to it ("If
+        // you created an API using quick create, the resulting integration is managed by API
+        // Gateway. You can update a managed integration, but you can't delete it",
+        // `Integration$ApiGatewayManaged`). So a delete that addresses such an integration is
+        // accepted — the same empty success every delete of this service answers — and
+        // removes NOTHING, exactly as the managed route and the managed stage of the same api
+        // outlive the deletes that address them (`crate::ops::delete_route`,
+        // `crate::ops::delete_stage`). It is read off the record, not off the way its api was
+        // created, so an integration the CALLER created is removed below like any other.
+        if api
+            .integrations
+            .get(&input.integration_id)
+            .is_some_and(|integration| integration.api_gateway_managed)
+        {
+            return Ok(DeleteIntegrationOutput);
         }
 
         // A route of this api holds the reference, through its

@@ -348,6 +348,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // A `vpcConfig` is ONE attachment to ONE network, so the subnets and the security
+        // groups it names have to belong to the VPC it names — the rule
+        // `crate::state::vpc_config_violation` states, asked of the service that OWNS those
+        // resources, while no state of this service is held and before anything is
+        // persisted. The same rule gates `UpdateProject`, `CreateFleet` and `UpdateFleet`,
+        // each of which accepts the same structure.
+        if let Some(vpc_config) = input.vpc_config.as_ref() {
+            if let Some(message) =
+                crate::state::vpc_config_violation(ctx, &region, vpc_config).await
+            {
+                crate::state::audit(
+                    Self::NAME,
+                    ctx.parts(),
+                    crate::state::AuditOutcome::ValidationRefused,
+                    Some(&arn),
+                );
+                return Err(CreateProjectErrorModeled::InvalidInputException(
+                    InvalidInputException {
+                        message: Some(message.to_string()),
+                    },
+                )
+                .into());
+            }
+        }
+
         let mut guard = state.lock();
 
         if guard.projects.contains_key(&input.name) {

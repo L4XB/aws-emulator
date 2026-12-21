@@ -917,14 +917,24 @@ fn decided<Eng: Send + Sync + 'static>(
     }
 
     // PHASE 4, with this service's store released: the CloudWatch counters of every
-    // dimension that acted on the request. The metric store belongs to another service,
-    // so it is locked only once this one's lock is gone and the two can never be held
-    // at the same time.
+    // dimension that acted on the request, and the web ACL's own aggregate of the
+    // request it settled. The metric store belongs to another service, so it is locked
+    // only once this one's lock is gone and the two can never be held at the same time.
     super::metrics::publish(
         engine,
         &entry.web_acl.name,
         &super::metrics::reported_region(&entry.scope, &entry.web_acl.arn),
         &recorded.acted,
+        // The action the web ACL SETTLED this request with, for its
+        // [`super::metrics::ALL_RULES`] aggregate. That series stands for the web ACL
+        // rather than for any one of its dimensions, so it is asked for by the web ACL's
+        // own `CloudWatchMetricsEnabled` and not by that of the rule that happened to
+        // settle the request.
+        entry
+            .web_acl
+            .visibility_config
+            .cloud_watch_metrics_enabled
+            .then(|| decision.action.action_value()),
         now,
     );
 

@@ -5,11 +5,10 @@
 //!
 //! RULE under test: each `ItemResponse` of `Responses` carries its one optional `Item` member
 //! (`smithy_query(query="shape", shape="ItemResponse")` declares that member and nothing else,
-//! neither `@required` nor `@default`) exactly where ITS OWN get came to a name-value pair, and is
-//! the object with no member in it where that get came to none — "If a requested item could not be
-//! retrieved, the corresponding ItemResponse object is Null, or if the requested item has no
+//! neither `@required` nor `@default`) holding the map ITS OWN get came to — the map with nothing
+//! in it where that get came to no name-value pair, "if the requested item has no
 //! projected attributes, the corresponding ItemResponse object is an empty Map"
-//! (`TransactGetItems$Responses`), both clauses being that one wire shape. Nothing else about the
+//! (`TransactGetItems$Responses`). Nothing else about the
 //! call moves it: not the capacity report the request asked for ("A value of TOTAL causes consumed
 //! capacity information to be returned, and a value of NONE prevents that information from being
 //! returned", `TransactGetItems$ReturnConsumedCapacity`), and not which of the tables the
@@ -124,11 +123,11 @@ impl Read {
     }
 
     /// The `ItemResponse` this get's own outcome calls for: the member holding the pairs it came
-    /// to, and the object with no member in it where it came to none.
+    /// to, and the map with nothing in it where it came to none.
     fn expected_slot(&self) -> Value {
         match self.pairs.clone() {
             Some(pairs) => json!({"Item": pairs}),
-            None => json!({}),
+            None => json!({"Item": {}}),
         }
     }
 }
@@ -224,14 +223,17 @@ async fn every_capacity_arm_answers_the_same_slots() {
                 members.keys().all(|member| member == "Item"),
                 "case {case:?}: slot {at} may carry only the Item member, got {slot}"
             );
-            // The member is there exactly where THIS get came to a pair, whatever its key held
-            // and whatever the rest of the transaction answered.
-            assert_eq!(
+            // The member is there whatever THIS get came to, holding the map its own read
+            // projected and nothing of what the rest of the transaction answered.
+            assert!(
                 members.contains_key("Item"),
-                read.pairs.is_some(),
-                "case {case:?}: slot {at} carries its Item member where its get came to a pair \
-                 ({}), got {slot}",
-                read.pairs.is_some()
+                "case {case:?}: slot {at} carries its Item member whatever its get came to, got \
+                 {slot}"
+            );
+            assert_eq!(
+                members.get("Item"),
+                read.expected_slot().get("Item"),
+                "case {case:?}: slot {at} expected the map its own get came to, got {slot}"
             );
         }
 

@@ -31,6 +31,7 @@ use crate::access_point_lifecycle::{
     assert_foreign_account_refused, call_in_region, xml_escape, Emulator, Reply, ACCOUNT,
     OTHER_ACCOUNT, REGION, XMLNS,
 };
+use crate::path_identifier_parsing::UNASSIGNED_LOCATION_ID;
 
 use service_com_amazonaws_s3control_awss3controlservicev20180820::state::{
     ACCESS_GRANTS_LOCATION_DEFAULT_ID, DEFAULT_LOCATION_SCOPE,
@@ -440,15 +441,16 @@ async fn an_id_the_instance_holds_no_location_of_is_refused_and_changes_nothing(
     let registration = Registration::of(&registered);
     let new_role = "arn:aws:iam::123456789012:role/never-stored";
 
-    // Each row is an address no location of the request's instance sits at: a
-    // never-assigned id, the default id when no default location is
-    // registered, and the registered id read from another Region's instance.
+    // Each row is an address no location of the request's instance sits at: an
+    // id of the assigned form no register call handed out, the default id when
+    // no default location is registered, and the registered id read from another
+    // Region's instance.
     let unknown: Vec<(&str, &str, &str, String)> = vec![
         (
-            "an id no register call assigned",
+            "an id of the assigned form no register call handed out",
             case.account_id,
             case.region,
-            "no-such-location".to_string(),
+            UNASSIGNED_LOCATION_ID.to_string(),
         ),
         (
             "the default id with no default location registered",

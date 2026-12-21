@@ -139,8 +139,10 @@ CLIENT_ADDRESS = ("127.0.0.1", 0)
 # The name a server reports for the host it runs on, where the runtime resolves none.
 HOST_NAME = "localhost"
 
-# The headers of a request that are NOT handed to the program's server: no body is carried, so
-# a length or a transfer encoding declaring one would describe a body that is not there.
+# The headers of a request that are NOT handed to the program's server as the sender wrote
+# them: the length and the transfer encoding describe the BODY, and the body handed over is the
+# one framed below — so a length is written from what is really carried rather than from what
+# the sender declared.
 _HEADERS_NOT_FORWARDED = ("content-length", "transfer-encoding")
 
 
@@ -300,12 +302,17 @@ def framed(name, value):
 
 
 def requested(request):
-    """The request bytes the program's server is handed: the request line and the headers, as
-    HTTP frames them — and `None` for a request that cannot be framed at all."""
+    """The request bytes the program's server is handed: the request line, the headers and the
+    body, as HTTP frames them — and `None` for a request that cannot be framed at all."""
+    import base64
+
     method = str(request.get("method") or "GET").upper()
     target = str(request.get("path") or "") or "/"
     if not framed(method, target):
         return None
+    # The bytes the sender sent with it, which the server reads off the connection after the
+    # headers: a request carrying none is framed with none.
+    body = base64.b64decode(request.get("body") or "")
     lines = ["%s %s HTTP/1.1" % (method, target)]
     host = None
     for name, value in (request.get("headers") or {}).items():
@@ -318,9 +325,13 @@ def requested(request):
         lines.append("%s: %s" % (name, value))
     if host is None:
         lines.append("Host: %s" % HOST_NAME)
+    # The length of the body REALLY carried, so the server reads exactly those bytes and no
+    # read of it blocks on bytes that are not coming.
+    if body:
+        lines.append("Content-Length: %d" % len(body))
     lines.append("")
     lines.append("")
-    return "\r\n".join(lines).encode("iso-8859-1", "replace")
+    return "\r\n".join(lines).encode("iso-8859-1", "replace") + body
 
 
 def answered(sent):

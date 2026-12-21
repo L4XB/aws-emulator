@@ -156,17 +156,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let _ = ctx;
         // Read the same way `VerifyDomainIdentity` reads its own `Domain`, so one
         // domain names one identity whichever operation put it in the list.
-        let domain = input.domain.trim().trim_end_matches('.').to_string();
+        let domain = crate::state::domain_identity_name(&input.domain);
         // `Domain` is only a string in the model, so a value that is not a domain
         // name reaches here. This operation models no error of its own, so such a
-        // request is refused through the service's 400 channel rather than
-        // recording an identity no mail could ever come from.
-        if !crate::state::is_domain_name(&domain) {
-            return Err(crate::scaffolded::Scaffolded::validation(format!(
-                "Domain must be a domain name of the form [SubDomain.]Domain.TopLevelDomain, \
-                 got {:?}",
-                input.domain
-            )));
+        // request is refused as the parameter Amazon SES cannot act on that it is
+        // ([`crate::state::domain_identity_fault`]) rather than recording an identity
+        // no mail could ever come from.
+        if let Some(fault) = crate::state::domain_identity_fault(&input.domain) {
+            return Err(crate::scaffolded::Scaffolded::invalid_parameter_value(
+                fault,
+            ));
         }
 
         if crate::state::service_state(&*self.engine).is_none() {

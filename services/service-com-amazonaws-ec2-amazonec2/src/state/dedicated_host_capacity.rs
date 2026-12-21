@@ -6,9 +6,13 @@
 //! Host" (`Host$HostProperties`) are facts of that server rather than of the request that
 //! allocated it: "the number of cores" (`HostProperties$Cores`), "the number of sockets"
 //! (`$Sockets`) and "the total number of vCPUs on the Dedicated Host" (`$TotalVCpus`). The
-//! server a host of an instance family runs on is the one the family's WIDEST instance size
-//! fills — that size is the whole machine, so its vCPUs and cores are the host's — and the
-//! processors those cores sit on are [`dedicated_host_sockets`].
+//! server a host of an instance family runs on is the one the widest size the host RUNS fills —
+//! that size is the whole machine, so its vCPUs and cores are the host's — and the processors
+//! those cores sit on are [`dedicated_host_sockets`]. A size the catalog does NOT offer on a
+//! Dedicated Host ([`instance_type_supports_dedicated_hosts`]) is no part of that: a family
+//! whose largest sizes take a whole machine of another hardware generation is offered on a host
+//! of the generation its host-offered sizes run on, so counting a size no host runs would report
+//! a larger server than the one AWS allocates.
 //!
 //! What is LEFT on the host follows from what is running on it: "all listed instances consume
 //! capacity on your Dedicated Host" (`DescribeHosts`), so the vCPUs available for launching
@@ -26,9 +30,9 @@
 //!
 //! So none of these members is stored as a caller's choice: they are DERIVED here from the
 //! host's instance family, the instance-type catalog and the instances on the host, and
-//! [`recompute_dedicated_host_capacity`] is the one function that writes them onto a record —
-//! read by the allocation that mints a host and by the recompute every read of the host store
-//! runs, so two calls that see the same instances report the same capacity.
+//! [`recompute_dedicated_host_derived_members`] is the one function that writes them onto a
+//! record — read by the allocation that mints a host and by the recompute every read of the
+//! host store runs, so two calls that see the same instances report the same capacity.
 //!
 //! The per-family side of that — which server a family runs on and which of its sizes a host
 //! runs — is a pure function of the catalog, so it is derived ONCE
@@ -42,9 +46,10 @@ use ::std::collections::BTreeMap;
 use ::std::sync::OnceLock;
 
 use super::{
-    ARCHITECTURE_ARM64_MAC, ComAmazonawsEc2Amazonec2State, InstanceTypeRecord,
-    host_instance_family, instance_family_of, instance_type_supports_dedicated_hosts,
-    instance_type_record, is_mac_instance_family, offered_instance_types,
+    ARCHITECTURE_ARM64_MAC, ComAmazonawsEc2Amazonec2State, HOST_MAINTENANCE_OFF,
+    HOST_MAINTENANCE_ON, InstanceTypeRecord, host_instance_family, instance_family_of,
+    instance_type_supports_dedicated_hosts, instance_type_record, is_mac_instance_family,
+    offered_instance_types,
 };
 use crate::ops::types::{AvailableCapacity, Host, HostProperties, InstanceCapacity};
 
@@ -159,13 +164,25 @@ pub fn dedicated_host_families() -> &'static BTreeMap<&'static str, DedicatedHos
             .filter_map(|(instance_family, mut records)| {
                 // The size ladder of the family, so one host reports its capacity in the same
                 // order twice and the narrowest size — the one most instances fit on — is
-                // first. The widest is then the server the family runs on.
+                // first. The widest size a HOST of it runs is then the server it runs on.
                 records.sort_by(|left, right| {
                     left.default_vcpus
                         .cmp(&right.default_vcpus)
                         .then_with(|| left.instance_type.cmp(&right.instance_type))
                 });
-                let widest = records.last()?;
+                let instance_types: Vec<InstanceTypeRecord> = records
+                    .iter()
+                    .filter(|record| {
+                        instance_type_supports_dedicated_hosts(&record.instance_type)
+                    })
+                    .cloned()
+                    .collect();
+                // The server the host runs on: the machine the widest size a host of the family
+                // RUNS fills. The sizes are ordered by vCPUs, and the filter above keeps that
+                // order, so the last host-offered size is the widest one — and a family the
+                // catalog offers no size of on a host at all is left reporting the machine its
+                // own widest size fills, there being no host-offered size to read it from.
+                let widest = instance_types.last().or_else(|| records.last())?;
                 let hardware = DedicatedHostHardware {
                     sockets: dedicated_host_sockets(
                         instance_family,
@@ -175,13 +192,6 @@ pub fn dedicated_host_families() -> &'static BTreeMap<&'static str, DedicatedHos
                     cores: widest.default_cores,
                     total_vcpus: widest.default_vcpus,
                 };
-                let instance_types: Vec<InstanceTypeRecord> = records
-                    .iter()
-                    .filter(|record| {
-                        instance_type_supports_dedicated_hosts(&record.instance_type)
-                    })
-                    .cloned()
-                    .collect();
                 Some((
                     instance_family,
                     DedicatedHostFamily {
@@ -279,12 +289,14 @@ pub fn dedicated_host_available_capacity(host: &Host) -> Option<AvailableCapacit
     })
 }
 
-/// Write the derived hardware and capacity members onto `host`.
+/// Write every DERIVED member of `host`: its hardware, the capacity left on it and the
+/// maintenance mechanism its maintenance setting implies.
 ///
 /// The ONE writer of them, so the host a freshly served allocation stored and the host a
-/// describe reports carry the same figures: the hardware is a fact of the family's server and
-/// the capacity is what the instances the record lists leave of it.
-pub fn recompute_dedicated_host_capacity(host: &mut Host) {
+/// describe reports carry the same figures: the hardware is a fact of the family's server, the
+/// capacity is what the instances the record lists leave of it, and the mechanism follows the
+/// host's own `HostMaintenance` ([`dedicated_host_reboot_migration`]).
+pub fn recompute_dedicated_host_derived_members(host: &mut Host) {
     let hardware = host_instance_family(host)
         .map(str::to_string)
         .and_then(|instance_family| dedicated_host_hardware(&instance_family));
@@ -298,10 +310,31 @@ pub fn recompute_dedicated_host_capacity(host: &mut Host) {
     }
     let available_capacity = dedicated_host_available_capacity(host);
     host.available_capacity = available_capacity;
+    host.reboot_migration = dedicated_host_reboot_migration(host.host_maintenance.as_deref());
+}
+
+/// How EC2 moves the instances off `host_maintenance`'s host when the host needs maintaining,
+/// as the `rebootMigration` element of an allocated Dedicated Host reports it.
+///
+/// Host maintenance is carried out by rebooting the host's instances onto another host, so the
+/// mechanism is engaged exactly while host maintenance is — a host whose maintenance is `off`
+/// reports `off` too, which is what a recorded describe of a host allocated without asking for
+/// maintenance pins. The element is not in the checked-in Smithy model, so this is the one
+/// place its value is decided, from the setting the host itself carries rather than from a
+/// request.
+pub fn dedicated_host_reboot_migration(host_maintenance: Option<&str>) -> Option<String> {
+    host_maintenance.map(|host_maintenance| {
+        if host_maintenance == HOST_MAINTENANCE_ON {
+            HOST_MAINTENANCE_ON
+        } else {
+            HOST_MAINTENANCE_OFF
+        }
+        .to_string()
+    })
 }
 
 impl ComAmazonawsEc2Amazonec2State {
-    /// Recompute the derived hardware and capacity members of every stored Dedicated Host.
+    /// Recompute the derived members of every stored Dedicated Host.
     ///
     /// Called where the instances on a host can have changed, through
     /// [`Self::resync_dedicated_host_instances`], so the capacity a host REPORTS is the one its
@@ -309,7 +342,7 @@ impl ComAmazonawsEc2Amazonec2State {
     /// of derived members: it moves no state of its own and consumes nothing.
     pub fn resync_dedicated_host_capacity(&mut self) {
         for host in self.dedicated_hosts.values_mut() {
-            recompute_dedicated_host_capacity(host);
+            recompute_dedicated_host_derived_members(host);
         }
     }
 }

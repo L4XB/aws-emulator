@@ -97,7 +97,7 @@ async fn describe_policy(router: &MultiServiceRouter, resource_arn: &str) -> (u1
 }
 
 /// `UpdateResourcePolicy`: `PUT /policy/{resourceArn}`.
-async fn update_policy(
+pub(crate) async fn update_policy(
     router: &MultiServiceRouter,
     resource_arn: &str,
     policy: &Value,
@@ -113,7 +113,7 @@ async fn update_policy(
 }
 
 /// `DeleteResourcePolicy`: `DELETE /policy/{resourceArn}`.
-async fn delete_policy(
+pub(crate) async fn delete_policy(
     router: &MultiServiceRouter,
     resource_arn: &str,
     expected_revision_id: Option<&str>,

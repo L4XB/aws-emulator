@@ -633,7 +633,11 @@ const ENUM_KEYWORD: &str = "enum";
 
 /// The LOCATION a failure about a property of the type itself is reported at: the root of the
 /// document that was validated, which is the resource model the request carried.
-const ROOT: &str = "#";
+///
+/// Published to this module's siblings because a failure about a property of a NESTED object of
+/// that document is reported at a JSON pointer BELOW this root
+/// ([`super::list_handler_input`]), and the two locations are written the same way.
+pub(super) const ROOT: &str = "#";
 
 /// The diagnostic Cloud Control API refuses `model` as a resource of `type_name` with, or
 /// `None` where the type's registry schema admits it.
@@ -702,7 +706,18 @@ fn required_failure(property: &str) -> String {
 /// reading a type's LIST handler makes of the model a listing carries
 /// ([`super::list_handler_input`]). Held once so the two cannot drift apart.
 pub fn required_key_clause(property: &str) -> String {
-    format!("({ROOT}: required key [{property}] not found)")
+    required_key_clause_at(ROOT, property)
+}
+
+/// The same clause for a key the validator looked for inside a NESTED object of the validated
+/// document: `location` is that object's JSON pointer, which is what tells a client WHICH object
+/// of the model the key is missing from.
+///
+/// A schema states requirements at every level it defines, not only at the root, so the location
+/// is a parameter rather than the root above: a key missing from an object two levels down is
+/// reported there ([`super::list_handler_input`]).
+pub fn required_key_clause_at(location: &str, property: &str) -> String {
+    format!("({location}: required key [{property}] not found)")
 }
 
 /// Whether `type_name`'s recorded schema leaves `property` for the SERVICE to name: a property

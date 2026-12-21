@@ -23,8 +23,8 @@
 //! - `override_operation` — serve a request the model's routing key cannot name
 //!   correctly. EDITED HERE: a request to a published ACME URL that presents a SigV4
 //!   credential is named as an operation, so the router verifies that credential before
-//!   anything is served. Every other request resolves through the generated routing
-//!   table.
+//!   anything is served. Every other request resolves through this service's own routing
+//!   table (see "The audit leg" below).
 //! - `override_refusal` — how this service words a request the framework refused
 //!   before any handler ran. The default returns `None`, keeping the framework's
 //!   wording. See the inline note on that method for how to reword.
@@ -41,6 +41,16 @@
 //! table, and the default error renderers — lives in the generated `ServiceDefinition`
 //! and is reached, not edited, through the one `definition` method below. You
 //! do not write it; editing the entry would let this file drift from the model.
+//!
+//! ## The audit leg
+//!
+//! Every control-plane API call of an account is a management event of CloudTrail's event
+//! history, which is a property of SERVING a call rather than of any one operation. So the
+//! generated entry is answered through the shared recording wrapper
+//! ([`management_events`]): the ROUTING TABLE it hands the router holds the same modelled
+//! operations under the same keys, each wrapped so the call it serves is recorded in the
+//! account's log where CloudTrail's `LookupEvents` reads it. Nothing model-derived changes —
+//! identity, protocol and every error renderer are the generated entry's own.
 //!
 //! ## The ACME HTTP surface
 //!
@@ -92,6 +102,7 @@ pub mod acme_jws;
 pub mod acme_role_trust;
 pub mod authorization;
 pub mod inventory_scope;
+pub mod management_events;
 mod acme_refusals;
 mod clause_values;
 mod declared_patterns;
@@ -99,8 +110,9 @@ mod enum_value_sets;
 mod inventory_refusals;
 mod stated_refusals;
 
+use service_common::audited_operation::AuditedDefinition;
 use smithy_server_runtime::{
-    http, ErasedOperation, OperationRoutingTable, Refusal, Refused, Service, Violation,
+    http, ErasedOperation, ErasedServiceDefinition, Refusal, Refused, Service, Violation,
     ViolationKind,
 };
 use std::collections::{HashMap, HashSet};
@@ -846,31 +858,36 @@ pub(crate) fn refusal_message(violations: &[Violation], stated_by: StatedBy) -> 
 /// Generic over the engine type `Eng` so this file names no concrete engine; the
 /// router builds one shared engine and hands it to `new`.
 pub struct EmulatedService<Eng: Send + Sync + 'static> {
-    entry: crate::ServiceDefinition<Eng>,
+    /// The generated [`ServiceDefinition`], routing through this service's AUDITED operations
+    /// ([`management_events`]): the same modelled operation under the same key, each wrapped so
+    /// the call it serves is recorded in the account's event history where CloudTrail's
+    /// `LookupEvents` reads it. Every request the router resolves against this service reaches
+    /// that table, so no modelled call of this service is served by a path that records
+    /// nothing. The operations whose refusals this service words in a layer of its own
+    /// ([`stated_refusals`], [`inventory_refusals`]) are rows of that same table, with the
+    /// layer wrapped around the audited operation.
+    entry: AuditedDefinition<crate::ServiceDefinition<Eng>>,
     /// Serves the ACME HTTP surface an ACME endpoint publishes — the wire its
     /// `EndpointUrl` advertises. Held on the service because
     /// [`Service::override_operation`] hands the router a BORROW of one of its own
     /// operations, and it owns the shared engine so every answer is computed from the
     /// same store the control-plane handlers write.
     acme_http: acme_http::AcmeHttpSurface<Eng>,
-    /// The modelled ACME operations the generated table already holds, each wrapped so a
-    /// request it refuses is worded by the layer that serves THAT surface
-    /// ([`stated_refusals`], [`StatedBy::Acme`]). Keyed by the routing key the protocol
-    /// resolves — the key the generated table uses — and built from the SAME shared engine, so
-    /// a wrapped operation reads the one store. Every other operation is served from the
-    /// generated table and keeps [`Service::override_refusal`].
-    stated_acme: OperationRoutingTable,
 }
 
 impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     /// Build this service from the shared engine. The engine is threaded into the
     /// generated [`ServiceDefinition`], which constructs each operation from it; the
-    /// operation's behaviour lives in that operation's own `impl Operation`.
+    /// operation's behaviour lives in that operation's own `impl Operation`. The same
+    /// engine builds the AUDITED table this service routes from ([`management_events`]),
+    /// so a recorded call and the store it changed are the one engine's.
     pub fn new(engine: Arc<Eng>) -> Self {
         Self {
             acme_http: acme_http::AcmeHttpSurface::new(Arc::clone(&engine)),
-            stated_acme: stated_refusals::stated_operations(&engine),
-            entry: crate::ServiceDefinition::new(engine),
+            entry: AuditedDefinition::new(
+                crate::ServiceDefinition::new(Arc::clone(&engine)),
+                management_events::audited_table(&engine),
+            ),
         }
     }
 }
@@ -885,9 +902,11 @@ pub fn emulated_service(
 
 impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
     fn definition(&self) -> &dyn smithy_server_runtime::ErasedServiceDefinition {
-        // The model-derived half of this service — identity, protocol, routing
-        // table, and the default error renderers — lives in the generated entry.
-        // The router reads it through this one accessor. Do not edit the entry.
+        // The model-derived half of this service — identity, protocol, and the default
+        // error renderers — lives in the generated entry; the routing table the wrapper
+        // around it answers with is that same entry's operations, served audited
+        // ([`management_events`]). The router reads both through this one accessor. Do not
+        // edit the entry.
         &self.entry
     }
 
@@ -923,19 +942,10 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         if acme_http::carries_sigv4_credential(req) && self.acme_http.claims(req) {
             return Some(&self.acme_http);
         }
-        // A request naming one of the modelled ACME operations is served by the SAME
-        // operation the generated table holds — the key is that table's own, resolved by that
-        // table's own protocol — wrapped so a request it refuses is worded by the layer that
-        // serves the ACME surface ([`stated_refusals`]). This is not a re-route: a key the model
-        // does not name, and every key naming a certificate or tag operation, resolves to
-        // `None` here exactly as it would in the generated table, so the router's routing-error
-        // path is unchanged.
-        if let Ok(key) = self.entry.protocol().routing_key(req) {
-            if let Some(stated) = self.stated_acme.get(key) {
-                return Some(stated);
-            }
-        }
-        // Everything else resolves through the generated routing table.
+        // Everything else resolves through this service's own routing table — the AUDITED one
+        // the definition above answers with, which holds every modelled operation of this
+        // service, each under the key that table's own protocol resolves and each behind the
+        // refusal-wording layer that serves its surface ([`management_events::audited_table`]).
         None
     }
 

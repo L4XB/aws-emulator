@@ -31,7 +31,12 @@
 //!    BASE64 of its value encrypted under that entity's public key, and every other field — and
 //!    the names themselves — travel exactly as the viewer sent them ([`encrypted_body`]). The
 //!    body is read in the one format `ContentTypeProfile$Format` carries,
-//!    [`URL_ENCODED`], by the crate that owns that format.
+//!    [`URL_ENCODED`], by the crate that owns that format;
+//! 5. reading the body in that format is what the whole stage rests on, so a body that is not
+//!    WELL FORMED in it ([`well_formed`]) names no field at all: such a request carries values
+//!    the edge cannot encrypt and cannot even locate, so it is not forwarded either
+//!    ([`Forwarded::Refused`]) — the fault is in the request, and the edge terminates it itself
+//!    rather than passing the fields to the origin.
 //!
 //! What this leaves the origin is the point of the mechanism: the designated field is
 //! unreadable to it, since the private half of the key pair is the client's and this emulator
@@ -133,6 +138,18 @@ pub fn applied(
         );
         return Some(Forwarded::Refused);
     }
+    // A body the mapped format cannot be READ in designates nothing the edge could encrypt: the
+    // fields and their values are what the profile's patterns are matched against, so a body that
+    // is not well formed in that format leaves the edge no field names at all and the request is
+    // not forwarded with values it could not encrypt ([`well_formed`]).
+    if !well_formed(submitted.body) {
+        ::tracing::debug!(
+            "this request's body is not well formed in the format its content type-profile \
+             mapping reads, so its designated fields cannot be encrypted and the request is not \
+             forwarded"
+        );
+        return Some(Forwarded::Refused);
+    }
     let Some(profile) = store
         .field_level_encryption_profile(&profile_id)
         .map(|stored| stored.config.clone())
@@ -151,6 +168,35 @@ pub fn applied(
         None => Some(Forwarded::Refused),
     }
 }
+
+/// Whether `body` is well formed in the one format a content type-profile mapping reads a body
+/// in ([`URL_ENCODED`]), which is what the edge has to READ it in to find the fields the
+/// profile's patterns designate.
+///
+/// `application/x-www-form-urlencoded` spells every octet it does not carry literally as a
+/// percent sign followed by TWO hexadecimal digits (the `percent-encoding` production RFC 3986
+/// section 2.1 states, which the format is built on), so a percent sign that is not followed by
+/// two hexadecimal digits is no escape at all: there is no octet it stands for, and nothing says
+/// what the field name or the value around it is. Written here rather than taken from the crate
+/// that parses the format, because every parser of it DECODES leniently — an invalid escape is
+/// carried through as the characters it is spelled with — so none of them reports whether the
+/// body was spelled in the format at all.
+fn well_formed(body: &[u8]) -> bool {
+    let mut octets = body.iter();
+    while let Some(octet) = octets.next() {
+        if *octet != PERCENT {
+            continue;
+        }
+        match (octets.next(), octets.next()) {
+            (Some(high), Some(low)) if high.is_ascii_hexdigit() && low.is_ascii_hexdigit() => {}
+            _ => return false,
+        }
+    }
+    true
+}
+
+/// The octet an escape of the body's format begins with.
+const PERCENT: u8 = b'%';
 
 /// WHICH profile one request's fields are encrypted under.
 #[derive(Debug, PartialEq, Eq)]
@@ -606,6 +652,42 @@ mod tests {
                 expected,
                 "case {stated:?}: expected {expected:?}, got {:?}",
                 media_type(stated)
+            );
+        }
+    }
+
+    #[test]
+    fn a_body_whose_escapes_are_not_escapes_is_not_well_formed() {
+        // The rows span WHERE a percent sign that is no escape sits and HOW it is spelled — in a
+        // value, in a field name, at the very end of the body, with one digit, with two
+        // characters that are not hexadecimal digits, and doubled — beside the bodies that ARE
+        // well formed under the same rule: both cases of hexadecimal digit, an escape of the
+        // percent sign itself, the separators spelled literally, a pair with no `=` at all, and
+        // the empty body.
+        let rows: [(&str, &[u8], bool); 15] = [
+            ("a body with no escape at all", b"card=4111111111111111&name=ada", true),
+            ("an escape in upper-case digits", b"card=%41%42&name=ada", true),
+            ("an escape in lower-case digits", b"card=%7e%2b&name=ada", true),
+            ("an escaped percent sign", b"card=100%25&name=ada", true),
+            ("a plus for a space", b"name=ada+lovelace", true),
+            ("a pair spelled with no value", b"card&name=ada", true),
+            ("the empty body", b"", true),
+            ("an escape whose digits are not hexadecimal", b"card=%ZZ11&name=ada", false),
+            ("an escape of one digit at the end of the body", b"card=%4", false),
+            ("a bare percent sign at the end of the body", b"card=100%", false),
+            ("an escape with one hexadecimal digit and one other", b"card=%G0&name=ada", false),
+            ("a doubled percent sign", b"card=%%41&name=ada", false),
+            ("an escape in a field NAME", b"%ZZcard=4111111111111111", false),
+            ("an escape in a field no pattern designates", b"card=4111&note=%ZZ", false),
+            ("a percent sign before a separator", b"card=%&name=ada", false),
+        ];
+        for (case, body, well_formed_body) in rows {
+            let actual = well_formed(body);
+            assert_eq!(
+                actual,
+                well_formed_body,
+                "case {case:?} ({:?}): expected well formed == {well_formed_body}, got {actual}",
+                String::from_utf8_lossy(body)
             );
         }
     }

@@ -98,11 +98,6 @@ const SIZES_SMALLEST_FIRST: [&str; 17] = [
     "24xlarge",
 ];
 
-/// The families AWS publishes as PREVIOUS generation for this service. The published
-/// catalog lists them after the current generations; restated here as the suite's own
-/// expectation rather than imported from the service.
-const PREVIOUS_GENERATION_FAMILIES: [&str; 8] = ["c4", "d2", "i2", "m3", "m4", "r3", "r4", "t2"];
-
 /// The family that serves the warm tier, which the catalog publishes apart from the
 /// hot-tier families.
 const WARM_FAMILY: &str = "ultrawarm1";
@@ -328,20 +323,6 @@ fn size_rank(instance_type: &str) -> usize {
         })
 }
 
-/// Which group of the published catalog a family belongs to: the current generations
-/// lead the order the catalog's entries are ENTERED into the table holding them, then the
-/// warm tier, then the previous generations.
-fn family_group(instance_type: &str) -> u8 {
-    let family = family(instance_type);
-    if family == WARM_FAMILY {
-        1
-    } else if PREVIOUS_GENERATION_FAMILIES.contains(&family) {
-        2
-    } else {
-        0
-    }
-}
-
 /// Which bucket of the table the CATALOG holds its entries in `instance_type` sits in: the
 /// table is as wide as the catalog it holds needs ([`map_entry_table_buckets`]) and an entry
 /// sits in the bucket its own key hashes to ([`map_entry_bucket`]) — the key being the name
@@ -442,17 +423,13 @@ async fn the_listing_is_published_in_the_catalogs_documented_order() {
         }
 
         // The order is COMPUTED from the published names rather than read off the order the
-        // catalog's entries are written in: that order — the generation grouping, by family
-        // name, each family's sizes smallest first — is a DIFFERENT sequence of the same
-        // types, so a listing in it could not have been walked out of the table.
+        // catalog's entries are written in: that order — family by family by name, each
+        // family's sizes smallest first — is a DIFFERENT sequence of the same types, so a
+        // listing in it could not have been walked out of the table.
         let entered = {
             let mut entered = reported.clone();
             entered.sort_by_key(|instance_type| {
-                (
-                    family_group(instance_type),
-                    family(instance_type).to_owned(),
-                    size_rank(instance_type),
-                )
+                (family(instance_type).to_owned(), size_rank(instance_type))
             });
             entered
         };
@@ -841,8 +818,9 @@ async fn roles_and_features_follow_the_family_and_the_engine_release() {
     // one row per published set, each naming a family of its own.
     for (family, expected) in [
         ("m6g", vec!["data", "master", "coordinator"]),
-        ("c6g", vec!["data", "master", "coordinator"]),
+        ("c6g", vec!["data", "master"]),
         ("r5", vec!["data", "master", "coordinator"]),
+        ("r6gd", vec!["data", "master"]),
         ("i3", vec!["data", "master"]),
         ("c4", vec!["data", "master"]),
         ("t3", vec!["data", "master"]),
@@ -959,7 +937,7 @@ async fn anchored_entries_are_reported_exactly() {
                 "AppLogsEnabled": true,
                 "AdvancedSecurityEnabled": true,
                 "WarmEnabled": true,
-                "InstanceRole": ["data", "master", "coordinator"],
+                "InstanceRole": ["data", "master"],
             }),
         ),
         (
@@ -983,7 +961,7 @@ async fn anchored_entries_are_reported_exactly() {
                 "AppLogsEnabled": true,
                 "AdvancedSecurityEnabled": true,
                 "WarmEnabled": true,
-                "InstanceRole": ["data", "master", "coordinator"],
+                "InstanceRole": ["data", "master"],
             }),
         ),
         (

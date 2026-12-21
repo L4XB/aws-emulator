@@ -339,17 +339,12 @@ fn expected(row: &Row) -> Value {
         (Expect::RefusedTheAssume, Built::Session(role, _session)) => json!({
             "assumed": false,
             "code": ACCESS_DENIED,
-            // How the token service words an assume it will not perform: the sentence naming the
-            // principal the call was signed as, the action it asked to perform and the resource
-            // it named — closed by the pointer at the detail of the decision that refused it,
-            // because a statement of the EXECUTION ROLE's own document spells that very assume
-            // on that very role (`exec_document`), so the caller was granted the call and the
-            // target's trust policy is what withheld it. The id that pointer hands out is minted
-            // per refused request, so the row states the placeholder it is read back through.
+            // How the token service words an assume it will not perform: the sentence naming
+            // the principal the call was signed as, the action it asked to perform and the
+            // resource it named, and nothing after it — that service states what it refused and
+            // never why, so one sentence answers every class of refused assume.
             "message": format!(
-                "User: {} is not authorized to perform: {ASSUME_ROLE_ACTION} on resource: {}\
-                 {AUTHORIZATION_DETAILS_CONSOLE}{AUTHORIZATION_ID_PLACEHOLDER}\
-                 {AUTHORIZATION_DETAILS_API}{AUTHORIZATION_ID_PLACEHOLDER}",
+                "User: {} is not authorized to perform: {ASSUME_ROLE_ACTION} on resource: {}",
                 session_arn(EXEC_ROLE, FUNCTION),
                 role_arn(role),
             ),
@@ -367,45 +362,6 @@ fn expected(row: &Row) -> Value {
             panic!("case {:?}: {expect:?} is not a row built {built:?}", row.case)
         }
     }
-}
-
-/// What a row names in place of the authorization id a refusal's pointer hands out: the id is
-/// minted per refused request, so it is no value a row can state, while the clause carrying it
-/// is.
-const AUTHORIZATION_ID_PLACEHOLDER: &str = "<authorization-id>";
-
-/// What that clause names before the authorization id, and after it — written out here rather
-/// than taken from the service under test, so the row asserts AWS's own text. The console is the
-/// one of the Region the refused call was signed for, which is this suite's own.
-const AUTHORIZATION_DETAILS_CONSOLE: &str = ". Go to https://us-east-1.console.aws.amazon.com\
-                                             /iam/home?region=us-east-1\
-                                             #/authorization-details/";
-const AUTHORIZATION_DETAILS_API: &str = " for complete details, or call the \
-                                         GetRequestAuthorizationDetails API with the following \
-                                         authorization id: ";
-
-/// `payload` with that id replaced by the placeholder.
-///
-/// The pointer names the id twice — in the console address of the detail and again after the
-/// API to read it from — and AWS names the SAME id in both, so a message naming two different
-/// ids is left as it is and fails the comparison, exactly as one naming none does.
-fn reported_with_a_placeholder_authorization_id(payload: &Value) -> Value {
-    let mut reported = payload.clone();
-    let Some(message) = reported.get("message").and_then(Value::as_str) else {
-        return reported;
-    };
-    let addressed = message
-        .split_once("#/authorization-details/")
-        .and_then(|(_, rest)| rest.split_once(' '))
-        .map(|(id, _)| id);
-    let handed_out = message.rsplit_once("authorization id: ").map(|(_, id)| id);
-    if let (Some(addressed), Some(handed_out)) = (addressed, handed_out) {
-        if !addressed.is_empty() && addressed == handed_out {
-            let placeheld = message.replace(addressed, AUTHORIZATION_ID_PLACEHOLDER);
-            reported["message"] = json!(placeheld);
-        }
-    }
-    reported
 }
 
 /// Every row: which identity a call a running function makes speaks for is decided by the
@@ -442,9 +398,8 @@ async fn an_in_function_call_is_signed_as_the_credentials_its_client_holds() {
              {signal:?} with {payload}"
         );
         let wanted = expected(row);
-        let reported = reported_with_a_placeholder_authorization_id(&payload);
         assert_eq!(
-            reported, wanted,
+            payload, wanted,
             "case {case:?}: expected the handler to report {wanted}, got {payload}"
         );
     }

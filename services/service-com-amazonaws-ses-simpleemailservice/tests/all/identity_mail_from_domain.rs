@@ -16,10 +16,9 @@
 //!   it, the identity's own domain, a parent of it and a value that is no domain
 //!   name at all are refused with HTTP 400 `InvalidParameterValue`, leaving the
 //!   stored setup as it was;
-//! * a recorded setup starts `Pending` and the clock owes its move to `Success`,
-//!   so a caller reading it straight back sees `Pending` and one reading it after
-//!   the span sees `Success` — and reporting it changes nothing a later reader
-//!   sees;
+//! * a recorded setup stays `Pending` until Amazon SES has read the MAIL FROM
+//!   domain's MX record — a record the domain's owner publishes in DNS — so every
+//!   reader sees `Pending`, and reporting it changes nothing a later reader sees;
 //! * an omitted, empty or blank `MailFromDomain` disables the custom MAIL FROM
 //!   setting for the identity;
 //! * an identity this account has not verified is refused and nothing is stored;
@@ -31,7 +30,6 @@
 
 use crate::harness::{call, element, emulator, field, map_entries, xml_text, Field};
 use service_com_amazonaws_ses_simpleemailservice::ops::BEHAVIOR_ON_M_X_FAILURE_VALUES;
-use service_com_amazonaws_ses_simpleemailservice::state::MAIL_FROM_SETUP_SPAN;
 use smithy_server_runtime::MultiServiceRouter;
 
 /// The Region the ARNs in this suite name; nothing here is Region-specific.
@@ -149,9 +147,6 @@ fn identity_arn(name: &str) -> String {
 /// What a setup reports before the clock has moved it on: the status every fresh
 /// setup starts in.
 const PENDING: &str = "Pending";
-
-/// What a setup reports once SES has read the MX record.
-const SUCCESS: &str = "Success";
 
 /// The behaviour a setup recorded without one carries, and the one an identity
 /// with no custom MAIL FROM domain reports.
@@ -438,11 +433,13 @@ async fn a_behaviour_outside_the_models_value_set_is_refused() {
 }
 
 #[tokio::test]
-async fn a_pending_setup_reaches_success_once_the_clock_owes_it() {
+async fn a_recorded_setup_waits_on_the_mx_record_and_reporting_it_writes_nothing() {
     // SES reports the setup `Pending` until it has read the MAIL FROM domain's MX
-    // record; the move is the service's own, so it is owed by the clock rather
-    // than by a caller. The span is not zero, so the caller that wrote the setup
-    // still sees `Pending`.
+    // record, and what publishes that record is the domain's owner, in a DNS zone
+    // nothing here resolves — so the status waits on the record rather than on a
+    // clock, exactly as an identity's Easy DKIM setup waits on its CNAME records,
+    // and every reader sees the state whose behaviour `BehaviorOnMXFailure`
+    // describes.
     let router = emulator();
     let identity = "pending.example.com";
     verify_domain(&router, identity).await;
@@ -450,35 +447,22 @@ async fn a_pending_setup_reaches_success_once_the_clock_owes_it() {
 
     let before = reported_for(&router, identity).await;
     assert_eq!(
-        before.1, PENDING,
-        "case straight after the call: expected {PENDING}, got {before:?}"
-    );
-    // Reporting is not what moves it: a second read before the span is up says
-    // the same thing.
-    let again = reported_for(&router, identity).await;
-    assert_eq!(
-        again, before,
-        "case read twice before the span: expected {before:?}, got {again:?}"
-    );
-
-    tokio::time::sleep(MAIL_FROM_SETUP_SPAN + std::time::Duration::from_millis(250)).await;
-    let after = reported_for(&router, identity).await;
-    assert_eq!(
-        after,
+        before,
         (
             "mail.pending.example.com".to_string(),
-            SUCCESS.to_string(),
+            PENDING.to_string(),
             USE_DEFAULT_VALUE.to_string()
         ),
-        "case past the span: expected {SUCCESS}, got {after:?}"
+        "case straight after the call: expected {PENDING}, got {before:?}"
     );
-    // And a settled setup stays settled, so a later reader sees what the one
-    // before it saw.
-    let settled = reported_for(&router, identity).await;
-    assert_eq!(
-        settled, after,
-        "case read twice past the span: expected {after:?}, got {settled:?}"
-    );
+    // Reporting is not what moves it: every later read says the same thing.
+    for read in 1..=3 {
+        let again = reported_for(&router, identity).await;
+        assert_eq!(
+            again, before,
+            "case read {read} times over: expected {before:?}, got {again:?}"
+        );
+    }
 
     // Naming the SAME domain again changes only the behaviour, so the status the
     // setup has reached stands; naming a DIFFERENT domain is a new setup, which
@@ -495,10 +479,10 @@ async fn a_pending_setup_reaches_success_once_the_clock_owes_it() {
         same,
         (
             "mail.pending.example.com".to_string(),
-            SUCCESS.to_string(),
+            PENDING.to_string(),
             "RejectMessage".to_string()
         ),
-        "case the same domain again: expected the reached status to stand, got {same:?}"
+        "case the same domain again: expected only the behaviour to change, got {same:?}"
     );
     set_mail_from_ok(&router, identity, Some("bounce.pending.example.com"), None).await;
     let replaced = reported_for(&router, identity).await;

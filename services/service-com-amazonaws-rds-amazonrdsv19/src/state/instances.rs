@@ -1018,12 +1018,20 @@ impl DbInstanceRecord {
     /// ([`super::vpc_instance_names`], which reads this very projection).
     ///
     /// An instance whose engine this emulator SERVES publishes the host its own listener
-    /// is bound to instead: that is the address a client connects to, and a name this
-    /// machine does not resolve would be no endpoint at all.
+    /// is bound to instead — that is the address a client outside the VPC connects to, and a
+    /// name nothing on that client's machine resolves would be no endpoint at all — EXCEPT one
+    /// reached only from INSIDE its own VPC ([`Self::publishes_its_endpoint_name`]), where the
+    /// name IS answered, with the address the instance holds there.
     pub fn endpoint_address(&self) -> String {
-        if let Some(served) = &self.served_endpoint {
-            return served.host.clone();
+        match &self.served_endpoint {
+            Some(served) if !self.publishes_its_endpoint_name() => served.host.clone(),
+            _ => self.endpoint_name(),
         }
+    }
+
+    /// The DNS name Amazon RDS gives this instance's endpoint:
+    /// `<identifier>.<minted host>.<region>.<domain>`, whatever this emulator serves for it.
+    pub fn endpoint_name(&self) -> String {
         format!(
             "{}.{}.{}.{}",
             self.identifier,
@@ -1031,6 +1039,37 @@ impl DbInstanceRecord {
             self.region,
             endpoint_domain(&self.engine)
         )
+    }
+
+    /// Whether this instance publishes the NAME of its endpoint ([`Self::endpoint_name`]) even
+    /// though this emulator answers a data plane for it.
+    ///
+    /// `PubliclyAccessible` is what decides it. An instance created with it false is reached only
+    /// from inside the VPC its DB subnet group sits in — "the DNS endpoint resolves to the public
+    /// IP address from outside of the DB instance's virtual private cloud" is what the TRUE value
+    /// asks for — and INSIDE that VPC the name is answered, with the private address the instance
+    /// holds on the interface Amazon EC2 created for it in one of that group's subnets
+    /// ([`super::vpc_instance_names`], [`super::instance_interfaces`]). So the name leads a client
+    /// of that network to this instance, which is what an endpoint member has to do, and the
+    /// address the core bound its listeners on — the loopback interface, which lies in no subnet
+    /// of the group — would lead one nowhere near it.
+    ///
+    /// An instance holding no such interface publishes the served address all the same: there is
+    /// no address inside any VPC for its name to be answered with, so the name would lead a client
+    /// nowhere. And a PUBLICLY accessible instance publishes it too, because such an instance is
+    /// reached from OUTSIDE the VPC, where this emulator answers no name of its own
+    /// (`vendor/server/src/listeners.rs`) and the address its plane is answered at is the only
+    /// value a client there can open a session on.
+    pub fn publishes_its_endpoint_name(&self) -> bool {
+        !self.publicly_accessible && self.private_vpc_address().is_some()
+    }
+
+    /// The address this instance holds inside the VPC its DB subnet group sits in, for an
+    /// instance Amazon EC2 placed an interface for and reported an IPv4 address on.
+    pub fn private_vpc_address(&self) -> Option<::std::net::Ipv4Addr> {
+        self.vpc_interface
+            .as_ref()
+            .and_then(|placed| placed.private_address.parse::<::std::net::Ipv4Addr>().ok())
     }
 
     /// The port the instance's database engine listens on: the port of the address this

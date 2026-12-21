@@ -506,15 +506,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         store.apply_due_transitions(now);
         let table = store.active_table(&region, &name, now).map_err(lift)?;
         // The one rule about the paths this scan names that the table settles: a key
-        // attribute is declared as a scalar, so a path that reaches inside one addresses
-        // no location this table can hold ([`crate::state::check_scalar_key_paths`]).
-        // Asked of the projection and of the filter, the two members this scan addresses
-        // document paths through, before anything else is decided about them.
-        crate::state::check_scalar_key_paths(table, selection.projected_paths()).map_err(lift)?;
+        // attribute of the key schema the scan ADDRESSES — the table's own, and the index's
+        // when the request names one — is declared as a scalar, so a path that reaches inside
+        // one addresses no location the scan can report
+        // ([`crate::state::check_scalar_addressed_key_paths`]). Asked of the projection and
+        // of the filter, the two members this scan addresses document paths through.
+        crate::state::check_scalar_addressed_key_paths(
+            table,
+            input.index_name.as_deref(),
+            selection.projected_paths(),
+        )
+        .map_err(lift)?;
         // The FILTER's paths are held to the key schema this scan ADDRESSES — the table's
         // own, and the index's when the request names one — because a filter is decided over
-        // the entries the scan walks ([`crate::state::check_scalar_filter_key_paths`]).
-        crate::state::check_scalar_filter_key_paths(
+        // the entries the scan walks
+        // ([`crate::state::check_scalar_addressed_key_paths`]).
+        crate::state::check_scalar_addressed_key_paths(
             table,
             input.index_name.as_deref(),
             filter.document_paths(),

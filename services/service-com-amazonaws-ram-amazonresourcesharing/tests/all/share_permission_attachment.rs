@@ -1791,33 +1791,71 @@ async fn a_removal_is_refused_while_the_share_shares_resources_the_permission_go
     }
 
     // The sentence itself, not the helper that renders it: AWS refuses the removal of
-    // the permission a share's resources of a type are being governed by with this
-    // wording, its variable parts taken from the request and the share's state.
-    let case = "the wording of the last-permission refusal";
-    let subnet_default = managed("AWSRAMDefaultPermissionSubnet");
-    let share_arn = share_with(
-        &router,
-        case,
-        &json!({"name": "refusal-wording-share", "resourceArns": [LOCAL_RESOURCE]}),
-    )
-    .await;
-    let (status, refused) = remove(
-        &router,
-        &json!({"resourceShareArn": share_arn, "permissionArn": subnet_default}),
-    )
-    .await;
-    assert_eq!(
-        status, 400,
-        "case {case:?}: expected HTTP 400, got {status} with {refused:?}"
-    );
-    assert_eq!(
-        error_message(&refused),
-        format!(
-            "The permission {subnet_default} cannot be disassociated because it is the last \
-             permission being used by resources of type ec2:Subnet in the share."
+    // the permission a share's resources of a type are being governed by with one fixed
+    // wording, which names that permission as the share's DEFAULT permission for the
+    // type and takes its variable parts from the request and the share's state. The rows
+    // differ along HOW the share came to be governed by the permission removed — derived
+    // from the type it shares, an AWS managed one put in place of that default, and a
+    // customer managed one — and along the resource type the refusal names.
+    let wording_rows = [
+        (
+            "the derived default of a shared type",
+            "wording-derived-default",
+            vec![LOCAL_RESOURCE],
+            Vec::new(),
+            managed("AWSRAMDefaultPermissionSubnet"),
+            "ec2:Subnet",
         ),
-        "case {case:?}: unexpected refusal wording, got {refused:?}"
-    );
+        (
+            "an AWS managed permission put in place of the shared type's default",
+            "wording-managed-replacement",
+            vec![GLUE_DATABASE],
+            vec![managed("AWSRAMPermissionGlueDatabaseReadWrite")],
+            managed("AWSRAMPermissionGlueDatabaseReadWrite"),
+            "glue:Database",
+        ),
+        (
+            "a customer managed permission governing the shared type",
+            "wording-customer-managed",
+            vec![COMPONENT],
+            vec![component_reader.clone()],
+            component_reader.clone(),
+            COMPONENT_TYPE,
+        ),
+    ];
+    for (case, name, resource_arns, attached, removed, resource_type) in wording_rows {
+        let share_arn = share_with(
+            &router,
+            case,
+            &json!({"name": name, "resourceArns": resource_arns}),
+        )
+        .await;
+        for permission_arn in &attached {
+            attach_served(&router, case, &share_arn, permission_arn, Some(true)).await;
+        }
+        let (status, refused) = remove(
+            &router,
+            &json!({"resourceShareArn": share_arn, "permissionArn": removed}),
+        )
+        .await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected HTTP 400, got {status} with {refused:?}"
+        );
+        assert_eq!(
+            error_code(&refused),
+            "InvalidParameterException",
+            "case {case:?}: expected InvalidParameterException, got {refused:?}"
+        );
+        assert_eq!(
+            error_message(&refused),
+            format!(
+                "The default permission {removed} cannot be disassociated because it is the \
+                 last permission being used by resources of type {resource_type} in the share."
+            ),
+            "case {case:?}: unexpected refusal wording, got {refused:?}"
+        );
+    }
 }
 
 #[tokio::test]

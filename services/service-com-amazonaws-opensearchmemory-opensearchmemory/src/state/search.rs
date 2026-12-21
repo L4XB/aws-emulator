@@ -9,10 +9,13 @@
 //! modelled refusal it earns, [`parse_sort`] does the same for `sort`, and [`Query::score`]
 //! answers what the clause tree scores one stored chunk at.
 //!
-//! Nothing here reads anything but the records the store already holds. A search ranks
+//! Nothing here reads anything but the records the store already holds. BOTH searches of
+//! this service run here, over the same clause tree: they differ only in the records they
+//! rank and in the names those records' fields go by ([`Plane`]). A search of events ranks
 //! CHUNKS — "each result is the matching chunk of an event, not the whole event" — so
 //! [`event_chunks`] cuts a stored event into the units the doc names: one per conversation
-//! turn, and one for a payload that is a single document.
+//! turn, and one for a payload that is a single document. A search of memories ranks whole
+//! memories, one [`memory_doc`] each.
 //!
 //! Every bound a query is held to comes from the model's own text, and each is stated as a
 //! constant below, so a query past one is refused with the `reason` the model declares for
@@ -35,6 +38,7 @@ use crate::ops::types::{
     SystemMetadata, UnifiedConversationalSource, ValidationException,
 };
 
+use super::memories::StoredMemory;
 use super::{epoch_millis_of, invalid_field, StoredEvent};
 
 /// The query types this service accepts, in the order `SearchQuery`'s doc lists them:
@@ -108,16 +112,82 @@ pub const MAX_RESULT_WINDOW: usize = 10_000;
 /// nor a stored payload can drive unbounded recursion.
 const MAX_NESTING: usize = 32;
 
-/// The field a query clause names, resolved against the fields a search of events can see.
+/// Which records a query runs over, and so what the fields of one are called.
+///
+/// `SearchQuery`'s own doc names a different text field per plane: "In `SearchMemories`,
+/// query memory text as `memory_text` and embeddings as `memory_vector`. In
+/// `SearchEvents`, use `text` and `vector`."
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Plane {
+    /// A search of a space's events, which ranks the chunks of each one.
+    Events,
+    /// A search of a space's memories, which ranks whole memories.
+    Memories,
+}
+
+impl Plane {
+    /// What this plane's free-text field is called.
+    fn text_field(self) -> &'static str {
+        match self {
+            Self::Events => "text",
+            Self::Memories => "memory_text",
+        }
+    }
+
+    /// What this plane's embedding field is called.
+    fn vector_field(self) -> &'static str {
+        match self {
+            Self::Events => "vector",
+            Self::Memories => "memory_vector",
+        }
+    }
+
+    /// What this plane's identity field is called where a clause may NAME it, if it has
+    /// one: `SearchEvents`'s `query` doc says "To search only the content of particular
+    /// events, filter on `event_ids`", and `SearchMemories` names no such field — its
+    /// `ids` query reads the memory's own ID.
+    fn id_field(self) -> Option<&'static str> {
+        match self {
+            Self::Events => Some("event_ids"),
+            Self::Memories => None,
+        }
+    }
+
+    /// What this plane's records are called, for the sentence an unknown field earns.
+    fn records(self) -> &'static str {
+        match self {
+            Self::Events => "events",
+            Self::Memories => "memories",
+        }
+    }
+
+    /// How a request narrows this plane's search outside the query, for the sentence a
+    /// field that cannot be filtered on earns. `SearchEvents` takes both: "Use the
+    /// top-level `actorId` and `sessionIds`"; `SearchMemories` takes only the actor, and
+    /// "Searching memories doesn't filter by session".
+    fn narrowing(self) -> &'static str {
+        match self {
+            Self::Events => {
+                "Use the top-level actorId and sessionIds to filter by actor and session."
+            }
+            Self::Memories => {
+                "Use the top-level actorId to filter by actor. Searching memories doesn't \
+                 filter by session."
+            }
+        }
+    }
+}
+
+/// The field a query clause names, resolved against the fields a search can see.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Field {
-    /// `text`: the chunk's own text. `SearchQuery`'s doc, "In `SearchEvents`, use `text`
-    /// and `vector`."
+    /// The record's own text: `text` on events, `memory_text` on memories.
     Text,
-    /// `vector`: the chunk's embedding.
+    /// The record's embedding: `vector` on events, `memory_vector` on memories.
     Vector,
-    /// `event_ids`: the ID of the event the chunk came from.
-    EventIds,
+    /// The ID of the record a result came from: the event ID of a chunk, the memory ID of
+    /// a memory.
+    Ids,
     /// `system_metadata.created_at`.
     CreatedAt,
     /// `system_metadata.updated_at`.
@@ -146,13 +216,13 @@ pub struct Query {
 }
 
 impl Query {
-    /// What this query scores `chunk` at, or `None` when the chunk does not match.
+    /// What this query scores `doc` at, or `None` when the record does not match.
     ///
-    /// A higher score is more relevant, which is all `EventSearchSummary.score`'s own doc
-    /// claims of it: "Scores aren't normalized to a fixed range and can be greater than 1,
-    /// so use them only to order results."
-    pub fn score(&self, chunk: &EventChunk) -> Option<f64> {
-        score_clause(&self.root, chunk)
+    /// A higher score is more relevant, which is all the `score` members' own docs claim of
+    /// it: "Scores aren't normalized to a fixed range and can be greater than 1, so use them
+    /// only to order results."
+    pub fn score(&self, doc: &SearchDoc) -> Option<f64> {
+        score_clause(&self.root, doc)
     }
 }
 
@@ -264,20 +334,25 @@ pub struct SortKey {
     pub descending: bool,
 }
 
-/// A searchable chunk of a stored event: the unit a search ranks and reports.
+/// A searchable record of this service: the unit a search ranks, projected from the record
+/// the store holds — one chunk of a stored event, or one stored memory.
 #[derive(Debug, Clone)]
-pub struct EventChunk {
-    pub event_id: String,
+pub struct SearchDoc {
+    /// The ID of the record this one came from: the `eventId` of a chunk, the `memoryId`
+    /// of a memory.
+    pub id: String,
     pub actor_id: String,
     pub session_id: String,
-    /// When the chunk came into being. `EventSearchSummary.systemMetadata`'s doc: "Event
-    /// chunks are never modified, so `updatedAt` always equals `createdAt`" — so the one
-    /// instant the event record carries is both.
     pub created_at_millis: i64,
-    /// The event's position in its space's creation order, which orders two chunks that
+    /// When the record was last written. `EventSearchSummary.systemMetadata`'s doc: "Event
+    /// chunks are never modified, so `updatedAt` always equals `createdAt`", while a memory
+    /// carries its own instant, which `UpdateMemory` moves.
+    pub updated_at_millis: i64,
+    /// The record's position in its space's creation order, which orders two docs that
     /// compare equal on every sort key.
     pub seq: u64,
-    /// Where this chunk falls in its event.
+    /// Where this doc falls in the record it came from: the chunk's position in its event,
+    /// and `0` for a memory, which is one doc.
     pub index: usize,
     pub text: String,
     /// `text`, analysed: lowercase alphanumeric terms, in order.
@@ -285,17 +360,17 @@ pub struct EventChunk {
     pub metadata: BTreeMap<String, String>,
 }
 
-impl EventChunk {
-    /// The `EventSearchSummary` this chunk renders at `score`.
-    pub fn summary(&self, score: f64) -> EventSearchSummary {
+impl SearchDoc {
+    /// The `EventSearchSummary` this chunk of an event renders at `score`.
+    pub fn event_summary(&self, score: f64) -> EventSearchSummary {
         EventSearchSummary {
-            event_id: self.event_id.clone(),
+            event_id: self.id.clone(),
             score: Some(score),
             system_metadata: Some(SystemMetadata {
                 actor_id: Some(self.actor_id.clone()),
                 session_id: Some(self.session_id.clone()),
                 created_at: Some(DateTime::from_millis(self.created_at_millis)),
-                updated_at: Some(DateTime::from_millis(self.created_at_millis)),
+                updated_at: Some(DateTime::from_millis(self.updated_at_millis)),
             }),
             metadata: Some(
                 self.metadata
@@ -307,11 +382,11 @@ impl EventChunk {
         }
     }
 
-    /// Roughly how many bytes this chunk occupies in a response, which is what
+    /// Roughly how many bytes this doc occupies in a response, which is what
     /// [`MAX_RESULT_BYTES`] bounds a page by.
     pub fn response_bytes(&self) -> usize {
         self.text.len()
-            + self.event_id.len()
+            + self.id.len()
             + self.actor_id.len()
             + self.session_id.len()
             + self
@@ -321,28 +396,32 @@ impl EventChunk {
                 .sum::<usize>()
     }
 
-    /// The text of a field of this chunk, when it has one.
+    /// The text of a field of this doc, when it has one.
     fn text_of(&self, field: &Field) -> Option<&str> {
         match field {
             Field::Text | Field::Vector => Some(self.text.as_str()),
-            Field::EventIds => Some(self.event_id.as_str()),
+            Field::Ids => Some(self.id.as_str()),
             Field::Metadata(key) => self.metadata.get(key).map(String::as_str),
             Field::CreatedAt | Field::UpdatedAt => None,
         }
     }
 
-    /// The analysed terms of a field of this chunk.
+    /// The analysed terms of a field of this doc.
     fn tokens_of(&self, field: &Field) -> Option<Vec<String>> {
         match field {
             Field::Text | Field::Vector => Some(self.tokens.clone()),
-            Field::EventIds | Field::Metadata(_) => self.text_of(field).map(tokenize),
+            Field::Ids | Field::Metadata(_) => self.text_of(field).map(tokenize),
             Field::CreatedAt | Field::UpdatedAt => None,
         }
     }
 
-    /// The instant a time field of this chunk carries.
+    /// The instant a time field of this doc carries.
     fn time_of(&self, field: &Field) -> Option<i64> {
-        field.is_time().then_some(self.created_at_millis)
+        match field {
+            Field::CreatedAt => Some(self.created_at_millis),
+            Field::UpdatedAt => Some(self.updated_at_millis),
+            _ => None,
+        }
     }
 }
 
@@ -352,7 +431,7 @@ impl EventChunk {
 /// documents submitted as a blob", and "each result is the matching chunk of an event, not
 /// the whole event" — so a conversation is cut one turn per chunk, and a payload the
 /// service stores as one document is one chunk.
-pub fn event_chunks(event: &StoredEvent) -> Vec<EventChunk> {
+pub fn event_chunks(event: &StoredEvent) -> Vec<SearchDoc> {
     let texts: Vec<String> = match &event.payload {
         EventPayload::Conversational(ConversationalPayload::Unified(unified)) => {
             match &unified.source {
@@ -375,11 +454,12 @@ pub fn event_chunks(event: &StoredEvent) -> Vec<EventChunk> {
     texts
         .into_iter()
         .enumerate()
-        .map(|(index, text)| EventChunk {
-            event_id: event.event_id.clone(),
+        .map(|(index, text)| SearchDoc {
+            id: event.event_id.clone(),
             actor_id: event.actor_id.clone(),
             session_id: event.session_id.clone(),
             created_at_millis: event.event_timestamp_millis,
+            updated_at_millis: event.event_timestamp_millis,
             seq: event.seq,
             index,
             tokens: tokenize(&text),
@@ -389,27 +469,51 @@ pub fn event_chunks(event: &StoredEvent) -> Vec<EventChunk> {
         .collect()
 }
 
-/// One scored chunk of a search.
+/// The one searchable doc a stored memory renders.
+///
+/// A memory is stored, and reported, as one record — `SearchMemories` "returns one ranked
+/// list of memories" rather than parts of them — so it is one doc, whose text is the memory
+/// content a query reads as `memory_text`.
+pub fn memory_doc(memory: &StoredMemory) -> SearchDoc {
+    SearchDoc {
+        id: memory.memory_id.clone(),
+        actor_id: memory.actor_id.clone(),
+        session_id: memory.session_id.clone(),
+        created_at_millis: memory.created_at_millis,
+        updated_at_millis: memory.updated_at_millis,
+        seq: memory.seq,
+        index: 0,
+        tokens: tokenize(&memory.content),
+        text: memory.content.clone(),
+        metadata: memory.metadata.clone(),
+    }
+}
+
+/// One scored doc of a search.
 #[derive(Debug, Clone)]
 pub struct Hit {
-    pub chunk: EventChunk,
+    pub doc: SearchDoc,
     pub score: f64,
 }
 
 /// Order `hits` as `sort` asks, most relevant first when it asks for nothing.
 ///
-/// Two hits that compare equal on every requested key are ordered by the event's creation
-/// order and then by the chunk's position in it, so one search answers the same order every
+/// Two hits that compare equal on every requested key are ordered by the record's creation
+/// order and then by the doc's position in it, so one search answers the same order every
 /// time it runs.
 pub fn rank(hits: &mut [Hit], sort: &[SortKey]) {
     hits.sort_by(|left, right| {
         for key in sort {
             let ordering = match key.field {
                 SortField::Score => left.score.total_cmp(&right.score),
-                SortField::CreatedAt | SortField::UpdatedAt => left
-                    .chunk
+                SortField::CreatedAt => left
+                    .doc
                     .created_at_millis
-                    .cmp(&right.chunk.created_at_millis),
+                    .cmp(&right.doc.created_at_millis),
+                SortField::UpdatedAt => left
+                    .doc
+                    .updated_at_millis
+                    .cmp(&right.doc.updated_at_millis),
             };
             let ordering = if key.descending {
                 ordering.reverse()
@@ -420,7 +524,7 @@ pub fn rank(hits: &mut [Hit], sort: &[SortKey]) {
                 return ordering;
             }
         }
-        (left.chunk.seq, left.chunk.index).cmp(&(right.chunk.seq, right.chunk.index))
+        (left.doc.seq, left.doc.index).cmp(&(right.doc.seq, right.doc.index))
     });
 }
 
@@ -500,11 +604,11 @@ fn malformed(message: impl Into<String>) -> ValidationException {
 }
 
 /// The refusal for a field a search can see but cannot filter on.
-fn non_filterable(field: &str) -> ValidationException {
+fn non_filterable(field: &str, plane: Plane) -> ValidationException {
     refuse_query(
         format!(
-            "The field {field} can't be used in a query. Use the top-level actorId and \
-             sessionIds to filter by actor and session."
+            "The field {field} can't be used in a query. {}",
+            plane.narrowing()
         ),
         "nonFilterableField",
     )
@@ -520,6 +624,9 @@ struct Parse {
     clauses: usize,
     neural_texts: BTreeSet<String>,
     now_millis: i64,
+    /// Which records this query will run over, which is what every field name in it is
+    /// resolved against.
+    plane: Plane,
 }
 
 /// Refuse a `query` and `sort` larger together than [`MAX_QUERY_BODY_BYTES`].
@@ -577,11 +684,16 @@ fn document_bytes(value: &Document, depth: usize) -> usize {
 ///
 /// `now` is what the date math a `range` or a decay function may carry ("such as `now-30d`")
 /// is resolved against, once, so every clause of one request reads the same instant.
-pub fn parse_query(query: &Document, now: SystemTime) -> Result<Query, ValidationException> {
+pub fn parse_query(
+    query: &Document,
+    now: SystemTime,
+    plane: Plane,
+) -> Result<Query, ValidationException> {
     let mut parse = Parse {
         clauses: 0,
         neural_texts: BTreeSet::new(),
         now_millis: epoch_millis_of(now),
+        plane,
     };
     let root = parse_clause(query, 0, &mut parse)?;
     Ok(Query { root })
@@ -620,10 +732,10 @@ fn parse_clause(
         "match" => parse_text(body, "match", false, parse),
         "match_phrase" => parse_text(body, "match_phrase", true, parse),
         "neural" => parse_neural(body, parse),
-        "term" => parse_term(body),
-        "terms" => parse_terms(body),
-        "ids" => parse_ids(body),
-        "exists" => parse_exists(body),
+        "term" => parse_term(body, parse),
+        "terms" => parse_terms(body, parse),
+        "ids" => parse_ids(body, parse),
+        "exists" => parse_exists(body, parse),
         "range" => parse_range(body, parse),
         "bool" => parse_bool(body, bool_depth + 1, parse),
         "constant_score" => parse_constant_score(body, bool_depth, parse),
@@ -640,25 +752,41 @@ fn parse_clause(
     }
 }
 
-/// The field a clause names, resolved to what a search of events can see.
-fn parse_field(name: &str) -> Result<Field, ValidationException> {
+/// The field a clause names, resolved to what a search of this plane's records can see.
+fn parse_field(name: &str, plane: Plane) -> Result<Field, ValidationException> {
+    if name == plane.text_field() {
+        return Ok(Field::Text);
+    }
+    if name == plane.vector_field() {
+        return Ok(Field::Vector);
+    }
+    if plane.id_field() == Some(name) {
+        return Ok(Field::Ids);
+    }
     match name {
-        "text" => Ok(Field::Text),
-        "vector" => Ok(Field::Vector),
-        "event_ids" => Ok(Field::EventIds),
         "system_metadata.created_at" => Ok(Field::CreatedAt),
         "system_metadata.updated_at" => Ok(Field::UpdatedAt),
-        "system_metadata.actor_id" | "system_metadata.session_id" => Err(non_filterable(name)),
+        "system_metadata.actor_id" | "system_metadata.session_id" => {
+            Err(non_filterable(name, plane))
+        }
         other => match other.strip_prefix("metadata.") {
             Some(key) if !key.is_empty() => Ok(Field::Metadata(key.to_string())),
-            _ => Err(refuse_query(
-                format!(
-                    "The field {other} doesn't exist. A search of events reads text, vector, \
-                     event_ids, system_metadata.created_at, system_metadata.updated_at and \
-                     metadata.<key>."
-                ),
-                "unknownField",
-            )),
+            _ => {
+                let mut readable = format!("{}, {}", plane.text_field(), plane.vector_field());
+                if let Some(ids) = plane.id_field() {
+                    readable.push_str(", ");
+                    readable.push_str(ids);
+                }
+                Err(refuse_query(
+                    format!(
+                        "The field {other} doesn't exist. A search of {} reads {readable}, \
+                         system_metadata.created_at, system_metadata.updated_at and \
+                         metadata.<key>.",
+                        plane.records()
+                    ),
+                    "unknownField",
+                ))
+            }
         },
     }
 }
@@ -768,10 +896,10 @@ fn parse_text(
     body: &Document,
     query_type: &str,
     phrase: bool,
-    _parse: &mut Parse,
+    parse: &Parse,
 ) -> Result<Clause, ValidationException> {
     let (name, value) = single_field(body, query_type)?;
-    let field = parse_field(name)?;
+    let field = parse_field(name, parse.plane)?;
     require_field(&field, field.is_text(), name, query_type)?;
     let (text, boost) = match value {
         Document::String(text) => (text.clone(), 1.0),
@@ -805,7 +933,7 @@ fn parse_text(
 /// it carries.
 fn parse_neural(body: &Document, parse: &mut Parse) -> Result<Clause, ValidationException> {
     let (name, value) = single_field(body, "neural")?;
-    let field = parse_field(name)?;
+    let field = parse_field(name, parse.plane)?;
     require_field(&field, field.is_text(), name, "neural")?;
     let Document::Object(members) = value else {
         return Err(malformed(
@@ -840,9 +968,9 @@ fn parse_neural(body: &Document, parse: &mut Parse) -> Result<Clause, Validation
 }
 
 /// `term`.
-fn parse_term(body: &Document) -> Result<Clause, ValidationException> {
+fn parse_term(body: &Document, parse: &Parse) -> Result<Clause, ValidationException> {
     let (name, value) = single_field(body, "term")?;
-    let field = parse_field(name)?;
+    let field = parse_field(name, parse.plane)?;
     let (text, boost) = match value {
         Document::Object(members) => {
             let Some(carried) = members.get("value").and_then(scalar_text) else {
@@ -869,9 +997,9 @@ fn parse_term(body: &Document) -> Result<Clause, ValidationException> {
 }
 
 /// `terms`.
-fn parse_terms(body: &Document) -> Result<Clause, ValidationException> {
+fn parse_terms(body: &Document, parse: &Parse) -> Result<Clause, ValidationException> {
     let (name, value) = single_field(body, "terms")?;
-    let field = parse_field(name)?;
+    let field = parse_field(name, parse.plane)?;
     let Document::Array(items) = value else {
         return Err(malformed("A terms query's values must be a JSON array."));
     };
@@ -879,7 +1007,7 @@ fn parse_terms(body: &Document) -> Result<Clause, ValidationException> {
         Document::Object(members) => boost_of(members)?,
         _ => 1.0,
     };
-    let values = collect_values(items, &field, "terms")?;
+    let values = collect_values(items, &field, "terms", parse.plane)?;
     Ok(Clause::Keyword {
         field,
         values,
@@ -887,17 +1015,17 @@ fn parse_terms(body: &Document) -> Result<Clause, ValidationException> {
     })
 }
 
-/// `ids`, which names no field of its own: it reads the ID of the event a chunk came from.
-fn parse_ids(body: &Document) -> Result<Clause, ValidationException> {
+/// `ids`, which names no field of its own: it reads the ID of the record a doc came from.
+fn parse_ids(body: &Document, parse: &Parse) -> Result<Clause, ValidationException> {
     let Document::Object(members) = body else {
         return Err(malformed("An ids query's body must be a JSON object."));
     };
     let Some(Document::Array(items)) = members.get("values") else {
         return Err(malformed("An ids query carries its IDs as values."));
     };
-    let values = collect_values(items, &Field::EventIds, "ids")?;
+    let values = collect_values(items, &Field::Ids, "ids", parse.plane)?;
     Ok(Clause::Keyword {
-        field: Field::EventIds,
+        field: Field::Ids,
         values,
         boost: boost_of(members)?,
     })
@@ -908,6 +1036,7 @@ fn collect_values(
     items: &[Document],
     field: &Field,
     query_type: &str,
+    plane: Plane,
 ) -> Result<Vec<String>, ValidationException> {
     if items.len() > MAX_TERMS_VALUES {
         return Err(refuse_query(
@@ -919,7 +1048,10 @@ fn collect_values(
             "queryBodyTooLarge",
         ));
     }
-    if *field == Field::EventIds && items.len() > MAX_EVENT_ID_TERMS {
+    // The tighter bound is `SearchEvents`'s own: "A `terms` clause on `event_ids` can list
+    // up to 10 event IDs." Nothing bounds a search of memories by ID that way, so only the
+    // general values bound above applies there.
+    if plane == Plane::Events && *field == Field::Ids && items.len() > MAX_EVENT_ID_TERMS {
         return Err(refuse_query(
             format!(
                 "A {query_type} query on event_ids lists at most {MAX_EVENT_ID_TERMS} event \
@@ -942,7 +1074,7 @@ fn collect_values(
 }
 
 /// `exists`.
-fn parse_exists(body: &Document) -> Result<Clause, ValidationException> {
+fn parse_exists(body: &Document, parse: &Parse) -> Result<Clause, ValidationException> {
     let Document::Object(members) = body else {
         return Err(malformed("An exists query's body must be a JSON object."));
     };
@@ -950,7 +1082,7 @@ fn parse_exists(body: &Document) -> Result<Clause, ValidationException> {
         return Err(malformed("An exists query names its field as field."));
     };
     Ok(Clause::Exists {
-        field: parse_field(name)?,
+        field: parse_field(name, parse.plane)?,
     })
 }
 
@@ -958,7 +1090,7 @@ fn parse_exists(body: &Document) -> Result<Clause, ValidationException> {
 /// `system_metadata.updated_at` only".
 fn parse_range(body: &Document, parse: &Parse) -> Result<Clause, ValidationException> {
     let (name, value) = single_field(body, "range")?;
-    let field = parse_field(name)?;
+    let field = parse_field(name, parse.plane)?;
     require_field(&field, field.is_time(), name, "range")?;
     let Document::Object(members) = value else {
         return Err(malformed("A range query's bounds must be a JSON object."));
@@ -1209,7 +1341,7 @@ fn parse_decay_body(
     weight: f64,
 ) -> Result<Decay, ValidationException> {
     let (name, parameters) = single_field(body, "decay")?;
-    let field = parse_field(name)?;
+    let field = parse_field(name, parse.plane)?;
     require_field(&field, field.is_time(), name, "decay")?;
     let Document::Object(members) = parameters else {
         return Err(malformed(
@@ -1472,8 +1604,11 @@ fn parse_sort_field(name: &str) -> Result<SortField, ValidationException> {
 // Paging
 // ---------------------------------------------------------------------------
 
-/// The search a cursor is issued FOR: a token minted for one space, actor, session filter,
+/// The search a cursor is issued FOR: a token minted for one space, actor, narrowing,
 /// query and sort names a position in THAT ranking and in no other.
+///
+/// `narrowing` is what the request filtered the records by outside the query: the sessions
+/// a search of events names, the strategies a search of memories selects.
 ///
 /// The parts are length-delimited and then digested, so the token the position goes into
 /// stays well inside `PaginationToken`'s modelled `length {min: 1, max: 2048}` however long
@@ -1481,15 +1616,15 @@ fn parse_sort_field(name: &str) -> Result<SortField, ValidationException> {
 pub fn search_scope(
     space_id: &str,
     actor_id: &str,
-    session_ids: Option<&[String]>,
+    narrowing: &[String],
     query: &Document,
     sort: Option<&Document>,
 ) -> String {
     let mut scope = String::new();
     push_part(&mut scope, space_id);
     push_part(&mut scope, actor_id);
-    for session_id in session_ids.unwrap_or_default() {
-        push_part(&mut scope, session_id);
+    for part in narrowing {
+        push_part(&mut scope, part);
     }
     let mut rendered = String::new();
     super::canonical_document(query, 0, &mut rendered);
@@ -1535,8 +1670,8 @@ pub fn decode_offset_token(scope: &str, token: &str) -> Option<usize> {
 // Scoring
 // ---------------------------------------------------------------------------
 
-/// What one clause scores a chunk at, or `None` when the chunk does not match it.
-fn score_clause(clause: &Clause, chunk: &EventChunk) -> Option<f64> {
+/// What one clause scores a doc at, or `None` when the doc does not match it.
+fn score_clause(clause: &Clause, doc: &SearchDoc) -> Option<f64> {
     match clause {
         Clause::All { boost } => Some(*boost),
         Clause::Text {
@@ -1544,28 +1679,26 @@ fn score_clause(clause: &Clause, chunk: &EventChunk) -> Option<f64> {
             terms,
             phrase,
             boost,
-        } => score_text(chunk, field, terms, *phrase).map(|score| score * boost),
+        } => score_text(doc, field, terms, *phrase).map(|score| score * boost),
         Clause::Keyword {
             field,
             values,
             boost,
-        } => matches_keyword(chunk, field, values).then_some(*boost),
-        Clause::Exists { field } => exists(chunk, field).then_some(1.0),
-        Clause::Range { field, bounds } => chunk
+        } => matches_keyword(doc, field, values).then_some(*boost),
+        Clause::Exists { field } => exists(doc, field).then_some(1.0),
+        Clause::Range { field, bounds } => doc
             .time_of(field)
             .filter(|at| bounds.admits(*at))
             .map(|_| 1.0),
-        Clause::Bool(clause) => score_bool(clause, chunk),
-        Clause::ConstantScore { filter, boost } => {
-            score_clause(filter, chunk).map(|_| *boost)
-        }
+        Clause::Bool(clause) => score_bool(clause, doc),
+        Clause::ConstantScore { filter, boost } => score_clause(filter, doc).map(|_| *boost),
         Clause::Boosting {
             positive,
             negative,
             negative_boost,
         } => {
-            let score = score_clause(positive, chunk)?;
-            Some(if score_clause(negative, chunk).is_some() {
+            let score = score_clause(positive, doc)?;
+            Some(if score_clause(negative, doc).is_some() {
                 score * negative_boost
             } else {
                 score
@@ -1576,27 +1709,27 @@ fn score_clause(clause: &Clause, chunk: &EventChunk) -> Option<f64> {
             functions,
             boost,
         } => {
-            let base = score_clause(query, chunk)?;
+            let base = score_clause(query, doc)?;
             let multiplier: f64 = functions
                 .iter()
-                .map(|function| decay_multiplier(function, chunk))
+                .map(|function| decay_multiplier(function, doc))
                 .product();
             Some(base * multiplier * boost)
         }
         Clause::Hybrid { queries } => queries
             .iter()
-            .filter_map(|query| score_clause(query, chunk))
+            .filter_map(|query| score_clause(query, doc))
             .reduce(f64::max),
     }
 }
 
-/// How well a chunk's text answers the terms of an analysed clause.
+/// How well a doc's text answers the terms of an analysed clause.
 ///
-/// The score is the share of the field's text the query's terms cover, so a chunk that
-/// carries a term more often, or carries it in less other text, scores higher — and a chunk
+/// The score is the share of the field's text the query's terms cover, so a doc that
+/// carries a term more often, or carries it in less other text, scores higher — and a doc
 /// carrying none of the terms does not match at all.
-fn score_text(chunk: &EventChunk, field: &Field, terms: &[String], phrase: bool) -> Option<f64> {
-    let haystack = chunk.tokens_of(field)?;
+fn score_text(doc: &SearchDoc, field: &Field, terms: &[String], phrase: bool) -> Option<f64> {
+    let haystack = doc.tokens_of(field)?;
     if haystack.is_empty() || terms.is_empty() {
         return None;
     }
@@ -1624,48 +1757,53 @@ fn score_text(chunk: &EventChunk, field: &Field, terms: &[String], phrase: bool)
     Some(covered as f64 / length)
 }
 
-/// Whether a chunk's field carries any of a keyword clause's values.
-fn matches_keyword(chunk: &EventChunk, field: &Field, values: &[String]) -> bool {
+/// Whether a doc's field carries any of a keyword clause's values.
+fn matches_keyword(doc: &SearchDoc, field: &Field, values: &[String]) -> bool {
     match field {
         // An analysed field matches a term when one of its terms is that value, which is
         // what a `term` query over text means.
         Field::Text | Field::Vector => values
             .iter()
-            .any(|value| chunk.tokens.iter().any(|token| *token == value.to_lowercase())),
-        Field::EventIds => values.contains(&chunk.event_id),
-        Field::Metadata(key) => chunk
+            .any(|value| doc.tokens.iter().any(|token| *token == value.to_lowercase())),
+        Field::Ids => values.contains(&doc.id),
+        Field::Metadata(key) => doc
             .metadata
             .get(key)
             .is_some_and(|held| values.iter().any(|value| value == held)),
-        Field::CreatedAt | Field::UpdatedAt => values
-            .iter()
-            .filter_map(|value| parse_time_text(value, chunk.created_at_millis))
-            .any(|at| at == chunk.created_at_millis),
+        Field::CreatedAt | Field::UpdatedAt => {
+            let Some(at) = doc.time_of(field) else {
+                return false;
+            };
+            values
+                .iter()
+                .filter_map(|value| parse_time_text(value, at))
+                .any(|named| named == at)
+        }
     }
 }
 
-/// Whether a chunk carries the field an `exists` clause names.
-fn exists(chunk: &EventChunk, field: &Field) -> bool {
+/// Whether a doc carries the field an `exists` clause names.
+fn exists(doc: &SearchDoc, field: &Field) -> bool {
     match field {
-        Field::Text | Field::Vector => !chunk.text.is_empty(),
-        Field::EventIds | Field::CreatedAt | Field::UpdatedAt => true,
-        Field::Metadata(key) => chunk.metadata.contains_key(key),
+        Field::Text | Field::Vector => !doc.text.is_empty(),
+        Field::Ids | Field::CreatedAt | Field::UpdatedAt => true,
+        Field::Metadata(key) => doc.metadata.contains_key(key),
     }
 }
 
-/// What a `bool` clause scores a chunk at.
-fn score_bool(clause: &BoolClause, chunk: &EventChunk) -> Option<f64> {
+/// What a `bool` clause scores a doc at.
+fn score_bool(clause: &BoolClause, doc: &SearchDoc) -> Option<f64> {
     let mut score = 0.0;
     for inner in &clause.must {
-        score += score_clause(inner, chunk)?;
+        score += score_clause(inner, doc)?;
     }
     for inner in &clause.filter {
-        // A filter decides whether the chunk matches and contributes nothing to its score.
-        score_clause(inner, chunk)?;
+        // A filter decides whether the doc matches and contributes nothing to its score.
+        score_clause(inner, doc)?;
     }
     let mut matched = 0;
     for inner in &clause.should {
-        if let Some(contribution) = score_clause(inner, chunk) {
+        if let Some(contribution) = score_clause(inner, doc) {
             matched += 1;
             score += contribution;
         }
@@ -1679,16 +1817,16 @@ fn score_bool(clause: &BoolClause, chunk: &EventChunk) -> Option<f64> {
         return None;
     }
     for inner in &clause.must_not {
-        if score_clause(inner, chunk).is_some() {
+        if score_clause(inner, doc).is_some() {
             return None;
         }
     }
     Some(score * clause.boost)
 }
 
-/// What one decay function multiplies a chunk's score by.
-fn decay_multiplier(function: &Decay, chunk: &EventChunk) -> f64 {
-    let Some(at) = chunk.time_of(&function.field) else {
+/// What one decay function multiplies a doc's score by.
+fn decay_multiplier(function: &Decay, doc: &SearchDoc) -> f64 {
+    let Some(at) = doc.time_of(&function.field) else {
         return function.weight;
     };
     // Saturating throughout: the origin and the offset come from the request, so an
@@ -1711,12 +1849,13 @@ fn decay_multiplier(function: &Decay, chunk: &EventChunk) -> f64 {
 mod tests {
     use super::*;
 
-    fn chunk(text: &str) -> EventChunk {
-        EventChunk {
-            event_id: "ev-000000000001".to_string(),
+    fn chunk(text: &str) -> SearchDoc {
+        SearchDoc {
+            id: "ev-000000000001".to_string(),
             actor_id: "actor".to_string(),
             session_id: "session".to_string(),
             created_at_millis: 1_767_225_600_000,
+            updated_at_millis: 1_767_225_600_000,
             seq: 1,
             index: 0,
             tokens: tokenize(text),
@@ -1727,7 +1866,7 @@ mod tests {
 
     fn query(json: &serde_json::Value) -> Query {
         let document = to_document(json);
-        parse_query(&document, SystemTime::UNIX_EPOCH).expect("the query parses")
+        parse_query(&document, SystemTime::UNIX_EPOCH, Plane::Events).expect("the query parses")
     }
 
     fn to_document(value: &serde_json::Value) -> Document {
@@ -1756,13 +1895,43 @@ mod tests {
     #[test]
     fn a_term_on_an_actor_field_is_refused_as_non_filterable() {
         let document = to_document(&serde_json::json!({"term": {"system_metadata.actor_id": "a"}}));
-        let refusal = parse_query(&document, SystemTime::UNIX_EPOCH)
-            .expect_err("an actor field is not filterable");
-        assert_eq!(
-            refusal.reason.as_deref(),
-            Some("nonFilterableField"),
-            "case actor field: expected reason nonFilterableField, got {refusal:?}"
-        );
+        for plane in [Plane::Events, Plane::Memories] {
+            let refusal = parse_query(&document, SystemTime::UNIX_EPOCH, plane)
+                .expect_err("an actor field is not filterable");
+            assert_eq!(
+                refusal.reason.as_deref(),
+                Some("nonFilterableField"),
+                "case {plane:?} actor field: expected reason nonFilterableField, got {refusal:?}"
+            );
+        }
+    }
+
+    /// The text field of a query is named for the records it runs over: `text` reads an
+    /// event chunk and `memory_text` a memory, and each is unknown on the other plane.
+    #[test]
+    fn each_plane_names_its_own_text_field() {
+        let rows: [(&str, Plane, &str, bool); 4] = [
+            ("events read text", Plane::Events, "text", true),
+            ("events don't read memory_text", Plane::Events, "memory_text", false),
+            ("memories read memory_text", Plane::Memories, "memory_text", true),
+            ("memories don't read text", Plane::Memories, "text", false),
+        ];
+        for (case, plane, field, accepted) in rows {
+            let document = to_document(&serde_json::json!({"match": {field: "refund"}}));
+            let parsed = parse_query(&document, SystemTime::UNIX_EPOCH, plane);
+            assert_eq!(
+                parsed.is_ok(),
+                accepted,
+                "case {case:?}: expected accepted={accepted}, got {parsed:?}"
+            );
+            if let Err(refusal) = parsed {
+                assert_eq!(
+                    refusal.reason.as_deref(),
+                    Some("unknownField"),
+                    "case {case:?}: expected reason unknownField, got {refusal:?}"
+                );
+            }
+        }
     }
 
     #[test]

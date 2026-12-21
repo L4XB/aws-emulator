@@ -168,6 +168,20 @@ pub async fn served_by_the_process(
     run: PlatformRun,
     environment: Vec<(String, String)>,
 ) -> Option<GuestRun> {
+    served_by_the_process_as(process, run, environment, None).await
+}
+
+/// [`served_by_the_process`] for a run whose code makes AWS CALLS OF ITS OWN:
+/// `aws` is what those calls travel over — the in-process callback, signing as
+/// the session of the role the environment's instances run as
+/// ([`super::application_identity`]) — and a run handed none locates no credential
+/// and makes no such call.
+pub async fn served_by_the_process_as(
+    process: &ProcessIdentity,
+    run: PlatformRun,
+    environment: Vec<(String, String)>,
+    aws: Option<::service_com_amazonaws_lambda_awsgirapiservice::state::execution::AwsAccess>,
+) -> Option<GuestRun> {
     let key = process.key();
     // ONE request in flight in a process: the instance runs one process, so a
     // second request waits for the one being served rather than standing up a
@@ -191,7 +205,14 @@ pub async fn served_by_the_process(
     let performed = ::tokio::task::spawn_blocking(move || {
         // Held for as long as the run lasts, whoever is still waiting for it.
         let _permit = permit;
-        run_in_process(&process, &run.supplied, &run.handler, &run.event, &environment)
+        run_in_process(
+            &process,
+            &run.supplied,
+            &run.handler,
+            &run.event,
+            &environment,
+            aws,
+        )
     });
     match ::tokio::time::timeout(PYTHON_APPLICATION_HOST_WAIT, performed).await {
         Ok(Ok(run)) => {
@@ -346,6 +367,7 @@ fn run_in_process(
     handler: &str,
     event: &str,
     environment: &[(String, String)],
+    aws: Option<::service_com_amazonaws_lambda_awsgirapiservice::state::execution::AwsAccess>,
 ) -> GuestRun {
     let budget = application_budget();
     let key = warm_pool::EnvironmentKey {
@@ -394,7 +416,11 @@ fn run_in_process(
         // invocation a pool vended a caller credentials for.
         cognito_identity: None,
         budget,
-        aws: None,
+        // What an AWS call the application makes travels over, where the caller
+        // resolved a seam for this environment ([`super::application_identity`]):
+        // the in-process callback, signing as the session of the role the
+        // environment's instances run as.
+        aws,
         // Nothing reads this process's answer while it is being written: the request an
         // application process serves is answered whole.
         live: None,

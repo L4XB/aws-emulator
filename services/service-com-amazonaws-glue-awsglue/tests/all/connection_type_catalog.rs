@@ -329,20 +329,28 @@ async fn an_oauth2_connection_type_is_described_with_the_oauth2_property_descrip
             "case {case}: a create must state the grant the token is obtained by, got \
              {properties}"
         );
-        // The address of the provider's TOKEN endpoint is the service's to publish: a create
-        // picks one of the published addresses rather than writing one of its own.
+        // The address of the provider's TOKEN endpoint is the service's to publish wherever
+        // the connector's catalog records the addresses: a create picks one of the published
+        // addresses rather than writing one of its own. A connector the catalog records none
+        // for is reached at the address only the caller knows, so that create states one.
+        let publishes_endpoints = !properties["TokenUrl"]["AllowedValues"].is_null();
+        let (supplied_by, required) = if publishes_endpoints {
+            ("READ_ONLY", false)
+        } else {
+            ("USER_INPUT", true)
+        };
+        for key in ["TokenUrl", "AuthorizationCodeUrl"] {
+            assert_eq!(
+                string_list(&properties[key], "PropertyTypes"),
+                vec![supplied_by.to_string()],
+                "case {case}: {key} is supplied as {supplied_by}, got {properties}"
+            );
+        }
         assert_eq!(
-            string_list(&properties["TokenUrl"], "PropertyTypes"),
-            vec!["READ_ONLY".to_string()],
-            "case {case}: the token URL is published by the service, got {properties}"
-        );
-        // The URL the USER is sent to is stated by the create of the grant whose leg sends
-        // them there, out of the addresses the connector publishes.
-        assert_eq!(
-            string_list(&properties["AuthorizationCodeUrl"], "PropertyTypes"),
-            vec!["USER_INPUT".to_string()],
-            "case {case}: the authorization-code URL is stated by the caller, got \
-             {properties}"
+            properties["TokenUrl"]["Required"].as_bool(),
+            Some(required),
+            "case {case}: the token URL has to be stated only where the connector publishes \
+             no address of its own, got {properties}"
         );
         // The authorization code belongs to one grant, so it is conditional rather than
         // required of every create.

@@ -14,18 +14,19 @@
 //! `Key`-shaped members of every surface state that same sentence. The TRANSACTIONAL
 //! surface states the defect instead: a key attribute of another type is reported as the
 //! mismatch between the declared and the supplied type, naming the attribute, inside that
-//! element's cancellation reason, while a key attribute the item omits is the fixed
-//! sentence. The single-item `PutItem` states its own per-defect wording, which is a
+//! element's cancellation reason, and a key attribute the item omits is named by that same
+//! reason as the key the item gave no value for. The single-item `PutItem` states its own
+//! per-defect wording, which is a
 //! different member's rule. The rows span the defect, the key's role in the schema, the
 //! supplied type and the surface.
 //!
 //! WHICH ANSWER states that sentence inside a transaction follows the side that decided
 //! it: a key the TABLE's key schema does not admit — a type it does not declare for that
 //! attribute, a value past the size limit of the role it gives it, an attribute it declares
-//! no key for, or a key element a `Key`-shaped member leaves out — cancels the element
-//! (RULE 3), while a member that is not shaped like a key for any schema to be read against
-//! — an `Item` that gives no value for a key attribute, a member carrying no attribute at
-//! all, an empty key value — is the request's own defect and refuses the call.
+//! no key for, a key element a `Key`-shaped member leaves out, or a key attribute an `Item`
+//! gives no value for — cancels the element
+//! (RULE 3), while a value that is no value of its own type for any schema to be read
+//! against — an empty key value — is the request's own defect and refuses the call.
 //!
 //! RULE 2 — an empty `S`/`B` value in a secondary index key is refused either way, and the
 //! sentence depends on HOW it arrived: an item a write carried names the index and the
@@ -196,22 +197,22 @@ async fn a_multi_item_key_defect_states_its_surfaces_sentence() {
             "an item omitting the sort key",
             item(&[("pk", json!({"S": "k"}))]),
             KEY_SCHEMA_MISMATCH,
-            false,
-            None,
+            true,
+            Some("Missing the key sk in the item".to_string()),
         ),
         (
             "an item omitting the partition key",
             item(&[("sk", json!({"S": "s"}))]),
             KEY_SCHEMA_MISMATCH,
-            false,
-            None,
+            true,
+            Some("Missing the key pk in the item".to_string()),
         ),
         (
             "an item omitting both key attributes",
             item(&[("note", json!({"S": "plain"}))]),
             KEY_SCHEMA_MISMATCH,
-            false,
-            None,
+            true,
+            Some("Missing the key pk in the item".to_string()),
         ),
         (
             // An empty key VALUE is its own documented refusal, which names the key it was
@@ -291,9 +292,10 @@ async fn a_multi_item_key_defect_states_its_surfaces_sentence() {
             continue;
         }
         // The table's own key schema decided it, so it is that element's cancellation
-        // reason — and for a key attribute of another TYPE that reason states the two
-        // types behind the documented reason clause rather than the fixed sentence the
-        // batched surface answers.
+        // reason — and that reason states the sentence the single-item write states for the
+        // same defect (the two types for a key attribute of another TYPE, the key it gave no
+        // value for for an item that omits one) behind the documented reason clause, rather
+        // than the fixed sentence the batched surface answers.
         let (codes, reason) = cancellation(&router, case, "TransactWriteItems", transaction, 0).await;
         assert_eq!(
             codes,
@@ -303,7 +305,7 @@ async fn a_multi_item_key_defect_states_its_surfaces_sentence() {
         );
         let detail = type_mismatch
             .clone()
-            .unwrap_or_else(|| panic!("case {case:?}: a cancelling row names the two types"));
+            .unwrap_or_else(|| panic!("case {case:?}: a cancelling row names its own defect"));
         let expected = format!("{CANCELLATION_CLAUSE}: {detail}");
         assert_eq!(
             reason, expected,

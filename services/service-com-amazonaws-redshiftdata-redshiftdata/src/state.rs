@@ -1511,13 +1511,15 @@ struct ConnectionOutcome {
     changed: bool,
 }
 
-/// What one statement does to the WAREHOUSE's catalogue of databases.
+/// What one statement does to the WAREHOUSE's catalogue of databases, and to the
+/// set of database USERS the warehouse holds.
 ///
 /// A `CREATE DATABASE` adds a database to the warehouse and a `DROP DATABASE`
-/// takes one out of it. Neither is work for the engine the statement runs on —
-/// that engine IS one database — so both are carried out where the catalogue
-/// lives, under the state lock that holds it, and the statement reports what the
-/// catalogue answered.
+/// takes one out of it; a statement of the USER family changes the accounts the
+/// warehouse answers for on every database of it. None is work for the engine the
+/// statement runs on — that engine IS one database — so each is carried out where
+/// the warehouse's own records live, under the state lock that holds them, and
+/// the statement reports what they answered.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum CatalogueEffect {
     /// Add a database of this name to the warehouse.
@@ -1529,6 +1531,29 @@ enum CatalogueEffect {
         name: String,
         /// `IF EXISTS`: dropping one the warehouse has none of is not an error.
         if_exists: bool,
+    },
+    /// Record that the warehouse holds the database USER a `CREATE USER`
+    /// created, so every database of it this emulator opens from here on holds
+    /// that account too ([`warehouse_users`]).
+    CreateDatabaseUser {
+        /// The account, as the statement created it.
+        name: String,
+        /// Whether `CREATEUSER` made it a superuser.
+        superuser: bool,
+    },
+    /// Change the account the warehouse holds as an `ALTER USER` changed it.
+    AlterDatabaseUser {
+        /// The account to change.
+        name: String,
+        /// What the statement makes of its superuser flag, where it names one.
+        superuser: Option<bool>,
+        /// What `RENAME TO` renames it to, where the statement names one.
+        renamed: Option<String>,
+    },
+    /// Forget the accounts a `DROP USER` dropped.
+    DropDatabaseUsers {
+        /// The accounts, in the order the statement named them.
+        names: Vec<String>,
     },
 }
 
@@ -2592,8 +2617,48 @@ fn carry_out_translated(
             query,
         ),
         redshift_sql::Translated::Principal(statement) => {
-            principal_statement(database, &statement)
+            let produced = principal_statement(database, &statement)?;
+            // A database user is a principal of the WAREHOUSE and not of one of
+            // its databases ([`warehouse_users`]), so what the statement did to
+            // this database's accounts is recorded for the warehouse too — where
+            // that set lives, once the statement has really been carried out.
+            effects.catalogue.extend(warehouse_user_effects(&statement));
+            Ok(produced)
         }
+    }
+}
+
+/// What one statement about the database's principals asks of the WAREHOUSE's own
+/// set of database users, which is empty for every statement about its groups or
+/// its privileges.
+fn warehouse_user_effects(
+    statement: &database_principals::PrincipalStatement,
+) -> Vec<CatalogueEffect> {
+    match statement {
+        database_principals::PrincipalStatement::CreateUser {
+            name, superuser, ..
+        } => vec![CatalogueEffect::CreateDatabaseUser {
+            name: name.clone(),
+            superuser: *superuser,
+        }],
+        database_principals::PrincipalStatement::AlterUser {
+            name,
+            superuser,
+            renamed,
+            ..
+        } if superuser.is_some() || renamed.is_some() => {
+            vec![CatalogueEffect::AlterDatabaseUser {
+                name: name.clone(),
+                superuser: *superuser,
+                renamed: renamed.clone(),
+            }]
+        }
+        database_principals::PrincipalStatement::DropUser { names, .. } => {
+            vec![CatalogueEffect::DropDatabaseUsers {
+                names: names.clone(),
+            }]
+        }
+        _ => Vec::new(),
     }
 }
 
@@ -2620,14 +2685,16 @@ fn principal_statement(
 /// What a statement about principals is resolved against on THIS plane: the
 /// schemas the database holds.
 ///
-/// It resolves no catalogue of USERS: a submission names the database user it
-/// runs as (`ExecuteStatement$DbUser`) and no statement here creates or drops
-/// one, so a membership this plane is told to record is recorded as asked rather
-/// than refused. The users the database's own catalog reports are the ones the
-/// warehouse's CONTROL PLANE created
-/// ([`database_principals::Principals::users`]), and a warehouse whose control
-/// plane records none would otherwise have every membership refused against an
-/// empty list.
+/// It resolves no catalogue of USERS. A submission names the database user it
+/// runs as (`ExecuteStatement$DbUser`), and that user may be an IAM identity this
+/// plane holds no account under the spelling a statement writes — so a membership
+/// this plane is told to record is recorded as asked rather than refused against a
+/// list that cannot honestly answer for every name. A `CREATE USER` submitted
+/// here does add an account to this database's own catalogue
+/// ([`database_principals::Principals::users`]), which is what `PG_USER` reports
+/// and what a submission's `DbUser` is resolved against
+/// ([`submission_connection::absent_database_user`]); what is not decided here is
+/// whether a name a membership or a grant mentions is one of them.
 struct DatabaseSchemas {
     /// The schemas, as the database's catalogue holds them.
     schemas: redshift_sql::SchemaSet,

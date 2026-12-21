@@ -727,38 +727,6 @@ fn cluster_image_for(instance_type: &str) -> &'static str {
 /// carry, which is the same thing the launch would state to Amazon EC2 directly.
 const CLUSTER_ROOT_DEVICE_NAME: &str = "/dev/xvda";
 
-/// Ask Amazon EC2 to delete the placement groups `group_names` names, because the cluster
-/// they were created for is shutting down.
-///
-/// The mirror of the group an instance launch creates: Amazon EMR created these groups for
-/// the cluster, so the shutdown that releases the cluster's instances releases them too —
-/// nothing of the cluster is left behind in Amazon EC2. A refusal, and a call that reached no
-/// Amazon EC2, are recorded and otherwise left alone.
-pub async fn release_cluster_placement_groups(
-    ctx: &::smithy_server_runtime::OperationContext<'_>,
-    region: &str,
-    group_names: &[String],
-) {
-    if group_names.is_empty() {
-        return;
-    }
-    let client = studio_network::ec2_client(ctx, region);
-    for group_name in group_names {
-        let answer = client
-            .delete_placement_group()
-            .group_name(group_name)
-            .send()
-            .await;
-        if let Err(error) = answer {
-            ::tracing::debug!(
-                error = %::aws_smithy_types::error::display::DisplayErrorContext(&error),
-                group_name = %group_name,
-                "Amazon EC2 did not delete this cluster's placement group"
-            );
-        }
-    }
-}
-
 /// Ask Amazon EC2 to terminate the instances `ec2_instance_ids` names, because the cluster
 /// they were launched for is shutting down.
 ///

@@ -835,7 +835,12 @@ async fn a_policy_put_the_service_refuses_establishes_nothing() {
 /// The request tokens a poll is run over. Each names no asynchronous request,
 /// and they differ in the one thing the resolution generalises over: the form of
 /// the token — one this service could have minted, one that is no ARN at all,
-/// one past the modelled length, and one carrying path separators.
+/// and one carrying path separators.
+///
+/// Every row is a token a request PATH can carry: a token longer than any this
+/// service mints is not read as a token at all and is refused as a target this
+/// service could not parse, which is `crate::path_identifier_parsing`'s row
+/// rather than one of these.
 fn unknown_tokens() -> Vec<(&'static str, String)> {
     vec![
         (
@@ -850,10 +855,6 @@ fn unknown_tokens() -> Vec<(&'static str, String)> {
         (
             "a token a probe invented",
             "sim2real-probe-not-an-arn".to_string(),
-        ),
-        (
-            "a token past the modelled maximum length",
-            format!("arn:{}", "x".repeat(1100)),
         ),
         (
             "a token carrying path separators",

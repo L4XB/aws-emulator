@@ -560,6 +560,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .encryption_key_override
                     .clone()
                     .or(project.encryption_key)
+                    // The alias form the member documents is accepted on input and stored
+                    // as the alias's own ARN, whichever of the two named the key
+                    // (`crate::state::resolved_encryption_key`).
+                    .map(|stated| crate::state::resolved_encryption_key(&stated, &region))
+                    .filter(|key| !key.is_empty())
                     .unwrap_or_else(|| crate::state::default_encryption_key(&region)),
             ),
             file_system_locations: project.file_system_locations,

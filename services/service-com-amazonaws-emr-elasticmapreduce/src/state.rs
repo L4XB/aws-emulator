@@ -255,6 +255,12 @@ pub use public_access_block::*;
 mod released_instances;
 pub use released_instances::*;
 
+/// The PLACEMENT GROUPS a cluster that is shutting down gives back to the service that owns
+/// them, once its instances are no longer in them — the other half of the mirror beside
+/// [`released_instances`] — split out and re-exported the same way.
+mod released_placement_groups;
+pub use released_placement_groups::*;
+
 /// The launch's own INSTANCE configuration — what a cluster reports back of the
 /// `JobFlowInstancesConfig` it was created with — split out of this root as its own concern
 /// and re-exported the same way. Its file sits in the directory the release-catalog split
@@ -2424,6 +2430,11 @@ pub struct ComAmazonawsEmrElasticmapreduceState {
     /// The capacity of shut-down clusters waiting to be released in Amazon EC2, oldest first
     /// ([`Self::record_released_cluster_instances`]). Bounded in [`released_instances`].
     pending_instance_releases: Vec<InstanceRelease>,
+    /// The placement groups Amazon EC2 has already taken back, by group name: what a release
+    /// still owed is recognised against ([`released_placement_groups`]), so a group is deleted
+    /// once and one Amazon EC2 refused is asked for again. Bounded by the cluster map itself —
+    /// a cluster names a fixed set of groups ([`MAX_CLUSTERS`] clusters, one group per role).
+    released_placement_groups: BTreeSet<String>,
     /// Whether a cluster clock pump holds this store's single claim
     /// ([`drive_cluster_clock`]).
     cluster_clock_pump_running: bool,
@@ -2492,6 +2503,7 @@ impl Default for ComAmazonawsEmrElasticmapreduceState {
             managed_groups_authorized: BTreeSet::new(),
             pending_managed_group_actions: Vec::new(),
             pending_instance_releases: Vec::new(),
+            released_placement_groups: BTreeSet::new(),
             cluster_clock_pump_running: false,
             cluster_clock_pump_generation: 0,
             cluster_clock_pump: None,

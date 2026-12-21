@@ -1455,7 +1455,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 }
             }),
         };
-        let endpoint = match plan {
+        let mut endpoint = match plan {
             Some(plan) => Some(
                 crate::state::open_engine_endpoint(&*self.engine, &state, plan)
                     .await
@@ -1572,6 +1572,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // in-process hop of this handler is; a hop that could not be made leaves the instance
         // holding no address of the account's network rather than one this service chose.
         record.vpc_interface = crate::state::place_instance_interface(&state, ctx, &record).await;
+        // An instance reached only from inside that VPC publishes the NAME of its endpoint, so
+        // the pair a client of that network composes from it — and the address the name is
+        // answered with there — are recorded as addresses this instance's own plane answers at
+        // ([`crate::state::announce_instance_endpoint_name`]).
+        if let Some(endpoint) = endpoint.as_mut() {
+            crate::state::announce_instance_endpoint_name(&*self.engine, &record, endpoint);
+        }
         let mut store = state.lock();
 
         // A DB instance created in the multi-tenant configuration holds the database the

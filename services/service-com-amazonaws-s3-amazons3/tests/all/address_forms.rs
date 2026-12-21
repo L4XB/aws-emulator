@@ -243,3 +243,109 @@ async fn a_virtual_hosted_style_request_reads_its_path_as_the_key() {
         read.body
     );
 }
+
+/// Rule, the same half for a bucket whose own NAME carries dots: "a bucket name can consist of
+/// … lowercase letters, numbers, dots (.), and hyphens" (Amazon S3 User Guide, *Bucket naming
+/// rules*), and such a bucket is served at `<bucket>.s3.<Region>.amazonaws.com` like any other —
+/// so the bucket is every label in FRONT of the endpoint rather than the first of them, and the
+/// whole path is still the key.
+///
+/// It is the address a CloudFormation stack publishes for such a bucket
+/// (`AWS::S3::Bucket`'s `DomainName`, `DualStackDomainName` and `RegionalDomainName` are each
+/// that host), so a client handed one has to reach the bucket at it.
+///
+/// The rows differ along what that generalises over: how many labels the name carries, whether
+/// one of them is spelled like the endpoint's own, and whether the key beneath it is bare or
+/// nested.
+#[tokio::test]
+async fn a_virtual_hosted_style_request_reads_a_dotted_bucket_name_out_of_its_labels() {
+    let router = emulator();
+    // (case, bucket, key, bytes)
+    let rows: [(&str, &str, &str, &str); 3] = [
+        (
+            "a name of two labels",
+            "address.forms.dotted",
+            "plain.txt",
+            "the two-label object",
+        ),
+        (
+            "a name of three labels, with a nested key",
+            "a.b.dotted-address-forms",
+            "reports/2026/held.csv",
+            "the three-label object",
+        ),
+        (
+            "a name whose first label is spelled like the endpoint",
+            "s3.dotted-address-forms",
+            "index.html",
+            "the endpoint-spelled object",
+        ),
+    ];
+    for (case, bucket, key, bytes) in rows {
+        let created = call(&router, "PUT", &path_style_host(), &format!("/{bucket}"), "").await;
+        assert_eq!(
+            created.status, 200,
+            "case {case:?}: a path-style CreateBucket of {bucket:?} must succeed, got {} with \
+             {:?}",
+            created.status, created.body
+        );
+        let written = call(
+            &router,
+            "PUT",
+            &host_style_host(bucket),
+            &format!("/{key}"),
+            bytes,
+        )
+        .await;
+        assert_eq!(
+            written.status, 200,
+            "case {case:?}: a virtual-hosted write at {:?} must store the object, got {} with \
+             {:?}",
+            host_style_host(bucket),
+            written.status,
+            written.body
+        );
+        // The bucket was named ONCE, in the host, so the whole path was the key: the
+        // path-style address of that key reads the bytes back.
+        let read = call(
+            &router,
+            "GET",
+            &path_style_host(),
+            &format!("/{bucket}/{key}"),
+            "",
+        )
+        .await;
+        assert_eq!(
+            (read.status, read.body.as_str()),
+            (200, bytes),
+            "case {case:?}: the path-style address of {key:?} in {bucket:?} must read the bytes \
+             the virtual-hosted write stored, got {} with {:?}",
+            read.status,
+            read.body
+        );
+    }
+
+    // And a dotted host naming no bucket this emulator holds reaches none: it is refused for a
+    // bucket rather than answered about one.
+    let absent = "absent.dotted.address";
+    let refused = call(
+        &router,
+        "GET",
+        &host_style_host(absent),
+        "/plain.txt",
+        "",
+    )
+    .await;
+    assert_eq!(
+        refused.status, 404,
+        "case {absent:?}: a virtual-hosted read of a dotted name nothing holds must be refused, \
+         got {} with {:?}",
+        refused.status, refused.body
+    );
+    assert_eq!(
+        refused.element("Code"),
+        NO_SUCH_BUCKET,
+        "case {absent:?}: expected {NO_SUCH_BUCKET}, got {:?}",
+        refused.body
+    );
+}

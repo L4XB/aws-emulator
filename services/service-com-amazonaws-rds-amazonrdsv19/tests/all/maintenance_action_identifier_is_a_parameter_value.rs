@@ -8,23 +8,23 @@
 //! `smithy_query(query="doc",shape="ApplyPendingMaintenanceActionMessage",
 //! member="ResourceIdentifier")`) and answers from it alone — nothing about what else the store
 //! holds, or about how often the call is repeated, moves the answer. WHICH resource the value
-//! addresses decides the class: a `cluster` ARN of this service addresses a DB cluster, so one
-//! naming a cluster this endpoint does not hold earns the operation's modelled
-//! `ResourceNotFoundFault`
+//! addresses decides the class: a `db` or `cluster` ARN of this service addresses a resource that
+//! carries pending maintenance actions, so one naming a resource this endpoint does not hold earns
+//! the operation's modelled `ResourceNotFoundFault`
 //! (`smithy_query(query="operation",operation="ApplyPendingMaintenanceAction")` lists it at
 //! httpError 404, awsQueryError code `ResourceNotFoundFault`) with the message
-//! `Resource not found: ` followed by the cluster identifier the ARN carries, and every OTHER
+//! `Resource not found: ` followed by the resource identifier the ARN carries, and every OTHER
 //! value that resolves to nothing — whatever its Region, account or partition — is judged as a
-//! parameter value: HTTP 400 with the Query API's `InvalidParameterValue` and the message
+//! PARAMETER VALUE: HTTP 400 with the Query API's `InvalidParameterValue` and the message
 //! `Unknown resource: ` followed by the value the member carried, whole and in the caller's own
 //! spelling.
 //!
 //! The first test spans the rule over the ARN RESOURCE TYPES Amazon RDS publishes for its own
 //! resources — the `db` instance ARN of the request's own Region and account that the recorded
-//! miss carries is one row among them — and over the fields around the type (partition, Region,
-//! account) and the forms that are no ARN of this service at all. The second test holds the value
-//! fixed and varies everything around the call: what the store holds, how often the call is
-//! repeated, and whether a resolving value is still served afterwards.
+//! miss carries is one of the two that address a maintained resource — and over the fields around
+//! the type (partition, Region, account) and the forms that are no ARN of this service at all. The
+//! second test holds the value fixed and varies everything around the call: what the store holds,
+//! how often the call is repeated, and whether a resolving value is still served afterwards.
 //!
 //! Every call goes over the wire through the harness `db_instances.rs` keeps, and the resources
 //! the controls resolve against are stood up through the same implemented operations a client
@@ -41,9 +41,10 @@ use crate::maintenance_action_absent_resource::{
     UNKNOWN_RESOURCE,
 };
 
-/// The ARN resource type that ADDRESSES a DB cluster, the one type whose misses this operation
-/// reports as the resource rather than as the value.
-const CLUSTER_RESOURCE_TYPE: &str = "cluster";
+/// The ARN resource types that ADDRESS a resource carrying pending maintenance actions: the DB
+/// instance's and the DB cluster's, the two types whose misses this operation reports as the
+/// resource rather than as the value.
+const MAINTAINED_RESOURCE_TYPES: [&str; 2] = ["db", "cluster"];
 
 /// The DB instance and the DB cluster this suite stands up, so every row is answered for the
 /// value it carries rather than because the account holds nothing at all.
@@ -105,9 +106,9 @@ async fn expect_unknown_resource(router: &MultiServiceRouter, case: &str, resour
     );
 }
 
-/// Assert the modelled not-found fault for a value ADDRESSING the DB cluster `identifier`: the
-/// status, the code and the sentence naming that cluster.
-async fn expect_cluster_not_found(
+/// Assert the modelled not-found fault for a value ADDRESSING the maintained resource
+/// `identifier`: the status, the code and the sentence naming that resource.
+async fn expect_resource_not_found(
     router: &MultiServiceRouter,
     case: &str,
     resource: &str,
@@ -132,8 +133,8 @@ async fn expect_cluster_not_found(
     );
 }
 
-/// Assert whichever answer `resource` earns: the not-found fault when it addresses the DB cluster
-/// `addressed`, else the parameter refusal.
+/// Assert whichever answer `resource` earns: the not-found fault when it addresses the maintained
+/// resource `addressed`, else the parameter refusal.
 async fn expect_reported(
     router: &MultiServiceRouter,
     case: &str,
@@ -141,7 +142,7 @@ async fn expect_reported(
     addressed: Option<&str>,
 ) {
     match addressed {
-        Some(identifier) => expect_cluster_not_found(router, case, resource, identifier).await,
+        Some(identifier) => expect_resource_not_found(router, case, resource, identifier).await,
         None => expect_unknown_resource(router, case, resource).await,
     }
 }
@@ -172,15 +173,16 @@ async fn every_unresolvable_resource_identifier_is_answered_from_the_value_alone
     let router = emulator();
     seed(&router).await;
 
-    // One identifier, asked for under every resource type an RDS ARN can carry: the `cluster`
-    // type addresses a DB cluster and is the modelled not-found fault; the eleven others — the DB
-    // instance this operation also reports actions for among them — are the parameter refusal.
+    // One identifier, asked for under every resource type an RDS ARN can carry: the `db` and
+    // `cluster` types address a resource this operation acts on and are the modelled not-found
+    // fault; the ten others are the parameter refusal.
     for resource_type in RDS_ARN_RESOURCE_TYPES {
         let case = format!("an ARN of resource type {resource_type} naming nothing");
         let resource =
             format!("arn:aws:rds:{REGION}:{ACCOUNT}:{resource_type}:emu-maint-value-absent");
-        let addressed =
-            (resource_type == CLUSTER_RESOURCE_TYPE).then_some("emu-maint-value-absent");
+        let addressed = MAINTAINED_RESOURCE_TYPES
+            .contains(&resource_type)
+            .then_some("emu-maint-value-absent");
         expect_reported(&router, &case, &resource, addressed).await;
     }
 
@@ -194,7 +196,7 @@ async fn every_unresolvable_resource_identifier_is_answered_from_the_value_alone
     let past_the_bound = format!("e{}", "m".repeat(63));
     // (case, the value, the DB cluster identifier it addresses when its type is `cluster`)
     let mut rows: Vec<(String, String, Option<String>)> = Vec::new();
-    for resource_type in ["db", CLUSTER_RESOURCE_TYPE] {
+    for resource_type in MAINTAINED_RESOURCE_TYPES {
         for (field, identifier) in [
             ("another Region", "emu-maint-value-absent".to_string()),
             ("another account", "emu-maint-value-absent".to_string()),
@@ -240,14 +242,11 @@ async fn every_unresolvable_resource_identifier_is_answered_from_the_value_alone
             };
             // The one pair that DOES resolve is the control at the end of this test, not a row.
             if resource == format!("arn:aws:rds:{REGION}:{ACCOUNT}:db:{STORED_INSTANCE}")
-                || resource
-                    == format!(
-                        "arn:aws:rds:{REGION}:{ACCOUNT}:{CLUSTER_RESOURCE_TYPE}:{STORED_CLUSTER}"
-                    )
+                || resource == format!("arn:aws:rds:{REGION}:{ACCOUNT}:cluster:{STORED_CLUSTER}")
             {
                 continue;
             }
-            let addressed = (resource_type == CLUSTER_RESOURCE_TYPE).then(|| identifier.clone());
+            let addressed = Some(identifier.clone());
             rows.push((
                 format!("a {resource_type} ARN with {field}"),
                 resource,
@@ -269,7 +268,7 @@ async fn every_unresolvable_resource_identifier_is_answered_from_the_value_alone
         ),
         (
             "a cluster ARN with no identifier after its resource type".to_string(),
-            format!("arn:aws:rds:{REGION}:{ACCOUNT}:{CLUSTER_RESOURCE_TYPE}:"),
+            format!("arn:aws:rds:{REGION}:{ACCOUNT}:cluster:"),
             None,
         ),
         (
@@ -311,12 +310,14 @@ async fn every_unresolvable_resource_identifier_is_answered_from_the_value_alone
     }
 }
 
-/// RULE, held against everything around the call: the refusal depends on the value alone, and it
+/// RULE, held against everything around the call: the answer depends on the value alone, and it
 /// is a refusal — nothing it names comes into existence.
 #[tokio::test]
 async fn the_refusal_depends_on_the_value_alone_and_creates_nothing() {
     let router = emulator();
-    let absent = format!("arn:aws:rds:{REGION}:{ACCOUNT}:db:emu-maint-value-probe");
+    // A value that addresses no maintained resource at all, so the refusal this test follows is
+    // the parameter one.
+    let absent = format!("arn:aws:rds:{REGION}:{ACCOUNT}:snapshot:emu-maint-value-probe");
 
     // An EMPTY store: the answer is already the one the value earns.
     expect_unknown_resource(&router, "an empty store", &absent).await;

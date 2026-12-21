@@ -255,6 +255,11 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
         // reading is taken off this very store per query, so nothing is copied and nothing
         // goes stale.
         crate::state::register_as_the_vpc_instance_names(&*engine);
+        // And in the register every resolver of this emulator asks for the names a service
+        // published for its own resources, so the endpoint name a client was handed resolves to
+        // the address that instance holds, wherever that client runs
+        // ([`crate::state::published_instance_names`]).
+        crate::state::register_as_the_published_instance_names(&*engine);
         Self {
             // Every modelled operation, each constructed from this same shared engine and
             // served behind the audit recorder, so each call this front door serves is

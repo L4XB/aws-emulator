@@ -131,14 +131,20 @@ pub fn owning_service_tag(service_id: &str) -> super::StoredTag {
 }
 
 /// The character AWS joins a service's id to the rest of a service-owned secret's name
-/// with: `rds!db-…`, `events!connection/…`.///
-/// It is deliberately NOT one of the characters a secret name may carry
-/// ([`super::SECRET_NAME_EXTRA_CHARS`]), which is what reserves the whole namespace: a
-/// caller's `CreateSecret` cannot name a secret in this form at all.
+/// with: `rds!db-…`, `events!connection/…`.
+///
+/// One of the characters a name may be built from ([`super::SECRET_NAME_EXTRA_CHARS`]), since
+/// such a secret carries a name like every other and is read back by it; what reserves the
+/// namespace is WHO may create a name carrying it ([`super::unusable_secret_name`]), so a
+/// caller's `CreateSecret` is refused for the name it may not have rather than for a
+/// character a name may not carry.
 pub const SERVICE_OWNED_NAME_MARK: char = '!';
 
 /// The service id the name `name` claims to be owned by, for a name in the reserved
 /// `<service>!<rest>` form; `None` for every other name.
+///
+/// The mark joins the id to the REST of the name, so a name claims an owner only when it
+/// carries one mark: the rest is the resource part, which claims nothing further.
 ///
 /// The claim is read from the name only to decide whether the name is in that form at all:
 /// what a create is ALLOWED to carry is decided by the calling service principal
@@ -150,7 +156,10 @@ pub fn claimed_owner(name: &str) -> Option<&str> {
         && owner
             .chars()
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
-    (service_id && super::is_valid_secret_name(rest)).then_some(owner)
+    (service_id
+        && !rest.contains(SERVICE_OWNED_NAME_MARK)
+        && super::is_valid_secret_name(rest))
+    .then_some(owner)
 }
 
 /// The service whose own principal is making this request, for a request another emulated
@@ -185,12 +194,15 @@ impl OwningService {
     /// Whether `name` is a name this owner may create a secret under: its own reserved
     /// prefix, or an ordinary name (a service may create a secret of its own under either,
     /// and only the reserved form is closed to everybody else).
+    ///
+    /// A name carrying the mark at all is held to the reserved form: the namespace it names
+    /// is a service's, so it has to be this one's.
     #[must_use]
     pub fn may_name(&self, name: &str) -> bool {
-        match claimed_owner(name) {
-            Some(claimed) => claimed == self.service_id,
-            None => super::is_valid_secret_name(name),
+        if name.contains(SERVICE_OWNED_NAME_MARK) {
+            return claimed_owner(name) == Some(self.service_id.as_str());
         }
+        super::is_valid_secret_name(name)
     }
 
     /// Whether `key` is a tag key this owner may apply: AWS's own tag namespace is where

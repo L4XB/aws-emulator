@@ -40,6 +40,12 @@
 //!
 //! The ONE reading, so `CreateReceiptRule` and `UpdateReceiptRule` hold a stored rule's
 //! destinations to the same requirements instead of each keeping its own copy of them.
+//!
+//! The reading of a TOPIC's own access policy lives here for the same reason and is shared
+//! wider still ([`access_policy_withholds_publish`]): a topic Amazon SES will have to publish
+//! to is held to one requirement wherever this service binds one, whether the publish is a
+//! receipt rule's action or one class of an identity's notifications
+//! ([`super::notification_topics`]).
 
 use ::service_common::iam_authorization::{self as iam, Decision};
 
@@ -51,8 +57,9 @@ pub const SES_SERVICE_PRINCIPAL: &str = "ses.amazonaws.com";
 /// behalf of, which is how a grant to such a principal is scoped to one account.
 pub const SOURCE_ACCOUNT_KEY: &str = "aws:SourceAccount";
 
-/// The condition key naming the RESOURCE a service principal is acting on behalf of, which
-/// for this pre-flight is the receipt rule being stored ([`receipt_rule_arn`]).
+/// The condition key naming the RESOURCE a service principal is acting on behalf of, which is
+/// the receipt rule being stored ([`receipt_rule_arn`]), or the identity whose notifications a
+/// topic would take ([`source_scoped_context`]).
 pub const SOURCE_ARN_KEY: &str = "aws:SourceArn";
 
 /// The IAM action Amazon SES takes on the function a `LambdaAction` names: the action calls
@@ -131,17 +138,21 @@ pub fn receipt_rule_arn(region: &str, rule_set_name: &str, rule_name: &str) -> S
     )
 }
 
-/// The condition context the request Amazon SES makes on behalf of the receipt rule
-/// `rule_arn` carries: the account it acts for and the rule itself, which are the two keys a
-/// grant written for one receipt rule is scoped by.
+/// The condition context the request Amazon SES makes on behalf of the resource `source_arn`
+/// names carries: the account it acts for and the resource itself, which are the two keys a
+/// grant written for one such resource is scoped by.
+///
+/// The resource is whatever the access is made FOR — the receipt rule whose action reaches a
+/// destination, or the identity whose notifications a topic takes — so one context serves every
+/// pre-flight of this service.
 #[must_use]
-pub fn rule_scoped_context(rule_arn: &str) -> [(String, String); 2] {
+pub fn source_scoped_context(source_arn: &str) -> [(String, String); 2] {
     [
         (
             SOURCE_ACCOUNT_KEY.to_string(),
             ::engine::EMULATOR_ACCOUNT_ID.to_string(),
         ),
-        (SOURCE_ARN_KEY.to_string(), rule_arn.to_string()),
+        (SOURCE_ARN_KEY.to_string(), source_arn.to_string()),
     ]
 }
 
@@ -299,7 +310,7 @@ async fn function_refusal(
         }
     };
     let principals = [SES_SERVICE_PRINCIPAL.to_string()];
-    let context = rule_scoped_context(rule_arn);
+    let context = source_scoped_context(rule_arn);
     let request = iam::Request::new(INVOKE_FUNCTION_ACTION, function_arn, &principals)
         .with_context(&context)
         .with_published_keys(&[SOURCE_ACCOUNT_KEY, SOURCE_ARN_KEY]);
@@ -344,21 +355,7 @@ async fn topic_refusal(
         TopicAnswer::Unanswered => return None,
         TopicAnswer::Held(attributes) => attributes,
     };
-    let policy = attributes
-        .get(TOPIC_POLICY_ATTRIBUTE)
-        .cloned()
-        .unwrap_or_default();
-    let principals = [SES_SERVICE_PRINCIPAL.to_string()];
-    let context = rule_scoped_context(rule_arn);
-    let request = iam::Request::new(PUBLISH_ACTION, topic_arn, &principals)
-        .with_context(&context)
-        .with_published_keys(&[SOURCE_ACCOUNT_KEY, SOURCE_ARN_KEY]);
-    let withheld = if owned_by_this_account(topic_arn) {
-        denies(&policy, &request)
-    } else {
-        withholds(&policy, &request)
-    };
-    if withheld {
+    if access_policy_withholds_publish(&attributes, topic_arn, rule_arn) {
         return Some(could_not_publish_message(topic_arn));
     }
     // A topic standing on a customer managed key publishes nothing Amazon SES may not seal under
@@ -368,6 +365,40 @@ async fn topic_refusal(
     super::topic_encryption_key::key_withholds_publish(ctx, region, &attributes, rule_arn)
         .await
         .then(|| could_not_publish_message(topic_arn))
+}
+
+/// Whether the topic `topic_arn` WITHHOLDS from Amazon SES the publish it would make on behalf
+/// of the resource `source_arn` names, as the topic's OWN access policy decides it — the
+/// `Policy` attribute among the `attributes` Amazon SNS reported for it
+/// ([`topic_answer`]).
+///
+/// The ONE reading of a topic's access policy for this service, so every pre-flight that binds a
+/// topic Amazon SES will have to publish to holds it to the same requirement, whether the
+/// publish is a receipt rule's action or one class of an identity's notifications. How much the
+/// document has to SAY depends on whose topic it is: a topic of another account has to GRANT the
+/// publish ([`withholds`]), while a topic of the account the access is made for needs no
+/// statement of its own and is withheld only by an explicit deny ([`denies`]), which is terminal
+/// whoever owns the resource. A topic reporting no `Policy` at all is judged on the empty
+/// document, which states nothing.
+pub fn access_policy_withholds_publish(
+    attributes: &::std::collections::HashMap<String, String>,
+    topic_arn: &str,
+    source_arn: &str,
+) -> bool {
+    let policy = attributes
+        .get(TOPIC_POLICY_ATTRIBUTE)
+        .cloned()
+        .unwrap_or_default();
+    let principals = [SES_SERVICE_PRINCIPAL.to_string()];
+    let context = source_scoped_context(source_arn);
+    let request = iam::Request::new(PUBLISH_ACTION, topic_arn, &principals)
+        .with_context(&context)
+        .with_published_keys(&[SOURCE_ACCOUNT_KEY, SOURCE_ARN_KEY]);
+    if owned_by_this_account(topic_arn) {
+        denies(&policy, &request)
+    } else {
+        withholds(&policy, &request)
+    }
 }
 
 /// What a topic a receipt rule's action notifies is called in a log line.

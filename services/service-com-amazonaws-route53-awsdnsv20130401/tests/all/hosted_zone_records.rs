@@ -153,11 +153,54 @@ pub(crate) async fn call(
     uri: &str,
     body: &str,
 ) -> Reply {
-    let request = http::Request::builder()
+    dispatch(router, None, method, uri, body).await
+}
+
+/// As [`call`], signing with `access_key_id`: the key id is what names the principal a
+/// request speaks for, so this is how a suite varies WHO is calling.
+///
+/// `pub(crate)` for the same reason [`call`] is — a suite about the caller's authority
+/// drives the SAME exchange every other suite drives, with the credential as its only
+/// difference.
+pub(crate) async fn call_as(
+    router: &MultiServiceRouter,
+    access_key_id: &str,
+    method: &str,
+    uri: &str,
+    body: &str,
+) -> Reply {
+    dispatch(router, Some(access_key_id), method, uri, body).await
+}
+
+/// The one exchange both forms above make: `access_key_id` adds the SigV4 credential the
+/// request presents, and `None` sends none at all.
+async fn dispatch(
+    router: &MultiServiceRouter,
+    access_key_id: Option<&str>,
+    method: &str,
+    uri: &str,
+    body: &str,
+) -> Reply {
+    let mut request = http::Request::builder()
         .method(method)
         .uri(uri)
         .header(http::header::HOST, ENDPOINT)
-        .header(http::header::CONTENT_TYPE, "application/xml")
+        .header(http::header::CONTENT_TYPE, "application/xml");
+    if let Some(access_key_id) = access_key_id {
+        // Route 53 is a global service, so a client signs for its one credential-scope
+        // Region; the signature itself is not verified here (the suites that drive this
+        // harness turn request authentication off), because what the credential decides is
+        // WHO the request speaks for.
+        request = request.header(
+            http::header::AUTHORIZATION,
+            format!(
+                "AWS4-HMAC-SHA256 \
+                 Credential={access_key_id}/20260101/us-east-1/route53/aws4_request, \
+                 SignedHeaders=host, Signature=0000"
+            ),
+        );
+    }
+    let request = request
         .body(Bytes::from(body.to_owned()))
         .expect("the test request must build");
     let response = router.dispatch(request).await;

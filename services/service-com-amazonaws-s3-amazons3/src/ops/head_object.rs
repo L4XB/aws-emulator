@@ -451,6 +451,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(refusal.scaffolded());
         }
 
+        // What another service's clock has already made due for THIS store is handed over
+        // before the object is looked up, for the reason [`crate::ops::list_objects_v2`]
+        // states: a delivery owed to the destination bucket from the instant its window closed
+        // is materialised by the read that would otherwise answer without it
+        // ([`::service_common::due_object_deliveries`]).
+        ::service_common::due_object_deliveries::hand_over_due_objects(
+            &*self.engine,
+            ctx.callback(),
+        )
+        .await;
+
         let Some(state) = crate::state::service_state(&*self.engine) else {
             // The one modeled error here says "no such object", which would be a false
             // statement about the object. The scaffold's 501 says what is true: this

@@ -534,6 +534,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // has to carry a payload format that type supports.
         if let Err(message) =
             crate::state::validate_integration(&crate::state::IntegrationConfiguration {
+                protocol_type: &protocol_type,
                 integration_type: &updated.integration_type,
                 integration_subtype: updated.integration_subtype.as_deref(),
                 integration_uri: updated.integration_uri.as_deref(),

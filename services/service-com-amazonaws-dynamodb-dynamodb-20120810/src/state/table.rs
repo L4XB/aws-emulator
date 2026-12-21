@@ -671,9 +671,10 @@ impl Table {
     /// carrying another type than the table declares for it is stated as the mismatch
     /// between the two types, naming the attribute, the declared type and the supplied
     /// one — the sentence the transaction's cancellation reason for that element carries,
-    /// as a single-item write's refusal states it ([`Self::key_of_item`]) — while a key
-    /// attribute the item OMITS is the one mismatch sentence, as a batched element's is.
-    /// And the caller also learns whether the key was refused against the table's key
+    /// as a single-item write's refusal states it ([`Self::key_of_item`]) — and a key
+    /// attribute the item OMITS is named the way that same single-item write names it
+    /// ([`missing_item_key_message`]), which is the sentence THAT cancellation reason
+    /// carries. And the caller also learns whether the key was refused against the table's key
     /// schema or against the request's own shape, which is what decides whether the
     /// transaction cancels that element or refuses the call.
     pub fn key_of_transact_item(&self, item: &Item) -> Result<ItemKey, KeyRefusal> {
@@ -682,6 +683,31 @@ impl Table {
             KeySource::TransactItem,
             EmptyStartKeyElement::NamesTheKey,
         )
+    }
+
+    /// The primary key of the item one PartiQL `INSERT` INSIDE A TRANSACTION spells, with
+    /// WHICH side decided a refusal of it ([`KeyRefusal`]).
+    ///
+    /// The same walk as [`Self::key_of_transact_item`], and for the same reason: a statement
+    /// of a transaction writes its item through the transactional write path, so a key
+    /// attribute its tuple gave no value for is named the way THAT path names it
+    /// ([`missing_item_key_message`]) and the refusal the key schema decided cancels the
+    /// statement that carried it rather than refusing the call. The statement surface's own
+    /// sentence belongs to the single-statement write ([`Self::key_of_statement_item`]).
+    pub fn key_of_transact_statement_item(&self, item: &Item) -> Result<ItemKey, KeyRefusal> {
+        self.key_from(
+            item,
+            KeySource::TransactItem,
+            EmptyStartKeyElement::NamesTheKey,
+        )
+        .map_err(|refusal| match refusal {
+            // The statement SPELLS the item it writes rather than carrying it as a member of
+            // its own, so the key is that statement's and every way the table turns it down is
+            // that statement's failure: the transaction is cancelled with its reason
+            // ([`crate::state::transact_singleton_key`] states the same for the key a clause
+            // pins).
+            KeyRefusal::Schema(error) | KeyRefusal::Request(error) => KeyRefusal::Schema(error),
+        })
     }
 
     /// The primary key named by the `Key` member of a transactional `Delete`,
@@ -752,7 +778,12 @@ impl Table {
             let name = element.attribute_name.as_str();
             let value = supplied
                 .get(name)
-                .ok_or_else(|| KeyRefusal::Request(source.absent(name)))?;
+                // WHICH attributes a key of this table has to give a value for is the key
+                // SCHEMA's to say, so an element the supplied map leaves out is that
+                // schema's refusal ([`KeyRefusal`]) — the same side that decides it for a
+                // `Key`-shaped member ([`Self::key_of_map`]) — and inside a transaction it
+                // cancels the element that carried it.
+                .ok_or_else(|| KeyRefusal::Schema(source.absent(name)))?;
             // Read out of a member that names the key as a WHOLE, an element of the
             // wrong type does not name this key either, so it is the same mismatch
             // rather than a report of the declared and the supplied type.

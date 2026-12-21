@@ -11,9 +11,10 @@
 //! reported with the date published for it, the same instant for every principal, in every
 //! report that projects an `IdFormat`, and whatever the type's setting currently is.
 //!
-//! The rows span the class rather than one recorded request: every resource type the model
-//! publishes (`DescribeIdentityIdFormatRequest$Resource`), the three reports that project the
-//! shape (`DescribeIdFormat`, `DescribeIdentityIdFormat` and `DescribeAggregateIdFormat`), the
+//! The rows span the class rather than one recorded request: every resource type the service
+//! holds a setting for (`crate::state::LONGER_ID_RESOURCE_TYPES`), the three reports that
+//! project the shape (`DescribeIdFormat`, `DescribeIdentityIdFormat` and
+//! `DescribeAggregateIdFormat`), the
 //! two waves the model's own split records — the types past their opt-in period, which
 //! `ModifyIdentityIdFormat` no longer accepts, against the ones it still does — a narrowing to
 //! ONE type, a type whose setting a write has just turned off, and the refusal a type the
@@ -224,7 +225,7 @@ async fn one_named_resource_keeps_its_published_deadline() {
         "snapshot",
         "flow-log",
         "vpc-endpoint",
-        "subnet-cidr-block-association",
+        "subnet-ipv6-cidr-block-association",
         "vpn-gateway",
     ] {
         for (action, extra) in [
@@ -309,6 +310,107 @@ async fn the_deadline_does_not_follow_the_setting() {
             deadline_of(case, &before, other),
             "case {case:?}: the deadline of {other:?} must not follow another type's setting"
         );
+    }
+}
+
+/// The resource types a recorded `DescribePrincipalIdFormat` reports that the model's own
+/// enumeration of them (`DescribeIdentityIdFormatRequest$Resource`) does not list: the IPv6
+/// CIDR block association types, which entered the longer-ID migration after that text was
+/// written. They are pinned by name because the catalog is otherwise read straight off the
+/// model's list.
+const LATE_LONGER_ID_RESOURCE_TYPES: [&str; 2] = [
+    "subnet-ipv6-cidr-block-association",
+    "vpc-ipv6-cidr-block-association",
+];
+
+/// The types that enumeration lists which a recorded report does NOT carry a status for:
+/// `subnet-cidr-block-association`, which names no resource of this API — a subnet carries one
+/// IPv4 `CidrBlock` and only an `Ipv6CidrBlockAssociationSet` (`Subnet`), where a VPC carries an
+/// association set for each family and so has a type for each — and `prefix-list`.
+const UNREPORTED_LONGER_ID_RESOURCE_TYPES: [&str; 2] =
+    ["prefix-list", "subnet-cidr-block-association"];
+
+/// RULE: `IdFormat$Deadline` is "the DATE in UTC at which you are permanently switched over to
+/// using longer IDs", so the instant every status carries is that date's midnight UTC — a time
+/// of day would name an hour nothing publishes.
+///
+/// Asserted over the WHOLE catalog in every report that projects the shape, so no type and no
+/// wave can carry an instant of its own inside its date.
+#[tokio::test]
+async fn every_published_deadline_is_a_date_at_midnight_utc() {
+    let router = emulator();
+    let seconds_per_day = 86_400.0;
+
+    for (action, params) in whole_catalog_reports() {
+        let reported = reported(&router, action, action, &params).await;
+        for resource in ec2::state::LONGER_ID_RESOURCE_TYPES {
+            let deadline = deadline_of(action, &reported, resource);
+            assert_eq!(
+                deadline % seconds_per_day,
+                0.0,
+                "case {action:?}: the deadline of {resource:?} names a date, so it falls at \
+                 midnight UTC, got {deadline}"
+            );
+        }
+    }
+}
+
+/// RULE: every resource type the service holds a longer-ID setting for is reported with one,
+/// and only those — the catalog is the set of types that HAVE such a setting rather than the
+/// enumeration the model's own member text carries, which predates both the types that joined
+/// the migration last and the ones it lists that name no resource of the API.
+#[tokio::test]
+async fn the_catalog_is_the_types_that_have_a_setting_not_the_models_list() {
+    let router = emulator();
+
+    for resource in LATE_LONGER_ID_RESOURCE_TYPES {
+        assert!(
+            ec2::state::LONGER_ID_RESOURCE_TYPES.contains(&resource),
+            "case {resource:?}: expected the catalog to hold the type"
+        );
+        // Reported in the whole-catalog projections, and selectable on its own.
+        for (action, params) in whole_catalog_reports() {
+            let reported = reported(&router, action, action, &params).await;
+            let case = format!("{action} about {resource}");
+            assert!(
+                reported.iter().any(|status| status.resource == resource),
+                "case {case:?}: expected a status for {resource:?}, got {reported:?}"
+            );
+            deadline_of(&case, &reported, resource);
+        }
+        let case = format!("DescribeIdFormat narrowed to {resource}");
+        let narrowed = reported(
+            &router,
+            &case,
+            "DescribeIdFormat",
+            &[param("Resource", resource)],
+        )
+        .await;
+        assert_eq!(
+            narrowed.len(),
+            1,
+            "case {case:?}: expected exactly the named type, got {narrowed:?}"
+        );
+        assert_eq!(
+            narrowed[0].resource, resource,
+            "case {case:?}: expected the named type, got {narrowed:?}"
+        );
+    }
+
+    // And no status at all for a type the service holds no setting for.
+    for resource in UNREPORTED_LONGER_ID_RESOURCE_TYPES {
+        assert!(
+            !ec2::state::LONGER_ID_RESOURCE_TYPES.contains(&resource),
+            "case {resource:?}: expected the catalog not to hold the type"
+        );
+        for (action, params) in whole_catalog_reports() {
+            let reported = reported(&router, action, action, &params).await;
+            let case = format!("{action} about {resource}");
+            assert!(
+                !reported.iter().any(|status| status.resource == resource),
+                "case {case:?}: expected no status for {resource:?}, got {reported:?}"
+            );
+        }
     }
 }
 

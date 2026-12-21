@@ -126,6 +126,9 @@ mod sandbox_runs;
 mod sandbox_shell;
 /// The ZIP archive a build's input and its output travel in.
 mod source_archive;
+/// Whether the subnets and security groups a `vpcConfig` names belong to the VPC it names,
+/// as the service that owns them reports it.
+mod vpc_network;
 /// The refusal this service words itself, whose wire identity no operation's modelled
 /// error list expresses.
 pub mod wire_refusals;
@@ -159,6 +162,7 @@ pub use report_references::*;
 pub use resource_policy_document::*;
 pub use runtime_versions::*;
 pub use sandbox_shell::{CommandOutcome, SandboxShell};
+pub use vpc_network::*;
 
 /// The ARN service segment for this service, as `emulator_arn`'s first argument
 /// (`arn:aws:codebuild:<region>:<account>:<resource>`). Taken from the model's
@@ -3765,6 +3769,21 @@ pub fn project_without_webhook_secret(mut project: Project) -> Project {
     project
 }
 
+/// One project as `BatchGetProjects` REPORTS it: the stored record with its webhook's
+/// `secret` withheld ([`project_without_webhook_secret`]) and its tag set stated.
+///
+/// `Project$tags` is a `TagList` the model bounds at `@length(min: 0, max: 50)`, so the
+/// empty list is a tag set a project may hold, and the report of a resource states the
+/// set it holds rather than leaving a client to tell "no tags" from "tags not reported":
+/// a project created with no tags reads back with `tags` present and EMPTY. The calls
+/// that WRITE the project echo the record they stored and nothing more, which is why the
+/// member is materialised here, on the read, rather than when the project is persisted.
+pub fn reported_project(project: Project) -> Project {
+    let mut project = project_without_webhook_secret(project);
+    project.tags = Some(project.tags.unwrap_or_default());
+    project
+}
+
 /// What CodeBuild states as the reason a value handed to a source-credential-addressing
 /// operation is not one of its token ARNs, carried by the modelled
 /// `InvalidInputException`.
@@ -4327,6 +4346,37 @@ pub fn default_encryption_key(region: &str) -> String {
     ::emulator_server::emulator_arn("kms", region, "alias/aws/s3")
 }
 
+/// The prefix the ALIAS form of a KMS key reference carries, from the form
+/// `Project$encryptionKey` documents a caller may name a key by: "the CMK's alias (using the
+/// format `alias/<alias-name>`)".
+pub const KMS_ALIAS_PREFIX: &str = "alias/";
+
+/// The key `stated` names, as the record STORES it: the ARN of the alias for a value given in
+/// the `alias/<alias-name>` form, and the value itself for one that already is an ARN.
+///
+/// The member a build's output artifacts are encrypted under is documented as "either the
+/// Amazon Resource Name (ARN) of the CMK or, if available, the CMK's alias (using the format
+/// `alias/<alias-name>`)", so the bare alias form is accepted on INPUT and the record states
+/// the key as the resource it is: `arn:<partition>:kms:<region>:<account>:alias/<alias-name>`,
+/// whose partition, Region and account are the caller's own context (`region` is the
+/// request's, see [`request_region`]) and whose alias name is the one the request gave. A
+/// client comparing the stored key with a KMS alias ARN, or reading the Region and account off
+/// it, then has an ARN to read.
+///
+/// Applied wherever this member is written — the project a create or an update stores, and
+/// the key a build is started with, whether that is the project's or the start's own override
+/// — so every record of it states the same resource.
+#[must_use]
+pub fn resolved_encryption_key(stated: &str, region: &str) -> String {
+    let stated = stated.trim();
+    match stated.strip_prefix(KMS_ALIAS_PREFIX) {
+        Some(alias) if !alias.is_empty() => {
+            ::emulator_server::emulator_arn("kms", region, stated)
+        }
+        _ => stated.to_string(),
+    }
+}
+
 /// `cache` as a started run — and the stored project it runs ([`resolve_project_defaults`])
 /// — reports it: the configured cache, or the explicit [`CACHE_TYPE_NO_CACHE`] cache of a
 /// project that configures none.
@@ -4411,6 +4461,8 @@ pub fn resolve_project_defaults(project: &mut Project, region: &str) {
         project
             .encryption_key
             .take()
+            .map(|stated| resolved_encryption_key(&stated, region))
+            .filter(|key| !key.is_empty())
             .unwrap_or_else(|| default_encryption_key(region)),
     );
     project.timeout_in_minutes = Some(

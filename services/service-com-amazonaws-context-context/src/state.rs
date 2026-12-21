@@ -447,17 +447,20 @@ impl ComAmazonawsContextContextState {
     /// source type when you create or update the mapping." Both answers come from
     /// the stored connection, so an agent context can only map connections this
     /// account really holds, and one rule serves both operations.
+    ///
+    /// `region` is the request's, which is the Region a mapped id resolves against
+    /// ([`referenced_connection_unavailable`]).
     pub fn resolved_connection_mappings(
         &self,
         requested: &[ConnectionMapping],
+        region: &str,
     ) -> Result<Vec<ConnectionMapping>, MappingRejection> {
         let mut resolved = Vec::with_capacity(requested.len());
         for mapping in requested {
             let Some(connection) = self.connection(&mapping.connection_id) else {
-                return Err(MappingRejection::NotFound(not_found(
-                    RESOURCE_TYPE_CONNECTION,
-                    &mapping.connection_id,
-                )));
+                return Err(MappingRejection::NotFound(
+                    referenced_connection_unavailable(region, &mapping.connection_id),
+                ));
             };
             if connection.status != STATUS_ACTIVE {
                 return Err(MappingRejection::NotActive(conflict(
@@ -1065,6 +1068,42 @@ fn not_found_naming(
     }
 }
 
+/// The modelled 404 for a connection an agent context's `connectionMappings` REFERENCE
+/// but this account cannot map.
+///
+/// `ConnectionMapping.connectionId`'s doc is "The connection, by its ID (which starts with
+/// `conn-`) or its full ARN … AWS Context resolves an ID to an ARN in your account and the
+/// current Region", so the reference the refusal reports — in the message and in
+/// `resourceId` alike — is the ARN the mapping's identifier refers to: a caller reading it
+/// back learns which account and Region the id was resolved against, which a bare id does
+/// not say.
+///
+/// The sentence states both ways the reference can fail without choosing between them,
+/// because `connectionMappings`' own requirement is that each entry "must exist, be owned
+/// by your account, and be ACTIVE" and a store that holds no such connection cannot tell a
+/// connection that was never created from one this account may not reach.
+pub fn referenced_connection_unavailable(
+    region: &str,
+    identifier: &str,
+) -> ResourceNotFoundException {
+    let arn = connection_reference(region, identifier);
+    ResourceNotFoundException {
+        message: format!("Connection does not exist or is not accessible: {arn}"),
+        resource_id: Some(arn),
+        resource_type: Some(RESOURCE_TYPE_CONNECTION.to_string()),
+    }
+}
+
+/// The ARN a `ConnectionIdentifier` refers to: the id resolved "to an ARN in your account
+/// and the current Region", or the ARN itself when the member already carried one, which
+/// is a reference of its own and names the account and Region it was written for.
+fn connection_reference(region: &str, identifier: &str) -> String {
+    if identifier.starts_with("arn:") {
+        return identifier.to_string();
+    }
+    connection_arn(region, identifier)
+}
+
 /// The modelled 409 for a request the addressed resource's current state refuses.
 pub fn conflict(
     resource_type: &str,
@@ -1091,6 +1130,18 @@ pub fn field_validation(field: &str, message: impl Into<String>) -> ValidationEx
             message,
         }]),
     }
+}
+
+/// The modelled 400 for a list member an operation requires entries in, which its own
+/// `@length` admits empty: the member, the smallest count it accepts and the operation
+/// that requires it, so a client reads back which input member to fill and with how much.
+pub fn minimum_entries(member: &str, minimum: usize, operation: &str) -> ValidationException {
+    // One entry is an "entry"; a larger minimum is as many "entries".
+    let noun = if minimum == 1 { "entry" } else { "entries" };
+    field_validation(
+        member,
+        format!("{member} must contain at least {minimum} {noun} on {operation}."),
+    )
 }
 
 /// The modelled 402 for a request that would carry more user tags than one resource
@@ -1182,4 +1233,113 @@ macro_rules! agent_context_output {
             trusted_identity_sources: record.reported_trusted_identity_sources(),
         }
     }};
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{minimum_entries, referenced_connection_unavailable, VALIDATION_REASON_FIELD};
+
+    /// The clause a minimum-entry rule states is a template over the MEMBER, the minimum
+    /// and the OPERATION, so a client reads which input member to fill from any of them —
+    /// and the member is named in `fieldList` as well, where a client finds it without
+    /// parsing prose.
+    ///
+    /// The rows are the list members this model documents a minimum for:
+    /// `CreateAgentContext.connectionMappings` ("CreateAgentContext requires at least one:
+    /// an empty list returns ValidationException") and `CreateChangeSet.operations` ("The
+    /// operations to write … from 1 to 1,000. If the list is empty … the request fails with
+    /// ValidationException"), plus a two-entry minimum, which is where the count's noun
+    /// agrees.
+    #[test]
+    fn a_minimum_entry_clause_names_the_member_the_count_and_the_operation() {
+        let rows: &[(&str, usize, &str, &str)] = &[
+            (
+                "connectionMappings",
+                1,
+                "CreateAgentContext",
+                "connectionMappings must contain at least 1 entry on CreateAgentContext.",
+            ),
+            (
+                "operations",
+                1,
+                "CreateChangeSet",
+                "operations must contain at least 1 entry on CreateChangeSet.",
+            ),
+            (
+                "connectionMappings",
+                2,
+                "UpdateAgentContext",
+                "connectionMappings must contain at least 2 entries on UpdateAgentContext.",
+            ),
+        ];
+
+        for (member, minimum, operation, expected) in rows {
+            let case = format!("{member} at a minimum of {minimum} on {operation}");
+            let refusal = minimum_entries(member, *minimum, operation);
+            assert_eq!(
+                refusal.message, *expected,
+                "case {case:?}: expected {expected:?}, got {:?}",
+                refusal.message
+            );
+            assert_eq!(
+                refusal.reason, VALIDATION_REASON_FIELD,
+                "case {case:?}: expected the field-validation reason, got {:?}",
+                refusal.reason
+            );
+            let named: Vec<String> = refusal
+                .field_list
+                .unwrap_or_default()
+                .into_iter()
+                .map(|field| field.name)
+                .collect();
+            assert_eq!(
+                named,
+                vec![(*member).to_string()],
+                "case {case:?}: expected fieldList to name the member, got {named:?}"
+            );
+        }
+    }
+
+    /// A referenced connection's 404 reports ONE reference: the same value in the sentence
+    /// and in `resourceId`, which is the id resolved against the request's account and
+    /// Region, or the ARN the mapping already carried.
+    #[test]
+    fn a_referenced_connection_refusal_reports_one_reference() {
+        let rows: &[(&str, &str, &str, &str)] = &[
+            (
+                "a bare id",
+                "us-west-2",
+                "conn-1",
+                "arn:aws:context:us-west-2:000000000000:connection/conn-1",
+            ),
+            (
+                "a bare id in another Region",
+                "eu-central-1",
+                "conn-1",
+                "arn:aws:context:eu-central-1:000000000000:connection/conn-1",
+            ),
+            (
+                "an ARN the caller wrote",
+                "us-west-2",
+                "arn:aws:context:us-east-1:123456789012:connection/conn-2",
+                "arn:aws:context:us-east-1:123456789012:connection/conn-2",
+            ),
+        ];
+
+        for (case, region, identifier, reference) in rows {
+            let refusal = referenced_connection_unavailable(region, identifier);
+            let expected = format!("Connection does not exist or is not accessible: {reference}");
+            assert_eq!(
+                refusal.message, expected,
+                "case {case:?}: expected {expected:?}, got {:?}",
+                refusal.message
+            );
+            assert_eq!(
+                refusal.resource_id.as_deref(),
+                Some(*reference),
+                "case {case:?}: expected resourceId {reference:?}, got {:?}",
+                refusal.resource_id
+            );
+        }
+    }
 }

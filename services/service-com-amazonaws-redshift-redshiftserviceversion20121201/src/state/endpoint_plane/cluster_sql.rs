@@ -328,6 +328,20 @@ impl ClusterSql {
             .with_cluster(|stored| stored.database_users.keys().cloned().collect())
     }
 
+    /// Every database user a statement of this endpoint may NAME: the ones the
+    /// cluster's control plane holds ([`Self::database_users`]) and the ones the
+    /// database's own catalogue of principals holds, which is where a `CREATE
+    /// USER` submitted over either front end records one.
+    ///
+    /// `None` where the cluster could not be read at all, which is the one case
+    /// nothing is decided from: a membership is then recorded as the statement
+    /// asked, rather than refused against a list this dialect does not have.
+    fn resolvable_users(&self, held: &Principals) -> Option<BTreeSet<String>> {
+        let mut users = self.database_users()?;
+        users.extend(held.users().into_iter().map(|user| user.name));
+        Some(users)
+    }
+
     /// Create the database user `name` on this cluster, which the connection
     /// presenting an auto-create credential for it is what does.
     ///
@@ -653,15 +667,16 @@ impl ClusterSql {
                     ),
                 )))
             }
-            // A group, its members, or the privileges granted to one: the
-            // database's own catalogue of principals, which every front end of
-            // that database shares and a privilege check reads.
+            // A group, its members, the privileges granted to one, or an account
+            // of the database itself: the database's own catalogue of principals,
+            // which every front end of that database shares and a privilege check
+            // reads.
             Translated::Principal(statement) => Reading::Answered(apply_principal(
                 session,
                 &schemas,
                 view,
                 &statement,
-                self.database_users(),
+                self.resolvable_users(&principals),
             )),
         }
     }

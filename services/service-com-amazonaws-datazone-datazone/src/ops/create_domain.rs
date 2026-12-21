@@ -416,6 +416,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // A project profile is created by `CreateProjectProfile`; a freshly created
             // domain holds none.
             project_profiles: std::collections::BTreeMap::new(),
+            // An environment profile is created by `CreateEnvironmentProfile`; a freshly
+            // created domain holds none.
+            environment_profiles: std::collections::BTreeMap::new(),
             id: id.clone(),
         };
         // The `rootDomainUnitId` this response reports names a unit that exists from

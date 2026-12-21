@@ -79,6 +79,23 @@ fn with(base: Value, member: &str, value: Value) -> Value {
     request
 }
 
+/// The request the api of the SUPPORTING protocol is sent: the row's own request plus the
+/// members that api needs beside the restricted thing for the create to be applied there.
+///
+/// A route's `RequestModels` are storable only beside the expression that selects one of them
+/// (`crate::route_request_model_selection`) — a requirement that holds whatever the api's
+/// protocol, and not what this table gates — so the supported leg carries that expression and
+/// the refused leg is sent exactly as the row wrote it, where the protocol gate answers first.
+fn supported_request(request: &Value) -> Value {
+    let mut supported = request.clone();
+    if supported.get("requestModels").is_some()
+        && supported.get("modelSelectionExpression").is_none()
+    {
+        supported["modelSelectionExpression"] = json!("$request.body.action");
+    }
+    supported
+}
+
 /// What a row carries in place of the `VpcLinkId` the service mints for this run: a row is
 /// written before the emulator stands up, so the minted id is substituted into the request
 /// just before it is sent ([`addressed`]).
@@ -500,7 +517,7 @@ async fn a_protocol_restricted_request_is_accepted_only_on_an_api_of_its_own_pro
             &emulator,
             "POST",
             &format!("/v2/apis/{supported}/{}", row.collection),
-            Some(request.clone()),
+            Some(supported_request(&request)),
         )
         .await;
         assert_eq!(

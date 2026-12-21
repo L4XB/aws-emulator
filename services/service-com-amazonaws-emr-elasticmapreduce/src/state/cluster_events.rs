@@ -529,6 +529,11 @@ pub fn drive_cluster_clock<Eng: Send + Sync + 'static>(
             // ([`super::released_instances`]): a cluster this service reports as gone leaves
             // no instance of its own running.
             settle_released_cluster_instances(&callback, &*engine, &region).await;
+            // And the placement groups that cluster created, which Amazon EC2 only takes back
+            // once the instances in them are gone ([`super::released_placement_groups`]): the
+            // release is owed from the same state on and asked for again here until it is
+            // taken.
+            settle_released_cluster_placement_groups(&callback, &*engine, &region).await;
         }
         if capped {
             // Only THIS pump's claim, so a pump started since is left holding its

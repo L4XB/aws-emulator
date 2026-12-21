@@ -169,9 +169,15 @@ fn not_authorized(principal: &str, action: &str, resource: &str) -> String {
 
 /// Two repositories, each with a commit on `main`, created by the ACCOUNT's own caller:
 /// the setup is not what is under test, so it is not made as the scoped session.
+///
+/// Answers the two repositories' ARNs and the tip commit of the FIRST — the repository
+/// every row below addresses a commit of. A commit id is the name of a git object ONE
+/// repository holds, so a call addressed at a commit of a repository has to name that
+/// repository's own: the second repository's tip is another object, which is why the
+/// content of each seed names the repository it is written to.
 async fn two_repositories(router: &MultiServiceRouter, prefix: &str) -> (String, String, String) {
     let mut arns = Vec::new();
-    let mut tip = String::new();
+    let mut tips = Vec::new();
     for suffix in ["one", "two"] {
         let name = format!("{prefix}-{suffix}");
         let created = ok_as(
@@ -190,14 +196,14 @@ async fn two_repositories(router: &MultiServiceRouter, prefix: &str) -> (String,
                 "repositoryName": name,
                 "branchName": "main",
                 "filePath": "README.md",
-                "fileContent": base64(b"seed\n"),
-                "commitMessage": "seed",
+                "fileContent": base64(format!("seed of {name}\n").as_bytes()),
+                "commitMessage": format!("seed of {name}"),
             }),
         )
         .await;
-        tip = string_at(&written, "/commitId");
+        tips.push(string_at(&written, "/commitId"));
     }
-    (arns[0].clone(), arns[1].clone(), tip)
+    (arns[0].clone(), arns[1].clone(), tips[0].clone())
 }
 
 /// The code and message of a call made as the scoped session.
@@ -348,7 +354,7 @@ async fn a_call_addressed_by_a_comment_id_is_judged_against_the_repository_holdi
     // action that grant does not name is refused even though the request names no
     // repository at all.
     let (router, engine) = emulator_with_sts();
-    let (first, _second, tip) = two_repositories(&router, "commented").await;
+    let (first, _second, first_tip) = two_repositories(&router, "commented").await;
     let repository = first
         .rsplit(':')
         .next()
@@ -360,7 +366,9 @@ async fn a_call_addressed_by_a_comment_id_is_judged_against_the_repository_holdi
         "PostCommentForComparedCommit",
         &json!({
             "repositoryName": repository,
-            "afterCommitId": tip,
+            // The tip of the repository the comment is filed in: a comment is posted
+            // against a commit THAT repository holds.
+            "afterCommitId": first_tip,
             "content": "a note",
             "clientRequestToken": fresh_client_request_token(),
         }),

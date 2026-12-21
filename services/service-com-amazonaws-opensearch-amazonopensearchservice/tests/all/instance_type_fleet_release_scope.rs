@@ -42,8 +42,8 @@ use super::instance_type_limits::describe_limits;
 /// (`crate::state::INSTANCE_TYPE_CATALOG`, read here through the answers), one family per
 /// class of the fleet — general purpose, compute, memory, storage, and both halves of a
 /// generation the service publishes as a pair.
-const FLEET_FAMILIES: [&str; 10] = [
-    "m7i", "m8g", "c7i", "c8g", "r7i", "r8g", "r8gd", "i7i", "i8g", "i8ge",
+const FLEET_FAMILIES: [&str; 9] = [
+    "m7i", "m8g", "c7i", "r7i", "r8g", "r8gd", "i7i", "i8g", "i8ge",
 ];
 
 /// The families that need the OpenSearch engine: the OpenSearch-optimized line, every
@@ -302,7 +302,7 @@ async fn what_a_release_publishes_is_what_the_limits_read_admits() {
     // unsupported-type shape — so admission and publication are one answer.
     let offered: [(&str, &str); 6] = [
         ("Elasticsearch_7.9", "m7i.2xlarge.search"),
-        ("Elasticsearch_7.10", "c8g.12xlarge.search"),
+        ("Elasticsearch_7.10", "r8g.12xlarge.search"),
         ("OpenSearch_1.0", "i8ge.12xlarge.search"),
         ("OpenSearch_2.3", "r7i.12xlarge.search"),
         ("OpenSearch_1.3", "or1.medium.search"),
@@ -327,7 +327,7 @@ async fn what_a_release_publishes_is_what_the_limits_read_admits() {
 
     let unoffered: [(&str, &str); 4] = [
         ("Elasticsearch_7.8", "m7i.2xlarge.search"),
-        ("Elasticsearch_1.5", "c8g.12xlarge.search"),
+        ("Elasticsearch_1.5", "r8g.12xlarge.search"),
         ("Elasticsearch_7.10", "or2.large.search"),
         ("Elasticsearch_5.1", "om2.2xlarge.search"),
     ];

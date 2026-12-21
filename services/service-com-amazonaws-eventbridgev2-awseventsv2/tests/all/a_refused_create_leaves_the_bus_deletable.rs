@@ -375,17 +375,17 @@ fn rows(bus: &str) -> Vec<Row> {
             "JsonataConfiguration.Expression is not a valid JSONata expression.".to_string(),
         ),
         refused(
-            "a configured value that reaches for the expression delimiters",
+            "a configured value written as an expression the language does not admit",
             &|input| {
                 input.invoke_configuration.sqs_parameters = Some(SqsParameters {
-                    delay_seconds: Some(" {% $events.Data.detail.delay %}".to_string()),
+                    delay_seconds: Some("{% $events.Data. %}".to_string()),
                     ..Default::default()
                 });
             },
             INVALID_INPUT_EXCEPTION,
             400,
             "SqsParameters.DelaySeconds is not a valid JSONata expression. It must be wrapped in \
-             {% %} delimiters with no surrounding whitespace and parse as JSONata."
+             {% %} delimiters and parse as JSONata."
                 .to_string(),
         ),
         refused(

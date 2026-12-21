@@ -476,13 +476,15 @@ async fn an_array_submit_creates_children_each_carrying_its_own_index() {
 
 /// RULE: `ArrayProperties$size` is documented as "between 2 and 10,000", so a submit
 /// outside that range is the modelled `ClientException` (HTTP 400) and creates no job at
-/// all; a size INSIDE it is never refused for being out of range.
+/// all; a size INSIDE it is never refused for being out of range. Each END of the range is
+/// stated in its own sentence (`state::array_size_refusal`), so the row asserts the one its
+/// size earns.
 ///
 /// Rows cover both published bounds and one past each of them.
 #[tokio::test]
 async fn an_array_size_outside_the_documented_range_is_refused() {
     let fixture = fixture("size", Capacity::Unmanaged).await;
-    let refusal = state::array_size_refusal();
+    let out_of_range = state::array_size_below_minimum_refusal();
 
     // (case, size, whether the documented range admits it)
     let rows: &[(&str, i32, bool)] = &[
@@ -502,12 +504,16 @@ async fn an_array_size_outside_the_documented_range_is_refused() {
             // may still be refused — but for its SIZE against that bound, never for being
             // outside the documented range.
             assert!(
-                !error_message(&body).contains(&refusal),
+                !error_message(&body).contains(&out_of_range)
+                    && !error_message(&body)
+                        .contains(&state::array_size_above_maximum_refusal()),
                 "case {case}: a size the member admits is not refused as out of range, got \
                  {status} with {body}"
             );
             continue;
         }
+        let refusal = state::array_size_refusal(*size)
+            .unwrap_or_else(|| panic!("case {case}: expected a refusal for size {size}"));
         assert_eq!(
             status, 400,
             "case {case}: expected the modelled 400, got {status} with {body}"

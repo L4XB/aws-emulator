@@ -320,6 +320,41 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // The allocations split the quantity this SAME request reported, so whether they
+        // add up — and whether they spell their shares in the matching member — is
+        // arithmetic among the members the request carries and nothing else: it is read
+        // with the tags above, before the caller or the seller's catalog is consulted.
+        if let Some(message) = crate::state::allocations_problem(
+            input.usage_allocations.as_deref().unwrap_or_default(),
+            reported,
+        ) {
+            return Err(MeterUsageErrorModeled::InvalidUsageAllocationsException(
+                InvalidUsageAllocationsException {
+                    message: Some(message),
+                },
+            )
+            .into());
+        }
+
+        // The reported instant must lie inside the window the model states for this
+        // operation: no later than now, and no earlier than six hours ago. That is the
+        // request's own `Timestamp` against the clock — nothing of the caller or the
+        // catalog enters it — so it is answered with the readings above.
+        let timestamp_secs = input.timestamp.secs();
+        let now = crate::state::now_epoch_secs();
+        if let Some(message) = crate::state::usage_instant_problem(
+            timestamp_secs,
+            now,
+            crate::state::METER_USAGE_WINDOW,
+        ) {
+            return Err(MeterUsageErrorModeled::TimestampOutOfBoundsException(
+                TimestampOutOfBoundsException {
+                    message: Some(message),
+                },
+            )
+            .into());
+        }
+
         // Then WHO may meter at all. This operation is served only to software signing with
         // the compute platform's own role, so a caller presenting any other credential is
         // refused before the seller's catalog is consulted: the request is fine, the caller
@@ -344,7 +379,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let customer = ::engine::emulator_account_id().to_string();
         let caller = crate::state::CustomerIdentity::new(None, Some(&customer));
         let quantity = reported.value;
-        let timestamp_secs = input.timestamp.secs();
         let allocations = input.usage_allocations.clone().unwrap_or_default();
 
         // Whether the catalog holds the code the request named, and the sentence a code it
@@ -366,31 +400,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             product.dimension_refusal(&input.usage_dimension, &input.product_code)
         {
             return Err(MeterUsageErrorModeled::InvalidUsageDimensionException(refusal).into());
-        }
-
-        // The reported instant must lie inside the window the model states for this
-        // operation: no later than now, and no earlier than six hours ago.
-        let now = crate::state::now_epoch_secs();
-        if let Some(message) = crate::state::usage_instant_problem(
-            timestamp_secs,
-            now,
-            crate::state::METER_USAGE_WINDOW,
-        ) {
-            return Err(MeterUsageErrorModeled::TimestampOutOfBoundsException(
-                TimestampOutOfBoundsException {
-                    message: Some(message),
-                },
-            )
-            .into());
-        }
-
-        if let Some(message) = crate::state::allocations_problem(&allocations, reported) {
-            return Err(MeterUsageErrorModeled::InvalidUsageAllocationsException(
-                InvalidUsageAllocationsException {
-                    message: Some(message),
-                },
-            )
-            .into());
         }
 
         // What a `ClientToken` already stands for is READ from the ledger, so it answers

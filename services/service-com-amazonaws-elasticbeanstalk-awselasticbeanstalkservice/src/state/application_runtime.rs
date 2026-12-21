@@ -80,6 +80,16 @@ pub struct GuestRequest {
     /// with its query string, as Node.js reports it.
     pub path: String,
     pub headers: Vec<(String, String)>,
+    /// The BYTES the sender sent with it, and empty for a request carrying no
+    /// body.
+    ///
+    /// An application is handed the body of the request it is serving — the
+    /// entity a `POST` carries, which is the whole of what a worker task hands
+    /// the application — so the engines below deliver it the way each language's
+    /// own server does: the stream a WSGI application reads, the `data` event a
+    /// Node.js handler listens for, and the bytes after the headers of the
+    /// request a program's own server accepts.
+    pub body: Vec<u8>,
 }
 
 /// What the deployed application answered one request with.
@@ -348,6 +358,11 @@ fn request_object(request: &GuestRequest) -> String {
         "method": request.method,
         "url": request.path,
         "headers": ::serde_json::Value::Object(headers),
+        // The body as TEXT, which is what a Node.js handler that has not set an
+        // encoding is handed on its `data` event: bytes that are not text reach
+        // it as the replacement character, exactly as a string conversion of them
+        // does.
+        "body": String::from_utf8_lossy(&request.body),
     })
     .to_string()
 }
@@ -583,6 +598,9 @@ const DISPATCH_PRELUDE: &str = r#"
         socket: { remoteAddress: "127.0.0.1" },
         on: function (event, callback) {
             listeners[event] = callback;
+            if (event === "data" && typeof callback === "function" && incoming.body) {
+                callback(incoming.body);
+            }
             if (event === "end" && typeof callback === "function") { callback(); }
             return req;
         },

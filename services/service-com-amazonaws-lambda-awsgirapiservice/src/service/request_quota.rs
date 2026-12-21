@@ -41,6 +41,11 @@
 //!   chose that type, and switching it (or splitting the payload) is what gets the request
 //!   under the quota, so the refusal states what the caller acts on: the size submitted, that
 //!   invocation type, and that quota ([`payload_too_large_message`], [`refusing_invocation`]).
+//!   It bounds the body an invocation hands to a RUN, so only a type whose call runs the
+//!   function carries one: the type that only "[v]alidate[s] parameter values and verif[ies]
+//!   that the user or role has permission to invoke the function" (the model's own
+//!   `InvocationType` documentation) hands no body to a runtime on this route and so has no
+//!   payload quota to pass ([`payload_quota_of`]).
 //! * The SERIALIZED REQUEST ENTITY the invoke action accepts at all
 //!   ([`MAX_SERIALIZED_REQUEST_ENTITY_BYTES`]) is the outer one. A request past it is refused
 //!   before it is read as some invocation type's payload, so nothing of the invocation type is
@@ -263,8 +268,9 @@ const INVOCATION_TYPE_EVENT: &str = "Event";
 /// Invoke the function synchronously" (the model's own `InvocationType` documentation).
 const INVOCATION_TYPE_REQUEST_RESPONSE: &str = "RequestResponse";
 
-/// The `InvocationType` that validates parameters and runs nothing, whose payload is still
-/// the synchronous one's.
+/// The `InvocationType` whose call validates parameters and permissions and runs nothing:
+/// "Validate parameter values and verify that the user or role has permission to invoke the
+/// function" (the model's own `InvocationType` documentation).
 const INVOCATION_TYPE_DRY_RUN: &str = "DryRun";
 
 /// Every value the model's `InvocationType` enum admits
@@ -326,7 +332,9 @@ const MAX_SERIALIZED_REQUEST_ENTITY_BYTES: usize =
 /// TYPE's — "The maximum payload size is 6 MB for synchronous invocations and 1 MB for
 /// asynchronous invocations" — so the refusal states the two things that say how far over the
 /// request was and which type imposed the quota, beside that quota: the size the payload
-/// actually had and the invocation type ([`payload_too_large_message`]).
+/// actually had and the invocation type ([`payload_too_large_message`]). A type whose call
+/// hands no body to a runtime has no such quota, so inside the entity ceiling it is never
+/// refused for its size ([`payload_quota_of`]).
 ///
 /// The type is the one the request NAMED, or the synchronous default for a request that named
 /// none ([`invocation_type_of`]), because an invocation that names no type is one of that
@@ -345,7 +353,7 @@ fn refusing_invocation(operation: &str, req: &RtRequest, body_bytes: usize) -> O
         )));
     }
     let invocation_type = invocation_type_of(req)?;
-    let quota = payload_quota_of(invocation_type);
+    let quota = payload_quota_of(invocation_type)?;
     if body_bytes <= quota {
         return None;
     }
@@ -368,13 +376,25 @@ fn invocation_type_of(req: &RtRequest) -> Option<&'static str> {
         .find(|known| *known == named)
 }
 
-/// The payload quota of one invocation type: the asynchronous figure for the type that returns
-/// before the function runs, the synchronous one for every type that runs it for its caller.
-fn payload_quota_of(invocation_type: &str) -> usize {
-    if invocation_type == INVOCATION_TYPE_EVENT {
-        MAX_ASYNCHRONOUS_PAYLOAD_BYTES
-    } else {
-        MAX_SYNCHRONOUS_PAYLOAD_BYTES
+/// The payload quota of one invocation type, or `None` for a type that carries none.
+///
+/// The quota bounds the body the invocation hands to a run — "The maximum payload size is 6 MB
+/// for synchronous invocations and 1 MB for asynchronous invocations" — so it is the
+/// asynchronous figure for the type that returns before the function runs and the synchronous
+/// one for the type that runs it for its caller.
+///
+/// [`INVOCATION_TYPE_DRY_RUN`] runs nothing on this route: it "[v]alidate[s] parameter values
+/// and verif[ies] that the user or role has permission to invoke the function" and answers
+/// before an execution environment is entered ([`crate::ops::invoke`]), so no body of its is
+/// ever handed to a runtime and there is no payload quota for it to pass. Its invocation type
+/// therefore never fills the slot of the payload refusal, which only ever names a type that
+/// runs the function.
+fn payload_quota_of(invocation_type: &str) -> Option<usize> {
+    match invocation_type {
+        INVOCATION_TYPE_EVENT => Some(MAX_ASYNCHRONOUS_PAYLOAD_BYTES),
+        INVOCATION_TYPE_REQUEST_RESPONSE => Some(MAX_SYNCHRONOUS_PAYLOAD_BYTES),
+        // `INVOCATION_TYPE_DRY_RUN`, and anything else that reaches here having run nothing.
+        _ => None,
     }
 }
 
@@ -599,13 +619,50 @@ mod tests {
                      operation",
                 ),
             ),
+            // The dry run hands no body to a runtime, so it passes no payload quota: inside
+            // the entity ceiling it is accepted at every size, and no refusal of this service
+            // ever names it in the invocation-type slot of the payload sentence.
+            ("DryRun, a small payload", Some("DryRun"), 16, None),
+            (
+                "DryRun exactly at the synchronous quota",
+                Some("DryRun"),
+                MAX_SYNCHRONOUS_PAYLOAD_BYTES,
+                None,
+            ),
+            (
+                "DryRun one byte over the synchronous quota",
+                Some("DryRun"),
+                MAX_SYNCHRONOUS_PAYLOAD_BYTES + 1,
+                None,
+            ),
             (
                 "DryRun over the synchronous quota",
                 Some("DryRun"),
                 MAX_SYNCHRONOUS_PAYLOAD_BYTES + 2,
+                None,
+            ),
+            (
+                "DryRun one byte over the asynchronous quota",
+                Some("DryRun"),
+                MAX_ASYNCHRONOUS_PAYLOAD_BYTES + 1,
+                None,
+            ),
+            (
+                "DryRun at the entity ceiling",
+                Some("DryRun"),
+                MAX_SERIALIZED_REQUEST_ENTITY_BYTES,
+                None,
+            ),
+            // The entity ceiling is the REQUEST's and not the invocation type's: every
+            // invocation is read as one entity before any type of it is served, so the dry
+            // run is held to it in the same per-operation sentence as the types that run.
+            (
+                "DryRun past the entity ceiling",
+                Some("DryRun"),
+                MAX_SERIALIZED_REQUEST_ENTITY_BYTES + 1,
                 Some(
-                    "6291458 byte payload is too large for the DryRun invocation type \
-                     (limit 6291456 bytes)",
+                    "Request must be smaller than 6291456 bytes for the InvokeFunction \
+                     operation",
                 ),
             ),
             (

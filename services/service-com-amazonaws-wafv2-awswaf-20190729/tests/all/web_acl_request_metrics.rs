@@ -14,6 +14,15 @@
 //! dimension whose flag is false reports nothing while still deciding the request, and
 //! the web ACL's own dimension holds the requests its `DefaultAction` decided.**
 //!
+//! RULE, the web ACL's own aggregate: **a web ACL whose own
+//! `VisibilityConfig$CloudWatchMetricsEnabled` is true also publishes, under the reserved
+//! `Rule` dimension value `ALL`, one observation per request it SETTLED, in the counter
+//! named for the action that settled it — the terminating rule's action, or the one its
+//! `DefaultAction` applied — so the `Sum` of that series is the web ACL's own rate for
+//! that action without a reader having to enumerate the names of its rules; being the web
+//! ACL's series it is asked for by the web ACL's own switch, and so holds the requests a
+//! rule whose own switch is off settled.**
+//!
 //! Only a suite with CloudWatch mounted beside this service can state that: the series
 //! the data plane publishes live in the CloudWatch store (there is one home for a
 //! metric), so what a client sees is what `ListMetrics` and `GetMetricStatistics`
@@ -298,9 +307,12 @@ struct Acting {
     /// The counter the rule's requests must land in, or `None` for a rule that reports
     /// nothing.
     counter: Option<&'static str>,
-    /// Whether the rule's action TERMINATES the evaluation, which decides whether its
-    /// requests also reach the `DefaultAction`.
-    terminates: bool,
+    /// The counter the WEB ACL's own `ALL` aggregate counts this row's requests in, or
+    /// `None` for a rule whose action does NOT terminate the evaluation, so its requests
+    /// go on to be settled by the `DefaultAction` instead. Independent of
+    /// [`Self::metrics_enabled`], because the aggregate is the web ACL's series and is
+    /// asked for by the web ACL's own switch.
+    settled: Option<&'static str>,
 }
 
 impl Acting {
@@ -308,6 +320,13 @@ impl Acting {
     /// series.
     fn metric_name(&self) -> String {
         format!("{}-rule", self.suffix.trim_start_matches('/'))
+    }
+
+    /// Whether the rule's action TERMINATES the evaluation, which decides whether its
+    /// requests also reach the `DefaultAction`: a terminating action is the one that
+    /// SETTLED them.
+    fn terminates(&self) -> bool {
+        self.settled.is_some()
     }
 }
 
@@ -322,7 +341,7 @@ fn acting_rules() -> Vec<Acting> {
             metrics_enabled: true,
             requests: 7,
             counter: Some(metrics::BLOCKED_REQUESTS_METRIC),
-            terminates: true,
+            settled: Some(metrics::BLOCKED_REQUESTS_METRIC),
         },
         Acting {
             case: "a Count rule, which matches without terminating",
@@ -331,7 +350,7 @@ fn acting_rules() -> Vec<Acting> {
             metrics_enabled: true,
             requests: 3,
             counter: Some(metrics::COUNTED_REQUESTS_METRIC),
-            terminates: false,
+            settled: None,
         },
         Acting {
             case: "a terminating Block rule with metrics turned OFF",
@@ -340,7 +359,7 @@ fn acting_rules() -> Vec<Acting> {
             metrics_enabled: false,
             requests: 5,
             counter: None,
-            terminates: true,
+            settled: Some(metrics::BLOCKED_REQUESTS_METRIC),
         },
         Acting {
             case: "a Count rule with metrics turned OFF",
@@ -349,7 +368,7 @@ fn acting_rules() -> Vec<Acting> {
             metrics_enabled: false,
             requests: 8,
             counter: None,
-            terminates: false,
+            settled: None,
         },
         Acting {
             case: "a terminating Captcha rule",
@@ -358,7 +377,7 @@ fn acting_rules() -> Vec<Acting> {
             metrics_enabled: true,
             requests: 2,
             counter: Some(metrics::CAPTCHA_REQUESTS_METRIC),
-            terminates: true,
+            settled: Some(metrics::CAPTCHA_REQUESTS_METRIC),
         },
         Acting {
             case: "a terminating Challenge rule",
@@ -367,7 +386,7 @@ fn acting_rules() -> Vec<Acting> {
             metrics_enabled: true,
             requests: 4,
             counter: Some(metrics::CHALLENGE_REQUESTS_METRIC),
-            terminates: true,
+            settled: Some(metrics::CHALLENGE_REQUESTS_METRIC),
         },
         Acting {
             case: "a terminating Allow rule",
@@ -376,13 +395,61 @@ fn acting_rules() -> Vec<Acting> {
             metrics_enabled: true,
             requests: 6,
             counter: Some(metrics::ALLOWED_REQUESTS_METRIC),
-            terminates: true,
+            settled: Some(metrics::ALLOWED_REQUESTS_METRIC),
         },
     ]
 }
 
 /// How many requests match no rule at all, so the `DefaultAction` decides them.
 const UNMATCHED_REQUESTS: usize = 9;
+
+/// The path the requests no rule matches are addressed to.
+const UNMATCHED_PATH: &str = "/prod/open";
+
+/// The web ACL `Rules` the table describes, in the table's own order.
+fn rules_of(rows: &[Acting]) -> Value {
+    Value::Array(
+        rows.iter()
+            .enumerate()
+            .map(|(priority, row)| {
+                json!({
+                    "Name": format!("{}-name", row.suffix.trim_start_matches('/')),
+                    "Priority": priority as i64,
+                    "Statement": ends_with(row.suffix),
+                    "Action": row.action.clone(),
+                    "VisibilityConfig": visibility(&row.metric_name(), row.metrics_enabled),
+                })
+            })
+            .collect(),
+    )
+}
+
+/// Send each row's traffic at `resource`, and then the requests no rule matches.
+fn drive_traffic(front: &Front, resource: &str, rows: &[Acting]) {
+    for row in rows {
+        for sent in 1..=row.requests {
+            let decided = edge::decide(
+                &*front.engine,
+                resource,
+                &request_for(&format!("/prod{}", row.suffix)),
+            );
+            assert!(
+                decided.is_some(),
+                "case {:?}: the associated web acl must decide request {sent} of {}",
+                row.case,
+                row.requests
+            );
+        }
+    }
+    for sent in 1..=UNMATCHED_REQUESTS {
+        let decided = edge::decide(&*front.engine, resource, &request_for(UNMATCHED_PATH));
+        assert!(
+            decided.is_some(),
+            "case a request no rule matches: the associated web acl must decide request \
+             {sent} of {UNMATCHED_REQUESTS}"
+        );
+    }
+}
 
 /// Create the web ACL `rules` describes, in `region`, and associate it with a stage of
 /// its own. Answers `(name, arn, resource arn)`.
@@ -393,6 +460,23 @@ async fn web_acl_in_front(
     api: &str,
     rules: Value,
 ) -> (String, String, String) {
+    web_acl_in_front_reporting_as(front, region, name, api, rules, name, true).await
+}
+
+/// The same, for a web ACL whose OWN `VisibilityConfig` names `acl_metric` and sets the
+/// CloudWatch switch to `acl_metrics_enabled`.
+///
+/// The web ACL's metric name is its own, distinct from the NAME the `WebACL` dimension
+/// carries, and its switch is what asks for the web ACL's own series.
+async fn web_acl_in_front_reporting_as(
+    front: &Front,
+    region: &str,
+    name: &str,
+    api: &str,
+    rules: Value,
+    acl_metric: &str,
+    acl_metrics_enabled: bool,
+) -> (String, String, String) {
     let created = front
         .waf(
             region,
@@ -401,7 +485,7 @@ async fn web_acl_in_front(
                 "Name": name,
                 "Scope": SCOPE,
                 "DefaultAction": { "Allow": {} },
-                "VisibilityConfig": visibility(name, true),
+                "VisibilityConfig": visibility(acl_metric, acl_metrics_enabled),
                 "Rules": rules,
             }),
         )
@@ -425,52 +509,17 @@ async fn web_acl_in_front(
 async fn every_dimension_that_acted_counts_its_own_requests_under_its_own_metric_name() {
     let front = Front::new();
     let rows = acting_rules();
-    let rules: Vec<Value> = rows
-        .iter()
-        .enumerate()
-        .map(|(priority, row)| {
-            json!({
-                "Name": format!("{}-name", row.suffix.trim_start_matches('/')),
-                "Priority": priority as i64,
-                "Statement": ends_with(row.suffix),
-                "Action": row.action.clone(),
-                "VisibilityConfig": visibility(&row.metric_name(), row.metrics_enabled),
-            })
-        })
-        .collect();
     let (web_acl, _arn, resource) = web_acl_in_front(
         &front,
         TEST_REGION,
         "metrics-guard",
         "a1b2c3d4e5",
-        Value::Array(rules),
+        rules_of(&rows),
     )
     .await;
 
     let at = now_secs();
-    for row in &rows {
-        for sent in 1..=row.requests {
-            let decided = edge::decide(
-                &*front.engine,
-                &resource,
-                &request_for(&format!("/prod{}", row.suffix)),
-            );
-            assert!(
-                decided.is_some(),
-                "case {:?}: the associated web acl must decide request {sent} of {}",
-                row.case,
-                row.requests
-            );
-        }
-    }
-    for sent in 1..=UNMATCHED_REQUESTS {
-        let decided = edge::decide(&*front.engine, &resource, &request_for("/prod/open"));
-        assert!(
-            decided.is_some(),
-            "case a request no rule matches: the associated web acl must decide request \
-             {sent} of {UNMATCHED_REQUESTS}"
-        );
-    }
+    drive_traffic(&front, &resource, &rows);
 
     // Each rule's own dimension holds exactly the requests IT acted on, in exactly the
     // counter named for the action it applied, and nothing in any other counter.
@@ -523,7 +572,7 @@ async fn every_dimension_that_acted_counts_its_own_requests_under_its_own_metric
     let reached_default: usize = UNMATCHED_REQUESTS
         + rows
             .iter()
-            .filter(|row| !row.terminates)
+            .filter(|row| !row.terminates())
             .map(|row| row.requests)
             .sum::<usize>();
     for counter in EVERY_COUNTER {
@@ -709,18 +758,202 @@ async fn a_series_is_identified_by_the_web_acl_the_rule_and_the_region_together(
             }),
         )
         .await;
+    // Two series of blocked requests: the acting rule's own dimension, and the web ACL's
+    // own `ALL` aggregate of the requests it settled.
     assert_eq!(
         other_listed["Metrics"]
             .as_array()
             .map(Vec::len)
             .unwrap_or_default(),
-        1,
-        "case listed for the other web ACL: expected its one blocked-requests series, got \
-         {other_listed}"
+        2,
+        "case listed for the other web ACL: expected its blocked-requests series under the \
+         rule's dimension and under the web ACL's {all:?} aggregate, got {other_listed}",
+        all = metrics::ALL_RULES
     );
     assert!(
         *home_requests != fronts[1].2,
         "the rows must drive different counts, so one web ACL's total cannot stand in for \
          the other's"
     );
+}
+
+/// The `VisibilityConfig$MetricName` the aggregating web ACL below reports under, which is
+/// NOT its name: the `WebACL` dimension carries the name, so the two have to differ for a
+/// reader to be shown which one it is.
+const ACL_METRIC_NAME: &str = "aggregate-guard-metric";
+
+#[tokio::test]
+async fn the_web_acl_counts_every_request_it_settled_under_the_aggregate_rule_dimension() {
+    let front = Front::new();
+    let rows = acting_rules();
+    let (web_acl, _arn, resource) = web_acl_in_front_reporting_as(
+        &front,
+        TEST_REGION,
+        "aggregate-guard",
+        "d1b2c3d4e5",
+        rules_of(&rows),
+        ACL_METRIC_NAME,
+        true,
+    )
+    .await;
+
+    let at = now_secs();
+    drive_traffic(&front, &resource, &rows);
+
+    // The requests the `DefaultAction` settled: the ones no rule matched, plus the ones a
+    // rule counted without terminating the evaluation.
+    let settled_by_default: usize = UNMATCHED_REQUESTS
+        + rows
+            .iter()
+            .filter(|row| !row.terminates())
+            .map(|row| row.requests)
+            .sum::<usize>();
+
+    // The aggregate holds one observation per request the web ACL settled, in the counter
+    // of the action that settled it: a terminating rule's own action — whatever that
+    // rule's own CloudWatch switch says — and the `DefaultAction`'s `Allow` for everything
+    // that reached it. A request a rule only COUNTED was matched rather than settled, so
+    // nothing of it is in the aggregate's counted-requests series.
+    for counter in EVERY_COUNTER {
+        let mut expected: f64 = rows
+            .iter()
+            .filter(|row| row.settled == Some(counter))
+            .map(|row| row.requests as f64)
+            .sum();
+        if counter == metrics::ALLOWED_REQUESTS_METRIC {
+            expected += settled_by_default as f64;
+        }
+        let series = Series {
+            web_acl: &web_acl,
+            rule_metric: metrics::ALL_RULES,
+            region: TEST_REGION,
+            metric: counter,
+        };
+        let held = front.held("the web ACL's aggregate", &series, at).await;
+        assert_eq!(
+            held.sum, expected,
+            "case the web ACL's aggregate: expected the {counter} Sum under \
+             Rule={all:?} to be {expected}, got {held:?}",
+            all = metrics::ALL_RULES
+        );
+        if expected == 0.0 {
+            assert_eq!(
+                held.datapoints, 0,
+                "case the web ACL's aggregate: the {counter} series under Rule={all:?} \
+                 must hold no datapoint at all, got {held:?}",
+                all = metrics::ALL_RULES
+            );
+            continue;
+        }
+        assert_eq!(
+            held.samples, expected,
+            "case the web ACL's aggregate: each settled request is one observation, so \
+             the {counter} SampleCount under Rule={all:?} must be {expected}, got {held:?}",
+            all = metrics::ALL_RULES
+        );
+        assert_eq!(
+            held.units,
+            vec!["None".to_string()],
+            "case the web ACL's aggregate: a counter of requests carries no unit of \
+             measure, got {held:?}"
+        );
+    }
+
+    // The aggregate is published BESIDE the web ACL's own dimension, not instead of it:
+    // the requests the `DefaultAction` settled are still counted under the web ACL's own
+    // `MetricName`.
+    let own_dimension = Series {
+        web_acl: &web_acl,
+        rule_metric: ACL_METRIC_NAME,
+        region: TEST_REGION,
+        metric: metrics::ALLOWED_REQUESTS_METRIC,
+    };
+    let held = front
+        .held("the web ACL's own dimension", &own_dimension, at)
+        .await;
+    assert_eq!(
+        held.sum, settled_by_default as f64,
+        "case the web ACL's own dimension: expected the allowed-requests Sum under \
+         Rule={ACL_METRIC_NAME:?} to be {settled_by_default} (the requests the \
+         DefaultAction settled), got {held:?}"
+    );
+
+    // The `WebACL` dimension carries the web ACL's NAME, so the aggregate is not there to
+    // be read under the web ACL's metric name.
+    let under_metric_name = Series {
+        web_acl: ACL_METRIC_NAME,
+        rule_metric: metrics::ALL_RULES,
+        region: TEST_REGION,
+        metric: metrics::BLOCKED_REQUESTS_METRIC,
+    };
+    let held = front
+        .held("the aggregate under the metric name", &under_metric_name, at)
+        .await;
+    assert_eq!(
+        held.datapoints, 0,
+        "case the aggregate under the metric name: the WebACL dimension carries the web \
+         ACL's name {web_acl:?}, so nothing is reported under {ACL_METRIC_NAME:?}, got \
+         {held:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_web_acl_that_reports_no_metrics_of_its_own_publishes_no_aggregate() {
+    let front = Front::new();
+    // One rule that reports its own series, under a web ACL whose own CloudWatch switch is
+    // off: the aggregate is the WEB ACL's series, so the web ACL's switch is what asks for
+    // it.
+    let rows = vec![Acting {
+        case: "a terminating Block rule under a web ACL that reports nothing",
+        suffix: "/blocked",
+        action: json!({ "Block": {} }),
+        metrics_enabled: true,
+        requests: 2,
+        counter: Some(metrics::BLOCKED_REQUESTS_METRIC),
+        settled: Some(metrics::BLOCKED_REQUESTS_METRIC),
+    }];
+    let (web_acl, _arn, resource) = web_acl_in_front_reporting_as(
+        &front,
+        TEST_REGION,
+        "silent-guard",
+        "e1b2c3d4e5",
+        rules_of(&rows),
+        "silent-guard-metric",
+        false,
+    )
+    .await;
+
+    let at = now_secs();
+    drive_traffic(&front, &resource, &rows);
+
+    let rule_metric = rows[0].metric_name();
+    let own = Series {
+        web_acl: &web_acl,
+        rule_metric: &rule_metric,
+        region: TEST_REGION,
+        metric: metrics::BLOCKED_REQUESTS_METRIC,
+    };
+    let held = front.held(rows[0].case, &own, at).await;
+    assert_eq!(
+        held.sum, rows[0].requests as f64,
+        "case {:?}: the rule's own switch is on, so its series must hold its {} requests, \
+         got {held:?}",
+        rows[0].case, rows[0].requests
+    );
+    for counter in EVERY_COUNTER {
+        let series = Series {
+            web_acl: &web_acl,
+            rule_metric: metrics::ALL_RULES,
+            region: TEST_REGION,
+            metric: counter,
+        };
+        let held = front.held(rows[0].case, &series, at).await;
+        assert_eq!(
+            held.datapoints, 0,
+            "case {:?}: the web ACL reports no metrics of its own, so its {counter} \
+             series under Rule={all:?} must hold no datapoint, got {held:?}",
+            rows[0].case,
+            all = metrics::ALL_RULES
+        );
+    }
 }

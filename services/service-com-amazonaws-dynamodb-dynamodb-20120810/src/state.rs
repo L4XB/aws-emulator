@@ -359,7 +359,12 @@ impl KeySource {
     /// request did not carry, named by that attribute.
     fn absent(self, attribute: &str) -> RequestError {
         match self {
-            Self::Item => RequestError::Validation(missing_item_key_message(attribute)),
+            // A TRANSACTIONAL write's element is reported per defect for its TYPE, as a
+            // single-item write's is, so the key its item gave no value for is named the way
+            // the item API names it — which is the sentence its cancellation reason carries.
+            Self::Item | Self::TransactItem => {
+                RequestError::Validation(missing_item_key_message(attribute))
+            }
             Self::StatementItem => {
                 RequestError::Validation(missing_statement_item_key_message(attribute))
             }
@@ -367,7 +372,7 @@ impl KeySource {
             // no key of that schema, so it is the invalid TOKEN and nothing more — the same
             // refusal every other map that is not this schema's key earns, which is why it
             // shares the arm below.
-            Self::StartKey | Self::BatchItem | Self::TransactItem | Self::Key => self.mismatch(),
+            Self::StartKey | Self::BatchItem | Self::Key => self.mismatch(),
         }
     }
 
@@ -4078,16 +4083,13 @@ pub fn number_rejection(text: &str, fault: NumberFault) -> RequestError {
     match fault {
         NumberFault::NotNumeric => {
             // The sentence names the text it could not convert, behind the separator that
-            // introduces it: the SENTENCE is the fixed half, and the separator belongs to the
-            // text behind it — a literal the request carried is named as `: <literal>`, and a
-            // literal of NO characters names nothing, so the message ends with the sentence
-            // itself rather than with a separator introducing an empty text. A surface that
-            // states its clauses with no envelope takes that envelope back off its own clause
-            // (`expressions::check_statement_value`).
-            refused(match text.is_empty() {
-                true => NOT_NUMERIC_MESSAGE.to_string(),
-                false => format!("{NOT_NUMERIC_MESSAGE}: {}", clipped(text)),
-            })
+            // introduces it: the sentence AND its separator are the fixed half of the
+            // template, and the text the request carried is the variable one — so a text of
+            // NO characters is named as the nothing it is, behind that same separator, and a
+            // client matching the fixed half matches whatever the request sent. A surface
+            // that states its clauses with no envelope takes that envelope back off its own
+            // clause (`expressions::check_statement_value`).
+            refused(format!("{NOT_NUMERIC_MESSAGE}: {}", clipped(text)))
         }
         NumberFault::Precision => refused(format!(
             "Attempting to store more than {MAX_SIGNIFICANT_DIGITS} significant digits in a Number"

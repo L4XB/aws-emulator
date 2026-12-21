@@ -784,8 +784,8 @@ async fn a_where_clause_states_at_most_one_condition_per_key_attribute() {
 const NUMBERS_TABLE: &str = "RefusalSelectionNumbers";
 
 /// The fixed text of the numeric-conversion class, which the text the request sent follows
-/// behind a `: ` separator — the separator belonging to that text, so a request that sent none
-/// states this sentence alone.
+/// behind a `: ` separator — the separator belonging to the SENTENCE, so a request that sent no
+/// text at all is named behind it as the nothing it is.
 const NOT_NUMERIC: &str = "The parameter cannot be converted to a numeric value";
 
 #[tokio::test]
@@ -799,12 +799,9 @@ async fn the_numeric_conversion_sentence_names_the_text_behind_its_separator() {
     .await;
 
     // The forms a text that denotes no number takes — the text of NO characters among them,
-    // which is the one that shows the separator belongs to the text it introduces.
+    // which is the one that shows the separator belongs to the SENTENCE.
     for text in ["", " ", "abc", "-", "1.2.3", "0x10", "e2", "1,000"] {
-        let expected = match text.is_empty() {
-            true => NOT_NUMERIC.to_string(),
-            false => format!("{NOT_NUMERIC}: {text}"),
-        };
+        let expected = format!("{NOT_NUMERIC}: {text}");
         // Each surface reads the same numeric domain, and each states the clause on its own.
         let surfaces: Vec<(&str, &str, Value)> = vec![
             (

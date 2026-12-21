@@ -2,9 +2,10 @@
 
 //! @op RejectSubscriptionRequest
 //! A decision on a subscription request: this operation moves a request that is still
-//! awaiting one to `REJECTED`, recording the reviewer and the comment, and refuses a
-//! request that is already resolved — `REJECTED` as much as `ACCEPTED` — because a
-//! decision is taken once, leaving its stored status and comment exactly as they were.
+//! awaiting one to `REJECTED`, recording the reviewer and the comment, refuses a request
+//! already resolved `ACCEPTED` — a decision is taken once — and, being `@idempotent`,
+//! answers a request already resolved `REJECTED` with the stored record, leaving its
+//! status and comment exactly as they were.
 //!
 //! ## Shape of an operation
 //!
@@ -154,6 +155,42 @@ impl<Eng> RejectSubscriptionRequest<Eng> {
     }
 }
 
+/// The answer every path of this operation reports a decided request through: the stored
+/// record as [`crate::state::subscription_request_view`] renders it, mapped onto this
+/// operation's own output.
+///
+/// One mapping rather than one per path, so the reject that TAKES the decision and the
+/// repeat of one already taken cannot report the same stored request differently.
+fn answer(rendered: crate::state::SubscriptionRequestView) -> RejectSubscriptionRequestOutput {
+    RejectSubscriptionRequestOutput {
+        id: rendered.id,
+        created_by: rendered.created_by,
+        updated_by: rendered.updated_by,
+        domain_id: rendered.domain_id,
+        status: rendered.status,
+        created_at: rendered.created_at,
+        updated_at: rendered.updated_at,
+        request_reason: rendered.request_reason,
+        subscribed_principals: rendered.subscribed_principals,
+        subscribed_listings: rendered.subscribed_listings,
+        reviewer_id: rendered.reviewer_id,
+        decision_comment: rendered.decision_comment,
+        existing_subscription_id: rendered.existing_subscription_id,
+        metadata_forms: rendered.metadata_forms,
+        default_subscribed_location: rendered.default_subscribed_location,
+    }
+}
+
+/// The server fault a request whose listing the catalog no longer holds is answered with:
+/// `subscribedListings` is required and 1..1, so such a request cannot be reported at all
+/// ([`crate::state::subscription_request_view`]).
+fn lost_listing() -> RejectSubscriptionRequestError {
+    RejectSubscriptionRequestErrorModeled::InternalServerException(InternalServerException {
+        message: "the DataZone store lost a listing a subscription request records".to_string(),
+    })
+    .into()
+}
+
 impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_runtime::Operation
     for RejectSubscriptionRequest<Eng>
 {
@@ -201,17 +238,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The prerequisites, read under the same lock the write takes: a domain already
         // on its way out holds no request to decide, a request this domain does not hold
-        // is as absent as one nothing created, and a request that is no longer awaiting a
-        // decision cannot be rejected — the refusal names the status it carries NOW, read
-        // from the store, and nothing about the request is written.
+        // is as absent as one nothing created, and a request that already carries the
+        // OPPOSITE decision cannot be rejected — the refusal names the status it carries
+        // NOW, read from the store, and nothing about the request is written.
         //
-        // A decision is taken ONCE: a reject of a request already resolved REJECTED is
-        // refused exactly as a reject of an ACCEPTED one is — the state-machine guard
-        // `AcceptSubscriptionRequest` applies to its own side. RECORDED behaviour: the
-        // model marks the operation `@idempotent` (smithy_query
-        // operation="RejectSubscriptionRequest") but states nothing about which stored
-        // statuses still admit a decision, and the service refuses every request that is
-        // not PENDING.
+        // A decision is taken ONCE, so a reject of a request already resolved ACCEPTED is
+        // refused — the state-machine guard `AcceptSubscriptionRequest` applies to its own
+        // side. A request already resolved REJECTED is not a second decision but a REPEAT
+        // of the one taken, which this `@idempotent` operation answers with the stored
+        // record (smithy_query operation="RejectSubscriptionRequest"): the reject it
+        // already carries is the very effect this call asks for, so the record is reported
+        // exactly as it stands — no further reviewer, no comment and no later `updatedAt` —
+        // rather than being decided again.
         {
             let domain = store.live_domain(&input.domain_identifier).ok_or_else(|| {
                 RejectSubscriptionRequestErrorModeled::ResourceNotFoundException(
@@ -230,6 +268,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         },
                     )
                 })?;
+            if request.carries_decision(SUBSCRIPTION_REQUEST_STATUS_REJECTED) {
+                let rendered = crate::state::subscription_request_view(domain, request)
+                    .ok_or_else(lost_listing)?;
+                return Ok(answer(rendered));
+            }
             if !request.awaits_a_decision() {
                 return Err(RejectSubscriptionRequestErrorModeled::ValidationException(
                     ValidationException {
@@ -278,30 +321,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .subscription_requests
             .get(&input.identifier)
             .ok_or_else(lost)?;
-        let rendered = crate::state::subscription_request_view(domain, request).ok_or_else(|| {
-            RejectSubscriptionRequestErrorModeled::InternalServerException(
-                InternalServerException {
-                    message: "the DataZone store lost a listing a subscription request records"
-                        .to_string(),
-                },
-            )
-        })?;
-        Ok(RejectSubscriptionRequestOutput {
-            id: rendered.id,
-            created_by: rendered.created_by,
-            updated_by: rendered.updated_by,
-            domain_id: rendered.domain_id,
-            status: rendered.status,
-            created_at: rendered.created_at,
-            updated_at: rendered.updated_at,
-            request_reason: rendered.request_reason,
-            subscribed_principals: rendered.subscribed_principals,
-            subscribed_listings: rendered.subscribed_listings,
-            reviewer_id: rendered.reviewer_id,
-            decision_comment: rendered.decision_comment,
-            existing_subscription_id: rendered.existing_subscription_id,
-            metadata_forms: rendered.metadata_forms,
-            default_subscribed_location: rendered.default_subscribed_location,
-        })
+        let rendered =
+            crate::state::subscription_request_view(domain, request).ok_or_else(lost_listing)?;
+        Ok(answer(rendered))
     }
 }

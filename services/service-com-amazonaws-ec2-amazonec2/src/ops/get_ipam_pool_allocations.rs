@@ -216,14 +216,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // "The ID of the IPAM pool you want to see the allocations for" (`$IpamPoolId`): a
         // pool this account holds none of is an error, not an empty page — which is what lets
-        // a client tell a dangling reference from a pool nothing is allocated out of.
-        if !store.ipam_pools.contains_key(pool_id) {
-            return Err(crate::state::id_not_found(
-                crate::state::INVALID_IPAM_POOL_ID_NOT_FOUND,
-                crate::state::IPAM_POOL_ID_KIND,
-                pool_id,
-            ));
-        }
+        // a client tell a dangling reference from a pool nothing is allocated out of. Resolved
+        // through the crate's one resolution of that id
+        // ([`crate::state::require_known_ipam_pool`]), which is also what answers it in front of
+        // dispatch for a request whose page size the model's walk would otherwise refuse first
+        // ([`crate::service::resolution_order`]).
+        crate::state::require_known_ipam_pool(&store, pool_id)?;
 
         // The allocations made out of the pool, with every filter then holding ("If you
         // specify multiple filters, the filters are joined with an AND" — `Filter`). Every

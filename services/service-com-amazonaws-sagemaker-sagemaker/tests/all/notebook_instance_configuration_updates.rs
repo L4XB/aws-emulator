@@ -449,9 +449,11 @@ async fn start_notebook_instance_brings_a_stopped_instance_back_up() {
         status, 400,
         "case absent: expected HTTP 400, got {status} {refused}"
     );
-    assert!(
-        message(&refused).contains("absent"),
-        "case absent: the refusal must name the instance it could not act on, got {refused:?}"
+    assert_eq!(
+        message(&refused),
+        "RecordNotFound",
+        "case absent: the start resolves the record, so its refusal is the bare sentinel \
+         carrying nothing of the request, got {refused:?}"
     );
 }
 
@@ -484,9 +486,11 @@ async fn updating_a_notebook_instance_that_is_not_stored_is_refused() {
         "ValidationException",
         "case absent: error code, got {refused:?}"
     );
-    assert!(
-        message(&refused).contains("absent"),
-        "case absent: the refusal must name the instance it could not act on, got {refused:?}"
+    assert_eq!(
+        message(&refused),
+        "RecordNotFound",
+        "case absent: the update resolves the record, so its refusal is the bare sentinel \
+         carrying nothing of the request, got {refused:?}"
     );
 
     let (read_status, read_body) = emulator

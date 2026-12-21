@@ -844,6 +844,11 @@ struct WebSocketOnlyMember {
     /// particular one: `RequestParameters` is accepted only on `$connect`
     /// (`crate::state::route_request_parameters`). `None` takes the generic key below.
     route_key: Option<&'static str>,
+    /// A member the route on the SUPPORTING api is created with, so the patch below has
+    /// something to be APPLIED to: a route's `RequestModels` are storable only beside the
+    /// expression that selects one of them (`crate::route_request_model_selection`). `None`
+    /// for a member that needs no companion.
+    created_with: Option<(&'static str, Value)>,
 }
 
 fn websocket_only_members() -> Vec<WebSocketOnlyMember> {
@@ -853,18 +858,24 @@ fn websocket_only_members() -> Vec<WebSocketOnlyMember> {
             configuring: json!(true),
             inert: Some(json!(false)),
             route_key: None,
+            created_with: None,
         },
         WebSocketOnlyMember {
             member: "modelSelectionExpression",
             configuring: json!("$request.body.action"),
             inert: None,
             route_key: None,
+            created_with: None,
         },
         WebSocketOnlyMember {
             member: "requestModels",
             configuring: json!({ "default": "Empty" }),
             inert: Some(json!({})),
             route_key: None,
+            created_with: Some((
+                "modelSelectionExpression",
+                json!("$request.body.action"),
+            )),
         },
         // NOT in this table: `requestParameters`. The service accepts the member on a route
         // of an api of either protocol (`create_route`), so a patch that configures it on an
@@ -875,6 +886,7 @@ fn websocket_only_members() -> Vec<WebSocketOnlyMember> {
             configuring: json!("$default"),
             inert: None,
             route_key: None,
+            created_with: None,
         },
     ]
 }
@@ -899,17 +911,18 @@ async fn a_patch_configuring_a_websocket_only_member_is_refused_on_an_http_api()
             &json!({ "routeKey": format!("GET /{case}") }),
         )
         .await;
-        let socket_route = create_route(
-            &emulator,
-            case,
-            &socket_id,
-            &json!({
+        let socket_create = {
+            let mut request = json!({
                 "routeKey": restricted
                     .route_key
                     .map_or_else(|| format!("socket-{case}"), str::to_string)
-            }),
-        )
-        .await;
+            });
+            if let Some((member, value)) = restricted.created_with.clone() {
+                request[member] = value;
+            }
+            request
+        };
+        let socket_route = create_route(&emulator, case, &socket_id, &socket_create).await;
 
         // On an api of the supporting protocol the same patch is accepted.
         let patch = json!({ case: restricted.configuring });

@@ -72,6 +72,11 @@ service-com-amazonaws-ec2-amazonec2 = { workspace = true }
 # principal an unauthorized association is refused in the name of
 # (`state::vpc_association_authority`).
 service-com-amazonaws-sts-awssecuritytokenservicev20110615 = { workspace = true }
+# The IAM store, for what that principal may DO: the identity-based policy documents and the
+# permissions boundary in force on it, read through IAM's own accessors, which is what the
+# record-set authorization stage decides a request against
+# (`state::request_authorization`) — so it needs the owning service's state TYPE.
+service-com-amazonaws-iam-awsidentitymanagementv20100508 = { workspace = true }
 # A key-signing key publishes the PUBLIC half of the customer managed key it names, which
 # lives in the KMS emulator's own key store: it is reached through the shared engine and
 # needs the owning service's state TYPE.

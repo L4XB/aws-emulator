@@ -336,12 +336,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into(),
             );
         };
-        channel.media_storage_status = input.media_storage_configuration.status;
-        channel.media_storage_stream_arn = mapped_stream_arn;
+        // The write answers whether the stored channel record CHANGED: a request restating
+        // the configuration the channel already carries — the same `Status`, paired with
+        // the same stream or with none — asks for the state the record is already in and
+        // writes nothing. BOTH members are stored, so each is handed to the decider on its
+        // own and the two answers are combined afterwards rather than short-circuited.
+        let stored_status = crate::state::store_if_changed(
+            &mut channel.media_storage_status,
+            input.media_storage_configuration.status,
+        );
+        let stored_mapping = crate::state::store_if_changed(
+            &mut channel.media_storage_stream_arn,
+            mapped_stream_arn,
+        );
+        let wrote = stored_status || stored_mapping;
 
-        // The record changed, so its optimistic-concurrency token is re-minted: a
-        // `CurrentVersion` read before this write is a stale read from here on.
-        store.remint_channel_version(&region, &channel_name);
+        // Only a call that changed the record re-mints its optimistic-concurrency token: a
+        // `CurrentVersion` read before a write really made is a stale read from here on,
+        // while a call that wrote nothing leaves the token as it was, so that earlier read
+        // still satisfies the guard.
+        if wrote {
+            store.remint_channel_version(&region, &channel_name);
+        }
 
         Ok(UpdateMediaStorageConfigurationOutput {})
     }

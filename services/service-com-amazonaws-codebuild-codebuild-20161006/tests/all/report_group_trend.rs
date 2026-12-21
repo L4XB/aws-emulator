@@ -322,8 +322,17 @@ async fn every_trend_field_accumulates_its_modelled_summary_member() {
             "3000000000",
             "2000000000",
         ),
-        // "the percentage of tests that passed": the summary's passed count over its total
-        ("PASS_RATE", TEST_GROUP, ["50", "100", "75"], "50", "100", "75"),
+        // "the percentage of tests that passed": the share of the POOLED test cases of the
+        // analysed runs, so the mean is 8 passed of the 12 cases those runs hold rather than
+        // the mean of their three rates. `max` and `min` stay the per-run rates.
+        (
+            "PASS_RATE",
+            TEST_GROUP,
+            ["50", "100", "75"],
+            "50",
+            "100",
+            "66.66666666666666",
+        ),
         // `codeCoverageSummary.lineCoveragePercentage`
         (
             "LINE_COVERAGE",
@@ -762,4 +771,198 @@ async fn a_group_with_no_run_for_the_field_reports_an_empty_trend() {
         "a trend must write nothing, got {} run(s) held",
         held_runs(&engine)
     );
+}
+
+/// One row of the pooled-mean table: the case, the runs' `(total, passed)` case counts
+/// OLDEST first, how many of the most recent runs are analysed (`None` for all of them), and
+/// the two means — the share over the pooled cases, and the mean of the per-run rates.
+type PooledCase = (&'static str, Vec<(i32, i32)>, Option<i32>, f64, f64);
+
+/// The number a trend states for `member` of `stats`, read back off the wire.
+fn stat(trend: &Value, member: &str) -> f64 {
+    trend["stats"][member]
+        .as_str()
+        .unwrap_or_default()
+        .parse::<f64>()
+        .unwrap_or(f64::NAN)
+}
+
+/// RULE: the mean a trend states for a field whose value is a SHARE of a population the
+/// reports themselves count is that share over the POOLED population of the analysed runs —
+/// the model documents `PASS_RATE` as "the percentage of tests that passed for the specified
+/// test reports", so what is accumulated is the test CASES and a run contributes as many of
+/// them as it holds — while `max` and `min` stay the per-run rates.
+///
+/// The rows differ along what the rule generalises over: how the cases are SPLIT across the
+/// runs (evenly, which is the control where pooling and the per-run mean agree; two runs of
+/// different sizes; three runs whose sizes differ by an order of magnitude), a run in which
+/// nothing passed, a run in which everything did, and a `numOfReports` that cuts the analysed
+/// set, so the population pooled is the analysed runs' and not the group's.
+#[tokio::test]
+async fn a_pass_rate_trend_averages_over_the_pooled_test_cases() {
+    let cases: Vec<PooledCase> = vec![
+        (
+            "two runs holding the same number of cases",
+            vec![(4, 2), (4, 4)],
+            None,
+            75.0,
+            75.0,
+        ),
+        (
+            "a one-case run beside a two-case run",
+            vec![(1, 1), (2, 1)],
+            None,
+            100.0 * 2.0 / 3.0,
+            75.0,
+        ),
+        (
+            "three runs whose sizes differ by an order of magnitude",
+            vec![(100, 50), (10, 10), (1, 0)],
+            None,
+            100.0 * 60.0 / 111.0,
+            (50.0 + 100.0 + 0.0) / 3.0,
+        ),
+        (
+            "a run in which nothing passed beside one in which everything did",
+            vec![(3, 0), (7, 7)],
+            None,
+            100.0 * 7.0 / 10.0,
+            50.0,
+        ),
+        (
+            "only the most recent runs analysed",
+            vec![(100, 0), (1, 1), (2, 1)],
+            Some(2),
+            100.0 * 2.0 / 3.0,
+            75.0,
+        ),
+    ];
+
+    for (index, (case, runs, num_of_reports, pooled, per_run_mean)) in cases.iter().enumerate() {
+        let engine = Arc::new(engine::InMemoryEngine::new());
+        let router = emulator_on(Arc::clone(&engine));
+        let group = format!("pooled-{index:02}");
+        create_group(&router, &group, "TEST").await;
+        seed(
+            &engine,
+            runs.iter()
+                .enumerate()
+                .map(|(order, &(total, passed))| {
+                    test_run(
+                        &group,
+                        &format!("{:08x}", order + 1),
+                        i64::try_from(order).unwrap_or_default(),
+                        total,
+                        passed,
+                        1_000_000_000,
+                    )
+                })
+                .collect(),
+        );
+
+        let mut request = json!({
+            "reportGroupArn": group_arn(&group),
+            "trendField": "PASS_RATE",
+        });
+        if let (Value::Object(members), Some(count)) = (&mut request, num_of_reports) {
+            members.insert("numOfReports".to_string(), json!(count));
+        }
+        let trend = get_trend(&router, request).await;
+
+        let average = stat(&trend, "average");
+        assert!(
+            (average - pooled).abs() < 0.01,
+            "case {case:?}: expected the pooled mean {pooled}, got {average} ({trend})"
+        );
+        // The control that makes the row meaningful: where the two means differ, the answer
+        // is the pooled one and not the mean of the rates.
+        assert!(
+            (pooled - per_run_mean).abs() < 0.01 || (average - per_run_mean).abs() >= 0.01,
+            "case {case:?}: expected the pooled mean {pooled} rather than the per-run mean \
+             {per_run_mean}, got {average} ({trend})"
+        );
+
+        // `max` and `min` are the per-run rates either way: they are the largest and the
+        // smallest value one analysed run reported.
+        let analysed = num_of_reports.map_or(runs.len(), |count| {
+            usize::try_from(count).unwrap_or(runs.len()).min(runs.len())
+        });
+        let rates: Vec<f64> = runs
+            .iter()
+            .rev()
+            .take(analysed)
+            .map(|&(total, passed)| f64::from(passed) / f64::from(total) * 100.0)
+            .collect();
+        let largest = rates.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        let smallest = rates.iter().copied().fold(f64::INFINITY, f64::min);
+        assert!(
+            (stat(&trend, "max") - largest).abs() < 0.01,
+            "case {case:?}: expected the largest per-run rate {largest}, got {} ({trend})",
+            stat(&trend, "max")
+        );
+        assert!(
+            (stat(&trend, "min") - smallest).abs() < 0.01,
+            "case {case:?}: expected the smallest per-run rate {smallest}, got {} ({trend})",
+            stat(&trend, "min")
+        );
+    }
+}
+
+/// RULE, the other half of the same split: a field the model documents as accumulating a
+/// PER-REPORT value — the counts, the duration and the coverage percentages — keeps the mean
+/// of those values, however unevenly the reports they were measured over are sized.
+///
+/// The rows are the fields of each kind over runs whose populations differ, so a field that
+/// started pooling would be caught: the totals and the duration of the test runs, and the
+/// coverage percentages and counts of the coverage runs.
+#[tokio::test]
+async fn a_per_report_trend_field_averages_over_the_reports() {
+    let engine = Arc::new(engine::InMemoryEngine::new());
+    let router = emulator_on(Arc::clone(&engine));
+    create_group(&router, TEST_GROUP, "TEST").await;
+    create_group(&router, COVERAGE_GROUP, "CODE_COVERAGE").await;
+    let mut runs = test_runs();
+    runs.extend(coverage_runs());
+    seed(&engine, runs);
+
+    // (case, the group, the field, the mean of the per-report values)
+    for (case, group, field, mean) in [
+        ("the test runs' totals", TEST_GROUP, "TOTAL", 4.0),
+        (
+            "the test runs' durations",
+            TEST_GROUP,
+            "DURATION",
+            2_000_000_000.0,
+        ),
+        (
+            "the coverage runs' line coverage percentages",
+            COVERAGE_GROUP,
+            "LINE_COVERAGE",
+            75.0,
+        ),
+        (
+            "the coverage runs' branch coverage percentages",
+            COVERAGE_GROUP,
+            "BRANCH_COVERAGE",
+            50.0,
+        ),
+        (
+            "the coverage runs' covered line counts",
+            COVERAGE_GROUP,
+            "LINES_COVERED",
+            20.0,
+        ),
+    ] {
+        let trend = get_trend(
+            &router,
+            json!({"reportGroupArn": group_arn(group), "trendField": field}),
+        )
+        .await;
+        let average = stat(&trend, "average");
+        assert!(
+            (average - mean).abs() < 0.01,
+            "case {case:?}: expected the mean of the per-report values {mean}, got {average} \
+             ({trend})"
+        );
+    }
 }

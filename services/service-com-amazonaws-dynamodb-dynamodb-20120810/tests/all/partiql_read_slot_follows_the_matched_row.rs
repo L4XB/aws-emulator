@@ -268,13 +268,11 @@ fn members(case: &str, reader: &str, responses: &Value) -> Vec<Option<Value>> {
         .collect()
 }
 
-/// What a `TransactGetItems` slot carries, given the single-item reader's member: that same map
-/// wherever it holds at least one pair, and no member at all wherever it holds none — this
+/// What a `TransactGetItems` slot carries, given the single-item reader's member: that same map,
+/// and the map with nothing in it wherever that reader reported no member at all — this
 /// operation's own clause.
 fn get_slot(reported: &Option<Value>) -> Option<Value> {
-    reported
-        .clone()
-        .filter(|map| map.as_object().is_none_or(|pairs| !pairs.is_empty()))
+    Some(reported.clone().unwrap_or_else(|| json!({})))
 }
 
 #[tokio::test]

@@ -771,6 +771,14 @@ async fn a_replaced_api_takes_the_resources_that_live_inside_it_with_it() {
     let stack = "apigwv2-replaced-children";
     let router = router();
     let template = |protocol: &str, description: &str| {
+        // Each revision states the expression ITS protocol routes on: "This property is
+        // required for WebSocket APIs" and "For HTTP APIs, the routeSelectionExpression must
+        // be ${request.method} ${request.path}" (`CreateApi$RouteSelectionExpression`).
+        let selection = if protocol == WEBSOCKET {
+            "$request.body.action"
+        } else {
+            "$request.method $request.path"
+        };
         json!({
             "Resources": {
                 "Api": {
@@ -779,7 +787,7 @@ async fn a_replaced_api_takes_the_resources_that_live_inside_it_with_it() {
                         "Name": "apigwv2-replaced-children-api",
                         "ProtocolType": protocol,
                         "Description": description,
-                        "RouteSelectionExpression": "$request.body.action",
+                        "RouteSelectionExpression": selection,
                     },
                 },
                 "Integration": {

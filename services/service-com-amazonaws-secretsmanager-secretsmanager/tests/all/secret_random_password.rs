@@ -16,12 +16,12 @@
 //! * a request that requires each included type gets at least one character of
 //!   every type it includes, and a request that switches that requirement off is
 //!   bound only by the available characters;
-//! * a request no password can satisfy is refused for the VALUE of the parameters
-//!   it carries — `InvalidParameterException`, since the operation names no secret
-//!   and so has no resource whose state could be in conflict — whether it was left
-//!   with no character of any included type to select from, needs one character of
-//!   a type it has left without any, or asks for a password too short to carry one
-//!   character of every type it requires;
+//! * a request no password can satisfy is refused for WHAT emptied its selection: a
+//!   request that switched every character type off selected nothing to draw from and
+//!   is refused `InvalidRequestException`, while one that left a type on and then named
+//!   every one of its characters, or asks for a password too short to carry one
+//!   character of every type it requires, carries a parameter VALUE this operation
+//!   cannot serve and is refused `InvalidParameterException`;
 //! * a password is generated, never stored: generating one changes nothing a later
 //!   caller reads, and two calls with one request answer two different passwords.
 //!
@@ -36,7 +36,8 @@ use std::sync::Arc;
 
 use serde_json::{json, Value};
 use service_com_amazonaws_secretsmanager_secretsmanager::ops::get_random_password::{
-    DEFAULT_PASSWORD_LENGTH, EXCLUDED_DESIRED_TYPE_MESSAGE, TOO_SHORT_FOR_REQUIRED_TYPES_MESSAGE,
+    ALL_CHARACTERS_EXCLUDED_MESSAGE, DEFAULT_PASSWORD_LENGTH, EXCLUDED_DESIRED_TYPE_MESSAGE,
+    TOO_SHORT_FOR_REQUIRED_TYPES_MESSAGE,
 };
 use service_com_amazonaws_secretsmanager_secretsmanager::EmulatedService;
 use smithy_server_runtime::MultiServiceRouter;
@@ -426,10 +427,12 @@ async fn a_password_satisfies_every_constraint_its_request_states() {
     }
 }
 
-/// A request no password can satisfy is refused with `InvalidParameterException` and
-/// the sentence Secrets Manager words for its cause: an exhausted alphabet — every
-/// character of an included type excluded, whether that leaves one type or the whole
-/// selection empty — or a length too short for the types the request requires.
+/// A request no password can satisfy is refused with the class and the sentence Secrets
+/// Manager words for its cause: a request that selected no character type at all is
+/// `InvalidRequestException` ("All characters have been excluded from selection."), one
+/// that left a type on and excluded every one of its characters by name is
+/// `InvalidParameterException` ("All characters of the desired type have been excluded."),
+/// and so is a length too short for the types the request requires.
 ///
 /// The rows span the way the characters run out (every type switched off, every
 /// character of the types left on named in `ExcludeCharacters`, or both), whether the
@@ -448,8 +451,8 @@ async fn a_request_no_password_can_satisfy_is_refused() {
                 "ExcludeNumbers": true,
                 "ExcludePunctuation": true,
             }),
-            "InvalidParameterException",
-            EXCLUDED_DESIRED_TYPE_MESSAGE,
+            "InvalidRequestException",
+            ALL_CHARACTERS_EXCLUDED_MESSAGE,
         ),
         (
             "every-character-type-switched-off-and-no-type-required",
@@ -461,8 +464,8 @@ async fn a_request_no_password_can_satisfy_is_refused() {
                 "ExcludeNumbers": true,
                 "ExcludePunctuation": true,
             }),
-            "InvalidParameterException",
-            EXCLUDED_DESIRED_TYPE_MESSAGE,
+            "InvalidRequestException",
+            ALL_CHARACTERS_EXCLUDED_MESSAGE,
         ),
         (
             // The space widens a selection, it is not one of its own: with every
@@ -475,8 +478,8 @@ async fn a_request_no_password_can_satisfy_is_refused() {
                 "ExcludeNumbers": true,
                 "ExcludePunctuation": true,
             }),
-            "InvalidParameterException",
-            EXCLUDED_DESIRED_TYPE_MESSAGE,
+            "InvalidRequestException",
+            ALL_CHARACTERS_EXCLUDED_MESSAGE,
         ),
         (
             "every-character-type-switched-off-with-the-space-included-and-no-type-required",
@@ -489,8 +492,8 @@ async fn a_request_no_password_can_satisfy_is_refused() {
                 "ExcludeNumbers": true,
                 "ExcludePunctuation": true,
             }),
-            "InvalidParameterException",
-            EXCLUDED_DESIRED_TYPE_MESSAGE,
+            "InvalidRequestException",
+            ALL_CHARACTERS_EXCLUDED_MESSAGE,
         ),
         (
             "every-character-type-switched-off-and-the-space-excluded-by-name",
@@ -502,8 +505,8 @@ async fn a_request_no_password_can_satisfy_is_refused() {
                 "ExcludePunctuation": true,
                 "ExcludeCharacters": SPACE,
             }),
-            "InvalidParameterException",
-            EXCLUDED_DESIRED_TYPE_MESSAGE,
+            "InvalidRequestException",
+            ALL_CHARACTERS_EXCLUDED_MESSAGE,
         ),
         (
             "every-letter-type-switched-off-and-the-rest-excluded-by-name",
@@ -802,19 +805,20 @@ async fn generating_a_password_changes_nothing_a_later_caller_reads() {
     );
 }
 
-/// Every refusal this operation answers is an invalid PARAMETER VALUE, never a
-/// resource-state conflict: `GetRandomPassword` names no secret, so there is no
-/// resource whose state a parameter value could be invalid for, and the only refusals
-/// it can raise are about the values the request carries.
+/// Every refusal of a request that left a character type it SELECTED without a character is
+/// an invalid PARAMETER VALUE, never a resource-state conflict: `GetRandomPassword` names no
+/// secret, so there is no resource whose state a parameter value could be invalid for, and
+/// what such a request got wrong is the value of its exclusions.
 ///
 /// The rows vary the FORM of the exclusion set that exhausts the alphabet — the order
 /// its characters are written in, characters repeated inside it, characters outside
 /// the alphabet carried alongside them, how many types are left on while every one of
-/// their characters is named — and close with the two other refusals of this
-/// operation, so the class holds across every way a request is refused rather than for
-/// the one exclusion string that was reported.
+/// their characters is named — and close with the length refusal of this operation, so the
+/// class holds across every way such a request is refused rather than for the one exclusion
+/// string that was reported. (A request that selected no character type at all is the one
+/// refusal of another class; `a_request_no_password_can_satisfy_is_refused` spans both.)
 #[tokio::test]
-async fn every_refusal_names_the_parameter_value_and_never_the_resource_state() {
+async fn every_exhausted_type_refusal_names_the_parameter_value() {
     let alphabet = format!("{UPPERCASE}{LOWERCASE}{NUMBERS}{PUNCTUATION}");
     let reversed: String = alphabet.chars().rev().collect();
     let doubled: String = alphabet.chars().flat_map(|c| [c, c]).collect();

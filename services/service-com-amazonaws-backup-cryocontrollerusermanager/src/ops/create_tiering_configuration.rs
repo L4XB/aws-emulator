@@ -232,6 +232,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
         })?;
         let configuration = input.tiering_configuration;
+        // The tags the create would assign are judged before the configuration
+        // is minted, by the one reading of that rule this service shares
+        // (`crate::state::rejected_tag_keys`): a key in the namespace AWS
+        // assigns tags from is not one a caller may state.
+        if let Some(refusal) = crate::state::rejected_tag_keys(
+            crate::state::tag_key_origin(ctx),
+            input
+                .tiering_configuration_tags
+                .iter()
+                .flatten()
+                .map(|(key, _value)| key.as_str()),
+        ) {
+            return Err(
+                CreateTieringConfigurationErrorModeled::InvalidParameterValueException(refusal)
+                    .into(),
+            );
+        }
         let mut store = state.lock();
 
         // The replay first: a retry carrying the token of the create that

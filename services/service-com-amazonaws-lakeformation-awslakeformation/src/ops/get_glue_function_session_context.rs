@@ -14,7 +14,11 @@
 //! 2. does the Data Catalog hold the database that contains it
 //!    (`crate::state::missing_grant_entity`, which reads GLUE's own store)? If not, the
 //!    modelled `EntityNotFoundException`;
-//! 3. does the caller hold `EXECUTE` there — "you must have the EXECUTE permission on
+//! 3. does Lake Formation GOVERN that function — "you can grant permissions only on
+//!    functions whose `GovernanceMode` is `LAKE_FORMATION`"
+//!    (`crate::state::governs_function`)? If not, the modelled `InvalidInputException`
+//!    naming the function;
+//! 4. does the caller hold `EXECUTE` there — "you must have the EXECUTE permission on
 //!    every function in the list" — in its own name, through a group, or as an
 //!    administrator of the catalog (`crate::state::holds_function_permission`)? If not,
 //!    the modelled `AccessDeniedException`.
@@ -231,6 +235,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // expiration its own response advertised, so the ones that instant has passed
             // are released whatever this call goes on to answer.
             store.expire_session_contexts(now);
+
+            // "You can grant permissions only on functions whose `GovernanceMode` is
+            // `LAKE_FORMATION`": a function Lake Formation does not govern is one IAM alone
+            // decides access to, so no session context covers it and the refusal says so
+            // rather than reporting too little permission. Asked of every function the
+            // request names, for the same reason the permission is: a context covers the set
+            // it was asked for or none of it.
+            if let Some(ungoverned) = functions
+                .iter()
+                .find(|function| !crate::state::governs_function(&store, function))
+            {
+                return Err(invalid(crate::state::not_a_governed_function(
+                    &ungoverned.name,
+                )));
+            }
 
             // "You must have the EXECUTE permission on every function in the list."
             if let Some(unheld) = functions.iter().find(|function| {

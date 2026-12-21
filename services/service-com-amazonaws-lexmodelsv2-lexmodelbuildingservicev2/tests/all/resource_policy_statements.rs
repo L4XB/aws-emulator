@@ -37,7 +37,7 @@ use crate::bot_lifecycle::{call, create_bot, create_body, emulator, error_code, 
 const REGION: &str = "us-east-1";
 
 /// The ARN of a bot: `arn:aws:lex:<region>:<account>:bot/<botId>`.
-fn bot_arn(bot_id: &str) -> String {
+pub(crate) fn bot_arn(bot_id: &str) -> String {
     format!(
         "arn:aws:lex:{REGION}:{}:bot/{bot_id}",
         ::emulator_server::emulator_account_id()
@@ -45,7 +45,7 @@ fn bot_arn(bot_id: &str) -> String {
 }
 
 /// The ARN of one alias of one bot.
-fn bot_alias_arn(bot_id: &str, bot_alias_id: &str) -> String {
+pub(crate) fn bot_alias_arn(bot_id: &str, bot_alias_id: &str) -> String {
     format!(
         "arn:aws:lex:{REGION}:{}:bot-alias/{bot_id}/{bot_alias_id}",
         ::emulator_server::emulator_account_id()
@@ -58,7 +58,10 @@ fn label(value: &str) -> String {
 }
 
 /// `DescribeResourcePolicy`: `GET /policy/{resourceArn}`.
-async fn describe_policy(router: &MultiServiceRouter, resource_arn: &str) -> (u16, Value) {
+pub(crate) async fn describe_policy(
+    router: &MultiServiceRouter,
+    resource_arn: &str,
+) -> (u16, Value) {
     call(
         router,
         "GET",
@@ -69,7 +72,7 @@ async fn describe_policy(router: &MultiServiceRouter, resource_arn: &str) -> (u1
 }
 
 /// `CreateResourcePolicyStatement`: `POST /policy/{resourceArn}/statements`.
-async fn create_statement(
+pub(crate) async fn create_statement(
     router: &MultiServiceRouter,
     resource_arn: &str,
     body: &Value,
@@ -87,7 +90,7 @@ async fn create_statement(
 
 /// `DeleteResourcePolicyStatement`:
 /// `DELETE /policy/{resourceArn}/statements/{statementId}`.
-async fn delete_statement(
+pub(crate) async fn delete_statement(
     router: &MultiServiceRouter,
     resource_arn: &str,
     statement_id: &str,
@@ -104,7 +107,12 @@ async fn delete_statement(
 }
 
 /// The statement body a create sends: who is allowed or denied which actions.
-fn statement(statement_id: &str, effect: &str, principal: Value, action: Value) -> Value {
+pub(crate) fn statement(
+    statement_id: &str,
+    effect: &str,
+    principal: Value,
+    action: Value,
+) -> Value {
     json!({
         "statementId": statement_id,
         "effect": effect,
@@ -321,7 +329,7 @@ async fn statements_build_the_policy_up_and_dissolve_it_again() {
 /// The sentence a resource-policy edit is refused with when its `expectedRevisionId` is not
 /// the revision the policy is at: fixed text around the `expectedRevisionId` and the
 /// `resourceArn` the REQUEST carried, and no other value.
-pub fn precondition_sentence(expected_revision_id: &str, resource_arn: &str) -> String {
+pub(crate) fn precondition_sentence(expected_revision_id: &str, resource_arn: &str) -> String {
     format!(
         "The request failed because the expectedRevisionId {expected_revision_id} in the \
          request for a policy of resource {resource_arn} doesn't match the current \

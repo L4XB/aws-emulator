@@ -15,6 +15,9 @@
 //! encountered errors, so check the errors list" (`CancelJobs`, `TerminateJobs`), so a
 //! malformed entry is never a whole-request failure, and "Jobs that can't be found are
 //! treated as successfully processed", so a well-formed id naming nothing is NOT an error.
+//! An entry that names NOTHING AT ALL — blank, or nothing but whitespace — is a different
+//! class: it makes the request itself malformed, so the whole call is refused and no entry
+//! of it is processed (`refused_before_anything_is_created`), and no row here carries one.
 //!
 //! Every case drives a real restJson1 request through the router the emulator mounts, and
 //! the rule is asserted over a TABLE whose rows differ in the operation called, in WHICH
@@ -152,14 +155,14 @@ fn rows() -> Vec<Row> {
             reason: "terminate the listed work",
         },
         Row {
-            label: "TerminateJobs, an empty entry and a non-ASCII one",
+            label: "TerminateJobs, a colon-separated id and a non-ASCII one",
             uri: TERMINATE_JOBS,
             slots: vec![
                 Slot::Live,
-                Slot::Malformed(""),
+                Slot::Malformed("has:colons:in:it"),
                 Slot::Malformed("identifiant-incorrect-é"),
             ],
-            reason: "terminate past the empty entry",
+            reason: "terminate past the malformed entries",
         },
         Row {
             label: "TerminateJobs, an array-child reference whose NAME is malformed",
@@ -350,13 +353,14 @@ async fn a_bulk_job_call_of_only_malformed_entries_changes_nothing() {
     )
     .await;
 
-    // Rows differ in the operation; the list itself spans a space, a slash, the empty
-    // string and an identifier past the length bound.
+    // Rows differ in the operation; the list itself spans a space, a slash, a colon-
+    // separated id and an identifier past the length bound. A BLANK entry is not one of
+    // them: it refuses the whole call instead (`refused_before_anything_is_created`).
     for uri in [CANCEL_JOBS, TERMINATE_JOBS] {
         let requested: Vec<String> = vec![
             "has a space".to_string(),
             "has/a/slash".to_string(),
-            String::new(),
+            "has:colons".to_string(),
             over_long_identifier(),
         ];
         let case = format!("{uri} with only malformed entries");

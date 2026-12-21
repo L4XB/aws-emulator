@@ -351,12 +351,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             };
             let output = CreateAgentRuntimeOutput {
                 agent_runtime_arn: agent_runtime_arn.clone(),
-                workload_identity_details: Some(WorkloadIdentityDetails {
-                    workload_identity_arn: crate::state::workload_identity_arn(
-                        &region,
-                        &agent_runtime_id,
-                    ),
-                }),
+                // The runtime runs under a workload identity minted 1:1 with it: the
+                // create WRITES that identity into the account's workload-identity
+                // directory, so the ARN reported here is one this account really holds.
+                workload_identity_details: Some(store.materialise_workload_identity(
+                    &region,
+                    &agent_runtime_id,
+                    now,
+                )),
                 // Echoed from the stored version: the template the caller named for
                 // this runtime, or none when the caller named none.
                 workload_identity_template_arn: version.workload_identity_template_arn.clone(),

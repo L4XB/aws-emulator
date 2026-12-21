@@ -381,6 +381,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // number the caller asked for.
         let page_limit = max_keys.min(MAX_KEYS_PER_PAGE) as usize;
 
+        // What another service's clock has already made due for THIS store is handed over
+        // before the listing is read: a Firehose buffer whose delivery window has closed is
+        // owed to the destination bucket from that instant, and a client that reads nothing
+        // but the bucket makes no other call that could materialise it
+        // ([`::service_common::due_object_deliveries`]). A hand-over writes only what the
+        // owner's own stored due instants had already made due, so nothing this listing
+        // reports was made due BY the listing, and it is asked for with no guard of this
+        // service held.
+        ::service_common::due_object_deliveries::hand_over_due_objects(
+            &*self.engine,
+            ctx.callback(),
+        )
+        .await;
+
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             crate::scaffolded::Scaffolded::unmodeled(
                 "InternalError",

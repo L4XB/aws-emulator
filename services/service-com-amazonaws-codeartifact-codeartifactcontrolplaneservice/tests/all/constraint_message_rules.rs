@@ -14,10 +14,12 @@
 //! variable parts the builder chooses, each a property of the builder rather than of one
 //! operation or one member:
 //!
-//! 1. ORDER. Where ONE input breaks a `@length` bound and its `@pattern`, the length clause is
-//!    stated before the pattern clause: a bound is a measure of the value the expression is
-//!    then read over, so the value is reported as the wrong size before it is reported as the
-//!    wrong shape. The inputs themselves stay in the order the validating walk reports them.
+//! 1. ORDER. Where ONE input breaks a `@length` bound and its `@pattern`, WHICH clause opens
+//!    depends on the bound: a value past its CEILING is reported as the wrong size and then
+//!    as the wrong shape — the ceiling is a measure of the value the expression is then read
+//!    over — while a value under its FLOOR is reported as the wrong shape first and as too
+//!    short behind it, there being no value for the expression to be read over until the
+//!    floor is met. The inputs themselves stay in the order the validating walk reports them.
 //! 2. MEMBER NAME. A clause names the input as this service PUBLISHES it. That is the model's
 //!    member name for every input but the package name, which the model declares `package`
 //!    (bound to the query parameter `package`) and the service reports as `packageName`.
@@ -154,8 +156,9 @@ async fn run(router: &MultiServiceRouter, cases: &[Case]) {
     }
 }
 
-/// RULE 1: a member that breaks one of its `@length` bounds and its `@pattern` is refused
-/// with the length clause FIRST.
+/// RULE 1: a member that breaks its `@length` CEILING and its `@pattern` is refused with the
+/// length clause FIRST, and one that breaks its `@length` FLOOR and its `@pattern` with the
+/// pattern clause first.
 ///
 /// Rows differ along the operation and its method (DELETE, GET, POST), the member that
 /// carries the value (`domain`, `repository`, `repositoryPrefix`, `administratorAccount`,
@@ -163,7 +166,7 @@ async fn run(router: &MultiServiceRouter, cases: &[Case]) {
 /// the longest the expression admits) and the floor (a value shorter than the expression's
 /// own minimum).
 #[tokio::test]
-async fn a_members_length_clause_is_stated_before_its_pattern_clause() {
+async fn a_members_length_ceiling_opens_its_clauses_and_its_floor_closes_them() {
     let router = emulator();
 
     // 51 lowercase characters: past `DomainName`'s 50-character ceiling, and so past the
@@ -203,8 +206,8 @@ async fn a_members_length_clause_is_stated_before_its_pattern_clause() {
             uri: "/v1/domain/permissions/policy?domain=q".to_string(),
             body: None,
             message: envelope(&[
-                clause("q", "domain", &at_least(2)),
                 clause("q", "domain", &pattern_requirement(DOMAIN_NAME_PATTERN)),
+                clause("q", "domain", &at_least(2)),
             ]),
         },
         Case {
@@ -213,12 +216,12 @@ async fn a_members_length_clause_is_stated_before_its_pattern_clause() {
             uri: "/v1/repository/permissions/policy?domain=ok-domain&repository=r".to_string(),
             body: None,
             message: envelope(&[
-                clause("r", "repository", &at_least(2)),
                 clause(
                     "r",
                     "repository",
                     &pattern_requirement(REPOSITORY_NAME_PATTERN),
                 ),
+                clause("r", "repository", &at_least(2)),
             ]),
         },
         Case {
@@ -241,12 +244,12 @@ async fn a_members_length_clause_is_stated_before_its_pattern_clause() {
             uri: "/v1/repositories?repository-prefix=s".to_string(),
             body: Some(json!({})),
             message: envelope(&[
-                clause("s", "repositoryPrefix", &at_least(2)),
                 clause(
                     "s",
                     "repositoryPrefix",
                     &pattern_requirement(REPOSITORY_NAME_PATTERN),
                 ),
+                clause("s", "repositoryPrefix", &at_least(2)),
             ]),
         },
         Case {
@@ -317,8 +320,8 @@ async fn a_members_length_clause_is_stated_before_its_pattern_clause() {
             uri: "/v1/domain?domain=A".to_string(),
             body: Some(json!({})),
             message: envelope(&[
-                clause("A", "domain", &at_least(2)),
                 clause("A", "domain", &pattern_requirement(DOMAIN_NAME_PATTERN)),
+                clause("A", "domain", &at_least(2)),
             ]),
         },
         Case {

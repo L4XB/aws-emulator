@@ -113,6 +113,28 @@ pub(super) fn trigger_graph_nodes(trigger: &TriggerEntry) -> Vec<(&'static str, 
     placed
 }
 
+/// The fewest concurrent runs a workflow may be written with.
+///
+/// `MaxConcurrentRuns` is the CEILING on the runs of a workflow that may be in flight at once
+/// ("to prevent exceeding the maximum number of concurrent runs of any of the component
+/// jobs", `CreateWorkflowRequest$MaxConcurrentRuns`), so a ceiling below one run admits no run
+/// at all and describes a workflow nothing could ever start. A write that leaves the member
+/// out states no ceiling, which is a different thing: "if you leave this parameter blank,
+/// there is no limit to the number of concurrent workflow runs".
+pub const MIN_WORKFLOW_MAX_CONCURRENT_RUNS: i32 = DEFAULT_MAX_CONCURRENT_RUNS;
+
+/// Why the service refuses the `MaxConcurrentRuns` a workflow write carries, as the `Message`
+/// of the refusal, or `None` when the write names a ceiling at least one run fits under — and
+/// for a write that names no ceiling at all.
+///
+/// One place, so `CreateWorkflow` and `UpdateWorkflow` — which carry the same member with the
+/// same documentation — cannot disagree about which ceilings a workflow may be stored with.
+pub fn workflow_max_concurrent_runs_defect(max_concurrent_runs: Option<i32>) -> Option<String> {
+    let requested = max_concurrent_runs?;
+    (requested < MIN_WORKFLOW_MAX_CONCURRENT_RUNS)
+        .then(|| messages::WORKFLOW_MAX_CONCURRENT_RUNS_BELOW_MINIMUM.to_string())
+}
+
 /// Store `entry` in `workflows` under its own name, the key every workflow read addresses it
 /// by.
 ///
@@ -302,11 +324,13 @@ impl WorkflowEntry {
     /// limit to the number of concurrent workflow runs"
     /// (`CreateWorkflowRequest$MaxConcurrentRuns`).
     ///
-    /// A named ceiling is held at one ([`DEFAULT_MAX_CONCURRENT_RUNS`]), so a stored zero
-    /// cannot make the workflow unrunnable — the same floor a job's concurrency gets.
+    /// A named ceiling is held at one ([`MIN_WORKFLOW_MAX_CONCURRENT_RUNS`]) whatever is
+    /// stored, so no record can make the workflow unrunnable — the same floor a job's
+    /// concurrency gets. A workflow WRITE refuses a ceiling below that floor
+    /// ([`workflow_max_concurrent_runs_defect`]), so what is stored already clears it.
     pub fn concurrent_run_ceiling(&self) -> Option<i32> {
         self.max_concurrent_runs
-            .map(|ceiling| ceiling.max(DEFAULT_MAX_CONCURRENT_RUNS))
+            .map(|ceiling| ceiling.max(MIN_WORKFLOW_MAX_CONCURRENT_RUNS))
     }
 
     /// Give every run of this workflow the state the CLOCK already owed it at `now`.

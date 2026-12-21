@@ -118,7 +118,12 @@ async fn held_frameworks(
             router,
             &json!({
                 "FrameworkName": name,
-                "FrameworkControls": [{"ControlName": HELD_CONTROL}],
+                // A framework is unique by the number and scope of its
+                // controls, so each one scopes its control to its own name.
+                "FrameworkControls": [{
+                    "ControlName": HELD_CONTROL,
+                    "ControlScope": {"ComplianceResourceIds": [name]},
+                }],
             }),
         )
         .await;

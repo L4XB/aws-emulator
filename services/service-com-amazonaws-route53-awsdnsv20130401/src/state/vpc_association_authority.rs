@@ -36,11 +36,11 @@ use std::time::SystemTime;
 
 use ::service_com_amazonaws_sts_awssecuritytokenservicev20110615::state as sts_state;
 
-/// The IAM service prefix this service's actions carry (`route53:AssociateVPCWithHostedZone`).
-///
-/// It is this service's ARN namespace — `smithy_query(query="service_info")` ->
-/// `awsService.arnNamespace` — so the action a refusal names is the one a policy grants.
-const ACTION_PREFIX: &str = "route53";
+/// The IAM service prefix this service's actions carry (`route53:AssociateVPCWithHostedZone`),
+/// as the one place this service states it ([`super::request_authorization::ACTION_PREFIX`]):
+/// the action a refusal names is the one a policy grants, so a refusal worded here and a
+/// decision taken there spell it alike.
+use super::request_authorization::ACTION_PREFIX;
 
 /// The service segment of an Amazon VPC's ARN: a VPC is an Amazon EC2 resource, so the
 /// resource a Route 53 association is refused ON belongs to that service's namespace, not

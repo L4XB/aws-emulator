@@ -848,7 +848,17 @@ fn drive(engine: &Runtime, context: &Context, bounds: &Arc<Bounds>) -> Completio
             if remaining.is_zero() {
                 return Completion::Stopped(bounds.breach(bounds.deadline_stop()));
             }
-            ::std::thread::sleep(delay.min(remaining).min(TIMER_WAIT_SLICE));
+            // The wait a timer of this run asked for: the handler's OWN time, so the host
+            // counts what it waits out as the handler's rather than as its own speed
+            // ([`Bounds::spent_against_the_timeout`]).
+            let waiting = delay.min(remaining).min(TIMER_WAIT_SLICE);
+            ::std::thread::sleep(waiting);
+            bounds.waited(waiting);
+            // A handler that has waited out the whole span its `Timeout` allows it is stopped
+            // on that span here, where the run is waiting and the engine is asking nothing.
+            if bounds.past_the_configured_timeout() {
+                return Completion::Stopped(bounds.breach(bounds.deadline_stop()));
+            }
             if let Err(error) = context.with(|ctx| runtime_call::<_, ()>(&ctx, "runDueTimers", ()))
             {
                 return Completion::Internal(error);
@@ -2221,6 +2231,14 @@ pub struct Bounds {
     /// to this host's ceiling on one run NOT AT ALL, because what spends that host time is the
     /// invoked run, under its own ceiling.
     nested_invocations: AtomicU64,
+    /// How long this host has really WAITED for a timer of this run to come due, in
+    /// nanoseconds ([`Self::waited`]).
+    ///
+    /// A wait the handler asked for is the handler's OWN time and is charged to the function's
+    /// `Timeout` in full, while the rest of the host time the run takes is this emulator
+    /// running the handler's code and is charged only past the span that is allowed for it
+    /// ([`Self::spent_against_the_timeout`]), so the two are counted apart.
+    waiting: AtomicU64,
 }
 
 impl Bounds {
@@ -2262,6 +2280,7 @@ impl Bounds {
             built: Instant::now(),
             init_micros: AtomicU64::new(0),
             nested_invocations: AtomicU64::new(0),
+            waiting: AtomicU64::new(0),
         }
     }
 
@@ -2415,10 +2434,22 @@ impl Bounds {
     }
 
     /// The span of THIS HOST's own time the run may be held for: the span its function's
-    /// `Timeout` allows it, held to the most of this host one run may take
-    /// ([`Clock::host_span`]).
+    /// `Timeout` allows it, held to the floor this emulator's own running of the handler's code
+    /// is allowed and to the most of this host one run may take ([`Clock::host_span`]).
     fn host_span(&self) -> Duration {
         self.clock.host_span(self.wall_clock)
+    }
+
+    /// Count `span` as host time this run spent WAITING for a timer of its own to come due
+    /// ([`Self::spent_against_the_timeout`]).
+    ///
+    /// The host states the span it waited; no guest code reaches this, and a wait is bounded
+    /// by what the run has left before it is taken ([`run_until_settled`]).
+    fn waited(&self, span: Duration) {
+        self.waiting.fetch_add(
+            u64::try_from(span.as_nanos()).unwrap_or(u64::MAX),
+            Ordering::Relaxed,
+        );
     }
 
     /// Answer the engine's question of whether this run should stop: `None` to carry on,
@@ -2436,7 +2467,7 @@ impl Bounds {
         if self.clock.past_host_ceiling() {
             return Some(self.breach(Stop::HostCeiling));
         }
-        if self.clock.now() >= self.deadline() {
+        if self.clock.now() >= self.deadline() || self.past_the_configured_timeout() {
             return Some(self.breach(self.deadline_stop()));
         }
         // What the run HOLDS, sampled at the engine's own check: the figure the run is
@@ -2467,16 +2498,37 @@ impl Bounds {
         self.deadline().saturating_duration_since(self.clock.now())
     }
 
-    /// How much of the span its `Timeout` allows the handler this run has spent: the host time
-    /// its own work has taken, plus the span the invocations it waited for took
+    /// How much of the span its `Timeout` allows the handler this run has spent: the waits its
+    /// own timers asked for ([`Self::waited`]), the span the invocations it waited for took
     /// ([`Self::closing_a_nested_invocation`]) — which a caller spends of its own span on AWS
-    /// as much as its own work does.
+    /// as much as its own work does — and the host time its code has taken past what this
+    /// emulator's own running of it is allowed ([`super::INTERPRETATION_HOST_FLOOR`]).
+    ///
+    /// So the span is the HANDLER's own doing: a handler that waits past it runs out of it
+    /// exactly as it does on AWS, while one whose own work is bounded is not reported to have
+    /// run past it because this host was slow or loaded.
     fn spent_against_the_timeout(&self) -> Duration {
+        let waited = Duration::from_nanos(self.waiting.load(Ordering::Relaxed));
         self.host_span()
             .saturating_sub(self.remaining())
+            .saturating_sub(waited)
+            .saturating_sub(self.clock.interpretation_allowance(self.wall_clock))
+            .saturating_add(waited)
             .saturating_add(Duration::from_nanos(
                 self.nested_invocations.load(Ordering::Relaxed),
             ))
+    }
+
+    /// Whether the handler has had the whole span its function's `Timeout` allows it, which is
+    /// what a run reported to have run past its timeout ran past.
+    ///
+    /// Read beside the run's own deadline, because the two are not the same instant: the host
+    /// holds a run for at least the floor its code may be run inside
+    /// ([`super::INTERPRETATION_HOST_FLOOR`]), while the span itself is spent by what the
+    /// handler does — so a handler that waits out its whole span is stopped when it has,
+    /// rather than when this host's own allowance is also gone.
+    fn past_the_configured_timeout(&self) -> bool {
+        self.spent_against_the_timeout() >= self.wall_clock
     }
 
     /// How long ONE nested INVOCATION the guest is making may be held for: what the function's
@@ -3358,6 +3410,83 @@ mod tests {
             assert!(
                 matches!(finished.completion, Completion::Stopped(Stop::Deadline)),
                 "case {case}: expected the deadline stop, got {:?}",
+                finished.completion
+            );
+        }
+    }
+
+    /// RULE: the span a function's `Timeout` allows the handler is spent by what the HANDLER
+    /// itself does — the waits it asks for — and never by how long this emulator takes to run
+    /// its code, so a handler whose own work is bounded answers inside every span a function
+    /// may be configured for, while one that waits past that span is still stopped on it.
+    ///
+    /// The rows are judged against THIS HOST's own clock and given a span far shorter than the
+    /// host time their work really takes, so a span this emulator's own speed spent would stop
+    /// every one of them. They differ along how much work the handler does before it answers
+    /// and along what it asks of its own span.
+    #[test]
+    fn the_span_is_spent_by_the_handler_and_not_by_this_emulators_own_speed() {
+        /// A handler that takes `turns` turns of a loop and then answers.
+        fn works_for(turns: u64) -> String {
+            format!(
+                "exports.handler = async () => {{ let total = 0; \
+                 for (let turn = 0; turn < {turns}; turn += 1) {{ total += turn; }} \
+                 return {{ total: total }}; }};"
+            )
+        }
+        // (case, the handler, the span it is given, whether it answers)
+        let rows: &[(&str, String, Duration, bool)] = &[
+            (
+                "no work at all",
+                "exports.handler = async () => ({ total: 0 });".to_string(),
+                Duration::from_millis(1),
+                true,
+            ),
+            (
+                "a thousand turns of a loop",
+                works_for(1_000),
+                Duration::from_millis(1),
+                true,
+            ),
+            (
+                "a hundred thousand turns of a loop",
+                works_for(100_000),
+                Duration::from_millis(1),
+                true,
+            ),
+            (
+                "a timer past the span the handler is given",
+                "exports.handler = async () => new Promise((settle) => \
+                 setTimeout(() => settle({ late: true }), 600000));"
+                    .to_string(),
+                Duration::from_millis(1),
+                false,
+            ),
+        ];
+        for (case, source, span, answers) in rows {
+            let mut held = budget();
+            held.wall_clock = *span;
+            let finished = ran_against(
+                &[("index.js", source.as_str())],
+                "index.handler",
+                None,
+                &BTreeMap::new(),
+                held,
+                &Clock::host(),
+                case,
+            );
+            let answered = match &finished.completion {
+                Completion::Returned(_) => true,
+                Completion::Stopped(Stop::Deadline) => false,
+                other => panic!(
+                    "case {case}: expected the handler's answer or the span to stop it, got \
+                     {other:?}"
+                ),
+            };
+            assert_eq!(
+                answered, *answers,
+                "case {case}: expected answered={answers} of a handler given {span:?}, got \
+                 {:?}",
                 finished.completion
             );
         }

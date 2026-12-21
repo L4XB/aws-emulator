@@ -1197,6 +1197,139 @@ fn a_sleep_past_the_deadline_does_not_outlast_the_run() {
     );
 }
 
+/// RULE: the span a function's `Timeout` allows the handler is spent by what the HANDLER
+/// itself does — the waits it asks for — and never by how long this emulator takes to
+/// interpret it, so a handler whose own work is bounded answers inside every span a function
+/// may be configured for, while a handler that waits past that span, or that never ends at
+/// all, is still stopped on it and reported as having run past it.
+///
+/// Every row is judged against THIS HOST's own clock — the clock every invocation this
+/// emulator serves is bounded against ([`Clock::host`]) — and the rows about WORK are given a
+/// span far shorter than the host time their work really takes, which is what tells the
+/// handler's own doing apart from this emulator's speed: were the interpreting charged to the
+/// span, those rows would be stopped on every host, idle or loaded.
+///
+/// The rows differ along what the rule generalises over: how much work the handler does before
+/// it answers, from none at all to work that never ends, and what it asks of its own span —
+/// nothing, a wait inside it, and a wait past it.
+#[test]
+fn the_span_is_spent_by_the_handler_and_not_by_this_emulators_interpreting() {
+    /// A handler that takes `turns` turns of a loop this interpreter reads one traced event
+    /// at a time, and then answers.
+    fn works_for(turns: u64) -> String {
+        format!(
+            "def handler(event, context):\n    \
+                 total = 0\n    \
+                 for turn in range({turns}):\n        \
+                     total += turn\n    \
+                 return {{'total': total}}\n"
+        )
+    }
+
+    /// A handler that waits for `seconds` and then answers.
+    fn waits_for(seconds: &str) -> String {
+        format!(
+            "import time\n\
+             def handler(event, context):\n    \
+                 time.sleep({seconds})\n    \
+                 return {{'slept': True}}\n"
+        )
+    }
+
+    /// The span the rows about WORK are given: far less of this host's own time than the work
+    /// of any of them takes, so a span this emulator's own speed spent would answer them all.
+    const SHORTER_THAN_THE_WORK: Duration = Duration::from_millis(1);
+
+    /// The span the row whose wait FITS is given, which is past the wait it asks for.
+    const PAST_THE_WAIT: Duration = Duration::from_secs(1);
+
+    /// What a row expects its run to come to: the handler's own answer, or the run stopped on
+    /// the span its `Timeout` allows it.
+    #[derive(Debug, PartialEq, Eq)]
+    enum Came {
+        Answered,
+        StoppedOnItsSpan,
+    }
+
+    // (case, the handler, the span it is given, the traced events it may spend, what it comes
+    // to). The endless row is given a step budget it cannot spend inside the host time this
+    // emulator is allowed for interpreting it, so the bound that answers it is its own span.
+    let rows: &[(&str, String, Duration, u64, Came)] = &[
+        (
+            "no work at all",
+            "def handler(event, context):\n    return {'total': 0}\n".to_string(),
+            SHORTER_THAN_THE_WORK,
+            budget().steps,
+            Came::Answered,
+        ),
+        (
+            "a thousand turns of a loop",
+            works_for(1_000),
+            SHORTER_THAN_THE_WORK,
+            budget().steps,
+            Came::Answered,
+        ),
+        (
+            "a hundred thousand turns of a loop",
+            works_for(100_000),
+            SHORTER_THAN_THE_WORK,
+            budget().steps,
+            Came::Answered,
+        ),
+        (
+            "a wait inside the span the handler is given",
+            waits_for("0.05"),
+            PAST_THE_WAIT,
+            budget().steps,
+            Came::Answered,
+        ),
+        (
+            "a wait past the span the handler is given",
+            waits_for("30"),
+            SHORTER_THAN_THE_WORK,
+            budget().steps,
+            Came::StoppedOnItsSpan,
+        ),
+        (
+            "work that never ends",
+            "def handler(event, context):\n    \
+                 while True:\n        pass\n"
+                .to_string(),
+            SHORTER_THAN_THE_WORK,
+            u64::MAX,
+            Came::StoppedOnItsSpan,
+        ),
+    ];
+    for (case, source, span, steps, expected) in rows {
+        let mut held = budget();
+        held.wall_clock = *span;
+        held.steps = *steps;
+        let finished = ran_against(
+            source,
+            "lambda_function.handler",
+            None,
+            &BTreeMap::new(),
+            held,
+            &Clock::host(),
+            case,
+        );
+        let came = match &finished.completion {
+            Completion::Returned(_) => Came::Answered,
+            Completion::Stopped(Stop::Deadline) => Came::StoppedOnItsSpan,
+            other => panic!(
+                "case {case:?}: expected the handler's answer or the span to stop it, got \
+                 {other:?}"
+            ),
+        };
+        assert_eq!(
+            came, *expected,
+            "case {case:?}: expected {expected:?} of a handler given {span:?}, got {came:?} \
+             ({:?})",
+            finished.completion
+        );
+    }
+}
+
 /// Containment, attempted FROM guest code: one row per host surface a handler must not
 /// reach. Each row is the expression, and each has to fail.
 #[test]

@@ -85,11 +85,10 @@ pub mod request_network;
 /// refused scope-down is stated with. One concern, one file.
 pub mod scoped_session;
 
-/// Where the AUTHORIZATION DETAIL of a refused assume is filed, and the clause that points the
-/// refused caller at it. One concern, one file — it is the only thing in this service that
-/// files the record of a decision, and the id it hands out resolves through the service that
-/// owns such records.
-pub mod authorization_details;
+// An assume this service will not perform is stated in ONE sentence and nothing after it
+// (`ops::assume_role`), so this service files no authorization detail and hands out no id for
+// one: the module that did is withdrawn, and `src/state/authorization_details.rs` carries only
+// the note saying so.
 
 /// `AssumeRole`'s default session length: "By default, the value is set to `3600`
 /// seconds." (`AssumeRoleRequest$DurationSeconds`, this service's model).
@@ -1720,28 +1719,6 @@ pub fn caller_identity_denies(
         == ::service_common::iam_authorization::Decision::Denied
 }
 
-/// Whether the identity-based documents in force on the caller state an `Allow` whose action
-/// element SPELLS `action` itself, as against one reaching it through a wildcard over the
-/// namespace or over every action there is.
-///
-/// The question a refusal's WORDING asks: a document written about this very action says the
-/// caller was granted the call and the decision refused it anyway, which is what makes the
-/// detail of that decision worth reading ([`authorization_details`]); a document written about
-/// everything the holder may do, of which this action happens to be one, says nothing about the
-/// call in particular. The reading is the tree's weaker reading of a grant
-/// ([`::service_common::iam_authorization::identity_names_action_exactly`]) — the resource the
-/// statement is scoped to and whether its `Condition` holds are not asked about — so every
-/// service that asks it of the documents in force answers alike.
-///
-/// Read on the refusal path only: it costs a parse of those documents.
-#[must_use]
-pub fn caller_identity_grant_names_action(documents: &[String], action: &str) -> bool {
-    ::service_common::iam_authorization::identity_names_action_exactly(
-        &::service_common::iam_authorization::prepare_documents(documents),
-        action,
-    )
-}
-
 /// Whether the account no longer holds the role a session was minted from, so that session's
 /// credential speaks for nobody.
 ///
@@ -2111,71 +2088,6 @@ impl ResolvedRole {
             .with_published_keys(published);
         ::service_common::iam_authorization::resource_decision(document, &request)
             == ::service_common::iam_authorization::Decision::Allowed
-    }
-
-    /// Whether a statement of this role's trust policy explicitly DENIES `principals` the
-    /// performance of `action` on it, as against there being no grant of it to find.
-    ///
-    /// The two are different facts about one refusal — "a deny overrides any allow" (AWS,
-    /// *Policy evaluation logic*) while an absent grant denies by default — and the record of a
-    /// refused decision reports which of them decided it
-    /// ([`authorization_details`]). The verdict itself is
-    /// [`::service_common::iam_authorization::resource_decision`]'s, the same reading
-    /// [`Self::trust_policy_admits`] takes its own answer from, so the two cannot disagree
-    /// about one document.
-    ///
-    /// Read on the refusal path only, like the question beside it: each costs a parse of the
-    /// document.
-    #[must_use]
-    pub fn trust_policy_denies(
-        &self,
-        action: &str,
-        principals: &[String],
-        context: &[(String, String)],
-        published: &[&str],
-    ) -> bool {
-        self.trust_policy.as_deref().is_some_and(|document| {
-            let request =
-                ::service_common::iam_authorization::Request::new(action, &self.arn, principals)
-                    .with_context(context)
-                    .with_published_keys(published);
-            ::service_common::iam_authorization::resource_decision(document, &request)
-                == ::service_common::iam_authorization::Decision::Denied
-        })
-    }
-
-    /// Whether a grant of THIS very call in this role's trust policy was withheld by a
-    /// `Condition` on it, as against there being no readable grant of the call at all.
-    ///
-    /// The question a refusal's WORDING asks once [`Self::trust_policy_admits`] has refused: a
-    /// statement admitting these principals to perform this action on this role, whose clause
-    /// does not hold for what the request carries, says the grant exists and was withheld —
-    /// which is what makes the detail of the decision worth reading — while a document with no
-    /// such statement says nothing about the caller or the call. The reading is the tree's one
-    /// reading of that question
-    /// ([`::service_common::iam_authorization::resource_grant_withheld_by_condition`]), asked
-    /// of the trust policy as the resource-based document it is, so every service that asks it
-    /// of a document in force answers alike.
-    ///
-    /// A role carrying no trust policy, or one this cannot read as a policy, withheld no grant:
-    /// there was none to withhold.
-    #[must_use]
-    pub fn trust_policy_grant_withheld_by_condition(
-        &self,
-        action: &str,
-        principals: &[String],
-        context: &[(String, String)],
-        published: &[&str],
-    ) -> bool {
-        self.trust_policy.as_deref().is_some_and(|document| {
-            let request =
-                ::service_common::iam_authorization::Request::new(action, &self.arn, principals)
-                    .with_context(context)
-                    .with_published_keys(published);
-            ::service_common::iam_authorization::resource_grant_withheld_by_condition(
-                document, &request,
-            )
-        })
     }
 
     /// Whether this role's trust policy narrows its grant of `action` to `principals` with a

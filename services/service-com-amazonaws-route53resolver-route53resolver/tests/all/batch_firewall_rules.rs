@@ -168,6 +168,10 @@ async fn batch_create_decides_every_entry_on_its_own() {
                 "Priority": 400,
                 "Action": "BLOCK",
                 "BlockResponse": "NXDOMAIN",
+                // Another query type than the alerting entry above, which
+                // matches the same domain list: a group holds one rule per
+                // domain list and query type.
+                "Qtype": "AAAA",
             }),
             code: None,
         },
@@ -497,6 +501,10 @@ async fn a_batch_past_the_entry_bound_creates_nothing() {
                     "Name": format!("bound-rule-{index}"),
                     "Priority": 100 + index as i64,
                     "Action": "ALERT",
+                    // A group holds one rule per domain list and query type, so
+                    // each entry evaluates a query type of its own — written as
+                    // the `TYPENUMBER` form `Qtype`'s doc defines.
+                    "Qtype": format!("TYPE{}", 100 + index),
                 })
             })
             .collect();

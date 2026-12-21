@@ -239,29 +239,33 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The group's runs, newest first, cut to the number asked for, each paired with
         // the value the requested field reads off it. A run the field does not apply to
         // contributes no point — see [`trend_data`].
-        let analysed: Vec<(String, f64)> = guard
+        let analysed: Vec<AnalysedReport> = guard
             .reports_of_report_group(&input.report_group_arn)
             .into_iter()
             .take(analysed_at_most)
             .filter_map(|report| {
-                Some((report.arn.clone()?, trend_data(report, &input.trend_field)?))
+                Some(AnalysedReport {
+                    arn: report.arn.clone()?,
+                    data: trend_data(report, &input.trend_field)?,
+                    population: analysed_population(report, &input.trend_field),
+                })
             })
             .collect();
         // Dropped before the answer is rendered: nothing below reads the store.
         drop(guard);
 
-        let points: Vec<f64> = analysed.iter().map(|&(_, data)| data).collect();
+        let points: Vec<f64> = analysed.iter().map(|analysed| analysed.data).collect();
         Ok(GetReportGroupTrendOutput {
-            stats: Some(accumulate(&points)),
+            stats: Some(accumulate(&points, pooled_average(&analysed))),
             // Serialized whether or not the group holds runs the field applies to, `[]`
             // when it holds none: a caller plotting a trend must read a list either way,
             // and an empty one is this group's whole answer rather than a missing member.
             raw_data: Some(
                 analysed
                     .iter()
-                    .map(|(arn, data)| ReportWithRawData {
-                        report_arn: Some(arn.clone()),
-                        data: Some(render(*data)),
+                    .map(|analysed| ReportWithRawData {
+                        report_arn: Some(analysed.arn.clone()),
+                        data: Some(render(analysed.data)),
                     })
                     .collect(),
             ),
@@ -279,6 +283,77 @@ const DEFAULT_NUM_OF_REPORTS: i32 = 100;
 /// reports — "Valid statuses are SUCCEEDED, FAILED, ERROR, SKIPPED, and UNKNOWN" — of
 /// which this is the one that passed.
 const PASSED_TEST_CASE_STATUS: &str = "SUCCEEDED";
+
+/// The `trendField` whose value is a share of a population the report itself counts, so the
+/// trend's mean is taken over that population rather than over the reports
+/// ([`pooled_average`]).
+const TREND_FIELD_PASS_RATE: &str = "PASS_RATE";
+
+/// One analysed report run: what the requested field read off it, and — for a field whose
+/// value is a share of a counted population — the `(share, population)` counts that share was
+/// taken over.
+#[derive(Debug, Clone)]
+struct AnalysedReport {
+    /// The run's own ARN, which `rawData` names the point by.
+    arn: String,
+    /// The value the requested field reads off the run, which is the point it contributes.
+    data: f64,
+    /// The counts behind that value, for a field whose mean is POOLED — `None` for every
+    /// field whose points are what the trend accumulates.
+    population: Option<(i64, i64)>,
+}
+
+/// How many of a test summary's cases PASSED.
+fn passed_cases(summary: &TestReportSummary) -> i64 {
+    i64::from(
+        summary
+            .status_counts
+            .get(PASSED_TEST_CASE_STATUS)
+            .copied()
+            .unwrap_or_default(),
+    )
+}
+
+/// The `(share, population)` counts `report`'s point for `trend_field` is the share of, or
+/// `None` for a field that accumulates the points themselves.
+///
+/// The model states which field is which: `PASS_RATE` accumulates "the percentage of tests
+/// that passed for the specified test reports", so what is accumulated is the TEST CASES and
+/// one report contributes as many of them as it holds, while `LINE_COVERAGE` and
+/// `BRANCH_COVERAGE` accumulate "the line/branch coverage percentages" — the per-report
+/// values themselves — and the count and duration fields accumulate their own per-report
+/// values too.
+fn analysed_population(report: &Report, trend_field: &str) -> Option<(i64, i64)> {
+    if trend_field != TREND_FIELD_PASS_RATE {
+        return None;
+    }
+    let summary = report.test_summary.as_ref()?;
+    let total = i64::from(summary.total);
+    (total > 0).then(|| (passed_cases(summary), total))
+}
+
+/// The percentage the analysed reports' POOLED population came to — the share summed over
+/// every analysed report, over the population summed over the same reports — or `None` when
+/// no analysed report carries a population, which is every field whose points are what the
+/// trend accumulates.
+///
+/// This is what makes the mean of a share independent of how the analysed cases were split
+/// across reports: a one-case report and a two-case report contribute three cases to it, not
+/// two equal halves.
+fn pooled_average(analysed: &[AnalysedReport]) -> Option<f64> {
+    let mut share: i64 = 0;
+    let mut population: i64 = 0;
+    let mut pooled = false;
+    for counted in analysed.iter().filter_map(|analysed| analysed.population) {
+        pooled = true;
+        share = share.saturating_add(counted.0);
+        population = population.saturating_add(counted.1);
+    }
+    if !pooled || population <= 0 {
+        return None;
+    }
+    Some(share as f64 / population as f64 * 100.0)
+}
 
 /// The data point `report` contributes to a trend on `trend_field`, or `None` when the
 /// report carries no value for that field.
@@ -306,16 +381,11 @@ fn trend_data(report: &Report, trend_field: &str) -> Option<f64> {
     match trend_field {
         "TOTAL" => test.map(|summary| f64::from(summary.total)),
         "DURATION" => test.map(|summary| summary.duration_in_nano_seconds as f64),
-        "PASS_RATE" => test.and_then(|summary| {
+        TREND_FIELD_PASS_RATE => test.and_then(|summary| {
             if summary.total <= 0 {
                 return None;
             }
-            let passed = summary
-                .status_counts
-                .get(PASSED_TEST_CASE_STATUS)
-                .copied()
-                .unwrap_or_default();
-            Some(f64::from(passed) / f64::from(summary.total) * 100.0)
+            Some(passed_cases(summary) as f64 / f64::from(summary.total) * 100.0)
         }),
         "LINE_COVERAGE" => coverage.and_then(|summary| summary.line_coverage_percentage),
         "LINES_COVERED" => coverage
@@ -338,11 +408,17 @@ fn trend_data(report: &Report, trend_field: &str) -> Option<f64> {
 /// The accumulation of the analysed `points`: the smallest, the largest and the mean,
 /// each rendered the way one point is.
 ///
+/// `max` and `min` are always the points themselves — the largest and smallest value any one
+/// analysed report reported. The mean is `pooled` where the field accumulates a POPULATION
+/// the reports count rather than the points ([`pooled_average`]), and the mean of the points
+/// otherwise, which is "the average of all values analyzed" for a field whose analysed values
+/// are one per report.
+///
 /// Every member is the EMPTY STRING when nothing was analysed — recorded behaviour: a
 /// report group holding no run the field applies to has no minimum, maximum or mean, and
 /// CodeBuild states that as empty text rather than as a zero it never measured. The
 /// members are still stated, so a caller reads all three whatever was analysed.
-fn accumulate(points: &[f64]) -> ReportGroupTrendStats {
+fn accumulate(points: &[f64], pooled: Option<f64>) -> ReportGroupTrendStats {
     if points.is_empty() {
         return ReportGroupTrendStats {
             average: Some(String::new()),
@@ -352,7 +428,7 @@ fn accumulate(points: &[f64]) -> ReportGroupTrendStats {
     }
     let total: f64 = points.iter().sum();
     ReportGroupTrendStats {
-        average: Some(render(total / points.len() as f64)),
+        average: Some(render(pooled.unwrap_or(total / points.len() as f64))),
         max: Some(render(points.iter().copied().fold(f64::NEG_INFINITY, f64::max))),
         min: Some(render(points.iter().copied().fold(f64::INFINITY, f64::min))),
     }

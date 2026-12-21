@@ -197,10 +197,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // every candidate rule.
         let mut compiled: Vec<CompiledFilter> = Vec::with_capacity(filters.len());
         for filter in filters {
-            let name = filter.name.as_deref().unwrap_or_default();
-            let canonical = canonical_filter_name(name).ok_or_else(|| {
-                crate::state::invalid_parameter_value(format!("The filter '{name}' is invalid"))
-            })?;
+            let name = crate::state::named_filter(filter.name.as_deref());
+            let canonical = canonical_filter_name(name)
+                .ok_or_else(|| crate::state::invalid_filter_value(name))?;
             let values: &[String] = filter.values.as_deref().unwrap_or_default();
             if values.len() > MAX_FILTER_VALUES {
                 return Err(crate::state::filter_limit_exceeded());

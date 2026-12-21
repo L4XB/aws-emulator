@@ -340,22 +340,74 @@ pub fn label_file_object(path: &str) -> Option<(String, String)> {
 /// the object a caller's own `PutObject` stored is the object the import reads, bounded by
 /// that read's own ceiling.
 ///
-/// `Err` is what the run that asked for the import comes to rest FAILED with: the reason is
-/// about the object rather than about the request, which is why it is not a refusal of the
-/// start.
+/// `Err` tells the two answers an import can give apart ([`LabelImportDefect`]): an object the
+/// store serves that holds NO byte is the REQUEST naming a file there is nothing to import from,
+/// so the start is refused for it, while an object the store does not serve, or one whose bytes
+/// are no label file, is what the run that asked for the import comes to rest FAILED with — the
+/// reason is about the object's content rather than about the request.
 pub async fn read_label_file(
     ctx: &::smithy_server_runtime::OperationContext<'_>,
     region: &str,
     input_s3_path: &str,
-) -> Result<MlLabelSet, String> {
+) -> Result<MlLabelSet, LabelImportDefect> {
     let Some((bucket, key)) = label_file_object(input_s3_path) else {
-        return Err(format!(
+        return Err(LabelImportDefect::Unreadable(format!(
             "the label file path {input_s3_path} names no object in the object store"
-        ));
+        )));
     };
     let client = super::column_statistics_source::s3_client(ctx, region);
-    let bytes = super::column_statistics_source::read_object(&client, &bucket, &key).await?;
-    parse_label_file(&bytes)
+    let bytes = match super::column_statistics_source::read_object(&client, &bucket, &key).await {
+        Ok(bytes) => bytes,
+        Err(reason) => {
+            // An object holding NO byte is one the ranged read above cannot answer with a
+            // body, so its size is settled through the object's own metadata: a file the
+            // store really serves and that holds nothing is an import with nothing to import,
+            // not a file that could not be read.
+            if let Some(size) = object_size_if_empty(&client, &bucket, &key).await {
+                return Err(LabelImportDefect::EmptyLabelFile(size));
+            }
+            return Err(LabelImportDefect::Unreadable(reason));
+        }
+    };
+    if bytes.is_empty() {
+        return Err(LabelImportDefect::EmptyLabelFile(bytes.len()));
+    }
+    parse_label_file(&bytes).map_err(LabelImportDefect::Unreadable)
+}
+
+/// The size of this object when the store serves it and REPORTS it holding no byte, else
+/// `None`.
+///
+/// Read off the object's own metadata rather than its body, so it answers for the one object a
+/// ranged read cannot. Only a length the store actually stated is read: an object it serves
+/// without stating one says nothing about its size, so it stays the other answer
+/// ([`LabelImportDefect::Unreadable`]), as does an object it does not serve at all.
+async fn object_size_if_empty(
+    client: &::aws_sdk_s3::Client,
+    bucket: &str,
+    key: &str,
+) -> Option<usize> {
+    let object = client
+        .head_object()
+        .bucket(bucket)
+        .key(key)
+        .send()
+        .await
+        .ok()?;
+    (object.content_length() == Some(0)).then_some(0)
+}
+
+/// What an import read instead of labels: the two answers `StartImportLabelsTaskRun` tells
+/// apart ([`read_label_file`]).
+#[derive(Debug, Clone)]
+pub enum LabelImportDefect {
+    /// The object the request named holds no byte at all, carrying its size: the request named
+    /// a file there is nothing to import from, so the START is refused and no task run is
+    /// recorded.
+    EmptyLabelFile(usize),
+    /// The labels could not be read, carrying why: the start is served and the RUN comes to
+    /// rest failed with this reason.
+    Unreadable(String),
 }
 
 /// Write `labels` out as the label file of an export under `output_s3_path`, and answer the

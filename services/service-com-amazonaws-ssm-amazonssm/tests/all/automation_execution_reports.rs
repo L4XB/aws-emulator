@@ -923,25 +923,50 @@ async fn a_token_this_report_did_not_hand_out_is_refused() {
     );
 }
 
-/// A filter value has to be a legal value of the member its key filters: one that is not is
-/// refused with `InvalidFilterValue`, and one that is — even a value no execution carries —
-/// is served.
+/// A filter value has to be a legal value of the member its key filters, EXCEPT where the
+/// service matches the value instead of validating it: a value held to the member is refused
+/// with `InvalidFilterValue`, a value that is legal — even one no execution carries — is
+/// served, and a STATUS value is matched, so one naming no status is served too and selects
+/// nothing.
 #[tokio::test]
 async fn a_filter_value_outside_its_key_is_refused() {
     let (router, engine) = service();
     world(&router, &engine).await;
 
-    // The keys that carry a value set: the two instant keys take a timestamp, and the three
-    // enum keys take the modelled enum of the member they filter.
-    let refused: [(&str, &str, &str); 6] = [
-        ("ExecutionStatus", "Done", "one of ["),
-        ("AutomationType", "Global", "one of ["),
-        ("AutomationSubtype", "ServiceRequest", "one of ["),
-        ("StartTimeBefore", "yesterday", "a timestamp"),
-        ("StartTimeAfter", "1717200000", "a timestamp"),
-        ("ExecutionStatus", "success", "one of ["),
+    // The keys whose value is held to the member they filter, each with the sentence the
+    // service refuses it in: the two enum keys name the key and the set it takes, and the
+    // instant keys name the MEMBER they narrow by and the format it is written in.
+    let refused: [(&str, &str, String); 4] = [
+        (
+            "AutomationType",
+            "Global",
+            "The following filter value is not valid: Global. The AutomationType filter key \
+             takes one of ["
+                .to_string(),
+        ),
+        (
+            "AutomationSubtype",
+            "ServiceRequest",
+            "The following filter value is not valid: ServiceRequest. The AutomationSubtype \
+             filter key takes one of ["
+                .to_string(),
+        ),
+        (
+            "StartTimeBefore",
+            "yesterday",
+            "Fail to parse the StartTime filter value: yesterday. Please use date time in \
+             format 2018-01-01T00:00:00Z"
+                .to_string(),
+        ),
+        (
+            "StartTimeAfter",
+            "1717200000",
+            "Fail to parse the StartTime filter value: 1717200000. Please use date time in \
+             format 2018-01-01T00:00:00Z"
+                .to_string(),
+        ),
     ];
-    for (key, value, takes) in refused {
+    for (key, value, expected) in refused {
         let (status, response) =
             describe(&router, &json!({"Filters": [{"Key": key, "Values": [value]}]})).await;
         let message = error_message(&response);
@@ -951,25 +976,29 @@ async fn a_filter_value_outside_its_key_is_refused() {
             "case {key:?}={value:?}: expected the value to be refused, got {status} with \
              {response:?}"
         );
-        let names_both = format!(
-            "The following filter value is not valid: {value}. The {key} filter key takes "
-        );
+        // The enum keys' sentence ends in the set they take, which is the modelled enum and is
+        // asserted whole by `boundary_refusal_wording`; the instant keys' sentence is fixed
+        // text apart from the value, so it is asserted exactly.
+        if key.starts_with("StartTime") {
+            assert_eq!(
+                message, expected,
+                "case {key:?}={value:?}: expected the refusal to state {expected:?}"
+            );
+            continue;
+        }
         assert!(
-            message.starts_with(&names_both),
-            "case {key:?}={value:?}: expected the refusal to open with {names_both:?}, got \
-             {message:?}"
-        );
-        assert!(
-            message.contains(takes),
-            "case {key:?}={value:?}: expected the refusal to say the key takes {takes:?}, got \
+            message.starts_with(&expected),
+            "case {key:?}={value:?}: expected the refusal to open with {expected:?}, got \
              {message:?}"
         );
     }
 
     // A legal value of the member a key filters is served, whether or not any execution
-    // carries it; the keys that constrain nothing take whatever the request sends.
-    let served: [(&str, &str); 6] = [
+    // carries it; the keys that constrain nothing take whatever the request sends, and so
+    // does the status key, whose value is matched rather than validated.
+    let served: [(&str, &str); 7] = [
         ("ExecutionStatus", "TimedOut"),
+        ("ExecutionStatus", "Finished"),
         ("AutomationType", "CrossAccount"),
         ("AutomationSubtype", "ChangeRequest"),
         ("StartTimeAfter", "2024-07-07T00:00:00Z"),

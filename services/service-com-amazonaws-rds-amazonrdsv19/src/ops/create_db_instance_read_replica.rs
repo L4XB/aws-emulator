@@ -1013,7 +1013,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `CreateDBInstance` opens an instance's: binding is asynchronous and the core owns
         // the socket, the bind interface and the port. It is opened AFTER every refusal
         // above has been answered, so nothing binds for a create that was going to fail.
-        let endpoint = match crate::state::engine_wire(&record.engine) {
+        let mut endpoint = match crate::state::engine_wire(&record.engine) {
             Some(wire) => Some(
                 crate::state::open_engine_endpoint(
                     &*self.engine,
@@ -1078,6 +1078,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // in a DB subnet group holds an address of one of that group's subnets, and that
         // address is what the DNS of that VPC answers its published endpoint name with.
         record.vpc_interface = crate::state::place_instance_interface(&state, ctx, &record).await;
+        // A replica reached only from inside that VPC publishes the NAME of its endpoint, whose
+        // pair is recorded as an address its own plane answers at, exactly as an instance's own
+        // create records it ([`crate::state::announce_instance_endpoint_name`]).
+        if let Some(endpoint) = endpoint.as_mut() {
+            crate::state::announce_instance_endpoint_name(&*self.engine, &record, endpoint);
+        }
 
         let mut store = state.lock();
         // The claim above holds the identifier against every other CREATE for as long as this

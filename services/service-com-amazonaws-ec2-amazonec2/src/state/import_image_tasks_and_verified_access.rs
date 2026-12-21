@@ -1367,8 +1367,14 @@ pub fn secondary_network_limit_exceeded<E>(
     crate::scaffolded::Scaffolded::service_error(SECONDARY_NETWORK_LIMIT_EXCEEDED, 400, message)
 }
 
-/// The Region this request was signed for, from its SigV4 credential scope; the
-/// emulator's default Region when it carries none.
+/// The Region this request was signed for, from its SigV4 credential scope — in either
+/// presentation SigV4 states one in; the emulator's default Region when it carries none.
+///
+/// A request signed in an `Authorization` header states the scope there, and a PRESIGNED
+/// request states it among its own query parameters instead, where that header is absent
+/// ([`::service_common::presigned_url_credential::signed_region`]). Both are read, so a
+/// presigned call reaches the resources of the Region its scope names rather than those of the
+/// default Region.
 ///
 /// The scope is caller-controlled text that is rendered into zone names and zone ids,
 /// so a value that is not shaped like a Region name is refused here and the default
@@ -1376,6 +1382,7 @@ pub fn secondary_network_limit_exceeded<E>(
 pub fn request_region(parts: &::http::request::Parts) -> String {
     ::emulator_server::sigv4_credential_scope(&parts.headers)
         .map(|scope| scope.region)
+        .or_else(|| ::service_common::presigned_url_credential::signed_region(&parts.uri))
         .filter(|region| {
             !region.is_empty()
                 && region.len() <= 64

@@ -135,6 +135,9 @@ pub mod iceberg;
 /// The data transformation a destination's `ProcessingConfiguration` asks for by naming a
 /// Lambda function, and what that function's verdict does to each record.
 pub mod lambda_processor;
+/// How what this store's clock has already made due is handed over by the service that serves
+/// a read of the destination it is owed to.
+pub mod owed_object_deliveries;
 /// The `errorCode` a document an Amazon OpenSearch Service destination did not take is
 /// reported under.
 pub mod search_error_code;
@@ -1629,7 +1632,7 @@ fn stream_icebergs(stream: &DeliveryStream) -> Vec<iceberg::IcebergTarget> {
 /// So a record that arrives while an interval is already running rides the flush that
 /// interval ends in, waits only what is LEFT of it, and never a second one.
 #[must_use]
-pub fn due_at(stream: &DeliveryStream) -> Option<SystemTime> {
+pub fn due_at(stream: &DeliveryStream, floor: DeliveryFloor) -> Option<SystemTime> {
     let opened_at = stream.records.first()?.received_at;
     // What the buffer HOLDS right now, which is what the size hint is about. Read off the
     // records themselves rather than off `buffered_bytes`, which also carries the bytes of
@@ -1649,26 +1652,27 @@ pub fn due_at(stream: &DeliveryStream) -> Option<SystemTime> {
                 target.hints.as_ref(),
                 buffered,
                 target.lambda.as_ref(),
+                floor,
             )
         })
         .chain(
             stream_endpoints(stream).iter().map(|endpoint| {
-                destination_due(anchor, opened_at, endpoint.hints.as_ref(), buffered)
+                destination_due(anchor, opened_at, endpoint.hints.as_ref(), buffered, floor)
             }),
         )
         .chain(
             stream_searches(stream).iter().map(|search| {
-                destination_due(anchor, opened_at, search.hints.as_ref(), buffered)
+                destination_due(anchor, opened_at, search.hints.as_ref(), buffered, floor)
             }),
         )
         .chain(
             stream_splunks(stream).iter().map(|splunk| {
-                destination_due(anchor, opened_at, splunk.hints.as_ref(), buffered)
+                destination_due(anchor, opened_at, splunk.hints.as_ref(), buffered, floor)
             }),
         )
         .chain(
             stream_icebergs(stream).iter().map(|iceberg| {
-                destination_due(anchor, opened_at, iceberg.hints.as_ref(), buffered)
+                destination_due(anchor, opened_at, iceberg.hints.as_ref(), buffered, floor)
             }),
         )
         .min()?;
@@ -1718,8 +1722,9 @@ fn destination_due(
     opened_at: SystemTime,
     hints: Option<&BufferingHints>,
     buffered: usize,
+    floor: DeliveryFloor,
 ) -> SystemTime {
-    destination_due_with(anchor, opened_at, hints, buffered, None)
+    destination_due_with(anchor, opened_at, hints, buffered, None, floor)
 }
 
 /// [`destination_due`] for a destination whose own data processing may hand the buffer to a
@@ -1731,6 +1736,7 @@ fn destination_due_with(
     hints: Option<&BufferingHints>,
     buffered: usize,
     transform: Option<&lambda_processor::LambdaTransform>,
+    floor: DeliveryFloor,
 ) -> SystemTime {
     let window = match transform {
         Some(transform) => transformed_delivery_window(hints, buffered, transform),
@@ -1738,7 +1744,16 @@ fn destination_due_with(
     };
     let earliest = opened_at + FULL_BUFFER_DELIVERY_SPAN;
     if window <= FULL_BUFFER_DELIVERY_SPAN {
-        return earliest;
+        // Nothing but this emulator's own floor is holding such a buffer: its destination
+        // asked for no window at all (`IntervalInSeconds` 0, "the shortest" the member admits)
+        // or its buffer has already reached the `SizeInMBs` that flushes it, and the floor is
+        // there only so a delivery is never owed before the put that fed it has been
+        // ANSWERED. A request of its own is proof that it was ([`DeliveryFloor`]), so for that
+        // request those records are owed at once.
+        return match floor {
+            DeliveryFloor::HeldForThePut => earliest,
+            DeliveryFloor::SpentByALaterRequest => opened_at,
+        };
     }
     if !states_its_own_buffering(hints) {
         // A destination that asked for no window of its own asked for no flush cadence of its
@@ -1776,7 +1791,30 @@ fn flush_turn_at_or_after(anchor: SystemTime, period: Duration, at: SystemTime) 
 /// The earliest instant this store owes a delivery at, if any.
 #[must_use]
 pub fn next_due_at(store: &ComAmazonawsFirehoseFirehose20150804State) -> Option<SystemTime> {
-    store.streams.values().filter_map(due_at).min()
+    store
+        .streams
+        .values()
+        .filter_map(|stream| due_at(stream, DeliveryFloor::HeldForThePut))
+        .min()
+}
+
+/// Whether the span this emulator holds EVERY buffer for at the least
+/// ([`FULL_BUFFER_DELIVERY_SPAN`]) is still in force for the caller asking what is due.
+///
+/// That span is not a window a configuration asked for: it is there so a delivery is never owed
+/// before the put that fed the buffer has been ANSWERED, which is what keeps a destination from
+/// holding records the put that accepted them had not returned from yet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeliveryFloor {
+    /// In force: the caller is the put itself, or the pump the put started, so the only thing
+    /// that span is waiting for may not have happened yet.
+    HeldForThePut,
+    /// Spent: the caller is a LATER request of its own — a read of the destination the
+    /// delivery is made to — so the put that fed the buffer has been answered. A destination
+    /// that asked for no window of its own, and one whose buffer has reached its `SizeInMBs`,
+    /// is then owed its records at once, which is what "whichever condition is satisfied
+    /// first" (`CreateDeliveryStream`) leaves of such a buffer.
+    SpentByALaterRequest,
 }
 
 /// Which deliveries a call to [`deliver_due`] performs.
@@ -1811,13 +1849,14 @@ pub fn take_due(
     store: &mut ComAmazonawsFirehoseFirehose20150804State,
     now: SystemTime,
     extractions: Extractions,
+    floor: DeliveryFloor,
 ) -> Vec<PendingDelivery> {
     let mut due = Vec::new();
     for stream in store.streams.values_mut() {
         if due.len() >= MAX_DELIVERIES_PER_CALL {
             break;
         }
-        if due_at(stream).is_none_or(|due_at| due_at > now) {
+        if due_at(stream, floor).is_none_or(|due_at| due_at > now) {
             continue;
         }
         let targets = stream_targets(stream);
@@ -1943,17 +1982,57 @@ fn restore(
     stream.delivery_retry_at = Some(failed_at + delivery_retry_span(failed_attempts));
 }
 
-/// Deliver every buffer this store owes at `now`.
+/// Deliver every buffer this store owes at `now`, as the PUT and the delivery pump ask for
+/// it: every buffer whose window the clock has closed, with the span this emulator holds
+/// every buffer for at the least still in force ([`DeliveryFloor::HeldForThePut`]).
 ///
-/// The one entry point: a handler calls it (so a put also materialises what an earlier
-/// buffer was owed), and so does the delivery pump. `extractions` is what separates the
-/// two — see [`Extractions`]. `hop` is how a delivery reaches the other services it needs —
-/// see [`DeliveryHop`].
+/// `extractions` is what separates the two callers — see [`Extractions`]. `hop` is how a
+/// delivery reaches the other services it needs — see [`DeliveryHop`].
 pub async fn deliver_due<Eng: Send + Sync + 'static>(
     engine: &Eng,
     now: SystemTime,
     extractions: Extractions,
     hop: &DeliveryHop,
+) {
+    deliver_due_with(
+        engine,
+        now,
+        extractions,
+        hop,
+        DeliveryFloor::HeldForThePut,
+    )
+    .await;
+}
+
+/// Deliver every buffer this store owes at `now` as a READ OF THE DESTINATION asks for it:
+/// the same deliveries, with the floor spent ([`DeliveryFloor::SpentByALaterRequest`]),
+/// because such a read is a request of its own and so comes after the put that fed the buffer
+/// was answered.
+///
+/// What the service that serves that read calls, through the register of owed object
+/// deliveries ([`owed_object_deliveries`]).
+pub async fn deliver_due_for_a_destination_read<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    now: SystemTime,
+    hop: &DeliveryHop,
+) {
+    deliver_due_with(
+        engine,
+        now,
+        Extractions::Run,
+        hop,
+        DeliveryFloor::SpentByALaterRequest,
+    )
+    .await;
+}
+
+/// Deliver every buffer this store owes at `now` under `floor`.
+async fn deliver_due_with<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    now: SystemTime,
+    extractions: Extractions,
+    hop: &DeliveryHop,
+    floor: DeliveryFloor,
 ) {
     let Some(state) = service_state(engine) else {
         return;
@@ -1961,7 +2040,7 @@ pub async fn deliver_due<Eng: Send + Sync + 'static>(
     let pending = {
         let mut store = state.lock();
         store.materialise_due(now);
-        take_due(&mut store, now, extractions)
+        take_due(&mut store, now, extractions, floor)
     };
     for delivery in pending {
         // The HTTP endpoints and the Splunk collectors first, because a buffer one of them
@@ -4475,9 +4554,17 @@ fn fit(value: &str, width: usize) -> String {
 /// so a caller reading the destination before that instant still sees the data buffered.
 /// The task waits for the clock so that no request ever has to.
 ///
+/// The task is not the only answer this store has to "nobody calls again", and it cannot be:
+/// a task runs on the runtime the arming call was served on, and an emulator that performs no
+/// work of its own between requests never reaches the wake-up at all. So every call that
+/// leaves this store owing a delivery also RECORDS the hand-over in the register the service
+/// that serves a read of the destination consults
+/// ([`owed_object_deliveries::record_owed_deliveries`]), which is what makes the data
+/// observable to a producer that goes on to read nothing but the destination bucket.
+///
 /// At most one pump runs per store (the store carries the claim), it is bounded by
 /// [`MAX_DELIVERY_WAKE_UPS`] wake-ups, and with no async runtime to spawn onto there is no
-/// pump — the deliveries are then made by the next operation instead.
+/// pump — the deliveries are then made by the next operation or by that hand-over instead.
 ///
 /// `hop` is how the pump reaches the other services a delivery needs, taken from the request
 /// that started the pump: the pump outlives that request, so it holds a clone of the hop
@@ -4486,6 +4573,10 @@ pub fn drive_delivery_clock<Eng: Send + Sync + 'static>(engine: &Arc<Eng>, hop: 
     let Some(state) = service_state(&**engine) else {
         return;
     };
+    // What the clock owes this store is handed over by the next request this emulator serves,
+    // including a read of the destination the delivery is made to: recorded here, the one
+    // place every call that leaves a buffer owing goes through.
+    owed_object_deliveries::record_owed_deliveries(engine);
     let Ok(runtime) = ::tokio::runtime::Handle::try_current() else {
         return;
     };
@@ -4643,3 +4734,6 @@ mod retry_backoff_tests;
 
 #[cfg(test)]
 mod window_tests;
+
+#[cfg(test)]
+mod delivery_floor_tests;

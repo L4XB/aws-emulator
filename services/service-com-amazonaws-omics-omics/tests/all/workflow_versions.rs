@@ -239,7 +239,10 @@ fn version_cases() -> Vec<VersionCase> {
                 "definitionUri": "s3://omics-emulator-bucket/release-2.zip",
                 "main": "workflow-definition/main.nf",
                 "engine": WORKFLOW_ENGINES[1],
-                "storageType": STORAGE_TYPES[1],
+                // The capacity goes with the STATIC storage type: a capacity named beside
+                // DYNAMIC storage is refused, so the DYNAMIC value of the catalog is
+                // exercised by the rows that name no capacity.
+                "storageType": STORAGE_TYPES[0],
                 "storageCapacity": CAPACITY_RANGE.1,
                 "readmePath": "docs/README.md",
                 "workflowBucketOwnerId": ACCOUNT,
@@ -255,7 +258,7 @@ fn version_cases() -> Vec<VersionCase> {
                 "definition": "s3://omics-emulator-bucket/release-2.zip",
                 "main": "workflow-definition/main.nf",
                 "engine": WORKFLOW_ENGINES[1],
-                "storageType": STORAGE_TYPES[1],
+                "storageType": STORAGE_TYPES[0],
                 "storageCapacity": CAPACITY_RANGE.1,
                 "readmePath": "docs/README.md",
                 "workflowBucketOwnerId": ACCOUNT,

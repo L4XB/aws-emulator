@@ -835,8 +835,29 @@ async fn create_job_queue_states_the_service_environment_precondition() {
     }
 
     // The attachable environment is accepted, by name and by ARN, and reads back as the
-    // ARN it resolved to.
-    for (index, reference) in ["se-attached", stored_arn.as_str()].into_iter().enumerate() {
+    // ARN it resolved to. A service environment serves ONE job queue, so the ARN form names
+    // a second environment created for it.
+    let second = batch
+        .ok(
+            "/v1/createserviceenvironment",
+            json!({
+                "serviceEnvironmentName": "se-attached-2",
+                "serviceEnvironmentType": "SAGEMAKER_TRAINING",
+                "capacityLimits": [{"maxCapacity": 1, "capacityUnit": "NUM_INSTANCES"}],
+            }),
+        )
+        .await;
+    let second_arn = second["serviceEnvironmentArn"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    for (index, (reference, expected)) in [
+        ("se-attached", stored_arn.as_str()),
+        (second_arn.as_str(), second_arn.as_str()),
+    ]
+    .into_iter()
+    .enumerate()
+    {
         let name = format!("q-attached-{index}");
         batch
             .ok(
@@ -854,7 +875,7 @@ async fn create_job_queue_states_the_service_environment_precondition() {
             .await;
         assert_eq!(
             described["jobQueues"][0]["serviceEnvironmentOrder"][0]["serviceEnvironment"].as_str(),
-            Some(stored_arn.as_str()),
+            Some(expected),
             "case create by {reference}: expected the environment's ARN, got {described}"
         );
     }

@@ -8,13 +8,14 @@
 //! resolves BOTH references before it writes: the `serviceArn` against the stored services,
 //! and the `testTemplateArn` against the service-owned catalog
 //! (`crate::state::TEST_TEMPLATE_CATALOG`). The resolved TEMPLATE is then what the request
-//! is graded against — the parameter values it accepts and the ones it requires a test to be
-//! configured with (`crate::state::created_parameter_rejection`) and the state it requires of
-//! the service
+//! is graded against — FIRST the state it requires of the service
 //! (`crate::state::precondition_rejection`), which is a multi-AZ recovery-time objective in
 //! force for a template that measures recovery against one and resources in more than one
-//! Region for a template that exercises Multi-Region operation; a template that requires
-//! neither is served whatever the service's policy states. "Each service has one test per
+//! Region for a template that exercises Multi-Region operation (a template that requires
+//! neither is served whatever the service's policy states), and only THEN the parameter
+//! values it accepts and the ones it requires a test to be configured with
+//! (`crate::state::created_parameter_rejection`): a service that cannot exercise the
+//! template at all is told that rather than which parameter is missing. "Each service has one test per
 //! template", so a second create for a template the service already has a test for is a
 //! `ConflictException` rather than a second test.
 //!
@@ -211,6 +212,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         };
 
+        // What the template requires OF THE SERVICE: the scope of the disruption it simulates
+        // and the criteria its runs are evaluated by say what the service has to be in a
+        // state to exercise, so a template evaluated against a recovery-time objective needs
+        // that objective in force, and one whose disruption spans Regions needs the service to
+        // have resources in more than one. Resolved from the store under this same lock —
+        // including the objectives every policy that reaches the service puts in force — and
+        // read BEFORE the request's own configuration is held to the template's contract: a
+        // service that could not exercise this template at all is told THAT, rather than
+        // which parameter of a test it can never run is missing. Read before the id is
+        // minted too, so no test is stored that nothing could exercise.
+        let effective = store.effective_policy_values(service);
+        if let Some(refusal) = crate::state::precondition_rejection(
+            &template.test_boundary,
+            &template.evaluation_criteria,
+            service,
+            &effective,
+        ) {
+            return Err(CreateTestErrorModeled::ValidationException(refusal).into());
+        }
+
         // The template declares which parameters a test configured from it accepts and which
         // of them a test must be configured with, and both members of a stop condition are
         // required of each other, so the configuration is checked against those contracts
@@ -230,23 +251,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
         if let Some(refusal) = crate::state::stop_condition_rejection(input.stop_conditions.as_ref())
         {
-            return Err(CreateTestErrorModeled::ValidationException(refusal).into());
-        }
-
-        // What the template requires OF THE SERVICE: the scope of the disruption it simulates
-        // and the criteria its runs are evaluated by say what the service has to be in a
-        // state to exercise, so a template evaluated against a recovery-time objective needs
-        // that objective in force, and one whose disruption spans Regions needs the service to
-        // have resources in more than one. Resolved from the store under this same lock —
-        // including the objectives every policy that reaches the service puts in force — and
-        // read BEFORE the id is minted, so no test is stored that nothing could exercise.
-        let effective = store.effective_policy_values(service);
-        if let Some(refusal) = crate::state::precondition_rejection(
-            &template.test_boundary,
-            &template.evaluation_criteria,
-            service,
-            &effective,
-        ) {
             return Err(CreateTestErrorModeled::ValidationException(refusal).into());
         }
 

@@ -92,6 +92,9 @@ mod aps_resources;
 /// service, the system and one user journey of such a system — carried in a file of their own
 /// for the same reason.
 mod resiliencehubv2;
+/// The four Amazon DataZone rows — the governance domain and the project, environment profile
+/// and project profile a domain holds — carried in a file of their own for the same reason.
+mod datazone;
 /// The five AWS HealthOmics storage and workflow rows — the reference store, the sequence store,
 /// the run cache, the workflow and one version of such a workflow — carried in a file of their own
 /// for the same reason.

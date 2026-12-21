@@ -2153,12 +2153,13 @@ async fn channel_version(router: &MultiServiceRouter, case: &str, name: &str) ->
 }
 
 /// Look at `DescribeSignalingChannel` until `name` reports [`ACTIVE`], the status a
-/// media-storage write needs the channel it addresses to be in.
+/// media-storage write needs the channel it addresses to be in. Shared with the sibling
+/// suites of this test target, whose own channel writes are served in that status only.
 ///
 /// The companion of [`poll_until_active`] for the channel surface, and for the same
 /// reason: the CONDITION is what a case waits on rather than a stretch of the clock, and
 /// the deadline is a hung-store bound rather than a timing assertion.
-async fn poll_until_channel_active(router: &MultiServiceRouter, name: &str) {
+pub(crate) async fn poll_until_channel_active(router: &MultiServiceRouter, name: &str) {
     let deadline = std::time::Instant::now() + ACTIVATION_DEADLINE;
     loop {
         let answer = call(

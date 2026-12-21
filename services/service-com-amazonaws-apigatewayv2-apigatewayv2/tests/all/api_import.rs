@@ -20,12 +20,13 @@
 //!   path's integration is a warning, not a refusal — see
 //!   `api_import_integration_warnings`.
 //!
-//! The rows span what each rule generalises over: the document's version (OpenAPI 3 and
-//! Swagger 2.0), how many paths and operations it declares, which optional members and
+//! The rows span what each rule generalises over: how many paths and operations the
+//! document declares, which optional members and
 //! extensions it carries, the integration type and its spelling, and whether the
 //! integration names a payload format version or leaves it to its default.
 //! The recorded case that filed the issue — an import whose integration extension names
-//! `payloadFormatVersion` — is ONE row.
+//! `payloadFormatVersion` — is ONE row. Which document VERSIONS this operation reads at all
+//! is `api_import_oas_version_refusal`'s rule.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -302,11 +303,11 @@ fn rows() -> Vec<Row> {
             expect_warnings: false,
         },
         Row {
-            case: "swagger 2.0, a base path the default Basepath ignores",
+            case: "a base path the default Basepath ignores",
             definition: json!({
-                "swagger": "2.0",
-                "info": { "title": "swagger-api", "version": "0.9" },
-                "basePath": "/dev",
+                "openapi": "3.0.1",
+                "info": { "title": "based-api", "version": "0.9" },
+                "servers": [{ "url": "https://api.example.com/dev" }],
                 "paths": {
                     "/items": {
                         "get": {
@@ -320,7 +321,7 @@ fn rows() -> Vec<Row> {
                 }
             })
             .to_string(),
-            expect_name: "swagger-api",
+            expect_name: "based-api",
             expect_description: None,
             expect_version: Some("0.9"),
             expect_routes: vec![(
@@ -638,28 +639,10 @@ async fn basepath_decides_what_the_imported_paths_are_prefixed_with() {
             base_path_definition("/stage/v2"),
             "GET /stage/v2/pets",
         ),
-        (
-            "prepend, a swagger 2.0 basePath",
-            "?basepath=prepend",
-            json!({
-                "swagger": "2.0",
-                "info": { "title": "base-path-api", "version": "1" },
-                "basePath": "/dev",
-                "paths": {
-                    "/pets": {
-                        "get": {
-                            "x-amazon-apigateway-integration": {
-                                "type": "http_proxy",
-                                "httpMethod": "GET",
-                                "uri": "https://petstore.example.com/pets"
-                            }
-                        }
-                    }
-                }
-            })
-            .to_string(),
-            "GET /dev/pets",
-        ),
+        // NOT a row here: a Swagger 2.0 document's own `basePath` member. This operation
+        // imports an OpenAPI 3 definition, and a document declaring any other version is
+        // refused before a base path is read at all
+        // (`crate::api_import_oas_version_refusal`).
     ];
 
     for (case, query, definition, expected_route_key) in cases {

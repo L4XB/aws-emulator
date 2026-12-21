@@ -1910,11 +1910,21 @@ impl ComAmazonawsEc2Amazonec2State {
 // Longer-ID (17-character ID) format settings
 // ---------------------------------------------------------------------------
 
-/// Every resource type that has a longer-ID setting, as
-/// `DescribePrincipalIdFormatRequest$Resources` publishes them ("The type of resource:
-/// `bundle` | `conversion-task` | … | `vpn-gateway`") — the same list
-/// `DescribePrincipalIdFormat`'s own documentation gives for "the following resource types
-/// support longer IDs".
+/// Every resource type that has a longer-ID setting.
+///
+/// `DescribePrincipalIdFormatRequest$Resources` enumerates them in its own text ("The type of
+/// resource: `bundle` | `conversion-task` | … | `vpn-gateway`"), but that enumeration is older
+/// than the API it describes, so the catalog is that list with the two differences a recorded
+/// `DescribePrincipalIdFormat` of an account shows:
+///
+/// * the IPv6 CIDR block association types are REPORTED, the text having been written before
+///   they joined the migration — a client enumerating longer-ID support would otherwise be told
+///   a type that is enabled is unsupported;
+/// * `prefix-list` and `subnet-cidr-block-association` are NOT. The second names no resource of
+///   this API at all: a subnet carries one IPv4 `CidrBlock` and only an
+///   `Ipv6CidrBlockAssociationSet` (`Subnet`), where a VPC carries an association set for each
+///   family (`Vpc$CidrBlockAssociationSet`, `$Ipv6CidrBlockAssociationSet`) and so has a type
+///   for each. A type that names no resource has no ids to lengthen and therefore no setting.
 ///
 /// Held in the order that documentation lists them in, which is also sorted, so it is the
 /// stable order a describe reports one principal's statuses in.
@@ -1935,18 +1945,18 @@ pub const LONGER_ID_RESOURCE_TYPES: [&str; 31] = [
     "network-acl-association",
     "network-interface",
     "network-interface-attachment",
-    "prefix-list",
     "reservation",
     "route-table",
     "route-table-association",
     "security-group",
     "snapshot",
     "subnet",
-    "subnet-cidr-block-association",
+    "subnet-ipv6-cidr-block-association",
     "volume",
     "vpc",
     "vpc-cidr-block-association",
     "vpc-endpoint",
+    "vpc-ipv6-cidr-block-association",
     "vpc-peering-connection",
     "vpn-connection",
     "vpn-gateway",
@@ -1958,7 +1968,9 @@ pub const LONGER_ID_RESOURCE_TYPES: [&str; 31] = [
 /// Resources currently in their opt-in period include: `bundle` | … | `vpn-gateway`".
 ///
 /// That is [`LONGER_ID_RESOURCE_TYPES`] without
-/// [`PERMANENT_LONGER_ID_RESOURCE_TYPES`], the four the modify list leaves out.
+/// [`PERMANENT_LONGER_ID_RESOURCE_TYPES`], the four the modify list leaves out — the two IPv6
+/// CIDR block association types included, for the reason given there: they are inside the
+/// opt-in period, not past it, so their setting is one a caller may still set.
 pub const OPT_IN_LONGER_ID_RESOURCE_TYPES: [&str; 27] = [
     "bundle",
     "conversion-task",
@@ -1975,15 +1987,15 @@ pub const OPT_IN_LONGER_ID_RESOURCE_TYPES: [&str; 27] = [
     "network-acl-association",
     "network-interface",
     "network-interface-attachment",
-    "prefix-list",
     "route-table",
     "route-table-association",
     "security-group",
     "subnet",
-    "subnet-cidr-block-association",
+    "subnet-ipv6-cidr-block-association",
     "vpc",
     "vpc-cidr-block-association",
     "vpc-endpoint",
+    "vpc-ipv6-cidr-block-association",
     "vpc-peering-connection",
     "vpn-connection",
     "vpn-gateway",
@@ -2023,11 +2035,12 @@ pub const DEFAULT_USE_LONG_IDS: bool = true;
 pub const PERMANENT_LONGER_ID_DEADLINE_SECONDS: i64 = 1_481_760_000;
 
 /// The switch-over date published for the resource types whose setting can still be modified
-/// ([`OPT_IN_LONGER_ID_RESOURCE_TYPES`]): `2018-08-13T02:00:00Z` as epoch seconds, the date
+/// ([`OPT_IN_LONGER_ID_RESOURCE_TYPES`]): `2018-08-13T00:00:00Z` as epoch seconds, the date
 /// announced for the second wave of the longer-ID migration — the one `IdFormat$Deadline` names
-/// for a type whose deadline IS available, and the one the Amazon EC2 `describe-id-format`
-/// documentation's own example answers for a type of this list.
-pub const OPT_IN_LONGER_ID_DEADLINE_SECONDS: i64 = 1_534_125_600;
+/// for a type whose deadline IS available. The member is "the DATE in UTC at which you are
+/// permanently switched over to using longer IDs", so the instant it names is that date's
+/// midnight UTC, as the first wave's is; a time of day would name an hour nothing publishes.
+pub const OPT_IN_LONGER_ID_DEADLINE_SECONDS: i64 = 1_534_118_400;
 
 /// The date a principal is "permanently switched over to using longer IDs" for `resource`
 /// (`IdFormat$Deadline`), or `None` for a resource type no such date is published for.

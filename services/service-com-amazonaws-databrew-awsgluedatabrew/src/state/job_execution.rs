@@ -127,9 +127,80 @@ pub struct ReadyRun {
     pub steps: Vec<RecipeStep>,
     /// The job's Amazon S3 outputs, each written in full.
     pub outputs: Vec<Output>,
+    /// How every object this run writes is sealed, as the job's own encryption
+    /// configuration asks ([`output_encryption`]); `None` for a job that asks for none.
+    pub encryption: Option<OutputEncryption>,
     /// The profile the run computes, when the job is a PROFILE job; `None` on a recipe
     /// job, whose artifact is the transformed table.
     pub profile: Option<ProfileWork>,
+}
+
+/// The server-side encryption a job's writes ask Amazon S3 for: the algorithm the write
+/// names and the KMS key its data key is minted under.
+///
+/// "SSE-KMS - Server-side encryption with keys managed by KMS. SSE-S3 - Server-side
+/// encryption with keys managed by Amazon S3" (model: `Job$EncryptionMode`) — the two
+/// server-side encryptions Amazon S3 performs — and "the Amazon Resource Name (ARN) of an
+/// encryption key that is used to protect the job" (model: `Job$EncryptionKeyArn`) is the
+/// key the KMS one is performed under, so a job's encryption is the ask its runs carry on
+/// every object they write.
+#[derive(Debug, Clone)]
+pub struct OutputEncryption {
+    /// The `ServerSideEncryption` the write names.
+    pub algorithm: ::aws_sdk_s3::types::ServerSideEncryption,
+    /// The KMS key the data key is minted under, as `SSEKMSKeyId`: the job's
+    /// `EncryptionKeyArn`. `None` under Amazon S3's own keys, and for a KMS-encrypted job
+    /// naming no key of its own, which Amazon S3 seals under the account's managed key for
+    /// the service.
+    pub kms_key_arn: Option<String>,
+}
+
+/// The `EncryptionMode` of a job whose writes are "server-side encryption with keys managed
+/// by KMS" (model: `Job$EncryptionMode`, one of `SSE-KMS` and `SSE-S3`).
+const SSE_KMS_ENCRYPTION_MODE: &str = "SSE-KMS";
+
+/// The `EncryptionMode` of a job whose writes are "server-side encryption with keys managed
+/// by Amazon S3" (same member).
+const SSE_S3_ENCRYPTION_MODE: &str = "SSE-S3";
+
+/// How a job whose `EncryptionMode` is `mode` and whose `EncryptionKeyArn` is `key_arn`
+/// seals what its runs write: KMS encryption under the key the job names, Amazon S3's own
+/// keys, or nothing at all for a job that asks for no encryption — in which case a write
+/// states nothing and the object store applies whatever a write naming none is stored
+/// under.
+///
+/// The encryption belongs to the JOB rather than to one run, so a job whose encryption an
+/// update replaced writes its NEXT run's objects under what the update asked for.
+pub fn output_encryption(mode: Option<&str>, key_arn: Option<&str>) -> Option<OutputEncryption> {
+    match mode {
+        Some(SSE_KMS_ENCRYPTION_MODE) => Some(OutputEncryption {
+            algorithm: ::aws_sdk_s3::types::ServerSideEncryption::AwsKms,
+            kms_key_arn: key_arn.map(ToString::to_string),
+        }),
+        Some(SSE_S3_ENCRYPTION_MODE) => Some(OutputEncryption {
+            algorithm: ::aws_sdk_s3::types::ServerSideEncryption::Aes256,
+            kms_key_arn: None,
+        }),
+        _ => None,
+    }
+}
+
+/// `write` with the server-side encryption `encryption` asks for, or exactly as it stands
+/// for a job that asks for none.
+///
+/// Every object a run writes is sealed the one way the job is configured, so the ask is
+/// applied here rather than at each write site: the transformed table's part files and a
+/// profile document carry the same encryption.
+fn sealed_as_the_job_asks(
+    write: ::aws_sdk_s3::operation::put_object::builders::PutObjectFluentBuilder,
+    encryption: Option<&OutputEncryption>,
+) -> ::aws_sdk_s3::operation::put_object::builders::PutObjectFluentBuilder {
+    match encryption {
+        Some(encryption) => write
+            .server_side_encryption(encryption.algorithm.clone())
+            .set_ssekms_key_id(encryption.kms_key_arn.clone()),
+        None => write,
+    }
 }
 
 /// What performing a run answered: the terminal state its work reached, and — for a run
@@ -267,6 +338,10 @@ pub fn plan(store: &ComAmazonawsDatabrewAwsgluedatabrewState, job: &JobRecord) -
         header_row: csv.and_then(|csv| csv.header_row).unwrap_or(true),
         steps,
         outputs: job.outputs.clone(),
+        encryption: output_encryption(
+            job.encryption_mode.as_deref(),
+            job.encryption_key_arn.as_deref(),
+        ),
         profile,
     }))
 }
@@ -532,27 +607,30 @@ async fn write_profile(
         profile.sample.as_ref(),
     ))?;
     let key = profile_key(&output.location, &run.job_name, run_id);
-    client
-        .put_object()
-        .bucket(&output.location.bucket)
-        .key(&key)
-        .metadata(OUTPUT_PROVENANCE_JOB_NAME, &run.job_name)
-        .metadata(OUTPUT_PROVENANCE_RUN_ID, run_id)
-        .body(::aws_sdk_s3::primitives::ByteStream::from(document))
-        .send()
-        .await
-        .map_err(|error| {
-            ::tracing::debug!(
-                bucket = ?output.location.bucket,
-                key = ?key,
-                error = %::aws_smithy_types::error::display::DisplayErrorContext(&error),
-                "a DataBrew job run could not write its data profile"
-            );
-            format!(
-                "The job's data profile could not be written to s3://{}/{key}.",
-                output.location.bucket
-            )
-        })?;
+    sealed_as_the_job_asks(
+        client
+            .put_object()
+            .bucket(&output.location.bucket)
+            .key(&key)
+            .metadata(OUTPUT_PROVENANCE_JOB_NAME, &run.job_name)
+            .metadata(OUTPUT_PROVENANCE_RUN_ID, run_id)
+            .body(::aws_sdk_s3::primitives::ByteStream::from(document)),
+        run.encryption.as_ref(),
+    )
+    .send()
+    .await
+    .map_err(|error| {
+        ::tracing::debug!(
+            bucket = ?output.location.bucket,
+            key = ?key,
+            error = %::aws_smithy_types::error::display::DisplayErrorContext(&error),
+            "a DataBrew job run could not write its data profile"
+        );
+        format!(
+            "The job's data profile could not be written to s3://{}/{key}.",
+            output.location.bucket
+        )
+    })?;
     Ok(recorded_outputs(&[Output {
         location: S3Location {
             bucket: output.location.bucket.clone(),
@@ -724,31 +802,35 @@ async fn write_output(
                 output.location.bucket
             ));
         }
-        client
-            .put_object()
-            .bucket(&output.location.bucket)
-            .key(&key)
-            .metadata(OUTPUT_PROVENANCE_JOB_NAME, &run.job_name)
-            .metadata(OUTPUT_PROVENANCE_RUN_ID, run_id)
-            .body(::aws_sdk_s3::primitives::ByteStream::from(body))
-            // The job sets no media type on its output, so the object carries the object
-            // store's own default for an upload that names none. Keeping the SDK's
-            // blob-payload default off the request is the shared client's own job
-            // (`::service_common::s3_client`), so this write states nothing the job did not.
-            .send()
-            .await
-            .map_err(|error| {
-                ::tracing::debug!(
-                    bucket = ?output.location.bucket,
-                    key = ?key,
-                    error = %::aws_smithy_types::error::display::DisplayErrorContext(&error),
-                    "a DataBrew job run could not write its output object"
-                );
-                format!(
-                    "The job's output could not be written to s3://{}/{key}.",
-                    output.location.bucket
-                )
-            })?;
+        // The job sets no media type on its output, so the object carries the object
+        // store's own default for an upload that names none. Keeping the SDK's
+        // blob-payload default off the request is the shared client's own job
+        // (`::service_common::s3_client`), so this write states nothing the job did not
+        // beyond the encryption the job asks for.
+        sealed_as_the_job_asks(
+            client
+                .put_object()
+                .bucket(&output.location.bucket)
+                .key(&key)
+                .metadata(OUTPUT_PROVENANCE_JOB_NAME, &run.job_name)
+                .metadata(OUTPUT_PROVENANCE_RUN_ID, run_id)
+                .body(::aws_sdk_s3::primitives::ByteStream::from(body)),
+            run.encryption.as_ref(),
+        )
+        .send()
+        .await
+        .map_err(|error| {
+            ::tracing::debug!(
+                bucket = ?output.location.bucket,
+                key = ?key,
+                error = %::aws_smithy_types::error::display::DisplayErrorContext(&error),
+                "a DataBrew job run could not write its output object"
+            );
+            format!(
+                "The job's output could not be written to s3://{}/{key}.",
+                output.location.bucket
+            )
+        })?;
     }
     Ok(())
 }
@@ -810,4 +892,86 @@ fn input_too_large(declared: usize) -> String {
 fn s3_client(callback: &EmbeddedEmulator, region: &str) -> ::aws_sdk_s3::Client {
     let region = ::service_common::arn::region_label(region).unwrap_or(super::DEFAULT_REGION);
     ::service_common::s3_client::s3_client(callback, region)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{output_encryption, SSE_KMS_ENCRYPTION_MODE, SSE_S3_ENCRYPTION_MODE};
+
+    /// One row: a job's `EncryptionMode` and `EncryptionKeyArn`, and the algorithm and key
+    /// a write of its run then names (`None` where the job asks for no encryption).
+    struct Case {
+        case: &'static str,
+        mode: Option<&'static str>,
+        key_arn: Option<&'static str>,
+        sealed: Option<(&'static str, Option<&'static str>)>,
+    }
+
+    /// Every `EncryptionMode` a job can carry, and the server-side encryption its runs ask
+    /// Amazon S3 for.
+    ///
+    /// The modes are the whole of the modelled enum (`crate::ops::types::
+    /// ENCRYPTION_MODE_VALUES`, read off `EncryptionMode`), plus the job that names no mode
+    /// at all, which the member being optional allows; the algorithms are Amazon S3's own
+    /// names for the two server-side encryptions
+    /// (`ServerSideEncryption`'s `aws:kms` and `AES256`).
+    #[test]
+    fn a_job_s_encryption_mode_decides_how_its_runs_seal_what_they_write() {
+        let key = "arn:aws:kms:us-east-1:000000000000:key/22222222-2222-2222-2222-222222222222";
+        for mode in crate::ops::types::ENCRYPTION_MODE_VALUES {
+            assert!(
+                [SSE_KMS_ENCRYPTION_MODE, SSE_S3_ENCRYPTION_MODE].contains(mode),
+                "case {mode:?}: every modelled encryption mode must be one a run seals under"
+            );
+        }
+        let cases = [
+            Case {
+                case: "KMS keys, under the key the job names",
+                mode: Some(SSE_KMS_ENCRYPTION_MODE),
+                key_arn: Some(key),
+                sealed: Some(("aws:kms", Some(key))),
+            },
+            Case {
+                case: "KMS keys, naming no key of its own",
+                mode: Some(SSE_KMS_ENCRYPTION_MODE),
+                key_arn: None,
+                sealed: Some(("aws:kms", None)),
+            },
+            Case {
+                case: "Amazon S3's own keys",
+                mode: Some(SSE_S3_ENCRYPTION_MODE),
+                key_arn: None,
+                sealed: Some(("AES256", None)),
+            },
+            Case {
+                case: "Amazon S3's own keys, beside a key the mode does not use",
+                mode: Some(SSE_S3_ENCRYPTION_MODE),
+                key_arn: Some(key),
+                sealed: Some(("AES256", None)),
+            },
+            Case {
+                case: "no encryption mode at all",
+                mode: None,
+                key_arn: None,
+                sealed: None,
+            },
+        ];
+
+        for Case {
+            case,
+            mode,
+            key_arn,
+            sealed,
+        } in cases
+        {
+            let asked = output_encryption(mode, key_arn);
+            let reported = asked
+                .as_ref()
+                .map(|asked| (asked.algorithm.as_str(), asked.kms_key_arn.as_deref()));
+            assert_eq!(
+                reported, sealed,
+                "case {case:?}: expected {sealed:?}, got {reported:?}"
+            );
+        }
+    }
 }

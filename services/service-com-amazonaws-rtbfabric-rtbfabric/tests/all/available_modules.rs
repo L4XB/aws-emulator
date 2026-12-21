@@ -19,20 +19,16 @@
 //! rather than one of them, every member of the modelled `SubscriptionType` and
 //! of `ModuleVersionStatus` as a filter, each published bound of the modelled
 //! `maxResults` range and a value above it, and both kinds of missing address.
+//!
+//! The harness is [`super::module_catalog_harness`]'s, shared with
+//! [`super::module_catalog_read_refusals`].
 
-use std::sync::Arc;
-
-use bytes::Bytes;
-use serde_json::Value;
 use service_com_amazonaws_rtbfabric_rtbfabric::state::{
     listed_modules, module_not_found_message, module_version_not_found_message, AvailableModule,
     MODULE_VERSION_STATUS_ACTIVE, MODULE_VERSION_STATUS_DEPRECATED, SUBSCRIPTION_TYPE_AWS_BUILT_IN,
 };
-use service_com_amazonaws_rtbfabric_rtbfabric::EmulatedService;
-use smithy_server_runtime::MultiServiceRouter;
 
-/// The region the test signs for.
-const REGION: &str = "us-west-2";
+use crate::module_catalog_harness::{entries, text, Fabric, REGION};
 
 /// The members of the modelled `ModuleVersionStatus`
 /// (`smithy_query(query="shape", shape="ModuleVersionStatus")`), which is what a
@@ -43,97 +39,6 @@ const MODULE_VERSION_STATUS_VALUES: &[&str] =
 /// The members of the modelled `SubscriptionType`
 /// (`smithy_query(query="shape", shape="SubscriptionType")`).
 const SUBSCRIPTION_TYPE_VALUES: &[&str] = &["MARKETPLACE", "PRIVATE", "AWS_BUILT_IN"];
-
-fn text(body: &Value, member: &str) -> String {
-    body[member].as_str().unwrap_or_default().to_string()
-}
-
-/// The entries of a reported list member.
-fn entries(body: &Value, member: &str) -> Vec<Value> {
-    body[member].as_array().cloned().unwrap_or_default()
-}
-
-/// The one emulated service, behind the same `MultiServiceRouter` the production
-/// router assembles, so these calls take the real deserialize -> validate ->
-/// handle -> serialize path.
-struct Fabric {
-    router: MultiServiceRouter,
-}
-
-impl Fabric {
-    fn new() -> Self {
-        let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
-        let mut router = MultiServiceRouter::new();
-        router.register_service(EmulatedService::new(Arc::clone(&engine)));
-        Self { router }
-    }
-
-    /// Send one restJson1 GET and return `(status, the error code, parsed body)`.
-    async fn get(&self, path: &str) -> (u16, String, Value) {
-        let request = ::http::Request::builder()
-            .method("GET")
-            .uri(format!("https://rtbfabric.{REGION}.amazonaws.com{path}"))
-            .header("content-type", "application/json")
-            .header(
-                "authorization",
-                format!(
-                    "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20260101/{REGION}/rtbfabric/aws4_request, \
-                     SignedHeaders=host, Signature=00"
-                ),
-            )
-            .body(Bytes::new())
-            .expect("build the request");
-        let response = self.router.dispatch(request).await;
-        let status = response.status().as_u16();
-        let code = response
-            .headers()
-            .get("x-amzn-errortype")
-            .and_then(|value| value.to_str().ok())
-            .unwrap_or_default()
-            .to_string();
-        let parsed = if response.body().is_empty() {
-            Value::Null
-        } else {
-            serde_json::from_slice(response.body()).unwrap_or(Value::Null)
-        };
-        (status, code, parsed)
-    }
-
-    /// Walk a paginated listing to exhaustion, `per_page` entries at a time, and
-    /// answer with every entry it reported in the order it reported them.
-    async fn walk(&self, case: &str, path: &str, member: &str, per_page: usize) -> Vec<Value> {
-        let joiner = if path.contains('?') { '&' } else { '?' };
-        let mut reported: Vec<Value> = Vec::new();
-        let mut next_token: Option<String> = None;
-        let mut pages = 0usize;
-        loop {
-            let page_path = match &next_token {
-                Some(token) => format!("{path}{joiner}maxResults={per_page}&nextToken={token}"),
-                None => format!("{path}{joiner}maxResults={per_page}"),
-            };
-            let (status, _, body) = self.get(&page_path).await;
-            assert_eq!(
-                status, 200,
-                "case {case:?}: expected {page_path:?} to answer 200, got {status} {body:?}"
-            );
-            let page = entries(&body, member);
-            assert!(
-                page.len() <= per_page,
-                "case {case:?}: expected at most {per_page} entries on a page, got {page:?}"
-            );
-            reported.extend(page);
-            pages += 1;
-            assert!(
-                pages <= 64,
-                "case {case:?}: the walk of {path:?} did not terminate, {reported:?} so far"
-            );
-            match body["nextToken"].as_str() {
-                Some(token) => next_token = Some(token.to_string()),
-                None => return reported,
-            }
-        }
-    }
-}
 
 /// The ARN the modelled `ModuleArn` pattern spells for a catalog module in the
 /// Region the caller addressed: no account field, since a catalog module belongs

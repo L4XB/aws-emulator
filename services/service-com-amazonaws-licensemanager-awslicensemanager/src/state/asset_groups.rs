@@ -75,16 +75,48 @@ pub const ASSET_GROUP_STATUS_DELETED: &str = "DELETED";
 pub const ASSET_GROUP_UPDATE_STATUS_VALUES: &[&str] =
     &[ASSET_GROUP_STATUS_ACTIVE, ASSET_GROUP_STATUS_DISABLED];
 
+/// The fixed text of the refusal an `UpdateLicenseAssetGroup` naming other usage
+/// dimensions than the stored group holds is answered with: License Manager phrases the
+/// rule around the existing product and then enumerates what is permitted, so the
+/// sentence ends in the separator the stored group's own dimensions follow
+/// ([`asset_group_usage_dimension_message`] appends them).
+pub const ASSET_GROUP_USAGE_DIMENSION_PREFIX: &str =
+    "Not allowed to change Usage Dimension for existing Product. Only allowed dimensions: ";
+
 /// How this service refuses an `UpdateLicenseAssetGroup` that would change the usage
 /// dimensions the group was created against.
 ///
-/// Fully fixed text, in the shape of this module's other sentences about the resource
-/// ([`ASSET_RULESET_GROUPED_MESSAGE`], and the ruleset's own rule sentence
-/// [`super::too_many_rules_message`]): the resource type, then the rule, interpolating
-/// neither the group nor the dimensions, because what a caller can act on is that the
-/// dimensions of a stored group are not a member an update may rewrite.
-pub const ASSET_GROUP_USAGE_DIMENSION_MESSAGE: &str =
-    "LicenseAssetGroup UsageDimension cannot be updated.";
+/// The fixed text is [`ASSET_GROUP_USAGE_DIMENSION_PREFIX`]; the variable part is the
+/// set of dimensions the STORED group allows, read from its own
+/// `LicenseAssetGroupConfigurations[].UsageDimension` and never from the request that
+/// was refused, so a caller is told which dimensions it may resubmit with. The
+/// dimensions are listed in the order the group holds them, each named once — the
+/// enumeration is the SET of permitted dimensions, the same set the comparison in
+/// [`usage_dimensions_differ`] is made over — and a configuration carrying no dimension
+/// names nothing, because `UsageDimension` is optional
+/// (`smithy_query(query="shape",shape="LicenseAssetGroupConfiguration")`).
+pub fn asset_group_usage_dimension_message(stored: &[LicenseAssetGroupConfiguration]) -> String {
+    let mut allowed: Vec<&str> = Vec::new();
+    for dimension in stored
+        .iter()
+        .filter_map(|configuration| configuration.usage_dimension.as_deref())
+    {
+        if !allowed.contains(&dimension) {
+            allowed.push(dimension);
+        }
+    }
+    format!(
+        "{ASSET_GROUP_USAGE_DIMENSION_PREFIX}{}",
+        allowed.join(ASSET_GROUP_USAGE_DIMENSION_SEPARATOR)
+    )
+}
+
+/// What separates two dimensions in the enumeration
+/// [`asset_group_usage_dimension_message`] ends with: the comma-and-space this service
+/// lists several values of one member with. The one recorded refusal of this rule
+/// carries a group of a single dimension, so the separator is this service's spelling
+/// of a list rather than text AWS publishes.
+const ASSET_GROUP_USAGE_DIMENSION_SEPARATOR: &str = ", ";
 
 /// How this service refuses an `UpdateLicenseAssetGroup` that would change which
 /// license asset rulesets the group is associated with.
@@ -94,6 +126,48 @@ pub const ASSET_GROUP_USAGE_DIMENSION_MESSAGE: &str =
 /// rulesets the group already names.
 pub const ASSET_GROUP_ASSOCIATION_MESSAGE: &str =
     "LicenseAssetGroup AssociatedLicenseAssetRulesetARNs cannot be updated.";
+
+/// The Smithy name of the member the rulesets a group is associated with arrive at, as
+/// the create and the update both declare it
+/// (`smithy_query(query="operation",operation="UpdateLicenseAssetGroup")`).
+pub const ASSOCIATED_RULESETS_MEMBER: &str = "AssociatedLicenseAssetRulesetARNs";
+
+/// The fewest license asset rulesets a group may be associated with.
+///
+/// `LicenseAssetRulesetArnList` publishes no `@length` of its own
+/// (`smithy_query(query="shape",shape="LicenseAssetRulesetArnList")`), so this floor is
+/// the SERVICE's and lives here: the association is what the resource is for and the
+/// member is `@required` on both the create and the update, so a request that carries
+/// it empty names no ruleset at all and is refused rather than stored.
+pub const MIN_ASSOCIATED_RULESETS: usize = 1;
+
+/// How this service refuses a list member carried EMPTY where it requires at least
+/// `min` entries: the constraint report a value outside a length floor is refused with,
+/// over the empty collection the request carried.
+///
+/// Every part of it comes from the shared spelling of one, so this report cannot drift
+/// from the ones the framework's own walk writes: the member's lowerCamel path from the
+/// framework's path speller, the quoted collection from
+/// [`::service_common::validation::rendered_list`], the `Member must …` requirement
+/// from [`::service_common::validation_message::requirement`] and the envelope from
+/// [`::service_common::validation_message::envelope_over`]. `member` is the member's
+/// Smithy name, cased into the path here.
+///
+/// Only the EMPTY collection is stated: a floor this service enforces at one is broken
+/// by no other size, and a larger list has elements this sentence does not carry.
+pub fn empty_list_constraint_message(member: &str, min: usize) -> String {
+    let clause = ::service_common::validation_message::collection_clause(
+        &::aws_smithy_schema_server::constraints::path::member(member),
+        Some(&::service_common::validation::rendered_list(&[])),
+        &::service_common::validation_message::requirement(
+            ::smithy_server_runtime::ViolationKind::MinLength(
+                i64::try_from(min).unwrap_or(i64::MAX),
+            ),
+        ),
+    );
+    ::service_common::validation_message::envelope_over(::std::slice::from_ref(&clause))
+        .unwrap_or(clause)
+}
 
 /// How `DeleteLicenseAssetRuleset` refuses a ruleset a stored license asset group
 /// still names.

@@ -132,14 +132,14 @@ const PUBLISHED_SETS: &[PublishedSet] = &[
             },
             PublishedRow {
                 identifier: "62rkueuxm8sp2x7q91ipkft6a",
-                name: None,
+                name: Some("Evidence preservation procedures and chain of custody"),
             },
             PublishedRow {
                 identifier: "2bszf09njsuc63yca8q0adybi",
                 name: None,
             },
         ],
-        served_in_full: false,
+        served_in_full: true,
     },
     PublishedSet {
         objective: "a6ihee17qsvu28p9orr72ri00",

@@ -594,29 +594,25 @@ impl ComAmazonawsInvoicingInvoicingState {
         }
     }
 
-    /// Every account this service may be answered about: the account the request is
-    /// SIGNED FOR, plus every account a stored configuration links into that requester's
-    /// organization.
+    /// Every account this service may be answered about: the accounts a stored
+    /// configuration links into the requester's organization.
     ///
-    /// The account the request is signed for is always a member, whatever this service
-    /// holds. `BatchGetInvoiceProfile` is documented "the accounts must be linked accounts
+    /// `BatchGetInvoiceProfile` is documented "the accounts must be linked accounts
     /// under the requester management account organization", which scopes the read to the
-    /// requester's OWN organization, and the requester is inside it: the account an
-    /// identity authenticates as is the one whose billing resources this emulator serves
-    /// ([`::engine::emulator_account_id`]), so a caller reading its own invoice profile is
-    /// reading inside its own organization and needs no configuration to say so first.
-    /// Stored configurations only ADD further accounts of that organization on top of it,
-    /// which is why the set is a UNION rather than a lookup: no operation of this model
-    /// links the requester's own account, so deriving membership from stored state alone
-    /// would leave the self-read permanently refused and nothing a caller could do would
-    /// clear it.
+    /// LINKED accounts of the requester's own organization. The account a request is signed
+    /// for is that organization's MANAGEMENT account — the account an identity
+    /// authenticates as is the one whose billing resources this emulator serves
+    /// ([`::engine::emulator_account_id`]) — and a management account is not one of its
+    /// linked accounts, so it earns a place in this set the way every other id does and not
+    /// by the identity the request carries: a caller asking about its own account against a
+    /// service holding no configuration naming it is refused exactly as it is for any other
+    /// unlinked id.
     ///
-    /// An id outside this union is one the requester may not read — an account of another
-    /// organization — which is what such an operation refuses
-    /// ([`not_authorized_for_account`]), so the 403 says "that account is outside your
-    /// organization" and never "this store holds no configuration yet".
+    /// An id outside this set is one the requester may not read — an account that is no
+    /// linked account of its organization — which is what such an operation refuses
+    /// ([`not_authorized_for_account`]).
     ///
-    /// A read never widens the set: beyond the signed-for account, membership is what
+    /// A read never widens the set: membership is what
     /// stored configurations link, so nothing but a write changes it.
     ///
     /// This service's state names a linked account of that organization in exactly two
@@ -635,10 +631,8 @@ impl ComAmazonawsInvoicingInvoicingState {
     /// account an update dropped from a rule left that invoice unit, not the
     /// organization. A deleted invoice unit takes its accounts with it.
     pub fn accounts_the_requester_may_read(&self) -> BTreeSet<String> {
-        // The account the request is signed for, which is inside its own organization
-        // whatever this service holds, and every account a STORED configuration links
-        // into that organization on top of it.
-        let mut accounts = BTreeSet::from([::engine::emulator_account_id().to_string()]);
+        // Every account a STORED configuration links into the requester's organization.
+        let mut accounts: BTreeSet<String> = BTreeSet::new();
         for unit in self.live_invoice_units() {
             accounts.insert(unit.invoice_receiver.clone());
             for version in std::iter::once(&unit.current).chain(unit.superseded.iter()) {

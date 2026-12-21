@@ -27,9 +27,13 @@
 //! `smithy_query(query="shape",shape="GetRecommendationsRequest,GetActionRecommendationsRequest")`
 //! leaves optional and `GetPersonalizedRankingRequest` marks `@required` with a `@length`
 //! from 0, so an empty one reaches the handler there too), over all three operations, both
-//! resource kinds and both forms such a member is not supplied in — and the INFERENCE
-//! TARGET `GetActionRecommendations$campaignArn`, the one resource that operation can
-//! recommend from, which the model leaves optional and the handler requires.
+//! resource kinds and both forms such a member is not supplied in.
+//!
+//! The INFERENCE TARGET `GetActionRecommendations$campaignArn` is NOT one of them, and the
+//! last suite is what holds that line: a member naming the resource an operation acts on is
+//! refused for the reference it makes rather than for the requirement it broke, so a request
+//! that supplies none earns the operation's invalid-reference sentence with the value it did
+//! not send reported as `null`.
 
 use serde_json::{json, Map, Value};
 
@@ -352,26 +356,28 @@ async fn one_promotion_member_is_named_by_one_path_whichever_requirement_it_brok
     }
 }
 
-/// The member `GetActionRecommendations` requires the request to carry beside the
-/// personalization input: its one inference target.
+/// The member `GetActionRecommendations` takes its one inference target in.
 /// `smithy_query(query="operation",operation="GetActionRecommendations")` marks no member of
 /// that request `@required`, so a request leaving it out reaches the handler, and the
 /// campaign is "the campaign to use for getting action recommendations" — the one resource
-/// the operation can recommend from, so the HANDLER is what requires it.
+/// the operation can recommend from, so a request that supplies none references nothing it
+/// could act on.
 const INFERENCE_TARGET: &str = "campaignArn";
 
 /// A value that satisfies the modelled `@pattern` on `Arn` — so the boundary admits it — and
-/// references no campaign: its resource type is another Personalize resource's. A request
-/// that SENT this is not a request that left the member out, which is why it earns the
-/// operation's invalid-reference sentence instead (`arn_resource_type.rs` owns that rule).
+/// references no campaign: its resource type is another Personalize resource's
+/// (`arn_resource_type.rs` owns that rule), which is the same condition a request supplying
+/// no value at all is in.
 const NOT_A_CAMPAIGN: &str = "arn:aws:personalize:us-east-1:000000000000:schema/not-a-campaign";
 
-/// How the operation words its refusal of a value the request SENT that references no
-/// campaign: with the member's own resource kind and the value, which is the sentence an
-/// absent member may NOT earn — it sent no value to report.
+/// How the operation words its refusal of a value that references no campaign: with the
+/// member's own resource kind and the value it was given.
 fn invalid_campaign_arn(given: &str) -> String {
     format!("The given campaign ARN is invalid: {given}")
 }
+
+/// What that sentence reports for a reference the request did not make at all.
+const ABSENT_REFERENCE: &str = "null";
 
 /// Everything else a request can carry around the inference target it leaves out. Each one
 /// is well formed on its own terms — `numResults` inside the documented maximum ("The
@@ -410,14 +416,14 @@ fn requests_without_an_inference_target() -> Vec<(&'static str, Value)> {
 }
 
 #[tokio::test]
-async fn an_absent_inference_target_is_the_one_constraint_clause_naming_that_member() {
-    // `GetActionRecommendations$campaignArn` is a member the HANDLER requires and the model
-    // leaves optional, so it is the same class as the promotion members and the
-    // personalization input above: the clause names the member by its own path, states the
-    // absent-member requirement and reports NO value — a request that left the member out
-    // sent none, so the invalid-reference sentence (which reports the value) is not it.
+async fn an_absent_inference_target_is_the_invalid_reference_sentence_reporting_no_value() {
+    // `GetActionRecommendations$campaignArn` is the member naming the resource the operation
+    // acts on, which the model leaves optional: a request that supplies none makes no
+    // complete reference to a campaign, and that is the condition the operation words with
+    // the member's resource kind — with the value it did not send reported as `null`, not
+    // through the constraint clause the members above earn.
     let emulator = seeded_inference();
-    let expected = clause(INFERENCE_TARGET, ABSENT_MEMBER);
+    let expected = invalid_campaign_arn(ABSENT_REFERENCE);
 
     for (case, body) in requests_without_an_inference_target() {
         let refusal = emulator.refusal(ACTION_RECOMMENDATIONS, body).await;
@@ -436,15 +442,15 @@ async fn an_absent_inference_target_is_the_one_constraint_clause_naming_that_mem
             refusal.message
         );
         assert!(
-            !refusal.message.contains("The given") && !refusal.message.contains(QUOTED_VALUE),
-            "case {case}: the clause states no value, got {:?}",
+            !refusal.message.contains(&clause_prefix(INFERENCE_TARGET)),
+            "case {case}: the refusal is no constraint clause about the member, got {:?}",
             refusal.message
         );
     }
 
     // The complement, which is what keeps the rule to the class it is about: a value the
-    // request DID send that references no campaign is refused for what that value is, with
-    // the value in the sentence — the member was supplied, so nothing about it is absent.
+    // request DID send that references no campaign earns the same sentence reporting that
+    // value, so one sentence covers every incomplete reference this member can carry.
     for (case, sent) in [
         ("another resource type", NOT_A_CAMPAIGN.to_string()),
         (
@@ -465,6 +471,30 @@ async fn an_absent_inference_target_is_the_one_constraint_clause_naming_that_mem
             refusal.message
         );
     }
+
+    // And the condition that must stay DISTINCT from both: a COMPLETE reference the registry
+    // holds no campaign for is the resolution sentence, because that condition changes by
+    // itself once the create behind it completes, which a reference the request never made
+    // does not.
+    let unknown = "arn:aws:personalize:us-east-1:000000000000:campaign/never-created";
+    let refusal = emulator
+        .refusal(
+            ACTION_RECOMMENDATIONS,
+            json!({ "campaignArn": unknown, "userId": "user-1" }),
+        )
+        .await;
+    let reported = format!("{unknown} does not exist or is not active yet.");
+    assert_eq!(
+        refusal.message, reported,
+        "case a complete reference the registry does not hold: expected {reported:?}, got {:?}",
+        refusal.message
+    );
+    assert_ne!(
+        refusal.message, expected,
+        "case a complete reference the registry does not hold: it must not read as the \
+         reference a request never made, got {:?}",
+        refusal.message
+    );
 }
 
 /// The `RELATED_ITEMS` campaign the rows that vary `itemId` name.

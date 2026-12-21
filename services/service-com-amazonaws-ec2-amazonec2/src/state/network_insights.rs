@@ -2082,14 +2082,16 @@ pub fn described_placement_group_unknown<E>(group: &str) -> Scaffolded<E> {
 /// Refuse a delete of a placement group something still depends on: HTTP 400
 /// [`INVALID_PLACEMENT_GROUP_IN_USE`].
 ///
-/// The text is AWS's for this error class — "the specified placement group is in use" (its
-/// `InvalidPlacementGroup.InUse` error-code entry) — with the group the request named in
-/// place of "the specified", which is the only variable part of it.
+/// The text is AWS's for this error class — the group it names is in use and the delete that
+/// named it did not happen — with the group the request named in place of "the specified",
+/// which is the only variable part of it. One sentence for the class, whatever the dependency
+/// that holds the group is: an instance that still has a place in it or another group that
+/// still names it as its parent are two readings of one refusal.
 pub fn invalid_placement_group_in_use<E>(group_name: &str) -> Scaffolded<E> {
     Scaffolded::service_error(
         INVALID_PLACEMENT_GROUP_IN_USE,
         400,
-        format!("The placement group '{group_name}' is in use."),
+        format!("The placement group '{group_name}' is in use and may not be deleted."),
     )
 }
 
@@ -2376,6 +2378,32 @@ impl ComAmazonawsEc2Amazonec2State {
         let stored = group.clone();
         self.placement_groups.insert(group_id, group);
         Some(stored)
+    }
+
+    /// The instances that still hold a place in the placement group named `group_name`, as
+    /// their `InstanceId`s.
+    ///
+    /// "You must terminate all instances in the placement group before you can delete the
+    /// placement group" (`DeletePlacementGroup`), so this is the dependency a delete asks about
+    /// beside [`Self::has_placement_group_children`]. An instance that has reached `terminated`
+    /// holds no place — the group it was in has released it, the same reading
+    /// [`Self::spread_placement_group_room_in_zone`] makes of the room a spread group has left,
+    /// which is why terminating the members of a group makes it deletable.
+    ///
+    /// Read off the ONE place an instance records which group placed it, so the membership a
+    /// delete is refused for is the one `DescribeInstances` reports in the instance's placement.
+    pub fn instances_in_placement_group(&self, group_name: &str) -> Vec<String> {
+        let mut found: Vec<String> = self
+            .instances
+            .values()
+            .filter(|instance| instance.state != InstanceStateName::Terminated)
+            .filter(|instance| {
+                instance.detail.placement_group_name.as_deref() == Some(group_name)
+            })
+            .map(|instance| instance.instance_id.clone())
+            .collect();
+        found.sort();
+        found
     }
 
     /// Whether any placement group names `group_id` as its parent.

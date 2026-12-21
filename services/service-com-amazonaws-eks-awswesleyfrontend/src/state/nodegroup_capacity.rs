@@ -106,11 +106,17 @@ pub struct NodegroupCapacitySpec<'a> {
     pub max_size: i32,
     /// See [`Self::min_size`].
     pub desired_size: i32,
-    /// The instance type the nodes launch as, from the node group's effective
-    /// `instanceTypes`. `None` for a node group deployed with the caller's own
-    /// launch template, which is what carries the type then
-    /// (`Nodegroup$instanceTypes`).
-    pub instance_type: Option<&'a str>,
+    /// The instance types the node group may launch its nodes as, from its
+    /// effective `instanceTypes`. Empty for a node group deployed with the
+    /// caller's own launch template, which is what carries the type then
+    /// (`Nodegroup$instanceTypes`); the first of them is the type the launch
+    /// template created here states, and the whole list is what a group diversifying
+    /// over them may choose from ([`nodegroup_mixed_instances_policy`]).
+    pub instance_types: &'a [String],
+    /// The node group's effective `capacityType` — "the capacity type of your
+    /// managed node group" (`CreateNodegroupRequest$capacityType`) — which decides
+    /// how the Auto Scaling group behind it allocates its capacity.
+    pub capacity_type: &'a str,
     /// The EC2 key pair the nodes are launched with: "the Amazon EC2 SSH key name
     /// that provides access for SSH communication with the nodes"
     /// (`RemoteAccessConfig$ec2SshKey`). `None` when the node group asked for no
@@ -242,6 +248,89 @@ pub fn nodegroup_remote_access_security_group_name(nodegroup_id: &str) -> String
     format!("eks-remoteAccess-{nodegroup_id}")
 }
 
+/// Whether the Auto Scaling group of a managed node group rebalances its capacity:
+/// Amazon EKS creates every managed node group's group with Capacity Rebalancing
+/// on, so a node Amazon EC2 has marked for interruption is replaced before it goes
+/// ("CapacityRebalance — indicates whether Capacity Rebalancing is enabled",
+/// `AutoScalingGroup`).
+const NODEGROUP_CAPACITY_REBALANCE: bool = true;
+
+/// The member of the modelled `CapacityTypes` enum whose capacity is Spot
+/// Instances ([`crate::ops::types::CAPACITY_TYPES_VALUES`]) — the one a managed
+/// node group's Auto Scaling group spreads over Spot capacity pools for.
+pub const SPOT_CAPACITY_TYPE: &str = "SPOT";
+
+/// How a Spot node group's Auto Scaling group chooses the pools it launches Spot
+/// Instances from: the strategy that weighs a pool's price AND its spare capacity
+/// together, which is the one Amazon EKS configures a Spot managed node group with
+/// (`InstancesDistribution$SpotAllocationStrategy`'s `price-capacity-optimized`).
+const SPOT_ALLOCATION_STRATEGY: &str = "price-capacity-optimized";
+
+/// How much of a Spot node group's capacity is On-Demand: none of it — neither a
+/// base of On-Demand Instances nor a share of the capacity above that base — because
+/// the node group's own capacity type says every node is a Spot Instance
+/// (`InstancesDistribution$OnDemandBaseCapacity`,
+/// `InstancesDistribution$OnDemandPercentageAboveBaseCapacity`).
+const SPOT_ON_DEMAND_BASE_CAPACITY: i32 = 0;
+
+/// See [`SPOT_ON_DEMAND_BASE_CAPACITY`].
+const SPOT_ON_DEMAND_PERCENTAGE_ABOVE_BASE_CAPACITY: i32 = 0;
+
+/// The mixed instances policy the Auto Scaling group of a node group running
+/// `capacity_type` launches from, or `None` for a node group whose capacity is not
+/// a mix of lifecycles and which therefore launches from `launch_template` directly.
+///
+/// A managed node group IS an Auto Scaling group, so WHERE its nodes' capacity comes
+/// from is that group's configuration: a node group whose capacity type is Spot runs
+/// a group whose instances distribution allocates every node from the Spot pools that
+/// are cheapest for the capacity they have left ([`SPOT_ALLOCATION_STRATEGY`]) with no
+/// On-Demand share at all, and whose launch template overrides name every instance
+/// type the node group declares, because those are the types it may diversify its Spot
+/// pools over ("the instance types ... used to launch EC2 instances",
+/// `MixedInstancesPolicy$LaunchTemplate`). The launch template the overrides are
+/// weighed on is the node group's own, so one group never launches from two.
+///
+/// A node group that declares no instance type — one deployed with the caller's own
+/// launch template, which carries the type instead — states no override: there is no
+/// type here to spread the pools over, and the policy still names the template the
+/// group launches from.
+fn nodegroup_mixed_instances_policy(
+    capacity_type: &str,
+    launch_template: ::aws_sdk_autoscaling::types::LaunchTemplateSpecification,
+    instance_types: &[String],
+) -> Option<::aws_sdk_autoscaling::types::MixedInstancesPolicy> {
+    if capacity_type != SPOT_CAPACITY_TYPE {
+        return None;
+    }
+    let overrides: Vec<::aws_sdk_autoscaling::types::LaunchTemplateOverrides> = instance_types
+        .iter()
+        .map(|instance_type| {
+            ::aws_sdk_autoscaling::types::LaunchTemplateOverrides::builder()
+                .instance_type(instance_type)
+                .build()
+        })
+        .collect();
+    Some(
+        ::aws_sdk_autoscaling::types::MixedInstancesPolicy::builder()
+            .launch_template(
+                ::aws_sdk_autoscaling::types::LaunchTemplate::builder()
+                    .launch_template_specification(launch_template)
+                    .set_overrides((!overrides.is_empty()).then_some(overrides))
+                    .build(),
+            )
+            .instances_distribution(
+                ::aws_sdk_autoscaling::types::InstancesDistribution::builder()
+                    .spot_allocation_strategy(SPOT_ALLOCATION_STRATEGY)
+                    .on_demand_base_capacity(SPOT_ON_DEMAND_BASE_CAPACITY)
+                    .on_demand_percentage_above_base_capacity(
+                        SPOT_ON_DEMAND_PERCENTAGE_ABOVE_BASE_CAPACITY,
+                    )
+                    .build(),
+            )
+            .build(),
+    )
+}
+
 /// Create the capacity a managed node group runs on, and report what was
 /// created.
 ///
@@ -304,8 +393,10 @@ pub async fn provision_nodegroup_capacity(
              states none and no Auto Scaling group is created for it"
         ),
     }
-    if let Some(instance_type) = spec.instance_type {
-        data = data.instance_type(::aws_sdk_ec2::types::InstanceType::from(instance_type));
+    if let Some(instance_type) = spec.instance_types.first() {
+        data = data.instance_type(::aws_sdk_ec2::types::InstanceType::from(
+            instance_type.as_str(),
+        ));
     }
     if let Some(ssh_key) = spec.ec2_ssh_key {
         data = data.key_name(ssh_key);
@@ -368,21 +459,36 @@ pub async fn provision_nodegroup_capacity(
             .build()
     })
     .collect();
-    let created = callback_client!(aws_sdk_autoscaling, ctx, autoscaling_endpoint, region)
+    let launch_template_specification =
+        ::aws_sdk_autoscaling::types::LaunchTemplateSpecification::builder()
+            .launch_template_id(launch_template_id)
+            .build();
+    let mut create = callback_client!(aws_sdk_autoscaling, ctx, autoscaling_endpoint, region)
         .create_auto_scaling_group()
         .auto_scaling_group_name(&group_name)
-        .launch_template(
-            ::aws_sdk_autoscaling::types::LaunchTemplateSpecification::builder()
-                .launch_template_id(launch_template_id)
-                .build(),
-        )
         .min_size(spec.min_size)
         .max_size(spec.max_size)
         .desired_capacity(spec.desired_size)
         .vpc_zone_identifier(spec.subnets.join(","))
-        .set_tags(Some(tags))
-        .send()
-        .await;
+        // Amazon EKS enables Capacity Rebalancing on the group of every managed
+        // node group, whatever it runs its capacity as: it is what replaces a node
+        // Amazon EC2 has marked for interruption or degradation before that node
+        // goes, so the group is created with it rather than left to the caller.
+        .capacity_rebalance(NODEGROUP_CAPACITY_REBALANCE)
+        .set_tags(Some(tags));
+    // WHAT the group launches from. A group launches from ONE source, so a node
+    // group whose capacity is allocated as a mix of lifecycles launches from the
+    // mixed instances policy that states that mix — which carries the same launch
+    // template — and every other one launches from the template directly.
+    create = match nodegroup_mixed_instances_policy(
+        spec.capacity_type,
+        launch_template_specification.clone(),
+        spec.instance_types,
+    ) {
+        Some(policy) => create.mixed_instances_policy(policy),
+        None => create.launch_template(launch_template_specification),
+    };
+    let created = create.send().await;
     match created {
         Ok(_) => capacity.auto_scaling_group_names.push(group_name.clone()),
         Err(error) => ::tracing::warn!(

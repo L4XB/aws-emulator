@@ -192,7 +192,7 @@ fn is_resource_name(name: &str) -> bool {
 
 /// How a HANDLER of the queue record surface refuses a `QueueARN` it cannot address a queue of
 /// this request by: the parameter the value arrived in and the part of the queue ARN grammar it
-/// breaks ([`queue_arn_form_reason`]) — and `None` for an ARN this request can resolve a queue
+/// breaks ([`queue_arn_reason`]) — and `None` for an ARN this request can resolve a queue
 /// by, which is resolved against the store instead.
 ///
 /// A handler knows the region the request was signed for, so it states the one part of the
@@ -203,10 +203,10 @@ fn is_resource_name(name: &str) -> bool {
 /// (`service_common::validation_message::parameter_value_refusal`), the one segment the service
 /// has already read the ARN down to; every other defect is in a segment it needs to tell what the
 /// value even addresses, and is answered without quoting it
-/// (`service_common::validation_message::withheld_parameter_value_refusal`), as the same defect
-/// caught at the request BOUNDARY is ([`queue_arn_resource_refusal`]).
+/// (`service_common::validation_message::withheld_parameter_value_refusal`), which is the form
+/// every refusal the request BOUNDARY states takes ([`queue_arn_value_refusal`]).
 pub fn queue_arn_form_refusal(request_region: &str, arn: &str) -> Option<String> {
-    let reason = queue_arn_form_reason(request_region, arn)?;
+    let reason = queue_arn_reason(Some(request_region), arn)?;
     Some(if reason == QUEUE_NAME_CHARACTERS_REASON {
         ::service_common::validation_message::parameter_value_refusal(
             QUEUE_ARN_PARAMETER,
@@ -221,30 +221,55 @@ pub fn queue_arn_form_refusal(request_region: &str, arn: &str) -> Option<String>
     })
 }
 
-/// How the request BOUNDARY refuses a `QueueARN` that IS an ARN of this service whose RESOURCE
-/// segment names no queue: the resource a queue is addressed by, or the queue the resource does
-/// not name, with the value withheld — and `None` for every other value the member's own
-/// `@pattern` excludes, which keeps the shared constraint envelope naming the member and the
-/// expression it had to match.
+/// How the request BOUNDARY refuses a `QueueARN` the member's own `@pattern` excludes, where the
+/// operation it arrived at names the whole grammar: the parameter the value arrived in and the
+/// FIRST part of the queue ARN grammar it breaks ([`queue_arn_reason`]), with the value WITHHELD.
 ///
-/// The difference is how far the value can be READ: an `arn:<partition>:kinesis:<region>:<account
-/// id>:<resource>` is an identifier of this service whose resource segment can be named — it is
-/// of another kind, or it names no queue at all — while a value that is no such ARN, and a
-/// resource that does name a queue and breaks the expression in the NAME itself, break the
-/// member's expression, which is what the envelope states.
-pub fn queue_arn_resource_refusal(arn: &str) -> Option<String> {
-    let resource = kinesis_arn_resource(arn)?;
-    let reason = match resource.split_once('/')? {
-        (QUEUE_RESOURCE_TYPE, "") => MISSING_QUEUE_NAME_REASON,
-        (QUEUE_RESOURCE_TYPE, _) => return None,
-        _ => QUEUE_RESOURCE_REASON,
-    };
+/// `None` for a value this layer cannot READ as an ARN of this service naming a resource
+/// ([`names_a_resource_of_this_service`]) — such a value breaks the member's expression and no
+/// requirement this service can name, so it keeps the shared constraint envelope — and for one
+/// that breaks no part of the grammar at all.
+///
+/// The same grammar the HANDLER reads ([`queue_arn_form_refusal`]), less the one requirement that
+/// is about the REQUEST rather than the value alone: this layer holds the violations the
+/// framework's walk found and not the region the request was signed for, so an ARN naming another
+/// region is left to the handler, which knows it. Nothing of the value is quoted here — the
+/// boundary refuses before an input is built, and the one thing already known about the value is
+/// that a caller chose every byte of it.
+pub fn queue_arn_value_refusal(arn: &str) -> Option<String> {
+    if !names_a_resource_of_this_service(arn) {
+        return None;
+    }
+    let reason = queue_arn_reason(None, arn)?;
     Some(
         ::service_common::validation_message::withheld_parameter_value_refusal(
             QUEUE_ARN_PARAMETER,
-            reason,
+            &reason,
         ),
     )
+}
+
+/// Whether `arn` can be READ as an ARN of this service naming a resource: the three fixed
+/// segments every one of them carries — `arn`, a partition of the AWS partitions, this service —
+/// a region and an account segment, and a resource segment that names a resource at all
+/// (`<resource type>/<name>`).
+///
+/// The reading a refusal at the request BOUNDARY needs, and weaker than
+/// [`kinesis_arn_resource`]'s on purpose: the region and the account are READ rather than judged,
+/// so a value whose account is no account id is still an ARN of this service whose account
+/// segment can be named, while a value that is no ARN of this service, one missing a segment and
+/// one whose resource segment names nothing are values this service can say no more about than
+/// that they break the member's own expression.
+fn names_a_resource_of_this_service(arn: &str) -> bool {
+    let mut segments = arn.splitn(6, ':');
+    segments.next() == Some(ARN_SCHEME)
+        && segments.next().is_some_and(is_partition)
+        && segments.next() == Some(super::SERVICE_ARN_NAMESPACE)
+        && segments.next().is_some()
+        && segments.next().is_some()
+        && segments
+            .next()
+            .is_some_and(|resource| resource.contains('/'))
 }
 
 /// The parameter a queue operation addresses its queue by, as the API spells it — the model's
@@ -273,8 +298,10 @@ pub const QUEUE_ARN_PARAMETER: &str = "QueueARN";
 /// (`CreateQueueInput$QueueName`), so an ARN naming another region addresses no queue this
 /// request could reach, and is refused for that region rather than resolved. It is read right
 /// after the region segment is there at all, so an ARN of another region is answered for its
-/// region however its remaining segments read.
-fn queue_arn_form_reason(request_region: &str, arn: &str) -> Option<String> {
+/// region however its remaining segments read. `None` is the reading of a layer that does not
+/// HOLD the region the request was signed for ([`queue_arn_value_refusal`]): every other part of
+/// the grammar is about the value alone and is read the same way there.
+fn queue_arn_reason(request_region: Option<&str>, arn: &str) -> Option<String> {
     let mut segments = arn.splitn(6, ':');
     let kinesis = segments.next() == Some(ARN_SCHEME)
         && segments.next().is_some_and(is_partition)
@@ -290,7 +317,9 @@ fn queue_arn_form_reason(request_region: &str, arn: &str) -> Option<String> {
     if region.is_empty() {
         return Some(MISSING_REGION_REASON.to_string());
     }
-    if region != request_region {
+    if let Some(request_region) =
+        request_region.filter(|request_region| region != *request_region)
+    {
         return Some(region_reason(request_region));
     }
     if !is_account_id(account) {

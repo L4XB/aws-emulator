@@ -139,7 +139,7 @@ async fn every_dns_firewall_id_is_minted_at_the_published_width() {
         "width-assoc-two",
         &second_group,
         "vpc-00112233445566778",
-        9900,
+        9899,
     )
     .await;
 

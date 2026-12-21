@@ -130,6 +130,20 @@ pub fn invalid_rendering_data() -> String {
     "Template rendering data is invalid".to_string()
 }
 
+/// How a BULK send words the failure of ONE ENTRY's own rendering data — a
+/// `ReplacementTemplateData` that is no set of key-value pairs.
+///
+/// The sentence this condition is RECORDED answering with in a `BulkEmailEntryResult$Error`,
+/// which is wholly FIXED text with no trailing full stop and echoes no part of the data: the
+/// slot reports that the data this destination's message was to be rendered with is not what
+/// the member has to be. Distinct from the sentence a REFUSED REQUEST carries
+/// ([`invalid_rendering_data`]): what one entry states for its own message is reported in
+/// that entry's result, and the two surfaces are recorded wording it differently, so a client
+/// reading one must not be handed the other's.
+pub fn invalid_entry_template_data() -> String {
+    "The template data is invalid".to_string()
+}
+
 /// How this service words the failure of a render whose data states no value for an
 /// attribute the template names.
 ///

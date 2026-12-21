@@ -1207,9 +1207,18 @@ pub fn index_view(record: &VectorIndexRecord) -> Index {
 
 /// The stored index's metadata configuration as the modelled `MetadataConfiguration`
 /// shape a read reports, or `None` for an index that declares neither non-filterable
-/// nor searchable metadata keys.
+/// nor searchable metadata keys — `Index$metadataConfiguration` is neither required nor
+/// defaulted, so an index with no configuration at all reports no structure.
 ///
-/// Both members are reported from what the index stores: the non-filterable keys as the
+/// BOTH members of the structure are declared `@default []`
+/// (`smithy_query(query="shape",shape="MetadataConfiguration")`), and a defaulted member
+/// is on the wire whenever its structure is: so an index reporting a configuration
+/// reports each of the two lists, the empty one where it declares nothing of that kind,
+/// rather than omitting the member. A client deciding which keys it may filter on or
+/// search therefore reads a list either way, instead of having to tell "none declared"
+/// from "not reported".
+///
+/// Both lists are reported from what the index stores: the non-filterable keys as the
 /// create request declared them, and one `TextSearchConfiguration` per searchable key
 /// with the backfill status the clock decides
 /// ([`text_search::TextSearchRecord::view`]).
@@ -1220,14 +1229,16 @@ pub fn metadata_configuration_view(record: &VectorIndexRecord) -> Option<Metadat
         return None;
     }
     Some(MetadataConfiguration {
-        non_filterable_metadata_keys: record.non_filterable_metadata_keys.clone(),
-        text_search_configurations: (!record.text_search_configurations.is_empty()).then(|| {
+        non_filterable_metadata_keys: Some(
+            record.non_filterable_metadata_keys.clone().unwrap_or_default(),
+        ),
+        text_search_configurations: Some(
             record
                 .text_search_configurations
                 .iter()
                 .map(text_search::TextSearchRecord::view)
-                .collect()
-        }),
+                .collect(),
+        ),
     })
 }
 

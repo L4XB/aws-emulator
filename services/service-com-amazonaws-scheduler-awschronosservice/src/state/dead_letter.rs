@@ -22,7 +22,11 @@
 //! target to the queue." So the event that could not be delivered is sent to that
 //! queue, carrying the request the attempt made of the target's own API — which the
 //! invocation half builds, since it is the half that makes that call — and, beside it,
-//! the detail of the failure that ended the invocation ([`Report`]). A schedule that
+//! the detail of the failure that ended the invocation ([`Report`]). The record is itself
+//! one message of that queue, so what it carries has to fit the bound that queue puts on
+//! one: a payload past it is written as much of itself as fits, and the record says so
+//! ([`IS_PAYLOAD_TRUNCATED_ATTRIBUTE`]), because nothing about a cut payload tells its
+//! reader that it was cut. A schedule that
 //! names no such queue leaves nothing behind but this emulator's own log: the
 //! service has nowhere to report the failure to.
 //!
@@ -130,6 +134,11 @@ const ERROR_CODE_ATTRIBUTE: &str = "ERROR_CODE";
 const ERROR_MESSAGE_ATTRIBUTE: &str = "ERROR_MESSAGE";
 /// See [`ERROR_CODE_ATTRIBUTE`].
 const EXECUTION_ID_ATTRIBUTE: &str = "EXECUTION_ID";
+/// See [`ERROR_CODE_ATTRIBUTE`]: whether the payload the record carries is the WHOLE
+/// failed event or only the part of it that fit the dead-letter queue's own bound on a
+/// message ([`Report::truncated`]). A consumer reads it to tell a complete payload from a
+/// cut one, which it cannot tell from the payload itself.
+const IS_PAYLOAD_TRUNCATED_ATTRIBUTE: &str = "IS_PAYLOAD_TRUNCATED";
 /// See [`ERROR_CODE_ATTRIBUTE`].
 const EXHAUSTED_RETRY_CONDITION_ATTRIBUTE: &str = "EXHAUSTED_RETRY_CONDITION";
 /// See [`ERROR_CODE_ATTRIBUTE`].
@@ -267,6 +276,10 @@ pub(crate) struct Report<'a> {
     pub(crate) exhausted: Option<Exhaustion>,
     /// The failure the last attempt came to.
     pub(crate) failure: &'a Failure,
+    /// Whether the payload written beside these attributes is only the part of the failed
+    /// event that fit the dead-letter queue's own bound on a message, rather than the
+    /// whole of it ([`super::invocation`] makes the cut).
+    pub(crate) truncated: bool,
 }
 
 /// One message attribute of a dead-letter message.
@@ -280,6 +293,25 @@ pub(crate) struct Attribute {
     pub(crate) value: String,
 }
 
+impl Attribute {
+    /// What this attribute weighs against the bound a queue puts on ONE message: "all
+    /// parts of the message attribute, including Name, Type, and Value, are part of the
+    /// message size restriction" (the Amazon SQS message-attribute components), so the
+    /// three together are what it costs the message that carries it.
+    ///
+    /// The same accounting the queue itself applies when it decides whether to take a
+    /// message (`services/service-com-amazonaws-sqs-amazonsqs/src/ops/send_message.rs`,
+    /// which weighs the body and the attributes against `MaximumMessageSize`); the two
+    /// services talk over the router rather than sharing code, so the convention is
+    /// restated here beside the record it bounds.
+    pub(crate) fn weight(&self) -> usize {
+        self.name
+            .len()
+            .saturating_add(self.data_type.len())
+            .saturating_add(self.value.len())
+    }
+}
+
 /// The message attributes a dead-letter message carries beside the undelivered
 /// payload: which schedule and target the invocation was for, which invocation it
 /// was, the instant it was scheduled at, how many retries it took, and the failure
@@ -289,6 +321,10 @@ pub(crate) struct Attribute {
 /// name the retry policy states it under, and is carried only by an invocation one of
 /// those bounds ended: an invocation whose failure was never worth repeating and whose
 /// age bound was still ahead of it ran out of neither, so it carries no such attribute.
+///
+/// `IS_PAYLOAD_TRUNCATED` is carried by EVERY record, because what it reports is a fact of
+/// every one of them: whether the payload beside it is the whole failed event. It is
+/// written as the two words a flag is written in, which is how the value reads on the wire.
 pub(crate) fn dead_letter_attributes(report: &Report<'_>) -> Vec<Attribute> {
     let text = |name: &'static str, value: &str| Attribute {
         name,
@@ -299,6 +335,10 @@ pub(crate) fn dead_letter_attributes(report: &Report<'_>) -> Vec<Attribute> {
         text(ERROR_CODE_ATTRIBUTE, &report.failure.code),
         text(ERROR_MESSAGE_ATTRIBUTE, &report.failure.message),
         text(EXECUTION_ID_ATTRIBUTE, report.execution_id),
+        text(
+            IS_PAYLOAD_TRUNCATED_ATTRIBUTE,
+            &report.truncated.to_string(),
+        ),
         Attribute {
             name: RETRY_ATTEMPTS_ATTRIBUTE,
             data_type: NUMBER_TYPE,
@@ -673,7 +713,8 @@ mod tests {
 
     /// The dead-letter message's attributes carry the invocation's own detail, and
     /// the exhausted-retry condition names the bound that ended the attempts — and is
-    /// absent for an invocation neither bound ended.
+    /// absent for an invocation neither bound ended. Whether the payload beside them was
+    /// CUT is reported by every record, whichever way its invocation ended.
     #[test]
     fn a_dead_letter_message_carries_the_failures_detail() {
         let failure = Failure {
@@ -696,64 +737,77 @@ mod tests {
             ),
         ];
         for (case, exhausted, reported) in rows {
-            let attributes = dead_letter_attributes(&Report {
-                schedule_arn: "arn:aws:scheduler:eu-west-2:000000000000:schedule/default/nightly",
-                target_arn: "arn:aws:sqs:eu-west-2:000000000000:orders",
-                execution_id: "0f7b9c1e-0000-4000-8000-000000000001",
-                scheduled_time: "2030-01-01T00:00:00Z",
-                retries: 2,
-                exhausted,
-                failure: &failure,
-            });
-            let held = |name: &str| {
-                attributes
-                    .iter()
-                    .find(|attribute| attribute.name == name)
-                    .map(|attribute| attribute.value.clone())
-            };
-            for (name, expected) in [
-                (ERROR_CODE_ATTRIBUTE, failure.code.clone()),
-                (ERROR_MESSAGE_ATTRIBUTE, failure.message.clone()),
-                (
-                    EXECUTION_ID_ATTRIBUTE,
-                    "0f7b9c1e-0000-4000-8000-000000000001".to_string(),
-                ),
-                (RETRY_ATTEMPTS_ATTRIBUTE, "2".to_string()),
-                (
-                    SCHEDULE_ARN_ATTRIBUTE,
-                    "arn:aws:scheduler:eu-west-2:000000000000:schedule/default/nightly".to_string(),
-                ),
-                (SCHEDULED_TIME_ATTRIBUTE, "2030-01-01T00:00:00Z".to_string()),
-                (
-                    TARGET_ARN_ATTRIBUTE,
-                    "arn:aws:sqs:eu-west-2:000000000000:orders".to_string(),
-                ),
-            ] {
+            for truncated in [false, true] {
+                let case = format!("{case}, payload truncated={truncated}");
+                let attributes = dead_letter_attributes(&Report {
+                    schedule_arn:
+                        "arn:aws:scheduler:eu-west-2:000000000000:schedule/default/nightly",
+                    target_arn: "arn:aws:sqs:eu-west-2:000000000000:orders",
+                    execution_id: "0f7b9c1e-0000-4000-8000-000000000001",
+                    scheduled_time: "2030-01-01T00:00:00Z",
+                    retries: 2,
+                    exhausted,
+                    failure: &failure,
+                    truncated,
+                });
+                let held = |name: &str| {
+                    attributes
+                        .iter()
+                        .find(|attribute| attribute.name == name)
+                        .map(|attribute| attribute.value.clone())
+                };
+                for (name, expected) in [
+                    (ERROR_CODE_ATTRIBUTE, failure.code.clone()),
+                    (ERROR_MESSAGE_ATTRIBUTE, failure.message.clone()),
+                    (
+                        EXECUTION_ID_ATTRIBUTE,
+                        "0f7b9c1e-0000-4000-8000-000000000001".to_string(),
+                    ),
+                    (
+                        IS_PAYLOAD_TRUNCATED_ATTRIBUTE,
+                        match truncated {
+                            true => "true".to_string(),
+                            false => "false".to_string(),
+                        },
+                    ),
+                    (RETRY_ATTEMPTS_ATTRIBUTE, "2".to_string()),
+                    (
+                        SCHEDULE_ARN_ATTRIBUTE,
+                        "arn:aws:scheduler:eu-west-2:000000000000:schedule/default/nightly"
+                            .to_string(),
+                    ),
+                    (SCHEDULED_TIME_ATTRIBUTE, "2030-01-01T00:00:00Z".to_string()),
+                    (
+                        TARGET_ARN_ATTRIBUTE,
+                        "arn:aws:sqs:eu-west-2:000000000000:orders".to_string(),
+                    ),
+                ] {
+                    assert_eq!(
+                        held(name),
+                        Some(expected.clone()),
+                        "case {case:?}: expected {name} to carry {expected:?}, got {:?}",
+                        held(name)
+                    );
+                }
+                let condition = held(EXHAUSTED_RETRY_CONDITION_ATTRIBUTE);
                 assert_eq!(
-                    held(name),
-                    Some(expected.clone()),
-                    "case {case:?}: expected {name} to carry {expected:?}, got {:?}",
-                    held(name)
+                    condition.as_deref(),
+                    reported,
+                    "case {case:?}: expected the exhausted-retry condition {reported:?}, got \
+                     {condition:?}"
+                );
+                let numbers: Vec<&str> = attributes
+                    .iter()
+                    .filter(|attribute| attribute.data_type == NUMBER_TYPE)
+                    .map(|attribute| attribute.name)
+                    .collect();
+                assert_eq!(
+                    numbers,
+                    vec![RETRY_ATTEMPTS_ATTRIBUTE],
+                    "case {case:?}: expected the retry count to be the one numeric \
+                     attribute, got {numbers:?}"
                 );
             }
-            let condition = held(EXHAUSTED_RETRY_CONDITION_ATTRIBUTE);
-            assert_eq!(
-                condition.as_deref(),
-                reported,
-                "case {case:?}: expected the exhausted-retry condition {reported:?}, got \
-                 {condition:?}"
-            );
-            let numbers: Vec<&str> = attributes
-                .iter()
-                .filter(|attribute| attribute.data_type == NUMBER_TYPE)
-                .map(|attribute| attribute.name)
-                .collect();
-            assert_eq!(
-                numbers,
-                vec![RETRY_ATTEMPTS_ATTRIBUTE],
-                "case {case:?}: expected the retry count to be the one numeric attribute, got \
-                 {numbers:?}"
-            );
         }
     }
 }

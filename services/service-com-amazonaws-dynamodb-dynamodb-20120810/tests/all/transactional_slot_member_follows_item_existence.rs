@@ -5,11 +5,12 @@
 //!
 //! RULE under test: an `ItemResponse` carries one optional `Item` and nothing else
 //! (`smithy_query(query="shape", shape="ItemResponse")`), and the two readers that answer in that
-//! envelope leave it out on DIFFERENT facts. A `TransactGetItems` get carries it exactly where the
-//! slot's read came to at least one name-value PAIR — holding the pairs it projected — and leaves
-//! it out where it came to none, a key that retrieved no item and an item whose projection named no
-//! location of it alike; so for that reader the member's presence says that attributes were
-//! projected, and not that the key holds an item. A statement of a PartiQL read transaction carries
+//! envelope decide it on DIFFERENT facts. A `TransactGetItems` get CARRIES it whatever the
+//! slot's read came to — holding the pairs it projected, and the map with nothing in it where it
+//! came to none, a key that retrieved no item and an item whose projection named no
+//! location of it alike; so for that reader the member says nothing at all about whether the key
+//! holds an item, and its MAP is what the projection came to. A statement of a PartiQL read
+//! transaction carries
 //! it wherever its key MATCHED a row, holding the map with nothing in it where its projection named
 //! no location of that row; so for that reader the member's presence IS the existence of the row.
 //!
@@ -345,7 +346,8 @@ async fn a_slot_carries_its_item_member_exactly_where_the_rule_calls_for_it() {
                 (
                     "TransactGetItems",
                     transacted(&router, elements).await,
-                    productive,
+                    // This operation carries its member whatever the get came to.
+                    true,
                 ),
                 (
                     "ExecuteTransaction",

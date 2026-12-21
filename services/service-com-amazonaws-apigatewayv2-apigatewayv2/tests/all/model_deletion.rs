@@ -99,6 +99,10 @@ async fn create_route(
     let mut request = json!({ "routeKey": route_key });
     if let Some(request_models) = request_models {
         request["requestModels"] = request_models;
+        // A route naming request models carries the expression that selects one of them
+        // (`crate::route_request_model_selection` owns that rule), exactly as a route
+        // response naming response models does.
+        request["modelSelectionExpression"] = json!("$request.body.action");
     }
     let (status, created) = call(
         emulator,

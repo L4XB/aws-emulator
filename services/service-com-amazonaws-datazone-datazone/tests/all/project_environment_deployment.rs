@@ -286,7 +286,7 @@ async fn await_settled_deployment(dz: &Emulator, domain: &str, project: &str, la
 #[tokio::test]
 async fn a_project_created_from_a_project_profile_reports_its_environment_deployment() {
     let dz = Emulator::new();
-    let domain = dz.available_domain("project-deployment").await;
+    let domain = dz.available_v2_domain("project-deployment").await;
     let blueprint = a_blueprint_id(&dz, &domain).await;
 
     // Every project is created FIRST, so the deployments the creates started run alongside
@@ -407,7 +407,7 @@ async fn a_project_created_from_a_project_profile_reports_its_environment_deploy
 #[tokio::test]
 async fn an_update_reports_the_project_deployment_the_create_started() {
     let dz = Emulator::new();
-    let domain = dz.available_domain("project-deployment-update").await;
+    let domain = dz.available_v2_domain("project-deployment-update").await;
     let blueprint = a_blueprint_id(&dz, &domain).await;
     let profile = create_profile(
         &dz,
@@ -605,7 +605,7 @@ async fn every_read_of_a_profile_backed_project_reports_its_deployment_status() 
 #[tokio::test]
 async fn two_projects_from_one_profile_each_deploy_their_own_environments() {
     let dz = Emulator::new();
-    let domain = dz.available_domain("project-deployment-sharing").await;
+    let domain = dz.available_v2_domain("project-deployment-sharing").await;
     let profile = create_profile(
         &dz,
         &domain,

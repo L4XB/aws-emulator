@@ -1,15 +1,12 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op CreateRoutingProfile
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `CreateRoutingProfile`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`CreateRoutingProfile::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Mints a routing profile inside an existing instance: a parameter the service cannot accept
+//! is a 400 refused before anything is resolved, an unknown `InstanceId` or a queue reference
+//! the instance holds no queue for is a 404, a routing profile `Name` already taken within
+//! that instance is a 409, and the stored profile's ARN is the instance's own ARN plus
+//! `/routing-profile/<RoutingProfileId>`.
 //!
 //! ## Shape of an operation
 //!
@@ -182,18 +179,143 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `CreateRoutingProfile` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(CreateRoutingProfileErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("CreateRoutingProfile"))
+        // A tag key inside the namespace AWS keeps for its own tags is not a key this
+        // request may write, and the whole request is refused for it — the crate's single
+        // tag-key check, judged from the request alone before any state is resolved.
+        crate::state::reject_reserved_tag_keys(input.tags.as_ref())?;
+        // The whole request is checked BEFORE any state is resolved: a parameter the
+        // service cannot accept is a client-input fault, so it is answered as one
+        // (`InvalidParameterException`, HTTP 400) whatever the store happens to hold.
+        // Resolving first would report a missing resource for a request that was never
+        // valid, and would mask which parameter was wrong.
+        if !crate::state::is_resource_id(&input.instance_id) {
+            return Err(invalid_parameter("InstanceId"));
+        }
+        if !crate::state::is_resource_id(&input.default_outbound_queue_id) {
+            return Err(invalid_parameter("DefaultOutboundQueueId"));
+        }
+        if referenced_queue_ids(&input).any(|queue_id| !crate::state::is_resource_id(queue_id)) {
+            return Err(invalid_parameter("QueueId"));
+        }
+        // A channel's concurrency has a valid range of its own per channel, which the model
+        // documents on the member (`crate::state::CHANNEL_CONCURRENCY_RANGES`): a value
+        // outside the range of the channel it is given for describes a channel no agent can
+        // work, so the request is refused naming the member that carried it.
+        if crate::state::concurrency_outside_channel_range(&input.media_concurrencies).is_some() {
+            return Err(invalid_parameter("MediaConcurrencies"));
+        }
+
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            CreateRoutingProfileErrorModeled::InternalServiceException(InternalServiceException {
+                message: Some("the Amazon Connect store is unavailable".to_string()),
+            })
+        })?;
+        let region = crate::state::request_region(ctx.parts());
+        let now = ::std::time::SystemTime::now();
+        let mut store = state.lock();
+
+        // Minted before the instance is borrowed, so the borrow below is the only one.
+        // Identifiers need not be contiguous: a refused create simply leaves its id unused.
+        let id = store.mint_resource_id();
+        let instance = store.instances.get_mut(&input.instance_id).ok_or_else(|| {
+            CreateRoutingProfileErrorModeled::ResourceNotFoundException(
+                crate::state::resource_not_found(),
+            )
+        })?;
+
+        // A routing profile's queues are the INSTANCE's queues: the outbound queue a contact
+        // this profile's agents place goes out on, and every queue its configurations name,
+        // have to be queues the instance really holds — one that is not is a resource this
+        // request references and the account does not hold.
+        if instance
+            .first_unknown_queue(
+                ::std::iter::once(input.default_outbound_queue_id.as_str())
+                    .chain(referenced_queue_ids(&input)),
+            )
+            .is_some()
+        {
+            return Err(CreateRoutingProfileErrorModeled::ResourceNotFoundException(
+                crate::state::resource_not_found(),
+            )
+            .into());
+        }
+
+        // A routing profile's name is unique within its instance.
+        if instance.routing_profile_id_named(&input.name).is_some() {
+            return Err(CreateRoutingProfileErrorModeled::DuplicateResourceException(
+                crate::state::duplicate_routing_profile_name(&input.name),
+            )
+            .into());
+        }
+
+        // The store is bounded: a routing profile is kept until it is deleted, so a create
+        // that would grow this instance's map past the quota is refused.
+        if instance.routing_profiles.len() >= crate::state::ROUTING_PROFILES_PER_INSTANCE_QUOTA {
+            return Err(CreateRoutingProfileErrorModeled::LimitExceededException(
+                LimitExceededException {
+                    message: Some(format!(
+                        "The maximum number of routing profiles ({}) for this instance has \
+                         been reached; delete a routing profile before creating another",
+                        crate::state::ROUTING_PROFILES_PER_INSTANCE_QUOTA
+                    )),
+                },
+            )
+            .into());
+        }
+
+        let arn = instance.routing_profile_arn(&id);
+        let record = crate::state::RoutingProfileRecord {
+            id: id.clone(),
+            arn: arn.clone(),
+            name: input.name,
+            description: input.description,
+            default_outbound_queue_id: input.default_outbound_queue_id,
+            media_concurrencies: input.media_concurrencies,
+            queue_configs: input.queue_configs.unwrap_or_default(),
+            manual_assignment_queue_configs: input
+                .manual_assignment_queue_configs
+                .unwrap_or_default(),
+            agent_availability_timer: input
+                .agent_availability_timer
+                .unwrap_or_else(|| crate::state::DEFAULT_AGENT_AVAILABILITY_TIMER.to_string()),
+            tags: crate::state::tags_in(input.tags),
+            last_modified_time: now,
+            last_modified_region: region,
+        };
+        instance.routing_profiles.insert(id.clone(), record);
+
+        Ok(CreateRoutingProfileOutput {
+            routing_profile_id: Some(id),
+            routing_profile_arn: Some(arn),
+        })
     }
+}
+
+/// Every queue identifier the request's queue configurations name, inbound and manual
+/// assignment alike, in the order the request lists them.
+///
+/// One walk of both lists, so the form check and the existence check below it judge exactly
+/// the same references.
+fn referenced_queue_ids(input: &CreateRoutingProfileInput) -> impl Iterator<Item = &str> {
+    let inbound = input
+        .queue_configs
+        .iter()
+        .flatten()
+        .map(|config| config.queue_reference.queue_id.as_str());
+    let manual = input
+        .manual_assignment_queue_configs
+        .iter()
+        .flatten()
+        .map(|config| config.queue_reference.queue_id.as_str());
+    inbound.chain(manual)
+}
+
+/// The modelled `InvalidParameterException` (HTTP 400) a parameter this operation
+/// cannot accept is refused with, naming the member
+/// ([`crate::state::invalid_parameter`]).
+fn invalid_parameter(member: &str) -> CreateRoutingProfileError {
+    CreateRoutingProfileErrorModeled::InvalidParameterException(crate::state::invalid_parameter(
+        member,
+    ))
+    .into()
 }

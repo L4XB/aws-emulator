@@ -459,9 +459,11 @@ pub const NO_TARGET_RESOURCE_TYPE: &str = "None";
 pub const FIS_ACTION_CATALOG: &[FisActionSpec] = &[
     FisActionSpec {
         id: "aws:arc:start-zonal-autoshift",
-        // Application Recovery Controller shifts traffic away from an Availability Zone for
-        // the resources registered with it as managed resources, which are load balancers.
-        resource_type: "AWS::ElasticLoadBalancingV2::LoadBalancer",
+        // The action starts a zonal autoshift, which Application Recovery Controller runs on
+        // the resources REGISTERED WITH IT for zonal shift: the target is that registration —
+        // the ARC zonal-shift managed resource — rather than whichever resource kind happens
+        // to stand behind one.
+        resource_type: "AWS::ARC::ZonalShiftManagedResource",
     },
     FisActionSpec {
         id: "aws:az:power-interruption",

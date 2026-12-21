@@ -200,7 +200,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // for a rule group association after you create it", not the values it
         // may take (`crate::state::association_priority_fault`).
         if let Some(priority) = input.priority {
-            if let Some(refusal) = crate::state::association_priority_fault(priority) {
+            if let Some(refusal) = crate::state::association_priority_fault(priority, &trace_root) {
                 return Err(
                     UpdateFirewallRuleGroupAssociationErrorModeled::ValidationException(refusal)
                         .into(),

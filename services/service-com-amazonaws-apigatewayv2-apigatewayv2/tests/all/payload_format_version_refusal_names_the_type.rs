@@ -19,7 +19,10 @@
 //! the patch never mentioned.
 //!
 //! The tables below span what the rule generalises over: which integration type the api holds
-//! (every non-Lambda-proxy type both protocols admit), which version was asked for, and which
+//! (every non-Lambda-proxy type both protocols admit), the api's `ProtocolType` — the two
+//! versions shape the HTTP api's integration event, so an api of another protocol knows only
+//! 1.0 and refuses the later one as the unknown value it is there — which version was asked
+//! for, and which
 //! writer the request reached. The recorded request that filed the issue — an `HTTP_PROXY`
 //! integration at 2.0 on a create — is ONE row.
 //!
@@ -50,12 +53,17 @@ const KNOWN_VERSIONS: [&str; 2] = ["1.0", "2.0"];
 
 /// AWS's sentence for a version the integration's type does not support, built the way the
 /// service builds it: the fixed text, the value the request sent and — where the value names a
-/// version the service knows — the type that refused it.
+/// version the service knows for the api's protocol — the type that refused it.
 ///
 /// Two sentences, because the request can have got two different things wrong: a KNOWN version
-/// on a type with no behaviour for it, and a value that names no version at all.
-fn unsupported(version: &str, integration_type: &str) -> String {
-    match KNOWN_VERSIONS.contains(&version) {
+/// on a type with no behaviour for it, and a value that names no version at all. The two
+/// versions the member documents shape the HTTP api's integration event ("Required for HTTP
+/// APIs"), so on an api of any other protocol only 1.0 is a version at all and anything else is
+/// the unknown value.
+fn unsupported(protocol_type: &str, version: &str, integration_type: &str) -> String {
+    let known = KNOWN_VERSIONS.contains(&version)
+        && (protocol_type == "HTTP" || version == ONLY_SUPPORTED);
+    match known {
         true => format!(
             "PayloadFormatVersion {version} is not supported for integration of type \
              {integration_type}"
@@ -160,7 +168,7 @@ async fn a_create_is_refused_with_the_version_sent_and_the_type_that_rejects_it(
                 Some(request),
             )
             .await;
-            let expected = unsupported(version, kind.integration_type);
+            let expected = unsupported(kind.protocol_type, version, kind.integration_type);
             assert_eq!(
                 status, BAD_REQUEST_STATUS,
                 "case {case:?}: expected {BAD_REQUEST_STATUS}, got {status} {body}"
@@ -237,7 +245,7 @@ async fn an_update_is_refused_naming_the_type_the_stored_integration_has() {
                 Some(json!({ "payloadFormatVersion": version })),
             )
             .await;
-            let expected = unsupported(version, kind.integration_type);
+            let expected = unsupported(kind.protocol_type, version, kind.integration_type);
             assert_eq!(
                 status, BAD_REQUEST_STATUS,
                 "case {case:?}: expected {BAD_REQUEST_STATUS}, got {status} {body}"
@@ -312,7 +320,7 @@ async fn a_lambda_proxy_integration_takes_both_its_versions_and_no_other() {
                          "payloadFormatVersion": version })),
         )
         .await;
-        let expected = unsupported(version, "AWS_PROXY");
+        let expected = unsupported("HTTP", version, "AWS_PROXY");
         assert_eq!(
             status, BAD_REQUEST_STATUS,
             "case {case:?}: expected {BAD_REQUEST_STATUS}, got {status} {body}"

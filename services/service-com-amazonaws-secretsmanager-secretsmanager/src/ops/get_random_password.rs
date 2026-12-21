@@ -7,7 +7,8 @@
 //! second call with the same request answers a different password. The space widens that
 //! selection when the request asks for it, but is no character type of its own. A request
 //! that leaves no character to draw from, or that cannot satisfy the types it requires, is
-//! refused.
+//! refused — as `InvalidRequestException` where no character type was selected at all, and
+//! as `InvalidParameterException` where a selected type was emptied by `ExcludeCharacters`.
 //!
 //! This is the ONLY file to touch for this operation.
 //!
@@ -196,8 +197,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The characters each INCLUDED character type still contributes once the ones
         // the request named are removed, one entry per included type.
-        let pools: Vec<Vec<char>> = included_types(&input)
-            .into_iter()
+        let types = included_types(&input);
+        let pools: Vec<Vec<char>> = types
+            .iter()
             .map(|characters| available_characters(characters, excluded))
             .collect();
 
@@ -205,13 +207,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // it only widens this selection, so it is added below rather than counted here.
         let from_types: Vec<char> = pools.iter().flatten().copied().collect();
 
-        // Nothing at all is left to select a password from — every character type
-        // switched off, or every character of the types left on excluded by name. The
-        // request asks for a password out of the empty set however its other parameters
-        // read, so this is settled before any one parameter is judged. It is the value
-        // of the parameters that is wrong and no state of any resource: this operation
-        // names no secret, so it never answers the resource-state class at all.
+        // Nothing at all is left to select a password from. WHICH parameter emptied the
+        // selection decides the refusal: a request that switched every character type off
+        // selected nothing to draw from in the first place, so it is the request as a whole
+        // that cannot be served; a request that left a type on and then named every one of
+        // its characters in `ExcludeCharacters` carries a parameter VALUE this operation
+        // cannot serve. Settled before any one parameter is judged, because the password is
+        // asked for out of the empty set however the rest of the request reads.
         if from_types.is_empty() {
+            if types.is_empty() {
+                return Err(invalid_request(ALL_CHARACTERS_EXCLUDED_MESSAGE));
+            }
             return Err(invalid_parameter(EXCLUDED_DESIRED_TYPE_MESSAGE));
         }
 
@@ -311,6 +317,12 @@ const MAX_PASSWORD_LENGTH: i64 = 4096;
 /// requires, or every type at once, so that there is nothing left to select from.
 pub const EXCLUDED_DESIRED_TYPE_MESSAGE: &str =
     "All characters of the desired type have been excluded.";
+
+/// What `InvalidRequestException` says about a request that selected NO character type at
+/// all — every `Exclude…` switch on — so there was never a type for the password to be
+/// drawn from. Fixed text for this error class: it interpolates no member, value or limit.
+pub const ALL_CHARACTERS_EXCLUDED_MESSAGE: &str =
+    "All characters have been excluded from selection.";
 
 /// What `InvalidParameterException` says about a password too short to carry one
 /// character of every type it requires.
@@ -421,6 +433,16 @@ fn shuffle(random: &SystemRandom, characters: &mut [char]) -> Option<()> {
 /// combination of parameters this operation cannot serve.
 fn invalid_parameter(message: &str) -> GetRandomPasswordError {
     GetRandomPasswordErrorModeled::InvalidParameterException(InvalidParameterException {
+        message: Some(message.to_string()),
+    })
+    .into()
+}
+
+/// `InvalidRequestException` for a request that asks for a password out of no character
+/// type at all: no single parameter value is wrong — each `Exclude…` switch is a legal
+/// boolean — so it is the request that cannot be served.
+fn invalid_request(message: &str) -> GetRandomPasswordError {
+    GetRandomPasswordErrorModeled::InvalidRequestException(InvalidRequestException {
         message: Some(message.to_string()),
     })
     .into()

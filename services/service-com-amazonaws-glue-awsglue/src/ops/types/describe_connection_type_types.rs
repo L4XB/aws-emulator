@@ -58,8 +58,9 @@ pub struct DescribeConnectionTypeOutput {
 /// overlay model (`smithy-model/local-additions.json`, see
 /// `smithy-model/LOCAL-ADDITIONS.md`): the snapshot's own nine members, plus the primary
 /// property type, the human label, the value's data type, the phase it is supplied at, the
-/// validation list, the condition that makes it required and the type discriminator the
-/// catalog writes beside them.
+/// position it is presented at, the page its value is documented on, the validation list,
+/// the condition that makes it required and the type discriminator the catalog writes beside
+/// them.
 #[smithy_macros::smithy(
     shape = "com.amazonaws.glue#Property",
     model = "smithy-model/local-additions.json"
@@ -90,6 +91,13 @@ pub struct Property {
     /// The phase of a connection's life the value is supplied at, reported for the
     /// properties the connection itself carries.
     pub phase: Option<String>,
+    /// The position this property is presented at within the map it is published in, as the
+    /// connector's own catalog records it: the first property a client collects is `1`.
+    /// Reported only where that catalog records a position for the property.
+    pub order: Option<i32>,
+    /// Where the documentation of this property's value is published, as the connector's own
+    /// catalog records it. Reported only where that catalog documents the property.
+    pub documentation_url: Option<String>,
     /// The validations the catalog declares for this property's value beyond its type and
     /// its allowed values — the empty list for a property constrained by nothing else.
     pub validations: Option<Vec<Validation>>,

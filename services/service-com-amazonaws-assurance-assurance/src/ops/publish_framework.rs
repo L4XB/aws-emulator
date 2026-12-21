@@ -5,9 +5,10 @@
 //! `ACTIVE` status a published framework settles in, so every later read of that record —
 //! `GetFramework` above all — reports it as released. The transition is the publish's own
 //! work, so the record this call answers with is the one it just wrote, and repeating the
-//! publish reports that same record rather than changing it again. An environment no create
-//! minted and a name-and-version pair that environment does not hold are each the modelled
-//! `ResourceNotFoundException`. This is the ONLY file to touch for this operation.
+//! publish reports that same record rather than changing it again. A version holding no
+//! controls has nothing to publish and is the modelled `ValidationException`. An environment no
+//! create minted and a name-and-version pair that environment does not hold are each the
+//! modelled `ResourceNotFoundException`. This is the ONLY file to touch for this operation.
 //!
 //! ## Shape of an operation
 //!
@@ -174,15 +175,34 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })?;
 
         // The pair (name, version) is a framework's identity, so one version of a name is
-        // published and another is left as it was.
-        let framework = &mut environment
+        // published and another is left as it was — and the refusal for a pair the environment
+        // does not hold names both members the request addressed it by.
+        let stored = environment
             .framework_mut(&input.framework, &input.framework_version)
             .ok_or_else(|| {
                 PublishFrameworkErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
-                    message: crate::state::framework_not_found_message(&input.framework),
+                    message: crate::state::framework_version_not_found_message(
+                        &input.framework,
+                        &input.framework_version,
+                    ),
                 })
-            })?
-            .framework;
+            })?;
+
+        // What a published framework states is that there is something to assess against, so a
+        // version holding no controls has nothing to publish and the request is refused before
+        // any status moves. Judged from the control tree bound to the addressed version, so a
+        // sibling version's controls are not what makes this one publishable.
+        if stored.holds_no_controls() {
+            return Err(PublishFrameworkErrorModeled::ValidationException(ValidationException {
+                message: crate::state::empty_framework_message(
+                    &input.framework,
+                    &input.framework_version,
+                ),
+            })
+            .into());
+        }
+
+        let framework = &mut stored.framework;
 
         // What this call states is that the framework is released, so it writes that status
         // and the instant it wrote it. A framework ALREADY carrying that status is left

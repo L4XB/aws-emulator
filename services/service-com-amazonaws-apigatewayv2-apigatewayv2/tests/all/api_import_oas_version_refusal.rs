@@ -3,9 +3,11 @@
 //! End-to-end HTTP tests for how `ImportApi` and `ReimportApi` refuse a `Body` they cannot
 //! build an importer from: one whose OpenAPI (OAS) version cannot be determined.
 //!
-//! The rule: an OpenAPI document declares its own version — `openapi` from OAS 3.0 on,
-//! `swagger` before it — so a `Body` that carries no readable version (it is not a document
-//! at all, it is a scalar or a list, or it is an object declaring neither key) is refused
+//! The rule: `ImportApi` builds an importer for the OpenAPI 3 definition an HTTP api is
+//! described by, and such a document declares its version in `openapi` — so a `Body` that
+//! carries no readable version there (it is not a document
+//! at all, it is a scalar or a list, it is an object declaring no `openapi` member, or it
+//! declares the `swagger` member an OAS 2 document declares instead) is refused
 //! with `BadRequestException` 400 carrying API Gateway's one sentence for that class,
 //! `Unable to build importer with provided input. Unable to determine OAS version`, and
 //! persists nothing. A versionless body is refused the same way whichever of the two
@@ -14,7 +16,8 @@
 //! The rows span the forms a body with no determinable version arrives in: text that is no
 //! document, an empty body, a JSON scalar, a JSON list (including one whose single item
 //! declares the version), an object declaring neither key, an object declaring a
-//! LOOK-ALIKE key, and the YAML spelling of a document this reader does not read. The row
+//! LOOK-ALIKE key, a Swagger 2.0 document (whose version key is the one this importer does
+//! not read), and the YAML spelling of a document this reader does not read. The row
 //! that files this behaviour — a reimport of a body that is not a document — is ONE of
 //! them.
 
@@ -48,6 +51,23 @@ fn versionless_bodies() -> Vec<(&'static str, String)> {
         (
             "an object declaring a look-alike version key",
             json!({ "oas": "3.0.1", "info": { "title": "look-alike" }, "paths": {} }).to_string(),
+        ),
+        (
+            // The recorded Swagger 2.0 row: an HTTP api is described by an OpenAPI 3
+            // definition, so the version key an OAS 2 document declares is not one this
+            // importer reads, and the document's version cannot be determined.
+            "a Swagger 2.0 document, whose version key this importer does not read",
+            json!({ "swagger": "2.0", "info": { "title": "oas2-api" }, "paths": {} }).to_string(),
+        ),
+        (
+            "a Swagger 2.0 document declaring a base path and an operation",
+            json!({
+                "swagger": "2.0",
+                "info": { "title": "oas2-paths", "version": "0.9" },
+                "basePath": "/dev",
+                "paths": { "/items": { "get": {} } }
+            })
+            .to_string(),
         ),
         (
             "the YAML spelling of a document",
@@ -139,19 +159,19 @@ async fn a_body_with_no_determinable_oas_version_is_refused_with_aws_sentence() 
 }
 
 #[tokio::test]
-async fn a_body_declaring_either_version_key_is_read() {
+async fn a_body_declaring_the_oas_3_version_key_is_read() {
     let router = emulator();
 
-    // The two keys an OpenAPI document declares its version with are both read: the
-    // refusal above is about a body that declares NEITHER, not about one spelling.
+    // The version key an OpenAPI 3 document declares is read, whichever 3.x version it names:
+    // the refusal above is about a body that declares none, not about one spelling of it.
     let cases: Vec<(&str, Value)> = vec![
         (
-            "openapi, as OAS 3 declares it",
+            "openapi 3.0.1, as OAS 3 declares it",
             json!({ "openapi": "3.0.1", "info": { "title": "oas3-api" }, "paths": {} }),
         ),
         (
-            "swagger, as OAS 2 declares it",
-            json!({ "swagger": "2.0", "info": { "title": "oas2-api" }, "paths": {} }),
+            "openapi 3.1.0",
+            json!({ "openapi": "3.1.0", "info": { "title": "oas31-api" }, "paths": {} }),
         ),
     ];
 

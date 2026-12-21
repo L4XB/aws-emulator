@@ -32,13 +32,13 @@
 //! inventory is ONE resource of the organization ([`super::inventory_scope`]), served to one
 //! management scope, and a client reading a refusal of any of them matches the same clause.
 
-use smithy_server_runtime::{
-    BoxFuture, ErasedOperation, OperationContext, OperationRoutingTable, Service,
-};
+use service_common::audited_operation::AuditedTable;
+use smithy_server_runtime::{BoxFuture, ErasedOperation, OperationContext, Service};
 use std::sync::Arc;
 
 use aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse};
 
+use super::management_events::{call_kind, AcmAudit};
 use super::StatedBy;
 
 /// How an inventory operation of this model is named: every operation of that surface carries
@@ -59,21 +59,19 @@ pub(super) fn serving_layer() -> StatedBy {
     }
 }
 
-/// Wire one `crate::ops::<module>::<Operation>` per line into `table`, each served so a
-/// request it refuses is worded by the inventory surface's layer, keyed by its operation
-/// shape name — the routing key `ServerProtocol::routing_key` resolves and the generated
-/// table is keyed by.
+/// Wire one `crate::ops::<module>::<Operation>` per line into `table`, each served AUDITED and
+/// so that a request it refuses is worded by the inventory surface's layer, keyed by its
+/// operation shape name — the routing key `ServerProtocol::routing_key` resolves and the
+/// generated table is keyed by.
 macro_rules! inventory_operations {
     ($table:expr, $engine:expr, $($module:ident :: $operation:ident),+ $(,)?) => {
         $(
-            $table.add_operation(
-                stringify!($operation),
-                StatedInventory::serving(
-                    stringify!($operation),
-                    ::std::boxed::Box::new(
-                        crate::ops::$module::$operation::new(::std::sync::Arc::clone($engine)),
-                    ),
-                ),
+            $table.serve_behind(
+                crate::ops::$module::$operation::new(::std::sync::Arc::clone($engine)),
+                call_kind(stringify!($operation)),
+                |audited, _pre_dispatch| {
+                    StatedInventory::serving(stringify!($operation), ::std::boxed::Box::new(audited))
+                },
             );
         )+
     };
@@ -85,7 +83,7 @@ macro_rules! inventory_operations {
 /// Built from the SAME shared engine the generated entry threads into its own copy of these
 /// operations, so a wrapped operation reads and writes the one store.
 pub(super) fn add_inventory_operations<Eng: Send + Sync + 'static>(
-    table: &mut OperationRoutingTable,
+    table: &mut AuditedTable<AcmAudit<Eng>>,
     engine: &Arc<Eng>,
 ) {
     inventory_operations!(
@@ -116,8 +114,8 @@ struct StatedInventory {
 
 impl StatedInventory {
     /// Serve `operation`, named `name`, with that name in scope while it runs.
-    fn serving(name: &'static str, operation: Box<dyn ErasedOperation>) -> Box<dyn ErasedOperation> {
-        Box::new(Self { operation, name })
+    fn serving(name: &'static str, operation: Box<dyn ErasedOperation>) -> Self {
+        Self { operation, name }
     }
 }
 
@@ -175,6 +173,18 @@ mod tests {
         serde_json::from_str(&text).expect("the model that generated this crate is JSON")
     }
 
+    /// A table holding nothing but this surface's operations, built over its own engine: what
+    /// the membership rules below are read off.
+    fn inventory_table() -> ::smithy_server_runtime::OperationRoutingTable {
+        let engine = Arc::new(::engine::InMemoryEngine::new());
+        let mut table = AuditedTable::new(
+            Arc::new(AcmAudit::new(Arc::clone(&engine))),
+            crate::service::management_events::JSON_ENVELOPE,
+        );
+        add_inventory_operations(&mut table, &engine);
+        table.finish()
+    }
+
     /// RULE applied to the whole surface: every operation the model declares on the
     /// organization's Certificate inventory is served behind the layer that words that
     /// surface's refusals, under the same key the generated routing table is keyed by.
@@ -192,8 +202,7 @@ mod tests {
             !operations.is_empty(),
             "case setup: the model must declare inventory operations, got none"
         );
-        let mut table = OperationRoutingTable::new();
-        add_inventory_operations(&mut table, &Arc::new(::engine::InMemoryEngine::new()));
+        let table = inventory_table();
         for operation in operations {
             assert!(
                 table.get(&operation).is_some(),
@@ -210,8 +219,7 @@ mod tests {
     /// belonging to the surface fails here rather than taking the wrong clause.
     #[test]
     fn the_inventory_word_names_that_surface_alone() {
-        let mut table = OperationRoutingTable::new();
-        add_inventory_operations(&mut table, &Arc::new(::engine::InMemoryEngine::new()));
+        let table = inventory_table();
         for operation in modelled_operations(&model()) {
             assert_eq!(
                 operation.contains(INVENTORY),

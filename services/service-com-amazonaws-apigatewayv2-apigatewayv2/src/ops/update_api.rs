@@ -346,11 +346,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // Quick create's members patch the resources quick create minted: "The value
         // provided updates the integration URI and integration type"
-        // (`UpdateApi$Target`), "this value replaces the route key of the quick create
-        // route" (`UpdateApi$RouteKey`) and "this value replaces the credentials
+        // (`UpdateApi$Target`) and "this value replaces the credentials
         // associated with the quick create integration" (`UpdateApi$CredentialsArn`).
         // Those resources are the API-Gateway-managed ones, so an api created without
         // quick create has none of them to replace.
+        //
+        // `RouteKey` is documented the same way ("this value replaces the route key of the
+        // quick create route"), but the service does not serve that change: the route quick
+        // create minted keeps its key, and a patch naming the member is refused
+        // ([`QUICK_CREATE_ROUTE_KEY_CANNOT_BE_MODIFIED`]).
         //
         // And quick create itself runs for an HTTP api alone — each of the three members is
         // documented "Supported only for HTTP APIs" — so on an api of another protocol they
@@ -401,26 +405,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // with the type and the fully qualified URI it already carries, rather
                 // than being refused the way the create that had to BUILD one is.
                 if crate::state::target_selects_a_proxy(&target) {
-                    let is_function_arn = crate::state::target_names_a_function(&target);
-                    integration.integration_type = if is_function_arn {
-                        crate::state::AWS_PROXY_INTEGRATION_TYPE
-                    } else {
-                        crate::state::HTTP_PROXY_INTEGRATION_TYPE
-                    }
-                    .to_string();
+                    // The integration a target of this form builds, resolved where both
+                    // writers of the quick-create integration read it from
+                    // (`crate::state::quick_create_integration_shape`): the type the target
+                    // selects, the method that type calls its backend with — a Lambda proxy
+                    // is invoked through Lambda's own Invoke action, which is served for one
+                    // method only — and the payload format that type supports. All three
+                    // move together, so a patched integration is shaped exactly as a create
+                    // against the same target would have shaped it.
+                    let shape = crate::state::quick_create_integration_shape(&target);
+                    integration.integration_type = shape.integration_type.to_string();
                     integration.integration_uri = Some(target);
-                    // The payload format the new type supports: "Supported values for
-                    // Lambda proxy integrations are 1.0 and 2.0. For all other
-                    // integrations, 1.0 is the only supported value"
-                    // (`Integration$PayloadFormatVersion`).
-                    integration.payload_format_version = Some(
-                        if is_function_arn {
-                            crate::state::LAMBDA_PROXY_PAYLOAD_FORMAT_VERSION
-                        } else {
-                            crate::state::ONLY_PAYLOAD_FORMAT_VERSION
-                        }
-                        .to_string(),
-                    );
+                    integration.integration_method = Some(shape.integration_method.to_string());
+                    integration.payload_format_version =
+                        Some(shape.payload_format_version.to_string());
                 }
             }
             if let Some(credentials_arn) = input.credentials_arn {
@@ -431,54 +429,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
-        if let Some(route_key) = input.route_key.filter(|_| quick_create_patches_resources) {
-            let Some(route_id) = quick_create_route else {
+        if input.route_key.is_some() && quick_create_patches_resources {
+            if quick_create_route.is_none() {
                 return Err(bad_request(
                     "RouteKey is part of quick create, and this API has no quick create \
                      route to update.",
                 ));
-            };
-            // The patched key is held to the grammar the api's protocol routes on, and
-            // stored in the form that grammar matches, exactly as a route's own writers hold
-            // theirs (`crate::state::route_key`).
-            if let Err(message) =
-                crate::state::validate_route_key(&updated.protocol_type, &route_key)
-            {
-                return Err(bad_request(&message));
             }
-            let route_key = crate::state::normalized_route_key(&updated.protocol_type, &route_key);
-            // A route key identifies the route within its api, so the quick-create route
-            // cannot be moved onto a key another route of the same api already holds.
-            if updated
-                .routes
-                .iter()
-                .any(|(id, route)| id != &route_id && route.route_key == route_key)
-            {
-                return Err(UpdateApiErrorModeled::ConflictException(ConflictException {
-                    message: Some(
-                        crate::state::duplicate_identity::route_key_in_use_message(&route_key),
-                    ),
-                })
-                .into());
-            }
-            if let Err(message) = crate::state::validate_route_key_variables(
-                &route_key,
-                updated
-                    .routes
-                    .iter()
-                    .filter(|(id, _)| *id != &route_id)
-                    .map(|(_, route)| route.route_key.as_str()),
-            ) {
-                return Err(UpdateApiErrorModeled::ConflictException(ConflictException {
-                    message: Some(message),
-                })
-                .into());
-            }
-            updated
-                .routes
-                .get_mut(&route_id)
-                .expect("the route just found is in the api")
-                .route_key = route_key;
+            // The route quick create minted is the api's own catch-all, and API Gateway does
+            // not let a caller re-key it: the route the service manages keeps the key it was
+            // created under for as long as the api holds it, so a patch naming a route key is
+            // refused and the synthesized route is left exactly as it was
+            // ([`QUICK_CREATE_ROUTE_KEY_CANNOT_BE_MODIFIED`]). The member names a change this
+            // api does not serve, whatever value it carries, and the refusal is answered
+            // before anything is written, so a patch carrying it applies none of its other
+            // members either.
+            return Err(bad_request(QUICK_CREATE_ROUTE_KEY_CANNOT_BE_MODIFIED));
         }
 
         // Read the response back out of the STORE, so what the caller gets is what a
@@ -528,6 +494,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// different remedies: one value is unusable, the other is unaskable.
 const QUICK_CREATE_TARGET_CANNOT_BE_REMOVED: &str =
     "This API was created via quick create. The target cannot be removed.";
+
+/// The sentence this service refuses a patch that names a `RouteKey` for an api whose route
+/// quick create minted with.
+///
+/// Fixed text in full: it names neither the key the request sent nor the one the route holds,
+/// because the member asks for a change this api does not serve at all — the route API Gateway
+/// manages keeps the key it was created under, whatever value a patch carries. The route's own
+/// writers (`UpdateRoute`) are what change a route's key; this member changes none.
+const QUICK_CREATE_ROUTE_KEY_CANNOT_BE_MODIFIED: &str =
+    "The RouteKey cannot be modified for an API created via quick create";
 
 /// This operation's refusal of a request it models no more specific error for: the
 /// modelled `BadRequestException` ("The request is not valid, for example, the input is

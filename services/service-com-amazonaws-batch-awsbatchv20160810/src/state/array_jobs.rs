@@ -148,11 +148,30 @@ pub const MIN_ARRAY_SIZE: i32 = 2;
 /// `ArrayProperties$size` must be at most this ("between 2 and 10,000", as above).
 pub const MAX_ARRAY_SIZE: i32 = 10_000;
 
-/// The detail a submit whose `arrayProperties.size` is outside the documented range is
-/// refused with: the documented bound, stated as the frontend validation that rejects it
-/// states a refused argument.
-pub fn array_size_refusal() -> String {
-    format!("Array size must be between {MIN_ARRAY_SIZE} and {MAX_ARRAY_SIZE}.")
+/// The detail a submit whose `arrayProperties.size` is BELOW the documented minimum is
+/// refused with.
+///
+/// AWS Batch words the two ends of the range in two sentences — recorded behaviour, one per
+/// bound — so a caller can tell which end it broke; each states the bound it names and no
+/// value of the request, and neither closes with a period.
+pub fn array_size_below_minimum_refusal() -> String {
+    format!("Array Job size must be greater than {}", MIN_ARRAY_SIZE - 1)
+}
+
+/// The detail a submit whose `arrayProperties.size` is ABOVE the documented maximum is
+/// refused with; see [`array_size_below_minimum_refusal`] for why there are two.
+pub fn array_size_above_maximum_refusal() -> String {
+    format!("Array Job size cannot be greater than {MAX_ARRAY_SIZE}")
+}
+
+/// The detail a submit whose `arrayProperties.size` is `size` is refused with: the sentence
+/// for the bound that size broke ([`array_size_below_minimum_refusal`],
+/// [`array_size_above_maximum_refusal`]), and `None` for a size inside the documented range.
+pub fn array_size_refusal(size: i32) -> Option<String> {
+    if size < MIN_ARRAY_SIZE {
+        return Some(array_size_below_minimum_refusal());
+    }
+    (size > MAX_ARRAY_SIZE).then(array_size_above_maximum_refusal)
 }
 
 impl ComAmazonawsBatchAwsbatchv20160810State {

@@ -162,22 +162,6 @@ impl<Eng> CreateRecipeJob<Eng> {
     }
 }
 
-/// Whether this create selects NOWHERE to write: each of the three modelled output lists
-/// is absent or carries no entry.
-///
-/// An empty list selects no output exactly as an absent one does (and the modelled lists
-/// are `len 1..`), so the two are refused alike rather than one of them being stored as a
-/// job whose run has nothing to write.
-fn selects_no_output(input: &CreateRecipeJobInput) -> bool {
-    [
-        input.outputs.as_ref().map(Vec::len),
-        input.data_catalog_outputs.as_ref().map(Vec::len),
-        input.database_outputs.as_ref().map(Vec::len),
-    ]
-    .iter()
-    .all(|selected| selected.unwrap_or(0) == 0)
-}
-
 impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_runtime::Operation
     for CreateRecipeJob<Eng>
 {    type Input = CreateRecipeJobInput;
@@ -210,7 +194,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // A job WRITES what its run transforms, so a create that selects no output at
         // all is refused: every modelled output list is absent or empty, and a job with
         // nowhere to write is one no run could produce anything for.
-        if selects_no_output(&input) {
+        if crate::state::selects_no_output(
+            input.outputs.as_deref(),
+            input.data_catalog_outputs.as_deref(),
+            input.database_outputs.as_deref(),
+        ) {
             return Err(CreateRecipeJobErrorModeled::ValidationException(ValidationException {
                 message: Some(crate::state::NO_OUTPUTS_SELECTED_MESSAGE.to_string()),
             })

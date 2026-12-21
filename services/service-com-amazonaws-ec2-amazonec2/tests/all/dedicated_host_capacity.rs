@@ -8,7 +8,8 @@
 //! and the capacity that server has left once the instances on it are taken off it.** "The
 //! hardware specifications of the Dedicated Host" (`Host$HostProperties`) are the cores
 //! (`$Cores`), the processor sockets (`$Sockets`) and the vCPUs (`$TotalVCpus`) of the machine
-//! the host's instance family runs on — the machine the family's widest instance size fills —
+//! the host's instance family runs on — the machine the widest instance size the host RUNS
+//! fills, a size the catalog does not offer on a Dedicated Host being on hardware of its own —
 //! and "all listed instances consume capacity on your Dedicated Host" (`DescribeHosts`), so
 //! "the number of vCPUs available for launching instances onto the Dedicated Host"
 //! (`AvailableCapacity$AvailableVCpus`) is the server's vCPUs less the vCPUs of the instances
@@ -276,6 +277,159 @@ async fn a_host_reports_the_hardware_of_its_family_s_server() {
                 "case {case:?}: expected the default host maintenance, got {report:?}"
             );
         }
+    }
+}
+
+/// The hardware AWS publishes for the physical server a Dedicated Host of a family IS, for the
+/// families whose WIDEST instance size is not one a Dedicated Host runs: the machine the widest
+/// HOST-OFFERED size of the family fills, beside that size's name.
+///
+/// Source: the published figures of that size in "Amazon EC2 Instance Types" — `c5.18xlarge` 72
+/// vCPUs on 36 cores and `m4.10xlarge` 40 on 20, each on a two-socket x86 server — against the
+/// family's widest size, which the instance-type catalog publishes as NOT offered on a Dedicated
+/// Host (`InstanceTypeInfo$DedicatedHostsSupported`: `c5.24xlarge` and `c5.metal`,
+/// `m4.16xlarge`) because it holds a whole machine of its own. A host of such a family cannot
+/// run that size at all, so the server it reports is the one its largest host-offered size
+/// fills; `m5`, whose widest size IS offered on a host, is the control row.
+const PUBLISHED_HOST_SERVER_OF_A_PARTLY_OFFERED_FAMILY: [(&str, &str, i32, i32, i32); 3] = [
+    ("c5", "c5.18xlarge", 2, 36, 72),
+    ("m4", "m4.10xlarge", 2, 20, 40),
+    ("m5", "m5.metal", 2, 48, 96),
+];
+
+/// RULE: a Dedicated Host is the machine the widest instance size it RUNS fills — a size the
+/// catalog does not offer on a Dedicated Host is on hardware of its own and is no part of the
+/// host's server, so it neither raises the host's cores and vCPUs nor appears among the sizes
+/// its capacity is reported per.
+#[tokio::test]
+async fn a_host_is_the_machine_the_widest_size_it_runs_fills() {
+    for (family, widest_offered, sockets, cores, total_vcpus) in
+        PUBLISHED_HOST_SERVER_OF_A_PARTLY_OFFERED_FAMILY
+    {
+        // Both configurations of such a host: the whole family, and the one size that fills it.
+        for configured_type in [None, Some(widest_offered)] {
+            let case = format!(
+                "a {family} host allocated by {}",
+                configured_type.map_or_else(|| "family".to_string(), |one| format!("type {one}"))
+            );
+            let case = case.as_str();
+            let (router, _engine) = super::ec2_query::emulator();
+            let host_id = allocate(case, &router, family, configured_type).await;
+            let report = reported(case, &router, &host_id).await;
+            assert_eq!(
+                (report.sockets, report.cores, report.total_vcpus),
+                (Some(sockets), Some(cores), Some(total_vcpus)),
+                "case {case:?}: expected the server {widest_offered} fills — {sockets} \
+                 socket(s), {cores} cores and {total_vcpus} vCPUs — got {report:?}"
+            );
+            // The size that fills the machine fits on it exactly once, and every size the host
+            // reports capacity for fits on it at all: a row for a size the server cannot hold
+            // would be capacity the host does not have.
+            for (instance_type, available, total) in &report.instance_capacity {
+                assert!(
+                    *total >= 1 && available == total,
+                    "case {case:?}: {instance_type} must fit on an idle host at least once, \
+                     got {report:?}"
+                );
+            }
+            let filled = report
+                .instance_capacity
+                .iter()
+                .find(|(instance_type, _available, _total)| instance_type == widest_offered);
+            assert_eq!(
+                filled.map(|(_instance_type, _available, total)| *total),
+                Some(1),
+                "case {case:?}: {widest_offered} fills the whole machine, so exactly one fits, \
+                 got {report:?}"
+            );
+        }
+    }
+}
+
+/// The on/off settings a Dedicated Host carries for its maintenance, as the request names them
+/// and as the host reports them: the `HostMaintenance` the allocation asked for (or none), the
+/// `hostMaintenance` the host reports, and the `rebootMigration` that setting implies.
+///
+/// Host maintenance is carried out by rebooting the host's instances onto another host, so the
+/// two words move together; a request that names neither gets `off`, the word a recorded
+/// describe of a host allocated without the member carries — pinned here rather than read off
+/// the code under test, which [`DEFAULT_HOST_MAINTENANCE`] is held to below.
+const HOST_MAINTENANCE_ROWS: [(&str, Option<&str>, &str); 3] = [
+    ("the request named no maintenance", None, "off"),
+    ("the request asked for maintenance", Some("on"), "on"),
+    ("the request switched maintenance off", Some("off"), "off"),
+];
+
+/// RULE: a Dedicated Host reports the maintenance setting its allocation asked for — `off` when
+/// it asked for none — and the mechanism EC2 would maintain it by follows that setting, so
+/// `rebootMigration` reads the same word as `hostMaintenance`, whether the setting came from the
+/// allocation or from a later `ModifyHosts`.
+#[tokio::test]
+async fn a_host_reports_its_maintenance_setting_and_the_mechanism_it_implies() {
+    assert_eq!(
+        DEFAULT_HOST_MAINTENANCE, "off",
+        "an allocation that names no maintenance gets `off`"
+    );
+    for (case, requested, expected) in HOST_MAINTENANCE_ROWS {
+        let (router, _engine) = super::ec2_query::emulator();
+        let mut params = vec![
+            param("AvailabilityZone", &zone_name()),
+            param("Quantity", "1"),
+            param("InstanceType", "c5.large"),
+        ];
+        if let Some(requested) = requested {
+            params.push(param("HostMaintenance", requested));
+        }
+        let body = ok(case, &router, "AllocateHosts", &params).await;
+        let allocated = element(&body, "hostIdSet")
+            .map(|set| elements(&set, "item"))
+            .unwrap_or_default();
+        let host_id = allocated
+            .first()
+            .unwrap_or_else(|| panic!("case {case:?}: expected one allocated host, got {body}"))
+            .clone();
+
+        // As allocated, then after a modification that switches maintenance on: both words
+        // follow the setting the host carries at that instant.
+        let settings = |body: &str| {
+            (
+                element(body, "hostMaintenance"),
+                element(body, "rebootMigration"),
+            )
+        };
+        let body = ok(
+            case,
+            &router,
+            "DescribeHosts",
+            &indexed("HostId", &[&host_id]),
+        )
+        .await;
+        assert_eq!(
+            settings(&body),
+            (Some(expected.to_string()), Some(expected.to_string())),
+            "case {case:?}: expected hostMaintenance and rebootMigration to read \
+             {expected:?}, got {body}"
+        );
+
+        ok(
+            case,
+            &router,
+            "ModifyHosts",
+            &[param("HostId.1", &host_id), param("HostMaintenance", "on")],
+        )
+        .await;
+        let body = ok(
+            case,
+            &router,
+            "DescribeHosts",
+            &indexed("HostId", &[&host_id]),
+        )
+        .await;
+        assert_eq!(
+            settings(&body),
+            (Some("on".to_string()), Some("on".to_string())),
+            "case {case:?}: a modify to on must move both words, got {body}"
+        );
     }
 }
 

@@ -209,6 +209,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             now,
         )
         .await;
+        // Reporting only, and before this service's store is taken, for the same reason: a
+        // cluster that is shutting down OWES Amazon EC2 the placement groups Amazon EMR created
+        // for it, from the instant it left its active states, and Amazon EC2 takes a group back
+        // only once the instances in it are gone — so the release is asked for again here
+        // ([`crate::state::settle_released_cluster_placement_groups`]) rather than left behind
+        // by the one call that began the shutdown.
+        crate::state::settle_released_cluster_placement_groups(
+            ctx.callback(),
+            &*self.engine,
+            &region,
+        )
+        .await;
         let mut store = state.lock();
 
         // A listing reports instance state, so every transition the clock already made due

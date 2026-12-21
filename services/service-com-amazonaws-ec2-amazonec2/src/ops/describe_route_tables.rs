@@ -223,11 +223,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // recompiled for every candidate table.
         let mut compiled: Vec<CompiledFilter> = Vec::with_capacity(filters.len());
         for filter in filters {
-            let name = filter.name.as_deref().unwrap_or_default();
+            let name = crate::state::named_filter(filter.name.as_deref());
             if !filter_name_is_documented(name) {
-                return Err(crate::state::invalid_parameter_value(format!(
-                    "The filter '{name}' is invalid"
-                )));
+                return Err(crate::state::invalid_filter_value(name));
             }
             let values: &[String] = filter.values.as_deref().unwrap_or_default();
             if values.len() > MAX_FILTER_VALUES {

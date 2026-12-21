@@ -28,6 +28,8 @@ use ::service_com_amazonaws_glue_awsglue::state as glue_state;
 mod access_analysis;
 /// The rule a request member supplied with NO CONTENT is held to, and the refusal it draws.
 mod blank_members;
+/// The SIZE a Data Catalog identifier is held to, and the refusal a value past it draws.
+mod catalog_id_size;
 /// What a Data Catalog TABLE is created carrying — the grants its creation makes, beside
 /// the setting-driven [`default_database_grants`] — and how one of them is taken away.
 /// Re-exported, so a handler reaches both under `crate::state::` like every other part of
@@ -60,6 +62,7 @@ mod reported_grants;
 mod revoke_requests;
 pub use access_analysis::*;
 pub use blank_members::*;
+pub use catalog_id_size::*;
 pub use creator_table_grants::*;
 pub use function_access::*;
 pub use grant_requests::*;
@@ -1348,6 +1351,52 @@ pub fn resolve_catalog_id(requested: Option<&str>) -> String {
     }
 }
 
+/// The separator a Data Catalog identifier names a catalog INSIDE an account with.
+pub const CATALOG_NAME_SEPARATOR: char = ':';
+
+/// How many digits an Amazon Web Services account id has (`AccountIdString` is
+/// `@pattern ^\d{12}$`, `smithy_query(query="shape",shape="AccountIdString")`).
+const ACCOUNT_ID_DIGITS: usize = 12;
+
+/// Whether `value` is an account id: the twelve digits one is written as.
+fn is_account_id(value: &str) -> bool {
+    value.len() == ACCOUNT_ID_DIGITS && value.chars().all(|c| c.is_ascii_digit())
+}
+
+/// The catalog identifier `stated` names, as the SERVICE holds one.
+///
+/// "The identifier for the Data Catalog. By default, the account ID"
+/// (`CatalogIdString`'s own documentation): an identifier is the account id of the account
+/// that holds the catalog, and a catalog INSIDE that account is named under it —
+/// `<account id>:<catalog name>`. So an identifier that is neither an account id nor already
+/// written under one names a catalog of the account the request addresses, and the service
+/// holds it under that account.
+///
+/// It is the form the service REPORTS such an identifier back in — a batch failure echoes the
+/// entry it could not apply ([`echoed_batch_entry`]) — and the form its SIZE is measured over
+/// ([`room_for_a_catalog_id`]), which is why a request-supplied catalog NAME has fewer bytes
+/// to take than the identifier as a whole.
+///
+/// WHERE IT IS APPLIED: the catalog identifiers of a RESOURCE, which is what the service holds
+/// a permission record under and reports back ([`resolve_resource_catalogs`], reached from
+/// [`normalize_resource`] and from the batch echo). The `CatalogId` an operation takes of its
+/// own names the catalog the request ADDRESSES, which is read through [`resolve_catalog_id`].
+///
+/// `account` is the account the request addresses. A value that states nothing is left alone:
+/// there is no name to hold under an account.
+pub fn held_catalog_id(stated: &str, account: &str) -> String {
+    if stated.is_empty() || is_account_id(stated) {
+        return stated.to_string();
+    }
+    // Already written under an account: this is the identifier the service holds.
+    if let Some((owner, _)) = stated.split_once(CATALOG_NAME_SEPARATOR) {
+        if is_account_id(owner) {
+            return stated.to_string();
+        }
+    }
+    format!("{account}{CATALOG_NAME_SEPARATOR}{stated}")
+}
+
 /// The values of `values`, in first-seen order, with duplicates dropped.
 ///
 /// An LF-tag's values are a SET of the values the key may take, and so are a grant's
@@ -1598,16 +1647,21 @@ pub fn normalize_resource(resource: &Resource, catalog_id: &str) -> Resource {
 }
 
 /// `resource` with every absent catalog id the model documents a default for filled in
-/// with `catalog_id`, and nothing else changed.
+/// with `catalog_id`, and every catalog identifier it DOES carry held as the service holds
+/// one ([`held_catalog_id`]).
 ///
 /// The first half of [`normalize_resource`], on its own because a resource is also ECHOED
 /// back to the caller — a batch reports the entry it could not apply — and an echo RESOLVES
-/// what the request left out without folding what the request wrote.
+/// what the request left out and what it named, without folding what the request wrote.
 pub fn resolve_resource_catalogs(resource: &Resource, catalog_id: &str) -> Resource {
-    /// Fills `slot` with `catalog_id` when it names no catalog.
+    /// Fills `slot` with `catalog_id` when it names no catalog, and holds a catalog it does
+    /// name as the service holds one — under the account that holds it.
     fn default_catalog(slot: &mut Option<String>, catalog_id: &str) {
-        if slot.as_deref().is_none_or(str::is_empty) {
-            *slot = Some(catalog_id.to_string());
+        match slot.as_deref() {
+            Some(stated) if !stated.is_empty() => {
+                *slot = Some(held_catalog_id(stated, &resolve_catalog_id(None)));
+            }
+            _ => *slot = Some(catalog_id.to_string()),
         }
     }
 

@@ -231,10 +231,20 @@ pub fn before_retention_start_message(member: &str, earliest_millis: i64) -> Str
 /// The instant a refusal spells the start of a zone's retained history as: the ISO 8601
 /// instant `RetentionStartsAt` itself reports, so the sentence quotes the value the caller
 /// read off the zone.
+///
+/// The fractional second is a FIXED three-digit millisecond field — the width Route 53 writes
+/// a timestamp into one of these sentences at — so an instant whose milliseconds end in a zero
+/// reads `…:25.160Z` rather than a fraction trimmed to its last significant digit. The two
+/// denote the same instant, but a client matching the sentence compares the TEXT, and one
+/// building it from the instant it read off the zone writes that field at a fixed width. The
+/// rendering itself is the one this tree renders an instant outside a modelled member with
+/// (`service_common::date_time_json::date_time_text_with`), asked for that width.
 fn retention_instant(millis: i64) -> String {
-    ::aws_smithy_types::DateTime::from_millis(millis)
-        .fmt(::aws_smithy_types::date_time::Format::DateTime)
-        .unwrap_or_default()
+    ::service_common::date_time_json::date_time_text_with(
+        &::aws_smithy_types::DateTime::from_millis(millis),
+        ::service_common::date_time_json::FractionalSeconds::Milliseconds,
+    )
+    .unwrap_or_default()
 }
 
 /// Which bound of the window `submitted_after`/`submitted_before` asks about lies before the
@@ -340,4 +350,69 @@ pub fn time_bound_millis(value: &str) -> Option<i64> {
 pub fn within_window(submitted_at_millis: i64, after: Option<i64>, before: Option<i64>) -> bool {
     after.is_none_or(|from| submitted_at_millis >= from)
         && before.is_none_or(|until| submitted_at_millis <= until)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// RULE: the instant a change-history refusal quotes is rendered with a FIXED three-digit
+    /// millisecond field, so the text a client compares does not change width with the value —
+    /// and the fixed part of the sentence names the member the bound arrived in.
+    ///
+    /// The rows span what the rule generalises over: a whole second, each width the fraction
+    /// could be trimmed to (one, two and three significant digits), both ends of the
+    /// millisecond range, an instant whose fraction is the shortest non-zero one, and an
+    /// instant before the epoch, whose fraction is still inside the second it falls in. The
+    /// expected text is written out rather than derived from the formatter, so what is pinned
+    /// is the rendering itself.
+    #[test]
+    fn a_refused_window_quotes_the_retention_instant_at_three_millisecond_digits() {
+        // (case, the whole second the instant falls in, the date and time it is written as)
+        let seconds: [(&str, i64, &str); 2] = [
+            ("the epoch itself", 0, "1970-01-01T00:00:00"),
+            (
+                "an instant inside this emulator's own era",
+                1_797_000_000_000,
+                "2026-12-11T14:40:00",
+            ),
+        ];
+        // (case, the millisecond offset, the fraction the sentence must carry)
+        let fractions: [(&str, i64, &str); 7] = [
+            ("a whole second", 0, "000"),
+            ("a fraction of one significant digit", 100, "100"),
+            ("a fraction of two significant digits", 160, "160"),
+            ("a fraction ending in a zero", 930, "930"),
+            ("a fraction of three significant digits", 123, "123"),
+            ("the shortest non-zero fraction", 1, "001"),
+            ("the last millisecond of the second", 999, "999"),
+        ];
+        for (when, second, written) in seconds {
+            for (case, offset, fraction) in fractions {
+                for member in ["SubmittedAfter", "SubmittedBefore"] {
+                    let stated = before_retention_start_message(member, second + offset);
+                    let expected = format!(
+                        "{member} is earlier than the earliest retained change history \
+                         ({written}.{fraction}Z)."
+                    );
+                    assert_eq!(
+                        stated, expected,
+                        "case {when:?} with {case:?} at {member}: expected {expected:?}, got \
+                         {stated:?}"
+                    );
+                }
+            }
+        }
+
+        // An instant BEFORE the epoch keeps its fraction inside the second it falls in, so the
+        // rendering never borrows a negative fraction from the seconds beside it.
+        let stated = before_retention_start_message("SubmittedAfter", -500);
+        let expected = "SubmittedAfter is earlier than the earliest retained change history \
+                        (1969-12-31T23:59:59.500Z)."
+            .to_string();
+        assert_eq!(
+            stated, expected,
+            "case an instant before the epoch: expected {expected:?}, got {stated:?}"
+        );
+    }
 }

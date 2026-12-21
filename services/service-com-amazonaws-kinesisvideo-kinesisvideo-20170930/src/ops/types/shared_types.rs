@@ -136,7 +136,7 @@ pub struct LocalSizeConfig {
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.kinesisvideo#ImageGenerationConfiguration")]
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct ImageGenerationConfiguration {
     pub status: String,
     pub image_selector_type: String,
@@ -149,7 +149,7 @@ pub struct ImageGenerationConfiguration {
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.kinesisvideo#ImageGenerationDestinationConfig")]
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ImageGenerationDestinationConfig {
     pub uri: String,
     pub destination_region: String,
@@ -163,14 +163,14 @@ pub struct MediaStorageConfiguration {
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.kinesisvideo#NotificationConfiguration")]
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct NotificationConfiguration {
     pub status: String,
     pub destination_config: NotificationDestinationConfig,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.kinesisvideo#NotificationDestinationConfig")]
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct NotificationDestinationConfig {
     pub uri: String,
 }

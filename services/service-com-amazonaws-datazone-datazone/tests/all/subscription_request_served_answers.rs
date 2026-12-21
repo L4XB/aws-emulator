@@ -24,9 +24,10 @@
 //! 3. `GetSubscriptionRequestDetails` names the user that made the ask under `creatorName`,
 //!    the display name of that user's own stored profile, as often as it is asked.
 //! 4. A decision is taken ONCE, so a request a decision has already been taken on refuses
-//!    every further one — the decision it already carries as much as the opposite — with
-//!    400 `ValidationException` in the asked-for operation's own wording, granting no
-//!    second access and leaving the record the first decision left.
+//!    the OPPOSITE one with 400 `ValidationException` in that operation's own wording, while
+//!    the decision it already carries is a REPEAT of the one taken — both operations are
+//!    `@idempotent` — answered with the stored record. Either way no second access is
+//!    granted and the record the first decision left stands.
 //! 5. An access identifier the domain holds no subscription for is a miss, answered with
 //!    the service's own wording by every operation that resolves one.
 
@@ -379,7 +380,10 @@ async fn a_created_request_is_served_as_created_and_projects_the_listings_terms(
 
 /// The subscriptions the domain reports for one request, through the wire call that names
 /// them.
-async fn accesses_of(dz: &Emulator, domain: &str, request: &str) -> Vec<Value> {
+///
+/// Shared with the suite that asserts what a REPEATED decision leaves behind
+/// ([`crate::subscription_decision_repeats`]), so nothing carries a second copy of it.
+pub(crate) async fn accesses_of(dz: &Emulator, domain: &str, request: &str) -> Vec<Value> {
     let listed = dz
         .call(
             "GET",
@@ -403,7 +407,7 @@ async fn accesses_of(dz: &Emulator, domain: &str, request: &str) -> Vec<Value> {
 }
 
 #[tokio::test]
-async fn a_decision_asked_for_again_is_refused_and_the_record_stands() {
+async fn a_decision_asked_for_again_is_the_one_already_taken_and_the_record_stands() {
     // The rows span both decisions: each is taken on a request of its own and then asked
     // for again, and the row carries the status it records, the comment the FIRST call made
     // it with and how many accesses that decision grants.
@@ -497,44 +501,56 @@ async fn a_decision_asked_for_again_is_refused_and_the_record_stands() {
             "case {label:?}: what the decision granted, got {granted:?}"
         );
 
-        // Rule 4: a decision is taken ONCE, so every further one — the decision the
-        // request already carries as much as the opposite — is refused, in the asked-for
-        // operation's own wording, and grants nothing further.
+        // Rule 4: a decision is taken ONCE, so the OPPOSITE decision is refused in the
+        // asked-for operation's own wording and grants nothing further — while asking for
+        // the decision the request ALREADY carries is a repeat of it, which both operations
+        // are `@idempotent` under: it answers the stored record and writes nothing.
         let recorded = details(&dz, &domain, &id).await;
         for asked_for in ["accept", "reject"] {
-            let expect_message = if asked_for == "accept" {
-                ACCEPT_ALREADY_DECIDED.to_string()
-            } else {
-                reject_already_decided(expect_status)
-            };
-            let refused = dz
+            let answered = dz
                 .call(
                     "PUT",
                     &format!("/v2/domains/{domain}/subscription-requests/{id}/{asked_for}"),
                     Some(json!({ "decisionComment": "a second opinion" })),
                 )
                 .await;
-            assert_eq!(
-                (
-                    refused.status,
-                    refused.error_code.as_str(),
-                    member(&refused.body, "message")
-                ),
-                (400, "ValidationException", expect_message.clone()),
-                "case {label:?}: an {asked_for} after the {decision}: expected 400 \
-                 ValidationException {expect_message:?}, got {} {:?}",
-                refused.status,
-                refused.body
-            );
+            if asked_for == decision {
+                assert_eq!(
+                    (answered.status, &answered.body),
+                    (200, &first.body),
+                    "case {label:?}: a repeated {asked_for} answers the record the first one \
+                     left, got {} {:?}",
+                    answered.status,
+                    answered.body
+                );
+            } else {
+                let expect_message = if asked_for == "accept" {
+                    ACCEPT_ALREADY_DECIDED.to_string()
+                } else {
+                    reject_already_decided(expect_status)
+                };
+                assert_eq!(
+                    (
+                        answered.status,
+                        answered.error_code.as_str(),
+                        member(&answered.body, "message")
+                    ),
+                    (400, "ValidationException", expect_message.clone()),
+                    "case {label:?}: an {asked_for} after the {decision}: expected 400 \
+                     ValidationException {expect_message:?}, got {} {:?}",
+                    answered.status,
+                    answered.body
+                );
+            }
             assert_eq!(
                 details(&dz, &domain, &id).await,
                 recorded,
-                "case {label:?}: the refused {asked_for} left the stored record alone"
+                "case {label:?}: the repeated {asked_for} left the stored record alone"
             );
             assert_eq!(
                 accesses_of(&dz, &domain, &id).await,
                 granted,
-                "case {label:?}: the refused {asked_for} granted nothing further"
+                "case {label:?}: the repeated {asked_for} granted nothing further"
             );
         }
 

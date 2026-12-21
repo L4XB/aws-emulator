@@ -5,10 +5,9 @@
 //! Reports the custom MAIL FROM setup of the identities a call names.
 //!
 //! Every member comes from the identity's own stored record
-//! ([`crate::state::MailFromSettings`], written by `SetIdentityMailFromDomain`);
-//! the only write is materialising the status move the clock already owes a
-//! `Pending` setup ([`crate::state::MailFromSettings::settle`]), which was due at
-//! that instant whether or not anybody read it.
+//! ([`crate::state::MailFromSettings`], written by `SetIdentityMailFromDomain`), and
+//! this report writes nothing: what moves a `Pending` setup on is Amazon SES reading
+//! the MX record the domain's owner publishes, which no read of the setup performs.
 //!
 //! ## Shape of an operation
 //!
@@ -155,10 +154,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 "GetIdentityMailFromDomainAttributes",
             ));
         };
-        let mut state = state.lock();
-        // One instant for the whole report, so every setup it settles is settled
-        // against the same clock reading.
-        let now = std::time::SystemTime::now();
+        let state = state.lock();
 
         // Only identities that are actually in the list get an entry, exactly as
         // `GetIdentityNotificationAttributes` reports its own map: the output is a
@@ -173,11 +169,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let Ok(key) = crate::state::resolve_identity(requested, &region) else {
                 continue;
             };
-            let Some(identity) = state.identities.get_mut(&key) else {
+            let Some(identity) = state.identities.get(&key) else {
                 continue;
             };
             let name = identity.name.clone();
-            let attributes = match identity.mail_from.as_mut() {
+            let attributes = match identity.mail_from.as_ref() {
                 // An identity with no custom MAIL FROM domain still has a behaviour
                 // to report — `BehaviorOnMXFailure` is `@required` — and no custom
                 // domain and no setup status to report with it. There being no
@@ -194,10 +190,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 },
                 Some(settings) => IdentityMailFromDomainAttributes {
                     mail_from_domain: Some(settings.domain.clone()),
-                    // The move out of `Pending` the clock already owes is
-                    // materialised here, so the status reported is the one that was
-                    // due at `now` rather than the one last written.
-                    mail_from_domain_status: settings.settle(now).as_wire().to_string(),
+                    // The status as it was STORED: what moves it on is Amazon SES
+                    // reading the MX record the domain's owner publishes, which is
+                    // not a move the clock owes
+                    // ([`crate::state::MailFromSettings::status`]), so this report
+                    // writes nothing at all.
+                    mail_from_domain_status: settings.status.as_wire().to_string(),
                     behavior_on_mx_failure: settings.behavior_on_mx_failure.as_wire().to_string(),
                 },
             };

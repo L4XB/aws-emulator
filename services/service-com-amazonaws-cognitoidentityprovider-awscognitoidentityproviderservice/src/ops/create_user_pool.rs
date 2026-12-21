@@ -644,6 +644,32 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // be made FOR this pool, so it is judged against this pool's own ARN.
         // Awaited with no state guard held.
         let source_arn = pool.email_configuration.source_arn.clone();
+        // "The Region value of the `SourceArn` parameter must indicate a supported
+        // Amazon Web Services Region of your user pool" (that member in this
+        // service's model): an identity outside the Regions this pool may send
+        // from is one no send could ever reach, so it is refused with the Regions
+        // the pool MAY name one in before the identity itself is resolved
+        // anywhere ([`crate::state::email_sender_region_refusal`], the same
+        // reading `UpdateUserPool` applies to the same member).
+        if let Some(message) =
+            crate::state::email_sender_region_refusal(&region, source_arn.as_deref())
+        {
+            return Err(invalid_parameter(message));
+        }
+        // The BUILT-IN sending account takes neither a `From` address nor an
+        // Amazon SES configuration set, so a create naming it beside either is
+        // refused rather than stored
+        // ([`crate::state::default_sender_refusal`]) — and refused here, ahead of
+        // anything Amazon SES is asked about the identity, because what is wrong
+        // with such a request is the configuration itself rather than the identity
+        // it names. The configuration judged is the one the pool would be STORED
+        // with, so a request that names no sending account is judged as the
+        // built-in one it would send under.
+        if let Some(message) =
+            crate::state::default_sender_refusal(Some(&pool.email_configuration))
+        {
+            return Err(invalid_parameter(message.to_string()));
+        }
         match crate::state::email_sender_verdict(ctx, &region, &pool.arn, source_arn.as_deref())
             .await
         {

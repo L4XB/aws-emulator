@@ -12,23 +12,45 @@ pub(super) static MINTED_ML_TRANSFORM_IDS: AtomicU64 = AtomicU64::new(0);
 /// A fresh `TransformId`: the id the service assigns a machine learning transform when
 /// `CreateMLTransform` stores it.
 ///
-/// 32 lowercase hexadecimal characters, i.e. 128 bits, which is inside `HashString`'s
-/// `length 1..255` — the same shape and the same width as the other `HashString` id this
-/// store mints ([`new_data_quality_rule_recommendation_run_id`]), because the service
-/// publishes no spelling for this one. The bits come from [`mint_hex_id`], so two creates
-/// landing in the same nanosecond cannot be given the same id, and the id is stored on the
-/// record, so "the ID is guaranteed to be unique and does not change"
+/// [`ML_TRANSFORM_ID_PREFIX`] followed by [`ML_TRANSFORM_ID_TOKEN_CHARS`] lowercase
+/// hexadecimal characters, which is inside `HashString`'s `length 1..255` — the model
+/// constrains a `TransformId` no further, so what the form is held to is the recorded one
+/// and the id's INVARIANTS: the characters of any ONE draw are the value of one transform
+/// and are not part of the form. The bits come from [`mint_hex_id`], so two creates landing
+/// in the same nanosecond cannot be given the same id, and the id is stored on the record,
+/// so "the ID is guaranteed to be unique and does not change"
 /// (`MLTransform$TransformId`) holds across every later read.
 ///
 /// This names a RESOURCE, not a credential: a credential would come from the credential
 /// store, never from here.
 pub fn new_ml_transform_id() -> String {
-    mint_hex_id(&MINTED_ML_TRANSFORM_IDS, ML_TRANSFORM_ID_WORDS)
+    let drawn = mint_hex_id(&MINTED_ML_TRANSFORM_IDS, ML_TRANSFORM_ID_WORDS);
+    format!(
+        "{ML_TRANSFORM_ID_PREFIX}{}",
+        &drawn[..ML_TRANSFORM_ID_TOKEN_CHARS.min(drawn.len())]
+    )
 }
 
-/// How many 64-bit words a machine learning transform id carries: two, i.e. 128 bits
-/// rendered as 32 lowercase hexadecimal characters.
-pub(super) const ML_TRANSFORM_ID_WORDS: usize = 2;
+/// What every machine learning transform id begins with: the kind of record it names,
+/// followed by that record's own token — the id grammar this service states for the records
+/// it mints an id for, which a task run of such a transform ([`ML_TASK_RUN_ID_PREFIX`]) and a
+/// data quality run (`dqrun-…`) read the same way.
+///
+/// RECORDED form: a transform is addressed as `tfm-` and its token, which is the form every
+/// surface that takes a `TransformId` back is given one in.
+pub const ML_TRANSFORM_ID_PREFIX: &str = "tfm-";
+
+/// How many hexadecimal characters the TOKEN of a machine learning transform id carries.
+///
+/// RECORDED form: a transform's token is this wide, exactly as a task run's
+/// ([`ML_TASK_RUN_ID_TOKEN_CHARS`]) is. The draws it is written from are the id's own and are
+/// not part of the form.
+pub const ML_TRANSFORM_ID_TOKEN_CHARS: usize = 40;
+
+/// How many 64-bit words are DRAWN for one machine learning transform id: enough to write
+/// [`ML_TRANSFORM_ID_TOKEN_CHARS`] of them, since a word renders as sixteen. The characters
+/// past that width are not written into the id, so the token carries 160 drawn bits.
+pub(super) const ML_TRANSFORM_ID_WORDS: usize = ML_TRANSFORM_ID_TOKEN_CHARS.div_ceil(16);
 
 /// The `TransformStatusType` a machine learning transform is stored in by a create: of the
 /// modelled enum (`NOT_READY`, `READY`, `DELETING`), the one that says the transform
@@ -91,6 +113,33 @@ pub const TRANSFORM_TYPE_FIND_MATCHES: &str = "FIND_MATCHES";
 /// ([`ComAmazonawsGlueAwsglueState::ml_transform_schema_is_too_narrow`]) is refused with
 /// [`messages::ML_TRANSFORM_SCHEMA_TOO_NARROW`].
 pub const MIN_FIND_MATCHES_SCHEMA_COLUMNS: usize = 2;
+
+/// Why the service refuses the `Parameters` a machine learning transform is defined by, as the
+/// `Message` of the refusal, or `None` when they define a transform the algorithm can run.
+///
+/// "The algorithmic parameters that are specific to the transform type used. Conditionally
+/// dependent on the transform type" (`CreateMLTransformRequest$Parameters`): a find-matches
+/// transform is defined by the parameters of that algorithm, and it tells rows apart by "a
+/// column that uniquely identifies rows in the source table"
+/// (`FindMatchesParameters$PrimaryKeyColumnName`) — so parameters carrying no find-matches
+/// parameters at all define no such transform, and find-matches parameters that name no key
+/// column leave the one thing the algorithm identifies rows by unset. The service states those
+/// two as two refusals, so each is worded as its own
+/// ([`messages::FIND_MATCHES_PARAMETERS_NOT_SET`],
+/// [`messages::FIND_MATCHES_NEEDS_A_PRIMARY_KEY_COLUMN`]). A transform type with parameters of
+/// its own the model does not carry yet states nothing to check here.
+pub fn transform_parameters_defect(parameters: &TransformParameters) -> Option<String> {
+    if parameters.transform_type != TRANSFORM_TYPE_FIND_MATCHES {
+        return None;
+    }
+    let Some(find_matches) = parameters.find_matches_parameters.as_ref() else {
+        return Some(messages::FIND_MATCHES_PARAMETERS_NOT_SET.to_string());
+    };
+    match find_matches.primary_key_column_name.as_deref() {
+        Some(column) if !column.is_empty() => None,
+        _ => Some(messages::FIND_MATCHES_NEEDS_A_PRIMARY_KEY_COLUMN.to_string()),
+    }
+}
 
 /// The separator between the parts of a sorted listing's ordering key (and so of its
 /// `NextToken`): the sorted value and then the record's own id.

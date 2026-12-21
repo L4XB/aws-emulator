@@ -92,7 +92,7 @@ impl ComAmazonawsEc2Amazonec2State {
         // The capacity a host reports follows from those instances — "all listed instances
         // consume capacity on your Dedicated Host" (`DescribeHosts`) — so it is recomputed with
         // them, by the one writer of the derived capacity members
-        // ([`crate::state::recompute_dedicated_host_capacity`]).
+        // ([`crate::state::recompute_dedicated_host_derived_members`]).
         self.resync_dedicated_host_capacity();
     }
 }

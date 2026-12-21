@@ -333,9 +333,12 @@ async fn write(
         }
         // "An Amazon SQS queue is the supported destination"
         // (`OnFailureConfiguration$Arn`), and the member's own pattern admits
-        // only a queue ARN, so a value naming an event bus of this service is
-        // no destination a record is written to.
-        Target::EventBus { arn, .. } => Err(format!("{arn} names no destination for a record")),
+        // only a queue ARN, so a value naming an event bus of this service — or
+        // a state machine, which runs work rather than holding a record — is no
+        // destination a record is written to.
+        Target::EventBus { arn, .. } | Target::StateMachine { arn, .. } => {
+            Err(format!("{arn} names no destination for a record"))
+        }
     };
     if let Err(answered) = answered {
         ::tracing::warn!(

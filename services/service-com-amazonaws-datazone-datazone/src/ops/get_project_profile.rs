@@ -186,6 +186,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         }
+        // The project-profile family exists only in the newer domain version, so a domain
+        // created at the older one does not serve this read at all — refused for the
+        // domain's VERSION rather than answered as a domain that holds no profile.
+        if store.refuses_v2_only_api(&input.domain_identifier) {
+            return Err(GetProjectProfileErrorModeled::ValidationException(
+                ValidationException {
+                    message: crate::state::API_NOT_SUPPORTED_FOR_DOMAIN_VERSION_MESSAGE
+                        .to_string(),
+                },
+            )
+            .into());
+        }
 
         let profile = store
             .live_domain(&input.domain_identifier)

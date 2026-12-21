@@ -330,11 +330,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // "If no value is specified, it defaults to EC2" (`platformCapabilities`).
         // The default decides which rules bind; what is STORED stays what the caller
-        // sent, so a read reports the request rather than a value nobody asked for.
-        let capabilities: Vec<&str> = match input.platform_capabilities.as_deref() {
-            Some(given) if !given.is_empty() => given.iter().map(String::as_str).collect(),
-            _ => vec![crate::state::PLATFORM_CAPABILITY_EC2],
-        };
+        // sent, so a read reports the request rather than a value nobody asked for. One
+        // reading of that default, shared with the submit that holds a job's queue to the
+        // capability its definition asks for
+        // ([`crate::state::declared_platform_capabilities`]).
+        let capabilities: Vec<&str> =
+            crate::state::declared_platform_capabilities(input.platform_capabilities.as_deref());
         let on_fargate = capabilities.contains(&crate::state::PLATFORM_CAPABILITY_FARGATE);
         let on_managed_instances =
             capabilities.contains(&crate::state::PLATFORM_CAPABILITY_MANAGED_INSTANCES);
@@ -386,11 +387,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // "Jobs with the MANAGED_INSTANCES platform capability must use ecsProperties
-        // (not containerProperties)" (`platformCapabilities`).
+        // (not containerProperties)" (`platformCapabilities`). The sentence is the one AWS
+        // is recorded to state for this refusal, verbatim: it names the properties object
+        // the request may not use and the capability it may not use it with.
         if on_managed_instances && input.container_properties.is_some() {
             return Err(client_exception(
-                "job definitions with the MANAGED_INSTANCES platform capability must use \
-                 ecsProperties, not containerProperties",
+                "Cannot use ECS containerProperties for MANAGED_INSTANCES",
             ));
         }
 
@@ -409,6 +411,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     "propagateTags must not be specified for Amazon EKS-based job definitions",
                 ));
             }
+        }
+
+        // EVERY AMAZON ECS TASK NEEDS AN ESSENTIAL CONTAINER: "all jobs must have at least
+        // one essential container" (`TaskContainerProperties$essential`, which also says a
+        // container that omits the member "is assumed to be essential"), because a task whose
+        // containers are all non-essential can never report an outcome. The rule binds to
+        // every `ecsProperties` the definition carries, its own and each node range's
+        // ([`crate::state::missing_essential_container_detail`]), and is applied before any
+        // revision is stored.
+        if let Some(detail) = crate::state::missing_essential_container_detail(
+            input.ecs_properties.as_ref(),
+            input.node_properties.as_ref(),
+        ) {
+            return Err(client_exception(detail));
         }
 
         // THE FARGATE EXECUTION ROLE: "For jobs that run on Fargate resources, you

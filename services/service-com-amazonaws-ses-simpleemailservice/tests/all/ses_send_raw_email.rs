@@ -324,7 +324,9 @@ struct Sender {
 async fn the_sender_is_the_source_parameter_or_the_messages_own_from_line() {
     // One identity is verified; every row differs in whether the request, the
     // message, or both name it, so what the gate read is observable from the
-    // refusal — which names the identity it checked.
+    // refusal — which names the identity it checked. Where the request names a
+    // `Source` AND the document carries a `From` field, BOTH are weighed: the `From`
+    // field is what a recipient is shown the message as being from.
     let rows = vec![
         Sender {
             case: "the Source names the verified identity and the message carries no From line",
@@ -357,10 +359,10 @@ async fn the_sender_is_the_source_parameter_or_the_messages_own_from_line() {
             refused_identity: Some("stranger@example.org"),
         },
         Sender {
-            case: "both are named the other way round, and the Source is still the one read",
+            case: "both are named the other way round, and the From field is weighed too",
             source: Some("sender@example.com"),
             from: Some("stranger@example.org"),
-            refused_identity: None,
+            refused_identity: Some("stranger@example.org"),
         },
         Sender {
             case: "only the From line is named, and it is not verified",

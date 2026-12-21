@@ -63,6 +63,11 @@ aws-sdk-sqs = { version = "1", default-features = false }
 # `PublishBatch`, the API `SnsParameters` states its values are forwarded to,
 # and a failed delivery is recorded on a topic the same way.
 aws-sdk-sns = { version = "1", default-features = false }
+# The AWS SDK for AWS Step Functions, driven over the same in-process callback: a
+# subscriber whose target is a state machine starts one execution per batch of
+# matching events with `StartExecution` (or `StartSyncExecution`), the APIs
+# `StepFunctionsParameters` states its values are forwarded to.
+aws-sdk-sfn = { version = "1", default-features = false }
 # The AWS SDK for AWS Secrets Manager, driven over the same in-process callback:
 # a webhook EventSource's credential is a secret of THAT service
 # (`WebhookDetails$SecretArn`), so it is created, rotated and deleted there
@@ -89,6 +94,10 @@ service-com-amazonaws-sns-amazonsimplenotificationservice = { workspace = true }
 # subscriber delivers under may do is IAM's answer, so the rule can only be
 # asserted with an IAM to ask.
 service-com-amazonaws-iam-awsidentitymanagementv20100508 = { workspace = true }
+# AWS Step Functions, mounted beside this service in the state-machine-target
+# suite: a delivery to a state machine is asserted where a client sees it, in
+# the executions that machine holds.
+service-com-amazonaws-sfn-awsstepfunctions = { workspace = true }
 # Decodes the rpcv2Cbor error envelope the refusal suite reads a refusal's error
 # code and whole `Message` out of, rather than scanning the body as text.
 aws-smithy-cbor = "0.62.2"

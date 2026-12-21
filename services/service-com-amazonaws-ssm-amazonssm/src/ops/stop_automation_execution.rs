@@ -143,18 +143,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
         })?;
         let region = crate::state::request_region(ctx.parts());
-        // Everything the execution was already owed is performed before the stop is
-        // applied, so the state it is applied to is the state the clock had already brought
-        // it to — a step the walk parked at runs whether or not anybody polled, and an
-        // execution that had already succeeded is not stopped as if it were still running
-        // (`crate::state::automation::actions`).
-        crate::state::automation::actions::advance_automation_actions(
-            &*self.engine,
-            ctx,
-            &region,
-            Some(&input.automation_execution_id),
-        )
-        .await;
+        // A step the walk parked at runs on the CLOCK, whether or not anybody polled, so the
+        // state this stop is applied to is the state the clock has already brought the
+        // execution to; what this call makes sure of is that such a clock is running
+        // (`crate::state::automation_bus_events::drive_automation_event_clock`) rather than
+        // being held open for the work itself.
+        crate::state::automation_bus_events::drive_automation_event_clock(&self.engine, ctx);
         // What a step whose work is Amazon EC2's has reached in that service is owed at the
         // same instant whether or not anybody called, and only a CALL can learn it — so it
         // is driven here too, off the store lock

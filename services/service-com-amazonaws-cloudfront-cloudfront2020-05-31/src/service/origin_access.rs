@@ -174,6 +174,12 @@ const DEFAULT_REGION: &str = "us-east-1";
 /// (`<bucket>.s3-website-<region>.amazonaws.com`), which is not part of the Region name.
 const WEBSITE_LABEL_PREFIX: &str = "website-";
 
+/// The label an Amazon S3 DUAL-STACK endpoint host carries between the service's own label and
+/// its Region (`<bucket>.s3.dualstack.<Region>.amazonaws.com`, the IPv6 endpoint an
+/// `AWS::S3::Bucket` publishes as its `DualStackDomainName`): it names the IP stack, so it is
+/// part of neither the Region nor the bucket.
+const DUAL_STACK_LABEL: &str = "dualstack";
+
 /// The zone labels that are the endpoint's own rather than a Region or a bucket
 /// (`s3.amazonaws.com`, `s3.api.aws`, `<id>.lambda-url.<region>.on.aws`): the trailing run of
 /// them is what the Region and the endpoint label are anchored against ([`addressing_labels`]).
@@ -805,6 +811,11 @@ fn addressing_labels(host: &str) -> Vec<&str> {
 /// followed by the Region (`<bucket>.s3.<region>`, `<id>.lambda-url.<region>`), while
 /// everything to its left is the resource's own name and may be spelled like anything —
 /// including like the endpoint.
+///
+/// One label may stand between the service's own and the Region: the IP STACK
+/// ([`DUAL_STACK_LABEL`]), which is the form Amazon S3 serves a bucket's IPv6 surface at and the
+/// one an `AWS::S3::Bucket` publishes as its `DualStackDomainName`, so a host carrying it names
+/// the same bucket in the same Region as the host without it.
 fn endpoint_label(labels: &[&str], signing_name: &str) -> Option<(usize, Option<String>)> {
     let last = labels.len().checked_sub(1)?;
     let last_label = labels.get(last)?;
@@ -812,8 +823,15 @@ fn endpoint_label(labels: &[&str], signing_name: &str) -> Option<(usize, Option<
         return Some((last, region_in_label(last_label, signing_name)));
     }
     let before = last.checked_sub(1)?;
-    names_endpoint(labels.get(before)?, signing_name)
-        .then(|| (before, Some((*last_label).to_string())))
+    if names_endpoint(labels.get(before)?, signing_name) {
+        return Some((before, Some((*last_label).to_string())));
+    }
+    if *labels.get(before)? != DUAL_STACK_LABEL {
+        return None;
+    }
+    let service = before.checked_sub(1)?;
+    names_endpoint(labels.get(service)?, signing_name)
+        .then(|| (service, Some((*last_label).to_string())))
 }
 
 /// Whether one host label names the endpoint of the service `signing_name`: the signing name
@@ -1781,7 +1799,7 @@ mod tests {
     /// forms an S3 origin is addressed at, and a host that is no S3 endpoint at all.
     #[test]
     fn an_s3_origin_host_names_its_bucket_and_its_region() {
-        let rows: [(&str, Option<&str>, &str); 11] = [
+        let rows: [(&str, Option<&str>, &str); 14] = [
             (
                 "reports.s3.us-west-2.amazonaws.com",
                 Some("reports"),
@@ -1828,6 +1846,21 @@ mod tests {
             ),
             // A PATH-style endpoint host names no bucket at all.
             ("s3.eu-west-2.amazonaws.com", None, "eu-west-2"),
+            // The DUAL-STACK host form of the same surface, which an `AWS::S3::Bucket`
+            // publishes as its `DualStackDomainName`: the IP-stack label stands between the
+            // endpoint's own label and the Region, and names neither.
+            (
+                "reports.s3.dualstack.us-west-2.amazonaws.com",
+                Some("reports"),
+                "us-west-2",
+            ),
+            (
+                "my.reports.s3.dualstack.eu-west-1.amazonaws.com",
+                Some("my.reports"),
+                "eu-west-1",
+            ),
+            // Its PATH-style spelling names no bucket either.
+            ("s3.dualstack.us-east-1.amazonaws.com", None, "us-east-1"),
         ];
         for (host, bucket, region) in rows {
             let read = s3_bucket_of_host(host);

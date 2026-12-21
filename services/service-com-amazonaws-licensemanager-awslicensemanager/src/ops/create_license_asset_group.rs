@@ -160,6 +160,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         let state = crate::state::service_state(&*self.engine).ok_or_else(store_unavailable)?;
 
+        // `LicenseAssetRulesetArnList` publishes no `@length`, so the framework's walk
+        // admits the member carried EMPTY: the floor is the service's, and a request
+        // naming no ruleset at all is refused in the constraint report a value outside a
+        // length floor is answered with — the same sentence the update states for it.
+        if input.associated_license_asset_ruleset_ar_ns.len()
+            < crate::state::MIN_ASSOCIATED_RULESETS
+        {
+            return Err(validation_failure(
+                crate::state::empty_list_constraint_message(
+                    crate::state::ASSOCIATED_RULESETS_MEMBER,
+                    crate::state::MIN_ASSOCIATED_RULESETS,
+                ),
+            ));
+        }
+
         // The modelled lengths of `Name` and `Description` and the ARN grammar of every
         // entry of `AssociatedLicenseAssetRulesetARNs` are refused before this handler
         // runs. What is checked here is what the model publishes no bound for: the size
@@ -252,7 +267,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
 /// The wire name of the member the rulesets a group is associated with arrive at,
 /// which its refusal names.
-const ASSOCIATED_RULESETS_MEMBER: &str = "AssociatedLicenseAssetRulesetARNs";
+const ASSOCIATED_RULESETS_MEMBER: &str = crate::state::ASSOCIATED_RULESETS_MEMBER;
 
 /// The modelled server error for a store this handler cannot reach.
 fn store_unavailable() -> CreateLicenseAssetGroupError {
@@ -280,5 +295,14 @@ fn invalid_parameter(message: impl Into<String>) -> CreateLicenseAssetGroupError
             message: Some(message.into()),
         },
     )
+    .into()
+}
+
+/// The modelled 400 this service answers for a request that breaks a rule about the
+/// group itself, which is not a bound any modelled constraint publishes.
+fn validation_failure(message: impl Into<String>) -> CreateLicenseAssetGroupError {
+    CreateLicenseAssetGroupErrorModeled::ValidationException(ValidationException {
+        message: Some(message.into()),
+    })
     .into()
 }

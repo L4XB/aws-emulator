@@ -93,10 +93,11 @@ async fn a_project_states_the_batch_deadline_its_batch_builds_run_to() {
             "case {case:?} / CreateProject: expected the batch timeout {expected}, got {created}"
         );
         // The resolution is PERSISTED, not computed per answer: the read reports the very
-        // record the create stored.
+        // record the create stored, with the tag set a read states.
         let fetched = stored_project(&router, &name).await;
         assert_eq!(
-            fetched, created,
+            fetched,
+            crate::project_effective_configuration::as_reported(&created),
             "case {case:?}: BatchGetProjects must report the stored project verbatim, got \
              {fetched}"
         );
@@ -155,7 +156,8 @@ async fn a_project_states_whether_its_s3_log_output_is_encrypted() {
         );
         let fetched = stored_project(&router, &name).await;
         assert_eq!(
-            fetched, created,
+            fetched,
+            crate::project_effective_configuration::as_reported(&created),
             "case {case:?}: BatchGetProjects must report the stored project verbatim, got \
              {fetched}"
         );

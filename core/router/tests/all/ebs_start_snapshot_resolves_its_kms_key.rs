@@ -26,9 +26,11 @@
 //! suite that can pin it: the EBS crate's own tests see no KMS at all, and an emulator
 //! assembled without one accepts the reference as given.
 //!
-//! The rows span what the rule generalises over: which key the reference names (one KMS
-//! holds, a second one it holds, and three it does not, differing in the key id), and the
-//! encryption requests that name NO key, which have nothing to resolve.
+//! The rows span what the rule generalises over: which key the reference names — two KMS
+//! holds, and the identifiers it does not hold, differing in the key id, in the account,
+//! Region and partition their ARN names, and so in the CLASS KMS refuses each under and the
+//! sentence that class words — and the encryption requests that name NO key, which have
+//! nothing to resolve.
 //!
 //! The reference is resolved on the way to CREATING a snapshot, so a call that creates
 //! nothing resolves nothing: a retry carrying the `ClientToken` of a call that already
@@ -60,7 +62,18 @@ const KMS_TARGET_PREFIX: &str = "TrentService";
 /// How EBS introduces a dependent service's refusal, and the package the relayed KMS
 /// exception class is named under.
 const DEPENDENCY_PREFIX: &str = "Invalid parameters for a dependent service:";
-const KMS_NOT_FOUND_CLASS: &str = "com.amazonaws.services.kms.model.NotFoundException";
+const KMS_EXCEPTION_PACKAGE: &str = "com.amazonaws.services.kms.model";
+
+/// The two classes `DescribeKey` refuses a key reference under
+/// (`smithy_query(query="operation",operation="DescribeKey")` declares `NotFoundException`
+/// and `InvalidArnException` among its errors): an identifier that resolves to no key, and
+/// one that cannot be read as the ARN it is written as.
+const NOT_FOUND_CLASS: &str = "NotFoundException";
+const INVALID_ARN_CLASS: &str = "InvalidArnException";
+
+/// A key id of the single-Region form, used by the rows that only need an identifier this
+/// endpoint never issued.
+const ZEROED_KEY_ID: &str = "00000000-0000-0000-0000-000000000000";
 
 /// The `Reason` a reference another service refused is reported under, a member of
 /// `ValidationExceptionReason`.
@@ -181,6 +194,22 @@ fn member(body: &Value, name: &str) -> String {
         .and_then(Value::as_str)
         .unwrap_or_default()
         .to_string()
+}
+
+/// What a KMS refusal states on its awsJson1_1 wire: the simple name of the class its
+/// `__type` discriminator carries — which is also the simple name of the exception class an
+/// SDK raises for it, and so the one a relay reports — and the sentence it worded, which that
+/// wire carries in `message`.
+fn kms_error(body: &Value) -> (String, String) {
+    let class = body
+        .get("__type")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .rsplit(['#', ':'])
+        .next()
+        .unwrap_or_default()
+        .to_string();
+    (class, member(body, "message"))
 }
 
 /// Make KMS stop holding the key `arn` names, which is the state its store is in once the
@@ -327,25 +356,33 @@ async fn a_retry_replays_the_original_answer_for_a_key_kms_no_longer_holds() {
 async fn start_snapshot_refuses_a_kms_key_that_kms_does_not_hold() {
     let router = build_router();
 
-    // Rows differ in the identifier the reference names and so in the sentence KMS words
-    // for it; none was ever issued by this endpoint. Three are well-formed key ids, so the
-    // refusal is about the key not existing rather than about the identifier's form, and
-    // the fourth is an identifier at the member's modelled maximum, which is how far the
-    // relayed sentence could grow — KMS words that one as an identifier it could never have
-    // issued, so each row states the ARN it names and the sentence that ARN earns.
+    // Rows differ in the identifier the reference names, and so in the CLASS KMS refuses it
+    // under and the sentence that class words — which together are the whole of what the
+    // relay has to carry through. None of the identifiers was ever issued by this endpoint,
+    // and each is of the form `KmsKeyArn`'s modelled `@pattern` admits
+    // (`^arn:aws[a-z\-]*:kms:.*:[0-9]{12}:key/`), so every row reaches the resolution rather
+    // than the request boundary. The spread: well-formed single-Region key ids and a
+    // multi-Region one, which are reported as the key ARN that does not exist; ARNs whose
+    // Region, partition or account is not this endpoint's, which are reported by the field
+    // that places them outside; an identifier at the member's modelled maximum, which is how
+    // far the relayed sentence could grow and which KMS words as an identifier it could never
+    // have issued; and an ARN naming no key id at all, which KMS refuses under its
+    // invalid-ARN class rather than its not-found one. So each row states the ARN it names,
+    // the class it earns and the sentence that class words for it.
     let maximal = key_arn(&"a".repeat(KMS_KEY_ARN_MAX_LENGTH - key_arn("").len()));
-    let rows: &[(&str, String, String)] = &[
+    let other_account = format!("arn:aws:kms:{REGION}:999999999999:key/{ZEROED_KEY_ID}");
+    let no_key_id = format!("arn:aws:kms:{REGION}:{ACCOUNT}:key/");
+    let rows: &[(&str, String, &str, String)] = &[
         (
             "a key id of zeroes",
-            key_arn("00000000-0000-0000-0000-000000000000"),
-            format!(
-                "Key '{}' does not exist",
-                key_arn("00000000-0000-0000-0000-000000000000")
-            ),
+            key_arn(ZEROED_KEY_ID),
+            NOT_FOUND_CLASS,
+            format!("Key '{}' does not exist", key_arn(ZEROED_KEY_ID)),
         ),
         (
             "a key id of repeated digits",
             key_arn("11111111-2222-3333-4444-555555555555"),
+            NOT_FOUND_CLASS,
             format!(
                 "Key '{}' does not exist",
                 key_arn("11111111-2222-3333-4444-555555555555")
@@ -354,19 +391,68 @@ async fn start_snapshot_refuses_a_kms_key_that_kms_does_not_hold() {
         (
             "a key id of mixed hex",
             key_arn("9f8e7d6c-5b4a-3928-1706-fedcba987654"),
+            NOT_FOUND_CLASS,
             format!(
                 "Key '{}' does not exist",
                 key_arn("9f8e7d6c-5b4a-3928-1706-fedcba987654")
             ),
         ),
         (
+            "a multi-Region key id",
+            key_arn(&format!("mrk-{}", "0".repeat(32))),
+            NOT_FOUND_CLASS,
+            format!(
+                "Key '{}' does not exist",
+                key_arn(&format!("mrk-{}", "0".repeat(32)))
+            ),
+        ),
+        (
+            "an ARN of another account",
+            other_account.clone(),
+            NOT_FOUND_CLASS,
+            format!("Key '{other_account}' does not exist"),
+        ),
+        (
+            "an ARN pinned to another Region",
+            format!("arn:aws:kms:eu-west-1:{ACCOUNT}:key/{ZEROED_KEY_ID}"),
+            NOT_FOUND_CLASS,
+            "Invalid arn eu-west-1".to_string(),
+        ),
+        (
+            "an ARN of another partition",
+            format!("arn:aws-cn:kms:{REGION}:{ACCOUNT}:key/{ZEROED_KEY_ID}"),
+            NOT_FOUND_CLASS,
+            "Invalid arn aws-cn".to_string(),
+        ),
+        (
             "a key identifier at the modelled maximum",
             maximal.clone(),
+            NOT_FOUND_CLASS,
             format!("Invalid keyId '{maximal}'"),
+        ),
+        (
+            "an ARN naming no key id at all",
+            no_key_id.clone(),
+            INVALID_ARN_CLASS,
+            format!("The specified ARN is not valid: {no_key_id}."),
         ),
     ];
 
-    for (case, arn, said) in rows {
+    for (case, arn, class, said) in rows {
+        // The sentence and the class this row expects are the dependency's OWN, so the row
+        // is checked against KMS itself first, on KMS's wire: a relay can only be held to
+        // carrying through what the dependency actually answered.
+        let (kms_status, refused) = kms(&router, "DescribeKey", &json!({ "KeyId": arn })).await;
+        assert_eq!(
+            kms_status, 400,
+            "case {case:?}: KMS must refuse this identifier, got {kms_status} {refused}"
+        );
+        assert_eq!(
+            kms_error(&refused),
+            ((*class).to_string(), said.clone()),
+            "case {case:?}: expected KMS to answer {class} {said:?}, got {refused}"
+        );
+
         let (status, error_code, body) = start_snapshot(
             &router,
             &json!({ "VolumeSize": 1, "Encrypted": true, "KmsKeyArn": arn.clone() }),
@@ -387,19 +473,20 @@ async fn start_snapshot_refuses_a_kms_key_that_kms_does_not_hold() {
             "case {case:?}: expected Reason {DEPENDENCY_REASON}, got {body}"
         );
 
-        // The message wraps KMS's own answer: the class it refused under, its sentence
-        // about the identifier the request supplied, and the clause naming the service, the
-        // status of that class, the error code and the identifier of the answer.
+        // The message wraps KMS's own answer: the class it refused under, named in KMS's own
+        // package, its sentence about the identifier the request supplied, and the clause
+        // naming the service, the status of that class, the error code and the identifier of
+        // the answer.
         let message = member(&body, "Message");
-        let opening = format!("{DEPENDENCY_PREFIX} {KMS_NOT_FOUND_CLASS}: ");
+        let opening = format!("{DEPENDENCY_PREFIX} {KMS_EXCEPTION_PACKAGE}.{class}: ");
         assert!(
             message.starts_with(&opening),
             "case {case:?}: expected the message to open {opening:?}, got {message:?}"
         );
         assert!(
-            message.contains("(Service: AWSKMS; Status Code: 400; Error Code: NotFoundException; \
-                 Request ID: ")
-                && message.ends_with("; Proxy: null)"),
+            message.contains(&format!(
+                "(Service: AWSKMS; Status Code: 400; Error Code: {class}; Request ID: "
+            )) && message.ends_with("; Proxy: null)"),
             "case {case:?}: expected the relayed clause naming the dependency, got {message:?}"
         );
 

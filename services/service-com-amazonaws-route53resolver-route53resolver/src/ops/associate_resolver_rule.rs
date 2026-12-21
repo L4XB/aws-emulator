@@ -173,6 +173,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         };
 
+        // `Name`'s pattern (`^(?!^[0-9]+$)([a-zA-Z0-9\-_' ']+)$`) excludes a
+        // value made of digits alone through a negative lookahead the boundary
+        // validator's regex engine does not accept, so a name the pattern
+        // excludes reaches this handler and is refused here instead — as a
+        // violation of the MODELLED constraint it is, with the sentence the
+        // framework states for that class
+        // (`crate::state::name_pattern_violation`) and under the
+        // `ValidationException` a constraint violation travels as. Refused
+        // before the store is touched, so nothing is written.
+        if let Some(name) = input.name.as_deref() {
+            if !crate::state::name_satisfies_pattern(name) {
+                return Err(crate::scaffolded::Scaffolded::validation(
+                    crate::state::name_pattern_violation(name),
+                ));
+            }
+        }
+
         // `VPCId`: "The ID of the VPC that you want to associate the Resolver
         // rule with" — a VPC of the caller's own account, so the id is resolved
         // against that account's Amazon EC2 inventory, the same resolution the

@@ -86,6 +86,7 @@
 use super::types::*;
 
 use crate::state::record_set_protection::{unusable_start_record_name, ProtectionKey};
+use crate::state::request_authorization;
 use crate::state::{
     invalid_next_token, no_such_hosted_zone, normalize_zone_id, served_page_size_worded,
     NON_POSITIVE_MAX_RESULTS_MESSAGE,
@@ -182,7 +183,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        _ctx: &smithy_server_runtime::OperationContext<'_>,
+        ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             // Unreachable under the router, which always mounts this service on
@@ -191,6 +192,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 message: Some("the Route 53 emulator's state store is unavailable".to_string()),
             })
         })?;
+
+        // WHETHER THE CALLER MAY READ THIS ZONE'S PROTECTIONS AT ALL, before any of the
+        // request's own rules is applied and before this service's store is locked: the
+        // decision is the hosted zone's ([`request_authorization`]), so a grant written for
+        // one zone reports that zone's protections and tells a caller nothing about another
+        // zone's. The request's input names no record set, so it materialises no
+        // condition-key value — under which a `ForAllValues:` clause of a grant holds and a
+        // `ForAnyValue:` one does not, which is IAM's own reading of the empty set.
+        if let Err(denied) = request_authorization::authorize(
+            &*self.engine,
+            ctx,
+            <Self as smithy_server_runtime::Operation>::NAME,
+            &input.hosted_zone_id,
+            &request_authorization::RecordSetScope::new(),
+        ) {
+            return Err(crate::scaffolded::Scaffolded::access_denied(
+                denied.message(),
+            ));
+        }
 
         // The token the listing RESUMES at, when the request carries one. A token names the
         // position the previous page stopped at, so it is what the page begins at: "If you

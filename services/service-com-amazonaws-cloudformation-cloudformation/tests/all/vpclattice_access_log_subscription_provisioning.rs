@@ -81,7 +81,10 @@ const LOGS_TARGET_PREFIX: &str = "Logs_20140328";
 /// One Amazon VPC Lattice call over the `restJson1` wire its model declares, on the method and
 /// URI that operation's own `@http` binding names, signed for `vpc-lattice` — that model's own
 /// `sigv4Name` — in the Region the stack's resources live in.
-async fn vpc_lattice(
+///
+/// The ONE Amazon VPC Lattice caller of this target, shared with the suite that reads what a
+/// stack PUBLISHES for those resources (`vpclattice_gateway_stack_outputs.rs`).
+pub(crate) async fn vpc_lattice(
     router: &MultiServiceRouter,
     method: &str,
     uri: &str,
@@ -220,7 +223,7 @@ async fn list_tags(router: &MultiServiceRouter, arn: &str) -> Value {
 
 /// One identifier escaped as a single path segment, so an ARN's own `:` and `/` address the
 /// resource rather than another path.
-fn encoded(identifier: &str) -> String {
+pub(crate) fn encoded(identifier: &str) -> String {
     identifier
         .chars()
         .map(|character| match character {

@@ -14,7 +14,9 @@
 //! IN-PROCESS callback into this same emulator
 //! (`OperationContext::callback`) — no socket is opened and nothing leaves the
 //! host — so what the target holds afterwards is what that service's own
-//! handlers wrote.
+//! handlers wrote. One module per kind of target this slice calls: a queue
+//! ([`send_to_queue`]), a topic ([`topic_target`]), another event bus
+//! ([`bus_target`]) and a state machine ([`state_machine_target`]).
 //!
 //! The target kinds this slice does not call are recorded as NOT ATTEMPTED and
 //! never as delivered: a delivery nobody made must not be reported as one.
@@ -31,6 +33,7 @@
 mod bus_target;
 mod dead_letter;
 mod delivery_authorization;
+mod state_machine_target;
 mod topic_target;
 
 use std::collections::VecDeque;
@@ -45,6 +48,16 @@ pub const SQS_ARN_NAMESPACE: &str = "sqs";
 
 /// The `arnNamespace` of Amazon SNS, the vendor field of a topic's ARN.
 pub const SNS_ARN_NAMESPACE: &str = "sns";
+
+/// The `arnNamespace` of AWS Step Functions, the vendor field of a state
+/// machine's ARN.
+pub const STATES_ARN_NAMESPACE: &str = "states";
+
+/// The resource type of a STATE MACHINE
+/// (`arn:aws:states:<region>:<account>:stateMachine:<name>`), which is the one
+/// resource of that namespace a subscriber starts work on; every other resource
+/// of it (an execution, an activity, an alias) takes no event.
+pub const STATE_MACHINE_RESOURCE_TYPE: &str = "stateMachine";
 
 /// The IAM action the call a delivery to a QUEUE makes performs: `SendMessage`
 /// is the action of the `SendMessageBatch` a queue target is handed its events
@@ -378,6 +391,7 @@ enum Kind {
     Queue,
     Topic,
     EventBus,
+    StateMachine,
 }
 
 /// One subscriber's due window with every expression of its configuration
@@ -392,6 +406,11 @@ enum Prepared {
     Queue(Vec<(Delivery, ::aws_sdk_sqs::types::SendMessageBatchRequestEntry)>),
     Topic(Vec<(Delivery, ::aws_sdk_sns::types::PublishBatchRequestEntry)>),
     EventBus(Vec<(Delivery, crate::state::ForwardedEvent)>),
+    /// A state machine is handed a BATCH per call rather than one event per
+    /// entry, so this window is the batches it starts an execution for, each
+    /// holding the deliveries it carries beside the values that one execution is
+    /// started with ([`state_machine_target`]).
+    StateMachine(Vec<state_machine_target::Batch>),
 }
 
 impl Prepared {
@@ -401,6 +420,7 @@ impl Prepared {
             Kind::Queue => Self::Queue(Vec::new()),
             Kind::Topic => Self::Topic(Vec::new()),
             Kind::EventBus => Self::EventBus(Vec::new()),
+            Kind::StateMachine => Self::StateMachine(Vec::new()),
         }
     }
 
@@ -411,6 +431,7 @@ impl Prepared {
             Self::Queue(prepared) => prepared.is_empty(),
             Self::Topic(prepared) => prepared.is_empty(),
             Self::EventBus(prepared) => prepared.is_empty(),
+            Self::StateMachine(prepared) => prepared.is_empty(),
         }
     }
 
@@ -420,6 +441,9 @@ impl Prepared {
             Self::Queue(prepared) => Box::new(prepared.iter().map(|(delivery, _)| delivery)),
             Self::Topic(prepared) => Box::new(prepared.iter().map(|(delivery, _)| delivery)),
             Self::EventBus(prepared) => Box::new(prepared.iter().map(|(delivery, _)| delivery)),
+            Self::StateMachine(prepared) => {
+                Box::new(prepared.iter().flat_map(state_machine_target::Batch::deliveries))
+            }
         };
         prepared
     }
@@ -449,6 +473,9 @@ impl Prepared {
             Self::EventBus(prepared) => {
                 let forwarded = bus_target::forwarded(subscriber, &delivery, budget);
                 prepared.push((delivery, forwarded));
+            }
+            Self::StateMachine(prepared) => {
+                state_machine_target::batch(subscriber, delivery, prepared, budget);
             }
         }
     }
@@ -508,6 +535,15 @@ enum Target {
         /// See [`Self::Queue::region`].
         region: String,
     },
+    /// An AWS Step Functions state machine: each BATCH of events starts one
+    /// execution of it ([`state_machine_target`]).
+    StateMachine {
+        /// The machine's `stateMachineArn` as it was configured, which is both
+        /// the resource the start is authorized on and the machine it runs.
+        arn: String,
+        /// See [`Self::Queue::region`].
+        region: String,
+    },
 }
 
 /// Why a configured ARN addresses no resource a delivery can be made to. Each
@@ -517,6 +553,7 @@ const NAMES_NO_RESOURCE: &str = "it names no resource";
 const NAMES_NO_QUEUE: &str = "it names no queue";
 const NAMES_NO_TOPIC: &str = "it names no topic";
 const NAMES_NO_EVENT_BUS: &str = "it names no event bus";
+const NAMES_NO_STATE_MACHINE: &str = "it names no state machine";
 const NAMES_AN_UNCALLED_SERVICE: &str =
     "this emulator makes no call for a resource of that service yet";
 
@@ -574,6 +611,23 @@ impl Target {
                     Err(NAMES_NO_EVENT_BUS)
                 }
             }
+            // A state machine's ARN names the machine under its own resource
+            // type (`arn:aws:states:<region>:<account>:stateMachine:<name>`), so
+            // a resource field naming anything else of that namespace (an
+            // execution, an activity, an alias) names no machine an event starts
+            // work on.
+            STATES_ARN_NAMESPACE => {
+                let names_a_machine = parsed.resource_type() == STATE_MACHINE_RESOURCE_TYPE
+                    && parsed.resource.len() > STATE_MACHINE_RESOURCE_TYPE.len() + 1;
+                if names_a_machine {
+                    Ok(Self::StateMachine {
+                        arn: arn.to_string(),
+                        region,
+                    })
+                } else {
+                    Err(NAMES_NO_STATE_MACHINE)
+                }
+            }
             _ => Err(NAMES_AN_UNCALLED_SERVICE),
         }
     }
@@ -582,7 +636,10 @@ impl Target {
     /// delivery names, and the resource the write on it is authorized on.
     fn arn(&self) -> &str {
         match self {
-            Self::Queue { arn, .. } | Self::Topic { arn, .. } | Self::EventBus { arn, .. } => arn,
+            Self::Queue { arn, .. }
+            | Self::Topic { arn, .. }
+            | Self::EventBus { arn, .. }
+            | Self::StateMachine { arn, .. } => arn,
         }
     }
 
@@ -591,16 +648,24 @@ impl Target {
         match self {
             Self::Queue { region, .. }
             | Self::Topic { region, .. }
-            | Self::EventBus { region, .. } => region,
+            | Self::EventBus { region, .. }
+            | Self::StateMachine { region, .. } => region,
         }
     }
 
     /// The IAM action the call that hands this resource an event performs.
-    fn action(&self) -> &'static str {
+    ///
+    /// `subscriber` is the subscriber whose delivery it is, because one kind of
+    /// target is invoked through more than one API: a state machine is started
+    /// by the call its `InvocationType` selects
+    /// ([`state_machine_target::invoked_action`]), and each of those calls is its
+    /// own action.
+    fn action(&self, subscriber: &Subscriber) -> &'static str {
         match self {
             Self::Queue { .. } => SEND_MESSAGE_ACTION,
             Self::Topic { .. } => PUBLISH_ACTION,
             Self::EventBus { .. } => PUT_EVENTS_ACTION,
+            Self::StateMachine { .. } => state_machine_target::invoked_action(subscriber),
         }
     }
 
@@ -611,6 +676,7 @@ impl Target {
             Self::Queue { .. } => Kind::Queue,
             Self::Topic { .. } => Kind::Topic,
             Self::EventBus { .. } => Kind::EventBus,
+            Self::StateMachine { .. } => Kind::StateMachine,
         }
     }
 }
@@ -647,7 +713,7 @@ async fn deliver_prepared<'a>(
         callback,
         &subscriber.region,
         &subscriber.invoke_configuration.role_arn,
-        target.action(),
+        target.action(subscriber),
         target.arn(),
     )
     .await
@@ -677,6 +743,16 @@ async fn deliver_prepared<'a>(
                 let forwarded = bus_target::forward(store, subscriber, arn, entries, hop);
                 made_due = forwarded.made_due;
                 forwarded.undelivered
+            }
+            (Prepared::StateMachine(batches), Target::StateMachine { arn, .. }) => {
+                state_machine_target::start(
+                    callback,
+                    subscriber,
+                    target.region(),
+                    arn,
+                    batches,
+                )
+                .await
             }
             // The window was prepared FOR this target ([`Target::kind`]), so
             // the two always agree; a pair that did not would be a window
@@ -1089,7 +1165,9 @@ fn sqs_client(
 
 #[cfg(test)]
 mod tests {
+    use super::state_machine_target::START_EXECUTION_ACTION;
     use super::{queue_url, Target, PUBLISH_ACTION, PUT_EVENTS_ACTION, SEND_MESSAGE_ACTION};
+    use crate::state::test_subscriber;
 
     /// The Region of the bus a subscriber whose target names none belongs to.
     const BUS_REGION: &str = "eu-west-2";
@@ -1148,7 +1226,7 @@ mod tests {
     fn a_target_is_the_resource_its_own_arn_names() {
         // (case, the configured ARN, the Region it is reached in and the action
         // the call performs, or `None` for a value naming no such resource)
-        let rows: [ResolvedRow; 11] = [
+        let rows: [ResolvedRow; 15] = [
             (
                 "a queue",
                 "arn:aws:sqs:us-west-2:000000000000:orders",
@@ -1195,14 +1273,35 @@ mod tests {
                 None,
             ),
             ("a topic naming no topic at all", "arn:aws:sns:us-west-2:000000000000:", None),
+            (
+                "a state machine, whose batches each start an execution",
+                "arn:aws:states:us-west-2:000000000000:stateMachine:orders",
+                Some(("us-west-2", START_EXECUTION_ACTION)),
+            ),
+            (
+                "a state machine carrying no Region label, which is the bus's own",
+                "arn:aws:states::000000000000:stateMachine:orders",
+                Some((BUS_REGION, START_EXECUTION_ACTION)),
+            ),
+            (
+                "an execution of a machine rather than the machine",
+                "arn:aws:states:us-west-2:000000000000:execution:orders:run-1",
+                None,
+            ),
+            (
+                "a state machine resource naming no machine at all",
+                "arn:aws:states:us-west-2:000000000000:stateMachine:",
+                None,
+            ),
             ("not an ARN at all", "orders", None),
         ];
+        let subscriber = test_subscriber();
         for (case, arn, expected) in rows {
             let resolved = Target::resolve(arn, BUS_REGION);
             let answered = resolved
                 .as_ref()
                 .ok()
-                .map(|target| (target.region(), target.action()));
+                .map(|target| (target.region(), target.action(&subscriber)));
             assert_eq!(
                 answered, expected,
                 "case {case:?}: expected {expected:?}, got {resolved:?}"

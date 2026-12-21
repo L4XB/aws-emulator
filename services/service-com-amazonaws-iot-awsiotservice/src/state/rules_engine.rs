@@ -65,7 +65,10 @@
 //! selected message under the key the action renders ([`s3_action`]), `dynamoDB`, "an action to
 //! write to a DynamoDB table", one item per selected message keyed by the hash and range values
 //! the action renders and carrying the message under its payload field
-//! ([`dynamodb_v1_action`]), `republish`, "publish to
+//! ([`dynamodb_v1_action`]), `firehose`, "write data to an Amazon Kinesis Firehose stream",
+//! which puts the selected message onto the delivery stream the action names — one record per
+//! element when the action batches an array it selected, each carrying the action's separator
+//! ([`firehose_action`]) — `republish`, "publish to
 //! another MQTT topic", which
 //! re-injects the selected message into this same broker so the rules whose filters cover the
 //! action's topic match it in turn ([`republish`]), and `http`, "send data to an HTTPS
@@ -74,8 +77,8 @@
 //! admits that URL is `ENABLED` ([`super::topic_rule_destinations::http_action_is_allowed`]),
 //! and nothing is sent otherwise — "the destination must be confirmed prior to use"
 //! (`CreateTopicRuleDestination`), which is the gate the whole confirm/enable lifecycle
-//! exists for. Every other member of `Action` is a target service with its own semantics (a
-//! Firehose record, an OpenSearch document) and
+//! exists for. Every other member of `Action` is a target service with its own semantics (an
+//! OpenSearch document, a Timestream record) and
 //! its own open issue; an action this engine does not perform is left alone rather than
 //! approximated.
 //!
@@ -91,8 +94,8 @@ use super::rule_action_role::{role_bars_action, IamState};
 use super::rule_sql::{selected_message, Selected};
 use super::topic_rule_destinations::{http_action_is_allowed, http_action_unperformable};
 use crate::ops::types::{
-    Action, DynamoDBAction, DynamoDBv2Action, HttpAction, KinesisAction, LambdaAction,
-    RepublishAction, S3Action, SnsAction, SqsAction,
+    Action, DynamoDBAction, DynamoDBv2Action, FirehoseAction, HttpAction, KinesisAction,
+    LambdaAction, RepublishAction, S3Action, SnsAction, SqsAction,
 };
 use substitution_template::Parameters;
 
@@ -111,6 +114,10 @@ pub mod dynamodb_v1_action;
 /// What a publication the MESSAGE BROKER took is evaluated by: this engine, reached from the
 /// broker's own MQTT wire.
 pub mod broker_publications;
+
+/// `Action$firehose`: the records a rule's `firehose` action puts onto its delivery stream for
+/// one selected message.
+pub mod firehose_action;
 
 /// `Action$lambda`: the invocation a rule's `lambda` action makes, and the function
 /// resource-policy grant that admits it.
@@ -652,6 +659,10 @@ enum Performed<'a> {
     /// `Action$s3`: one [`s3_action::PUT_OBJECT_ACTION`] of the selected message into the
     /// bucket the action names, under the object key it renders.
     S3(&'a S3Action),
+    /// `Action$firehose`: the selected message put onto the delivery stream the action names —
+    /// one record per array element for a batched action, and one record otherwise
+    /// ([`firehose_action::records`]).
+    Firehose(&'a FirehoseAction),
     /// `Action$republish`: the selected message put back into the broker on the action's own
     /// topic, where the rules whose filters cover it match it in turn.
     Republish(&'a RepublishAction),
@@ -676,6 +687,7 @@ impl<'a> Performed<'a> {
             .or_else(|| action.dynamo_db.as_ref().map(Performed::DynamoDb))
             .or_else(|| action.sns.as_ref().map(Performed::Sns))
             .or_else(|| action.s3.as_ref().map(Performed::S3))
+            .or_else(|| action.firehose.as_ref().map(Performed::Firehose))
             .or_else(|| action.republish.as_ref().map(Performed::Republish))
             .or_else(|| action.http.as_ref().map(Performed::Http))
     }
@@ -734,6 +746,9 @@ impl<'a> Performed<'a> {
             }
             Self::S3(action) => {
                 store_object(ctx, region, iam, &rule.rule_name, parameters, action, message).await
+            }
+            Self::Firehose(action) => {
+                put_records(ctx, region, iam, &rule.rule_name, parameters, action, message).await
             }
             Self::Republish(action) => republish(
                 region, iam, broker, rule, published, parameters, action, message, pending,
@@ -1350,6 +1365,71 @@ fn partition_key(parameters: &Parameters, action: &KinesisAction) -> Option<Stri
         Some(key) => parameters.rendered(key).filter(|key| !key.is_empty()),
         None => Some(super::fresh_uuid()),
     }
+}
+
+/// Put the records of one selected message onto the delivery stream a `firehose` action names,
+/// under the action's role: a batched action puts one record per element of the array its
+/// statement selected and every other action one record of the selected message, each carrying
+/// the separator the action names, onto the stream in this publish's Region
+/// ([`firehose_action`]) — reached through the shared in-process client, so the put never
+/// leaves this process.
+///
+/// Nothing is put when the role bars the call, and nothing when Amazon Data Firehose refuses
+/// the records (a stream the account does not hold, one not yet active, a batch over its own
+/// quota); either is the action FAILING, which is what the rule's `errorAction` reports and
+/// which AWS does not surface to the publisher either.
+async fn put_records(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    iam: Option<&::engine::ServiceState<IamState>>,
+    rule_name: &str,
+    parameters: &Parameters,
+    action: &FirehoseAction,
+    message: &[u8],
+) -> Result<Attempt, Failure> {
+    let Some(stream_name) = parameters.rendered(&action.delivery_stream_name) else {
+        unrenderable(rule_name, "firehose", "deliveryStreamName");
+        return Ok(Attempt::NotAttempted);
+    };
+    let stream_arn = firehose_action::delivery_stream_arn(region, &stream_name);
+    let put_action = firehose_action::put_action(action);
+    // The verdict is read under the IAM guard and the guard is released before the put: no
+    // lock is held across an await.
+    let barred = iam.is_some_and(|iam| {
+        role_bars_action(
+            &iam.lock(),
+            &action.role_arn,
+            SERVICE_PRINCIPAL,
+            put_action,
+            &stream_arn,
+        )
+    });
+    if barred {
+        return Err(Failure {
+            failed_action: firehose_action::FAILED_ACTION,
+            failed_resource: stream_name.clone(),
+            error_message: role_refusal(&action.role_arn, put_action, &stream_arn),
+        });
+    }
+    let records = firehose_action::records(action, message);
+    if records.is_empty() {
+        // A batched action whose statement selected an EMPTY array has no record to put, so
+        // no call is made at all — this engine's reading of the selection rather than a
+        // refusal by the stream, so it is neither a success nor a failure of the action.
+        ::tracing::debug!(
+            rule = %rule_name,
+            "a firehose rule action's selected message carries no record, so nothing was put"
+        );
+        return Ok(Attempt::NotAttempted);
+    }
+    firehose_action::put(ctx, region, &stream_name, action, records)
+        .await
+        .map_err(|error_message| Failure {
+            failed_action: firehose_action::FAILED_ACTION,
+            failed_resource: stream_name,
+            error_message,
+        })?;
+    Ok(Attempt::Carried)
 }
 
 /// Send one Amazon SQS message for the selected message, under the action's role: the body is

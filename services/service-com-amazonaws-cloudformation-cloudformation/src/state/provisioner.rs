@@ -2402,6 +2402,17 @@ pub(super) enum Provisioner {
     /// two joined. Each value names which of the five the declaration is, so the one set of
     /// arms serves them all ([`resiliencehubv2`]).
     ResilienceHubV2(resiliencehubv2::Resource),
+    /// `AWS::DataZone::{Domain,Project,EnvironmentProfile,ProjectProfile}`: the governance
+    /// DOMAIN Amazon DataZone's own `CreateDomain` makes and the three resources a domain
+    /// HOLDS — the project, the environment profile an environment is created from and the
+    /// project profile a project is created from — each created by that control plane's own
+    /// `Create…`, reconfigured by its own `Update…` where this emulator serves one, and
+    /// removed by its own `Delete…`. That service MINTS every identifier: a domain is
+    /// addressed by the `DomainId` it answered, and each resource a domain holds by that
+    /// domain beside the identifier minted for the resource itself, so the resource's
+    /// physical id is the two joined. Each value names which of the four the declaration is,
+    /// so the one set of arms serves them all ([`datazone_resources`]).
+    DataZoneResource(datazone_resources::Resource),
     /// `AWS::NetworkSecurityManager::{Rule,Template,Policy,Scope}`: the rule, the template,
     /// the policy and the scope AWS Network Security Manager's own `CreateRule`,
     /// `CreateTemplate`, `CreatePolicy` and `CreateScope` make, the matching `Update…`
@@ -3708,6 +3719,19 @@ use resiliencehubv2::{
     retag_resiliencehubv2_resource, update_resiliencehubv2_resource,
 };
 
+/// The Amazon DataZone family — the governance domain, the project, the environment profile
+/// and the project profile — whose arms are [`datazone_resources`]'s. Visible to the rest of
+/// this service's state because that module names the four types it serves, that service's
+/// wire identity and the attributes each type publishes, which the catalogue of declarable
+/// types, the naming rules, the return-value catalogue and the primary-identifier table each
+/// key an entry by.
+pub(crate) mod datazone_resources;
+use datazone_resources::{
+    create_datazone_resource, datazone_domain_readiness, datazone_domain_ready_attributes,
+    datazone_domain_removal, delete_datazone_resource, describe_datazone_resource,
+    retag_datazone_resource, update_datazone_resource,
+};
+
 /// The Amazon VPC Lattice RESOURCE-ACCESS family — the resource gateway, the resource
 /// configuration and the two associations — whose arms are [`vpc_lattice_resources`]'s,
 /// beside the service-network and subscription arms of [`vpc_lattice`]. Visible to the rest
@@ -3913,6 +3937,12 @@ pub(in crate::state) use application_services::ECS_SIGNING_NAME;
 /// create and a changed declaration send the SAME translated request, so the template's
 /// spelling is read in ONE place and the two halves cannot drift apart.
 pub(in crate::state) use data_and_storage::{declared_website_configuration, WEBSITE_CONFIGURATION};
+
+/// The four ADDRESSES an `AWS::S3::Bucket` publishes as its return values, read beside the arm
+/// that creates the bucket and reports them: the naming rules that resolve an `Fn::GetAtt` of one
+/// before the bucket exists ([`super::template::return_values`]) read the same rule, so a stack
+/// cannot publish two different addresses for one bucket.
+pub(in crate::state) use data_and_storage::s3_bucket_address_attributes;
 
 /// The TRANSFER ACCELERATION state and the SERVER ACCESS LOGGING an `AWS::S3::Bucket` declares,
 /// read by that same UPDATE half and by the schema catalogue that judges which members those

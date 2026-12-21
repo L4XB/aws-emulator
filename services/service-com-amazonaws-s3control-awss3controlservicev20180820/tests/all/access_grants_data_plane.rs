@@ -34,6 +34,7 @@ use crate::access_point_lifecycle::{
     assert_foreign_account_refused, call_in_region, xml_escape, Emulator, Reply, ACCOUNT,
     OTHER_ACCOUNT, REGION, XMLNS,
 };
+use crate::path_identifier_parsing::UNASSIGNED_GRANT_ID;
 
 use service_com_amazonaws_s3control_awss3controlservicev20180820::state::{
     ACCESS_GRANTS_INSTANCE_ID, ACCESS_GRANTS_LOCATION_DEFAULT_ID,
@@ -1087,8 +1088,8 @@ async fn the_chain_refuses_what_it_cannot_carry_out() {
         after_refusal.status, after_refusal.body
     );
 
-    // An id that names no grant.
-    let unknown_grant = get_grant(&emulator, ACCOUNT, REGION, "no-such-grant").await;
+    // An id of the form a create assigns one in that names no grant.
+    let unknown_grant = get_grant(&emulator, ACCOUNT, REGION, UNASSIGNED_GRANT_ID).await;
     assert_eq!(
         unknown_grant.status, 404,
         "expected a read of an unknown grant to answer 404, got {} with body {}",

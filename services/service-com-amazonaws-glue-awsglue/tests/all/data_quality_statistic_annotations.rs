@@ -515,7 +515,7 @@ async fn a_batch_this_service_will_not_take_annotates_nothing() {
                 entry(&profile, &statistic, "INCLUDE"),
                 entry(&profile, &other, "INCLUDE"),
             ]),
-            messages::INCLUSION_ANNOTATIONS_SPAN_ONE_STATISTIC.to_string(),
+            messages::inclusion_annotations_span_several_statistics(2),
         ),
         (
             "a batch one entry past the bound",

@@ -309,6 +309,32 @@ fn validate_request(
     Ok(())
 }
 
+/// How a destination whose replacement values Amazon SES cannot read is reported: fixed
+/// text with no variable part, naming neither the member nor the value it refused.
+///
+/// `BulkEmailDestination$ReplacementTemplateData` is "a list of replacement values to
+/// apply to the template. This parameter is a JSON object", so a value that is not one is
+/// a parameter of that destination the service cannot act on.
+const INVALID_TEMPLATE_DATA: &str = "The template data is invalid";
+
+/// The defect in the replacement values ONE destination's message would be rendered over,
+/// or `None` when they are the JSON object the member documents.
+///
+/// The values are the destination's own `ReplacementTemplateData` where it states a value
+/// and the call's `DefaultTemplateData` otherwise — "if the destination doesn't have a
+/// value for the replacement tag, the value from `DefaultTemplateData` is used" — and a
+/// destination that states an EMPTY value states none, which is how this wire carries an
+/// omitted string. The reading is the one every rendering of this service applies to
+/// replacement values ([`crate::state::template_rendering`]), so what fails a destination
+/// here is exactly what no rendering could have been performed over.
+fn replacement_data_defect(replacement: Option<&str>, default: &str) -> Option<&'static str> {
+    let data = match replacement.map(str::trim).filter(|given| !given.is_empty()) {
+        Some(replacement) => replacement,
+        None => default,
+    };
+    (!crate::state::template_rendering::is_rendering_data(data)).then_some(INVALID_TEMPLATE_DATA)
+}
+
 /// One destination's entry of the reported `Status` list: the status it ended
 /// in, the error explaining a status that is not [`SUCCESS`], and the id of the
 /// message that was logged for it when one was.
@@ -486,10 +512,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // message per destination and a condition of ONE destination is reported as
         // that destination's status.
         if let Some(failed) = state.identities_refusing_send(
-            crate::state::send_parameters::weighed_identity(
+            &[crate::state::send_parameters::weighed_identity(
                 input.source_arn.as_deref(),
                 &source,
-            ),
+            )],
             &[],
             input.return_path.as_deref().map(|return_path| {
                 crate::state::send_parameters::weighed_identity(
@@ -502,6 +528,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(rejected(crate::state::unverified_identities_message(
                 &region, &named,
             )));
+        }
+
+        // The custom MAIL FROM setup of the identity every message of this call is
+        // sent from, read for the reason and in the place `send_email.rs` records
+        // ([`crate::state::MailFromSettings::rejects_send`]). It is the CALL's
+        // sending identity, so it refuses the call rather than one destination of it.
+        if state.mail_from_refusing_send(crate::state::send_parameters::weighed_identity(
+            input.source_arn.as_deref(),
+            &source,
+        )) {
+            return Err(
+                SendBulkTemplatedEmailErrorModeled::MailFromDomainNotVerifiedException(
+                    MailFromDomainNotVerifiedException {
+                        message: Some(
+                            crate::state::MAIL_FROM_DOMAIN_NOT_VERIFIED_MESSAGE.to_string(),
+                        ),
+                    },
+                )
+                .into(),
+            );
         }
 
         // "The call must refer to an existing email template. You can create
@@ -572,6 +618,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // destination and not the destinations beside it.
             if let Some(defect) = crate::state::send_parameters::addresses_defect(
                 recipients.iter().map(String::as_str),
+            ) {
+                statuses.push(destination_status(
+                    INVALID_PARAMETER_VALUE,
+                    Some(defect.to_string()),
+                    None,
+                ));
+                continue;
+            }
+
+            // "This parameter is a JSON object, typically consisting of key-value
+            // pairs in which the keys correspond to replacement tags in the email
+            // template": the values THIS destination's message is rendered over are
+            // its own `ReplacementTemplateData` where it states one and the call's
+            // `DefaultTemplateData` otherwise, and a value that is no such object is
+            // a defect in that one destination, so it fails that slot and not the
+            // destinations beside it ([`replacement_data_defect`]).
+            if let Some(defect) = replacement_data_defect(
+                bulk_destination.replacement_template_data.as_deref(),
+                &input.default_template_data,
             ) {
                 statuses.push(destination_status(
                     INVALID_PARAMETER_VALUE,

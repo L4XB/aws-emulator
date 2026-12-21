@@ -270,8 +270,9 @@ async fn a_reported_failure_echoes_the_entry_as_the_service_read_it() {
     // Rows differ along what the entry left out and what it spelled: an absent
     // `CatalogId` is filled in with the catalog the request addresses, an absent
     // permission list is reported as the empty list, a `CatalogId` the entry named is
-    // kept, and a name the entry wrote is echoed exactly as written — the echo RESOLVES
-    // what was left out without rewriting what was said. Every row names a table the Data
+    // kept, a catalog NAME is reported under the account that holds it, and a name the
+    // entry wrote is echoed exactly as written — the echo RESOLVES what was left out and
+    // what was named without rewriting what was said. Every row names a table the Data
     // Catalog does not hold, so every row is a failure.
     let catalog = account_catalog();
     let cases: Vec<EchoCase> = vec![
@@ -329,6 +330,66 @@ async fn a_reported_failure_echoes_the_entry_as_the_service_read_it() {
                 "Principal": { "DataLakePrincipalIdentifier": format!("arn:aws:iam::{catalog}:role/echo") },
                 "Resource": {
                     "Table": { "CatalogId": catalog, "DatabaseName": "sales", "Name": "AbsentTable" },
+                },
+                "Permissions": ["SELECT"],
+                "PermissionsWithGrantOption": [],
+            }),
+        },
+        EchoCase {
+            // A catalog identifier that is not an account id names a catalog INSIDE the
+            // account that holds it, and the service holds one under that account —
+            // `<account id>:<catalog name>` — which is the form it reports back.
+            case: "a catalog name is echoed under the account that holds it",
+            sent: json!({
+                "Id": "four",
+                // A grantee that identifies nobody, so the entry is reported as failed
+                // whatever catalog it names: the Data Catalog says nothing about a catalog
+                // this emulator holds none of.
+                "Principal": { "DataLakePrincipalIdentifier": "not-an-arn" },
+                "Resource": {
+                    "Table": { "CatalogId": "analytics", "DatabaseName": "sales", "Name": "absent" },
+                },
+                "Permissions": ["SELECT"],
+            }),
+            echoed: json!({
+                "Id": "four",
+                "Principal": { "DataLakePrincipalIdentifier": "not-an-arn" },
+                "Resource": {
+                    "Table": {
+                        "CatalogId": format!("{catalog}:analytics"),
+                        "DatabaseName": "sales",
+                        "Name": "absent",
+                    },
+                },
+                "Permissions": ["SELECT"],
+                "PermissionsWithGrantOption": [],
+            }),
+        },
+        EchoCase {
+            // ... and one already written under an account is the identifier the service
+            // holds, so it is reported as it was sent.
+            case: "a catalog name already written under an account is kept",
+            sent: json!({
+                "Id": "five",
+                "Principal": { "DataLakePrincipalIdentifier": "not-an-arn" },
+                "Resource": {
+                    "Table": {
+                        "CatalogId": format!("{catalog}:analytics"),
+                        "DatabaseName": "sales",
+                        "Name": "absent",
+                    },
+                },
+                "Permissions": ["SELECT"],
+            }),
+            echoed: json!({
+                "Id": "five",
+                "Principal": { "DataLakePrincipalIdentifier": "not-an-arn" },
+                "Resource": {
+                    "Table": {
+                        "CatalogId": format!("{catalog}:analytics"),
+                        "DatabaseName": "sales",
+                        "Name": "absent",
+                    },
                 },
                 "Permissions": ["SELECT"],
                 "PermissionsWithGrantOption": [],

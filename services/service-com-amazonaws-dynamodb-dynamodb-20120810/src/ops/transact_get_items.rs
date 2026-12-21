@@ -3,13 +3,12 @@
 //! @op TransactGetItems
 //! IMPLEMENTED: reports one `ItemResponse` per `TransactItems` entry, in request order,
 //! each carrying the projected attributes of the stored item behind that `Get`'s `Key` as its
-//! `Item` member — a member a slot carries wherever its get came to at least one name-value pair,
-//! holding the map that get's projection came to, and leaves out wherever it came to none, a key
-//! that retrieved no item and an item whose projection named no location of it alike: "if a
-//! requested item could not be retrieved, the corresponding
-//! ItemResponse object is Null, or if the requested item has no projected attributes, the
-//! corresponding ItemResponse object is an empty Map" (`TransactGetItems$Responses`) — which is
-//! what a client indexing `Responses` reads a get that reported nothing by
+//! `Item` member — a member every slot carries, holding the map that get's projection came to and
+//! the map with nothing in it wherever the get came to no name-value pair at all, a key that
+//! retrieved no item and an item whose projection named no location of it alike ("if the requested
+//! item has no projected attributes, the corresponding ItemResponse object is an empty Map",
+//! `TransactGetItems$Responses`) — so a client indexing `Responses` positionally reads every
+//! slot's map
 //! ([`crate::state::transact_get_slot_item`], over the map every
 //! read of this service reports an addressed item as, [`crate::state::reported_item`]).
 //!
@@ -306,12 +305,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
             let table = store.active_table(&region, &name, now).map_err(lift)?;
             // The one rule about this element's PROJECTION that the table settles: a key
-            // attribute is declared as a scalar, so a path that reaches inside one
-            // addresses no location this table can hold
-            // ([`crate::state::check_scalar_key_paths`]). Every rule about the
+            // attribute of the key schema this read ADDRESSES — the table's own, a
+            // transactional get naming no index — is declared as a scalar, so a path that
+            // reaches inside one addresses no location this read can report
+            // ([`crate::state::check_scalar_addressed_key_paths`]). Every rule about the
             // projection's own text was settled above, before any table was looked up.
-            crate::state::check_scalar_key_paths(table, projected.iter().flatten())
-                .map_err(lift)?;
+            crate::state::check_scalar_addressed_key_paths(
+                table,
+                None,
+                projected.iter().flatten(),
+            )
+            .map_err(lift)?;
             // A table the policies in force do not let this caller read answers the
             // denial, not its items: a transactional get performs `dynamodb:GetItem`,
             // decided against the partition this get addresses and the attributes it asks
@@ -387,11 +391,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // retrieve from the table. [...] If no attribute names are specified, then
                 // all attributes of the specified item are returned" (`Get`): what this
                 // element asked for of the item its key RETRIEVED, which is its `Item` member —
-                // carried wherever the get came to at least one name-value pair, holding the map
-                // the projection came to, and left out wherever it came to none, a key that
-                // retrieved no item and an item whose projection named no location of it alike
-                // ("If a requested item could not be
-                // retrieved, the corresponding ItemResponse object is Null, or if the requested
+                // carried on every slot, holding the map the projection came to and the map with
+                // nothing in it wherever the get came to no pair, a key that retrieved no item and
+                // an item whose projection named no location of it alike ("if the requested
                 // item has no projected attributes, the corresponding ItemResponse object is an
                 // empty Map", `TransactGetItems$Responses`), which is the rule
                 // [`crate::state::transact_get_slot_item`] states for THIS operation's slots.

@@ -346,7 +346,8 @@ async fn update_project_replaces_the_members_it_was_given_and_keeps_the_rest() {
 
         let fetched = fetch_project(&router, &name).await;
         assert_eq!(
-            fetched, updated,
+            fetched,
+            crate::project_effective_configuration::as_reported(&updated),
             "case {case:?}: BatchGetProjects must report the updated record, got {fetched}"
         );
     }
@@ -397,7 +398,8 @@ async fn repeated_updates_keep_the_identity_and_advance_last_modified() {
         }
         let fetched = fetch_project(&router, "advance-proj").await;
         assert_eq!(
-            fetched, updated,
+            fetched,
+            crate::project_effective_configuration::as_reported(&updated),
             "case {case:?}: BatchGetProjects must report the updated record, got {fetched}"
         );
         previous = moved;

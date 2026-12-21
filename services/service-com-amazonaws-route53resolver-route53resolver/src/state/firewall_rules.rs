@@ -213,6 +213,58 @@ pub fn firewall_rule_not_found(
     }
 }
 
+/// The Route 53 Resolver service error code for a rule the group it would be
+/// created in already has on the domain list the rule names.
+///
+/// Carried for the same reason as [`RSLVR_CODE_RULE_PRIORITY_IN_USE`]: the HTTP
+/// status (400) and the exception shape name together do not say which Resolver
+/// fault occurred, and the model states no message text.
+pub const RSLVR_CODE_RULE_DOMAIN_LIST_IN_USE: &str = "RSLVR-02202";
+
+/// The `ValidationException` a firewall-rule create is refused with when the
+/// rule group already holds a rule matching on the domain list the request
+/// names for the same query type.
+///
+/// A rule group holds at most ONE rule per domain list and query type: a rule IS
+/// the decision the group makes about the domains of that list for the queries
+/// it evaluates, and that pair is how every other operation addresses a rule
+/// inside its group — `UpdateFirewallRule` and `DeleteFirewallRule` name a rule
+/// by its group, its match source and its `Qtype`, so two rules sharing both
+/// would not be addressable at all. A rule that evaluates another query type is
+/// another decision and is admitted; a rule that evaluates every query type
+/// (naming no `Qtype`) is itself one such decision.
+///
+/// The sentence states that fault behind the service's own code for it, names
+/// both halves of what the request asked for — the group and the list — and
+/// closes with the trace clause of the request ([`traced_message`]), as the
+/// sibling clash of a `Priority` does ([`firewall_rule_priority_in_use`]); a
+/// batch strips that clause again for the per-entry error it reports the refusal
+/// in ([`FirewallRuleCreateRefusal::embedded_message`]).
+pub fn firewall_rule_domain_list_in_use(
+    firewall_rule_group_id: &str,
+    firewall_domain_list_id: &str,
+    trace_root: &str,
+) -> ValidationException {
+    ValidationException {
+        message: Some(traced_message(
+            rslvr_message_sentences(
+                RSLVR_CODE_RULE_DOMAIN_LIST_IN_USE,
+                &[
+                    &format!(
+                        "You can’t associate a rule with this DNS Firewall rule group \
+                         \"{firewall_rule_group_id}\""
+                    ),
+                    &format!(
+                        "It already has a rule associated with the domain list \
+                         \"{firewall_domain_list_id}\""
+                    ),
+                ],
+            ),
+            trace_root,
+        )),
+    }
+}
+
 /// The settings one DNS Firewall rule carries, as the operations that write one
 /// state them.
 ///
@@ -1084,12 +1136,30 @@ impl ComAmazonawsRoute53resolverRoute53resolverState {
 
         // `CreatorRequestId` is "a unique string that identifies the request and
         // that allows you to retry failed requests without the risk of running
-        // the operation twice": a repeat resolves to the rule it already made.
+        // the operation twice": a repeat resolves to the rule it already made,
+        // and a DIFFERENT request wearing a token already spent is refused —
+        // the token identifies one request, so it is not available to a second
+        // one, and the rule the first one made keeps the name it was made with
+        // (`creator_request_is_a_retry`, the comparison the service's own
+        // refusal names). A rule carries no id of its own — it is addressed
+        // inside its group — so the resource the token is spent on is named by
+        // the group that holds it.
         if let Some(record) = group
             .rules
             .iter()
             .find(|record| record.rule.creator_request_id.as_deref() == Some(request.creator_request_id))
         {
+            if !creator_request_is_a_retry(
+                request.name,
+                record.rule.name.as_deref().unwrap_or_default(),
+            ) {
+                return Err(FirewallRuleCreateRefusal::Validation(
+                    firewall_creator_request_id_exists(
+                        request.firewall_rule_group_id,
+                        request.trace_root,
+                    ),
+                ));
+            }
             return Ok(record.to_rule(now));
         }
 
@@ -1129,6 +1199,25 @@ impl ComAmazonawsRoute53resolverRoute53resolverState {
             {
                 return Err(FirewallRuleCreateRefusal::ResourceNotFound(
                     firewall_domain_list_not_found(firewall_domain_list_id, request.trace_root),
+                ));
+            }
+            // One rule per domain list and query type in a group: the rule IS
+            // the group's decision about that list's domains for the queries it
+            // evaluates, and the pair is how the rule is addressed for every
+            // later call, so a second rule on the same pair is refused and the
+            // rule the group already holds is left exactly as it was
+            // (`firewall_rule_domain_list_in_use`). A rule evaluating another
+            // query type is another decision and is admitted.
+            if group.rules.iter().any(|record| {
+                record.rule.firewall_domain_list_id.as_deref() == Some(firewall_domain_list_id)
+                    && record.rule.qtype.as_deref() == request.qtype
+            }) {
+                return Err(FirewallRuleCreateRefusal::Validation(
+                    firewall_rule_domain_list_in_use(
+                        request.firewall_rule_group_id,
+                        firewall_domain_list_id,
+                        request.trace_root,
+                    ),
                 ));
             }
         }

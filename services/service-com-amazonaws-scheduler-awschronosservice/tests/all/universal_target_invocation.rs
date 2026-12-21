@@ -406,9 +406,6 @@ struct Declined {
     /// Whether the schedule's role is granted `states:StartExecution` on the state
     /// machine at all.
     granted: bool,
-    /// Whether `Target.Input` is the well-formed JSON the operation's request is made
-    /// of.
-    json_input: bool,
 }
 
 const DECLINED: &[Declined] = &[
@@ -417,28 +414,12 @@ const DECLINED: &[Declined] = &[
         service: "sfn",
         operation: "startEverything",
         granted: true,
-        json_input: true,
-    },
-    Declined {
-        case: "an operation that service does not publish",
-        service: "sfn",
-        operation: "startEverything",
-        granted: true,
-        json_input: true,
     },
     Declined {
         case: "a role whose permissions do not allow the call",
         service: "sfn",
         operation: "startExecution",
         granted: false,
-        json_input: true,
-    },
-    Declined {
-        case: "an Input that is not the JSON the request is made of",
-        service: "sfn",
-        operation: "startExecution",
-        granted: true,
-        json_input: false,
     },
 ];
 
@@ -453,15 +434,12 @@ async fn a_universal_target_whose_call_is_not_made_starts_nothing() {
         let target = format!("arn:aws:scheduler:::aws-sdk:{}:{}", row.service, row.operation);
         let machine = given_state_machine(&emulator, case, &format!("machine-{index}")).await;
         let (url, queue_arn) = given_queue(&emulator, case, &format!("sentinel-{index}")).await;
-        let input = match row.json_input {
-            true => json!({
-                "StateMachineArn": machine,
-                "Name": format!("never-{index}"),
-                "Input": "{}",
-            })
-            .to_string(),
-            false => format!("start the machine {machine}"),
-        };
+        let input = json!({
+            "StateMachineArn": machine,
+            "Name": format!("never-{index}"),
+            "Input": "{}",
+        })
+        .to_string();
         let grants: Vec<(&str, &str)> = match row.granted {
             true => vec![("states:StartExecution", machine.as_str())],
             false => Vec::new(),

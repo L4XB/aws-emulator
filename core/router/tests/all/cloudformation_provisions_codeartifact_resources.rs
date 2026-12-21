@@ -65,10 +65,14 @@ const MAX_DOMAIN_NAME: usize = 50;
 /// which a generated name is held to.
 const MAX_REPOSITORY_NAME: usize = 100;
 
-/// The emulator with the two services this suite exercises, mounted on ONE engine exactly
+/// The emulator with the services this suite exercises, mounted on ONE engine exactly
 /// as `core/router/src/lib.rs` mounts them. Request authentication is off, as in every other
 /// suite here; the in-process callback CloudFormation makes signs its request either way
 /// (the credential scope is what routes it).
+///
+/// AWS KMS is among them because a domain's `EncryptionKey` names a KMS key, and CodeArtifact
+/// resolves that reference against KMS before it creates the domain — so the key a row
+/// declares has to be one KMS holds.
 fn build_router() -> MultiServiceRouter {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
@@ -80,10 +84,58 @@ fn build_router() -> MultiServiceRouter {
     );
     router.register_service(
         service_com_amazonaws_codeartifact_codeartifactcontrolplaneservice::EmulatedService::new(
-            engine,
+            Arc::clone(&engine),
         ),
     );
+    router.register_service(service_com_amazonaws_kms_trentservice::EmulatedService::new(
+        engine,
+    ));
     router
+}
+
+/// Call one KMS operation over its awsJson1_1 wire, signed for `region`, and answer its body.
+async fn kms(router: &MultiServiceRouter, region: &str, operation: &str, body: Value) -> Value {
+    let request = http::Request::builder()
+        .method("POST")
+        .uri("/")
+        .header("host", format!("kms.{region}.amazonaws.com"))
+        .header("content-type", "application/x-amz-json-1.1")
+        .header("x-amz-target", format!("TrentService.{operation}"))
+        .header("authorization", authorization("kms", region))
+        .body(Bytes::from(
+            serde_json::to_vec(&body).expect("the KMS request body serializes"),
+        ))
+        .expect("a well-formed request");
+    let response = router.dispatch(request).await;
+    let status = response.status().as_u16();
+    let document: Value = serde_json::from_slice(response.body()).unwrap_or(Value::Null);
+    assert_eq!(
+        status, 200,
+        "setup: KMS {operation} in {region} must answer 200, got {status} with {document}"
+    );
+    document
+}
+
+/// A KMS key in `region` that the alias `alias` names, created through KMS's own operations —
+/// the key a row's `EncryptionKey` declaration refers to. Answers that key's ARN, which is what
+/// CodeArtifact reports for a domain encrypted with it.
+async fn aliased_key(router: &MultiServiceRouter, region: &str, alias: &str) -> String {
+    let created = kms(router, region, "CreateKey", json!({})).await;
+    let key_id = created["KeyMetadata"]["KeyId"]
+        .as_str()
+        .unwrap_or_else(|| panic!("setup: CreateKey reports no KeyId: {created}"))
+        .to_string();
+    kms(
+        router,
+        region,
+        "CreateAlias",
+        json!({ "AliasName": alias, "TargetKeyId": key_id }),
+    )
+    .await;
+    created["KeyMetadata"]["Arn"]
+        .as_str()
+        .unwrap_or_else(|| panic!("setup: CreateKey reports no Arn: {created}"))
+        .to_string()
 }
 
 /// A SigV4 `Authorization` header whose credential scope names `service` in `region`, which
@@ -280,8 +332,11 @@ struct Row {
     declared_repository: Option<&'static str>,
     /// The `description` `DescribeRepository` must report, if the row declares one.
     expected_description: Option<&'static str>,
-    /// The `encryptionKey` `DescribeDomain` must report, if the row declares one.
-    expected_encryption_key: Option<&'static str>,
+    /// The `EncryptionKey` the template declares, as the ALIAS it names the key by — a key the
+    /// case creates through KMS first ([`aliased_key`]), since CodeArtifact resolves the
+    /// reference against KMS and refuses a create naming no key. `DescribeDomain` must then
+    /// report that key's ARN, whichever spelling the declaration used.
+    declared_encryption_key: Option<&'static str>,
     /// The external connections the repository must carry, as `(name, packageFormat)`.
     expected_connections: &'static [(&'static str, &'static str)],
     /// Whether the row declares an upstream repository for its own, which must come back as
@@ -353,7 +408,7 @@ const ROWS: &[Row] = &[
         declared_domain: Some("orders-domain"),
         declared_repository: Some("orders-releases"),
         expected_description: Some("the orders service's packages"),
-        expected_encryption_key: None,
+        declared_encryption_key: None,
         expected_connections: &[("public:npmjs", "npm")],
         expects_upstream: true,
         expected_tags: &[("Owner", "orders"), ("Tier", "prod")],
@@ -372,7 +427,7 @@ const ROWS: &[Row] = &[
                 "    Type: AWS::CodeArtifact::Domain",
                 "    Properties:",
                 "      DomainName: billing-domain",
-                "      EncryptionKey: arn:aws:kms:us-west-2:000000000000:key/12345678-1234-1234-1234-123456789012",
+                "      EncryptionKey: alias/billing-domain-key",
                 "  Repo:",
                 "    Type: AWS::CodeArtifact::Repository",
                 "    Properties:",
@@ -404,9 +459,7 @@ const ROWS: &[Row] = &[
         declared_domain: Some("billing-domain"),
         declared_repository: Some("billing.releases_2026"),
         expected_description: None,
-        expected_encryption_key: Some(
-            "arn:aws:kms:us-west-2:000000000000:key/12345678-1234-1234-1234-123456789012",
-        ),
+        declared_encryption_key: Some("alias/billing-domain-key"),
         expected_connections: &[("public:pypi", "pypi")],
         expects_upstream: false,
         expected_tags: &[],
@@ -448,7 +501,7 @@ const ROWS: &[Row] = &[
         declared_domain: None,
         declared_repository: None,
         expected_description: None,
-        expected_encryption_key: None,
+        declared_encryption_key: None,
         expected_connections: &[],
         expects_upstream: false,
         expected_tags: &[],
@@ -469,6 +522,14 @@ async fn a_stack_provisions_the_codeartifact_resources_its_template_declares() {
         let region = row.region;
         let stack_name = format!("{}-{index}", row.stack_name);
         let template = (row.template)();
+
+        // The key the row's declaration refers to, created through KMS BEFORE the stack is
+        // deployed: CodeArtifact resolves a domain's `encryptionKey` against KMS, so a
+        // declaration naming no key is refused rather than stored.
+        let declared_key = match row.declared_encryption_key {
+            Some(alias) => Some(aliased_key(&router, region, alias).await),
+            None => None,
+        };
 
         let (status, body) = cloudformation(
             &router,
@@ -598,11 +659,11 @@ async fn a_stack_provisions_the_codeartifact_resources_its_template_declares() {
             Some(ACCOUNT),
             "case {case:?}: expected the domain to be owned by {ACCOUNT}, got {reported}"
         );
-        if let Some(key) = row.expected_encryption_key {
+        if let Some(key) = declared_key.as_deref() {
             assert_eq!(
                 reported.get("encryptionKey").and_then(Value::as_str),
                 Some(key),
-                "case {case:?}: expected the declared encryption key, got {reported}"
+                "case {case:?}: expected the key the declaration names, got {reported}"
             );
         }
 

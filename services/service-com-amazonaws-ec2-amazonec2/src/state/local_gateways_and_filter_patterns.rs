@@ -1676,9 +1676,9 @@ pub(super) const FILTER_PARAMETER: &str = "Filter";
 /// no `@length` on, so the echo is held to [`MAX_ECHOED_PAGE_TOKEN_CHARS`] — the crate's one
 /// ceiling for repeating such a value back.
 pub fn invalid_filter_parameter_value<E>(name: &str) -> crate::scaffolded::Scaffolded<E> {
-    let echoed: String = name.chars().take(MAX_ECHOED_PAGE_TOKEN_CHARS).collect();
     invalid_parameter_value(format!(
-        "Value ({echoed}) for parameter {FILTER_PARAMETER} is invalid. "
+        "Value ({}) for parameter {FILTER_PARAMETER} is invalid. ",
+        echoed_filter_name(name)
     ))
 }
 
@@ -1695,11 +1695,10 @@ pub fn invalid_filter_parameter_value<E>(name: &str) -> crate::scaffolded::Scaff
 /// [`MAX_ECHOED_PAGE_TOKEN_CHARS`], the crate's one ceiling for repeating a caller-chosen
 /// value of unbounded length back.
 pub fn invalid_filter_name<E>(name: &str) -> crate::scaffolded::Scaffolded<E> {
-    let echoed: String = name.chars().take(MAX_ECHOED_PAGE_TOKEN_CHARS).collect();
     crate::scaffolded::Scaffolded::service_error(
         INVALID_FILTER,
         400,
-        format!("'{echoed}' for filter is not valid."),
+        format!("'{}' for filter is not valid.", echoed_filter_name(name)),
     )
 }
 
@@ -1719,11 +1718,10 @@ pub fn invalid_filter_name<E>(name: &str) -> crate::scaffolded::Scaffolded<E> {
 /// [`MAX_ECHOED_PAGE_TOKEN_CHARS`], the crate's one ceiling for repeating a caller-chosen
 /// value of unbounded length back.
 pub fn unknown_filter_name<E>(name: &str) -> crate::scaffolded::Scaffolded<E> {
-    let echoed: String = name.chars().take(MAX_ECHOED_PAGE_TOKEN_CHARS).collect();
     crate::scaffolded::Scaffolded::service_error(
         INVALID_FILTER,
         400,
-        format!("Invalid filter name: '{echoed}'"),
+        format!("Invalid filter name: '{}'", echoed_filter_name(name)),
     )
 }
 
@@ -1742,12 +1740,41 @@ pub fn unknown_filter_name<E>(name: &str) -> crate::scaffolded::Scaffolded<E> {
 /// caller-chosen value of unbounded length back, so the name the request sent is named without
 /// a request's own bytes being reflected in full.
 pub fn unsupported_filter<E>(name: &str) -> crate::scaffolded::Scaffolded<E> {
-    let echoed: String = name.chars().take(MAX_ECHOED_PAGE_TOKEN_CHARS).collect();
-    crate::scaffolded::Scaffolded::service_error(
-        INVALID_FILTER,
-        400,
-        format!("The filter '{echoed}' is invalid"),
-    )
+    crate::scaffolded::Scaffolded::service_error(INVALID_FILTER, 400, invalid_filter_message(name))
+}
+
+/// Refuse a `Filters` entry naming a filter the operation does not resolve on the reads whose
+/// refusal of it carries the code EC2 answers for a parameter value it cannot use: HTTP 400
+/// `InvalidParameterValue`, with this crate's one sentence for the cause — `The filter '<name>'
+/// is invalid`.
+///
+/// The sentence of [`unsupported_filter`] under the other code, which is the pair the reads that
+/// resolve their own filter catalog were recorded answering: the CODE is a fact of the operation
+/// recorded by its callers and the sentence is one for the whole service, so both are written
+/// here rather than once per read.
+pub fn invalid_filter_value<E>(name: &str) -> crate::scaffolded::Scaffolded<E> {
+    invalid_parameter_value(invalid_filter_message(name))
+}
+
+/// The sentence both refusals above carry: the fixed `The filter '`, `' is invalid` around the
+/// name the request gave ([`echoed_filter_name`]).
+///
+/// NOT generic, so this crate's one sentence for an unusable filter name is built once for the
+/// whole service rather than compiled again for every operation's error channel.
+pub fn invalid_filter_message(name: &str) -> String {
+    format!("The filter '{}' is invalid", echoed_filter_name(name))
+}
+
+/// The filter name of a `Filters` entry as a refusal of this crate quotes it: the name the
+/// request gave, held to [`MAX_ECHOED_PAGE_TOKEN_CHARS`] — the crate's one ceiling for repeating
+/// a caller-chosen value of unbounded length back.
+///
+/// A `Filters` entry that gave NO name reaches here as the name EC2 reports an absent one by
+/// ([`UNNAMED_FILTER`]), read at the point the member itself is read — the reading
+/// `crate::ops::describe_instances` states — so what this quotes is always a name the refusal
+/// can state.
+pub fn echoed_filter_name(name: &str) -> String {
+    name.chars().take(MAX_ECHOED_PAGE_TOKEN_CHARS).collect()
 }
 
 /// Refuse a `Filters` entry naming a filter the operation does not document, in the wording

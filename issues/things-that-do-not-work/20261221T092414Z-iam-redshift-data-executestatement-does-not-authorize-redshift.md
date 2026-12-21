@@ -1,0 +1,42 @@
+Issue-Severity: HIGH
+Issue-Corpus: simparity-behavioral-aws-v1
+Issue-Corpus-Kind: behavioral
+Issue-Trace-Ids: iam__redshift-data.role-tag-db-group-join-without-join-group-permission-rejected
+Issue-Key: iam__redshift-data.role-tag-db-group-join-without-join-group-permission-rejected|_refused#32|AssertionError|raise AssertionError(f"expected a refusal, the call returned {answer!r}")
+Issue-Finder-Service: com.amazonaws.redshiftdata#RedshiftData
+Issue-Trace-Services: com.amazonaws.iam#AWSIdentityManagementV20100508 com.amazonaws.redshiftdata#RedshiftData
+Issue-Commit: a2b5e2b81ccd3747839bef810ce6374954546e72
+
+# iam__redshift-data: ExecuteStatement does not authorize redshift:JoinGroup for the principal's RedshiftDbGroups tag, so a role with no JoinGroup permission is admitted instead of refused
+
+> _Note: this issue was identified against the code base at commit `a2b5e2b81ccd3747839bef810ce6374954546e72`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
+
+## Operation
+ExecuteStatement
+
+## Description
+Cause 1 of 1: a Redshift Data API ExecuteStatement that authenticates with ClusterIdentifier+Database+DbUser is served unconditionally, without authorizing the caller's IAM identity for `redshift:JoinGroup` on the database groups carried in the principal's `RedshiftDbGroups` role/session tag. A role whose policy omits that action is admitted and gets a statement id, where AWS refuses the call. Failing check id: iam__redshift-data.role-tag-db-group-join-without-join-group-permission-rejected.
+
+AWS: Smithy: `ExecuteStatement` (com.amazonaws.redshiftdata) takes ClusterIdentifier/Database/DbUser and models `ValidationException` (client, httpError 400); the output shape carries `DbGroups`, the groups the session joined. When a caller uses the DbUser authentication path, the Data API mints temporary credentials with Redshift GetClusterCredentials and passes as DbGroups the value of the principal's `RedshiftDbGroups` tag (documented at https://docs.aws.amazon.com/redshift/latest/mgmt/data-api-dbgroups.html, the reference the check cites); joining each of those groups requires `redshift:JoinGroup` on `arn:<partition>:redshift:<region>:<account>:dbgroup:<cluster>/<group>`. A principal lacking that action is refused: recorded behavior is error code `ValidationException` whose message is the embedded Redshift authorization denial, wording `User: <caller ARN> is not authorized to perform: redshift:JoinGroup on resource: <dbgroup ARN> because no identity-based policy allows the redshift:JoinGroup action (Service: Redshift, Status Code: 403, Request ID: <request id>) (SDK Attempt Count: <n>)`. Fixed text of that message: `User: `, ` is not authorized to perform: redshift:JoinGroup on resource: `, ` because no identity-based policy allows the redshift:JoinGroup action (Service: Redshift, Status Code: 403, Request ID: `, `) (SDK Attempt Count: `, `)`. Variable parts, all taken from the request and emulator state: the caller's assumed-role ARN, the dbgroup ARN built from partition/region/account/cluster identifier/group name, the per-call request id, and the SDK attempt counter. Granting only that one action makes the identical call succeed.
+
+Emulator: the call is accepted. ExecuteStatement returns HTTP 200 with a normal ExecuteStatementOutput (Id, CreatedAt, ClusterIdentifier, DbUser, Database, RedshiftPid) for the role that holds redshift-data:* and redshift:GetClusterCredentials but NOT redshift:JoinGroup, with the same `RedshiftDbGroups` tag naming a group it may not join. No refusal of any kind is raised, so the check's `_refused` helper fails with `AssertionError: expected a refusal, the call returned {...}`. The positive half of the same check passes — the twin role that does hold JoinGroup runs the statement and reads the group-only table (sum 16) — so group membership itself is applied; what is missing is the authorization decision on the JoinGroup action.
+
+Why: a client that relies on IAM to scope which database groups a Data API caller may assume gets no scoping at all. Any principal that can call ExecuteStatement reads and writes everything granted to every group named in its tag, so a least-privilege policy that deliberately withholds redshift:JoinGroup is silently ineffective; conversely, code that handles the documented ValidationException (e.g. the retry-until-propagated loop this check performs after put_role_policy) never sees it, and tests of a deny-then-grant flow can never observe the deny.
+
+Fix: the Redshift Data API ExecuteStatement handler's DbUser authentication path — the step that resolves the principal's `RedshiftDbGroups` tag into the credential's DbGroups must authorize `redshift:JoinGroup` on each group's dbgroup ARN against the caller's identity-based policies, and on failure return `ValidationException` carrying the embedded Redshift 403 denial message above instead of a 200. The same authorization belongs on the Redshift GetClusterCredentials path it delegates to, since the denial is attributed to `Service: Redshift`.
+
+Traces: iam__redshift-data.role-tag-db-group-join-without-join-group-permission-rejected (mismatch: expected a refusal, the call returned an ExecuteStatementOutput with HTTPStatusCode 200).
+
+## Evidence
+Expected (AWS): ExecuteStatement(ClusterIdentifier=<cluster>, Database=dev, DbUser=tagreader, Sql="select sum(n) from group_only_ledger") from a role tagged RedshiftDbGroups=<group> but with no redshift:JoinGroup statement is refused with error code `ValidationException` and message `User: <assumed-role ARN> is not authorized to perform: redshift:JoinGroup on resource: arn:<partition>:redshift:<region>:<account>:dbgroup:<cluster>/<group> because no identity-based policy allows the redshift:JoinGroup action (Service: Redshift, Status Code: 403, Request ID: <uuid>) (SDK Attempt Count: <n>)`. The twin role that additionally allows redshift:JoinGroup on that dbgroup ARN runs the statement to FINISHED and GetStatementResult returns [[{"longValue": 16}]]. After put_role_policy adds the one missing action to the first role, the identical call succeeds and returns the same result.
+
+Actual (emulator): no refusal. The call returns HTTP 200 and an ExecuteStatementOutput, e.g. {'Id': '<uuid>', 'CreatedAt': <ts>, 'ClusterIdentifier': '<cluster>', 'DbUser': 'tagreader', 'Database': 'dev', 'RedshiftPid': 1000, 'ResponseMetadata': {'HTTPStatusCode': 200, ...}}. The check aborts at its negative assertion with `AssertionError: expected a refusal, the call returned {...}`. (The id, timestamp, cluster name and pid in that body are per-run values, not part of the requirement; the requirement is that the call is refused at all, with the status, code and message above.)
+
+## Steps to Reproduce
+1. Boot the emulator. Create two IAM roles, each tagged `RedshiftDbGroups=tagged_readers`, both allowing redshift-data:ExecuteStatement/DescribeStatement/GetStatementResult on * and redshift:GetClusterCredentials on the dbuser/dbname ARNs of the cluster below. Give ONLY the first role an extra statement allowing `redshift:JoinGroup` on `arn:<partition>:redshift:<region>:<account>:dbgroup:<cluster>/tagged_readers`.
+2. CreateCluster a single-node ra3.large Redshift cluster (DBName=dev, MasterUsername=groupadmin) in a subnet group and wait for ClusterStatus=available.
+3. As the master user over the Data API run: `create group tagged_readers`, `create user tagreader password disable`, `create table group_only_ledger (n int)`, `insert into group_only_ledger values (3), (5), (8)`, `revoke all on group_only_ledger from public`, `grant select on group_only_ledger to group tagged_readers`.
+4. Assume the role that HOLDS JoinGroup and call ExecuteStatement(ClusterIdentifier=<cluster>, Database=dev, DbUser=tagreader, Sql="select sum(n) from group_only_ledger") — it finishes and GetStatementResult returns [[{"longValue": 16}]].
+5. Assume the role that LACKS JoinGroup and make the identical ExecuteStatement call. Observed: HTTP 200 with a statement id. Expected: ValidationException with the redshift:JoinGroup 403 denial message.
+6. put_role_policy the missing JoinGroup statement onto the second role and repeat step 5: the call must now succeed and return the same result.
+7. Re-replay iam__redshift-data.role-tag-db-group-join-without-join-group-permission-rejected.

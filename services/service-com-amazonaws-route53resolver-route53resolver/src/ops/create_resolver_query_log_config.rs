@@ -260,12 +260,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `CreatorRequestId` is "a unique string that identifies the request and
         // that allows failed requests to be retried without the risk of running
         // the operation twice": a repeat of a request id that already created a
-        // configuration resolves to THAT configuration and creates nothing.
+        // configuration resolves to THAT configuration and creates nothing,
+        // while a DIFFERENT request wearing a token already spent is refused
+        // with the `ResourceExistsException` this operation models — the token
+        // identifies one request, so it is not available to a second one, and
+        // the configuration the first one made keeps the name it was made with
+        // (`crate::state::creator_request_is_a_retry`).
         if let Some(existing_id) = store
             .query_log_config_creator_request_ids
             .get(&input.creator_request_id)
         {
             if let Some(record) = store.resolver_query_log_configs.get(existing_id) {
+                if !crate::state::creator_request_is_a_retry(&input.name, &record.name) {
+                    return Err(
+                        CreateResolverQueryLogConfigErrorModeled::ResourceExistsException(
+                            crate::state::query_log_config_creator_request_id_exists(
+                                &record.id,
+                                &input.creator_request_id,
+                                &crate::state::request_trace_root(&ctx.parts().headers),
+                            ),
+                        )
+                        .into(),
+                    );
+                }
                 return Ok(CreateResolverQueryLogConfigOutput {
                     resolver_query_log_config: Some(record.to_query_log_config(now)),
                 });

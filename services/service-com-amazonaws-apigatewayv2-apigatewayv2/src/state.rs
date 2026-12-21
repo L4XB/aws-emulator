@@ -3319,6 +3319,17 @@ mod model_schema;
 /// the alphabets they are drawn from — see [`stage_variables`], one rule for both writers of a
 /// stage.
 mod stage_variables;
+/// The integration quick create builds from an api's `Target` — see
+/// [`quick_create_integration`], the one place both writers of that integration read its
+/// shape from.
+mod quick_create_integration;
+/// What a route that names REQUEST MODELS has to carry beside them — see
+/// [`route_request_models`], one rule for both writers of a route.
+pub mod route_request_models;
+pub use quick_create_integration::*;
+pub use route_request_models::{
+    validate_route_request_models, MODEL_SELECTION_EXPRESSION_REQUIRED_FOR_REQUEST_MODELS,
+};
 pub use stage_variables::*;
 pub use model_schema::*;
 pub use integration_validation::*;
@@ -4858,6 +4869,11 @@ pub use selection_expression::{
 /// The sentence a `RouteSelectionExpression` that is no selector is refused with — see
 /// [`selection_expression::INVALID_ROUTE_SELECTION_EXPRESSION`].
 pub use selection_expression::INVALID_ROUTE_SELECTION_EXPRESSION;
+
+/// The sentence an HTTP api's `RouteSelectionExpression` that is not the one such an api
+/// routes on is refused with — see
+/// [`selection_expression::HTTP_ROUTE_SELECTION_EXPRESSION_LIMITED`].
+pub use selection_expression::HTTP_ROUTE_SELECTION_EXPRESSION_LIMITED;
 
 /// This service's store in the shared engine: call it with a handler's `&*self.engine`.
 ///

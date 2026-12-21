@@ -368,6 +368,18 @@ pub use payment_instruments::*;
 mod payment_intents;
 pub use payment_intents::*;
 
+/// The same plane's agentic side: [`ProcessedPaymentRecord`], the payments `ProcessPayment`
+/// generated a proof for under a payment manager, and which instrument each payment type is
+/// drawn on.
+mod processed_payments;
+pub use processed_payments::*;
+
+/// The PROOF each of those payments is answered with: [`payment_proof`], what the rail the
+/// request names computes from that request and the records this plane holds for what it
+/// named.
+mod payment_proofs;
+pub use payment_proofs::*;
+
 /// The ONE filesystem a code interpreter session's three views share:
 /// [`SandboxFilesystem`], how a RUN (a script or a command) reaches the session's workspace
 /// without holding this service's state guard.
@@ -827,6 +839,15 @@ pub struct ComAmazonawsBedrockagentcoreAmazonbedrockagentcoreState {
     /// managers remembers both. Bounded by
     /// [`MAX_PAYMENT_INTENT_IDEMPOTENCY_RECORDS`].
     pub payment_intent_idempotency: BTreeMap<(String, String), String>,
+    /// The payments `ProcessPayment` generated a proof for, keyed by the `processPaymentId`
+    /// this emulator minted for each one. Bounded by [`MAX_PROCESSED_PAYMENTS`]; see
+    /// [`processed_payments`].
+    pub processed_payments: BTreeMap<String, ProcessedPaymentRecord>,
+    /// The `processPaymentId` each `ProcessPayment` `clientToken` already made, keyed by the
+    /// manager the token was used under and the token itself, so a replayed token answers with
+    /// that payment instead of generating a second proof. Bounded by
+    /// [`MAX_PROCESS_PAYMENT_IDEMPOTENCY_RECORDS`].
+    pub process_payment_idempotency: BTreeMap<(String, String), String>,
     /// When each built-in tool's `ActiveSessionCount` was last sampled and what it read,
     /// keyed by the `Service` dimension value that tool publishes under: one reading per
     /// tool per minute plus one whenever the count changes, which is what decides whether

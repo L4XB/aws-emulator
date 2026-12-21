@@ -214,6 +214,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
+        // The two default storage settings this operation names are refused together when
+        // they describe a configuration the service does not hold: DYNAMIC storage sizes
+        // itself, so no capacity may be set for it. Checked before the record is reached,
+        // so a refused update changes nothing.
+        if let Some(why) = crate::state::dynamic_storage_capacity_rejection(
+            input.storage_type.as_deref(),
+            input.storage_capacity,
+        ) {
+            crate::state::audit(
+                Self::NAME,
+                ctx,
+                crate::state::AuditOutcome::ValidationRefused,
+                Some(&input.id),
+            );
+            return Err(
+                UpdateWorkflowErrorModeled::ValidationException(ValidationException {
+                    message: why,
+                })
+                .into(),
+            );
+        }
+
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             crate::state::audit(
                 Self::NAME,
@@ -225,7 +247,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 message: "the omics workflow store is unavailable".to_string(),
             })
         })?;
-
         let now_ms = crate::state::now_epoch_millis();
         let mut store = state.lock();
         store.settle(now_ms);

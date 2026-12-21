@@ -70,7 +70,7 @@ use super::batch_job_role::engine_assume_refusal;
 
 use crate::ops::types::{
     JobManifestGenerator, LambdaInvokeOperation, S3CopyObjectOperation,
-    S3GeneratedManifestDescriptor, S3JobManifestGenerator,
+    S3GeneratedManifestDescriptor, S3JobManifestGenerator, S3UpdateObjectEncryptionSSEKMS,
 };
 
 /// How many objects of a source bucket a manifest GENERATOR enumerates before
@@ -426,6 +426,12 @@ enum Action {
     /// `S3DeleteObjectTagging`: the tag set of every object of the list is
     /// removed.
     DeleteTagging,
+    /// `S3UpdateObjectEncryption`: "updates the server-side encryption type of
+    /// an existing encrypted object in a general purpose bucket"
+    /// (`JobOperation$S3UpdateObjectEncryption`), so every object of the list is
+    /// re-encrypted onto the SSE-KMS configuration this action carries, through
+    /// Amazon S3's own `UpdateObjectEncryption` operation.
+    UpdateEncryption(Box<S3UpdateObjectEncryptionSSEKMS>),
 }
 
 /// See [`Action`].
@@ -443,6 +449,26 @@ fn action_of(operation: &JobOperation) -> Result<Action, String> {
     }
     if operation.s3_delete_object_tagging.is_some() {
         return Ok(Action::DeleteTagging);
+    }
+    if let Some(update) = operation.s3_update_object_encryption.as_ref() {
+        // "The updated server-side encryption type for this S3 object. The
+        // `UpdateObjectEncryption` operation supports the SSE-KMS encryption
+        // type" (`S3UpdateObjectEncryptionOperation$ObjectEncryption`), whose
+        // `ObjectEncryption` carries that one member — so a job naming this
+        // action without it names no encryption for its objects to be moved
+        // onto, and there is nothing for its tasks to carry out.
+        let Some(ssekms) = update
+            .object_encryption
+            .as_ref()
+            .and_then(|encryption| encryption.ssekms.clone())
+        else {
+            return Err(
+                "The job's S3UpdateObjectEncryption names no SSE-KMS encryption to apply to its \
+                 objects."
+                    .to_string(),
+            );
+        };
+        return Ok(Action::UpdateEncryption(Box::new(ssekms)));
     }
     // `CreateJob` refuses a job naming no single action, so the job carries
     // exactly one and the member names it.
@@ -771,6 +797,9 @@ async fn run_task(
             .await
             .err()
             .map(|error| refused_by_service(&error)),
+        Action::UpdateEncryption(encryption) => {
+            update_object_encryption(client, encryption, entry).await.err()
+        }
     };
     match refusal {
         None => TaskOutcome {
@@ -922,6 +951,49 @@ async fn copy_object(
                 .as_deref()
                 .map(::aws_sdk_s3::types::MetadataDirective::from),
         )
+        .send()
+        .await
+        .map_err(|error| refused_by_service(&error))?;
+    Ok(())
+}
+
+/// Move one object of the list onto the SSE-KMS configuration the job's action
+/// names, through Amazon S3's own `UpdateObjectEncryption` operation — "with the
+/// `UpdateObjectEncryption` operation, you can atomically update the server-side
+/// encryption type of an existing object in a general purpose bucket without any
+/// data movement" — so the object's bytes, metadata and storage class are left
+/// as they are and only its encryption changes.
+///
+/// Whether the key the action names may seal this object's envelope at all is
+/// Amazon S3's and KMS's own answer, relayed into the task's row of the
+/// completion report exactly as every other task's refusal is: nothing is
+/// reported as re-encrypted that that operation did not re-encrypt.
+async fn update_object_encryption(
+    client: &::aws_sdk_s3::Client,
+    encryption: &S3UpdateObjectEncryptionSSEKMS,
+    entry: &ManifestEntry,
+) -> Result<(), Refusal> {
+    let requested = ::aws_sdk_s3::types::SsekmsEncryption::builder()
+        .kms_key_arn(&encryption.kms_key_arn)
+        .set_bucket_key_enabled(encryption.bucket_key_enabled)
+        .build()
+        // DEFENSIVE: the key the action carries is a `String` the job record always holds
+        // (`KMSKeyArn` is `@required` inside `SSEKMS`), so the one member this builder can
+        // refuse is always set and no task reaches this arm; it is here because the builder
+        // answers a `Result` rather than because a request can produce it.
+        .map_err(|_| Refusal {
+            code: REQUEST_INVALID_CODE.to_string(),
+            status: Some(REQUEST_INVALID_STATUS),
+            message: "The job's S3UpdateObjectEncryption names no KMSKeyArn to re-encrypt its \
+                      objects onto."
+                .to_string(),
+        })?;
+    client
+        .update_object_encryption()
+        .bucket(&entry.bucket)
+        .key(&entry.key)
+        .set_version_id(entry.version_id.clone())
+        .object_encryption(::aws_sdk_s3::types::ObjectEncryption::Ssekms(requested))
         .send()
         .await
         .map_err(|error| refused_by_service(&error))?;

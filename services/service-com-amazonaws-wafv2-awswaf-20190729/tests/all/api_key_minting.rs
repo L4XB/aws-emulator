@@ -28,9 +28,10 @@
 
 use serde_json::{json, Value};
 use service_com_amazonaws_wafv2_awswaf_20190729::state::{
-    decrypt_api_key, is_api_key_shaped, named_limit_exceeded_message, MAX_API_KEYS_PER_SCOPE,
-    MAX_TOKEN_DOMAINS_PER_API_KEY, MIN_API_KEY_ENVELOPE_LEN, NUM_TOKEN_DOMAINS_IN_API_KEY_QUOTA,
-    SCOPE_CLOUDFRONT, SCOPE_REGIONAL,
+    api_key_data_bytes, decrypt_api_key, is_api_key_shaped, named_limit_exceeded_message,
+    MAX_API_KEYS_PER_SCOPE, MAX_API_KEY_DATA_BYTES, MAX_TOKEN_DOMAINS_PER_API_KEY,
+    MIN_API_KEY_ENVELOPE_LEN, NUM_TOKEN_DOMAINS_IN_API_KEY_QUOTA, SCOPE_CLOUDFRONT,
+    SCOPE_REGIONAL,
 };
 
 use crate::web_acl_lifecycle::Waf;
@@ -50,6 +51,15 @@ const MAX_API_KEY_LENGTH: usize = 2048;
 /// (`smithy_query(query="shape",shape="TokenDomain")` → `length 1..253`, pattern
 /// `^[\w\.\-/]+$`).
 const MAX_TOKEN_DOMAIN_LENGTH: usize = 253;
+
+/// The longest a SINGLE token domain can be and still be a whole key's definition: one
+/// key's data bound (`MAX_API_KEY_DATA_BYTES`) less the record's own fixed fields — the
+/// data of a definition naming no domain — which is narrower than `TokenDomain`'s own
+/// maximum, since a key carries only as much data as its sealing seals — so the narrower of
+/// the two is what a single domain is minted up to.
+fn widest_single_domain() -> usize {
+    (MAX_API_KEY_DATA_BYTES - api_key_data_bytes(&[])).min(MAX_TOKEN_DOMAIN_LENGTH)
+}
 
 /// The `ErrorReason` WAF carries for a value it cannot read in the form an API key
 /// takes, as the recorded WAF responses word it.
@@ -196,12 +206,12 @@ fn as_set(domains: &[String]) -> Vec<String> {
 }
 
 /// The table the round-trip suites span: both scopes, one domain to the documented
-/// maximum of five, the shortest and the longest domain the model allows, and the
-/// punctuation `TokenDomain`'s pattern permits.
+/// maximum of five, the shortest domain the model allows and the longest one key's data
+/// carries, and the punctuation `TokenDomain`'s pattern permits.
 fn mint_cases() -> Vec<MintCase> {
     let longest_domain = format!(
         "{}.example.com",
-        "d".repeat(MAX_TOKEN_DOMAIN_LENGTH - ".example.com".len())
+        "d".repeat(widest_single_domain() - ".example.com".len())
     );
     let five_domains: Vec<String> = (0..MAX_TOKEN_DOMAINS_PER_API_KEY)
         .map(|index| format!("app{index}.example.com"))
@@ -235,7 +245,7 @@ fn mint_cases() -> Vec<MintCase> {
             token_domains: five_domains,
         },
         MintCase {
-            case: "the longest domain the model allows, cloudfront",
+            case: "the longest domain one key's data carries, cloudfront",
             scope: SCOPE_CLOUDFRONT,
             token_domains: vec![longest_domain],
         },

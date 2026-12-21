@@ -296,22 +296,31 @@ async fn an_unresolvable_identifier_lands_in_the_not_found_half() {
     }
 }
 
-/// RULE 1, for a resource's tag set: the set is stated as it is HELD — no `tags` member at
-/// all when the create named none, and the list the create named otherwise, the empty one
-/// included.
+/// RULE 1, for a resource's tag set: a WRITE of the resource answers the set as it was
+/// STORED — no `tags` member at all when the create named none, and the list the create named
+/// otherwise, the empty one included — while a READ of a PROJECT states the set the project
+/// holds, which for one holding no tag is the empty list rather than no member at all
+/// (`crate::state::reported_project`).
 ///
 /// The rows span the taggable resources this service creates and the tag lists
 /// `TagList`'s `@length(min: 0, max: 50)` allows at the interesting counts: no `tags`
 /// member at all, an explicitly empty list, one tag and several.
 #[tokio::test]
 async fn a_resources_tag_set_is_stated_as_held_and_empty_when_it_holds_none() {
-    // (case, what the request carried for tags, what a read must report)
-    let tag_cases: Vec<(&str, Option<Value>, Value)> = vec![
-        ("no tags member at all", None, Value::Null),
-        ("an explicitly empty list", Some(json!([])), json!([])),
+    // (case, what the request carried for tags, what a write must answer, what a read of a
+    // project must report)
+    let tag_cases: Vec<(&str, Option<Value>, Value, Value)> = vec![
+        ("no tags member at all", None, Value::Null, json!([])),
+        (
+            "an explicitly empty list",
+            Some(json!([])),
+            json!([]),
+            json!([]),
+        ),
         (
             "one tag",
             Some(json!([{"key": "team", "value": "platform"}])),
+            json!([{"key": "team", "value": "platform"}]),
             json!([{"key": "team", "value": "platform"}]),
         ),
         (
@@ -324,10 +333,14 @@ async fn a_resources_tag_set_is_stated_as_held_and_empty_when_it_holds_none() {
                 {"key": "team", "value": "platform"},
                 {"key": "env", "value": "test"},
             ]),
+            json!([
+                {"key": "team", "value": "platform"},
+                {"key": "env", "value": "test"},
+            ]),
         ),
     ];
 
-    for (index, (case, sent, expected)) in tag_cases.into_iter().enumerate() {
+    for (index, (case, sent, expected, reported)) in tag_cases.into_iter().enumerate() {
         let router = emulator();
         let name = format!("tagged-{index}");
 
@@ -343,8 +356,8 @@ async fn a_resources_tag_set_is_stated_as_held_and_empty_when_it_holds_none() {
         );
         let fetched = read(&router, "BatchGetProjects", json!({"names": [name]})).await;
         assert_eq!(
-            fetched["projects"][0]["tags"], expected,
-            "{case}: BatchGetProjects must report the stored tag set, got {fetched}"
+            fetched["projects"][0]["tags"], reported,
+            "{case}: BatchGetProjects must report the tag set the project holds, got {fetched}"
         );
 
         // A report group, read back through BatchGetReportGroups.

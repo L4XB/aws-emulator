@@ -126,6 +126,14 @@ async fn pool_in_tier(router: &MultiServiceRouter, name: &str, tier: Option<&str
         "KeyConfiguration".to_string(),
         json!({ "KeyType": "CUSTOMER_MANAGED_KEY", "KmsKeyArn": MULTI_REGION_KEY_ARN }),
     );
+    // Every pool of this suite also sends its email through the caller's own Amazon SES,
+    // for the same reason: email message MFA is delivered through the pool's own email
+    // sender, which Amazon Cognito's built-in sending account does not deliver, so what
+    // the gated request below is refused for is the pool's PLAN alone.
+    body.insert(
+        "EmailConfiguration".to_string(),
+        json!({ "EmailSendingAccount": "DEVELOPER", "SourceArn": SES_IDENTITY_ARN }),
+    );
     if let Some(tier) = tier {
         body.insert("UserPoolTier".to_string(), json!(tier));
     }
@@ -135,6 +143,10 @@ async fn pool_in_tier(router: &MultiServiceRouter, name: &str, tier: Option<&str
         .unwrap_or_else(|| panic!("a minted pool id: {created}"))
         .to_string()
 }
+
+/// The Amazon SES identity of this account such a pool names
+/// (`EmailConfigurationType.SourceArn`), in a Region a pool may name one in.
+const SES_IDENTITY_ARN: &str = "arn:aws:ses:us-east-1:000000000000:identity/sender@example.com";
 
 /// A `KeyConfiguration.KmsKeyArn`-shaped ARN (`EncryptionKeyArnType`, len
 /// 20..2048) standing for the multi-Region customer-managed key a replicated

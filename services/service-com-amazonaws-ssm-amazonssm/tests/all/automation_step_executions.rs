@@ -657,7 +657,22 @@ async fn the_status_filter_selects_by_the_status_the_walk_gave_the_step() {
         let id = started(&router, case, &json!({"DocumentName": name})).await;
         pick_up(&engine, REGION);
 
-        let report = reported(&router, case, &id, &json!({})).await;
+        // A step whose action a HOST run performs is run by the service's own clock rather
+        // than by this report (`crate::state::automation::actions`), so the report is read
+        // AGAIN until the step is at the status the walk leaves it at, waiting for the
+        // CONDITION with the spans the crate's one Automation harness states
+        // (`crate::automation_step_actions`).
+        let deadline = ::std::time::Instant::now()
+            + crate::automation_step_actions::SETTLE_DEADLINE;
+        let mut report = reported(&router, case, &id, &json!({})).await;
+        while text(&report["StepExecutions"][0], "StepStatus") != expected {
+            assert!(
+                ::std::time::Instant::now() < deadline,
+                "case {case:?}: expected the walk to leave the step {expected}, got {report}"
+            );
+            ::tokio::time::sleep(crate::automation_step_actions::LOOK_AGAIN_AFTER).await;
+            report = reported(&router, case, &id, &json!({})).await;
+        }
         assert_eq!(
             text(&report["StepExecutions"][0], "StepStatus"),
             expected,
@@ -840,11 +855,12 @@ async fn a_report_refuses_what_it_cannot_serve() {
          started in, got {status} with {elsewhere:?}"
     );
 
-    // One row per filter value its key cannot carry.
+    // One row per filter value its key cannot carry. A STATUS value is not one of them: it is
+    // matched against the steps rather than held to the status vocabulary, so a value naming
+    // no status selects no step (asserted below).
     let bad_values = [
         ("a start bound that is no timestamp", "StartTimeBefore", "yesterday"),
         ("an end bound that is no timestamp", "StartTimeAfter", "1 July 2024"),
-        ("a status no step can hold", "StepExecutionStatus", "Finished"),
         ("an iteration that is no number", "ParentStepIteration", "first"),
     ];
     for (case, key, value) in bad_values {
@@ -868,8 +884,9 @@ async fn a_report_refuses_what_it_cannot_serve() {
     }
 
     // A filter value the key CAN carry, at each published bound of the status vocabulary, is
-    // served rather than refused.
-    for value in ["Pending", "Success", "Waiting", "TimedOut"] {
+    // served rather than refused — and so is a value that names no status at all, which
+    // selects no step.
+    for value in ["Pending", "Success", "Waiting", "TimedOut", "Finished"] {
         let case = format!("the status {value}");
         let (status, served) = describe(
             &router,

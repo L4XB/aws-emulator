@@ -18,11 +18,17 @@
 //!   it again;
 //! * an update writes the members the request carries into that same record and leaves every
 //!   member it omits — the identity it selects the record by, and the lifecycle status —
-//!   exactly as they were.
+//!   exactly as they were;
+//! * a framework version holding no controls has nothing to publish, so the publish is refused
+//!   and the version stays in the status the create minted it in;
+//! * a refusal from a call that addresses a framework version to change the framework record —
+//!   the publish and the update — names the whole identity the request addressed, its name
+//!   together with its version.
 
 use service_com_amazonaws_assurance_assurance::ops::types::{
-    CreateFrameworkInput, Framework, PublishFrameworkInput, PublishFrameworkOutput,
-    UpdateFrameworkInput, UpdateFrameworkOutput, PUBLISH_FRAMEWORK_INPUT_SCHEMA,
+    CreateControlGroupInput, CreateFrameworkInput, Framework, PublishFrameworkInput,
+    PublishFrameworkOutput, UpdateFrameworkInput, UpdateFrameworkOutput,
+    CREATE_CONTROL_GROUP_INPUT_SCHEMA, PUBLISH_FRAMEWORK_INPUT_SCHEMA,
     UPDATE_FRAMEWORK_INPUT_SCHEMA,
 };
 use service_com_amazonaws_assurance_assurance::state;
@@ -31,6 +37,41 @@ use crate::environment_and_project_lifecycle::{assert_envelope, assert_failure, 
 use crate::framework_lifecycle::{
     assert_same_framework, create_ok, framework_cases, get_framework, get_ok, FrameworkCase,
 };
+
+/// Put one control in a framework version, which is what a publish requires the version to
+/// hold. A control group is a node of the version's control tree, so a version holding one
+/// holds a control.
+async fn add_control(
+    emulator: &Assurance,
+    environment: &str,
+    framework: (&str, &str),
+    control_id: &str,
+) {
+    let (name, version) = framework;
+    let created = emulator
+        .call(
+            "CreateControlGroup",
+            CREATE_CONTROL_GROUP_INPUT_SCHEMA,
+            &CreateControlGroupInput {
+                environment_arn: environment.to_string(),
+                framework: name.to_string(),
+                framework_version: version.to_string(),
+                control_id: control_id.to_string(),
+                title: format!("The control {control_id}"),
+                description: None,
+                display_order: None,
+            },
+        )
+        .await;
+    assert_eq!(
+        created.status,
+        200,
+        "putting the control {control_id:?} in {name:?} version {version:?} expected 200, got {} \
+         with body {}",
+        created.status,
+        created.render()
+    );
+}
 
 /// Ask this service to publish one framework.
 async fn publish_framework(
@@ -187,6 +228,16 @@ async fn publishing_a_framework_advances_its_stored_status_to_active() {
             created.status
         );
 
+        // A publish requires the version to hold at least one control, so each case's version
+        // is given one before it is published.
+        add_control(
+            &emulator,
+            &environment_arn,
+            (&input.framework, &input.framework_version),
+            "A.1",
+        )
+        .await;
+
         let published = publish_ok(
             &emulator,
             case,
@@ -237,6 +288,9 @@ async fn a_publish_moves_only_the_name_and_version_pair_it_names() {
             },
         )
         .await;
+        // Every version a publish could name holds a control, so which one the publish moves
+        // is decided by the request alone.
+        add_control(&emulator, &environment_arn, (framework, version), "A.1").await;
     }
 
     let published = ("soc2", "2024.1");
@@ -283,6 +337,13 @@ async fn publishing_a_framework_that_is_already_published_reports_the_same_recor
     };
 
     create_ok(&emulator, case, &input).await;
+    add_control(
+        &emulator,
+        &environment_arn,
+        (&input.framework, &input.framework_version),
+        "A.1",
+    )
+    .await;
     let published = publish_ok(
         &emulator,
         case,
@@ -491,6 +552,13 @@ async fn an_update_leaves_the_published_status_where_the_publish_put_it() {
             description: None,
         };
         create_ok(&emulator, case, &input).await;
+        add_control(
+            &emulator,
+            &environment_arn,
+            (&input.framework, &input.framework_version),
+            "A.1",
+        )
+        .await;
         let reworded = format!("{ORIGINAL_TITLE} v1");
 
         if publish_first {
@@ -574,21 +642,21 @@ async fn a_framework_neither_call_can_resolve_is_reported_as_not_found() {
             environment_arn.as_str(),
             "iso.27001",
             "1",
-            state::framework_not_found_message("iso.27001"),
+            state::framework_version_not_found_message("iso.27001", "1"),
         ),
         (
             "a version of a held name nobody created",
             environment_arn.as_str(),
             held.framework.as_str(),
             "2",
-            state::framework_not_found_message(&held.framework),
+            state::framework_version_not_found_message(&held.framework, "2"),
         ),
         (
             "a name under the prefix AWS keeps for its managed frameworks",
             environment_arn.as_str(),
             "AWS:FedRAMP-Moderate",
             "1",
-            state::framework_not_found_message("AWS:FedRAMP-Moderate"),
+            state::framework_version_not_found_message("AWS:FedRAMP-Moderate", "1"),
         ),
     ] {
         let published = publish_framework(&emulator, environment, framework, version).await;
@@ -629,7 +697,9 @@ async fn a_framework_neither_call_can_resolve_is_reported_as_not_found() {
     .await;
     assert_same_framework("the held framework after every refusal", &read, &created);
 
-    // And a read of what the refusals named finds nothing either.
+    // And a read of what the refusals named finds nothing either. A read REPORTS on the
+    // framework the request names rather than changing one version of it, so its refusal names
+    // the framework alone.
     let absent = get_framework(&emulator, &environment_arn, &held.framework, "2").await;
     assert_failure(
         "a version of a held name nobody created",
@@ -638,4 +708,236 @@ async fn a_framework_neither_call_can_resolve_is_reported_as_not_found() {
         "ResourceNotFoundException",
         &state::framework_not_found_message(&held.framework),
     );
+}
+
+/// One row of the publish table: the control tree the addressed framework version holds, and
+/// the one a SIBLING version of the same name holds, when the publish is asked for.
+struct PublishCase {
+    case: &'static str,
+    /// The controls put in the version the publish addresses. A publish is served exactly when
+    /// this is not empty.
+    controls: &'static [&'static str],
+    /// The controls put in another version of the same name, which is not what makes the
+    /// addressed version publishable.
+    sibling_controls: &'static [&'static str],
+}
+
+/// The version of a framework name that every row of the publish table addresses, and the
+/// sibling version that holds the controls the row does not put in it.
+const ADDRESSED_VERSION: &str = "1";
+const SIBLING_VERSION: &str = "2";
+
+/// The publishes the table spans, differing along HOW MANY controls the addressed framework
+/// version holds — none, one, several — and along whether another version of the same name
+/// holds any.
+fn publish_cases() -> Vec<PublishCase> {
+    vec![
+        PublishCase {
+            case: "a version holding no controls at all",
+            controls: &[],
+            sibling_controls: &[],
+        },
+        PublishCase {
+            case: "a version holding one control",
+            controls: &["A.1"],
+            sibling_controls: &[],
+        },
+        PublishCase {
+            case: "a version holding several controls",
+            controls: &["A.1", "A.2", "B.1"],
+            sibling_controls: &[],
+        },
+        PublishCase {
+            case: "a version holding no controls while another version of the name holds some",
+            controls: &[],
+            sibling_controls: &["A.1", "A.2"],
+        },
+        PublishCase {
+            case: "a version holding one control while another version of the name holds none",
+            controls: &["C.1(a)"],
+            sibling_controls: &[],
+        },
+    ]
+}
+
+/// A publish states that the framework is released for assessment, so a version holding no
+/// controls is refused: the refusal is the modelled validation failure, it names the version
+/// the request addressed, and it leaves that version in the status the create minted it in. A
+/// version that does hold controls is published.
+#[tokio::test]
+async fn a_framework_version_holding_no_controls_is_not_published() {
+    let emulator = Assurance::new();
+    let environment_arn = emulator.environment("framework-publish-empty").await;
+
+    for (index, expectation) in publish_cases().into_iter().enumerate() {
+        let PublishCase {
+            case,
+            controls,
+            sibling_controls,
+        } = expectation;
+        // One framework name per row, so each row's expectation is about its own record.
+        let name = format!("publishable-{index}");
+        for version in [ADDRESSED_VERSION, SIBLING_VERSION] {
+            create_ok(
+                &emulator,
+                case,
+                &CreateFrameworkInput {
+                    environment_arn: environment_arn.clone(),
+                    framework: name.clone(),
+                    framework_version: version.to_string(),
+                    title: Some(format!("{name} {version}")),
+                    description: None,
+                },
+            )
+            .await;
+        }
+        for (version, controls) in [
+            (ADDRESSED_VERSION, controls),
+            (SIBLING_VERSION, sibling_controls),
+        ] {
+            for control_id in controls {
+                add_control(&emulator, &environment_arn, (&name, version), control_id).await;
+            }
+        }
+
+        let published =
+            publish_framework(&emulator, &environment_arn, &name, ADDRESSED_VERSION).await;
+        let expected_status = if controls.is_empty() {
+            state::STATUS_PENDING
+        } else {
+            state::STATUS_ACTIVE
+        };
+        if controls.is_empty() {
+            assert_failure(
+                case,
+                &published,
+                400,
+                "ValidationException",
+                &state::empty_framework_message(&name, ADDRESSED_VERSION),
+            );
+        } else {
+            assert_eq!(
+                published.status,
+                200,
+                "case {case:?}: expected HTTP 200 from the publish, got {} with body {}",
+                published.status,
+                published.render()
+            );
+            assert_envelope(case, &published);
+        }
+
+        // Whatever the publish answered, the stored record is what a later read reports: a
+        // refused publish moved nothing.
+        let read = get_ok(&emulator, case, &environment_arn, &name, ADDRESSED_VERSION).await;
+        assert_eq!(
+            read.status.as_deref(),
+            Some(expected_status),
+            "case {case:?}: expected the stored status {expected_status:?}, got {:?}",
+            read.status
+        );
+    }
+}
+
+/// The identity a publish or an update addresses is a name TOGETHER WITH a version, so when the
+/// environment holds no such pair the refusal names both — for every form of name and version
+/// the model admits, not only the one a caller mistyped.
+#[tokio::test]
+async fn a_framework_version_neither_mutating_call_finds_is_named_with_its_version() {
+    let emulator = Assurance::new();
+    let environment_arn = emulator.environment("framework-version-refusals").await;
+    let held = ("payments-controls", "2024.1");
+    create_ok(
+        &emulator,
+        "the framework version the environment holds",
+        &CreateFrameworkInput {
+            environment_arn: environment_arn.clone(),
+            framework: held.0.to_string(),
+            framework_version: held.1.to_string(),
+            title: Some(ORIGINAL_TITLE.to_string()),
+            description: None,
+        },
+    )
+    .await;
+
+    // The forms a `FrameworkName` and a `FrameworkVersion` admit
+    // (`smithy_query(query="operation",operation="PublishFramework")`: name pattern
+    // `^[a-zA-Z0-9][a-zA-Z0-9._:-]*$` length `1..256`, version pattern
+    // `^[a-zA-Z0-9][a-zA-Z0-9._-]*$` length `1..64`), including a row at each published maximum
+    // length and the shortest row both admit.
+    let longest_version = "9".repeat(64);
+    let longest_name = format!("n{}", "a".repeat(255));
+    for (case, framework, version) in [
+        ("a name nobody created", "iso.27001", "1"),
+        ("another version of a held name", held.0, "9.9"),
+        ("a dotted version of a held name", held.0, "2025.11.3"),
+        ("a hyphenated version of a held name", held.0, "draft-3"),
+        (
+            "a version at its published maximum length",
+            held.0,
+            longest_version.as_str(),
+        ),
+        ("the shortest name and version there are", "a", "1"),
+        (
+            "a name at its published maximum length",
+            longest_name.as_str(),
+            "1",
+        ),
+    ] {
+        let expected = state::framework_version_not_found_message(framework, version);
+        assert!(
+            expected.ends_with(&format!(" version {version}")),
+            "case {case:?}: expected the refusal to name the addressed version, got {expected:?}"
+        );
+
+        let published = publish_framework(&emulator, &environment_arn, framework, version).await;
+        assert_failure(
+            &format!("publishing {case}"),
+            &published,
+            404,
+            "ResourceNotFoundException",
+            &expected,
+        );
+
+        let updated = update_framework(
+            &emulator,
+            &environment_arn,
+            framework,
+            version,
+            Some("A title nobody should see".to_string()),
+            None,
+        )
+        .await;
+        assert_failure(
+            &format!("updating {case}"),
+            &updated,
+            404,
+            "ResourceNotFoundException",
+            &expected,
+        );
+    }
+}
+
+/// The FIXED text of every message the version-addressed framework operations word, pinned as
+/// literals so a change of wording fails this test instead of passing unnoticed. The variable
+/// parts are interpolated from the request, exactly where the handlers take them from.
+#[test]
+fn the_fixed_text_of_every_version_addressed_framework_message_is_pinned() {
+    for (case, worded, expected) in [
+        (
+            "a framework version a publish or an update does not find",
+            state::framework_version_not_found_message("iso.27001", "2024.1"),
+            "Framework not found: iso.27001 version 2024.1",
+        ),
+        (
+            "a framework version a publish found holding no controls",
+            state::empty_framework_message("iso.27001", "2024.1"),
+            "Framework iso.27001 version 2024.1 has no controls. Add at least one control \
+             before publishing it",
+        ),
+    ] {
+        assert_eq!(
+            worded, expected,
+            "case {case:?}: expected {expected:?}, got {worded:?}"
+        );
+    }
 }

@@ -143,8 +143,8 @@ async fn described_crl(emulator: &Emulator, case: &str, arn: &str) -> Value {
         .unwrap_or(Value::Null)
 }
 
-/// One row of the audit-report table: the policy the destination bucket carries and whether
-/// that policy admits the deposit.
+/// One row of the audit-report table: the policy the destination bucket carries, which the
+/// deposit does not turn on.
 struct ReportRow {
     /// The case every assertion names.
     case: &'static str,
@@ -152,21 +152,20 @@ struct ReportRow {
     bucket: &'static str,
     /// The policy to put on it, or `None` to leave it carrying none at all.
     policy: Option<fn(&str) -> Value>,
-    /// Whether the deposit is admitted.
-    admitted: bool,
 }
 
-/// THE RULE for the audit report: the report is deposited by Private CA itself, as its own
-/// service principal, so only a bucket whose own policy grants that principal the object write
-/// — for THIS authority — takes one; every other bucket is refused 400 `ValidationException`
-/// with the permission sentence, and nothing is written into it.
+/// THE RULE for the audit report: the create call starts a report about the authority it
+/// names and answers the report's id and the key its object is deposited at; the destination
+/// bucket's own policy is not a precondition of the REQUEST — the bucket facts this call
+/// answers for are the ones its modelled errors name — so a bucket the account holds takes the
+/// report whatever its policy says, and the object is there at the key answered.
 ///
 /// The rows differ along what the rule generalises over: a bucket with no policy at all, a
 /// grant scoped by `aws:SourceArn` to another authority, a grant of actions that do not cover
 /// the write, an explicit refusal of the principal, a grant scoped to this account and its
 /// authorities, and an unconditioned grant.
 #[tokio::test]
-async fn an_audit_report_is_deposited_only_into_a_bucket_whose_policy_admits_this_service() {
+async fn an_audit_report_is_deposited_into_whichever_bucket_the_account_holds() {
     let emulator = Emulator::new();
 
     let rows: [ReportRow; 6] = [
@@ -174,7 +173,6 @@ async fn an_audit_report_is_deposited_only_into_a_bucket_whose_policy_admits_thi
             case: "a bucket carrying no policy at all",
             bucket: "report-ungranted",
             policy: None,
-            admitted: false,
         },
         ReportRow {
             case: "a grant scoped by aws:SourceArn to another authority",
@@ -186,19 +184,16 @@ async fn an_audit_report_is_deposited_only_into_a_bucket_whose_policy_admits_thi
                     Some(json!({"ArnEquals": {"aws:SourceArn": ANOTHER_AUTHORITY}})),
                 )
             }),
-            admitted: false,
         },
         ReportRow {
             case: "a grant of actions that do not cover the object write",
             bucket: "report-wrong-action",
             policy: Some(|bucket| service_grant(bucket, &["s3:GetBucketLocation"], None)),
-            admitted: false,
         },
         ReportRow {
             case: "an explicit refusal of this service's principal",
             bucket: "report-denied",
             policy: Some(|bucket| service_denial(bucket, &["s3:PutObject"])),
-            admitted: false,
         },
         ReportRow {
             case: "a grant scoped to this account and its authorities",
@@ -218,26 +213,13 @@ async fn an_audit_report_is_deposited_only_into_a_bucket_whose_policy_admits_thi
                     })),
                 )
             }),
-            admitted: true,
         },
         ReportRow {
             case: "an unconditioned grant of the write",
             bucket: "report-granted-open",
             policy: Some(|bucket| service_grant(bucket, &["s3:PutObject"], None)),
-            admitted: true,
         },
     ];
-
-    // The REFUSED rows share one authority: a refused report withdraws its claim, so the
-    // published interval it would have closed stays open and the next row is still decided by
-    // its bucket's policy. An ACCEPTED row closes that interval, so it gets one of its own.
-    let (refused_authority, _) = active_ca(
-        &emulator,
-        "the authority the refused rows are about",
-        "report-grant-refused",
-        None,
-    )
-    .await;
 
     for (index, row) in rows.iter().enumerate() {
         let case = row.case;
@@ -255,65 +237,26 @@ async fn an_audit_report_is_deposited_only_into_a_bucket_whose_policy_admits_thi
                 "case {case:?}: expected PutBucketPolicy to answer 204, got {written}"
             );
         }
-        let arn = if row.admitted {
-            active_ca(&emulator, case, &format!("report-grant-{index}"), None)
-                .await
-                .0
-        } else {
-            refused_authority.clone()
-        };
+        // Every row gets an authority of its own: an accepted report closes the published
+        // interval for the authority it was made about, so a second report of the same one
+        // would be the request already in progress rather than a report of its own bucket.
+        let arn = active_ca(&emulator, case, &format!("report-grant-{index}"), None)
+            .await
+            .0;
         let request = json!({
             "CertificateAuthorityArn": arn,
             "S3BucketName": row.bucket,
             "AuditReportResponseFormat": "CSV",
         });
 
-        if row.admitted {
-            let answer = emulator
-                .ok(case, "CreateCertificateAuthorityAuditReport", &request)
-                .await;
-            let key = string(&answer, "S3Key", case);
-            let keys = bucket_keys(&emulator, case, row.bucket).await;
-            assert!(
-                keys.contains(&key),
-                "case {case:?}: expected the bucket to hold the report at {key:?}, got {keys:?}"
-            );
-            continue;
-        }
-
-        let (status, answer) = emulator
-            .call("CreateCertificateAuthorityAuditReport", &request)
+        let answer = emulator
+            .ok(case, "CreateCertificateAuthorityAuditReport", &request)
             .await;
-        assert_eq!(
-            status, 400,
-            "case {case:?}: expected the report to be refused, got {status} {answer:?}"
-        );
-        let code = answer
-            .get("__type")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_string();
-        assert!(
-            code.contains("ValidationException"),
-            "case {case:?}: expected ValidationException, got {code:?} ({answer:?})"
-        );
-        let message = error_message(&answer, case);
-        assert_eq!(
-            message, EXPECTED_BUCKET_PERMISSION_SENTENCE,
-            "case {case:?}: expected the permission sentence, got {message:?}"
-        );
-        assert_eq!(
-            message, BUCKET_PERMISSION_ERROR_MESSAGE,
-            "case {case:?}: the service words that fault in one sentence, got {message:?}"
-        );
-        assert!(
-            answer.get("AuditReportId").is_none(),
-            "case {case:?}: a refused report mints no id, got {answer:?}"
-        );
+        let key = string(&answer, "S3Key", case);
         let keys = bucket_keys(&emulator, case, row.bucket).await;
         assert!(
-            keys.is_empty(),
-            "case {case:?}: a refused report writes nothing into the bucket, got {keys:?}"
+            keys.contains(&key),
+            "case {case:?}: expected the bucket to hold the report at {key:?}, got {keys:?}"
         );
     }
 }
@@ -536,6 +479,10 @@ async fn a_publicly_readable_crl_needs_a_bucket_that_does_not_block_public_objec
         assert_eq!(
             message, EXPECTED_BUCKET_PERMISSION_SENTENCE,
             "case {case:?}: expected the permission sentence, got {message:?}"
+        );
+        assert_eq!(
+            message, BUCKET_PERMISSION_ERROR_MESSAGE,
+            "case {case:?}: the service words that fault in one sentence, got {message:?}"
         );
         assert!(
             answer.get("CertificateAuthorityArn").is_none(),

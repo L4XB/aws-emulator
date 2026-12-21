@@ -1,17 +1,17 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! What an Amazon S3 bucket has to let Amazon Web Services Private CA do before this service
-//! will write into it, and the write-access probe it leaves behind once it may.
+//! will publish a certificate revocation list into it, and the write-access probe it leaves
+//! behind once it may.
 //!
 //! Private CA does not write into a caller's bucket as the caller: it writes as its OWN
 //! service principal ([`PRIVATE_CA_SERVICE_PRINCIPAL`]), so what admits the write is a
-//! statement of the BUCKET's own policy naming that principal. "To save the audit report to
-//! your designated Amazon S3 bucket, you must create a bucket policy that grants Amazon Web
-//! Services Private CA permission to access and write to it"
-//! (`CreateCertificateAuthorityAuditReport` docs) and "Your S3 bucket policy must give write
-//! permission to Amazon Web Services Private CA" (`CrlConfiguration` docs) — so a call that
-//! points the service at a bucket, or asks it to deposit something in one, is refused unless
-//! that bucket's policy says so.
+//! statement of the BUCKET's own policy naming that principal. "Your S3 bucket policy must give
+//! write permission to Amazon Web Services Private CA" (`CrlConfiguration` docs) — so a call
+//! that points the service at a bucket to publish CRLs into is refused unless that bucket's
+//! policy says so. It is the CONFIGURATION that is judged this way: a call that only asks the
+//! service to deposit something in a bucket answers for the bucket facts its own modelled
+//! errors name and leaves the deposit to object storage.
 //!
 //! Such a grant is written with the confused-deputy conditions AWS documents for it —
 //! `aws:SourceAccount` naming the account the authority belongs to and `aws:SourceArn` naming
@@ -345,33 +345,6 @@ pub async fn crl_bucket_refusal(
         return Some(BUCKET_PERMISSION_ERROR_MESSAGE);
     }
     None
-}
-
-/// Whether the bucket an audit report is to be deposited in withholds that deposit.
-///
-/// The report is written as this service's own principal, so what admits it is a statement of
-/// the bucket's policy granting that principal the object write at the key the report goes to
-/// — judged for the authority the report is about, which is what a grant scoped by
-/// `aws:SourceArn` to one certificate authority admits.
-///
-/// Call it with NO store guard held: it awaits.
-pub async fn audit_report_bucket_withholds(
-    ctx: &smithy_server_runtime::OperationContext<'_>,
-    region: &str,
-    deposit: &AuditReportDeposit,
-    source_arn: &str,
-    source_account: &str,
-) -> bool {
-    bucket_withholds_from_private_ca(
-        ctx,
-        region,
-        &deposit.bucket,
-        OBJECT_WRITE_ACTION,
-        &bucket_object_arn(&deposit.bucket, &deposit.key),
-        source_arn,
-        source_account,
-    )
-    .await
 }
 
 #[cfg(test)]

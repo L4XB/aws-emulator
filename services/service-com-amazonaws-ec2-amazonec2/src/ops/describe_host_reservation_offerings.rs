@@ -8,8 +8,8 @@
 //! operation adds or withdraws one, and the results "describe all of the Dedicated Host
 //! reservation offerings, including offerings that might not match the instance family
 //! and Region of your Dedicated Hosts". So the catalog is derived once by
-//! [`host_offering_catalog`] (at the foot of this module) from the instance families the
-//! modelled `InstanceType` enum declares, the modelled `PaymentOption` values and the
+//! [`host_offering_catalog`] (at the foot of this module) from the instance families a
+//! Dedicated Host can be allocated for, the modelled `PaymentOption` values and the
 //! terms the duration members document, and this handler writes NOTHING: two calls
 //! report the same offerings under the same ids, which is what lets a caller purchase an
 //! offering a describe reported earlier.
@@ -536,7 +536,14 @@ impl HostOfferingRecord {
     /// This offering as the modelled `HostOffering` shape.
     pub fn to_host_offering(&self) -> HostOffering {
         HostOffering {
-            currency_code: Some(HOST_OFFERING_CURRENCY_CODE.to_string()),
+            // `HostOffering$CurrencyCode` is "the currency of the offering", and AWS's own
+            // offering items carry no such element — a recorded catalog answers the duration,
+            // the two prices, the family, the id and the payment option and nothing else — so
+            // reporting one would add a member to the item shape that the service does not
+            // publish. The currency the prices are quoted in is still this catalog's
+            // ([`HOST_OFFERING_CURRENCY_CODE`]), which the operations that PURCHASE an offering
+            // report on their own shapes, where the model and AWS both carry it.
+            currency_code: None,
             duration: Some(self.duration_seconds),
             hourly_price: Some(format_price_milli(self.hourly_price_milli)),
             instance_family: Some(self.instance_family.clone()),
@@ -672,19 +679,23 @@ fn host_offering_prices(payment_option: &str, duration_seconds: i32) -> (i64, i6
 
 /// The instance families Dedicated Host reservations are offered for, in catalog order.
 ///
-/// A family is the part of an instance type before the size, read off the modelled
-/// `InstanceType` enum's generated value list by `crate::state::instance_family_of` —
-/// the same derivation `AllocateHosts` and the mac-host describes use, and the same
-/// catalog `crate::state::offered_instance_types` reports — so a family is offered
-/// exactly when the model declares an instance type in it. AWS offers reservations for a
-/// subset of the fleet, and neither the model nor a request carries WHICH subset, so the
-/// set is not narrowed here by a list invented for the purpose.
+/// A reservation covers "the instance family on the Dedicated Host that the reservation can be
+/// associated with" (`Purchase$InstanceFamily`), so a family is offered one exactly when a
+/// Dedicated Host of it can be allocated at all: the families
+/// [`crate::state::dedicated_host_families`] holds a host-offered instance size for, which is
+/// the same catalog fact `DescribeInstanceTypes` reports as
+/// `InstanceTypeInfo$DedicatedHostsSupported` and the same one a host's capacity is reported
+/// per size of. A family whose types are all offered on shared hardware alone has no Dedicated
+/// Host for a reservation to be associated with, so publishing an offering for it would quote a
+/// price for something `AllocateHosts` could never produce.
+///
+/// AWS prices a subset of the host-capable fleet, and neither the model nor a request carries
+/// WHICH subset, so the set is not narrowed further here by a list invented for the purpose.
 pub fn host_offering_instance_families() -> Vec<String> {
-    crate::state::offered_instance_types()
+    crate::state::dedicated_host_families()
         .iter()
-        .map(|instance_type| crate::state::instance_family_of(instance_type).to_string())
-        .collect::<::std::collections::BTreeSet<String>>()
-        .into_iter()
+        .filter(|(_instance_family, host)| !host.instance_types.is_empty())
+        .map(|(instance_family, _host)| (*instance_family).to_string())
         .collect()
 }
 
@@ -741,8 +752,9 @@ pub fn host_offering_by_id(offering_id: &str) -> Option<&'static HostOfferingRec
 /// The whole published catalog: every offering of every family, on every payment option,
 /// for every term — built ONCE.
 ///
-/// Every input is fixed at build time (the modelled `InstanceType` and `PaymentOption`
-/// value lists, [`HOST_RESERVATION_TERM_YEARS`] and [`SECONDS_PER_RESERVATION_YEAR`]), so
+/// Every input is fixed at build time (the host-capable instance families, the modelled
+/// `PaymentOption` value list, [`HOST_RESERVATION_TERM_YEARS`] and
+/// [`SECONDS_PER_RESERVATION_YEAR`]), so
 /// the catalog cannot differ between two requests and is not rebuilt for each: what a
 /// request does is SELECT from it. The entries are produced in
 /// [`host_offering_page_cursor`] order — family, then term, then payment option — which is

@@ -560,15 +560,6 @@ pub(crate) fn without_its_authorization_id(message: &str) -> String {
     }
 }
 
-/// The whole pointer clause a refusal naming `authorization_id` closes with: the console address
-/// of the decision's detail and the API to read it from, the same id in both.
-///
-/// The counterpart of [`authorization_id`], for a suite that STATES the text it expects rather
-/// than reading one out of an answer — here beside it so the two cannot drift apart.
-pub(crate) fn authorization_details_pointer(authorization_id: &str) -> String {
-    format!("{POINTER_ADDRESS}{authorization_id}{POINTER_API}{authorization_id}")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

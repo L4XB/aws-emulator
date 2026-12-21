@@ -308,8 +308,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 ),
             ));
         }
-        let placement_conflict =
-            input.host.dedicated_host_id.is_some() && input.host.placement_group_id.is_some();
+        let placement_conflict = crate::state::names_both_placement_mechanisms(&input.host);
         if placement_conflict {
             failures.push(crate::state::placement_conflict_failure("host"));
         }

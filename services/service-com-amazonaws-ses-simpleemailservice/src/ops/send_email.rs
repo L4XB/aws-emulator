@@ -409,10 +409,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // is weighed, named as the request named it
         // ([`crate::state::send_parameters::weighed_identity`]).
         if let Some(failed) = state.identities_refusing_send(
-            crate::state::send_parameters::weighed_identity(
+            &[crate::state::send_parameters::weighed_identity(
                 input.source_arn.as_deref(),
                 &source,
-            ),
+            )],
             &destinations,
             input.return_path.as_deref().map(|return_path| {
                 crate::state::send_parameters::weighed_identity(
@@ -425,6 +425,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(rejected(crate::state::unverified_identities_message(
                 &region, &named,
             )));
+        }
+
+        // The custom MAIL FROM setup of the identity this message is sent from:
+        // "Amazon SES returns a `MailFromDomainNotVerified` error and does not send
+        // the email" while it cannot read that domain's MX record and the identity
+        // asks for the message to be rejected
+        // ([`crate::state::MailFromSettings::rejects_send`]). Weighed after the
+        // sending identity has been resolved, because the setup that governs the
+        // send is the one on the identity that covers the sender.
+        if state.mail_from_refusing_send(crate::state::send_parameters::weighed_identity(
+            input.source_arn.as_deref(),
+            &source,
+        )) {
+            return Err(
+                SendEmailErrorModeled::MailFromDomainNotVerifiedException(
+                    MailFromDomainNotVerifiedException {
+                        message: Some(
+                            crate::state::MAIL_FROM_DOMAIN_NOT_VERIFIED_MESSAGE.to_string(),
+                        ),
+                    },
+                )
+                .into(),
+            );
         }
 
         // The account's own 24-hour quota, which every recipient of this message

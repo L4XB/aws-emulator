@@ -362,6 +362,10 @@ fn required_connection_property(name: &str, description: &str) -> Property {
         display_name: Some(display_label(name)),
         data_type: Some(DATA_TYPE_STRING.to_string()),
         phase: None,
+        // A declaration states neither the position its property is presented at nor a page
+        // documenting it (`ConnectorProperty` has no such member), so neither is reported.
+        order: None,
+        documentation_url: None,
         validations: Some(Vec::new()),
         // A declaration states one requiredness and no condition on it, so none is reported.
         conditionally_required: None,
@@ -410,6 +414,10 @@ fn descriptor_of(property: &ConnectorProperty) -> Property {
         display_name: Some(display_label(&property.name)),
         data_type: Some(DATA_TYPE_STRING.to_string()),
         phase: None,
+        // See [`required_connection_property`]: a declaration states neither a position nor
+        // a documentation page.
+        order: None,
+        documentation_url: None,
         validations: Some(Vec::new()),
         // See [`required_connection_property`]: a declaration states no condition.
         conditionally_required: None,

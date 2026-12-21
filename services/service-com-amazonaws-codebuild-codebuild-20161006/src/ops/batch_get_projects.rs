@@ -200,9 +200,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // can match the answer to what it asked. The identifiers are resolved as a SET
         // ([`crate::state::distinct_identifiers`]), so a request naming one project
         // twice is answered with one entry for it. The webhook's `secret` is the one
-        // member a read withholds
-        // ([`crate::state::project_without_webhook_secret`]): it is reported by the call
-        // that minted it and by no other.
+        // member a read withholds, and the tag set is the one member a read materialises
+        // ([`crate::state::reported_project`]): the secret is reported by the call
+        // that minted it and by no other, while an untagged project reports the empty tag
+        // set it holds.
         let guard = state.lock();
         let mut projects = Vec::new();
         let mut not_found = Vec::new();
@@ -218,7 +219,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         .iter()
                         .any(|reported: &Project| reported.arn == stored.project.arn)
                     {
-                        projects.push(crate::state::project_without_webhook_secret(
+                        projects.push(crate::state::reported_project(
                             stored.project.clone(),
                         ));
                     }

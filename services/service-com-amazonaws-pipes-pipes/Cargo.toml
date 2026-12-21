@@ -58,6 +58,10 @@ aws-sdk-kinesis = { version = "1", default-features = false }
 aws-sdk-ecs = { version = "1", default-features = false }
 # Data Firehose target via the shared in-process client.
 aws-sdk-firehose = { version = "1", default-features = false }
+# The CloudWatch Logs surface a pipe whose target is a log group delivers through:
+# `PutLogEvents` with each event of the batch as one log event of the stream its
+# `CloudWatchLogsParameters` configure.
+aws-sdk-cloudwatchlogs = { version = "1", default-features = false }
 # The KMS surface the customer managed key a pipe's `KmsKeyIdentifier` names is resolved
 # through before a write stores it (`state::kms_key`): `DescribeKey`, which resolves every
 # form that member takes (a key id, a key ARN, an alias, an alias ARN).

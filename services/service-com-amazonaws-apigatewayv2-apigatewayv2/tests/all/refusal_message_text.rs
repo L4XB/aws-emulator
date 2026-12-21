@@ -393,11 +393,18 @@ async fn an_unsupported_payload_format_version_is_refused_naming_the_operation_o
             Some(subtype) => unsupported_subtype_operation_message(subtype),
             // A version the service KNOWS — one of the two the member documents — that this
             // type has no behaviour for is refused as unsupported for THAT TYPE, while a
-            // value naming no version at all is refused as the unknown value it is.
-            None if KNOWN_PAYLOAD_FORMAT_VERSIONS.contains(&row.version) => format!(
-                "PayloadFormatVersion {} is not supported for integration of type {}",
-                row.version, row.integration_type
-            ),
+            // value naming no version at all is refused as the unknown value it is. The two
+            // versions shape the HTTP api's integration event, so on an api of any other
+            // protocol the later one names no version either and takes the unknown-value
+            // sentence.
+            None if KNOWN_PAYLOAD_FORMAT_VERSIONS.contains(&row.version)
+                && (row.protocol_type == "HTTP" || row.version == "1.0") =>
+            {
+                format!(
+                    "PayloadFormatVersion {} is not supported for integration of type {}",
+                    row.version, row.integration_type
+                )
+            }
             None => format!("Unsupported PayloadFormatVersion: {}", row.version),
         };
 

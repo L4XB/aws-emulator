@@ -159,6 +159,17 @@ use smithy_server_runtime::{
 };
 use std::sync::Arc;
 
+/// The version of this API, as every request of it names it in its `Version` parameter and as
+/// the model declares it:
+///
+/// ```text
+/// smithy_query(query="service_info",model_path="services/service-com-amazonaws-elasticache-amazonelasticachev9/smithy-model/com-amazonaws-elasticache-amazonelasticachev9.json")
+/// ```
+///
+/// Read where a request claimed by the SHARED AWS Query wire form has to be attributed to one
+/// API (`override_operation` and [`ElastiCacheDefinition::wire_protocol`]).
+pub const API_VERSION: &str = "2015-02-02";
+
 /// The `com-amazonaws-elasticache-amazonelasticachev9` emulated service: the generated [`ServiceDefinition`] plus
 /// the behavioral seams this file owns.
 ///
@@ -252,6 +263,21 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // `Action` names no modelled operation is declined here, so the framework answers
         // it as the unroutable request it is — through the definition above, which adds
         // the element to that answer too.
+        //
+        // A request the SHARED wire form alone claimed (see `can_handle`) is declined when it
+        // states another AWS Query API: this endpoint publishes four action names Amazon EC2
+        // publishes too, so the `Action` alone does not say whose request it is, and the
+        // `Version` every request of either API carries does
+        // ([`::service_common::query_wire_form::states_another_query_api`], the one reading
+        // every claimant of that form applies). Without it two services name an operation for
+        // one request and the router answers neither.
+        if ::service_common::query_wire_form::states_another_query_api(
+            req,
+            self.entry.identity().signing_name(),
+            API_VERSION,
+        ) {
+            return None;
+        }
         self.entry.routes(req).then_some(&self.envelope as _)
     }
 

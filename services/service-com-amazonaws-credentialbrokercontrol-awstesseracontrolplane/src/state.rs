@@ -106,6 +106,12 @@ pub const PROVIDERS_PER_POOL_QUOTA: usize = 100;
 /// this service's own signing name (`smithy_query(query="service_info")`).
 pub const SERVICE_CODE: &str = ARN_SERVICE;
 
+/// The most tags one taggable resource carries, from the length of the tag set
+/// itself (`smithy_query(query="shape",shape="TagMap")`, `length 0..50`): a tag
+/// listing reports that same map, so a resource cannot hold more tags than the map
+/// admits.
+pub const TAGS_PER_RESOURCE_MAX: usize = 50;
+
 /// How long after the call that started it a lifecycle transition falls due.
 ///
 /// Create and delete are asynchronous ("the operation returns the pool with a
@@ -501,6 +507,16 @@ pub enum CreateRefusal {
     PoolNotReady { pool_id: String, status: String },
 }
 
+/// Why a tagging write cannot be served. Each maps to one modelled failure.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TagRefusal {
+    /// The `resourceArn` names no resource this account holds: the modelled 404.
+    Missing,
+    /// The resource would be left carrying more tags than one may: the modelled
+    /// 400, since a tagging operation models no quota error.
+    TooManyTags { resulting: usize, limit: usize },
+}
+
 /// Why a delete cannot be served. Each maps to one modelled failure.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DeletionRefusal {
@@ -635,6 +651,53 @@ impl ComAmazonawsCredentialbrokercontrolAwstesseracontrolplaneState {
             return (provider.arn == resource_arn).then_some(&provider.tags);
         }
         Some(&self.pool_for_identifier(resource_arn)?.tags)
+    }
+
+    /// The tag set of the resource `resource_arn` names, to write on.
+    ///
+    /// Resolved exactly as [`resource_tags`](Self::resource_tags) resolves it — the
+    /// resource's OWN ARN and no other spelling — so a tagging write and a tagging
+    /// read never disagree about which record an ARN names.
+    fn resource_tags_mut(&mut self, resource_arn: &str) -> Option<&mut BTreeMap<String, String>> {
+        if !resource_arn.starts_with(ARN_PREFIX) {
+            return None;
+        }
+        if let Some((Some(pool_id), provider_id)) = provider_ref_from_identifier(resource_arn) {
+            let provider = self.pools.get_mut(&pool_id)?.providers.get_mut(&provider_id)?;
+            return (provider.arn == resource_arn).then_some(&mut provider.tags);
+        }
+        let pool = self.pools.get_mut(&pool_id_from_identifier(resource_arn)?)?;
+        (pool.arn == resource_arn).then_some(&mut pool.tags)
+    }
+
+    /// Add or replace `tags` on the taggable resource `resource_arn` names.
+    ///
+    /// "A key that is already present on the resource has its value overwritten;
+    /// keys that are not named are left alone" — so the stored set is MERGED with
+    /// the request's, never replaced by it, which is also what makes repeating the
+    /// same call change nothing further.
+    ///
+    /// Only the keys the resource does not already carry grow its set, and a set
+    /// that would grow past [`TAGS_PER_RESOURCE_MAX`] is refused with nothing
+    /// written.
+    pub fn tag_resource(
+        &mut self,
+        resource_arn: &str,
+        tags: &BTreeMap<String, String>,
+    ) -> Result<(), TagRefusal> {
+        let held = self.resource_tags(resource_arn).ok_or(TagRefusal::Missing)?;
+        let resulting = held.len() + tags.keys().filter(|key| !held.contains_key(*key)).count();
+        if resulting > TAGS_PER_RESOURCE_MAX {
+            return Err(TagRefusal::TooManyTags {
+                resulting,
+                limit: TAGS_PER_RESOURCE_MAX,
+            });
+        }
+        let stored = self.resource_tags_mut(resource_arn).ok_or(TagRefusal::Missing)?;
+        for (key, value) in tags {
+            stored.insert(key.clone(), value.clone());
+        }
+        Ok(())
     }
 
     /// The provider of the pool `pool_id` the `clientToken` `client_token`
@@ -1005,6 +1068,22 @@ pub fn tagged_resource_not_found(resource_arn: &str) -> ResourceNotFoundExceptio
         resource_id: None,
         resource_type: None,
     }
+}
+
+/// The `ValidationException` a tagging operation answers when the request would
+/// leave the resource carrying more tags than one may.
+///
+/// A tagging operation models no quota failure, so the only channel for a request
+/// that cannot be served at all is the modelled 400, and it names the ceiling and
+/// the size the request would have produced.
+pub fn tag_ceiling_exceeded(resulting: usize, limit: usize) -> ValidationException {
+    invalid_field_value(
+        "tags",
+        &format!(
+            "a resource may carry at most {limit} tags, and this request would leave it carrying \
+             {resulting}."
+        ),
+    )
 }
 
 /// The `ValidationException` a tagging operation answers for a `resourceArn` whose

@@ -54,6 +54,10 @@ use crate::ops::types::{
 /// The domains an AutoAllowlist rule has on record, and the managed domain list DNS Firewall
 /// maintains for such a rule.
 mod auto_allowlist;
+/// What a `CreatorRequestId` the model marks `@idempotencyToken` means to the
+/// creates that carry one, and the bodies a token already spent on another
+/// resource is refused with.
+mod creator_request_ids;
 pub mod dns_firewall;
 mod domain_imports;
 /// The IP addresses a Resolver endpoint answers on: the sentence each address's
@@ -67,6 +71,10 @@ mod endpoint_lifecycle;
 /// each onto the shape every endpoint operation answers with.
 mod endpoint_records;
 mod firewall_associations;
+/// What a domain list admits as an entry beyond the FORM of a specification:
+/// the length a name may have once it is rooted, and which operation may name a
+/// wildcard.
+mod firewall_domain_validity;
 /// The rule-type variants and values DNS Firewall publishes for a rule's
 /// `FirewallRuleType`: the catalog `ListFirewallRuleTypes` reports, and which a
 /// rule's value is admitted out of.
@@ -100,12 +108,14 @@ pub mod vpc_dns_forwarding;
 /// reach it: the register they ask, and this service's reading of it.
 pub mod vpc_dns_register;
 pub use auto_allowlist::*;
+pub use creator_request_ids::*;
 pub use dns_firewall::*;
 pub use domain_imports::*;
 pub use endpoint_ip_addresses::*;
 pub use endpoint_lifecycle::*;
 pub use endpoint_records::*;
 pub use firewall_associations::*;
+pub use firewall_domain_validity::*;
 pub use firewall_rule_types::*;
 pub use firewall_rules::*;
 pub use listing_keys::*;
@@ -1027,13 +1037,15 @@ pub const MUTATION_PROTECTION_DISABLED: &str = "DISABLED";
 /// modification and removal, the model's `ENABLED`.
 pub const MUTATION_PROTECTION_ENABLED: &str = "ENABLED";
 
-/// The values a rule-group association's `Priority` may take.
+/// The band a rule-group association's `Priority` is published as lying in.
 ///
-/// `AssociateFirewallRuleGroup$Priority`'s doc states them: "The allowed values
+/// `AssociateFirewallRuleGroup$Priority`'s doc states it: "The allowed values
 /// for Priority are between 100 and 9900." The model puts no `range` on
-/// `Priority`, so the bounds are enforced by the handlers, which refuse a
-/// priority outside them with the `ValidationException` both the associate and
-/// the update model.
+/// `Priority`, so the band is enforced by the handlers, which refuse a priority
+/// the service does not admit with the `ValidationException` both the associate
+/// and the update model. The two numbers are what the refusal QUOTES; which
+/// values inside the band a caller may actually set is
+/// [`association_priority_is_usable`].
 pub const ASSOCIATION_PRIORITY_RANGE: ::std::ops::RangeInclusive<i32> = 100..=9_900;
 
 /// The `Action` a DNS Firewall rule takes to "disallow the request", from the

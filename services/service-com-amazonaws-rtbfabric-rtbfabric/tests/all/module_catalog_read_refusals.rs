@@ -6,10 +6,11 @@
 //!
 //! Three rules are under test, none of them about one recorded request:
 //!
-//! * the catalog's `AWS_BUILT_IN` entries are the modules the service PUBLISHES, so
-//!   a client naming a published id — the only id it can know — resolves that module
-//!   through every one of the four reads, and the module lists the version the
-//!   documentation publishes for it;
+//! * the catalog's `AWS_BUILT_IN` entries are the modules the service PUBLISHES and
+//!   nothing else, so a client naming a published id — the only id it can know —
+//!   resolves that module through every one of the four reads, the module lists the
+//!   version the documentation publishes for it, and a walk of the listing to
+//!   exhaustion reports no id a client could not have known;
 //! * a catalog read refuses an address the catalog does not hold by NAMING the
 //!   resource it was asked for: the two module-addressed reads name the module, and
 //!   the version read names the version and the module it was addressed through, so
@@ -26,20 +27,17 @@
 //! shortest the patterns admit, one carrying every character class), both kinds of
 //! missing address, and each side of the published bound in each of the version's
 //! three components.
+//!
+//! The harness is [`super::module_catalog_harness`]'s, shared with
+//! [`super::available_modules`], so both suites read the catalog and page its
+//! listings exactly the same way.
 
-use std::sync::Arc;
-
-use bytes::Bytes;
-use serde_json::Value;
 use service_com_amazonaws_rtbfabric_rtbfabric::state::{
     module_not_found_message, module_version_not_found_message, MAX_VERSION_COMPONENT,
     SUBSCRIPTION_STATUS_ACTIVE, SUBSCRIPTION_TYPE_AWS_BUILT_IN,
 };
-use service_com_amazonaws_rtbfabric_rtbfabric::EmulatedService;
-use smithy_server_runtime::MultiServiceRouter;
 
-/// The region the test signs for.
-const REGION: &str = "us-west-2";
+use crate::module_catalog_harness::{entries, text, Fabric, REGION};
 
 /// The built-in modules the service's module-discovery documentation publishes, each
 /// with the version that documentation gives for it. These ids are the only ones a
@@ -62,62 +60,6 @@ const ABSENT_MODULE_IDS: &[&str] = &[
     "module-aZ9",
     "module-absenta0b4e0b24036abcde",
 ];
-
-fn text(body: &Value, member: &str) -> String {
-    body[member].as_str().unwrap_or_default().to_string()
-}
-
-/// The entries of a reported list member.
-fn entries(body: &Value, member: &str) -> Vec<Value> {
-    body[member].as_array().cloned().unwrap_or_default()
-}
-
-/// The one emulated service, behind the same `MultiServiceRouter` the production
-/// router assembles, so these calls take the real deserialize -> validate -> handle
-/// -> serialize path.
-struct Fabric {
-    router: MultiServiceRouter,
-}
-
-impl Fabric {
-    fn new() -> Self {
-        let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
-        let mut router = MultiServiceRouter::new();
-        router.register_service(EmulatedService::new(engine));
-        Self { router }
-    }
-
-    /// Send one restJson1 GET and return `(status, the wire error code, body)`.
-    async fn get(&self, path: &str) -> (u16, String, Value) {
-        let request = ::http::Request::builder()
-            .method("GET")
-            .uri(format!("https://rtbfabric.{REGION}.amazonaws.com{path}"))
-            .header("content-type", "application/json")
-            .header(
-                "authorization",
-                format!(
-                    "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20260101/{REGION}/rtbfabric/aws4_request, \
-                     SignedHeaders=host, Signature=00"
-                ),
-            )
-            .body(Bytes::new())
-            .expect("build the request");
-        let response = self.router.dispatch(request).await;
-        let status = response.status().as_u16();
-        let code = response
-            .headers()
-            .get("x-amzn-errortype")
-            .and_then(|value| value.to_str().ok())
-            .unwrap_or_default()
-            .to_string();
-        let parsed = if response.body().is_empty() {
-            Value::Null
-        } else {
-            serde_json::from_slice(response.body()).unwrap_or(Value::Null)
-        };
-        (status, code, parsed)
-    }
-}
 
 /// Every published built-in is discoverable under the built-in subscription type and
 /// resolves through all four catalog reads, with the version its documentation
@@ -216,6 +158,92 @@ async fn every_published_built_in_is_served_by_all_four_catalog_reads() {
             text(&version_read, "moduleVersionArn"),
             format!("arn:aws:rtbfabric:{REGION}::modules/{module_id}/versions/{version}"),
             "case {case:?}: expected the modelled ModuleVersionArn spelling, got {version_read:?}"
+        );
+    }
+}
+
+/// The built-in catalog, walked to exhaustion, is EXACTLY the set the service
+/// publishes: every published id is in it and nothing else is, whatever page size the
+/// caller walks it with, so a client that only knows the published ids sees no module
+/// it cannot name and no published module is missing.
+#[tokio::test]
+async fn the_built_in_listing_walked_to_exhaustion_is_exactly_the_published_set() {
+    let fabric = Fabric::new();
+    let published: Vec<String> = PUBLISHED_BUILT_INS
+        .iter()
+        .map(|(module_id, _, _)| (*module_id).to_string())
+        .collect();
+
+    // The rows are page sizes spanning the modelled `maxResults` range (1..10): its
+    // minimum, so the walk takes one entry per page, a value inside it, and its
+    // maximum, which takes the whole catalog in one page.
+    for per_page in [1usize, 2, 10] {
+        let case = format!("maxResults={per_page}");
+        let walked = fabric
+            .walk(
+                &case,
+                "/available-modules?subscriptionType=AWS_BUILT_IN",
+                "modules",
+                per_page,
+            )
+            .await;
+        let mut reported: Vec<String> = walked
+            .iter()
+            .map(|module| text(module, "moduleId"))
+            .collect();
+        let seen = reported.len();
+        reported.sort();
+        reported.dedup();
+        assert_eq!(
+            reported.len(),
+            seen,
+            "case {case:?}: expected the walk to report each module once, got {reported:?}"
+        );
+        let mut expected = published.clone();
+        expected.sort();
+        assert_eq!(
+            reported, expected,
+            "case {case:?}: expected the built-in listing to hold exactly the published modules, \
+             got {reported:?}"
+        );
+
+        for module in &walked {
+            let case = format!("{case}/{}", text(module, "moduleId"));
+            assert_eq!(
+                text(module, "subscriptionStatus"),
+                SUBSCRIPTION_STATUS_ACTIVE,
+                "case {case:?}: expected a built-in's access to be current, got {module:?}"
+            );
+            assert!(
+                module["marketplaceProductId"].is_null(),
+                "case {case:?}: a marketplaceProductId belongs to a MARKETPLACE module alone, got \
+                 {module:?}"
+            );
+        }
+    }
+
+    // Each published module's own version listing, walked the same way, carries the
+    // version the documentation publishes for it, with the ARN the model spells.
+    for (module_id, _, version) in PUBLISHED_BUILT_INS {
+        let case = *module_id;
+        let walked = fabric
+            .walk(
+                case,
+                &format!("/available-modules/{module_id}/versions"),
+                "versions",
+                1,
+            )
+            .await;
+        let published = walked
+            .iter()
+            .find(|entry| text(entry, "version") == *version)
+            .unwrap_or_else(|| {
+                panic!("case {case:?}: expected the walk to report the published version {version:?}, got {walked:?}")
+            });
+        assert_eq!(
+            text(published, "moduleVersionArn"),
+            format!("arn:aws:rtbfabric:{REGION}::modules/{module_id}/versions/{version}"),
+            "case {case:?}: expected the modelled ModuleVersionArn spelling, got {published:?}"
         );
     }
 }

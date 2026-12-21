@@ -6,6 +6,12 @@
 //! deployment context it belongs to, the resource details it was handed and the
 //! timeout it runs under — which is what `ListResourceEvaluations` reads back.
 //!
+//! What IS decided here is whether there is a resource to evaluate at all: the definition
+//! has to be an instance of the resource type's CloudFormation schema
+//! ([`crate::state::resource_configuration_schema`]), so a definition carrying a value of
+//! another JSON type than that schema states for a property is refused as an invalid
+//! parameter value and nothing is persisted for it.
+//!
 //! The evaluation's OUTCOME is NOT decided here: deciding it means running every
 //! proactive Config rule against the resource details, which this emulator has no rule
 //! engine for, so `GetResourceEvaluationSummary` derives the status and the compliance
@@ -193,12 +199,37 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // refuses it for the JSON it is not.
         let configuration: Option<serde_json::Value> =
             serde_json::from_str(&input.resource_details.resource_configuration).ok();
-        if !configuration.is_some_and(|parsed| parsed.is_object()) {
+        let Some(configuration) = configuration.filter(serde_json::Value::is_object) else {
             return Err(
                 StartResourceEvaluationErrorModeled::InvalidParameterValueException(
                     InvalidParameterValueException {
                         message: Some(
                             crate::state::RESOURCE_CONFIGURATION_NOT_JSON_MESSAGE.to_string(),
+                        ),
+                    },
+                )
+                .into(),
+            );
+        };
+
+        // A resource definition is evaluated against the schema of the resource type it was
+        // submitted for, and that schema states the JSON type of every property's value: a
+        // definition carrying a value of another type under one is no instance of the type,
+        // so there is no resource for the proactive rules to be run against and nothing is
+        // recorded for it.
+        if crate::state::property_of_another_type(
+            &input.resource_details.resource_type,
+            &configuration,
+        )
+        .is_some()
+        {
+            return Err(
+                StartResourceEvaluationErrorModeled::InvalidParameterValueException(
+                    InvalidParameterValueException {
+                        message: Some(
+                            crate::state::resource_configuration_schema_mismatch_message(
+                                &input.resource_details.resource_type,
+                            ),
                         ),
                     },
                 )

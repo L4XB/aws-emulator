@@ -198,6 +198,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
+        // The tags the create would assign are judged before the hold is
+        // minted, by the one reading of that rule this service shares
+        // (`crate::state::rejected_tag_keys`): a key in the namespace AWS
+        // assigns tags from is not one a caller may state.
+        if let Some(refusal) = crate::state::rejected_tag_keys(
+            crate::state::tag_key_origin(ctx),
+            input
+                .tags
+                .iter()
+                .flatten()
+                .map(|(key, _value)| key.as_str()),
+        ) {
+            return Err(CreateLegalHoldErrorModeled::InvalidParameterValueException(refusal).into());
+        }
+
         let mut store = state.lock();
         // Materialise the activations the clock has already made due, so a
         // replayed token answers from the hold's current status rather than from

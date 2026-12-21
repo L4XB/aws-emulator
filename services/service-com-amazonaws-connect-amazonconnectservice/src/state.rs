@@ -192,6 +192,7 @@ mod refusals;
 pub use refusals::{
     addressed_instance_not_found, at_least_rule, at_most_rule, constraint_violation,
     contact_flow_not_found, duplicate_contact_flow_name, duplicate_prompt_name,
+    duplicate_routing_profile_name,
     element_member_path, enum_value_set_rule, instance_id_is_not_valid, instance_label_refusal,
     instance_not_found, instance_not_owned, invalid_date, invalid_enum_value, invalid_parameter,
     invalid_parameter_value, invalid_request,
@@ -308,6 +309,16 @@ pub use quick_connects::{
     missing_destination_member, QuickConnectRecord, LIST_QUEUE_QUICK_CONNECTS_DEFAULT_PAGE_SIZE,
     QUICK_CONNECTS_PER_INSTANCE_QUOTA, QUICK_CONNECT_DESTINATIONS, QUICK_CONNECT_SEARCH_FIELDS,
     SEARCH_QUICK_CONNECTS_DEFAULT_PAGE_SIZE, TRANSFER_DESTINATION_SEGMENT,
+};
+
+/// The routing profiles an instance holds, the rule a channel's concurrency is held to and
+/// the projection a read of one reports: one concern of its own, so its own file, re-exported
+/// so a handler reaches it through `crate::state` like everything else here.
+mod routing_profiles;
+pub use routing_profiles::{
+    concurrency_outside_channel_range, RoutingProfileRecord, CHANNEL_CONCURRENCY_RANGES,
+    DEFAULT_AGENT_AVAILABILITY_TIMER, ROUTING_PROFILES_PER_INSTANCE_QUOTA,
+    ROUTING_PROFILE_SEGMENT,
 };
 
 /// What a control-plane search admits a stored resource by — a string condition on the fields
@@ -1396,6 +1407,10 @@ pub struct InstanceRecord {
     /// the records `CreateQuickConnect` writes and `DescribeQuickConnect` projects. Bounded
     /// by [`QUICK_CONNECTS_PER_INSTANCE_QUOTA`].
     pub quick_connects: BTreeMap<String, QuickConnectRecord>,
+    /// This instance's routing profiles, keyed by routing profile id — the records
+    /// `CreateRoutingProfile` writes and `DescribeRoutingProfile` projects. Bounded by
+    /// [`ROUTING_PROFILES_PER_INSTANCE_QUOTA`].
+    pub routing_profiles: BTreeMap<String, RoutingProfileRecord>,
 }
 
 impl InstanceRecord {
@@ -1445,6 +1460,7 @@ impl InstanceRecord {
             prompts: BTreeMap::new(),
             retired_prompts: VecDeque::new(),
             quick_connects: BTreeMap::new(),
+            routing_profiles: BTreeMap::new(),
         }
     }
 

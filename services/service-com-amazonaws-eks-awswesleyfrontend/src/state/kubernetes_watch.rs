@@ -168,6 +168,11 @@ pub struct WatchedRequest {
     impersonate_groups: Vec<String>,
     content_type: String,
     token_verdict: TokenVerdict,
+    /// Whether the ID token the request presented is one an identity provider the cluster
+    /// trusts signed, established when the watch was opened
+    /// ([`super::kubernetes_oidc_identity`]): the stream serves the same request again, so
+    /// it is served as the identity that request authenticated.
+    oidc_token_signed: bool,
 }
 
 impl WatchedRequest {
@@ -190,6 +195,7 @@ impl WatchedRequest {
                 .collect(),
             content_type: request.content_type.to_string(),
             token_verdict: request.token_verdict,
+            oidc_token_signed: request.oidc_token_signed,
         }
     }
 
@@ -380,6 +386,7 @@ impl WatchStream {
                 authorization: self.watched.authorization.as_deref(),
                 cluster_id: self.watched.cluster_id.as_deref(),
                 token_verdict: self.watched.token_verdict,
+                oidc_token_signed: self.watched.oidc_token_signed,
                 user_agent: self.watched.user_agent.as_deref(),
                 query: self.watched.query.as_deref(),
                 accept: self.watched.accept.as_deref(),
@@ -582,6 +589,7 @@ mod tests {
                 impersonate_groups: Vec::new(),
                 content_type: String::new(),
                 token_verdict: TokenVerdict::Unverified,
+                oidc_token_signed: false,
             };
             let held = watched.held_open_for().as_secs();
             assert_eq!(

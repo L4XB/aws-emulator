@@ -1,34 +1,30 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The authorization id an `AssumeRole` refusal points at RESOLVES — in the service that owns the
-//! authorization details of a refused request.
+//! An `AssumeRole` this service refuses publishes NO authorization detail for the refused caller
+//! to read.
 //!
-//! RULE: a refusal this service closes with the pointer at the detail of its decision names an
-//! authorization id minted for that one refused request, and that id names a record the service
-//! owning such records serves under it: the evaluation of the `(action, resource)` pair the
-//! decision was made on with the effect that decided it, and the condition context it was decided
-//! in. The pointer is only worth having if what it names is really there, which is what this
-//! suite pins — WHICH refusals carry it at all is the table beside it
-//! (`assume_role_denial_authorization_details`).
+//! RULE: a refused assume is answered with the one sentence naming the principal that signed, the
+//! action it asked to perform and the ARN the request addressed, and nothing after it — no
+//! authorization id, no console address and no API to read a record of the decision from. The
+//! service that owns the authorization details of a refused request therefore holds nothing a
+//! refused assume handed out, and an id read against it resolves to nothing.
 //!
-//! The record is not this service's to serve: it belongs to IAM Toolbox
+//! That service is not this one: the records belong to IAM Toolbox
 //! (`service-com-amazonaws-iamtoolbox-authrequestservice`, restJson1,
-//! `GET /authorization-details/{authorizationId}`), so that service is mounted here beside this
-//! one and the identity service on the one shared engine, as the router mounts them, and the read
-//! is made over its own wire rather than against a store this suite reached into.
+//! `GET /authorization-details/{authorizationId}`), so it is mounted here beside this service and
+//! the identity service on the one shared engine, as the router mounts them, and the read is made
+//! over its own wire rather than against a store this suite reached into.
 //!
-//! The rows are the two sides of the line: an assume the trust policy's clause withheld, which
-//! hands out an id, and one whose trust policy names another principal entirely, which states its
-//! sentence and hands out nothing to resolve.
+//! The rows span the two classes a refusal could have been told apart by: an assume whose grant a
+//! `Condition` of the trust policy withheld, and one whose trust policy names another principal
+//! entirely. Both state the same sentence.
 
 use std::sync::Arc;
 
 use serde_json::Value;
 use smithy_server_runtime::MultiServiceRouter;
 
-use super::sts_sessions::{
-    asserted_authorization_id, call, element, emulator_account, iam_fixture, member,
-};
+use super::sts_sessions::{call, element, emulator_account, iam_fixture, member};
 
 /// The access key id every call of this suite is signed with: the account's own credential, which
 /// no identity-based document bounds.
@@ -38,9 +34,16 @@ const ACCOUNT_KEY: &str = "AKIDEMULATORRESOLVE1";
 /// belongs to the identity surface ("iam-toolbox" shares IAM's `sigv4` signing name).
 const IAM_SIGNING_NAME: &str = "iam";
 
-/// The `EvaluatedEffect` the record of a call nothing allowed carries: "IMPLICIT_DENY - The action
-/// was denied because no policy allowed it".
-const IMPLICIT_DENY: &str = "IMPLICIT_DENY";
+/// The error the record service answers an authorization id it holds no live record for, and the
+/// status it answers it with.
+const NOT_FOUND_CODE: &str = "ResourceNotFoundException";
+const NOT_FOUND_STATUS: u16 = 404;
+
+/// An authorization id of the shape the record service admits
+/// (`^[0123456789abcdefghijklmnopqrstuvwxyz]+$`, from the IAM Toolbox model's
+/// `GetRequestAuthorizationDetailsInput$authorizationId`), naming no record: what a refused caller
+/// would have to guess, since this service hands none out.
+const UNHANDED_ID: &str = "noassumedetailwashandedout";
 
 /// The action an assume is decided on, and the session name every assume here carries.
 const ASSUME_ROLE_ACTION: &str = "sts:AssumeRole";
@@ -95,7 +98,7 @@ async fn authorization_details(router: &MultiServiceRouter, id: &str) -> (u16, V
 
 /// RULE: see the module docs.
 #[tokio::test]
-async fn the_authorization_id_a_refused_assume_hands_out_resolves_to_that_decision() {
+async fn a_refused_assume_hands_out_no_authorization_id_and_files_no_record() {
     let router = emulator_with_authorization_details();
     let account = emulator_account();
     let root = format!("arn:aws:iam::{account}:root");
@@ -109,8 +112,8 @@ async fn the_authorization_id_a_refused_assume_hands_out_resolves_to_that_decisi
     );
     let caller_arn = member("the calling identity", &identity, "Arn");
 
-    // (case, the role's trust policy, whether the refusal hands out an id to resolve)
-    let rows: Vec<(&str, String, bool)> = vec![
+    // (case, the role's trust policy)
+    let rows: Vec<(&str, String)> = vec![
         (
             "the assume gated on multi-factor authentication the request does not present",
             format!(
@@ -118,7 +121,6 @@ async fn the_authorization_id_a_refused_assume_hands_out_resolves_to_that_decisi
                  \"Principal\":{{\"AWS\":\"{root}\"}},\"Action\":\"{ASSUME_ROLE_ACTION}\",\
                  \"Condition\":{{\"Bool\":{{\"aws:MultiFactorAuthPresent\":\"true\"}}}}}}]}}"
             ),
-            true,
         ),
         (
             "a trust policy admitting a service principal and not the caller",
@@ -127,11 +129,10 @@ async fn the_authorization_id_a_refused_assume_hands_out_resolves_to_that_decisi
                  \"Principal\":{{\"Service\":\"lambda.amazonaws.com\"}},\
                  \"Action\":\"{ASSUME_ROLE_ACTION}\"}}]}}"
             ),
-            false,
         ),
     ];
 
-    for (index, (case, trust, hands_out_an_id)) in rows.into_iter().enumerate() {
+    for (index, (case, trust)) in rows.into_iter().enumerate() {
         let role_name = format!("AssumeDetailResolve{index}");
         let created = iam_fixture(
             &router,
@@ -170,64 +171,32 @@ async fn the_authorization_id_a_refused_assume_hands_out_resolves_to_that_decisi
             "User: {caller_arn} is not authorized to perform: {ASSUME_ROLE_ACTION} on resource: \
              {role_arn}"
         );
-        assert!(
-            message.starts_with(&sentence),
-            "case {case:?}: expected the refusal to open {sentence:?}, got {message:?}"
-        );
-        if !hands_out_an_id {
-            assert_eq!(
-                message, sentence,
-                "case {case:?}: expected the refusal to state its sentence alone, got {message:?}"
-            );
-            continue;
-        }
-
-        // The id the pointer hands out, asserted to be one id named twice.
-        let authorization_id = asserted_authorization_id(case, &message);
-
-        // ... and it RESOLVES, in the service that owns the record, over that service's own wire.
-        let (status, detail) = authorization_details(&router, &authorization_id).await;
         assert_eq!(
-            status, 200,
-            "case {case:?}: expected the authorization id {authorization_id:?} to resolve, got \
-             {status}: {detail:?}"
-        );
-
-        // The record is about THIS request: the action and the resource the decision was made on,
-        // and the effect that decided it.
-        let evaluations = detail["evaluations"].as_array().cloned().unwrap_or_default();
-        assert_eq!(
-            evaluations.len(),
-            1,
-            "case {case:?}: expected one evaluation, got {detail:?}"
-        );
-        let evaluation = &evaluations[0];
-        assert_eq!(
-            (
-                evaluation["action"].as_str(),
-                evaluation["resource"].as_str(),
-                evaluation["evaluatedEffect"].as_str(),
-            ),
-            (
-                Some(ASSUME_ROLE_ACTION),
-                Some(role_arn.as_str()),
-                Some(IMPLICIT_DENY),
-            ),
-            "case {case:?}: expected the evaluation of {ASSUME_ROLE_ACTION} on {role_arn} to \
-             report {IMPLICIT_DENY}, got {evaluation:?}"
-        );
-
-        // ... and it carries the context the clause that withheld the grant was decided from: the
-        // session name the request named, under the key this service publishes it as.
-        assert_eq!(
-            detail["requestContext"]["sts:RoleSessionName"].as_str(),
-            Some(SESSION_NAME),
-            "case {case:?}: expected the condition context of the decision, got {detail:?}"
+            message, sentence,
+            "case {case:?}: expected the refusal to state its sentence alone, got {message:?}"
         );
     }
 
+    // ... and the surface that would serve such a record holds none: an id of the shape it admits
+    // resolves to nothing, because no refusal of this service filed one.
+    let case = "an authorization id no refusal handed out";
+    let (status, detail) = authorization_details(&router, UNHANDED_ID).await;
+    assert_eq!(
+        status, NOT_FOUND_STATUS,
+        "case {case:?}: expected HTTP {NOT_FOUND_STATUS}, got {status}: {detail:?}"
+    );
+    let code = detail
+        .get("__type")
+        .or_else(|| detail.get("code"))
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    assert!(
+        code.ends_with(NOT_FOUND_CODE),
+        "case {case:?}: expected {NOT_FOUND_CODE}, got {detail:?}"
+    );
+
     // The positive control: the same account assuming a role whose trust admits it with no clause
-    // at all is served — a record is filed for a refusal and for nothing else.
+    // at all is served, so the refusals above are the documents' doing and not this suite's.
     let case = "a role trusting the account outright";
     let created = iam_fixture(
         &router,

@@ -1,15 +1,12 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListEnvironmentProfiles
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListEnvironmentProfiles`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListEnvironmentProfiles::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Reports the environment profiles the domain holds, narrowed by the filters the request
+//! carries and paged the way every listing of this service pages.
+//!
+//! A listing is REPORTING: the only write it makes is settling the domain lifecycle steps
+//! the clock already owed at this instant.
 //!
 //! ## Shape of an operation
 //!
@@ -155,6 +152,13 @@ impl<Eng> ListEnvironmentProfiles<Eng> {
     }
 }
 
+/// The `maxResults` range the model declares for this operation (`@range` min 1, max 50
+/// on `MaxResults`). A request naming no `maxResults` gets the top of the range, and a
+/// value is clamped into it rather than trusted: a 0 would otherwise answer an empty page
+/// while the domain holds environment profiles.
+const MIN_MAX_RESULTS: usize = 1;
+const MAX_MAX_RESULTS: usize = 50;
+
 impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_runtime::Operation
     for ListEnvironmentProfiles<Eng>
 {
@@ -172,18 +176,117 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListEnvironmentProfiles` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListEnvironmentProfilesErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListEnvironmentProfiles"))
+        let _ = ctx;
+        use crate::state::{decode_page_token, encode_page_token, now_ms, EnvironmentProfile};
+        use std::collections::BTreeMap;
+
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            ListEnvironmentProfilesErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: "the DataZone store is unavailable".to_string(),
+                },
+            )
+        })?;
+        let mut store = state.lock();
+        // The only write a reporting operation makes: materialise the domain lifecycle
+        // steps the clock already owed at this instant.
+        store.settle_clock(now_ms());
+
+        // Authorization comes FIRST, before this handler inspects anything else the request
+        // carries: a DataZone permission is held on a domain, so a caller holds none on an
+        // identifier this store serves no domain for, and the listing is denied before any
+        // pagination token is decoded or any resource looked up.
+        if !store.authorizes_domain(&input.domain_identifier) {
+            return Err(ListEnvironmentProfilesErrorModeled::AccessDeniedException(
+                AccessDeniedException {
+                    message: crate::state::not_permitted_message(Self::NAME),
+                },
+            )
+            .into());
+        }
+
+        // A token this service never issued satisfies `PaginationToken`'s modelled length,
+        // so it is refused HERE — by the handler, after authorization — and not by the
+        // validation stage.
+        let resume_after = match input.next_token.as_deref() {
+            Some(token) => Some(decode_page_token(token).ok_or_else(|| {
+                ListEnvironmentProfilesErrorModeled::ValidationException(ValidationException {
+                    message: crate::state::MALFORMED_PAGINATION_TOKEN_MESSAGE.to_string(),
+                })
+            })?),
+            None => None,
+        };
+        let page_size = input
+            .max_results
+            .and_then(|n| usize::try_from(n).ok())
+            .unwrap_or(MAX_MAX_RESULTS)
+            .clamp(MIN_MAX_RESULTS, MAX_MAX_RESULTS);
+
+        // What is left for the lookup is a domain on its way out, which no longer holds its
+        // contents. This operation models no `ResourceNotFoundException`, so that one is
+        // refused as invalid input naming the member to fix, rather than answered as a
+        // domain with no profiles. The liveness notion is `GetEnvironmentProfile`'s, so the
+        // listing and the reader agree on which domains still hold profiles.
+        let domain = store.live_domain(&input.domain_identifier).ok_or_else(|| {
+            ListEnvironmentProfilesErrorModeled::ValidationException(ValidationException {
+                message: format!(
+                    "domainIdentifier {} does not identify a domain",
+                    input.domain_identifier
+                ),
+            })
+        })?;
+
+        // One total order over the profiles every filter the request carries keeps, by the
+        // profile's own id — the key the store holds them under, which is what a page's
+        // token carries, so the next page resumes exactly after the profile this one ended
+        // on however the stored map has changed.
+        let ordered: BTreeMap<&str, &EnvironmentProfile> = domain
+            .environment_profiles
+            .values()
+            .filter(|profile| {
+                input
+                    .name
+                    .as_deref()
+                    .is_none_or(|name| profile.name == name)
+                    && input
+                        .project_identifier
+                        .as_deref()
+                        .is_none_or(|project| profile.project_id == project)
+                    && input
+                        .environment_blueprint_identifier
+                        .as_deref()
+                        .is_none_or(|blueprint| profile.environment_blueprint_id == blueprint)
+                    && input.aws_account_id.as_deref().is_none_or(|account| {
+                        profile.aws_account_id.as_deref() == Some(account)
+                    })
+                    && input.aws_account_region.as_deref().is_none_or(|region| {
+                        profile.aws_account_region.as_deref() == Some(region)
+                    })
+            })
+            .map(|profile| (profile.id.as_str(), profile))
+            .collect();
+        let ordered: Vec<(&str, &EnvironmentProfile)> = ordered.into_iter().collect();
+        // Resume AFTER the key the previous page ended on — located by comparison, so a
+        // profile created or deleted between two pages cannot make the next page skip or
+        // repeat a different profile.
+        let start = match resume_after.as_deref() {
+            Some(after) => ordered.partition_point(|(key, _)| *key <= after),
+            None => 0,
+        };
+        let remaining = &ordered[start..];
+
+        let items: Vec<EnvironmentProfileSummary> = remaining
+            .iter()
+            .take(page_size)
+            .map(|(_, profile)| profile.summary())
+            .collect();
+        // A token only when a profile is left over, and it names the key this page ended
+        // on.
+        let next_token = remaining
+            .get(page_size)
+            .and(remaining.get(page_size - 1))
+            .map(|(key, _)| encode_page_token(key));
+
+        Ok(ListEnvironmentProfilesOutput { items, next_token })
     }
 }

@@ -217,6 +217,20 @@ pub struct PreparedExec {
     /// container's own variables resolve. `None` on a thread with no async runtime to
     /// drive such a call on, whose containers then get no such program at all.
     aws: Option<PodContainerAwsCli>,
+    /// The FILES that container's own file system holds, so a command reads what the
+    /// container's program and the commands before it left there
+    /// ([`super::kubernetes_objects::PodObject::container_files`]).
+    held: BTreeMap<String, String>,
+    /// The container's OWN declared program, and whether it has NO END OF ITS OWN
+    /// ([`container_run::ContainerRun::is_unending`]).
+    ///
+    /// Such a program is still running in the container, so what a command a client runs
+    /// there LEAVES can change what it does — a file it watches for. The program is
+    /// therefore performed again from the container as that command left it, and the work
+    /// the cluster observes it doing is what that performance came to
+    /// ([`super::kubernetes_container_usage`]): which is how a client drives load into a
+    /// workload and how it stops it again.
+    standing_program: Vec<String>,
 }
 
 /// Written by hand rather than derived, for the reason the pod's own run is
@@ -396,6 +410,25 @@ fn plan(
             plane.serving.clone(),
         ),
         aws: PodContainerAwsCli::new(plane.callback.clone(), &key.0, &key.1, pod_name),
+        held: pod
+            .container_files
+            .get(&container)
+            .cloned()
+            .unwrap_or_default(),
+        // The container's own program, for a container that is still performing one with no
+        // end of its own: a container whose program ENDED, one running software this
+        // emulator ships and one running a server is performing nothing a command of this
+        // client could change.
+        standing_program: pod
+            .run
+            .as_ref()
+            .and_then(|run| run.of(&container))
+            .filter(|held| {
+                matches!(held, container_run::ContainerRun::Performed { .. })
+                    && held.is_unending()
+            })
+            .map(|_| container_run::declared_program(&declared))
+            .unwrap_or_default(),
         container,
     })
 }
@@ -480,7 +513,7 @@ async fn carried(
         ::tokio::task::spawn_blocking(move || prepared.performed(input, SystemTime::now())).await;
     // A fault of this process rather than of the request: the command could not be
     // performed at all, so nothing of an outcome is claimed for it.
-    let Ok((streams, left, commands)) = performed else {
+    let Ok((streams, left, commands, container_state)) = performed else {
         return;
     };
     // What the command LEFT on the volumes the container mounts, stored on those
@@ -491,7 +524,13 @@ async fn carried(
     // client drives load into a workload by running commands in its containers, and what
     // the cluster measures of a container is the work it observed it do
     // ([`super::kubernetes_container_usage`]).
-    if !left.is_empty() || commands > 0 {
+    //
+    // And the container ITSELF as the command left it: the files it now holds, and what
+    // its own standing program came to when it was performed again over them — a program
+    // with no end of its own is still running there, so a file this command wrote is what
+    // it reads next, which is how a client starts and stops the work a workload does.
+    let PerformedInContainer { files, standing } = container_state;
+    {
         let (namespace, pod_name, container) = performed_in;
         let at = SystemTime::now();
         let mut store = state.lock();
@@ -505,10 +544,51 @@ async fn carried(
             {
                 pod.work
                     .performed_commands(&container, at, commands);
+                // The container's own file system as this command left it, in both
+                // directions: a command that removed the last file of it leaves the pod
+                // keeping none.
+                match files.is_empty() {
+                    true => {
+                        pod.container_files.remove(&container);
+                    }
+                    false => {
+                        pod.container_files.insert(container.clone(), files);
+                    }
+                }
+                if let Some(standing) = standing {
+                    pod.work.performed_work(
+                        &container,
+                        at,
+                        standing.over,
+                        standing.unending,
+                        standing.commands,
+                    );
+                }
             }
         }
     }
     channels.finished(&streams, terminal).await;
+}
+
+/// The container as one command a client ran inside it LEFT it.
+#[derive(Debug, Default)]
+struct PerformedInContainer {
+    /// The files the container's own file system now holds
+    /// ([`super::kubernetes_objects::PodObject::container_files`]).
+    files: BTreeMap<String, String>,
+    /// What the container's own standing program came to when it was performed again over
+    /// them, and `None` for a container performing no such program.
+    standing: Option<StandingRun>,
+}
+
+/// What one performance of a container's own standing program came to: the span it ran
+/// over, whether it has an end of its own, and the work it did
+/// ([`super::kubernetes_container_usage::PodWork::performed_work`]).
+#[derive(Debug)]
+struct StandingRun {
+    over: Duration,
+    unending: bool,
+    commands: usize,
 }
 
 impl PreparedExec {
@@ -521,7 +601,7 @@ impl PreparedExec {
     }
 
     /// Run the command and answer what the client reads back, beside what it left on
-    /// the volumes the container mounts.
+    /// the volumes the container mounts and the container as it left it.
     ///
     /// Performed on a BLOCKING thread with no store of this service held: minting the
     /// projected tokens the container mounts takes the EKS Auth plane's lock and the
@@ -531,7 +611,12 @@ impl PreparedExec {
         self,
         input: Option<String>,
         now: SystemTime,
-    ) -> (CommandStreams, Vec<WrittenVolume>, usize) {
+    ) -> (
+        CommandStreams,
+        Vec<WrittenVolume>,
+        usize,
+        PerformedInContainer,
+    ) {
         // The projected service account tokens the node's kubelet wrote into this
         // container, issued for the identity the pod runs as — the same minting the
         // container's own start performs, so a command reads the token its program
@@ -547,7 +632,7 @@ impl PreparedExec {
             ),
             _ => Vec::new(),
         };
-        let (command, left) = container_run::run_command(
+        let (command, mut left, files) = container_run::run_command(
             &self.command,
             &self.variables,
             PodEnvironment {
@@ -560,10 +645,44 @@ impl PreparedExec {
                 tokens: &tokens,
                 cli: self.aws.as_ref(),
             },
-            &self.mounts,
-            &self.materialized,
+            container_run::ContainerStorage {
+                mounts: &self.mounts,
+                materialized: &self.materialized,
+                held: &self.held,
+            },
             input,
         );
+        // The container's OWN program, performed again from the container as this command
+        // left it: it has no end of its own, so it is still running there and what this
+        // command wrote inside the container — the file such a program watches for — is
+        // what it reads next. A container performing no such program is left exactly as it
+        // was.
+        let (standing, files) = match self.standing_program.is_empty() {
+            true => (None, files),
+            false => {
+                let (run, _log, wrote, commands, files) = container_run::run_declared_program(
+                    &self.standing_program,
+                    &self.variables,
+                    PodEnvironment {
+                        dns: &self.dns,
+                        serving: &self.serving,
+                        hostname: &self.hostname,
+                        network: &self.network,
+                    },
+                    ContainerAwsDelivery {
+                        tokens: &tokens,
+                        cli: self.aws.as_ref(),
+                    },
+                    container_run::ContainerStorage {
+                        mounts: &self.mounts,
+                        materialized: &self.materialized,
+                        held: &files,
+                    },
+                );
+                left.extend(wrote);
+                (Some((run, commands)), files)
+            }
+        };
         let outcome = match command.status {
             Some(status) => CommandOutcome::Exited(status),
             // The container has no program of that name, so nothing was started: the
@@ -596,6 +715,16 @@ impl PreparedExec {
             // The work this command did inside the container, which the caller records on
             // the pod ([`super::kubernetes_container_usage`]).
             command.performed_commands,
+            // The container as this command left it: the files it holds, and the standing
+            // run of its own program performed again over them.
+            PerformedInContainer {
+                files,
+                standing: standing.map(|(run, commands)| StandingRun {
+                    over: run.ran_for(),
+                    unending: run.is_unending(),
+                    commands,
+                }),
+            },
         )
     }
 }

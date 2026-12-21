@@ -1577,7 +1577,7 @@ pub fn published_provisioning_type(type_name: &str) -> &'static str {
 }
 
 /// Every Amazon-Web-Services-published public extension the registry of this Region holds,
-/// in the order the catalogues carry them.
+/// in the order a listing of the registry reports its records ([`record_order_key`]).
 ///
 /// The same records [`aws_published`] answers one at a time, for a read that reports what
 /// the registry HOLDS rather than one extension a request named: both are built by
@@ -1587,15 +1587,65 @@ pub fn published_provisioning_type(type_name: &str) -> &'static str {
 /// The registry's public catalogue is not one KIND of extension: the resource types Amazon
 /// Web Services provides, and the extensions it PUBLISHES
 /// ([`PUBLIC_EXTENSION_CATALOG`]), are both in it.
-pub fn aws_published_all(region: &str) -> Vec<StoredExtension> {
-    aws_published_resource_types()
+///
+/// Every record of it is derived from the workspace's own static catalogues and the Region,
+/// and from no account's state, so the whole set is the same records every time a Region is
+/// asked for it: it is resolved ONCE per Region and SHARED from there
+/// ([`AWS_PUBLISHED_BY_REGION`]), rather than rebuilt per request — a listing of the registry
+/// resolves the whole catalogue, which is one record per published extension.
+pub fn aws_published_all(region: &str) -> ::std::sync::Arc<Vec<StoredExtension>> {
+    let Ok(mut resolved) = AWS_PUBLISHED_BY_REGION.lock() else {
+        return ::std::sync::Arc::new(aws_published_records(region));
+    };
+    if let Some(records) = resolved.get(region) {
+        return ::std::sync::Arc::clone(records);
+    }
+    let records = ::std::sync::Arc::new(aws_published_records(region));
+    // Bounded: the Region comes off the request's credential scope, so what is held here is
+    // kept to a handful of Regions and a further one is served without being held.
+    if resolved.len() < MAX_RESOLVED_REGIONS {
+        resolved.insert(region.to_string(), ::std::sync::Arc::clone(&records));
+    }
+    records
+}
+
+/// The catalogue [`aws_published_all`] answers with, resolved once per Region.
+static AWS_PUBLISHED_BY_REGION: ::std::sync::LazyLock<
+    ::std::sync::Mutex<::std::collections::HashMap<String, ::std::sync::Arc<Vec<StoredExtension>>>>,
+> = ::std::sync::LazyLock::new(::std::sync::Mutex::default);
+
+/// How many Regions' catalogues [`AWS_PUBLISHED_BY_REGION`] holds at once.
+///
+/// One process serves the Regions its callers sign for, which is a handful; the bound is what
+/// keeps a caller-chosen Region from growing the set without end.
+const MAX_RESOLVED_REGIONS: usize = 8;
+
+/// Build the records of one Region's public catalogue: what [`aws_published_all`] holds and
+/// answers from, in the order a listing reports its records ([`record_order_key`]) — the
+/// order is a property of the records, so the catalogue is held in it and a listing that
+/// reports the catalogue beside the account's own records neither sorts it again nor searches
+/// it record by record.
+fn aws_published_records(region: &str) -> Vec<StoredExtension> {
+    let mut records: Vec<StoredExtension> = aws_published_resource_types()
         .map(|type_name| aws_published_record(region, type_name))
         .chain(
             PUBLIC_EXTENSION_CATALOG
                 .iter()
                 .map(|published| published_catalog_record(region, published)),
         )
-        .collect()
+        .collect();
+    records.sort_by(|left, right| record_order_key(left).cmp(&record_order_key(right)));
+    records
+}
+
+/// What identifies an extension in this registry, and the order a listing of it reports its
+/// records in: the extension's NAME, and its KIND where one name is held by two kinds.
+///
+/// One rule, read by the catalogue this registry holds for a Region and by the listing that
+/// reports it ([`crate::ops::list_types`]), so the order a page carries is a property of the
+/// records rather than of the walk and the pages of one listing partition it.
+pub fn record_order_key(extension: &StoredExtension) -> (&str, &str) {
+    (extension.type_name.as_str(), extension.type_kind.as_str())
 }
 
 /// One PUBLIC extension the registry of every account and Region holds because Amazon Web
@@ -2535,5 +2585,121 @@ mod tests {
                  name"
             );
         }
+    }
+
+    /// What identifies each record of a catalogue, in the order the catalogue carries them.
+    fn keys(records: &[StoredExtension]) -> Vec<(&str, &str)> {
+        records.iter().map(record_order_key).collect()
+    }
+
+    /// The public catalogue of a Region: every record of it is derived from the build's own
+    /// catalogues and the Region, so the Region's catalogue is resolved ONCE and shared from
+    /// there, carries one record per published extension in the order a listing reports them,
+    /// names the Region it was asked for, and answers the same record a single read of that
+    /// extension does.
+    ///
+    /// The rows differ along the Region asked for and along how many Regions have been asked:
+    /// two Regions, then more of them than the resolved catalogues are bounded at — a Region
+    /// past that bound is answered the same catalogue, held or not.
+    #[test]
+    fn a_regions_public_catalogue_is_resolved_once_and_names_that_region() {
+        let regions: Vec<String> = ["us-east-1".to_string(), "eu-west-1".to_string()]
+            .into_iter()
+            .chain((0..=MAX_RESOLVED_REGIONS).map(|index| format!("us-west-{index}")))
+            .collect();
+        // Every extension the build publishes, whichever catalogue carries it: what a
+        // Region's catalogue must hold a record for, resolved from the catalogues themselves
+        // rather than written out here.
+        let mut published: Vec<(&str, &str)> = aws_published_resource_types()
+            .map(|type_name| (type_name, registry_type::RESOURCE))
+            .chain(
+                PUBLIC_EXTENSION_CATALOG
+                    .iter()
+                    .map(|entry| (entry.type_name, entry.type_kind)),
+            )
+            .collect();
+        published.sort_unstable();
+
+        for (index, region) in regions.iter().enumerate() {
+            let catalogue = aws_published_all(region);
+            let again = aws_published_all(region);
+            // Resolved once: while the process still holds room for the Region, a second ask
+            // answers the SAME records rather than a second copy of them.
+            if index < MAX_RESOLVED_REGIONS {
+                assert!(
+                    ::std::sync::Arc::ptr_eq(&catalogue, &again),
+                    "case {region:?}: expected the Region's catalogue to be resolved once and \
+                     shared, got two resolutions of {} records",
+                    catalogue.len()
+                );
+            }
+            assert_eq!(
+                keys(&catalogue),
+                keys(&again),
+                "case {region:?}: expected two asks for one Region's catalogue to agree"
+            );
+            // One record per published extension, in the order a listing reports them.
+            assert_eq!(
+                keys(&catalogue),
+                published
+                    .iter()
+                    .map(|(type_name, type_kind)| (*type_name, *type_kind))
+                    .collect::<Vec<_>>(),
+                "case {region:?}: expected the catalogue to hold every published extension \
+                 once, in the order a listing reports them"
+            );
+            for record in catalogue.iter() {
+                assert_eq!(
+                    (record.region.as_str(), record.visibility.as_str()),
+                    (region.as_str(), visibility::PUBLIC),
+                    "case {region:?}: expected a public record of that Region, got {:?}",
+                    record_order_key(record)
+                );
+                assert!(
+                    record.arn.contains(region.as_str()),
+                    "case {region:?}: expected the record's ARN to name the Region, got {:?}",
+                    record.arn
+                );
+            }
+            // The listing and the single read answer one record for an extension: sampled at
+            // each end of the catalogue and at an extension a publisher published, rather
+            // than at a name written out here.
+            let sampled = [catalogue.first(), catalogue.last()]
+                .into_iter()
+                .flatten()
+                .chain(
+                    catalogue
+                        .iter()
+                        .find(|record| record.publisher_id.is_some()),
+                );
+            for record in sampled {
+                let (type_name, type_kind) = record_order_key(record);
+                let read = aws_published(region, type_kind, type_name);
+                assert_eq!(
+                    read.as_ref().map(|read| format!("{read:?}")),
+                    Some(format!("{record:?}")),
+                    "case {region:?}: expected a single read of {type_name:?} to answer the \
+                     record the catalogue holds, got {read:?}"
+                );
+            }
+        }
+
+        // Two Regions hold records for the same extensions, each addressed in its own Region.
+        let (one, another) = (aws_published_all(&regions[0]), aws_published_all(&regions[1]));
+        assert_eq!(
+            keys(&one),
+            keys(&another),
+            "case \"two Regions\": expected the Regions to publish the same extensions"
+        );
+        let shared_arn = one
+            .iter()
+            .zip(another.iter())
+            .find(|(one, another)| one.arn == another.arn);
+        assert!(
+            shared_arn.is_none(),
+            "case \"two Regions\": expected each Region's records to be addressed in that \
+             Region, got {:?}",
+            shared_arn.map(|(one, _)| one.arn.clone())
+        );
     }
 }

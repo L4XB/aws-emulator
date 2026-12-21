@@ -281,6 +281,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // without a `@pattern`, so the ARN FORM is this service's own check: an update
             // that would leave a target naming no ARN is refused rather than applied.
             .or_else(|| crate::state::target_arn_violation(&input.target.arn))
+            // ...and the ARN has to name a resource of a service this one has a TARGET for,
+            // or the call a universal target names: an update onto an ARN that is neither
+            // is refused naming the service it belongs to, rather than applied to a schedule
+            // whose occurrences could reach nothing (`crate::state::target_service`).
+            .or_else(|| crate::state::target_service_violation(&input.target.arn))
             // A universal target names the CALL each occurrence makes rather than a
             // resource, so the service, the operation it names and the request the
             // `Input` hands it are request validation too: an update that would leave a

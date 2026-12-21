@@ -20,7 +20,7 @@
 //! `src/ops/types/`) and judged by the operation that read them.
 //!
 //! Only the admitted SET lives here. The ORDER a set is listed in, the clause and the envelope
-//! around it stay where every other Glue refusal gets them (`as_glue_clause` and
+//! around it stay where every other Glue refusal gets them (`as_glue_clauses_at` and
 //! `glue_constraint_refusal` in this module's parent), so one rejected value reads alike
 //! whichever layer refused it.
 

@@ -467,6 +467,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // expression may name (see `crate::state::validate_integration`).
         if let Err(message) =
             crate::state::validate_integration(&crate::state::IntegrationConfiguration {
+                protocol_type: &api.protocol_type,
                 integration_type: &input.integration_type,
                 integration_subtype: input.integration_subtype.as_deref(),
                 integration_uri: input.integration_uri.as_deref(),

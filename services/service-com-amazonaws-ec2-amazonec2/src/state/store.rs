@@ -1518,6 +1518,17 @@ pub const DHCP_OPTIONS_ID_PREFIX: &str = "dopt";
 /// neither looked up nor refused as malformed.
 pub const DHCP_OPTIONS_DEFAULT: &str = "default";
 
+/// The kind of DHCP options set EC2's VPC API creates, as the `type` element of a
+/// `dhcpOptionsSet` item reports it: `vpc`.
+///
+/// The element is not in the checked-in Smithy model, and AWS's own describe carries it on a VPC
+/// DHCP options set, so it is held on the RECORD — written by every writer of a set
+/// ([`ComAmazonawsEc2Amazonec2State::insert_dhcp_options`] and
+/// [`ComAmazonawsEc2Amazonec2State::default_dhcp_options_id`]) and reported from there — rather
+/// than restated by the describe: a set this service stores is one the VPC API created, so that
+/// is the kind each of them carries.
+pub const DHCP_OPTIONS_TYPE_VPC: &str = "vpc";
+
 /// The resource type a `TagSpecification` names to tag a DHCP options set, from the
 /// `ResourceType` enum — "The tags to assign to the DHCP option"
 /// (`CreateDhcpOptionsRequest$TagSpecifications`), so it is the one type that create may

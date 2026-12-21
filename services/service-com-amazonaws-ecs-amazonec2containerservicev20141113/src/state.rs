@@ -636,6 +636,10 @@ pub use container_byte_copy::*;
 mod container_volumes;
 pub use container_volumes::*;
 
+/// The identity-based documents in force on ONE IAM role, read in IAM's own order: the one
+/// reading every question this service asks of what a role MAY DO takes.
+mod role_identity_policies;
+
 /// What the TASK ROLE lets a container do at an Amazon EFS volume mounted with
 /// `EFSAuthorizationConfig$iam` turned on: whether it is mounted at all, and whether it is
 /// writable.
@@ -708,6 +712,11 @@ pub use rolling_update::*;
 /// the container agent on that instance makes.
 mod ec2_capacity;
 pub use ec2_capacity::*;
+
+/// Whether the ROLE a machine runs as lets the container agent on it make that registration at
+/// all: the IAM decision the agent's own `RegisterContainerInstance` call is subject to.
+mod instance_registration_authorization;
+use instance_registration_authorization::*;
 
 /// RETIRING a capacity provider: the cluster association that holds its delete off, and
 /// the `(status, updateStatus)` pair each outcome of that delete leaves behind.

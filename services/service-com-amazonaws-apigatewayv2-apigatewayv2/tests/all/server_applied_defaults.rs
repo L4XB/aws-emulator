@@ -182,12 +182,15 @@ fn integration_rows() -> Vec<IntegrationRow> {
                 "integrationUri": lambda_uri("explicit-handler"),
                 "integrationMethod": "GET",
                 "passthroughBehavior": "NEVER",
-                "payloadFormatVersion": "2.0",
+                // The one payload format a WebSocket api's integration carries: the later
+                // version shapes the HTTP api's event
+                // (`crate::websocket_payload_format_version`).
+                "payloadFormatVersion": "1.0",
                 "timeoutInMillis": 1_500
             }),
             expected: vec![
                 ("integrationMethod", Some(json!("GET"))),
-                ("payloadFormatVersion", Some(json!("2.0"))),
+                ("payloadFormatVersion", Some(json!("1.0"))),
                 ("passthroughBehavior", Some(json!("NEVER"))),
                 // No request member sets it, so even a request that filled every other
                 // member it could carries the service's own expression.

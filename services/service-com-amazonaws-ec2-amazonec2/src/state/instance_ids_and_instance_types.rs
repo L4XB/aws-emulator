@@ -1284,6 +1284,28 @@ pub fn architecture_for(instance_type: &str) -> String {
     }
 }
 
+/// Whether an instance of the type `instance_type` can run machine code built for
+/// `architecture`.
+///
+/// "Specify an instance type and an AMI that have matching architectures": an instance runs the
+/// machine code its image holds, so the processor the type has is what decides which
+/// architectures it can run — its own ([`architecture_for`]) plus the 32-bit AMIs the
+/// previous-generation sizes still take ([`supported_architectures`]).
+///
+/// The ONE reading of that agreement in this crate, so a LAUNCH that pairs a type with an
+/// image's architecture ([`architecture_mismatch_message`]) and a MODIFICATION that moves a
+/// stored instance onto another type cannot admit different pairs. An EMPTY `architecture` is a
+/// resource that declares none, so there is nothing for the type to disagree with and nothing
+/// is refused: a call is stopped by what the store HOLDS, never by what it does not.
+pub fn instance_type_runs_architecture(instance_type: &str, architecture: &str) -> bool {
+    if architecture.is_empty() {
+        return true;
+    }
+    supported_architectures(instance_type, &architecture_for(instance_type))
+        .iter()
+        .any(|supported| supported == architecture)
+}
+
 /// Why a launch of `instance_type` from an AMI built for `image_architecture` cannot be
 /// carried out — or `None` when the two agree, which is the launch EC2 makes.
 ///
@@ -1301,16 +1323,10 @@ pub fn architecture_mismatch_message(
     image_architecture: &str,
     instance_type: &str,
 ) -> Option<String> {
-    if image_architecture.is_empty() {
+    if instance_type_runs_architecture(instance_type, image_architecture) {
         return None;
     }
     let architecture = architecture_for(instance_type);
-    if supported_architectures(instance_type, &architecture)
-        .iter()
-        .any(|supported| supported == image_architecture)
-    {
-        return None;
-    }
     Some(format!(
         "The architecture '{architecture}' of the specified instance type does not match the \
          architecture '{image_architecture}' of the specified AMI. Specify an instance type and \

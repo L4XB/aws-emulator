@@ -14,7 +14,8 @@
 //!
 //! The table spans what the rule generalises over: the OPERATION (every one that resolves
 //! a queue, addressed by url and by name), and the FORM of the absence (a name never
-//! created, a url of another account, an owner id that is not this emulator's, a bare name
+//! created, a url on another endpoint this emulator answers on, an owner id that is not
+//! this emulator's, a bare name
 //! no queue carries, and a queue that was deleted), and the DIALECT the client speaks (the
 //! native JSON one and the query-compatible one, each answered the legacy query code and
 //! fault BESIDE the same sentence, because an `awsQueryCompatible` service reports both
@@ -159,9 +160,10 @@ async fn assert_refused(
 /// Every operation addressed by a `QueueUrl` refuses every form of an ADDRESS no queue of
 /// this account answers to with the same code and the same fixed message.
 ///
-/// Every row here is a queue ADDRESS — a `/<accountId>/<QueueName>` pair, or a bare queue
-/// name — whose queue is absent. A value that is no address of this endpoint at all is the
-/// other fault, refused `InvalidAddress`; that class belongs to the addressing suite
+/// Every row here is an ADDRESS this endpoint serves — this account's id with the queue's
+/// name as the one segment after it, or a bare queue name — whose queue is absent. A value
+/// that is no address this endpoint serves, another account's id among them, is the other
+/// fault, refused `InvalidAddress`; that class belongs to the addressing suite
 /// (`tests/all/queue_url_endpoint_form.rs`).
 #[tokio::test]
 async fn every_url_addressed_operation_refuses_an_absent_queue_with_the_fixed_message() {
@@ -175,9 +177,9 @@ async fn every_url_addressed_operation_refuses_an_absent_queue_with_the_fixed_me
             "never-created".to_string(),
         ),
         (
-            "another account's queue of a name this account has",
-            format!("https://{HOST}/210987654321/present"),
-            "210987654321".to_string(),
+            "this account's url of an absent name, on another endpoint this emulator answers on",
+            format!("https://127.0.0.1:40777/{}/never-created", account()),
+            "never-created".to_string(),
         ),
         (
             "a bare name no queue of this account carries",
@@ -385,8 +387,8 @@ async fn the_refusal_reads_the_same_in_both_wire_dialects() {
             "dialect-never-created".to_string(),
         ),
         (
-            "another account's url for a name this account held",
-            format!("https://{HOST}/{OTHER_ACCOUNT}/dialect-deleted"),
+            "the deleted url read on another endpoint this emulator answers on",
+            format!("https://127.0.0.1:40777/{}/dialect-deleted", account()),
         ),
     ];
 
@@ -846,8 +848,8 @@ async fn the_wire_surface_decides_the_sentence_and_the_operation_decides_nothing
             format!("https://{HOST}/{}/surface-never-created", account()),
         ),
         (
-            "another account's url for a name this account held",
-            format!("https://{HOST}/{OTHER_ACCOUNT}/surface-deleted"),
+            "the deleted url read on another endpoint this emulator answers on",
+            format!("https://127.0.0.1:40777/{}/surface-deleted", account()),
         ),
         (
             "a bare name no queue of this account carries",

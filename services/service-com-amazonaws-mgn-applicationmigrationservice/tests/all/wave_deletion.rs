@@ -20,16 +20,25 @@
 //! names the served account explicitly, and how many other waves the account holds beside
 //! it.
 //!
+//! The record goes WHOLE: the tags the removed wave carried go with it, so the ARN it was
+//! created with names no resource of the account any more and every operation bound to the
+//! tag route answers that same 404 on it.
+//!
 //! Every assertion goes through the router's `dispatch`, so it exercises the same restJson1
 //! deserialize → handle → serialize path a client drives, and the state is read back through
-//! this service's own `ListWaves` and `ListApplications`. The harness (`Mgn`) and the
+//! this service's own `ListWaves`, `ListApplications` and `ListTagsForResource`. The harness (`Mgn`) and the
 //! creation helpers are the ones `application_lifecycle.rs` and
 //! `wave_application_membership.rs` define.
+
+use std::collections::BTreeMap;
 
 use serde_json::{json, Value};
 use service_com_amazonaws_mgn_applicationmigrationservice::state::Wave;
 
 use crate::application_lifecycle::{error_code, Mgn, EMULATOR_ACCOUNT, OTHER_ACCOUNT, REGION};
+use crate::resource_tags::{
+    list_tags, tag_resource, tags, tags_of, untag_resource, NOT_FOUND_MESSAGE,
+};
 use crate::wave_application_membership::{associate, create_application};
 
 /// The status the model states for `DeleteWave`
@@ -39,6 +48,11 @@ const DELETE_STATUS: u16 = 204;
 
 /// `CreateWave`'s modelled success status.
 const CREATE_STATUS: u16 = 201;
+
+/// The modelled success status of `TagResource` and `UntagResource`
+/// (`smithy_query(query="operation",operation="TagResource,UntagResource")`: `http.code`
+/// 204).
+const TAG_WRITE_STATUS: u16 = 204;
 
 /// The modelled success status of `ListWaves`, `ListApplications`, `ArchiveWave` and
 /// `UnarchiveWave`.
@@ -360,6 +374,161 @@ async fn deleting_a_wave_removes_it_from_every_later_read() {
                  {ordered:?}"
             );
         }
+    }
+}
+
+/// RULE: the removal takes the wave's WHOLE record with it, the tags included — the ARN the
+/// removed wave carried names no resource of the account any more, so each of the three
+/// operations bound to `/tags/{resourceArn}` answers the modelled missing-resource refusal on
+/// it, while the tags of the waves the delete did not name stay exactly as they were.
+///
+/// The rows differ along where the removed wave's tags came from and how many it carried: the
+/// `tags` member of the create, a later `TagResource` write, both, and none at all. The tag
+/// helpers are the ones `resource_tags.rs` defines, and the refusal wording is the one it
+/// pins for every other taggable kind.
+#[tokio::test]
+async fn a_removed_waves_tags_go_with_its_record() {
+    for (case, created, written) in [
+        ("no tags at all", BTreeMap::new(), BTreeMap::new()),
+        (
+            "one pair from the create",
+            tags(&[("env", "dev")]),
+            BTreeMap::new(),
+        ),
+        (
+            "pairs written after the create",
+            BTreeMap::new(),
+            tags(&[("stage", "test"), ("team", "migration")]),
+        ),
+        (
+            "create tags and a later write",
+            tags(&[("env", "dev")]),
+            tags(&[("stage", "test")]),
+        ),
+    ] {
+        let mgn = Mgn::new();
+        mgn.initialize().await;
+
+        let mut request = json!({"name": "tagged"});
+        if !created.is_empty() {
+            request["tags"] = json!(created);
+        }
+        let (status, body) = mgn.call("CreateWave", &request).await;
+        assert_eq!(
+            status, CREATE_STATUS,
+            "case {case:?}: CreateWave expected {CREATE_STATUS}, got {status} with {body:?}"
+        );
+        let id = body["waveID"]
+            .as_str()
+            .unwrap_or_else(|| panic!("case {case:?}: no waveID in {body:?}"))
+            .to_string();
+        let arn = body["arn"]
+            .as_str()
+            .unwrap_or_else(|| panic!("case {case:?}: no arn in {body:?}"))
+            .to_string();
+
+        // A second, tagged wave of the same account: the delete may touch only the record its
+        // own id names.
+        let kept_tags = tags(&[("env", "prod")]);
+        let (status, kept) = mgn
+            .call("CreateWave", &json!({"name": "kept", "tags": kept_tags}))
+            .await;
+        assert_eq!(
+            status, CREATE_STATUS,
+            "case {case:?}: CreateWave for the kept wave expected {CREATE_STATUS}, got {status} \
+             with {kept:?}"
+        );
+        let kept_arn = kept["arn"]
+            .as_str()
+            .unwrap_or_else(|| panic!("case {case:?}: no arn in {kept:?}"))
+            .to_string();
+
+        if !written.is_empty() {
+            let (status, body) = tag_resource(&mgn, &arn, &written).await;
+            assert_eq!(
+                status, TAG_WRITE_STATUS,
+                "case {case:?}: TagResource expected {TAG_WRITE_STATUS}, got {status} with \
+                 {body:?}"
+            );
+        }
+
+        // Before the delete the ARN names the wave, and reports the whole stored set.
+        let mut expected = created.clone();
+        expected.extend(written.clone());
+        let (status, body) = list_tags(&mgn, &arn).await;
+        assert_eq!(
+            (status, tags_of(&body)),
+            (READ_STATUS, expected.clone()),
+            "case {case:?}: before the delete the ARN must report {expected:?}, got {status} with \
+             {body:?}"
+        );
+
+        let (status, _, raw) = delete_wave(&mgn, &json!({"waveID": id})).await;
+        assert_eq!(
+            status,
+            DELETE_STATUS,
+            "case {case:?}: DeleteWave expected {DELETE_STATUS}, got {status} with {:?}",
+            String::from_utf8_lossy(&raw)
+        );
+
+        // The ARN now names no resource of the account, for every operation the tag route
+        // binds — the write ones included, so nothing can be stored against a removed record.
+        for (operation, (status, body)) in [
+            ("ListTagsForResource", list_tags(&mgn, &arn).await),
+            (
+                "TagResource",
+                tag_resource(&mgn, &arn, &tags(&[("after", "delete")])).await,
+            ),
+            (
+                "UntagResource",
+                untag_resource(&mgn, &arn, &["env".to_string()]).await,
+            ),
+        ] {
+            assert_eq!(
+                (status, error_code(&body)),
+                (NOT_FOUND_STATUS, NOT_FOUND),
+                "case {case:?}: {operation} on the removed wave's ARN expected \
+                 {NOT_FOUND_STATUS} {NOT_FOUND}, got {status} with {body:?}"
+            );
+            assert_eq!(
+                body["message"].as_str(),
+                Some(NOT_FOUND_MESSAGE),
+                "case {case:?}: {operation} must word the refusal {NOT_FOUND_MESSAGE:?}, got \
+                 {body:?}"
+            );
+            assert_eq!(
+                body["resourceId"].as_str(),
+                Some(arn.as_str()),
+                "case {case:?}: {operation} must report the submitted ARN, got {body:?}"
+            );
+        }
+
+        // The wave the delete did not name keeps its tags, through the tag reader and through
+        // its own reader.
+        let (status, body) = list_tags(&mgn, &kept_arn).await;
+        assert_eq!(
+            (status, tags_of(&body)),
+            (READ_STATUS, kept_tags.clone()),
+            "case {case:?}: the kept wave must still report {kept_tags:?}, got {status} with \
+             {body:?}"
+        );
+        let (status, body) = mgn.call("ListWaves", &json!({})).await;
+        assert_eq!(
+            status, READ_STATUS,
+            "case {case:?}: ListWaves expected {READ_STATUS}, got {status} with {body:?}"
+        );
+        let items = body["items"].as_array().cloned().unwrap_or_default();
+        assert_eq!(
+            items.len(),
+            1,
+            "case {case:?}: only the kept wave may remain, got {body:?}"
+        );
+        assert_eq!(
+            tags_of(&items[0]),
+            kept_tags,
+            "case {case:?}: the kept wave's own reader must report {kept_tags:?}, got {:?}",
+            items[0]
+        );
     }
 }
 

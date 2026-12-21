@@ -1016,7 +1016,8 @@ async fn each_documented_filter_selects_the_rules_whose_attribute_matches() {
 }
 
 /// A filter name this operation does not document is refused, never read as "no results" —
-/// including a name another describe of this service documents.
+/// including a name another describe of this service documents, and a name carrying no
+/// characters.
 #[tokio::test]
 async fn an_undocumented_filter_is_refused() {
     let (router, engine) = super::ec2_query::emulator();

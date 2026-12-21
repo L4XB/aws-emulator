@@ -216,12 +216,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The request REPLACES whatever the stream carried, and a request carrying no
         // structure clears it: "If the structure is null, the configuration will be
         // deleted from the stream" (`NotificationConfiguration` on this input).
+        //
+        // The write answers whether the stored record CHANGED, because a request restating
+        // the configuration the stream already holds — a structure equal to the stored one,
+        // or no structure against a stream that carries none — asks for the state the
+        // record is already in and writes nothing.
         let stream_name = stream.stream_name.clone();
-        stream.notification_configuration = input.notification_configuration;
+        let wrote = crate::state::store_if_changed(
+            &mut stream.notification_configuration,
+            input.notification_configuration,
+        );
 
-        // The record changed, so its optimistic-concurrency token is re-minted: a
-        // `CurrentVersion` read before this write is a stale read from here on.
-        store.remint_stream_version(&region, &stream_name);
+        // Only a call that changed the record re-mints its optimistic-concurrency token: a
+        // `CurrentVersion` read before a write really made is a stale read from here on,
+        // while a call that wrote nothing leaves the token as it was, so that earlier read
+        // still satisfies the guard.
+        if wrote {
+            store.remint_stream_version(&region, &stream_name);
+        }
 
         Ok(UpdateNotificationConfigurationOutput {})
     }

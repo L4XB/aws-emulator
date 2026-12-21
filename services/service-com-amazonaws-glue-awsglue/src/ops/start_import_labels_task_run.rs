@@ -14,6 +14,12 @@
 //! The labels it stored are the labels `StartExportLabelsTaskRun` writes back out, so a
 //! label file round-trips through the transform.
 //!
+//! An `InputS3Path` naming an object the store serves that holds no byte at all names no label
+//! file, so such a start is refused with the operation's modelled `InvalidInputException` and
+//! records no task run ([`crate::state::LabelImportDefect`]) — unlike an object the store does
+//! not serve or one whose bytes are no label file, which is a condition on the RUN and is
+//! reported as the status it comes to rest in.
+//!
 //! This is the ONLY file to touch for this operation.
 //!
 //! ## Shape of an operation
@@ -198,8 +204,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // store is locked. The read goes over the in-process callback into this same
         // emulator, so the object a caller's own `PutObject` stored is the one imported.
         let region = crate::state::request_region(ctx.parts());
-        let uploaded =
-            crate::state::read_label_file(ctx, &region, &input.input_s3_path).await;
+        // An object the store serves that holds no byte at all is no label file: the request
+        // named a file there is nothing to import from, so the start is refused here — before
+        // the store is read again and before an id is minted — and records no task run. An
+        // object the store does not serve, or one whose bytes are no label file, is a condition
+        // on the RUN instead and travels on as the reason it comes to rest failed with (see
+        // [`crate::state::LabelImportDefect`]).
+        let uploaded = match crate::state::read_label_file(ctx, &region, &input.input_s3_path)
+            .await
+        {
+            Ok(labels) => Ok(labels),
+            Err(crate::state::LabelImportDefect::EmptyLabelFile(bytes)) => {
+                return Err(
+                    StartImportLabelsTaskRunErrorModeled::InvalidInputException(
+                        InvalidInputException {
+                            message: Some(crate::state::messages::invalid_label_file(bytes)),
+                            from_federation_source: None,
+                        },
+                    )
+                    .into(),
+                );
+            }
+            Err(crate::state::LabelImportDefect::Unreadable(reason)) => Err(reason),
+        };
 
         // The instants the run reports are stamped AFTER the reading, so the span the clock
         // owes the run starts when the run was recorded: a caller that reads the run

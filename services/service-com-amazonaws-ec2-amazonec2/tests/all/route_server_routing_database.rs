@@ -698,7 +698,7 @@ async fn a_filter_or_token_this_read_cannot_serve_is_refused() {
             "a filter entry carrying no name at all",
             vec![p("Filter.1.Value.1", "10.0.0.0/16")],
             "InvalidParameterValue",
-            "The filter '' is invalid".to_string(),
+            "The filter 'null' is invalid".to_string(),
         ),
         (
             "a token that is not hexadecimal",

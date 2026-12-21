@@ -8,13 +8,14 @@
 //! 1. a key attribute is declared as a scalar type, so a path that reaches INSIDE one —
 //!    with a `.` name step or a `[]` index step, written out or behind an
 //!    `ExpressionAttributeNames` alias — addresses a location the table cannot hold, and
-//!    the request is refused naming that key attribute. It holds for every key attribute
-//!    the table DECLARES a type for, its own key schema's and its secondary indexes', and
-//!    in every member a request addresses document paths through, so the table below
-//!    crosses the key attributes with the members and the operations that carry them. A
-//!    read's FILTER is the one member held to a narrower set — the key schema the read
-//!    ADDRESSES, the table's own plus the index the request names — because a filter is
-//!    decided over the entries that read walks;
+//!    the request is refused naming that key attribute. A WRITE is held to every key attribute
+//!    the table DECLARES a type for, its own key schema's and its secondary indexes', while a
+//!    READ — its filter and its projection alike — is held to the key schema that read
+//!    ADDRESSES, the table's own plus the index the request names, because a read is served
+//!    over the entries of ONE source: an attribute that is only ANOTHER index's key is an
+//!    ordinary attribute of that walk, so such a path is served and simply names a location
+//!    the entries do not hold. The table below crosses the key attributes with the members and
+//!    the operations that carry them;
 //! 2. two paths that step through ONE location in two different ways — by name, which
 //!    reads a map, and by index, which reads a list — cannot both be about one item, so
 //!    the pair is refused naming both paths whole, in the order the expression stated
@@ -180,20 +181,6 @@ async fn a_document_path_into_a_key_attribute_is_refused_naming_that_key() {
             stated: not_a_scalar_key("sk"),
         },
         Row {
-            case: "a projection reaching into a global index's key",
-            operation: "GetItem",
-            request: json!({"TableName": TABLE, "Key": key(),
-                            "ProjectionExpression": "gpk.leaf"}),
-            stated: not_a_scalar_key("gpk"),
-        },
-        Row {
-            case: "a projection reaching through a local index's key",
-            operation: "GetItem",
-            request: json!({"TableName": TABLE, "Key": key(),
-                            "ProjectionExpression": "lsk[1].leaf"}),
-            stated: not_a_scalar_key("lsk"),
-        },
-        Row {
             case: "a query's projection reaching into the sort key",
             operation: "Query",
             request: json!({"TableName": TABLE,
@@ -230,13 +217,6 @@ async fn a_document_path_into_a_key_attribute_is_refused_naming_that_key() {
             request: json!({"RequestItems": {TABLE: {"Keys": [key()],
                                                      "ProjectionExpression": "pk.leaf"}}}),
             stated: not_a_scalar_key("pk"),
-        },
-        Row {
-            case: "a transactional read's projection reaching into a global index's key",
-            operation: "TransactGetItems",
-            request: json!({"TransactItems": [{"Get": {"TableName": TABLE, "Key": key(),
-                                                       "ProjectionExpression": "gpk.leaf"}}]}),
-            stated: not_a_scalar_key("gpk"),
         },
         Row {
             case: "a put's condition asking whether a location inside the partition key exists",
@@ -292,6 +272,27 @@ async fn a_document_path_into_a_key_attribute_is_refused_naming_that_key() {
             "a projection reaching into a non-key attribute",
             "GetItem",
             json!({"TableName": TABLE, "Key": key(), "ProjectionExpression": "note.leaf"}),
+        ),
+        // A read is served over the entries of ONE source, so the key attributes in force are
+        // the ones of the key schema it ADDRESSES: an attribute that is only another index's
+        // key is an ordinary attribute of a read of the table itself, and a path reaching
+        // inside it names a location the entries do not hold rather than one the table cannot.
+        (
+            "a projection reaching into an index key the get does not read through",
+            "GetItem",
+            json!({"TableName": TABLE, "Key": key(), "ProjectionExpression": "gpk.leaf"}),
+        ),
+        (
+            "a projection reaching through a local index's key the get does not read through",
+            "GetItem",
+            json!({"TableName": TABLE, "Key": key(), "ProjectionExpression": "lsk[1].leaf"}),
+        ),
+        (
+            "a transactional read's projection reaching into an index key it does not read \
+             through",
+            "TransactGetItems",
+            json!({"TransactItems": [{"Get": {"TableName": TABLE, "Key": key(),
+                                              "ProjectionExpression": "gpk.leaf"}}]}),
         ),
         (
             "a projection naming the key attributes whole",

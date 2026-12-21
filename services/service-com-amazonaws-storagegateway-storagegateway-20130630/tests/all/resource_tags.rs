@@ -167,7 +167,7 @@ fn arn(resource: &str) -> String {
 }
 
 /// One tag, as the wire carries it.
-fn tag(key: &str, value: &str) -> Value {
+pub(crate) fn tag(key: &str, value: &str) -> Value {
     json!({ "Key": key, "Value": value })
 }
 
@@ -193,7 +193,7 @@ async fn list_tags(router: &MultiServiceRouter, request: Value) -> (Answer, Vec<
 ///
 /// Each page is checked for what the rule says of a page: it echoes the resource it is
 /// about, carries at most `Limit` tags, and reports no key twice.
-async fn all_tags(
+pub(crate) async fn all_tags(
     router: &MultiServiceRouter,
     resource_arn: &str,
     limit: Option<i32>,
@@ -244,7 +244,7 @@ async fn all_tags(
 }
 
 /// The tags `tags` carries, as the map a reading must answer.
-fn expected_tags(tags: &[Value]) -> BTreeMap<String, String> {
+pub(crate) fn expected_tags(tags: &[Value]) -> BTreeMap<String, String> {
     tags.iter()
         .map(|entry| {
             (
@@ -256,7 +256,11 @@ fn expected_tags(tags: &[Value]) -> BTreeMap<String, String> {
 }
 
 /// Activate a gateway carrying `tags` and answer its ARN.
-async fn activate_gateway(router: &MultiServiceRouter, name: &str, tags: &[Value]) -> String {
+pub(crate) async fn activate_gateway(
+    router: &MultiServiceRouter,
+    name: &str,
+    tags: &[Value],
+) -> String {
     let answer = call(
         router,
         "ActivateGateway",
@@ -279,7 +283,7 @@ async fn activate_gateway(router: &MultiServiceRouter, name: &str, tags: &[Value
 }
 
 /// Create an NFS file share on `gateway_arn` carrying `tags` and answer its ARN.
-async fn create_share(
+pub(crate) async fn create_share(
     router: &MultiServiceRouter,
     gateway_arn: &str,
     token: &str,
@@ -611,7 +615,11 @@ async fn create_resource(
 }
 
 /// Ask `RemoveTagsFromResource` to drop `keys` from `resource_arn`.
-async fn remove_tags(router: &MultiServiceRouter, resource_arn: &str, keys: &[String]) -> Answer {
+pub(crate) async fn remove_tags(
+    router: &MultiServiceRouter,
+    resource_arn: &str,
+    keys: &[String],
+) -> Answer {
     call(
         router,
         "RemoveTagsFromResource",
@@ -919,7 +927,11 @@ async fn remove_tags_from_resource_refuses_an_arn_that_names_no_stored_resource(
 }
 
 /// Ask `AddTagsToResource` to put `tags` on `resource_arn`.
-async fn add_tags(router: &MultiServiceRouter, resource_arn: &str, tags: &[Value]) -> Answer {
+pub(crate) async fn add_tags(
+    router: &MultiServiceRouter,
+    resource_arn: &str,
+    tags: &[Value],
+) -> Answer {
     call(
         router,
         "AddTagsToResource",

@@ -6,8 +6,9 @@
 //! clears it: the topic it writes onto the identity's record is what
 //! `GetIdentityNotificationAttributes` reads back. A topic has to be one Amazon
 //! SNS really holds for this account, and one Amazon SES may publish to — a topic
-//! standing on a customer managed key publishes nothing Amazon SES may not seal
-//! under that key — before it is bound
+//! whose own access policy denies this service the publish, and one standing on a
+//! customer managed key that publishes nothing Amazon SES may seal under that
+//! key, take no notification at all — before it is bound
 //! ([`crate::state::notification_topics`]). A topic this call binds is VALIDATED as
 //! it is bound, which Amazon SES says on the topic itself
 //! ([`crate::state::notification_topics::TOPIC_VALIDATED_NOTIFICATION_TYPE`]).
@@ -243,9 +244,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // naming a topic Amazon SNS holds nothing under is refused instead of
         // being bound to a destination no notification could ever reach. A topic
         // that is there is a destination only while Amazon SES may publish to it,
-        // which for a topic standing on a customer managed key is the key's own
-        // policy to decide. Asked with no lock held, because the answer is another
-        // service's.
+        // which its own access policy decides, and which for a topic standing on a
+        // customer managed key is also the key's own policy to decide. Asked with
+        // no lock held, because the answer is another service's.
         if let Some(topic) = stored_topic.as_deref() {
             if let Some(message) =
                 crate::state::notification_topics::unreachable_notification_topic(

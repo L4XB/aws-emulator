@@ -683,10 +683,13 @@ async fn a_source_the_public_catalogue_does_not_publish_is_refused() {
     let missing_hub_by_arn = hub_arn(missing_hub);
     // Rows differ along WHY the catalogue publishes no such model — a single character and
     // the longest id the pattern's `[a-zA-Z0-9](-*[a-zA-Z0-9]){0,63}` admits, a namespace
-    // with no task or model name, a name under no published namespace, and one whose first
-    // segment merely begins like a published namespace — and, in the last two rows, along
-    // whether the hub the request names exists at all, named by both forms of the modelled
-    // `HubNameOrArn`, which is what makes the order of the two preconditions observable.
+    // with no task or model name, a name under no published namespace, one whose first
+    // segment merely begins like a published namespace, and ids whose TASK segment is not
+    // one the catalogue publishes models for (a task it does not serve, a segment outside
+    // the published set, and one that merely begins like a published task) — and, in the
+    // last two rows, along whether the hub the request names exists at all, named by both
+    // forms of the modelled `HubNameOrArn`, which is what makes the order of the two
+    // preconditions observable.
     let longest = "a".repeat(64);
     let unpublished = "definitely-nonexistent-probe-model";
     let cases: Vec<(&str, String, &str)> = vec![
@@ -703,6 +706,21 @@ async fn a_source_the_public_catalogue_does_not_publish_is_refused() {
             "namespace-merely-starts-the-same",
             PRIVATE_HUB.to_string(),
             "metaphor-textgeneration-xl",
+        ),
+        (
+            "task-the-catalogue-does-not-serve",
+            PRIVATE_HUB.to_string(),
+            "pytorch-handwriting-recognizer",
+        ),
+        (
+            "task-not-in-the-published-set",
+            PRIVATE_HUB.to_string(),
+            "huggingface-storytelling-flan-xl",
+        ),
+        (
+            "task-merely-starts-the-same",
+            PRIVATE_HUB.to_string(),
+            "pytorch-icicle-detector",
         ),
         ("hub-never-created-too", missing_hub.to_string(), unpublished),
         (
@@ -784,6 +802,84 @@ async fn a_source_the_public_catalogue_does_not_publish_is_refused() {
         str_field(&created, "HubContentArn"),
         reference_content_arn(PRIVATE_HUB, "wanted-ref"),
         "case published-control: the reference must be created, got {created:?}"
+    );
+}
+
+/// RULE: a hub holds only the content a write of this service actually recorded, so a hub
+/// whose reference attempts were all refused holds nothing and `DeleteHub` releases it with
+/// HTTP 200 and an empty body.
+#[tokio::test]
+async fn a_hub_whose_references_were_refused_is_deletable() {
+    // Rows differ along WHY the catalogue publishes no such source — an unpublished
+    // namespace, an unpublished task, and a published namespace and task with no model name
+    // — and along whether the request names the reference itself.
+    let cases: [(&str, &str, Value); 3] = [
+        (
+            "unpublished-namespace",
+            "definitely-nonexistent-probe-model",
+            json!({ "HubContentName": "wanted-ref" }),
+        ),
+        (
+            "unpublished-task",
+            "pytorch-handwriting-recognizer",
+            json!({}),
+        ),
+        (
+            "no-model-name",
+            "huggingface-text2text",
+            json!({ "HubContentName": "wanted-ref", "MinVersion": "1.0.0" }),
+        ),
+    ];
+
+    let emulator = emulator_with_private_hub().await;
+    for (case, model, extra) in cases {
+        let (status, refused) = emulator
+            .call(
+                "CreateHubContentReference",
+                &reference_request(PRIVATE_HUB, &public_arn(PUBLIC_HUB, model), extra),
+            )
+            .await;
+        assert_eq!(
+            status, 400,
+            "case {case}: expected HTTP 400, got {status} {refused}"
+        );
+        assert_eq!(
+            error_code(&refused),
+            "ValidationException",
+            "case {case}: error code, got {refused:?}"
+        );
+        assert_eq!(
+            message(&refused),
+            "Requested source ARN does not exist.",
+            "case {case}: refusal message, got {refused:?}"
+        );
+    }
+
+    // Nothing the refused calls named is keyed under the hub, by the hub's own listing…
+    let listed = listed_references(&emulator, PRIVATE_HUB).await;
+    assert!(
+        listed.is_empty(),
+        "the refused calls must leave the hub empty, got {listed:?}"
+    );
+    // …so the hub is not in use and the delete answers 200 with an empty body.
+    let released = emulator
+        .ok("DeleteHub", &json!({ "HubName": PRIVATE_HUB }))
+        .await;
+    assert!(
+        released.is_null() || released.as_object().is_some_and(|body| body.is_empty()),
+        "DeleteHub answers an empty body, got {released:?}"
+    );
+    let (status, described) = emulator
+        .call("DescribeHub", &json!({ "HubName": PRIVATE_HUB }))
+        .await;
+    assert_eq!(
+        status, 400,
+        "the released hub must be gone, got {status} {described}"
+    );
+    assert_eq!(
+        message(&described),
+        format!("Hub with name {PRIVATE_HUB} does not exist."),
+        "the released hub's describe refusal, got {described:?}"
     );
 }
 

@@ -282,11 +282,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // is delivered afterwards, and that delivery calls another service and
         // RUNS the deployed application, so the guard cannot be held across it.
         let updated = self.update(&input, &region)?;
+        // The process this update starts is given the credential of the role the
+        // environment's instances run as, exactly as the one a launch starts is
+        // (`crate::state::application_identity`). Resolved with no store guard
+        // held, since minting a session takes other stores.
+        let environment_id = updated
+            .deployed
+            .as_ref()
+            .map(|deployed| deployed.process.environment_id.clone())
+            .unwrap_or_default();
+        let deployed = updated.deployed.map(|deployed| {
+            deployed.running_as(crate::state::application_aws_access(
+                &*self.engine,
+                ctx.callback(),
+                Some(ctx.credential_store()),
+                &region,
+                &environment_id,
+            ))
+        });
         // The deployment this update started puts a new process on each instance
         // as its batch completes, so that process is STARTED beside this call —
         // exactly as a real instance starts the new application while its own
         // batch is out of service ([`crate::state::deploying_application`]).
-        match (updated.streaming, updated.deployed) {
+        match (updated.streaming, deployed) {
             (Some(streaming), deployed) => {
                 let started = match deployed {
                     Some(deployed) => deployed.startup_output().await,

@@ -127,9 +127,9 @@ const MAX_REPORT_RUNS_PER_BUILD: usize = 100;
 ///
 /// The catalogue is the `file-format` list the CodeBuild buildspec reference states for the
 /// `reports` section: `CUCUMBERJSON`, `JUNITXML`, `NUNITXML`, `NUNIT3XML`, `TESTNGXML` and
-/// `VISUALSTUDIOTRX` hold test cases, and `CLOVERXML`, `COBERTURAXML`, `JACOCOXML` and
-/// `SIMPLECOV` hold code coverage — which is what makes the declared format decide the
-/// `ReportType` of the run.
+/// `VISUALSTUDIOTRX` hold test cases, and `CLOVERXML`, `COBERTURAXML`, `JACOCOXML`,
+/// `SIMPLECOV` and `LCOVINFO` hold code coverage — which is what makes the declared format
+/// decide the `ReportType` of the run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReportFormat {
     /// Cucumber's JSON report.
@@ -152,10 +152,12 @@ pub enum ReportFormat {
     JacocoXml,
     /// SimpleCov's result set.
     SimpleCov,
+    /// The LCOV tracefile `geninfo` writes, the format a `.info` coverage file is in.
+    LcovInfo,
 }
 
 /// Every declarable format, as the word the buildspec declares it with.
-const DECLARED_FORMATS: [(&str, ReportFormat); 10] = [
+const DECLARED_FORMATS: [(&str, ReportFormat); 11] = [
     ("CUCUMBERJSON", ReportFormat::CucumberJson),
     ("JUNITXML", ReportFormat::JUnitXml),
     ("NUNITXML", ReportFormat::NUnitXml),
@@ -166,6 +168,7 @@ const DECLARED_FORMATS: [(&str, ReportFormat); 10] = [
     ("COBERTURAXML", ReportFormat::CoberturaXml),
     ("JACOCOXML", ReportFormat::JacocoXml),
     ("SIMPLECOV", ReportFormat::SimpleCov),
+    ("LCOVINFO", ReportFormat::LcovInfo),
 ];
 
 /// The format of a section that declares none: the buildspec reference states `JUNITXML` as
@@ -197,9 +200,11 @@ impl ReportFormat {
             | Self::NUnit3Xml
             | Self::TestNgXml
             | Self::VisualStudioTrx => REPORT_TYPE_TEST,
-            Self::CloverXml | Self::CoberturaXml | Self::JacocoXml | Self::SimpleCov => {
-                REPORT_TYPE_CODE_COVERAGE
-            }
+            Self::CloverXml
+            | Self::CoberturaXml
+            | Self::JacocoXml
+            | Self::SimpleCov
+            | Self::LcovInfo => REPORT_TYPE_CODE_COVERAGE,
         }
     }
 }
@@ -486,6 +491,7 @@ fn coverage(format: ReportFormat, contents: &str) -> code_coverage::CoverageTall
         ReportFormat::CoberturaXml => code_coverage::cobertura(contents),
         ReportFormat::JacocoXml => code_coverage::jacoco(contents),
         ReportFormat::SimpleCov => code_coverage::simplecov(contents),
+        ReportFormat::LcovInfo => code_coverage::lcov(contents),
         // Reached for no test format: `read_run` reads those through `test_cases`.
         _ => code_coverage::CoverageTally::default(),
     }
@@ -499,6 +505,7 @@ fn coverage_files(format: ReportFormat, contents: &str) -> Vec<code_coverage::Fi
         ReportFormat::CoberturaXml => code_coverage::cobertura_files(contents),
         ReportFormat::JacocoXml => code_coverage::jacoco_files(contents),
         ReportFormat::SimpleCov => code_coverage::simplecov_files(contents),
+        ReportFormat::LcovInfo => code_coverage::lcov_files(contents),
         // Reached for no test format, which states no source file's coverage.
         _ => Vec::new(),
     }

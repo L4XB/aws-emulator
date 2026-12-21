@@ -543,6 +543,18 @@ pub struct PodObject {
     /// beside the run its containers were started by: the work a container did is the
     /// pod's own record of it, and a pod that is given up takes it with it.
     pub work: super::kubernetes_container_usage::PodWork,
+    /// The FILES each of this pod's containers holds in its own writable file system, by
+    /// container name: what its program left there, and what every command a client has
+    /// run inside it left there since
+    /// ([`super::kubernetes_container_run::container_file_system`]).
+    ///
+    /// A container's own storage outlives the one command that wrote it, exactly as the
+    /// volumes the pod mounts do: a client that writes a file inside a container reads it
+    /// back with the next command, and the program running there reads it too — which is
+    /// how a client drives a workload that watches a file. The volumes are NOT held here:
+    /// they are the volume's own ([`super::kubernetes_persistent_volumes`]), and a pod
+    /// that is given up leaves them behind while this goes with it.
+    pub container_files: BTreeMap<String, BTreeMap<String, String>>,
     /// When set, the instant at which the clock owes this pod the phase its containers'
     /// exit statuses decide. Cleared once that move is materialised, and `None` for a
     /// pod whose `restartPolicy` reaches no such phase at all
@@ -1598,6 +1610,10 @@ impl ClusterObjects {
                 // containers, and every command a client runs inside one of them
                 // ([`super::kubernetes_container_usage`]).
                 work: super::kubernetes_container_usage::PodWork::default(),
+                // Written as those programs and the commands a client runs inside them
+                // leave files in the containers
+                // ([`super::kubernetes_container_run::container_file_system`]).
+                container_files: BTreeMap::new(),
                 ends_at: None,
                 ended_at: None,
                 // Addressed by the node's networking plugin once the cluster has

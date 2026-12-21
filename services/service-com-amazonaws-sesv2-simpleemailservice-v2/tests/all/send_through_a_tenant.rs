@@ -20,7 +20,8 @@
 //! * A `TenantName` outside the documented form is the caller's mistake
 //!   (`BadRequestException`, HTTP 400) with the one sentence every operation over the
 //!   member refuses it with, settled before the tenant table is read at all.
-//! * A send a tenant resolved for is ACCEPTED through that tenant, and the accepted
+//! * A send a tenant resolved for is ACCEPTED through that tenant once the tenant HOLDS the
+//!   resources it references, and the accepted
 //!   message is recorded as having been sent through it: the `TENANT_NAME` metric
 //!   dimension ("the name of the tenant used when sending messages (if one was used)")
 //!   attributes exactly those messages to it, and none to another tenant of the account.
@@ -507,6 +508,36 @@ async fn an_accepted_send_is_recorded_as_having_gone_through_the_tenant_it_named
         template.message()
     );
     ses.verify_identity(VERIFIED_SENDER).await;
+
+    // A tenant may be sent through only with the resources it HOLDS: the sending identity
+    // and the stored template the bulk send renders are associated with it, which is what
+    // `CreateTenantResourceAssociation` grants (`tests/all/send_tenant_resource_gate.rs`
+    // pins the refusal while a referenced resource is not associated).
+    for resource_arn in [
+        format!(
+            "arn:aws:ses:{REGION}:{}:identity/{VERIFIED_SENDER}",
+            emulator_server::emulator_account_id()
+        ),
+        format!(
+            "arn:aws:ses:{REGION}:{}:template/{TEMPLATE}",
+            emulator_server::emulator_account_id()
+        ),
+    ] {
+        let associated = ses
+            .call(
+                "POST",
+                "/v2/email/tenants/resources",
+                Some(json!({"TenantName": LIVE_TENANT, "ResourceArn": resource_arn})),
+            )
+            .await;
+        assert_eq!(
+            associated.status,
+            200,
+            "case \"setup\": expected HTTP 200 associating {resource_arn}, got {} {:?}",
+            associated.status,
+            associated.message()
+        );
+    }
 
     // Three accepted messages: one single send through the tenant, one bulk send through
     // the same tenant, and one single send of the account itself.

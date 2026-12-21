@@ -344,6 +344,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(bad_request(message));
         }
 
+        // And the same requirement the create holds a route's REQUEST MODELS to, read off the
+        // MERGED route: supplying models for a route that selects none, and clearing the
+        // expression of a route whose models stay, are both refused
+        // (`crate::state::route_request_models`).
+        if let Err(message) = crate::state::validate_route_request_models(
+            !updated.request_models.is_empty(),
+            updated
+                .model_selection_expression
+                .as_deref()
+                .is_some_and(|expression| !expression.is_empty()),
+        ) {
+            return Err(bad_request(message));
+        }
+
         // A route key identifies the route within its api, so an update cannot move a
         // route onto a key another route of the same api already holds. The route being
         // updated is excluded, so re-sending its own key is not a conflict with itself.

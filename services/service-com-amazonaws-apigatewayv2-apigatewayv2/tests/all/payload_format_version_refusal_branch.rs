@@ -10,19 +10,22 @@
 //! request got wrong:
 //!
 //! * a version the service KNOWS — one of the two the member documents — asked for by an
-//!   integration whose type has no behaviour for it is refused as unsupported FOR THAT TYPE:
-//!   fixed text `PayloadFormatVersion ` and ` is not supported for integration of type `, with
-//!   the version and the `IntegrationType` as the request wrote them;
+//!   integration of an HTTP api whose type has no behaviour for it is refused as unsupported
+//!   FOR THAT TYPE: fixed text `PayloadFormatVersion ` and ` is not supported for integration
+//!   of type `, with the version and the `IntegrationType` as the request wrote them;
 //! * a value naming no version at all is refused as the unknown value it is: fixed text
 //!   `Unsupported PayloadFormatVersion: ` and that value, naming neither the type nor the
-//!   versions it supports.
+//!   versions it supports — and on an api whose protocol is not HTTP the later version is such
+//!   a value, because the two versions shape the HTTP api's integration event ("Required for
+//!   HTTP APIs") and no other protocol has that event to deliver.
 //!
 //! Both carry HTTP 400 and `BadRequestException`
 //! (`smithy_query(query="operation",operation="CreateIntegration")`).
 //!
 //! The rows span what the rule generalises over: whether the value names a known version,
 //! which of the two known versions it is, which `IntegrationType` refused it (so the type in
-//! the sentence is read off the request rather than fixed), and which writer the request
+//! the sentence is read off the request rather than fixed), the api's `ProtocolType`, and
+//! which writer the request
 //! reached — `CreateIntegration` and `UpdateIntegration`, which share the gate. The recorded
 //! request that filed the issue — an `HTTP_PROXY` integration at 2.0 — is ONE row. The
 //! positive controls are asserted beside them: the Lambda proxy integration the member admits
@@ -80,7 +83,9 @@ fn rows() -> Vec<Row> {
                        HTTP_PROXY",
         },
         Row {
-            // The same branch on another type, so the type in the sentence is the request's.
+            // The same version on an api of the other protocol: a WebSocket api has no 2.0
+            // event at all, so the value names no version there and earns the unknown-value
+            // sentence rather than the type one.
             case: "a WebSocket AWS integration asking for 2.0",
             protocol_type: "WEBSOCKET",
             integration_type: "AWS",
@@ -90,7 +95,7 @@ fn rows() -> Vec<Row> {
                         "integrationMethod": "POST" })
             },
             version: "2.0",
-            expected: "PayloadFormatVersion 2.0 is not supported for integration of type AWS",
+            expected: "Unsupported PayloadFormatVersion: 2.0",
         },
         Row {
             // And on the type that invokes nothing at all.
@@ -99,7 +104,7 @@ fn rows() -> Vec<Row> {
             integration_type: "MOCK",
             extra: || json!({}),
             version: "2.0",
-            expected: "PayloadFormatVersion 2.0 is not supported for integration of type MOCK",
+            expected: "Unsupported PayloadFormatVersion: 2.0",
         },
         Row {
             // A value naming no version the service knows: the other sentence, which names

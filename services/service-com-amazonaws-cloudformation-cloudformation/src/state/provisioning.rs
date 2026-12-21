@@ -2498,8 +2498,18 @@ pub async fn reconcile(
         // itself asked for.
         let pairs = pairs_for(&resource.logical_id, &stack.dependencies, &minted);
         let declaration = stack.declarations.get(&resource.logical_id);
-        repoint_references(&mut resource.properties, declaration, &pairs);
-        repoint_references(&mut deployed_properties, declaration, &pairs);
+        repoint_references(
+            &mut resource.properties,
+            declaration,
+            &stack.dependencies,
+            &pairs,
+        );
+        repoint_references(
+            &mut deployed_properties,
+            declaration,
+            &stack.dependencies,
+            &pairs,
+        );
         // ...and so is the resource's OWN IDENTITY, for a type whose physical id is the NAME
         // its declaration states. A name the template COMPOSES out of a dependency's
         // identifier (`/aws/<service>/<kind>/${Api.ApiId}`) was computed before that
@@ -3859,6 +3869,7 @@ pub async fn reconcile(
         repoint_references(
             &mut resource.properties,
             stack.declarations.get(&resource.logical_id),
+            &stack.dependencies,
             &pairs,
         );
         if let Some(existing) = previous

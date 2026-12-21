@@ -492,7 +492,7 @@ async fn an_undefined_filter_name_is_refused() {
 
     // Rows: a near-miss of a defined name, the underscore spelling, a defined name with
     // the wrong case, the tag filter without its key separator, the tag filter with a
-    // separator but no key, and an empty name.
+    // separator but no key, and a name carrying no characters.
     let cases = [
         "cidr-block",
         "is_default",
@@ -701,26 +701,30 @@ async fn max_results_is_accepted_at_its_bounds_and_refused_past_them() {
     }
 }
 
-/// A `NextToken` this service did not issue is refused with `InvalidPaginationToken`,
-/// rather than read as a cursor.
+/// A `NextToken` this service did not issue is refused rather than read as a cursor, in this
+/// read's recorded sentence for one it cannot resume from: HTTP 400 `InvalidParameterValue`
+/// naming the member and repeating the value — one answer for every such value, whether or not
+/// it is written in the text a pagination token is written in.
+///
+/// `tests/all/pagination_token_refusals.rs` is where that rule is asserted across the reads
+/// and the kinds of value; these rows are this operation's own.
 #[tokio::test]
 async fn a_next_token_this_service_did_not_issue_is_refused() {
     let (router, engine) = super::ec2_query::emulator();
     let seeded = seed(&engine);
 
-    // Rows: free text, punctuation, a hex string this service never minted, the bare
-    // resource id a caller might guess the token is, and that id hex-encoded (the shape
-    // the token takes, without the marker and checksum a minted token carries).
+    // Rows: free text, punctuation, a hex string this service never minted, the bare resource
+    // id a caller might guess the token is, and that id hex-encoded (the shape the token takes,
+    // without the marker and checksum a minted token carries).
     let forged_marker = ::hex::encode(format!("ec2-1:0000000000000000:{}", seeded.ids[0]));
-    let cases = [
+    for token in [
         "not-a-token".to_string(),
         "###".to_string(),
         "6161".to_string(),
         seeded.ids[0].clone(),
         ::hex::encode(&seeded.ids[0]),
         forged_marker,
-    ];
-    for token in cases {
+    ] {
         let params = vec![("NextToken".to_string(), token.clone())];
         let (status, body) = describe(&router, &params).await;
         assert_eq!(
@@ -729,8 +733,13 @@ async fn a_next_token_this_service_did_not_issue_is_refused() {
         );
         assert_eq!(
             error_code(&body),
-            "InvalidPaginationToken",
-            "case {token:?}: expected InvalidPaginationToken, got {body}"
+            "InvalidParameterValue",
+            "case {token:?}: expected InvalidParameterValue, got {body}"
+        );
+        assert_eq!(
+            super::ec2_query::error_message(&body),
+            format!("Value ( {token} ) for parameter NextToken is invalid. The token is invalid."),
+            "case {token:?}: expected the parameter sentence naming the value, got {body}"
         );
     }
 }

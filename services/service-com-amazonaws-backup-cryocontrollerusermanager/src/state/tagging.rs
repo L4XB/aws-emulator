@@ -38,7 +38,7 @@
 use std::collections::BTreeMap;
 
 use super::ComAmazonawsBackupCryocontrollerusermanagerState;
-use crate::ops::types::ResourceNotFoundException;
+use crate::ops::types::{LimitExceededException, ResourceNotFoundException};
 
 /// The most tags this emulator keeps on ONE resource.
 ///
@@ -47,6 +47,28 @@ use crate::ops::types::ResourceNotFoundException;
 /// grow with the request count. AWS caps the tags a resource may carry too, and
 /// answers the same modelled `LimitExceededException` past it.
 pub const MAX_TAGS_PER_RESOURCE: usize = 50;
+
+/// The sentence this service states for "the tags this call would leave on one
+/// resource pass that quota" — fixed text whose one variable part is the quota
+/// itself, read off [`MAX_TAGS_PER_RESOURCE`] rather than spelled again, and
+/// which states nothing of the request: not the resource, not the count the write
+/// would have left behind.
+#[must_use]
+pub fn too_many_tags_message() -> String {
+    format!("Number of tags exceeds the limit of {MAX_TAGS_PER_RESOURCE}")
+}
+
+/// The modelled refusal for that condition — ONE builder for every operation of
+/// this service that applies the ceiling (the tagging call, the report-plan
+/// create and the backup-job start, whose recovery-point tags land on the point it
+/// writes), so no two of them can state a different sentence for one quota.
+#[must_use]
+pub fn too_many_tags() -> LimitExceededException {
+    LimitExceededException {
+        message: Some(too_many_tags_message()),
+        ..Default::default()
+    }
+}
 
 /// The resource field a backup vault's ARN carries, as
 /// [`super::backup_vault_arn`] mints it

@@ -5,9 +5,9 @@
 //!
 //! RULE 1 — the sentence a text that denotes no number earns names the text the request
 //! sent, behind the separator that introduces it: `The parameter cannot be converted
-//! to a numeric value: <the text>`, whatever that text is — the SENTENCE is the FIXED half and
-//! the separator belongs to the text behind it, so a text of NO characters names nothing and
-//! the message is the sentence alone. The
+//! to a numeric value: <the text>`, whatever that text is — the SENTENCE and its separator are
+//! the FIXED half and the text behind them the variable one, so a text of NO characters is
+//! named behind that separator as the nothing it is. The
 //! numeric domain is
 //! service behaviour and not a model trait (`smithy_query(query="shape",
 //! shape="com.amazonaws.dynamodb#AttributeValue")` types `N` as a plain string), and the
@@ -59,13 +59,10 @@ const TABLE: &str = "RefusedValueEchoes";
 const NOT_NUMERIC: &str = "The parameter cannot be converted to a numeric value";
 
 /// That sentence over `text`: the fixed sentence, and behind it — introduced by the `: `
-/// separator that belongs to the text rather than to the sentence — the text the request sent.
-/// A request that carried no characters names nothing, so the sentence stands alone.
+/// separator that belongs to the sentence rather than to the text — the text the request sent,
+/// which for a request that carried no characters is the nothing it sent.
 fn not_numeric(text: &str) -> String {
-    match text.is_empty() {
-        true => NOT_NUMERIC.to_string(),
-        false => format!("{NOT_NUMERIC}: {text}"),
-    }
+    format!("{NOT_NUMERIC}: {text}")
 }
 
 /// The cap both transactional action lists declare.

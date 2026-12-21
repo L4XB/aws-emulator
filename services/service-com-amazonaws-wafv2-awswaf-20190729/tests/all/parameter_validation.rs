@@ -21,7 +21,9 @@
 //! observes.
 
 use serde_json::{json, Value};
-use service_com_amazonaws_wafv2_awswaf_20190729::state::MAX_WEB_ACL_CAPACITY;
+use service_com_amazonaws_wafv2_awswaf_20190729::state::{
+    api_key_data_bytes, MAX_API_KEY_DATA_BYTES, MAX_WEB_ACL_CAPACITY,
+};
 
 use crate::managed_rule_sets::provision_managed_rule_set;
 use crate::rule_group_lifecycle::create_rule_group;
@@ -659,11 +661,14 @@ async fn token_domain_failures_are_reported_against_the_list_member() {
     );
 
     // A list every element of which is legal reaches the operation, which mints a
-    // key for it: the layer refuses bad input, it does not refuse input.
+    // key for it: the layer refuses bad input, it does not refuse input. The longest
+    // row is as long as one key's DATA carries (`MAX_API_KEY_DATA_BYTES` less the
+    // record's own fixed fields), which is inside `TokenDomain`'s own maximum: a
+    // definition past that bound is the mint's own quota refusal, not this layer's.
     for domains in [
         vec!["abc.com".to_string()],
         vec!["store.abc.com".to_string(), "a".to_string()],
-        vec!["d".repeat(253)],
+        vec!["d".repeat(MAX_API_KEY_DATA_BYTES - api_key_data_bytes(&[]))],
     ] {
         let (status, body) = waf
             .call(

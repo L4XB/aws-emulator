@@ -224,6 +224,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let region = crate::state::request_region(ctx.parts());
         let now = crate::state::now_millis();
         let created = crate::state::datetime(now);
+
+        // A `vpcConfig` is ONE attachment to ONE network, so the subnets and the security
+        // groups it names have to belong to the VPC it names — the rule
+        // `crate::state::vpc_config_violation` states, asked of the service that OWNS those
+        // resources while no state of this service is held and before anything is persisted.
+        // The same structure, and the same rule, as the project operations accept.
+        if let Some(vpc_config) = input.vpc_config.as_ref() {
+            if let Some(message) =
+                crate::state::vpc_config_violation(ctx, &region, vpc_config).await
+            {
+                return Err(self.refuse(ctx, &input.name, message.to_string()));
+            }
+        }
+
         let mut guard = state.lock();
 
         // A fleet whose removal `DeleteFleet` scheduled and the clock has already

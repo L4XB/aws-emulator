@@ -5,8 +5,8 @@
 //!
 //! 1. a text an `N` carries that denotes no number is refused with that class's fixed
 //!    sentence, and the text the request sent is named behind it as `: <text>` — the
-//!    separator belongs to the TEXT it introduces, so a literal of no characters names
-//!    nothing and the message is the sentence alone;
+//!    separator belongs to the SENTENCE, so a literal of no characters is named behind it as
+//!    the nothing it is;
 //! 2. an ATTRIBUTE NAME a legacy condition carries — the name its entry is keyed by, and the
 //!    key of any map inside an operand — is held to the ceiling the model declares on the
 //!    shape every member carrying a name targets (`smithy_query(query="shape",
@@ -61,19 +61,16 @@ async fn refusal(
 }
 
 // ===========================================================================
-// RULE 1 — the separator belongs to the literal it introduces
+// RULE 1 — the separator belongs to the sentence that introduces the literal
 // ===========================================================================
 
 /// The fixed sentence a text that denotes no number earns.
 const NOT_NUMERIC: &str = "The parameter cannot be converted to a numeric value";
 
-/// That sentence over `literal`: the sentence alone where the request sent no characters,
-/// and the sentence with the literal behind its separator otherwise.
+/// That sentence over `literal`: the sentence, its separator, and the literal the request
+/// sent behind it — the nothing it sent included.
 fn conversion_clause(literal: &str) -> String {
-    match literal.is_empty() {
-        true => NOT_NUMERIC.to_string(),
-        false => format!("{NOT_NUMERIC}: {literal}"),
-    }
+    format!("{NOT_NUMERIC}: {literal}")
 }
 
 #[tokio::test]

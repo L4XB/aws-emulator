@@ -24,7 +24,8 @@
 //!    object store served: the digest of the file as ingested, its length and parts, and
 //!    the FASTA index of its records — which a genome whose lines no index can address is
 //!    held without;
-//! 4. a deleted store takes its references and its import jobs with it;
+//! 4. a store that still holds a reference is refused its own delete, and the store a
+//!    delete does take away takes its import jobs with it;
 //! 5. an id no store, job or reference carries is the modelled 404.
 //!
 //! The rows differ along what the rules generalise over: how many sources one job names,
@@ -39,7 +40,7 @@ use md5::Digest as _;
 use serde_json::{json, Value};
 use service_com_amazonaws_omics_omics::state::{
     IMPORT_JOB_COMPLETED_MESSAGE, IMPORT_SOURCE_COMPLETED_MESSAGE, REFERENCE_FILE_PART_SIZE,
-    SOURCE_FILE_ABSENT_MESSAGE, SOURCE_FILE_NOT_FASTA_MESSAGE,
+    RESOURCE_HAS_DEPENDENTS_MESSAGE, SOURCE_FILE_ABSENT_MESSAGE, SOURCE_FILE_NOT_FASTA_MESSAGE,
 };
 
 use crate::private_workflow_runs::{assert_members, assert_timestamp, error_code, tag_map, ACCOUNT};
@@ -820,7 +821,7 @@ async fn a_replayed_client_token_returns_the_same_import_job() {
 }
 
 #[tokio::test]
-async fn a_deleted_store_takes_its_references_and_jobs_with_it() {
+async fn a_deleted_store_takes_its_jobs_with_it_once_its_references_are_gone() {
     let emulator = emulator_with_bucket().await;
     let source = &imported_sources()[0];
     stage(&emulator, source.key, &source.staged().expect("a staged row")).await;
@@ -857,16 +858,49 @@ async fn a_deleted_store_takes_its_references_and_jobs_with_it() {
          delete, got {body:?}"
     );
 
-    // The store goes, and with it everything held inside it: a reference and a job are
-    // readable only through the store that holds them, so neither is left behind under an
-    // id nothing can reach.
+    // A store that still holds a reference genome cannot be deleted: the refusal is the
+    // modelled conflict, and it retires nothing.
+    let (status, body) = emulator
+        .call("DELETE", &format!("/referencestore/{store}"), None)
+        .await;
+    assert_eq!(
+        status, 409,
+        "case \"a store holding a reference\": expected 409 from DeleteReferenceStore while \
+         the store still holds a reference, got {body:?}"
+    );
+    assert_eq!(
+        body.get("message").and_then(Value::as_str),
+        Some(RESOURCE_HAS_DEPENDENTS_MESSAGE),
+        "case \"a store holding a reference\": expected the service's own wording, got {body:?}"
+    );
+    let (status, body) = get_reference_metadata(&emulator, &store, &reference_id).await;
+    assert_eq!(
+        status, 200,
+        "case \"a store holding a reference\": a refused delete must leave the reference, \
+         got {body:?}"
+    );
+
+    // Emptied, the store goes, and with it everything still held inside it: an import job is
+    // readable only through the store that holds it, so none is left behind under an id
+    // nothing can reach.
+    let (status, body) = emulator
+        .call(
+            "DELETE",
+            &format!("/referencestore/{store}/reference/{reference_id}"),
+            None,
+        )
+        .await;
+    assert_eq!(
+        status, 200,
+        "case \"a store holding a reference\": expected 200 from DeleteReference, got {body:?}"
+    );
     let (status, body) = emulator
         .call("DELETE", &format!("/referencestore/{store}"), None)
         .await;
     assert_eq!(
         status, 200,
-        "case \"a store holding a reference\": expected 200 from DeleteReferenceStore, \
-         got {body:?}"
+        "case \"a store holding a reference\": expected 200 from DeleteReferenceStore once \
+         the store is empty, got {body:?}"
     );
     for (case, (status, body)) in [
         (

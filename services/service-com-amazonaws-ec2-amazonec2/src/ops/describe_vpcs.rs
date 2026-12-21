@@ -181,23 +181,53 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // (`DescribeVpcsRequest$NextToken`) — anything else is refused rather than read as
         // an id, and it is refused before any other member is looked at, so whether a
         // bogus token is caught never depends on the rest of the request.
+        //
+        // This read is recorded wording a token it cannot resume from as the request PARAMETER
+        // it is — the parameter layer's own sentence, naming the member and repeating the value
+        // ([`crate::state::invalid_pagination_token_parameter_value`]) — and that is its ONE
+        // answer for every such value, a value outside the text a pagination token is written in
+        // and a token-shaped value that names no page of this service alike, for the reason
+        // [`crate::state::invalid_next_token_member`] gives one answer for both: a token this
+        // service mints carries its position opaquely, so "cannot be read" and "names no page"
+        // are one fact about the value rather than two.
         let start_at = match input.next_token.as_deref() {
             None => None,
             Some(token) => Some(
-                crate::state::decode_page_token(token)
-                    .ok_or_else(|| crate::state::invalid_pagination_token_for(token))?,
+                crate::state::decode_page_token(token).ok_or_else(|| {
+                    crate::state::invalid_pagination_token_parameter_value(token)
+                })?,
             ),
         };
 
+        // A page size and an explicit id selection cannot be given together: a request that
+        // NAMES the VPCs it wants is not walking the account's VPCs, so EC2 refuses the pair
+        // rather than paging a fixed set — the same refusal `DescribeSubnets`,
+        // `DescribeRouteTables`, `DescribeSecurityGroups`, `DescribeInstances`,
+        // `DescribeNetworkInterfaces` and `DescribeHosts` answer, through the one template
+        // `crate::state::parameters_cannot_be_combined` holds. The pair is named with the
+        // public member names, the way the sibling VPC-plane describes name theirs.
+        if input.vpc_ids.as_deref().is_some_and(|ids| !ids.is_empty())
+            && input.max_results.is_some()
+        {
+            return Err(crate::state::parameters_cannot_be_combined(
+                "VpcIds",
+                "MaxResults",
+            ));
+        }
+
         // A filter name this operation does not document is refused whether or not any VPC
         // would have matched it, so an unsupported filter can never read as "no results".
+        //
+        // An entry that gave NO name is still an entry this read cannot use, and EC2 reports it
+        // by the name it has for an absent one ([`crate::state::UNNAMED_FILTER`]) rather than by
+        // an empty name — the reading `crate::ops::describe_instances` makes of the same member
+        // — so the operator can see WHICH entry was refused. The sentence itself has one writer
+        // ([`crate::state::invalid_filter_value`]).
         let filters: &[Filter] = input.filters.as_deref().unwrap_or_default();
         for filter in filters {
-            let name = filter.name.as_deref().unwrap_or_default();
+            let name = crate::state::named_filter(filter.name.as_deref());
             if !is_documented_filter(name) {
-                return Err(crate::state::invalid_parameter_value(format!(
-                    "The filter '{name}' is invalid"
-                )));
+                return Err(crate::state::invalid_filter_value(name));
             }
         }
 

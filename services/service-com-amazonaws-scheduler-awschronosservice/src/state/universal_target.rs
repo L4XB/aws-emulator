@@ -77,6 +77,12 @@ const FIRST_ERROR_STATUS: u16 = 400;
 
 /// Refuse a `Target$Arn` written as a universal target that names no call.
 ///
+/// A universal target's ARN names a CALL rather than a resource, so it states neither a
+/// Region nor an account ([`names_universal_target`]): a value that fills either field
+/// names no universal target at all and is read as what it then is, an ARN of this
+/// service's own namespace naming no resource a schedule may target
+/// ([`super::target_service`]) — so `None` is answered for one here.
+///
 /// A universal target's two fields are not free text: the service is the called
 /// service's SDK SERVICE ID — the name the AWS SDKs give it, lower-cased — and the
 /// operation is that SDK's own operation name in lowerCamelCase, which is what the
@@ -100,12 +106,13 @@ const FIRST_ERROR_STATUS: u16 = 400;
 /// ([`unsupported_api`]) rather than stored.
 ///
 /// `Target$Input` is the REQUEST that operation is invoked with — "the text, or
-/// well-formed JSON, passed to the target" — so a stated payload is resolved against the
-/// operation's request too: one that does not carry every member that request requires
-/// could never be made, and the write is refused naming the members it is missing
-/// ([`missing_request_fields`]). `input` is `Target$Input` as the write states it, and
-/// `None` where the write states none — there is then no request document to resolve, and
-/// nothing is claimed about it.
+/// well-formed JSON, passed to the target […] the input must be a well-formed JSON" — so a
+/// stated payload is resolved against the operation's request too: one that does not carry
+/// every member that request requires could never be made, and the write is refused naming
+/// the members it is missing ([`missing_request_fields`]). `input` is `Target$Input` as the
+/// write states it, and `None` where the write states none — there is then no request
+/// document to resolve, and nothing is claimed about it. That the payload is a JSON DOCUMENT
+/// at all is the rule beside this one ([`super::target_input_document`]).
 ///
 /// `None` for every `Target$Arn` that is not written as a universal target — a
 /// templated target names a RESOURCE, whose own form the modelled constraints and the
@@ -149,17 +156,26 @@ pub fn universal_target_violation(target_arn: &str, input: Option<&str>) -> Opti
     if only_reads(service, api) {
         return Some(unsupported_api(api));
     }
-    // The operation is one a schedule invokes, and `Target$Input` is the request it is
-    // invoked with: a payload the operation's own request could never be made from is
-    // refused here rather than stored ([`missing_request_fields`]).
+    // The operation is one a schedule invokes, and `Target$Input` is the REQUEST it is
+    // invoked with — the RequestJson this family's sentences are about — so the payload is
+    // read as that request: a document the operation's own request could never be made from
+    // is refused naming what it is missing ([`missing_request_fields`]), rather than stored
+    // on a schedule whose every occurrence could only fail. That the payload is a JSON
+    // DOCUMENT at all is the rule beside this one ([`super::target_input_document`]), which
+    // every target handed a document is held to and which both writing operations apply.
     missing_request_fields(service, api, input?).map(|missing| missing_fields(&missing))
 }
+
+/// How every refusal of the request document a universal target carries OPENS: the family's
+/// own sentence about the `RequestJson`, stated once so the reasons below cannot word it two
+/// ways.
+const INVALID_REQUEST_JSON: &str = "Invalid RequestJson provided.";
 
 /// How this service states a universal target whose api and service do not name one
 /// of the operations it invokes.
 fn invalid_universal_target(service: &str, api: &str) -> String {
     format!(
-        "Invalid RequestJson provided. Reason The api {api} is not valid for the service \
+        "{INVALID_REQUEST_JSON} Reason The api {api} is not valid for the service \
          {AWS_SDK_SEGMENT}:{service}."
     )
 }
@@ -168,7 +184,7 @@ fn invalid_universal_target(service: &str, api: &str) -> String {
 /// api as the value named it, and the statement that this service supports no schedule
 /// for it. One sentence per api, carrying nothing but the operation the request wrote.
 fn unsupported_api(api: &str) -> String {
-    format!("Invalid RequestJson provided. Reason {api} API is not supported.")
+    format!("{INVALID_REQUEST_JSON} Reason {api} API is not supported.")
 }
 
 /// Whether `api` is an operation of `service` whose only effect is its own ANSWER.
@@ -212,8 +228,7 @@ fn declares(service: &str, api: &str) -> bool {
 /// them.
 fn missing_fields(missing: &[&str]) -> String {
     format!(
-        "Invalid RequestJson provided. Reason Request payload is missing the following \
-         field(s): {}.",
+        "{INVALID_REQUEST_JSON} Reason Request payload is missing the following field(s): {}.",
         missing.join(", ")
     )
 }
@@ -294,14 +309,22 @@ pub(crate) struct UniversalCall {
     request: Value,
 }
 
-/// Whether `parsed` names a UNIVERSAL target: this service's own ARN namespace and the
-/// AWS SDK family's segment.
+/// Whether `parsed` names a UNIVERSAL target: this service's own ARN namespace, no Region
+/// and no account, and the AWS SDK family's segment.
 ///
-/// Read from those two fields alone, so a value of that form whose remaining fields name
+/// The ARN names a CALL rather than a resource, so it states neither of the two fields that
+/// locate a resource — the form is `arn:<partition>:scheduler:::aws-sdk:<service>:
+/// <operation>` (see the module docs) — and a value that fills either of them names no
+/// universal target: it is read as what it then is, an ARN of this service's own namespace
+/// naming no resource a schedule may target ([`super::target_service`]).
+///
+/// Read from those fields alone, so a value of that form whose remaining fields name
 /// no operation is still a universal target — one no call is made for
 /// ([`universal_call`]) rather than a resource of some other kind.
 pub(crate) fn names_universal_target(parsed: &::service_common::arn::Arn<'_>) -> bool {
     parsed.vendor == SCHEDULER_ARN_NAMESPACE
+        && parsed.region.is_empty()
+        && parsed.account.is_empty()
         && parsed.resource.split(':').next() == Some(AWS_SDK_SEGMENT)
 }
 
@@ -439,13 +462,14 @@ mod tests {
         ::service_common::arn::parse(arn).unwrap_or_else(|| panic!("{arn} is a well-formed ARN"))
     }
 
-    /// A universal target ARN is told from every other `Target$Arn` by its own two
-    /// fields: this service's namespace and the AWS SDK family's segment. The rows
-    /// differ along the vendor, along the family segment and along the resource's shape.
+    /// A universal target ARN is told from every other `Target$Arn` by its own fields: this
+    /// service's namespace, no Region, no account and the AWS SDK family's segment. The rows
+    /// differ along the vendor, along the family segment, along the resource's shape and
+    /// along which of the two locating fields a value fills.
     #[test]
     fn a_universal_target_is_told_by_its_namespace_and_its_family() {
         // (case, the target ARN, whether it names a universal target)
-        let rows: [(&str, &str, bool); 7] = [
+        let rows: [(&str, &str, bool); 11] = [
             (
                 "a universal target of Step Functions",
                 "arn:aws:scheduler:::aws-sdk:sfn:startExecution",
@@ -480,6 +504,28 @@ mod tests {
                 "another family under this namespace",
                 "arn:aws:scheduler:::http:invoke",
                 false,
+            ),
+            (
+                // The ARN names a call, which lives in no Region and in no account: a value
+                // filling either field names no call of this family.
+                "that form carrying a Region",
+                "arn:aws:scheduler:us-west-2::aws-sdk:sqs:sendMessage",
+                false,
+            ),
+            (
+                "that form carrying an account",
+                "arn:aws:scheduler::000000000000:aws-sdk:sqs:sendMessage",
+                false,
+            ),
+            (
+                "that form carrying both",
+                "arn:aws:scheduler:us-west-2:000000000000:aws-sdk:sqs:sendMessage",
+                false,
+            ),
+            (
+                "that form in another partition",
+                "arn:aws-cn:scheduler:::aws-sdk:sqs:sendMessage",
+                true,
             ),
         ];
         for (case, arn, expected) in rows {
@@ -1079,12 +1125,12 @@ mod tests {
                 &[],
             ),
             (
-                // Text that is no JSON object states no request, which is the
-                // occurrence's to report rather than this rule's.
-                "an Input that is not a JSON object",
+                // A document that is no JSON OBJECT states no request's members, which is
+                // the occurrence's to report rather than this rule's.
+                "an Input that is a document but no JSON object",
                 "securityagent",
                 "updateAgentSpace",
-                Some("not json"),
+                Some("7"),
                 &[],
             ),
             (

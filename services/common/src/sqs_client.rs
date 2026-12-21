@@ -123,6 +123,23 @@ pub fn queue_arn_of_url(region: &str, queue_url: &str) -> Option<String> {
     Some(format!("arn:aws:sqs:{region}:{account}:{name}"))
 }
 
+/// The NAME of the queue the URL `queue_url` addresses: the last path segment of the address
+/// Amazon SQS reports a queue at (`<endpoint>/<account>/<QueueName>`), and `None` for a URL
+/// carrying no queue name at all.
+///
+/// The name half of [`queue_arn_of_url`], as a reading of its own: a service holding a queue's
+/// URL needs the NAME for what it reports about that queue and for the attributes it asks
+/// Amazon SQS for, and reading it a second time is how two services come to disagree about
+/// which segment names the queue. Nothing new should inline the reading.
+#[must_use]
+pub fn queue_name_of_url(queue_url: &str) -> Option<&str> {
+    super::request_path(queue_url)
+        .trim_matches('/')
+        .rsplit('/')
+        .next()
+        .filter(|name| !name.is_empty())
+}
+
 /// The `QueueUrl` Amazon SQS addresses the queue `queue_arn` names by, or `None` when the
 /// value names no queue a service of this emulator could deliver to.
 ///
@@ -215,6 +232,50 @@ mod tests {
             let actual = queue_arn_of_url("us-east-1", url);
             assert_eq!(
                 &actual, expected,
+                "case {case:?}: expected {url:?} to name {expected:?}, got {actual:?}"
+            );
+        }
+    }
+
+    /// RULE: the NAME of a queue is the last path segment of the URL addressing it, whichever
+    /// form that URL arrives in, and a URL carrying no name at all names none.
+    #[test]
+    fn a_queues_name_is_the_last_segment_of_the_url_that_addresses_it() {
+        // (case, the URL as it arrives, the name it carries)
+        let rows: &[(&str, &str, Option<&str>)] = &[
+            (
+                "the absolute form a client is handed",
+                "https://sqs.us-east-1.amazonaws.com/000000000000/orders",
+                Some("orders"),
+            ),
+            (
+                "a FIFO queue, whose name carries the suffix",
+                "https://sqs.us-east-1.amazonaws.com/000000000000/orders.fifo",
+                Some("orders.fifo"),
+            ),
+            ("the origin form", "/000000000000/orders", Some("orders")),
+            (
+                "one carrying a trailing slash",
+                "https://sqs.us-east-1.amazonaws.com/000000000000/orders/",
+                Some("orders"),
+            ),
+            (
+                "one carrying a query string",
+                "https://sqs.us-east-1.amazonaws.com/000000000000/orders?x=1",
+                Some("orders"),
+            ),
+            (
+                "one carrying no account segment",
+                "https://sqs.us-east-1.amazonaws.com/orders",
+                Some("orders"),
+            ),
+            ("one carrying no queue name at all", "", None),
+            ("the root path", "/", None),
+        ];
+        for (case, url, expected) in rows {
+            let actual = queue_name_of_url(url);
+            assert_eq!(
+                actual, *expected,
                 "case {case:?}: expected {url:?} to name {expected:?}, got {actual:?}"
             );
         }

@@ -166,6 +166,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         let state = crate::state::service_state(&*self.engine).ok_or_else(store_unavailable)?;
 
+        // `LicenseAssetRulesetArnList` publishes no `@length`, so the framework's walk
+        // admits the member carried EMPTY: the floor is the service's, and a request
+        // naming no ruleset at all is refused in the constraint report a value outside a
+        // length floor is answered with, before the group it addresses is resolved.
+        if input.associated_license_asset_ruleset_ar_ns.len()
+            < crate::state::MIN_ASSOCIATED_RULESETS
+        {
+            return Err(validation_failure(
+                crate::state::empty_list_constraint_message(
+                    crate::state::ASSOCIATED_RULESETS_MEMBER,
+                    crate::state::MIN_ASSOCIATED_RULESETS,
+                ),
+            ));
+        }
+
         // The modelled lengths of `Name` and `Description` and the ARN grammar of every
         // entry of `AssociatedLicenseAssetRulesetARNs` are refused before this handler
         // runs. What is checked here is what the model publishes no bound for: the size
@@ -216,11 +231,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The configurations are what the group MEASURES, so their usage dimensions are
         // fixed at create time: an update may repeat them, in any order, but naming
-        // other dimensions is refused and the stored group is left as it was.
+        // other dimensions is refused and the stored group is left as it was. The
+        // refusal enumerates the dimensions the STORED group allows, so the caller can
+        // resubmit with them.
         if let Some(requested) = input.license_asset_group_configurations.as_deref() {
             if crate::state::usage_dimensions_differ(&stored_configurations, requested) {
                 return Err(validation_failure(
-                    crate::state::ASSET_GROUP_USAGE_DIMENSION_MESSAGE,
+                    crate::state::asset_group_usage_dimension_message(&stored_configurations),
                 ));
             }
         }

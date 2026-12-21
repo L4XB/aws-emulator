@@ -749,7 +749,19 @@ async fn turning_a_pools_mfa_on_takes_a_factor_to_challenge_with() {
         let label = case.case;
         let user_pool_id = pool(
             &router,
-            &create_request(&format!("mfa-precondition-{index}"), &json!({})),
+            &create_request(
+                &format!("mfa-precondition-{index}"),
+                // The pool sends its email through the caller's own Amazon SES: email
+                // message MFA is delivered through the pool's own email sender, which
+                // Amazon Cognito's built-in sending account does not deliver, and the
+                // rows below configure that factor.
+                &json!({
+                    "EmailConfiguration": {
+                        "EmailSendingAccount": "DEVELOPER",
+                        "SourceArn": "arn:aws:ses:us-east-1:000000000000:identity/sender@example.com",
+                    },
+                }),
+            ),
         )
         .await;
         // The pool's MFA configuration as the call found it, so a refusal is

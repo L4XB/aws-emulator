@@ -310,6 +310,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // As on `CreateWorkflow`: DYNAMIC storage sizes itself, so a capacity named beside
+        // it is refused here, before anything is stored.
+        if let Some(why) = crate::state::dynamic_storage_capacity_rejection(
+            input.storage_type.as_deref(),
+            input.storage_capacity,
+        ) {
+            crate::state::audit(
+                Self::NAME,
+                ctx,
+                crate::state::AuditOutcome::ValidationRefused,
+                None,
+            );
+            return Err(CreateWorkflowVersionErrorModeled::ValidationException(
+                ValidationException { message: why },
+            )
+            .into());
+        }
+
         let region = crate::state::request_region(ctx.parts());
         let now_ms = crate::state::now_epoch_millis();
         let digest = crate::state::definition_digest(input.definition_zip.as_deref());

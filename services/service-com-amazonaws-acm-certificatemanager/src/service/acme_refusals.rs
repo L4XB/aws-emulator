@@ -29,24 +29,30 @@
 //! here rather than reaching a clause. Each quoted value is also bounded by the collecting
 //! half's own per-value and per-message ceilings, so no response is sized by the request.
 
-use smithy_server_runtime::OperationRoutingTable;
+use service_common::audited_operation::AuditedTable;
 use std::sync::Arc;
 
+use super::management_events::{call_kind, AcmAudit};
 use super::StatedBy;
 
 /// Wire one `crate::ops::<module>::<Operation>` per line into `table`, each served behind the
-/// per-operation refusal layer ([`super::stated_refusals::wrap`]) under the ACME surface's
-/// wording and keyed by its operation shape name — the routing key
+/// per-operation refusal layer ([`super::stated_refusals::wrapping`]) under the ACME
+/// surface's wording and keyed by its operation shape name — the routing key
 /// `ServerProtocol::routing_key` resolves and the generated table is keyed by.
+///
+/// The refusal layer wraps the AUDITED operation, so a request this surface SERVES is
+/// recorded in the account's event history exactly as every other call of this service is,
+/// while a request it refuses before any handler ran reaches no operation and is recorded by
+/// nobody ([`super::management_events`]).
 macro_rules! acme_operations {
     ($table:expr, $engine:expr, $($module:ident :: $operation:ident),+ $(,)?) => {
         $(
-            $table.add_operation(
-                stringify!($operation),
-                super::stated_refusals::wrap(
-                    crate::ops::$module::$operation::new(::std::sync::Arc::clone($engine)),
-                    StatedBy::Acme,
-                ),
+            $table.serve_behind(
+                crate::ops::$module::$operation::new(::std::sync::Arc::clone($engine)),
+                call_kind(stringify!($operation)),
+                |audited, _pre_dispatch| {
+                    super::stated_refusals::wrapping(audited, StatedBy::Acme)
+                },
             );
         )+
     };
@@ -64,7 +70,7 @@ macro_rules! acme_operations {
 /// `UntagResource` and `ListTagsForResource` are certificate-surface operations that happen to
 /// address an ACME resource's ARN, and their recorded refusals state the position alone.
 pub(super) fn add_acme_operations<Eng: Send + Sync + 'static>(
-    table: &mut OperationRoutingTable,
+    table: &mut AuditedTable<AcmAudit<Eng>>,
     engine: &Arc<Eng>,
 ) {
     acme_operations!(
@@ -138,8 +144,13 @@ mod tests {
             "case setup: the model must declare ACME operations, got none of {}",
             shapes.len()
         );
-        let mut table = OperationRoutingTable::new();
-        add_acme_operations(&mut table, &Arc::new(::engine::InMemoryEngine::new()));
+        let engine = Arc::new(::engine::InMemoryEngine::new());
+        let mut table = AuditedTable::new(
+            Arc::new(AcmAudit::new(Arc::clone(&engine))),
+            crate::service::management_events::JSON_ENVELOPE,
+        );
+        add_acme_operations(&mut table, &engine);
+        let table = table.finish();
         for operation in operations {
             assert!(
                 table.get(operation).is_some(),

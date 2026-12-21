@@ -57,12 +57,13 @@ semver = "1"
 uuid = { version = "1", features = ["v4"] }
 # Opaque pagination cursors are hex-encoded resume keys.
 hex = { workspace = true }
+# A component artifact's `Digest` is the SHA-256 of the object's bytes, computed at create.
+sha2 = { workspace = true }
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }
 
 [dev-dependencies]
-sha2 = { workspace = true }
 hex = { workspace = true }
 
 [lints]

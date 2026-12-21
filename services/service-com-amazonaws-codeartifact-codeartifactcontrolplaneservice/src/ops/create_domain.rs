@@ -6,6 +6,10 @@
 //! `CreateDomain` for a name already held is a `ConflictException` (409) rather than a
 //! second domain or a silent overwrite.
 //!
+//! A create that names an `encryptionKey` of the account's resolves it against KMS and takes
+//! the domain's grant on it BEFORE the record is stored, so a key this service cannot use is
+//! refused and leaves no domain behind — see [`crate::state::domain_encryption`].
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -246,19 +250,48 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let owner = ::engine::emulator_account_id().to_string();
         let created_time = ::std::time::SystemTime::now();
 
+        // This domain's own ARN, which the record reports and which the grant on its key is
+        // scoped by, so the permission this create takes names the domain it is for.
+        let arn = crate::state::domain_arn(&region, &input.domain);
+
         // The key this domain is encrypted with, resolved against KMS before the record is
         // stored: the key the request named, or the managed key this service holds in the
-        // account and Region when it named none.
-        let encryption_key = crate::state::domain_encryption::domain_encryption_key(
+        // account and Region when it named none. A key of the account's is also READ and
+        // GRANTED on here — "your IAM role must have kms:DescribeKey and kms:CreateGrant
+        // permissions on the encryption key that is used" — so a key KMS does not answer
+        // for, one that is not a symmetric encryption key, one that cannot carry a grant and
+        // one whose authorities refuse this service leave NO domain behind. See
+        // [`crate::state::domain_encryption`] for the rule and each refusal.
+        let encryption_key = match crate::state::domain_encryption::domain_encryption_key(
             &*self.engine,
+            ctx,
             &region,
+            &arn,
             input.encryption_key.as_deref(),
-        );
+        ) {
+            Ok(encryption_key) => encryption_key,
+            Err(crate::state::domain_encryption::DomainKeyRefusal::Validation(message)) => {
+                return Err(CreateDomainErrorModeled::ValidationException(ValidationException {
+                    message,
+                    reason: Some(
+                        crate::state::domain_encryption::VALIDATION_REASON_ENCRYPTION_KEY_ERROR
+                            .to_string(),
+                    ),
+                })
+                .into())
+            }
+            Err(crate::state::domain_encryption::DomainKeyRefusal::AccessDenied(message)) => {
+                return Err(CreateDomainErrorModeled::AccessDeniedException(
+                    AccessDeniedException { message },
+                )
+                .into())
+            }
+        };
 
         let domain = crate::state::Domain {
             name: input.domain.clone(),
             owner: owner.clone(),
-            arn: crate::state::domain_arn(&region, &input.domain),
+            arn,
             status: crate::state::DOMAIN_STATUS_ACTIVE.to_string(),
             created_time,
             // CodeArtifact encrypts a domain with the key the caller named, or with a

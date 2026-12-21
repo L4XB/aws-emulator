@@ -10,15 +10,15 @@
 //!
 //! > `TaskDefinition$requiresAttributes` ("The container instance attributes required by your
 //! > task") carries one container-agent capability per FEATURE the revision declares that
-//! > only an instance publishing that capability can serve. The network MODE its containers
-//! > are created with is not such a feature: `TaskDefinition$networkMode` asks for no
-//! > container-runtime API version of its own, so a revision requires exactly what its
-//! > containers' and its own features require, whichever mode it runs in. The ONE thing the
-//! > member does contribute is the EC2 network stack the `host` and `awsvpc` modes attach a
-//! > task to ("The `host` and `awsvpc` network modes ... use the EC2 network stack instead of
-//! > the virtualized network stack provided by the `bridge` mode") — the API floor both need,
-//! > and the agent capability that allocates an `awsvpc` task "an elastic network interface"
-//! > of its own.
+//! > only an instance publishing that capability can serve, plus the one feature the network
+//! > MODE itself is: the stack its containers are created on. `host` and `awsvpc` attach the
+//! > task to the EC2 network stack ("The `host` and `awsvpc` network modes ... use the EC2
+//! > network stack instead of the virtualized network stack provided by the `bridge` mode")
+//! > — the API floor both need, and the agent capability that allocates an `awsvpc` task "an
+//! > elastic network interface" of its own — while `bridge`, the documented default a
+//! > revision declaring no mode runs under, and `none` leave the agent to create the
+//! > containers' networking through the container runtime's own API at the version that
+//! > carries it.
 //!
 //! The rows span what the rule generalises over: every value of the `NetworkMode` enum plus
 //! the request that declares none (the documented default, "If no network mode is specified,
@@ -101,8 +101,9 @@ async fn register_and_read(
 }
 
 /// One mode column: the `networkMode` the registration declares (`None` declares none), and
-/// the attributes the EC2 network stack that mode attaches the task to contributes — nothing
-/// for the virtualized stack and for no connectivity at all.
+/// the attributes the network stack that mode creates the task's containers on contributes
+/// — the EC2 stack's floor for `host`, that floor and the interface capability for `awsvpc`,
+/// and the container runtime's own API version for the virtualized stack.
 struct ModeColumn {
     case: &'static str,
     declared: Option<&'static str>,
@@ -114,17 +115,17 @@ const MODES: &[ModeColumn] = &[
     ModeColumn {
         case: "no networkMode at all",
         declared: None,
-        networking: &[],
+        networking: &[DOCKER_1_21],
     },
     ModeColumn {
         case: "bridge",
         declared: Some("bridge"),
-        networking: &[],
+        networking: &[DOCKER_1_21],
     },
     ModeColumn {
         case: "none",
         declared: Some("none"),
-        networking: &[],
+        networking: &[DOCKER_1_21],
     },
     ModeColumn {
         case: "host",
@@ -214,11 +215,11 @@ const FEATURES: &[FeatureRow] = &[
     },
 ];
 
-/// RULE: the mode a task's containers are created with contributes no container-runtime API
-/// version of its own, so one revision's list is the same under every mode but for the EC2
-/// network stack `host` and `awsvpc` attach the task to.
+/// RULE: the stack a task's containers are created on is the one thing the mode contributes,
+/// so one revision's list is the same under every mode but for that stack: the EC2 one
+/// `host` and `awsvpc` attach the task to, and the container runtime's own under the rest.
 #[tokio::test]
-async fn the_network_mode_contributes_no_runtime_api_version_of_its_own() {
+async fn the_network_mode_contributes_the_stack_its_containers_are_created_on() {
     let router = service();
 
     for (mode_index, mode) in MODES.iter().enumerate() {
@@ -245,23 +246,15 @@ async fn the_network_mode_contributes_no_runtime_api_version_of_its_own() {
                     "case {case:?}: {source} expected requiresAttributes {expected:?}, got \
                      {actual:?} in {definition}"
                 );
-                if expected.is_empty() {
-                    // A revision that requires nothing reads back without the member rather
-                    // than with an empty list.
-                    assert!(
-                        definition["requiresAttributes"].is_null(),
-                        "case {case:?}: {source} expected no requiresAttributes member, got \
-                         {definition}"
-                    );
-                }
             }
         }
     }
 }
 
 /// RULE, from the other side: a FEATURE that needs the container runtime's API at 1.21 still
-/// requires it, whichever mode the revision runs in — the hosts-file entries one container is
-/// created with, and the fault-injection requests a task's containers accept.
+/// requires it — and requires it ONCE — whichever mode the revision runs in: the hosts-file
+/// entries one container is created with, and the fault-injection requests a task's
+/// containers accept.
 #[tokio::test]
 async fn a_feature_that_needs_the_runtime_api_at_1_21_still_requires_it() {
     let router = service();

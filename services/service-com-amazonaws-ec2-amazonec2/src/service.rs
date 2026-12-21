@@ -65,7 +65,7 @@ use aws_smithy_schema_server::{
     ProtocolError, QueryServerProtocol, QueryShapeDeserializer, ServerProtocol,
 };
 use smithy_server_runtime::{
-    http, ErasedOperation, Refusal, Refused, Service,
+    http, ErasedOperation, ErasedServiceDefinition, Refusal, Refused, Service,
 };
 use service_common::query_decimal_floats::DecimalFloatsRef;
 use std::sync::Arc;
@@ -115,8 +115,23 @@ pub mod dry_run;
 
 /// The one reading of an ec2Query request's own parameter list, and the bound the gates of this
 /// front door read it under: shared by [`addressed_resources`], [`dry_run`] and the audit leg,
-/// so the three cannot read a request differently.
+/// so the three cannot read a request differently. It also answers WHICH of the two
+/// presentations of that list — the form-encoded body a client `POST`s, or the query string a
+/// request that sends its parameters in the URI carries — one request states it in, which is
+/// what [`Ec2QueryEnvelope`] routes and reads a request by.
 pub mod request_parameters;
+
+/// The answer this front door gives a request that presents NO credential at all: the
+/// missing-parameter refusal EC2 states for one, at the status and in the envelope EC2 answers
+/// it with, which is the one framework response [`Service::override_refusal`] cannot state
+/// because the status is part of it.
+pub mod unsigned_request;
+
+/// The AWS Query wire form every query API shares, which [`Service::can_handle`] claims so a
+/// conforming call of this API that names no service at all reaches this service — and the
+/// request of ANOTHER API that claim brings it, which [`Service::override_operation`] and the
+/// definition below leave to the API it states.
+pub mod shared_wire_form;
 
 /// The ORDER an operation resolves the resource its call is OF in, where EC2 resolves it ahead
 /// of reporting a `@required` member the request left out: the one refusal
@@ -196,7 +211,15 @@ pub mod public_address_host;
 /// Generic over the engine type `Eng` so this file names no concrete engine; the
 /// router builds one shared engine and hands it to `new`.
 pub struct EmulatedService<Eng: Send + Sync + 'static> {
-    entry: crate::ServiceDefinition<Eng>,
+    /// The generated entry, with the refusal of a request that presented NO credential stated
+    /// as EC2 states one and every other authentication refusal finished with this service's
+    /// envelope — the one framework response the protocol seam below cannot reach, because the
+    /// router renders it without consulting the service for anything but its code and message
+    /// ([`unsigned_request`]). Every other request of this service is answered by the generated
+    /// entry untouched.
+    entry: unsigned_request::UnsignedRequestDefinition<
+        shared_wire_form::SharedWireFormDefinition<crate::ServiceDefinition<Eng>>,
+    >,
     /// This service's ec2Query protocol, built once here and served through
     /// [`Service::override_protocol`]. See [`Ec2QueryEnvelope`] for what it adds
     /// to the generated one.
@@ -230,7 +253,11 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
         crate::state::register_as_a_due_metric_publisher(&*engine);
         crate::state::record_endpoint_packet_filters_of(&*engine);
         Self {
-            entry: crate::ServiceDefinition::new(Arc::clone(&engine)),
+            entry: unsigned_request::UnsignedRequestDefinition::new(
+                shared_wire_form::SharedWireFormDefinition::new(crate::ServiceDefinition::new(
+                    Arc::clone(&engine),
+                )),
+            ),
             // Built once, per `override_protocol`'s contract: never per request.
             protocol: Ec2QueryEnvelope::new(),
             envelope: FinishedEnvelope { engine },
@@ -264,6 +291,27 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         } {
             return true;
         }
+        // An ec2Query request that names NO service in any routing signal: the wire form is all
+        // that is left naming it, and this service claims that form the way every query service
+        // of this tree does ([`::service_common::query_wire_form::addresses_query_request`]).
+        // A conforming call of this API arrives that way whenever it presents no SigV4
+        // credential — there is then no credential scope to read a signing name from — and a
+        // client pointed at this emulator reaches it on an ADDRESS, which names no service in
+        // the host either. Without this claim such a request resolves to no service here and is
+        // left to whichever peers claim the shared wire form, which answers a client of this
+        // API in the router's own cross-service envelope rather than in EC2's.
+        //
+        // Claiming the shared form is not deciding: every AWS Query API arrives in it, so the
+        // router keeps the claimants that name an OPERATION for the request, and
+        // `override_operation` below names one only for a request that states THIS API
+        // ([`addresses_this_api`]).
+        if ::service_common::query_wire_form::addresses_query_request(
+            parts,
+            self.entry.identity().signing_name(),
+            self.entry.identity().shape_id(),
+        ) {
+            return true;
+        }
         // A read of the caller's own address on the AWS-owned public-address host carries no
         // credential and no `X-Amz-Target`, and its host names no service, so nothing in it
         // resolves a route key: the host it addresses is what identifies it. Without this the
@@ -282,7 +330,12 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // response with this service's envelope. Claimed only for a routing key that
         // table actually serves, so a request naming no operation of this service
         // still reaches `override_routing_error` rather than an operation that would
-        // have nothing to run.
+        // have nothing to run — and only for a request that states THIS API, so a peer's
+        // request in the shared query wire form is never taken from it
+        // ([`addresses_this_api`]).
+        if !addresses_this_api(req) {
+            return None;
+        }
         modeled_operation(self, req)?;
         Some(&self.envelope)
     }
@@ -339,7 +392,22 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // so closes the same envelope every other one does: this takes that
         // default rendering, code and message and all, and stamps the envelope on
         // it ([`stamp_error_envelope`]) rather than wording the failure again.
-        let mut response = self.entry.routing_error_response(req);
+        //
+        // The one failure that rendering states differently from this front door is a request
+        // that NAMES an action this service does not serve in its QUERY STRING: the entry's
+        // renderer reads the body alone, so it reports such a request as naming no action at
+        // all, where the request named one ([`request_parameters::named_action`]). It is
+        // reported as the unknown action it is, in that same envelope.
+        let names_no_action_in_the_body = self.entry.protocol().routing_key(req).is_err();
+        let mut response = match request_parameters::named_action(req) {
+            Some(action) if names_no_action_in_the_body => {
+                smithy_server_runtime::protocol_error_response(
+                    smithy_server_runtime::PreDispatchProtocol::Query { ec2: true },
+                    ProtocolError::UnknownOperation(action.to_string()),
+                )
+            }
+            _ => self.entry.routing_error_response(req),
+        };
         stamp_envelope(&mut response);
         Some(response)
     }
@@ -419,9 +487,10 @@ const XML_NAMESPACE: &str = "http://ec2.amazonaws.com/doc/2016-11-15";
 /// `override_routing_error` / `override_framework_error` and finished the same way
 /// ([`stamp_envelope`]).
 ///
-/// One framework response remains outside every seam, because the router renders it
+/// One framework response remains outside this seam, because the router renders it
 /// without consulting the service for anything but its code and message: an
-/// authentication refusal, which answers the model-derived envelope.
+/// authentication refusal, which is finished with this same envelope by the wrapper around the
+/// generated entry instead ([`unsigned_request`]).
 const RESPONSE_CONTENT_TYPE: &str = "text/xml;charset=UTF-8";
 
 /// The element an ec2Query ERROR envelope names its request id with.
@@ -667,7 +736,16 @@ impl ServerProtocol for Ec2QueryEnvelope {
     }
 
     fn routing_key<'a>(&self, request: &'a RtRequest) -> Result<&'a str, ProtocolError> {
-        self.inner.routing_key(request)
+        // The `Action` the request's parameter list names, read from the presentation that
+        // request states its list in ([`request_parameters::parameter_list`]): the form-encoded
+        // body of a `POST`, or the query string of a request that sends its parameters in the
+        // URI — the form a SigV4 PRESIGNED call of this API takes, which carries no body at all
+        // and which the framework's own reader therefore names no action for. A request that
+        // names none either way keeps the framework's own wording for that failure.
+        match request_parameters::named_action(request) {
+            Some(action) => Ok(action),
+            None => self.inner.routing_key(request),
+        }
     }
 
     fn deserialize_input<'a>(
@@ -677,9 +755,9 @@ impl ServerProtocol for Ec2QueryEnvelope {
     ) -> Result<Box<dyn ShapeDeserializer + 'a>, ProtocolError> {
         // EC2 reads a value of a modelled enum without regard to ASCII case, so a request that
         // spells one in another case is SERVED rather than refused — and the parameters a
-        // handler would have refused it for are reached. The body is rewritten here, in the one
-        // place this service reads a request, so the reading is the same for every operation; a
-        // request that carries no such value is handed to the framework's own reader untouched
+        // handler would have refused it for are reached. The parameter list is rewritten here, in
+        // the one place this service reads a request, so the reading is the same for every
+        // operation; a request that carries no such value is read exactly as it was sent
         // ([`recased_body`]).
         //
         // The value of every BOOLEAN parameter is read that way too — at every depth of the
@@ -709,16 +787,20 @@ impl ServerProtocol for Ec2QueryEnvelope {
         if let Some(violation) = blob_parameters::unreadable_blob(request, input_schema) {
             return Err(ProtocolError::Invalid(vec![violation]));
         }
-        if let Some(rewritten) = request
-            .body()
-            .bytes()
-            .and_then(|body| recased_body(body, input_schema))
-        {
-            let read: Box<dyn ShapeDeserializer> =
-                Box::new(QueryShapeDeserializer::new(&rewritten, true));
+        // The parameter list this request states its input in — its body, or its query string
+        // for a request that sends its parameters in the URI
+        // ([`request_parameters::parameter_list`]) — read by the same ec2Query reader the
+        // framework reads a body with. A request whose body cannot be read as bytes at all
+        // states no list this front door can read, and keeps the framework's own wording for
+        // that failure.
+        let Some(parameters) = request_parameters::parameter_list(request) else {
+            let read = self.inner.deserialize_input(request, input_schema)?;
             return Ok(Box::new(boolean_parameters::Flags::over(read)));
-        }
-        let read = self.inner.deserialize_input(request, input_schema)?;
+        };
+        let read: Box<dyn ShapeDeserializer> = match recased_body(parameters, input_schema) {
+            Some(rewritten) => Box::new(QueryShapeDeserializer::new(&rewritten, true)),
+            None => Box::new(QueryShapeDeserializer::new(parameters, true)),
+        };
         Ok(Box::new(boolean_parameters::Flags::over(read)))
     }
 
@@ -933,18 +1015,44 @@ fn member_is_named(member: &Schema, name: &str) -> bool {
             .is_some_and(|member_name| member_name.eq_ignore_ascii_case(name))
 }
 
+/// The version of this API, as every request of it names it in its `Version` parameter and as
+/// the model declares it:
+///
+/// ```text
+/// smithy_query(query="service_info",model_path="services/service-com-amazonaws-ec2-amazonec2/smithy-model/com-amazonaws-ec2-amazonec2.json")
+/// ```
+const API_VERSION: &str = "2016-11-15";
+
+/// Whether `req` is a request of THIS service's API, as far as deciding between this service
+/// and a peer goes.
+///
+/// A request that NAMES this endpoint — through its credential scope, its `X-Amz-Target` or its
+/// endpoint host — is this endpoint's however it spells its action: an action this model does
+/// not have is then this API's own `InvalidAction` to state.
+///
+/// A request that names NO service is claimed by the shared query wire form alone
+/// ([`Service::can_handle`]), and that form is shared by every AWS Query API — two of them
+/// publish actions of the same name — so such a request is this API's only where it does not
+/// state ANOTHER API ([`shared_wire_form::states_another_api`], the one reading of that
+/// question, which the definition this service hands the router answers the arbitration with
+/// too).
+fn addresses_this_api(req: &RtRequest) -> bool {
+    !shared_wire_form::states_another_api(req)
+}
+
 /// The generated operation the model's routing key names for `req`, or `None` when the
 /// key names no operation of this service.
 ///
 /// Called twice per request on purpose — once by `override_operation`, to decide whether
 /// this service claims the request at all, and once by [`FinishedEnvelope::run`], which
 /// borrows the service for exactly as long as the future it returns and so cannot be
-/// handed the first result. The lookup is the protocol's own routing-key resolution over a
-/// body already in memory, which is what the router itself does a third time to read the
-/// operation's auth schemes — and what [`authorization_refusal`] does to learn WHICH
-/// action the request asked for.
+/// handed the first result. The lookup is this front door's own reading of the `Action` the
+/// request's parameter list names ([`request_parameters::named_action`]) — which is the
+/// framework's own reading of a form body, plus the query string of a request that sends its
+/// parameters in the URI, so a presigned GET of this API reaches the operation it names rather
+/// than the refusal for a request that named none.
 fn modeled_operation<'s>(svc: &'s dyn Service, req: &RtRequest) -> Option<&'s dyn ErasedOperation> {
-    let key = svc.definition().protocol().routing_key(req).ok()?;
+    let key = request_parameters::named_action(req)?;
     svc.definition().routing_table().get(key)
 }
 
@@ -956,7 +1064,7 @@ fn modeled_operation<'s>(svc: &'s dyn Service, req: &RtRequest) -> Option<&'s dy
 /// lookup for the action it judges, and [`dry_run`] for the operations whose own handler
 /// answers the scaffold's 501).
 fn modeled_operation_key<'r>(svc: &'r dyn Service, req: &'r RtRequest) -> Option<&'r str> {
-    let key = svc.definition().protocol().routing_key(req).ok()?;
+    let key = request_parameters::named_action(req)?;
     svc.definition().routing_table().get(key)?;
     Some(key)
 }
@@ -1225,8 +1333,7 @@ fn authorization_refusal<Eng: Send + Sync + 'static>(
     req: &RtRequest,
     ctx: &smithy_server_runtime::OperationContext<'_>,
 ) -> Option<RtResponse> {
-    let operation = svc.definition().protocol().routing_key(req).ok()?;
-    svc.definition().routing_table().get(operation)?;
+    let operation = modeled_operation_key(svc, req)?;
     // The Region the request was signed for, which is the Region the resources it names are
     // in: the ARN of one of them — a resource it addresses, and a resource one of its
     // condition keys is typed by — carries it.
@@ -1296,8 +1403,7 @@ fn injected_fault_response<Eng: Send + Sync + 'static>(
     req: &RtRequest,
     ctx: &smithy_server_runtime::OperationContext<'_>,
 ) -> Option<RtResponse> {
-    let operation = svc.definition().protocol().routing_key(req).ok()?;
-    svc.definition().routing_table().get(operation)?;
+    let operation = modeled_operation_key(svc, req)?;
     let fault = injected_faults::injected_fault(engine, ctx, operation)?;
     let body = ::aws_smithy_schema_server::query_error_body(true, &fault.code, &fault.message);
     let status = ::aws_smithy_runtime_api::http::StatusCode::try_from(fault.status).ok()?;
@@ -1330,8 +1436,7 @@ fn resolution_order_refusal<Eng: Send + Sync + 'static>(
     svc: &dyn Service,
     req: &RtRequest,
 ) -> Option<RtResponse> {
-    let operation = svc.definition().protocol().routing_key(req).ok()?;
-    svc.definition().routing_table().get(operation)?;
+    let operation = modeled_operation_key(svc, req)?;
     let refused = resolution_order::order_refusal(engine, operation, req)?;
     let response = smithy_server_runtime::protocol_error_response_with(
         smithy_server_runtime::PreDispatchProtocol::Query { ec2: true },

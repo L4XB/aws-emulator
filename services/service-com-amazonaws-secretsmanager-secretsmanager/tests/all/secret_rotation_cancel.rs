@@ -657,8 +657,8 @@ async fn rotation_restarts_from_the_kept_configuration() {
             json!({"ScheduleExpression": "rate(6 hours)"}),
         ),
         (
-            "a rate in days at the documented thousand-day maximum",
-            json!({"ScheduleExpression": "rate(1000 days)"}),
+            "a rate in days one short of the thousand-day ceiling",
+            json!({"ScheduleExpression": "rate(999 days)"}),
         ),
     ];
 

@@ -263,6 +263,32 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // A `vpcConfig` is ONE attachment to ONE network, so the subnets and the security
+        // groups it names have to belong to the VPC it names — the rule
+        // `crate::state::vpc_config_violation` states, asked of the service that OWNS those
+        // resources before the stored project is touched. The member replaces the stored
+        // configuration WHOLE, so the request's own structure IS the one this update would
+        // leave behind; a request that replaces nothing keeps the configuration the project
+        // was stored with, which was judged when it was stored.
+        if let Some(vpc_config) = input.vpc_config.as_ref() {
+            if let Some(message) =
+                crate::state::vpc_config_violation(ctx, &region, vpc_config).await
+            {
+                crate::state::audit(
+                    Self::NAME,
+                    ctx.parts(),
+                    crate::state::AuditOutcome::ValidationRefused,
+                    Some(&arn),
+                );
+                return Err(UpdateProjectErrorModeled::InvalidInputException(
+                    InvalidInputException {
+                        message: Some(message.to_string()),
+                    },
+                )
+                .into());
+            }
+        }
+
         let mut guard = state.lock();
         let Some(stored) = guard.projects.get(&name).cloned() else {
             // Each refusal is audited like the successful write, and the lock is

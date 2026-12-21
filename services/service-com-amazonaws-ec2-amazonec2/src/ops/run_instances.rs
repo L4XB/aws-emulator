@@ -858,7 +858,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 PLACEMENT_ZONE_NAMED_BOTH_WAYS,
             ));
         }
-        let availability_zone = match (requested_zone_name, requested_zone_id.as_deref()) {
+        let availability_zone = match (requested_zone_name.as_deref(), requested_zone_id.as_deref()) {
             (Some(requested), _) => {
                 // "Invalid availability zone: [<zone>]" is EC2's own sentence for a launch
                 // into a zone the Region does not have — this operation's recorded wording
@@ -868,7 +868,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // ([`crate::state::availability_zone_refused_with`]).
                 crate::state::availability_zone_refused_with(
                     &zones,
-                    &requested,
+                    requested,
                     |zone| zone.zone_name.as_str(),
                     || {
                         crate::state::invalid_parameter_value(format!(
@@ -876,7 +876,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         ))
                     },
                 )?;
-                requested
+                requested.to_string()
             }
             // "The ID of the Availability Zone of the instance"
             // (`Placement$AvailabilityZoneId`): the OTHER spelling of the same zone, resolved
@@ -1143,6 +1143,54 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         {
             if store.subnet_in_region(&region, subnet_id).is_none() {
                 return Err(crate::state::invalid_subnet_id_not_found(subnet_id));
+            }
+        }
+
+        // "The ID of the subnet to launch the instance into" (`RunInstancesRequest$SubnetId`)
+        // and "the Availability Zone of the instance" (`Placement$AvailabilityZone`) name ONE
+        // place: a subnet "is in one Availability Zone" (`Subnet$AvailabilityZone`), so a
+        // launch that names a subnet AND a zone has to name that subnet's own zone. One that
+        // names a different zone has asked for a placement no subnet it named can serve, so it
+        // is refused rather than served as an instance quietly placed by whichever of the two
+        // members this emulator happens to read. Asked with the resources the request NAMES,
+        // before anything is written, so the VPC is left exactly as it stands.
+        if let Some(subnet) = input
+            .subnet_id
+            .as_deref()
+            .filter(|subnet_id| !subnet_id.is_empty())
+            .and_then(|subnet_id| store.subnet_in_region(&region, subnet_id))
+        {
+            let named_subnet = subnet.subnet_id.clone().unwrap_or_default();
+            let subnet_zone = subnet.availability_zone.clone().unwrap_or_default();
+            let subnet_zone_id = subnet.availability_zone_id.clone().unwrap_or_default();
+            // Either spelling of the zone is read against the subnet's own spelling of it, the
+            // two members being two spellings of one zone — and the refusal is the one EC2
+            // words an invalid parameter value in: the parameter the request carried, the value
+            // it gave and the zone the SUBNET is in, read off the stored subnet.
+            for (parameter, requested, held) in [
+                (
+                    "availabilityZone",
+                    requested_zone_name.as_deref(),
+                    subnet_zone.as_str(),
+                ),
+                (
+                    "availabilityZoneId",
+                    requested_zone_id.as_deref(),
+                    subnet_zone_id.as_str(),
+                ),
+            ] {
+                // A subnet that reports no zone under a spelling has none for the request to
+                // disagree with: a launch is stopped by what the store HOLDS, never by what it
+                // does not.
+                if held.is_empty() {
+                    continue;
+                }
+                if let Some(requested) = requested.filter(|requested| *requested != held) {
+                    return Err(crate::state::invalid_parameter_value(format!(
+                        "Value ({requested}) for parameter {parameter} is invalid. Subnet \
+                         '{named_subnet}' is in the availability zone {held}"
+                    )));
+                }
             }
         }
 
@@ -1996,8 +2044,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // rather than two: `addresses[i]` is the primary address of `launched_interfaces[i]`.
         let mut addresses: Vec<String> = Vec::new();
         let mut launched_interfaces: Vec<Vec<LaunchedInterface>> = Vec::new();
+        // HOW MANY instances this launch mints, which is what both loops below iterate and
+        // what every allocation they make is proportional to: the request's own `MaxCount`,
+        // held HERE to the ceiling a launch past which was already refused
+        // ([`MAX_INSTANCES_PER_RUN`], asked before anything of the launch was read) and to a
+        // count at all. Read off a bounded local rather than off the request, so the work and
+        // the memory this handler spends are bounded by this emulator's own constant and never
+        // by a number the caller chose.
+        let launched_count = input.max_count.clamp(0, MAX_INSTANCES_PER_RUN);
         if !planned_interfaces.is_empty() {
-            for _ in 0..input.max_count {
+            for _ in 0..launched_count {
                 let interfaces = match take_launch_interfaces(&mut store, &planned_interfaces) {
                     Ok(interfaces) => interfaces,
                     Err(refusal) => {
@@ -2023,7 +2079,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         } else {
             let mut exhausted = false;
-            for _ in 0..input.max_count {
+            for _ in 0..launched_count {
                 match input.private_ip_address.clone() {
                     Some(address) => addresses.push(address),
                     None => {

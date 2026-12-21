@@ -5,13 +5,12 @@
 //!
 //! RULE under test: `TransactGetItems` answers one `ItemResponse` per `TransactItems` entry, in
 //! request order, and that envelope's single optional `Item` member
-//! (`smithy_query(query="shape", shape="ItemResponse")`) is carried exactly where that get has an
-//! attribute to report: a get whose key held no item is the `ItemResponse` with
-//! nothing in it, "If a requested item could not be retrieved, the corresponding ItemResponse
-//! object is Null, or if the requested item has no projected attributes, the corresponding
-//! ItemResponse object is an empty Map" (`TransactGetItems$Responses`). Every get below states no
-//! projection, so the member's presence is the one signal a client has for "this key resolved to
-//! something", and it is decided per ELEMENT rather than for the list.
+//! (`smithy_query(query="shape", shape="ItemResponse")`) is carried whatever that get came to: a
+//! get whose key held no item reports the member holding the map with nothing in it, "if the
+//! requested item has no projected attributes, the corresponding ItemResponse object is an empty
+//! Map" (`TransactGetItems$Responses`). Every get below states no
+//! projection, so the MAP a slot carries is the whole of what its key resolved to, and it is
+//! decided per ELEMENT rather than for the list.
 //!
 //! The suites beside this one drive the reasons a single get comes to no pair
 //! (`transact_get_unproductive_slot_is_empty`) and the same envelope as the PartiQL read
@@ -85,6 +84,9 @@ async fn a_slot_resolves_against_the_table_its_own_element_named() {
     // attribute of the stored items says.
     let present_first = json!({"Item": stored_item(FIRST, "x")});
     let present_second = json!({"Item": stored_item(SECOND, "x")});
+    // The slot a get whose key retrieved NO item answers with: the member holding the map with
+    // nothing in it, because that get came to no name-value pair.
+    let retrieved_nothing = json!({"Item": {}});
     let rows: Vec<(&str, Vec<Value>, Value)> = vec![
         (
             "one table, the retrieved key alone",
@@ -94,17 +96,25 @@ async fn a_slot_resolves_against_the_table_its_own_element_named() {
         (
             "one table, the unretrieved key alone",
             vec![get(FIRST, "nothing")],
-            json!([{}]),
+            json!([retrieved_nothing.clone()]),
         ),
         (
             "two tables and an unretrieved key of the first",
             vec![get(FIRST, "x"), get(SECOND, "x"), get(FIRST, "nothing")],
-            json!([present_first.clone(), present_second.clone(), {}]),
+            json!([
+                present_first.clone(),
+                present_second.clone(),
+                retrieved_nothing.clone()
+            ]),
         ),
         (
             "two tables and an unretrieved key of the second",
             vec![get(SECOND, "nothing"), get(FIRST, "x"), get(SECOND, "x")],
-            json!([{}, present_first.clone(), present_second.clone()]),
+            json!([
+                retrieved_nothing.clone(),
+                present_first.clone(),
+                present_second.clone()
+            ]),
         ),
         (
             "an unretrieved key of each table around a retrieved one",
@@ -113,12 +123,16 @@ async fn a_slot_resolves_against_the_table_its_own_element_named() {
                 get(SECOND, "x"),
                 get(SECOND, "nothing"),
             ],
-            json!([{}, present_second.clone(), {}]),
+            json!([
+                retrieved_nothing.clone(),
+                present_second.clone(),
+                retrieved_nothing.clone()
+            ]),
         ),
         (
             "both tables read with nothing retrieved at all",
             vec![get(FIRST, "nothing"), get(SECOND, "nothing")],
-            json!([{}, {}]),
+            json!([retrieved_nothing.clone(), retrieved_nothing.clone()]),
         ),
     ];
 
@@ -171,7 +185,7 @@ async fn every_slot_of_a_hundred_element_transaction_is_decided_on_its_own() {
             let expected = if holds {
                 json!({"Item": stored_item(FIRST, key)})
             } else {
-                json!({})
+                json!({"Item": {}})
             };
             assert_eq!(
                 slots[at], expected,

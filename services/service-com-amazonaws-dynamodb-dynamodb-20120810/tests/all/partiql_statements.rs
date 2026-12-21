@@ -82,7 +82,7 @@ fn insert_table() -> Vec<InsertRow> {
         InsertRow {
             case: "numbers stored canonically, whatever lexeme spelled them",
             statement: "INSERT INTO items VALUE {'pk': 'c', 'trailing': 2.50, 'exponent': 1e3, \
-                        'zero': -0.0, 'negative': -17}",
+                        'zero': +0.0, 'negative': -17}",
             parameters: Value::Null,
             key: "c",
             stored: json!({

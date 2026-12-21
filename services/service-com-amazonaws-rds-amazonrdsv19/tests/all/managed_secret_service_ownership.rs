@@ -427,12 +427,11 @@ async fn a_callers_own_secret_is_unowned_and_cannot_claim_a_reserved_name() {
     );
 
     // The reserved form is refused for every caller, for the prefix of the service that
-    // owns such secrets and for any other service's prefix. A name no caller may use is a
-    // value that failed the rules for that member, which Secrets Manager answers with its
-    // constraint refusal and the one sentence it states a name's character set in
-    // (`INVALID_SECRET_NAME_MESSAGE`) — `ValidationException` is not in `CreateSecret`'s
-    // modelled errors, so the SDK surfaces it through the error metadata rather than as a
-    // typed variant.
+    // owns such secrets and for any other service's prefix. Such a name is BUILT from the
+    // characters a name may carry, so it is not a value outside that set: it is a name this
+    // create may not have, which Secrets Manager answers with `CreateSecret`'s own modelled
+    // `InvalidParameterException` and the one sentence saying the name it was handed is not
+    // a name for a secret (`INVALID_CREATE_SECRET_NAME_MESSAGE`).
     for (case, name) in [
         ("the RDS prefix", "rds!db-db-ABCDEFGHIJKLMNOPQRSTUVWXYZ"),
         ("another service's prefix", "events!connection/a/b"),
@@ -451,13 +450,13 @@ async fn a_callers_own_secret_is_unowned_and_cannot_claim_a_reserved_name() {
         let service_error = refused.into_service_error();
         assert_eq!(
             ProvideErrorMetadata::code(&service_error),
-            Some("ValidationException"),
-            "case {case:?}: expected the constraint refusal for the name {name:?}, got \
+            Some("InvalidParameterException"),
+            "case {case:?}: expected the parameter refusal for the name {name:?}, got \
              {service_error:?}"
         );
         assert_eq!(
             ProvideErrorMetadata::message(&service_error),
-            Some(sm::INVALID_SECRET_NAME_MESSAGE),
+            Some(sm::INVALID_CREATE_SECRET_NAME_MESSAGE),
             "case {case:?}: expected the name sentence for {name:?}, got {service_error:?}"
         );
     }

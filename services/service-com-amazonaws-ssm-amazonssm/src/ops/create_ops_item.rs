@@ -307,7 +307,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             if let Some(held) = store.open_ops_item_with_dedup(&region, dedup) {
                 return Err(CreateOpsItemErrorModeled::OpsItemAlreadyExistsException(
                     OpsItemAlreadyExistsException {
-                        message: Some("The OpsItem already exists.".to_string()),
+                        message: Some(ops_items::ops_item_already_exists_message(
+                            &held.ops_item_id,
+                        )),
                         ops_item_id: Some(held.ops_item_id.clone()),
                     },
                 )

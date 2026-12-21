@@ -282,15 +282,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // index is created with is the one it will report, so a create that makes a
         // metadata key searchable is held to the same rule rather than leaving behind an
         // index whose configurations no later update could have written.
-        if input
+        let requested_configurations: &[TextSearchConfiguration] = input
             .metadata_configuration
             .as_ref()
-            .and_then(|configuration| configuration.text_search_configurations.as_ref())
-            .is_some_and(|configurations| !configurations.is_empty())
-            && index_mode != crate::state::INDEX_MODE_ENHANCED
-        {
+            .and_then(|configuration| configuration.text_search_configurations.as_deref())
+            .unwrap_or_default();
+        if !requested_configurations.is_empty() && index_mode != crate::state::INDEX_MODE_ENHANCED {
             return Err(refusal(crate::state::LookupError::invalid_request(
                 crate::state::text_search::ENHANCED_MODE_REQUIRED,
+            )));
+        }
+        // "Specify no more than one configuration for each metadata key": the same rule
+        // the update path is held to, on the list this operation declares it in — a
+        // create naming one key twice is refused rather than leaving behind an index
+        // carrying whichever entry came last. The index does not exist yet, so the half
+        // of the rule about keys already configured has nothing to find.
+        if crate::state::text_search::names_a_key_twice(
+            requested_configurations
+                .iter()
+                .map(|configuration| configuration.metadata_key.as_str()),
+        ) {
+            return Err(refusal(crate::state::LookupError::invalid(
+                crate::state::text_search::CREATE_CONFIGURATIONS_PATH,
+                crate::state::text_search::CONFIGURATION_ALREADY_EXISTS,
             )));
         }
 

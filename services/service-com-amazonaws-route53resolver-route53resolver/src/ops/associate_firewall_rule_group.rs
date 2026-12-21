@@ -191,6 +191,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         };
 
+        // The trace this request's refusals are reported under, read before any
+        // of them is worded.
+        let trace_root = crate::state::request_trace_root(&ctx.parts().headers);
+
         // Every tag the association carries has to be one the service accepts
         // before anything is written: the model's `TagValue` (length 0..256)
         // lets the boundary validator serve a value the service's acceptance
@@ -221,7 +225,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // puts no range on `Priority`, so the band its doc states is enforced
         // here, with the sentence the service states for the value that fell
         // outside it (`crate::state::association_priority_fault`).
-        if let Some(refusal) = crate::state::association_priority_fault(input.priority) {
+        if let Some(refusal) = crate::state::association_priority_fault(input.priority, &trace_root)
+        {
             return Err(
                 AssociateFirewallRuleGroupErrorModeled::ValidationException(refusal).into(),
             );
@@ -249,13 +254,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let now = ::std::time::Instant::now();
         let region = crate::state::request_region(&ctx.parts().headers);
-        let trace_root = crate::state::request_trace_root(&ctx.parts().headers);
         let timestamp = crate::state::now_rfc3339();
 
         // A retry of a stored `CreatorRequestId` resolves to the association it
         // already made, before any resource the request names is resolved: the
         // answer is the record that request already produced, whatever the
-        // account holds now. The lock is released again so the VPC resolution
+        // account holds now. A DIFFERENT request wearing a token already spent
+        // is refused instead (`crate::state::creator_request_is_a_retry`): the
+        // token identifies one request, so it is not available to a second one.
+        // The lock is released again so the VPC resolution
         // below never holds two services' stores at once, and the lookup is
         // repeated by the write path under the lock it writes through.
         {
@@ -265,6 +272,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .get(&input.creator_request_id)
                 .and_then(|existing_id| store.firewall_rule_group_associations.get(existing_id))
             {
+                if !crate::state::creator_request_is_a_retry(&input.name, &record.name) {
+                    return Err(
+                        AssociateFirewallRuleGroupErrorModeled::ValidationException(
+                            crate::state::firewall_creator_request_id_exists(
+                                &record.id,
+                                &trace_root,
+                            ),
+                        )
+                        .into(),
+                    );
+                }
                 return Ok(AssociateFirewallRuleGroupOutput {
                     firewall_rule_group_association: Some(record.to_association(now)),
                 });
@@ -296,12 +314,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // "A unique string that identifies the request and that allows failed
         // requests to be retried without the risk of running the operation
-        // twice": a repeat resolves to the association it already made.
+        // twice": a repeat resolves to the association it already made, and a
+        // different request wearing that token is refused, exactly as above —
+        // the store was unlocked for the VPC resolution, so the question is
+        // asked again under the lock this call writes through.
         if let Some(existing_id) = store
             .firewall_rule_group_association_creator_request_ids
             .get(&input.creator_request_id)
         {
             if let Some(record) = store.firewall_rule_group_associations.get(existing_id) {
+                if !crate::state::creator_request_is_a_retry(&input.name, &record.name) {
+                    return Err(
+                        AssociateFirewallRuleGroupErrorModeled::ValidationException(
+                            crate::state::firewall_creator_request_id_exists(
+                                &record.id,
+                                &trace_root,
+                            ),
+                        )
+                        .into(),
+                    );
+                }
                 return Ok(AssociateFirewallRuleGroupOutput {
                     firewall_rule_group_association: Some(record.to_association(now)),
                 });

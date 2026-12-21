@@ -221,6 +221,16 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for RequestIdEnvelopeOperation<
             // response has been rendered, so it cannot change what this call
             // answers.
             crate::state::provision_environment_queues(&*self.engine, ctx).await;
+            // The DAEMON a worker environment runs is driven from here too: it
+            // belongs to the environment rather than to any operation, so this
+            // call starts the task that polls its work queue and hands each task
+            // to the application (`crate::state::worker_daemon`) — no call waits
+            // for a pass of it. The session each environment's application makes
+            // its own AWS calls with is refreshed here, because a session can
+            // only be minted where a request's own credential store is
+            // (`crate::state::application_identity`).
+            crate::state::refresh_application_sessions(&*self.engine, ctx);
+            crate::state::drive_worker_daemons(&self.engine, ctx.callback());
             answered
         })
     }

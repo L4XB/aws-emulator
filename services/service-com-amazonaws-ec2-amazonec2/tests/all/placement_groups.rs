@@ -1707,7 +1707,7 @@ async fn delete_refuses_a_group_another_group_names_as_its_parent() {
     // The refusal names the group the request named, so the caller is told which group
     // blocked the delete.
     let message = error_message(&body);
-    let expected = "The placement group 'parent' is in use.";
+    let expected = "The placement group 'parent' is in use and may not be deleted.";
     assert_eq!(
         message, expected,
         "case {case:?}: expected the message {expected:?}, got {message:?} with body {body}"
@@ -1980,7 +1980,8 @@ async fn delete_refuses_every_group_a_deeper_chain_still_names_as_a_parent() {
         );
         // The refusal names the group the request named, whichever depth it sits at.
         let message = error_message(&body);
-        let expected = format!("The placement group '{group_name}' is in use.");
+        let expected =
+            format!("The placement group '{group_name}' is in use and may not be deleted.");
         assert_eq!(
             message, expected,
             "case {case:?}: expected the message {expected:?}, got {message:?} with \

@@ -318,6 +318,13 @@ pub(super) fn request_document(request: &GuestRequest) -> ::serde_json::Value {
         "method": request.method,
         "path": request.path,
         "headers": ::serde_json::Value::Object(headers),
+        // The body travels BASE64-encoded, because a request carries BYTES: a
+        // task's body, a form submission or an upload reaches the application
+        // unchanged whether or not it is text.
+        "body": ::base64::Engine::encode(
+            &::base64::engine::general_purpose::STANDARD,
+            &request.body,
+        ),
     })
 }
 
@@ -455,6 +462,9 @@ def _environ(request):
     """The WSGI environment of one request, as the platform's server builds it."""
     target = request.get("path") or "/"
     path, _, query = target.partition("?")
+    # The bytes the sender sent, which the application reads off the stream its
+    # server hands it: a request carrying none is read as an empty stream.
+    body = base64.b64decode(request.get("body") or "")
     environ = {
         "REQUEST_METHOD": (request.get("method") or "GET").upper(),
         "SCRIPT_NAME": "",
@@ -463,9 +473,9 @@ def _environ(request):
         "SERVER_PROTOCOL": "HTTP/1.1",
         "wsgi.version": (1, 0),
         "wsgi.url_scheme": "http",
-        # The request is already fully read and carries no body, so the application reads an
-        # empty stream rather than one that could block.
-        "wsgi.input": io.BytesIO(b""),
+        # The request is already fully read, so the application reads it off a
+        # stream over the bytes it carried rather than one that could block.
+        "wsgi.input": io.BytesIO(body),
         "wsgi.errors": sys.stderr,
         "wsgi.multithread": False,
         "wsgi.multiprocess": False,
@@ -477,9 +487,9 @@ def _environ(request):
             environ[key] = value
         elif key != "CONTENT_LENGTH":
             environ["HTTP_" + key] = value
-    # The length of the body the application is handed, which is the empty stream above — not
-    # whatever length the client's own request declared.
-    environ["CONTENT_LENGTH"] = "0"
+    # The length of the body the application is handed, which is the stream above
+    # — not whatever length the client's own request declared.
+    environ["CONTENT_LENGTH"] = str(len(body))
     host = environ.get("HTTP_HOST") or ""
     server_name, _, server_port = host.partition(":")
     environ["SERVER_NAME"] = server_name or _DEFAULT_SERVER_NAME

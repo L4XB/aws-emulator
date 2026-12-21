@@ -550,7 +550,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .zip(host_member_prefixes.iter())
                 .enumerate()
                 .filter(|(index, (host, _))| {
-                    !(host.dedicated_host_id.is_some() && host.placement_group_id.is_some())
+                    !crate::state::names_both_placement_mechanisms(host)
                         && !placement_conflicts
                             .iter()
                             .any(|(conflicting, _)| conflicting == index)
@@ -1273,7 +1273,7 @@ fn host_failures(hosts: &[HostInfoForCreate]) -> Vec<ValidationExceptionField> {
     hosts
         .iter()
         .enumerate()
-        .filter(|(_, host)| host.dedicated_host_id.is_some() && host.placement_group_id.is_some())
+        .filter(|(_, host)| crate::state::names_both_placement_mechanisms(host))
         .map(|(index, _)| crate::state::placement_conflict_failure(&format!("hosts[{index}]")))
         .collect()
 }
@@ -1304,13 +1304,15 @@ impl PlacementMechanism {
 /// is the object-scoped failure [`host_failures`] already refuses the entry for, so such
 /// an entry neither establishes the action's mechanism nor is judged again against it.
 fn placement_mechanism(host: &HostInfoForCreate) -> Option<PlacementMechanism> {
-    match (
-        host.placement_group_id.is_some(),
-        host.dedicated_host_id.is_some(),
-    ) {
-        (true, false) => Some(PlacementMechanism::PlacementGroup),
-        (false, true) => Some(PlacementMechanism::DedicatedHost),
-        _ => None,
+    if crate::state::names_both_placement_mechanisms(host) {
+        return None;
+    }
+    if host.placement_group_id.is_some() {
+        Some(PlacementMechanism::PlacementGroup)
+    } else if host.dedicated_host_id.is_some() {
+        Some(PlacementMechanism::DedicatedHost)
+    } else {
+        None
     }
 }
 

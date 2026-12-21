@@ -29,7 +29,7 @@
 //! A read recorded answering the `InvalidPaginationToken` family's QUALIFIED code draws no line
 //! either, for the same reason: `DescribeInstanceTypeOfferings` states
 //! `InvalidPaginationToken.Malformed`, `Unable to parse NextToken`, for every value it cannot
-//! resume from.
+//! resume from. `DescribeVpcs` draws no line either, in the PARAMETER sentence recorded for it.
 //!
 //! Every table row is a distinct input along what the rule generalises over — which character
 //! takes a value out of the token text, how long the value is, which operation reads it — and
@@ -240,6 +240,41 @@ async fn a_token_shaped_value_that_names_no_page_is_refused_as_a_pagination_toke
             )
             .await;
         }
+    }
+}
+
+/// The read recorded answering the PARAMETER sentence for every token it cannot resume from
+/// answers it on both sides of the stage line the reads above are split by: a value written in
+/// the token text that names no page, and a value that is no pagination token at all.
+///
+/// One answer for both stages, for the reason [`describe_flow_logs_states_its_member_is_not_valid_for_every_unusable_token`]
+/// gives one: a token this service mints carries its position opaquely, so "cannot be read" and
+/// "names no page" are one fact about the value. The value IS repeated back, so the row far
+/// longer than any token this service mints also shows the echo is bounded.
+#[tokio::test]
+async fn describe_vpcs_words_every_unusable_token_as_the_parameter_that_carried_it() {
+    let (router, _engine) = super::ec2_query::emulator();
+
+    let rows = values_inside_the_token_text()
+        .into_iter()
+        .map(|(label, value)| (format!("token text: {label}"), value))
+        .chain(
+            values_outside_the_token_text()
+                .into_iter()
+                .map(|(label, value)| (format!("outside the token text: {label}"), value)),
+        );
+
+    for (label, value) in rows {
+        let case = format!("DescribeVpcs with {label}");
+        assert_refused(
+            &router,
+            &case,
+            "DescribeVpcs",
+            &value,
+            INVALID_PARAMETER_VALUE,
+            &parameter_sentence(&value),
+        )
+        .await;
     }
 }
 

@@ -414,6 +414,16 @@ const DEFAULT_RESPONSE_KEY: &str = "default";
 /// (`super::create_api`). It names neither a method nor a path.
 const DEFAULT_ROUTE_KEY: &str = "$default";
 
+/// The PATH a definition carries the catch-all route key under.
+///
+/// A Paths Object is keyed by paths, and a path is "relative to the server URL" — every key of
+/// one begins with a forward slash, which is what this service's own definition reader takes a
+/// path as (`super::import_api`, which refuses a declaration whose key does not). So the
+/// catch-all key, which names no path of its own, is carried as the key itself UNDER that
+/// slash: a document whose path item key were the bare key states a path no reader of an
+/// OpenAPI document could read, and the export of an api could not be imported back.
+const DEFAULT_ROUTE_PATH_ITEM: &str = "/$default";
+
 /// The operation key a path item declares the catch-all method under: API Gateway's own
 /// extension, which is how a definition spells a method a route key names no HTTP verb for
 /// — the entry of [`super::import_api::OPERATION_KEYS`] whose method is the catch-all, read
@@ -675,11 +685,9 @@ fn tags_array(tags: &::std::collections::BTreeMap<String, String>) -> Option<Val
 /// The CATCH-ALL key is the one route key of an HTTP api that names neither: "a default
 /// route of $default is created. The $default route acts as a catch-all for any request
 /// made to your API" (`CreateApi$RouteKey`), so a definition carries it as a path item
-/// under the KEY ITSELF, with the catch-all method key the route answers every method
-/// under. It is the one key this service's own reader does not read back — that reader
-/// takes a path, and this key is not one — so an api holding it is exported with the route
-/// stated rather than dropped, which is the only reading under which the document
-/// describes what the api serves.
+/// under that key beneath the slash every path begins with
+/// ([`DEFAULT_ROUTE_PATH_ITEM`]), with the catch-all method key the route answers every method
+/// under.
 ///
 /// Any OTHER key names no operation of an OpenAPI document at all (a key naming a method
 /// outside the catalog, or a WebSocket key, which an HTTP api holds none of), so it is
@@ -713,7 +721,7 @@ fn paths_object(
 /// key that names no operation of an OpenAPI document (see [`paths_object`]).
 fn path_item_of(route_key: &str) -> Option<(&str, &'static str)> {
     if route_key == DEFAULT_ROUTE_KEY {
-        return Some((route_key, any_method_key()));
+        return Some((DEFAULT_ROUTE_PATH_ITEM, any_method_key()));
     }
     let (method, path) = route_key.split_once(' ')?;
     if !path.starts_with('/') {

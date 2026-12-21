@@ -1201,7 +1201,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // exactly as a create opens one: binding is asynchronous and the core owns the
         // socket, the bind interface and the port. It is opened AFTER every refusal above has
         // been answered, and before the record is admitted to the store.
-        let endpoint = match crate::state::engine_wire(&record.engine) {
+        let mut endpoint = match crate::state::engine_wire(&record.engine) {
             Some(wire) => Some(
                 crate::state::open_engine_endpoint(
                     &*self.engine,
@@ -1334,6 +1334,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // sits in, placed in the service that OWNS network interfaces, exactly as an
         // instance's own create places one ([`crate::state::place_instance_interface`]).
         record.vpc_interface = crate::state::place_instance_interface(&state, ctx, &record).await;
+        // A restored instance reached only from inside that VPC publishes the NAME of its
+        // endpoint, whose pair is recorded as an address its own plane answers at, exactly as an
+        // instance's own create records it ([`crate::state::announce_instance_endpoint_name`]).
+        if let Some(endpoint) = endpoint.as_mut() {
+            crate::state::announce_instance_endpoint_name(&*self.engine, &record, endpoint);
+        }
         let mut store = state.lock();
 
         let db_instance = store.instance_to_wire(&record);

@@ -15,7 +15,9 @@
 //!    applied over is exactly the set of such members, re-derived here from the model file.
 //! 2. A project is assigned to a domain UNIT: the one the create names, or the domain's root
 //!    unit when the create names none, and every answer that reports the project reports it.
-//!    A read of one also reports the project's TYPE, which is the version of its domain.
+//!    A read of one also reports the KIND of project it is under `projectType`: `CLOSED` for
+//!    a project created from a project profile, and the version of its domain for one
+//!    created without.
 //! 3. A RENAME must not collide: an `UpdateProject` that would give a project a name another
 //!    project of the same domain already holds is refused with `ConflictException` (409),
 //!    naming the project that holds it, and nothing is written.
@@ -302,8 +304,10 @@ async fn every_project_instant_is_reported_as_a_date_time_string() {
 
 /// RULE 2: a project hangs under a domain UNIT — the one the create names, or the domain's
 /// root unit when the create names none — and every answer that reports the project reports
-/// it; a read also reports the project's type, which is the version of its domain. The rows
-/// differ along whether the create names a unit and along the domain's own version.
+/// it; a read of a project created without a project profile also reports its type, which is
+/// then the version of its domain ([`a_read_reports_the_kind_of_project_it_is`] spans the
+/// whole of that rule). The rows differ along whether the create names a unit and along the
+/// domain's own version.
 #[tokio::test]
 async fn a_project_reports_the_domain_unit_it_hangs_under_and_its_type() {
     let dz = Emulator::new();
@@ -371,7 +375,8 @@ async fn a_project_reports_the_domain_unit_it_hangs_under_and_its_type() {
                 *expected_unit,
                 "case {case:?}/{row:?}: GetProject must report the project's domain unit"
             );
-            // The project's TYPE follows the version of the domain it lives in.
+            // The project's TYPE: these projects name no project profile, so the kind of
+            // project each is follows the version of the domain it lives in.
             assert_eq!(
                 read.s("projectType"),
                 expected_version,
@@ -401,6 +406,94 @@ async fn a_project_reports_the_domain_unit_it_hangs_under_and_its_type() {
                 root_unit,
                 "case {case:?}/{row:?}: UpdateProject must report the unit it moved the \
                  project to"
+            );
+        }
+    }
+}
+
+/// RULE 2b: the type a read reports for a project is the KIND of project it is — `CLOSED`
+/// for a project created FROM a project profile, and the version of the domain it lives in
+/// for one created without. The rows differ along both axes the rule spans: the domain's own
+/// version, and whether the create named a project profile (which only the domain version
+/// that serves the project-profile API family can do).
+#[tokio::test]
+async fn a_read_reports_the_kind_of_project_it_is() {
+    // The `projectType` of a profile-backed project, read from the service's own constant so
+    // a drift between it and the value on the wire fails here.
+    const CLOSED: &str = service_com_amazonaws_datazone_datazone::state::PROJECT_TYPE_CLOSED;
+
+    let dz = Emulator::new();
+    // `DomainVersion` is V1 | V2 (smithy_query query="shape" shape="DomainVersion"); a create
+    // that names none gets V1.
+    for (case, requested_version, expected_version) in [
+        ("a domain at the default version", None, "V1"),
+        ("a domain created at V1", Some("V1"), "V1"),
+        ("a domain created at V2", Some("V2"), "V2"),
+    ] {
+        let mut body = json!({ "name": format!("kind-domain-{expected_version}-{}", case.len()) });
+        if let Some(version) = requested_version {
+            body["domainVersion"] = json!(version);
+        }
+        let created_domain = dz.create_domain(body).await;
+        assert_eq!(
+            created_domain.status, 201,
+            "case {case:?}: expected 201 from CreateDomain, got {} {:?}",
+            created_domain.status, created_domain.body
+        );
+        let domain = created_domain.s("id");
+        dz.await_domain_status(&domain, "AVAILABLE").await;
+
+        // One project profile of this domain, so a row can create a project FROM one — in
+        // the domain version that serves the project-profile API family at all: a create in
+        // the older one is refused as an API that version does not serve, so there is no
+        // profile-backed project to read there.
+        let profile = dz
+            .call(
+                "POST",
+                &format!("/v2/domains/{domain}/project-profiles"),
+                Some(json!({ "name": "the kind profile" })),
+            )
+            .await;
+        let mut rows = vec![(
+            "created without a project profile",
+            json!({ "name": "profileless project" }),
+            expected_version,
+        )];
+        if expected_version == "V2" {
+            assert_eq!(
+                profile.status, 201,
+                "case {case:?}: expected 201 from CreateProjectProfile, got {} {:?}",
+                profile.status, profile.body
+            );
+            rows.push((
+                "created from a project profile",
+                json!({ "name": "profiled project", "projectProfileId": profile.s("id") }),
+                CLOSED,
+            ));
+        } else {
+            assert_eq!(
+                profile.status, 400,
+                "case {case:?}: a project profile is not served at this domain version, got {} \
+                 {:?}",
+                profile.status,
+                profile.body
+            );
+        }
+
+        for (row, request, expected_type) in rows {
+            let created = create_project(&dz, &domain, request).await;
+            assert_eq!(
+                created.status, 201,
+                "case {case:?}/{row:?}: expected 201 from CreateProject, got {} {:?}",
+                created.status, created.body
+            );
+            let read = get_project(&dz, &domain, &created.s("id")).await;
+            assert_eq!(
+                (read.status, read.s("projectType")),
+                (200, expected_type.to_string()),
+                "case {case:?}/{row:?}: expected projectType {expected_type:?}, got {} {:?}",
+                read.status,
+                read.body
             );
         }
     }

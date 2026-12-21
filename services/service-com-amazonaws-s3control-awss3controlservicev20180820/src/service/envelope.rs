@@ -37,15 +37,21 @@
 //! * a request addressed to a sub-resource of a Multi-Region Access Point
 //!   reaches the operation that sub-resource's route names, with the greedy
 //!   label bound to the resource alone — see [`super::routes`] for the rule;
-//! * a request that polls an asynchronous request by a token this service could
-//!   not have minted is answered the refusal that says the token names no
-//!   request, rather than the boundary's shape-validation refusal: a request
-//!   token is an opaque identifier the service handed its caller, so it is
-//!   RESOLVED against the requests this service holds rather than checked
-//!   against a shape, and every token that resolves to nothing is the same
-//!   not-found answer whatever its text. A client polling an operation by a
-//!   token it did not construct then sees the 404 that means "unknown", not a
-//!   400 it reads as its own bug;
+//! * a request that polls an asynchronous request by a token the path CAN carry
+//!   is answered the refusal that says the token names no request, rather than
+//!   the boundary's shape-validation refusal: a request token is an opaque
+//!   identifier the service handed its caller, so it is RESOLVED against the
+//!   requests this service holds rather than checked against a shape, and every
+//!   token that resolves to nothing is the same not-found answer whatever its
+//!   text. A client polling an operation by a token it did not construct then
+//!   sees the 404 that means "unknown", not a 400 it reads as its own bug;
+//! * a request addressing a resource by an identifier in no form this service
+//!   ASSIGNS that resource's identifiers in — an S3 Access Grants location or
+//!   grant id, a request token longer than any this service mints, a
+//!   Multi-Region Access Point name longer than the path can carry
+//!   ([`crate::state::path_identifiers`]) — is answered as a URI this service
+//!   could not parse, because resolving the label to a resource is what the URI
+//!   layer does and a label in no such form resolves to none;
 //! * a request addressing a Storage Lens configuration by an id the wire cannot
 //!   carry is answered as a URI this service could not parse, before an
 //!   operation is named and so before anything is read, written or deleted;
@@ -223,6 +229,101 @@ const LISTING_BUCKET_SCOPES: [(&str, &str); 2] = [
 /// path is what says which wording a refusal answered before any operation ran
 /// carries.
 const ACCESS_GRANTS_PATH: &str = "/v20180820/accessgrantsinstance";
+
+/// The path space an S3 Access Grants LOCATION is addressed in: the three routes
+/// that name one are `/v20180820/accessgrantsinstance/location/{AccessGrantsLocationId}`
+/// (`smithy_query(query="operation",
+/// operation="GetAccessGrantsLocation,UpdateAccessGrantsLocation,DeleteAccessGrantsLocation")`),
+/// so the segment after this prefix is the location id. The prefix ends in a
+/// separator, so `POST /v20180820/accessgrantsinstance/location` — the
+/// registration, which names no id — is not in this space.
+const ACCESS_GRANTS_LOCATION_PATH: &str = "/v20180820/accessgrantsinstance/location/";
+
+/// The path space an access GRANT is addressed in: the two routes that name one
+/// are `/v20180820/accessgrantsinstance/grant/{AccessGrantId}`
+/// (`smithy_query(query="operation", operation="GetAccessGrant,DeleteAccessGrant")`),
+/// so the segment after this prefix is the grant id. As above, the create — which
+/// names no id — is not in this space.
+const ACCESS_GRANTS_GRANT_PATH: &str = "/v20180820/accessgrantsinstance/grant/";
+
+/// The sub-resources of a Multi-Region Access Point whose route binds the access
+/// point's NAME: `.../policy` and `.../policystatus` carry a `{Name+}` label, as
+/// the bare resource path does, while `.../routes` carries `{Mrap+}` — which also
+/// admits the access point's ALIAS, a service-assigned value of its own form and
+/// its own longer modelled maximum (see [`super::routes`]). So a path ending in
+/// anything else addresses no access point BY NAME.
+const MULTI_REGION_ACCESS_POINT_NAME_SUB_RESOURCES: [&str; 2] = ["policy", "policystatus"];
+
+/// The Multi-Region Access Point NAME `path` addresses and whatever its route
+/// puts after it, and `None` for a path that addresses one by its routing label
+/// or addresses none at all.
+fn multi_region_access_point_name(path: &str) -> Option<(&str, &str)> {
+    let rest = path.strip_prefix(MULTI_REGION_ACCESS_POINT_PATH)?;
+    let name = rest.split('/').next().unwrap_or_default();
+    let after_name = rest.strip_prefix(name).unwrap_or_default();
+    if !after_name.is_empty()
+        && !MULTI_REGION_ACCESS_POINT_NAME_SUB_RESOURCES
+            .contains(&after_name.trim_start_matches('/'))
+    {
+        return None;
+    }
+    (!name.is_empty()).then_some((name, after_name))
+}
+
+/// The resource path a request addressed, when the identifier its path carries is
+/// in no form this service assigns for the resource that path addresses — so the
+/// path addresses no resource at all ([`crate::state::path_identifiers`]) — and
+/// `None` for every other request.
+///
+/// One reading per identifier space, each over the label the route binds: the id
+/// of an S3 Access Grants location or grant, the token of an asynchronous
+/// Multi-Region Access Point request — a GREEDY label, so everything under its
+/// prefix is the token, and only on the `GET` that polls one, because the
+/// submitting routes under the same prefix name the WORK rather than a token — and
+/// the name a Multi-Region Access Point is addressed by. The access point, bucket,
+/// Storage Lens and tagging spaces read their own labels beside this one.
+///
+/// The escapes are the wire's rather than part of the identifier, so each label is
+/// percent-decoded the way the codec that deserializes it would decode it
+/// ([`::service_common::percent_decode_path_label`]) before it is read — and the
+/// path the refusal names is built from the identifier as read, under the service
+/// root ([`addressed_resource`]), exactly as the tagging surface names the ARN it
+/// could not address ([`unparsable_tagged_resource_path`]).
+fn unparsable_path_identifier(req: &RtRequest, path: &str) -> Option<String> {
+    let decoded = ::service_common::percent_decode_path_label;
+    let named = |prefix: &str, label: &str, after: &str| {
+        format!("{}{}{after}", addressed_resource(prefix), decoded(label))
+    };
+    let labelled = |prefix: &'static str| -> Option<(&str, &str)> {
+        let rest = path.strip_prefix(prefix)?;
+        let label = rest.split('/').next().unwrap_or_default();
+        (!label.is_empty()).then(|| (label, rest.strip_prefix(label).unwrap_or_default()))
+    };
+    if let Some((location_id, after)) = labelled(ACCESS_GRANTS_LOCATION_PATH) {
+        return (!crate::state::path_identifiers::addressable_access_grants_location_id(&decoded(
+            location_id,
+        )))
+        .then(|| named(ACCESS_GRANTS_LOCATION_PATH, location_id, after));
+    }
+    if let Some((grant_id, after)) = labelled(ACCESS_GRANTS_GRANT_PATH) {
+        return (!crate::state::path_identifiers::addressable_access_grant_id(&decoded(grant_id)))
+            .then(|| named(ACCESS_GRANTS_GRANT_PATH, grant_id, after));
+    }
+    if req.method().eq_ignore_ascii_case("GET") {
+        if let Some(token) = path
+            .strip_prefix(ASYNC_REQUEST_PATH)
+            .filter(|token| !token.is_empty())
+        {
+            return (!crate::state::path_identifiers::addressable_async_request_token(&decoded(
+                token,
+            )))
+            .then(|| named(ASYNC_REQUEST_PATH, token, ""));
+        }
+    }
+    let (name, after) = multi_region_access_point_name(path)?;
+    (!crate::state::path_identifiers::addressable_multi_region_access_point_name(&decoded(name)))
+        .then(|| named(MULTI_REGION_ACCESS_POINT_PATH, name, after))
+}
 
 /// The members a request's own ADDRESS is read from, as a refusal names them:
 /// the configuration id its path carries and the account id its header carries
@@ -1280,6 +1381,25 @@ impl ErasedOperation for Dispatch {
                     crate::state::INVALID_URI_CODE,
                     crate::state::INVALID_URI_MESSAGE,
                     &[("URI", addressed_resource(path))],
+                );
+            }
+            // The same stage for every other identifier this service's paths
+            // carry: the id of an S3 Access Grants location or grant, the token
+            // of an asynchronous Multi-Region Access Point request, and the name
+            // a Multi-Region Access Point is addressed by. Each is held to the
+            // form this service ASSIGNS it in
+            // ([`crate::state::path_identifiers`]), because that is what the
+            // path resolves to a resource through — so a label in no such form
+            // is answered here, before an operation is named and so before any
+            // resource is read, created or deleted, naming the resource path the
+            // caller addressed.
+            if let Some(named) = unparsable_path_identifier(req, path) {
+                return error_response(
+                    Envelope::Wrapped,
+                    crate::state::INVALID_URI_STATUS,
+                    crate::state::INVALID_URI_CODE,
+                    crate::state::INVALID_URI_MESSAGE,
+                    &[("URI", &named)],
                 );
             }
             // A sub-resource of a Multi-Region Access Point: the operation that

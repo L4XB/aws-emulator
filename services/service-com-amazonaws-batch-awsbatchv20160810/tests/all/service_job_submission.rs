@@ -971,10 +971,12 @@ async fn a_submitted_service_job_moves_only_with_the_clock_and_never_because_of_
 async fn a_service_job_queue_resolves_its_service_environments_by_name_or_arn() {
     let batch = Batch::new();
     let environment_arn = service_environment(&batch, "se-resolve").await;
+    // A service environment serves ONE job queue, so each form below names its own.
+    let by_arn_arn = service_environment(&batch, "se-resolve-by-arn").await;
 
-    for (case, reference) in [
-        ("by name", "se-resolve".to_string()),
-        ("by ARN", environment_arn.clone()),
+    for (case, reference, expected_arn) in [
+        ("by name", "se-resolve".to_string(), environment_arn.clone()),
+        ("by ARN", by_arn_arn.clone(), by_arn_arn.clone()),
     ] {
         let name = format!("q-{}", case.replace(' ', "-"));
         let queue_arn = sagemaker_queue(&batch, &name, &reference).await;
@@ -983,7 +985,7 @@ async fn a_service_job_queue_resolves_its_service_environments_by_name_or_arn() 
             .await;
         assert_eq!(
             described["jobQueues"][0]["serviceEnvironmentOrder"],
-            json!([{"order": 1, "serviceEnvironment": &environment_arn}]),
+            json!([{"order": 1, "serviceEnvironment": &expected_arn}]),
             "case a queue naming its service environment {case}: the order is stored as the \
              environment's ARN, got {described}"
         );
@@ -1259,7 +1261,10 @@ async fn a_service_job_is_admitted_only_onto_an_enabled_queue() {
 #[tokio::test]
 async fn a_quota_managed_queue_admits_only_a_submit_naming_one_of_its_shares() {
     let batch = Batch::new();
+    // A service environment serves ONE job queue, so each queue below gets its own.
     let environment = service_environment(&batch, "se-shares").await;
+    let fair_environment = service_environment(&batch, "se-shares-fair").await;
+    let plain_environment = service_environment(&batch, "se-shares-plain").await;
 
     let quota_policy = scheduling_policy(
         &batch,
@@ -1276,8 +1281,8 @@ async fn a_quota_managed_queue_admits_only_a_submit_naming_one_of_its_shares() {
     .await;
 
     let quota_queue = queue_with_policy(&batch, "q-quota", &environment, &quota_policy).await;
-    let fair_queue = queue_with_policy(&batch, "q-fair", &environment, &fair_policy).await;
-    let plain_queue = sagemaker_queue(&batch, "q-plain", &environment).await;
+    let fair_queue = queue_with_policy(&batch, "q-fair", &fair_environment, &fair_policy).await;
+    let plain_queue = sagemaker_queue(&batch, "q-plain", &plain_environment).await;
     quota_share(&batch, "qs-here", &quota_queue).await;
     // A share of the OTHER queue: the same name is never reachable from the quota-managed
     // queue, because a share is named under the queue it hangs off.
@@ -1390,7 +1395,10 @@ async fn a_quota_managed_queue_admits_only_a_submit_naming_one_of_its_shares() {
 #[tokio::test]
 async fn the_missing_quota_share_name_refusal_is_one_fixed_sentence() {
     let batch = Batch::new();
+    // A service environment serves ONE job queue, so each of the three below gets its own.
     let environment = service_environment(&batch, "se-fixed-sentence").await;
+    let second_environment = service_environment(&batch, "se-fixed-sentence-b").await;
+    let third_environment = service_environment(&batch, "se-fixed-sentence-c").await;
     // `QuotaSharePolicy$idleResourceAssignmentStrategy`'s only documented value.
     let quota_policy = json!({"quotaSharePolicy": {"idleResourceAssignmentStrategy": "FIFO"}});
     let shared_policy = scheduling_policy(&batch, "sp-shared", quota_policy.clone()).await;
@@ -1400,8 +1408,9 @@ async fn the_missing_quota_share_name_refusal_is_one_fixed_sentence() {
     // the two recorded examples of this refusal differ in, and the sentence may not notice
     // it.
     let first = queue_with_policy(&batch, "q-shared-a", &environment, &shared_policy).await;
-    let second = queue_with_policy(&batch, "q-shared-b", &environment, &shared_policy).await;
-    let third = queue_with_policy(&batch, "q-own-policy", &environment, &own_policy).await;
+    let second =
+        queue_with_policy(&batch, "q-shared-b", &second_environment, &shared_policy).await;
+    let third = queue_with_policy(&batch, "q-own-policy", &third_environment, &own_policy).await;
     quota_share(&batch, "qs-a", &first).await;
     quota_share(&batch, "qs-b", &second).await;
     quota_share(&batch, "qs-c", &third).await;

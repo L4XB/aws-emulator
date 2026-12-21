@@ -7,16 +7,17 @@
 //! `X-Amz-Target: Invoicing.BatchGetInvoiceProfile` and an awsJson1_0 body, through the same
 //! `MultiServiceRouter` the production router uses).
 //!
-//! The rule under test: the account the request is AUTHENTICATED FOR is answered with an
-//! invoice profile whatever this service holds, and any other account is answered while this
+//! The rule under test: an account is answered with an
+//! invoice profile while this
 //! service's state links it into the requester's organization, and only while it does — the
 //! operation is documented for
 //! "the accounts \[that\] must be linked
 //! accounts under the requester
 //! management account organization"
 //! (`smithy_query(query="doc", shape="BatchGetInvoiceProfile")`), which scopes the read to the
-//! requester's own organization, so the requester is inside it and a stored link is the whole
-//! of the decision for every OTHER id — while any
+//! LINKED accounts of that organization rather than to its management account, so a stored
+//! link is the whole of the decision for every id, the one the request is authenticated for
+//! included — while any
 //! account id the
 //! organization does not contain refuses the request WHOLE with the modelled 403
 //! `AccessDeniedException`, whose two variable parts are the account the caller
@@ -441,31 +442,30 @@ async fn the_caller_reads_its_own_profile_where_state_links_it() {
     }
 }
 
-/// RULE, the state half: an account id other than the caller's own is readable exactly when a
+/// RULE, the state half: an account id is readable exactly when a
 /// stored configuration links it into the organization, so a create is what turns the very same
-/// refused batch into an answer and a delete takes that membership with it again — while the
-/// account the caller authenticates as is answered throughout, before the first create and
-/// after the delete.
+/// refused batch into an answer and a delete takes that membership with it again — which holds
+/// for the account the caller authenticates as exactly as for any other id.
 #[tokio::test]
-async fn a_configuration_is_what_admits_an_id_beyond_the_callers_own() {
+async fn a_configuration_is_what_admits_an_id_the_callers_own_included() {
     let router = emulator();
     let own = own_account();
     let subject = outside_accounts()[0].clone();
     let batch = [own.clone(), subject.clone()];
 
-    // No configuration exists yet: the caller's own account is readable all the same, and the
-    // batch is refused naming the other id.
-    assert_reported(
+    // No configuration exists yet: neither id is readable, and a batch naming both is refused
+    // for the first of them in request order.
+    assert_refused(
         &router,
         "the own account before any configuration",
         std::slice::from_ref(&own),
-        std::slice::from_ref(&own),
+        &own,
     )
     .await;
-    assert_refused(&router, "before any configuration", &batch, &subject).await;
+    assert_refused(&router, "before any configuration", &batch, &own).await;
 
-    // A configuration naming the account the caller authenticates as changes nothing about
-    // it: it was readable before and is readable after.
+    // A configuration naming the account the caller authenticates as is what admits it: it
+    // was refused before and is answered after.
     create_unit(
         &router,
         "links-the-own-account",

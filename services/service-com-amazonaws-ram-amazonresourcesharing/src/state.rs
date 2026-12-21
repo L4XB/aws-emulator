@@ -2485,17 +2485,13 @@ pub fn is_shareable_resource_type(value: &str) -> bool {
 /// A read narrowed to a resource type can only be answered for a type this service shares
 /// at all ("For valid values, query the ListResourceTypes operation",
 /// `ListResources$resourceType`), so a value naming no such type is refused rather than
-/// answered with an empty page. Rendered as `InvalidResourceTypeException`, as distinct
-/// from [`resource_type_rejection`], which refuses a type no CUSTOMER managed permission
-/// can be created for with `InvalidParameterException`.
-pub fn shareable_resource_type_rejection(member: &str, value: &str) -> Option<String> {
-    (!is_shareable_resource_type(value)).then(|| {
-        format!(
-            "{member} '{}' is not a resource type that this service can share; \
-             ListResourceTypes reports the resource types it can",
-            truncate(value)
-        )
-    })
+/// answered with an empty page. The refusal is the `InvalidParameterException` of a
+/// parameter that is not valid — the only refusal class every read taking this filter
+/// models, `ListPrincipals` and `ListPermissions` declaring no resource-type error at all
+/// — and RAM words it with one fixed phrase followed by the value the request named.
+pub fn shareable_resource_type_rejection(value: &str) -> Option<String> {
+    (!is_shareable_resource_type(value))
+        .then(|| format!("Invalid resource type: {}", truncate(value)))
 }
 
 /// The resource type RAM reports for the resource `arn`: the display name the catalog

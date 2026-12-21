@@ -19,11 +19,15 @@
 //! "Jobs that can't be found are treated as successfully processed" (`CancelJobs`,
 //! `TerminateJobs`), so a well-formed identifier no job answers to is `successful`: every
 //! accepted case below names nothing, which is what lets these cases isolate the SHAPE
-//! rule from any lookup.
+//! rule from any lookup. One below the shortest length the pattern admits is the entry that
+//! names NOTHING, which is the blank-entry class: that refuses the whole call rather than one
+//! entry of it, and is asserted here as such.
 
 use serde_json::{json, Value};
 
-use crate::job_lifecycle::Batch;
+use service_com_amazonaws_batch_awsbatchv20160810::state;
+
+use crate::job_lifecycle::{error_message, Batch};
 
 /// The routes under test (`smithy_query(query="digest")`: each operation's `http.uri`).
 const BULK_ROUTES: &[&str] = &["/v1/canceljobs", "/v1/terminatejobs"];
@@ -107,7 +111,6 @@ fn cases() -> Vec<Case> {
         admitted("the longest admitted length", name_of_length(MAX_NAME_LEN)),
         refused("one past the longest", name_of_length(MAX_NAME_LEN + 1)),
         refused("far past the longest", name_of_length(MAX_NAME_LEN * 3)),
-        refused("one below the shortest", String::new()),
     ];
     // The array-child form `<parent>:<index>` is governed on the PARENT's name, so a
     // child of a well-formed parent is admitted and a child of a malformed one is not.
@@ -172,6 +175,26 @@ async fn a_bulk_job_route_holds_each_entry_to_the_published_identifier_pattern()
                 "case {label}: expected errors {errors}, got {answered}"
             );
         }
+
+        // One below the shortest length the pattern admits is the EMPTY identifier, which
+        // names nothing at all: the request itself is malformed, so the whole call is refused
+        // naming that entry's position instead of reporting it per entry.
+        let label = format!("{route}: one below the shortest");
+        let (status, answered) = batch
+            .call(
+                route,
+                json!({"jobs": [""], "reason": "probe the pattern"}),
+            )
+            .await;
+        assert_eq!(
+            status, 400,
+            "case {label}: an entry naming nothing refuses the whole call, got {status} \
+             {answered}"
+        );
+        assert!(
+            error_message(&answered).contains(&state::blank_bulk_job_entry_message(0)),
+            "case {label}: expected the blank-entry sentence, got {answered}"
+        );
     }
 }
 
@@ -188,7 +211,7 @@ async fn a_bulk_job_route_partitions_a_list_that_straddles_every_bound() {
         name_of_length(MAX_NAME_LEN),
         name_of_length(MAX_NAME_LEN + 1),
         "probe-job-id".to_string(),
-        String::new(),
+        "probe.job.id".to_string(),
         name_of_length(1),
         "probe job id".to_string(),
     ];

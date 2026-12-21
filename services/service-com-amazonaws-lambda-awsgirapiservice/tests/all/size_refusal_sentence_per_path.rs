@@ -23,9 +23,11 @@
 //! invocation type's payload quota, the entity ceiling of the invocation, an operation's
 //! request ceiling, none at all), the entry point the bytes arrive through (`Invoke`,
 //! `InvokeWithResponseStream`, `AddPermission`), the invocation type (named `Event`, named
-//! `RequestResponse`, named `DryRun`, named not at all), the quota that type is held to (the
-//! asynchronous one, the synchronous one) and the size class around each figure (exactly at,
-//! one byte over, far over). Each refused row asserts the WHOLE sentence, with its size slot
+//! `RequestResponse`, named `DryRun` — whose call runs nothing on the buffered entry point and
+//! so passes no payload quota at any size — named not at all), the quota that type is held to
+//! (the asynchronous one, the synchronous one, none) and the size class around each figure
+//! (exactly at, one byte over, far over). Each refused row asserts the WHOLE sentence, with its
+//! size slot
 //! taken from the bytes the request actually carried, so a wording chosen for the other path —
 //! or one chosen for both paths at once — fails the row it does not belong to, a pair of rows
 //! that differ only in whether the type was named is refused in the same sentence, and a row
@@ -222,11 +224,26 @@ const ROWS: &[Row] = &[
         bytes: ENTITY_CEILING + 65_611,
         passed: Passed::Operation(INVOKE_ACTION, SYNCHRONOUS_CAP),
     },
+    // The dry run hands no body to a runtime on the buffered entry point, so it passes no
+    // payload cap at all and the payload sentence never names it: a body over the synchronous
+    // cap is carried, and only the request's own entity ceiling still refuses it.
     Row {
-        case: "a DryRun invocation, held to the synchronous cap, one byte over it",
+        case: "a DryRun invocation one byte over the synchronous cap",
         call: Call::Invoke(Some("DryRun")),
         bytes: SYNCHRONOUS_CAP + 1,
-        passed: Passed::InvocationType("DryRun", SYNCHRONOUS_CAP),
+        passed: Passed::Nothing,
+    },
+    Row {
+        case: "a DryRun invocation one byte over the asynchronous cap",
+        call: Call::Invoke(Some("DryRun")),
+        bytes: ASYNCHRONOUS_CAP + 1,
+        passed: Passed::Nothing,
+    },
+    Row {
+        case: "a DryRun invocation one byte past the entity ceiling",
+        call: Call::Invoke(Some("DryRun")),
+        bytes: ENTITY_CEILING + 1,
+        passed: Passed::Operation(INVOKE_ACTION, SYNCHRONOUS_CAP),
     },
     Row {
         case: "a response-streaming invocation naming no type, one byte over the cap",

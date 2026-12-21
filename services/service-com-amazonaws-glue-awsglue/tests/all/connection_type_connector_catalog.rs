@@ -296,8 +296,8 @@ const OPTION_ROWS: &[OptionRow] = &[
         connection_type: "SALESFORCE",
         option: "TRANSFER_MODE",
         required: false,
-        admitted: &["BULKV2", "REST_SYNC"],
-        default_value: None,
+        admitted: &["AUTOMATIC", "BULKV2", "REST_SYNC"],
+        default_value: Some("AUTOMATIC"),
     },
     OptionRow {
         case: "a key a document store's own driver takes",
@@ -403,7 +403,18 @@ struct PropertyRow {
     property: &'static str,
     /// Whether a create must carry it.
     required: bool,
+    /// The position the connector's catalog presents it at.
+    order: i64,
+    /// The phase its value is supplied at: the authorization exchange for a property that
+    /// exchange itself consumes, and the create for every other.
+    phase: &'static str,
 }
+
+/// The phase a value the CALLER states on the create is supplied at.
+const CONNECTION_CREATION: &str = "CONNECTION_CREATION";
+
+/// The phase a value the connector's authorization exchange consumes is supplied at.
+const AUTHENTICATION: &str = "AUTHENTICATION";
 
 /// One row per shape of tenant key: a subdomain, an instance address, and the three keys one
 /// product addresses a realm, an organization and a site by.
@@ -413,42 +424,57 @@ const PROPERTY_ROWS: &[PropertyRow] = &[
         connection_type: "SALESFORCEMARKETINGCLOUD",
         property: "SUBDOMAIN",
         required: true,
+        order: 1,
+        phase: CONNECTION_CREATION,
     },
     PropertyRow {
         case: "the address of an instance",
         connection_type: "SERVICENOW",
         property: "INSTANCE_URL",
         required: true,
+        order: 1,
+        phase: CONNECTION_CREATION,
     },
     PropertyRow {
-        case: "the realm of a commerce product",
+        case: "the realm of a commerce product, which addresses its provider's endpoints",
         connection_type: "SALESFORCECOMMERCECLOUD",
         property: "SHORT_CODE",
         required: true,
+        order: 1,
+        phase: AUTHENTICATION,
     },
     PropertyRow {
         case: "the organization of the same product",
         connection_type: "SALESFORCECOMMERCECLOUD",
         property: "ORGANIZATION_ID",
         required: true,
+        order: 2,
+        phase: CONNECTION_CREATION,
     },
     PropertyRow {
         case: "the site of the same product",
         connection_type: "SALESFORCECOMMERCECLOUD",
         property: "SITE_ID",
         required: true,
+        order: 3,
+        phase: CONNECTION_CREATION,
     },
     PropertyRow {
         case: "the business unit of a marketing product",
         connection_type: "SALESFORCEPARDOT",
         property: "PARDOT_BUSINESS_UNIT_ID",
         required: true,
+        order: 1,
+        phase: CONNECTION_CREATION,
     },
     PropertyRow {
-        case: "the environment of a product that runs two",
+        case: "the environment of a product that runs two, which decides its authorization \
+               server",
         connection_type: "SALESFORCE",
         property: "SALESFORCE_ENVIRONMENT",
-        required: false,
+        required: true,
+        order: 2,
+        phase: AUTHENTICATION,
     },
 ];
 
@@ -477,10 +503,16 @@ async fn a_connector_publishes_the_create_properties_its_product_addresses() {
             row.required
         );
         assert_eq!(
+            descriptor.get("Order").and_then(Value::as_i64),
+            Some(row.order),
+            "case {case:?}: a connector's own create property is presented at the position its \
+             catalog lists it at, got {descriptor}"
+        );
+        assert_eq!(
             descriptor.get("Phase").and_then(Value::as_str),
-            Some("CONNECTION_CREATION"),
-            "case {case:?}: a property of the connection's own configuration is stated when the \
-             connection is created, got {descriptor}"
+            Some(row.phase),
+            "case {case:?}: expected the phase {}, got {descriptor}",
+            row.phase
         );
 
         // A key one connector publishes is answered for THAT connector: a relational engine

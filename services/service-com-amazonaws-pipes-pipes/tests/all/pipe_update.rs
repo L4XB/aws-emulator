@@ -67,7 +67,7 @@ struct Case {
 /// RULE: `UpdatePipe` applies to the stored pipe exactly the members the request carries
 /// and leaves every member it omits unchanged; a parameters object it names is written
 /// WHOLE, so a field that object omits returns to its system default while the create-only
-/// members no request can restate are kept.
+/// members no request can restate, and the `BatchSize` the source is polled with, are kept.
 ///
 /// The rows differ along what that rule generalises over: which members the request
 /// carries, their value (text, unicode text, the empty string, an ARN, numbers, nested
@@ -870,7 +870,9 @@ struct Merge {
 /// of that member in full — "EventBridge updates the fields in these objects atomically as
 /// one and overrides existing values … if you don't specify an optional field in one of
 /// these Parameters objects, EventBridge sets that field to its system-default value during
-/// the update" (the operation's own documentation) — while the members of
+/// the update" (the operation's own documentation) — with ONE exception: the `BatchSize` the
+/// pipe polls its source with stays in force until a request states another, so an object
+/// that does not restate it keeps the size the pipe was configured with. The members of
 /// `SourceParameters` the request does not name at all, and the create-only members
 /// `UpdatePipeSourceParameters` cannot express, are left exactly as the pipe holds them.
 ///
@@ -896,13 +898,15 @@ async fn update_pipe_replaces_the_source_parameters_object_it_names() {
             reported: json!({"SqsQueueParameters": {"BatchSize": 4}}),
         },
         Merge {
-            case: "queue-batch-size-dropped",
+            case: "queue-batch-size-not-restated",
             source: SOURCE_SQS,
             created: json!({"SqsQueueParameters": {"BatchSize": 4}}),
             sent: json!({"SqsQueueParameters": {"MaximumBatchingWindowInSeconds": 30}}),
-            // `BatchSize` is gone from the stored object, so the read reports the one the
-            // pipe polls the queue with instead.
-            reported: json!({"SqsQueueParameters": {"MaximumBatchingWindowInSeconds": 30}}),
+            // The batch size the create put in force is not a field of the object this
+            // request restates: it stays until a request states another.
+            reported: json!({
+                "SqsQueueParameters": {"BatchSize": 4, "MaximumBatchingWindowInSeconds": 30},
+            }),
         },
         Merge {
             case: "queue-parameters-not-mentioned-at-all",
@@ -944,12 +948,13 @@ async fn update_pipe_replaces_the_source_parameters_object_it_names() {
                 },
             }),
             sent: json!({"KinesisStreamParameters": {"MaximumBatchingWindowInSeconds": 7}}),
-            // Only `StartingPosition` survives: the update shape cannot express it, so no
-            // request can restate it. Everything else the object named is back at its
-            // default.
+            // `StartingPosition` survives because the update shape cannot express it, so no
+            // request can restate it, and the batch size because it stays in force until one
+            // does. Everything else the object named is back at its default.
             reported: json!({
                 "KinesisStreamParameters": {
                     "StartingPosition": "LATEST",
+                    "BatchSize": 5,
                     "MaximumBatchingWindowInSeconds": 7,
                 },
             }),
@@ -973,7 +978,7 @@ async fn update_pipe_replaces_the_source_parameters_object_it_names() {
             }),
         },
         Merge {
-            case: "broker-credentials-restated-queue-kept-batch-dropped",
+            case: "broker-credentials-restated-queue-and-batch-kept",
             source: SOURCE_RABBIT_MQ,
             created: json!({
                 "RabbitMQBrokerParameters": {
@@ -997,8 +1002,8 @@ async fn update_pipe_replaces_the_source_parameters_object_it_names() {
                     "MaximumBatchingWindowInSeconds": 9,
                 },
             }),
-            // The queue and the virtual host are create-only, so they are kept; the batch
-            // size the update shape CAN express and this request left out is gone.
+            // The queue and the virtual host are create-only, so they are kept, and so is
+            // the batch size in force.
             reported: json!({
                 "RabbitMQBrokerParameters": {
                     "Credentials": {
@@ -1007,6 +1012,7 @@ async fn update_pipe_replaces_the_source_parameters_object_it_names() {
                     },
                     "QueueName": "orders",
                     "VirtualHost": "prod",
+                    "BatchSize": 3,
                     "MaximumBatchingWindowInSeconds": 9,
                 },
             }),
@@ -1029,13 +1035,15 @@ async fn update_pipe_replaces_the_source_parameters_object_it_names() {
             }),
             sent: json!({"SelfManagedKafkaParameters": {"MaximumBatchingWindowInSeconds": 12}}),
             // The topic, the starting position, the extra bootstrap servers and the consumer
-            // group are create-only; the credentials this object omits are not, so they go.
+            // group are create-only, and the batch size stays in force; the credentials this
+            // object omits are neither, so they go.
             reported: json!({
                 "SelfManagedKafkaParameters": {
                     "TopicName": "orders",
                     "StartingPosition": "LATEST",
                     "AdditionalBootstrapServers": ["b-2.broker.example.com:9092"],
                     "ConsumerGroupID": "group-1",
+                    "BatchSize": 3,
                     "MaximumBatchingWindowInSeconds": 12,
                 },
             }),
@@ -1292,6 +1300,147 @@ async fn an_s3_log_destination_reports_the_format_its_records_are_written_in() {
             json!("json"),
             "case {case:?}: an update that names no OutputFormat must store the format in \
              force, got {reported}"
+        );
+    }
+}
+
+/// One row of the batch-size-in-force table: the source the pipe reads, the parameters it is
+/// created with, the parameters each successive update carries, and the `BatchSize` the read
+/// after the last of them must report.
+struct InForce {
+    case: &'static str,
+    source: &'static str,
+    /// The `SourceParameters` the pipe is CREATED with.
+    created: Value,
+    /// The `SourceParameters` of each update, applied in order.
+    updates: Vec<Value>,
+    /// The `BatchSize` `DescribePipe` must report under the row's source parameters member,
+    /// and the member it is reported under.
+    member: &'static str,
+    batch_size: i64,
+}
+
+/// RULE: the `BatchSize` a pipe polls its source with is the one most recently STATED for it
+/// — an update whose parameters object does not restate it leaves it in force, however many
+/// such updates follow, and only a request that states another moves it; a pipe no request
+/// ever stated one for is polled under, and reports, the service's default.
+///
+/// The rows differ along what the rule generalises over: the source type (a queue, a stream
+/// whose parameters carry members no update can restate), whether a size was ever configured,
+/// how many updates that do not restate it follow (one, two), whether the update's object
+/// carries another member at all, and whether a later update states a new size (including one
+/// at the member's published minimum).
+///
+/// SOURCE of the bounds: `PipeSourceSqsQueueParameters$BatchSize` targets `LimitMax10000`,
+/// `@range(min: 1, max: 10000)`, in `smithy-model/com-amazonaws-pipes-pipes.json`.
+#[tokio::test]
+async fn the_batch_size_in_force_survives_an_update_that_does_not_restate_it() {
+    // The `BatchSize` a source polls with when no request ever stated one.
+    let default_batch_size = service_com_amazonaws_pipes_pipes::state::DEFAULT_BATCH_SIZE as i64;
+
+    let cases = vec![
+        InForce {
+            case: "queue-window-only-keeps-the-created-size",
+            source: SOURCE_SQS,
+            created: json!({"SqsQueueParameters": {"BatchSize": 4}}),
+            updates: vec![json!({"SqsQueueParameters": {"MaximumBatchingWindowInSeconds": 7}})],
+            member: "SqsQueueParameters",
+            batch_size: 4,
+        },
+        InForce {
+            case: "queue-two-updates-that-never-restate-the-size",
+            source: SOURCE_SQS,
+            created: json!({"SqsQueueParameters": {"BatchSize": 6}}),
+            updates: vec![
+                json!({"SqsQueueParameters": {"MaximumBatchingWindowInSeconds": 2}}),
+                json!({"SqsQueueParameters": {}}),
+            ],
+            member: "SqsQueueParameters",
+            batch_size: 6,
+        },
+        InForce {
+            case: "queue-a-later-update-states-the-published-minimum",
+            source: SOURCE_SQS,
+            created: json!({"SqsQueueParameters": {"BatchSize": 6}}),
+            updates: vec![
+                json!({"SqsQueueParameters": {"MaximumBatchingWindowInSeconds": 2}}),
+                json!({"SqsQueueParameters": {"BatchSize": 1}}),
+            ],
+            member: "SqsQueueParameters",
+            batch_size: 1,
+        },
+        InForce {
+            case: "queue-no-size-ever-stated-reports-the-default",
+            source: SOURCE_SQS,
+            created: json!({"SqsQueueParameters": {"MaximumBatchingWindowInSeconds": 3}}),
+            updates: vec![json!({"SqsQueueParameters": {"MaximumBatchingWindowInSeconds": 7}})],
+            member: "SqsQueueParameters",
+            batch_size: default_batch_size,
+        },
+        InForce {
+            case: "stream-parallelization-factor-only-keeps-the-created-size",
+            source: SOURCE_KINESIS,
+            created: json!({
+                "KinesisStreamParameters": {"StartingPosition": "TRIM_HORIZON", "BatchSize": 1},
+            }),
+            updates: vec![json!({"KinesisStreamParameters": {"ParallelizationFactor": 2}})],
+            member: "KinesisStreamParameters",
+            batch_size: 1,
+        },
+        InForce {
+            case: "stream-a-later-update-states-another-size",
+            source: SOURCE_KINESIS,
+            created: json!({
+                "KinesisStreamParameters": {"StartingPosition": "TRIM_HORIZON", "BatchSize": 1},
+            }),
+            updates: vec![
+                json!({"KinesisStreamParameters": {"ParallelizationFactor": 2}}),
+                json!({"KinesisStreamParameters": {"BatchSize": 25}}),
+            ],
+            member: "KinesisStreamParameters",
+            batch_size: 25,
+        },
+    ];
+
+    for case in cases {
+        let router = router();
+        let name = case.case;
+        let mut body = create_body(
+            case.source,
+            TARGET_A,
+            json!({"SourceParameters": case.created.clone()}),
+        );
+        // STOPPED, because this table is about the configuration the writes leave behind and
+        // not about what a running pipe does with it.
+        body["DesiredState"] = json!("STOPPED");
+        let created = create(&router, name, body).await;
+        assert_eq!(
+            created.status, 200,
+            "case {name:?}: CreatePipe must succeed, got {created:?}"
+        );
+        resting(&router, name).await;
+
+        for (index, sent) in case.updates.iter().enumerate() {
+            let updated = update(
+                &router,
+                name,
+                json!({"RoleArn": ROLE_A, "SourceParameters": sent}),
+            )
+            .await;
+            assert_eq!(
+                updated.status, 200,
+                "case {name:?}: update {index} must succeed, got {updated:?}"
+            );
+            resting(&router, name).await;
+        }
+
+        let described = resting(&router, name).await;
+        let reported = described.member("SourceParameters")[case.member].clone();
+        assert_eq!(
+            reported["BatchSize"],
+            json!(case.batch_size),
+            "case {name:?}: expected the BatchSize in force to be {}, got {reported}",
+            case.batch_size
         );
     }
 }

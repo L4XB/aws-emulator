@@ -254,9 +254,8 @@ async fn every_published_rule_type_is_reported_with_its_variant_and_value() {
 }
 
 /// "An optional filter that restricts the response to a single
-/// `FirewallRuleType` variant": each supported value selects that variant's
-/// definitions and nothing else, the four together are the whole catalog, and a
-/// value outside the supported ones is refused.
+/// `FirewallRuleType` variant": each published value selects that variant's
+/// definitions and nothing else, and the four together are the whole catalog.
 #[tokio::test]
 async fn a_rule_type_filter_selects_one_variant() {
     let router = emulator();
@@ -324,25 +323,125 @@ async fn a_rule_type_filter_selects_one_variant() {
         variant_values(&partner),
         "the catalog must lead with the partner family, got {whole:?}"
     );
+}
 
-    // The variant names are a closed vocabulary, so a filter outside it selects
-    // nothing the service knows of and is refused rather than answered with an
-    // empty page.
-    for (case, rule_type) in [
-        ("the variant the listing does not return", "AutoAllowlist"),
-        ("a variant name in another case", "firewalladvancedcontentcategory"),
-        ("a variant name no model declares", "ContentCategory"),
-        ("the empty filter", ""),
-    ] {
-        let (status, parsed) = call(
-            &router,
-            "ListFirewallRuleTypes",
-            json!({ "RuleType": rule_type }),
+/// The `RuleType` filter is a plain string bounded only by its shape's `@length`
+/// 0..128 and NOT an enum
+/// (`smithy_query(query="shape",shape="RuleTypeName")`), so the only thing the
+/// service refuses it for is a value past that bound: a well-formed value naming
+/// no variant the catalog publishes selects nothing and is reported as an empty
+/// page, which is how a caller probes whether a rule-type family is offered.
+///
+/// The rows span what the rule generalises over — a variant the listing never
+/// returns, a published name in another case, a name no model declares, the
+/// empty filter the shape's `@length` minimum of 0 admits, and a value exactly
+/// at the 128-character maximum — and then the one character past that maximum,
+/// which is refused with the standard constraint clause.
+#[tokio::test]
+async fn a_well_formed_filter_naming_no_variant_reports_an_empty_page() {
+    let router = emulator();
+
+    // The published maximum of `RuleTypeName` and the bounds around it: a value
+    // AT the maximum is served, one past it is refused.
+    const RULE_TYPE_NAME_MAX: usize = 128;
+    let padded = |length: usize| {
+        format!(
+            "{FIREWALL_RULE_TYPE_CONTENT_CATEGORY}{}",
+            "z".repeat(length.saturating_sub(FIREWALL_RULE_TYPE_CONTENT_CATEGORY.len()))
         )
-        .await;
+    };
+    let at_the_bound = padded(RULE_TYPE_NAME_MAX);
+    let past_the_bound = padded(RULE_TYPE_NAME_MAX + 1);
+    assert_eq!(
+        (at_the_bound.chars().count(), past_the_bound.chars().count()),
+        (RULE_TYPE_NAME_MAX, RULE_TYPE_NAME_MAX + 1),
+        "the two rows must sit at and one character past the declared maximum, got {} and {}",
+        at_the_bound.chars().count(),
+        past_the_bound.chars().count()
+    );
+
+    for (case, rule_type, request) in [
+        (
+            "the variant the listing does not return",
+            "AutoAllowlist".to_string(),
+            json!({ "RuleType": "AutoAllowlist", "MaxResults": 100 }),
+        ),
+        (
+            "a published variant name in another case",
+            "firewalladvancedcontentcategory".to_string(),
+            json!({ "RuleType": "firewalladvancedcontentcategory" }),
+        ),
+        (
+            "a variant name no model declares",
+            "ContentCategory".to_string(),
+            json!({ "RuleType": "ContentCategory" }),
+        ),
+        (
+            "the empty filter the length minimum admits",
+            String::new(),
+            json!({ "RuleType": "" }),
+        ),
+        (
+            "a value exactly at the length maximum",
+            at_the_bound.clone(),
+            json!({ "RuleType": at_the_bound, "MaxResults": 100 }),
+        ),
+    ] {
+        let (definitions, next_token) = list_rule_types(&router, request).await;
+        assert!(
+            definitions.is_empty() && next_token.is_none(),
+            "case {case:?}: a filter of {} characters naming no published variant must report an \
+             empty page, got {definitions:?} and {next_token:?}",
+            rule_type.chars().count()
+        );
+    }
+
+    // Past the bound the framework's constraint walk refuses the request with
+    // the one clause for that violation, which quotes the value the request
+    // carried and the maximum the model declares.
+    let (status, parsed) = call(
+        &router,
+        "ListFirewallRuleTypes",
+        json!({ "RuleType": past_the_bound }),
+    )
+    .await;
+    assert_eq!(
+        status, 400,
+        "case \"one character past the length maximum\": the value must be refused, got {status}: \
+         {parsed}"
+    );
+    assert!(
+        error_type(&parsed).contains("ValidationException"),
+        "case \"one character past the length maximum\": expected ValidationException, got {parsed}"
+    );
+    let stated = string_member(&parsed, "Message") + &string_member(&parsed, "message");
+    assert_eq!(
+        stated,
+        format!(
+            "1 validation error detected: Value '{past_the_bound}' at 'ruleType' failed to satisfy \
+             constraint: Member must have length less than or equal to {RULE_TYPE_NAME_MAX}"
+        ),
+        "case \"one character past the length maximum\": the clause must quote the submitted value \
+         and the declared maximum, got {stated:?}"
+    );
+
+    // The page size is bounded by its own range of 1..100
+    // (`smithy_query(query="operation",operation="ListFirewallRuleTypes")`), so
+    // a page size past that maximum is refused whatever the filter is.
+    for (case, request) in [
+        (
+            "a page size past its maximum",
+            json!({ "RuleType": "AutoAllowlist", "MaxResults": 101 }),
+        ),
+        (
+            "a page size below its minimum",
+            json!({ "RuleType": FIREWALL_RULE_TYPE_CONTENT_CATEGORY, "MaxResults": 0 }),
+        ),
+    ] {
+        let (status, parsed) = call(&router, "ListFirewallRuleTypes", request).await;
         assert_eq!(
             status, 400,
-            "case {case:?}: an unsupported RuleType must be refused, got {status}: {parsed}"
+            "case {case:?}: a page size outside its range must be refused, got {status}: {parsed}"
         );
         assert!(
             error_type(&parsed).contains("ValidationException"),

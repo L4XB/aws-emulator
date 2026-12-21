@@ -215,27 +215,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
-        // And what that bucket LETS this service do with it: the report is deposited by
-        // Amazon Web Services Private CA itself, as its own service principal, so what admits
-        // the deposit is a statement of the bucket's OWN policy granting that principal the
-        // write — judged for the authority the report is about, which is what a grant scoped
-        // by `aws:SourceArn` to one certificate authority admits. A bucket that admits
-        // nothing takes no report, so the claim is withdrawn and nothing is written, minted
-        // or recorded.
-        if crate::state::audit_report_bucket_withholds(
-            ctx,
-            &region,
-            &deposit,
-            &arn,
-            &parsed.account,
-        )
-        .await
-        {
-            self.withdraw_claim(&arn, &report_id, now);
-            return Err(CreateCertificateAuthorityAuditReportError::validation(
-                crate::state::BUCKET_PERMISSION_ERROR_MESSAGE,
-            ));
-        }
+        // What the bucket LETS this service do with it is not read here: the create call starts
+        // a report, and "you must create a bucket policy that grants Amazon Web Services
+        // Private CA permission to access and write to it" is a precondition of the DEPOSIT,
+        // not of the request — the only bucket facts this call answers for are the ones its own
+        // modelled errors name, a bucket the account does not hold ([`crate::state::
+        // bucket_absent`]) and a write object storage would not take (below).
 
         // The other half of what the destination has to let this service do: a bucket that
         // SEALS what is written into it with a customer managed KMS key takes the report only

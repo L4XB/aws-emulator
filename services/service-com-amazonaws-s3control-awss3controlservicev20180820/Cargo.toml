@@ -90,6 +90,11 @@ automod = { workspace = true }
 # role suite, and the roles that suite names are created through IAM's own
 # operations, over this client.
 aws-sdk-iam = { version = "1", default-features = false }
+# KMS is mounted beside Amazon S3 and S3 Control on one engine in the suite that
+# pins what a batch job's `S3UpdateObjectEncryption` action does: the key an
+# object is re-encrypted onto is KMS's own record, created there through
+# `CreateKey`, and Amazon S3 resolves the job's target key against it.
+service-com-amazonaws-kms-trentservice = { workspace = true }
 
 [lints]
 workspace = true

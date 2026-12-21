@@ -5,12 +5,12 @@
 //!
 //! RULE under test: the optional `Item` member of an `ItemResponse` holds the map that slot's
 //! read projected to, and which reads leave it out is each OPERATION's own rule: a
-//! `TransactGetItems` get leaves it out wherever its read came to no name-value pair — so its
-//! sparse hit carries none of it, exactly as its absent key does — while a statement of a PartiQL
+//! `TransactGetItems` get CARRIES it whatever its read came to — the map with nothing in it for its
+//! sparse hit, exactly as for its absent key — while a statement of a PartiQL
 //! read transaction carries it wherever its key MATCHED a row, holding the map with nothing in it
 //! for the sparse hit, and leaves it out only where no row matched. A client
-//! indexing `Responses` reads that member as the signal for whether its read projected anything,
-//! and the MAP it carries as what the projection came to. The single-item reader states the same
+//! indexing `Responses` reads the MAP each slot carries as what that slot's projection came to.
+//! The single-item reader states the same
 //! pairs — `GetItem` is the reference here, and the PartiQL statement's member follows the ITEM it
 //! found exactly as that reader's does.
 //!
@@ -149,16 +149,13 @@ async fn selected(router: &MultiServiceRouter, keys: &[String]) -> Value {
 }
 
 /// What each slot of a `TransactGetItems` answer must carry, over the members the single-item
-/// reader reported: that same map wherever it holds at least one pair — so the sparse hit's map
-/// with nothing in it becomes no member at all — and no member wherever that reader reported none.
+/// reader reported: that same map, and the map with nothing in it wherever that reader reported
+/// no member at all — so the slot of a key that held nothing is the empty map rather than the
+/// object with no member in it.
 fn in_envelope(reported: &[Option<Value>]) -> Vec<Option<Value>> {
     reported
         .iter()
-        .map(|member| {
-            member
-                .clone()
-                .filter(|map| map.as_object().is_none_or(|pairs| !pairs.is_empty()))
-        })
+        .map(|member| Some(member.clone().unwrap_or_else(|| json!({}))))
         .collect()
 }
 

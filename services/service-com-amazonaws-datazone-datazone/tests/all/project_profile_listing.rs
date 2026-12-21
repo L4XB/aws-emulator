@@ -236,8 +236,8 @@ async fn list_all(dz: &Emulator, domain: &str, query: &str) -> crate::harness::A
 #[tokio::test]
 async fn the_listing_reports_the_profiles_the_domain_holds_as_the_modelled_summary() {
     let dz = Emulator::new();
-    let domain = dz.available_domain("profile-listing-domain").await;
-    let elsewhere = dz.available_domain("profile-listing-elsewhere").await;
+    let domain = dz.available_v2_domain("profile-listing-domain").await;
+    let elsewhere = dz.available_v2_domain("profile-listing-elsewhere").await;
 
     // A domain that holds no project profile reports an empty listing, not a refusal.
     assert_eq!(
@@ -372,7 +372,7 @@ async fn the_listing_reports_the_profiles_the_domain_holds_as_the_modelled_summa
 #[tokio::test]
 async fn a_page_walk_visits_every_profile_exactly_once_in_the_requested_order() {
     let dz = Emulator::new();
-    let domain = dz.available_domain("paged-profiles-domain").await;
+    let domain = dz.available_v2_domain("paged-profiles-domain").await;
     let stored = create_profiles(&dz, &domain).await;
 
     let by_name = in_name_order(stored.clone());
@@ -430,7 +430,7 @@ async fn a_page_walk_visits_every_profile_exactly_once_in_the_requested_order() 
 #[tokio::test]
 async fn the_name_filter_selects_the_profiles_stored_under_exactly_that_name() {
     let dz = Emulator::new();
-    let domain = dz.available_domain("profile-name-filter-domain").await;
+    let domain = dz.available_v2_domain("profile-name-filter-domain").await;
     let stored = create_profiles(&dz, &domain).await;
 
     // Each distinct stored name: the filter answers every profile stored under it, which
@@ -485,7 +485,7 @@ async fn the_name_filter_selects_the_profiles_stored_under_exactly_that_name() {
 #[tokio::test]
 async fn an_unserved_domain_or_a_token_this_service_never_issued_is_refused() {
     let (dz, engine) = Emulator::with_engine();
-    let domain = dz.available_domain("profile-listing-refusals").await;
+    let domain = dz.available_v2_domain("profile-listing-refusals").await;
     create_profiles(&dz, &domain).await;
 
     // A permission is held ON a domain, so a caller holds none on an identifier this

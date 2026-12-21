@@ -520,6 +520,20 @@ pub fn placement_conflict_failure(member: &str) -> crate::ops::types::Validation
     )
 }
 
+/// Whether `host` names BOTH placement mechanisms — the pair
+/// [`placement_conflict_failure`] refuses.
+///
+/// The PREDICATE stated once beside the refusal it feeds, so every operation that
+/// accepts a `HostInfoForCreate` reads "both mechanisms named" the same way and a change
+/// to that reading reaches all of them. A host names a mechanism when the member that
+/// names it is PRESENT, and the members that name one are exactly `placementGroupId`
+/// ("The unique ID of the placement group where the host is placed") and
+/// `dedicatedHostId` ("The unique ID of the Amazon EC2 Dedicated Host")
+/// (`smithy_query(query="shape", shape="HostInfoForCreate")`).
+pub fn names_both_placement_mechanisms(host: &crate::ops::types::HostInfoForCreate) -> bool {
+    host.placement_group_id.is_some() && host.dedicated_host_id.is_some()
+}
+
 /// The tag-key namespace that belongs to Amazon Web Services itself: a key beginning
 /// with this prefix marks a tag the platform applies, so a caller can neither create
 /// one nor delete one.

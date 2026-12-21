@@ -19,7 +19,10 @@ use super::*;
 /// Lambda proxy integrations are 1.0 and 2.0. For all other integrations, 1.0 is the
 /// only supported value." A Lambda proxy integration is the `AWS_PROXY` type invoking a
 /// function, so an `AWS_PROXY` integration that names an AWS service action through an
-/// `IntegrationSubtype` instead is one of the "all other integrations".
+/// `IntegrationSubtype` instead is one of the "all other integrations". The two versions are
+/// the two shapes of the HTTP api's integration EVENT ("Required for HTTP APIs", the member's
+/// own clause), so on an api of any other protocol the later one names no payload format at
+/// all and `1.0` is the whole of what such an api's integration may carry.
 ///
 /// The refusal is worded for what the request got wrong. An integration naming an
 /// `IntegrationSubtype` names the OPERATION to invoke, and no such operation has any
@@ -34,6 +37,7 @@ use super::*;
 /// that configured a real version on the wrong type and one that sent a version that does
 /// not exist.
 pub fn validate_payload_format_version(
+    protocol_type: &str,
     integration_type: &str,
     integration_subtype: Option<&str>,
     payload_format_version: Option<&str>,
@@ -41,6 +45,15 @@ pub fn validate_payload_format_version(
     let Some(version) = payload_format_version else {
         return Ok(());
     };
+    // The LATER payload format is a format of the HTTP api event only: "Required for HTTP
+    // APIs" (`Integration$PayloadFormatVersion`) is the member's own clause, and the two
+    // versions it documents are the two shapes of that event. An api of any other protocol
+    // delivers the event ITS protocol defines, so `2.0` names no payload format such an api
+    // has at all — not a format its integration type cannot carry — and it is refused as the
+    // unknown value it is there ([`unsupported_payload_format_version`]).
+    if protocol_type != HTTP_PROTOCOL_TYPE && version != ONLY_PAYLOAD_FORMAT_VERSION {
+        return Err(unsupported_payload_format_version(version));
+    }
     let supported = if is_lambda_proxy_integration(integration_type, integration_subtype) {
         LAMBDA_PROXY_PAYLOAD_FORMAT_VERSIONS
     } else {
@@ -199,6 +212,10 @@ pub fn validate_integration_type_for_protocol(
 /// against the record the api would carry.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct IntegrationConfiguration<'a> {
+    /// The `ProtocolType` of the api the integration belongs to, one of
+    /// `PROTOCOL_TYPE_VALUES`: the members an integration may carry at all are its api's
+    /// protocol's, and so are the values of some of them.
+    pub protocol_type: &'a str,
     /// One of `INTEGRATION_TYPE_VALUES`.
     pub integration_type: &'a str,
     pub integration_subtype: Option<&'a str>,
@@ -238,6 +255,7 @@ pub struct IntegrationConfiguration<'a> {
 ///   [`validate_selection_expression`]).
 pub fn validate_integration(configured: &IntegrationConfiguration<'_>) -> Result<(), String> {
     let IntegrationConfiguration {
+        protocol_type,
         integration_type,
         integration_subtype,
         integration_uri,
@@ -273,6 +291,7 @@ pub fn validate_integration(configured: &IntegrationConfiguration<'_>) -> Result
         return Err(missing_integration_method_message(integration_type));
     }
     validate_payload_format_version(
+        protocol_type,
         integration_type,
         integration_subtype,
         payload_format_version,
@@ -323,7 +342,9 @@ mod tests {
     /// (`tests/all/payload_format_version_refusal_names_the_type.rs` drives the (type, version)
     /// matrix over HTTP): what an integration naming an AWS service action earns, what a request
     /// stating no version earns, and the ONE pair that tells the two apart — the same type and
-    /// the same version, with and without a subtype.
+    /// the same version, with and without a subtype. Every row is an integration of an HTTP api,
+    /// the protocol whose event the two versions shape; what an api of another protocol admits
+    /// is [`the_later_payload_format_is_an_http_api_event_shape`]'s rule.
     fn rows() -> Vec<Row> {
         vec![
             Row {
@@ -376,6 +397,7 @@ mod tests {
         for row in rows() {
             let case = row.case;
             let validated = validate_payload_format_version(
+                HTTP_PROTOCOL_TYPE,
                 row.integration_type,
                 row.integration_subtype,
                 row.version,
@@ -404,13 +426,64 @@ mod tests {
             let expected = format!("Unsupported PayloadFormatVersion: {version}");
             for integration_type in wire::INTEGRATION_TYPE_VALUES {
                 let case = format!("a {integration_type} integration asking for {version:?}");
-                let refusal =
-                    validate_payload_format_version(integration_type, None, Some(version))
-                        .expect_err("expected the value to be refused");
+                let refusal = validate_payload_format_version(
+                    HTTP_PROTOCOL_TYPE,
+                    integration_type,
+                    None,
+                    Some(version),
+                )
+                .expect_err("expected the value to be refused");
                 assert_eq!(
                     refusal, expected,
                     "case {case:?}: expected the unknown-value sentence, got {refusal:?}"
                 );
+            }
+        }
+    }
+
+    /// RULE: the two payload formats shape the HTTP api's integration event, so an api of any
+    /// other protocol has no `2.0` event to deliver and refuses that value as the unknown one
+    /// it is there, while `1.0` — the format every integration supports — is stored.
+    ///
+    /// The rows span the protocols the model declares and the integration types an api of each
+    /// may be associated with, so the rule is asserted over the whole matrix rather than over
+    /// the recorded Lambda proxy alone.
+    #[test]
+    fn the_later_payload_format_is_an_http_api_event_shape() {
+        for protocol_type in wire::PROTOCOL_TYPE_VALUES {
+            for integration_type in wire::INTEGRATION_TYPE_VALUES {
+                if validate_integration_type_for_protocol(protocol_type, integration_type).is_err()
+                {
+                    continue;
+                }
+                for version in [ONLY_PAYLOAD_FORMAT_VERSION, LAMBDA_PROXY_PAYLOAD_FORMAT_VERSION] {
+                    let case = format!(
+                        "a {protocol_type} api's {integration_type} integration asking for \
+                         {version:?}"
+                    );
+                    let validated = validate_payload_format_version(
+                        protocol_type,
+                        integration_type,
+                        None,
+                        Some(version),
+                    );
+                    let expected = if version == ONLY_PAYLOAD_FORMAT_VERSION {
+                        Ok(())
+                    } else if *protocol_type != HTTP_PROTOCOL_TYPE {
+                        Err(unsupported_payload_format_version(version))
+                    } else if is_lambda_proxy_integration(integration_type, None) {
+                        Ok(())
+                    } else {
+                        Err(unsupported_payload_format_version_for_type(
+                            version,
+                            integration_type,
+                        ))
+                    };
+                    assert_eq!(
+                        validated, expected,
+                        "case {case:?}: expected {expected:?}, got {validated:?}"
+                    );
+                }
             }
         }
     }

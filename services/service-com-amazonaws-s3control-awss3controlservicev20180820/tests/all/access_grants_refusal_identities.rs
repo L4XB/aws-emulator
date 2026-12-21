@@ -13,10 +13,10 @@
 //! missing-resource refusal.
 //!
 //! Every table below varies what the rule generalises over: the id the request
-//! names (both modelled length bounds, hyphenated, mixed case, the documented
-//! default location id, the id of a resource that really was there), which
-//! operation addresses it, the account and the Region that own the instance, and
-//! how many locations and grants the instance still holds.
+//! names (an assigned form no create handed out, the documented default location
+//! id, the id of a resource that really was there), which operation addresses it,
+//! the account and the Region that own the instance, and how many locations and
+//! grants the instance still holds.
 //!
 //! Every assertion goes through the same front door a client uses: a buffered
 //! `http::Request` dispatched by the multi-service router. The router, the
@@ -34,6 +34,7 @@ use crate::access_point_lifecycle::{
     assert_foreign_account_refused, call_in_region, xml_escape, Emulator, Reply, ACCOUNT,
     NO_CONTENT, OTHER_ACCOUNT, REGION, XMLNS,
 };
+use crate::path_identifier_parsing::{UNASSIGNED_GRANT_ID, UNASSIGNED_LOCATION_ID};
 
 use service_com_amazonaws_s3control_awss3controlservicev20180820::state::{
     ACCESS_GRANTS_LOCATION_DEFAULT_ID, DEFAULT_LOCATION_SCOPE, PERMISSION_READ, PERMISSION_WRITE,
@@ -231,22 +232,23 @@ fn assert_refused(case: &str, call: &str, reply: &Reply, expected: &Expected<'_>
 
 /// The ids every missing-resource refusal below is asked about.
 ///
-/// Each row is a value the modelled id admits — `AccessGrantId` and
-/// `AccessGrantsLocationId` are both `len 1..64`, pattern `^[a-zA-Z0-9\-]+$`
-/// (`smithy_query(query="operation", operation="GetAccessGrant")` and
-/// `…operation="GetAccessGrantsLocation"`) — and differs from the others in
-/// something the rule generalises over: its length, at both modelled bounds,
-/// whether it carries hyphens, its case, and whether it is an id this service
-/// hands out at all.
+/// Each row is a value a request PATH can carry as an id of that resource — the
+/// form S3 Access Grants ASSIGNS one in, which is what the path resolves to a
+/// resource through ([`crate::path_identifier_parsing::UNASSIGNED_LOCATION_ID`])
+/// — and differs from the others in something the rule generalises over: whether
+/// the id was ever handed out, which resource it would name, and (for a location)
+/// the documented id the default location carries. A value OUTSIDE the assigned
+/// form names no resource at all rather than a resource that is missing, and is
+/// the sibling suite's row.
 fn unknown_ids() -> Vec<(&'static str, String)> {
     vec![
-        ("the shortest id the model admits", "a".to_string()),
-        ("the longest id the model admits", "z".repeat(64)),
-        ("a hyphenated id", "no-such-resource-0001".to_string()),
-        ("a mixed-case id", "NoSuchResource".to_string()),
         (
-            "the documented default location id, with no default location",
-            ACCESS_GRANTS_LOCATION_DEFAULT_ID.to_string(),
+            "an assigned form no create handed out",
+            UNASSIGNED_LOCATION_ID.to_string(),
+        ),
+        (
+            "another assigned form no create handed out",
+            UNASSIGNED_GRANT_ID.to_string(),
         ),
     ]
 }
@@ -355,6 +357,13 @@ async fn every_location_refusal_names_the_location_id_the_request_asked_about() 
     cases.push((
         "a registered id read in another Region's instance",
         released_id,
+    ));
+    // The id the documentation names for the default location, with no default
+    // location registered: a path carries it, and the instance holds no
+    // registration at it.
+    cases.push((
+        "the documented default location id, with no default location",
+        ACCESS_GRANTS_LOCATION_DEFAULT_ID.to_string(),
     ));
 
     for (case, location_id) in &cases {

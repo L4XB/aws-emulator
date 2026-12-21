@@ -853,6 +853,23 @@ pub fn published_attribute_names(resource_type: &str) -> &'static [&'static str]
         resiliencehubv2::RESILIENCEHUBV2_USER_JOURNEY => {
             resiliencehubv2::RESILIENCEHUBV2_USER_JOURNEY_ATTRIBUTES
         }
+        // The Amazon DataZone governance domain publishes the ARN that control plane built
+        // around the `DomainId` it minted and that identifier itself; each resource a domain
+        // holds publishes the identifier that service minted for it, the domain it was created
+        // in and the instant that service recorded it at — the other half of its `Ref` being
+        // the domain its own declaration states.
+        crate::state::provisioner::datazone_resources::DATAZONE_DOMAIN => {
+            crate::state::provisioner::datazone_resources::DATAZONE_DOMAIN_ATTRIBUTES
+        }
+        crate::state::provisioner::datazone_resources::DATAZONE_PROJECT => {
+            crate::state::provisioner::datazone_resources::DATAZONE_PROJECT_ATTRIBUTES
+        }
+        crate::state::provisioner::datazone_resources::DATAZONE_ENVIRONMENT_PROFILE => {
+            crate::state::provisioner::datazone_resources::DATAZONE_ENVIRONMENT_PROFILE_ATTRIBUTES
+        }
+        crate::state::provisioner::datazone_resources::DATAZONE_PROJECT_PROFILE => {
+            crate::state::provisioner::datazone_resources::DATAZONE_PROJECT_PROFILE_ATTRIBUTES
+        }
         // Each AWS Network Security Manager entity publishes the ARN that service minted for
         // it and the id inside that ARN, both of which these naming rules compute a stand-in
         // for before the entity exists.

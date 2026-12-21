@@ -144,6 +144,24 @@ pub fn evaluated_selection_expression(
 /// an expression past it selects nothing instead of being evaluated.
 const MAX_EVALUATED_REFERENCES: usize = 32;
 
+/// How many characters of ONE variable reference the scanner reads.
+///
+/// A reference names a namespace and a path inside it (`$request.body.meta.kind`), each
+/// segment of which is a member name, a context key or a stage variable name — so a
+/// reference far past this names no variable this service evaluates. The bound is what keeps
+/// the scanner's work proportional to the expression's LENGTH: without it an expression that
+/// opens a braced reference it never closes has every `$` in it read the whole remainder, so
+/// the scan would be quadratic in the length of a value a request supplies.
+const MAX_REFERENCE_CHARS: usize = 512;
+
+/// How many variable references ONE scan reads, which is one more than the service evaluates
+/// ([`MAX_EVALUATED_REFERENCES`]) — enough for [`evaluated_selection_expression`] to see that
+/// an expression makes more references than it resolves and select nothing for it.
+///
+/// What follows the last reference read is kept as the literal text it is, so the scan copies
+/// each character of the expression at most once however many `$` it carries.
+const MAX_SCANNED_REFERENCES: usize = MAX_EVALUATED_REFERENCES + 1;
+
 /// One piece of a selection expression: literal text, or a variable reference.
 enum Piece {
     Literal(String),
@@ -156,10 +174,17 @@ enum Piece {
 /// The ONE scanner of a selection expression, so every reader of one — the refusal that
 /// echoes a reference back, the route a message selects, the request template a WebSocket
 /// call selects — reads the same text the same way.
+///
+/// BOUNDED in the length of what a request supplies: a reference is measured before it is
+/// copied and runs for at most [`MAX_REFERENCE_CHARS`], and at most
+/// [`MAX_SCANNED_REFERENCES`] of them are read, after which the rest of the expression is the
+/// literal text it is. So one call copies each character at most once and holds no more than
+/// the expression itself, whatever `$` sequences the value carries.
 fn pieces(expression: &str) -> Vec<Piece> {
     let characters: Vec<char> = expression.chars().collect();
     let mut pieces = Vec::new();
     let mut literal = String::new();
+    let mut references = 0_usize;
     let mut index = 0;
     while index < characters.len() {
         match characters[index] {
@@ -171,14 +196,17 @@ fn pieces(expression: &str) -> Vec<Piece> {
                 }
                 index += 2;
             }
-            '$' => {
+            '$' if references < MAX_SCANNED_REFERENCES => {
                 index += 1;
                 let braced = characters.get(index) == Some(&'{');
                 if braced {
                     index += 1;
                 }
-                let reference: String = characters[index..]
+                // How far the reference runs, COUNTED before a character of it is copied:
+                // what is copied is then that bounded span alone.
+                let length = characters[index..]
                     .iter()
+                    .take(MAX_REFERENCE_CHARS)
                     .take_while(|c| {
                         if braced {
                             **c != '}'
@@ -186,12 +214,14 @@ fn pieces(expression: &str) -> Vec<Piece> {
                             c.is_ascii_alphanumeric() || **c == '_' || **c == '.' || **c == '-'
                         }
                     })
-                    .collect();
-                index += reference.chars().count() + usize::from(braced);
+                    .count();
+                let reference: String = characters[index..index + length].iter().collect();
+                index += length + usize::from(braced);
                 if !literal.is_empty() {
                     pieces.push(Piece::Literal(std::mem::take(&mut literal)));
                 }
                 pieces.push(Piece::Reference(reference));
+                references += 1;
             }
             character => {
                 literal.push(character);
@@ -379,7 +409,10 @@ pub const WEBSOCKET_ROUTE_SELECTION_REFERENCE_PREFIX: &str = "request.body.";
 /// "For HTTP APIs, the routeSelectionExpression must be ${request.method} ${request.path}. If
 /// not provided, this will be the default for HTTP APIs"
 /// (`CreateApi$RouteSelectionExpression`), which is the value this service gives such an api
-/// when the request names none (`crate::state::HTTP_ROUTE_SELECTION_EXPRESSION`).
+/// when the request names none (`crate::state::HTTP_ROUTE_SELECTION_EXPRESSION`) — and the
+/// ONLY one it may carry: an HTTP api selects its route by the request's method and path, so
+/// any other expression names a selection such an api cannot make and is refused
+/// ([`HTTP_ROUTE_SELECTION_EXPRESSION_LIMITED`]).
 ///
 /// Shared by every writer of an api's route selection expression, so the create and the
 /// patch cannot hold one to a different rule; a patch weighs the expression the api would
@@ -388,8 +421,40 @@ pub fn validate_route_selection_expression(
     protocol_type: &str,
     expression: &str,
 ) -> Result<(), String> {
-    let _ = protocol_type;
-    validate_selection_expression(expression)
+    validate_selection_expression(expression)?;
+    // "For HTTP APIs, the routeSelectionExpression must be ${request.method}
+    // ${request.path}" (`CreateApi$RouteSelectionExpression`): an HTTP api routes on the
+    // method and the path of the request and on nothing else, so that expression is the only
+    // one such an api can be stored with — the member is a choice for a WEBSOCKET api alone.
+    if protocol_type == super::HTTP_PROTOCOL_TYPE && !is_the_http_route_selection(expression) {
+        return Err(HTTP_ROUTE_SELECTION_EXPRESSION_LIMITED.to_string());
+    }
+    Ok(())
+}
+
+/// How API Gateway words the refusal of an HTTP api's `RouteSelectionExpression` that is not
+/// the one such an api routes on.
+///
+/// Fixed text in full, quoting the one expression in the braced form the member's own
+/// documentation writes it in: the sentence interpolates nothing of the request, so a caller
+/// reads the value it has to send rather than the one it sent.
+pub const HTTP_ROUTE_SELECTION_EXPRESSION_LIMITED: &str =
+    "Route selection expression is currently limited to \"${request.method} ${request.path}\"";
+
+/// Whether `expression` names the route selection an HTTP api routes on.
+///
+/// A variable reference may be written braced or bare (`${request.method}` and
+/// `$request.method` name the same variable, as [`selection_expression_references`] reads
+/// them) and a namespace is compared case-insensitively, so the one expression is recognised
+/// in every spelling of itself — including [`super::HTTP_ROUTE_SELECTION_EXPRESSION`], the
+/// form this service reports an HTTP api's expression in.
+fn is_the_http_route_selection(expression: &str) -> bool {
+    let bare: String = expression
+        .chars()
+        .filter(|character| !matches!(character, '{' | '}'))
+        .collect();
+    bare.trim()
+        .eq_ignore_ascii_case(super::HTTP_ROUTE_SELECTION_EXPRESSION)
 }
 
 #[cfg(test)]
@@ -580,5 +645,66 @@ mod tests {
             "case {:?}: expected one past the bound to evaluate to nothing",
             "one reference past the bound"
         );
+    }
+
+    /// RULE: one scan of an expression costs what the expression's LENGTH costs, whatever `$`
+    /// sequences a request wrote into it — each reference is bounded in length and the scan
+    /// reads a bounded number of them, so no value a caller supplies makes the scanner copy
+    /// the text it has not reached.
+    ///
+    /// The rows are the shapes that make an unbounded scanner do quadratic work: a braced
+    /// reference the expression never closes, that opener repeated, one reference far longer
+    /// than any namespace path, and many short references — each long enough that a scanner
+    /// copying the remainder per `$` would be visible, and each weighed through every reader
+    /// of a stored expression.
+    #[test]
+    fn one_scan_of_an_expression_is_bounded_whatever_sequences_it_carries() {
+        let repetitions = 4_096;
+        let cases: Vec<(&str, String)> = vec![
+            (
+                "a braced reference the expression never closes",
+                format!("${{{}", "a".repeat(repetitions)),
+            ),
+            (
+                "that opener repeated, closing none of them",
+                "${".repeat(repetitions),
+            ),
+            (
+                "one reference longer than the scanner reads",
+                format!("$request.body.{}", "b".repeat(repetitions)),
+            ),
+            (
+                "more short references than one scan reads",
+                "$context.stage".repeat(repetitions),
+            ),
+            (
+                "an escaped key repeated, which is literal text",
+                r"\$default".repeat(repetitions),
+            ),
+        ];
+        for (case, expression) in cases {
+            let references = selection_expression_references(&expression);
+            assert!(
+                references.len() <= MAX_SCANNED_REFERENCES,
+                "case {case:?}: expected at most {MAX_SCANNED_REFERENCES} references read, \
+                 got {}",
+                references.len()
+            );
+            for reference in &references {
+                assert!(
+                    reference.chars().count() <= MAX_REFERENCE_CHARS,
+                    "case {case:?}: expected every reference read to be at most \
+                     {MAX_REFERENCE_CHARS} characters, got one of {}",
+                    reference.chars().count()
+                );
+            }
+            // Every reader of a stored expression goes through that one scan, and answers
+            // rather than running away with the value: the validators weigh it, and an
+            // evaluation of it resolves or selects nothing.
+            let _ = validate_selection_expression(&expression);
+            let _ = validate_integration_response_selection_expression(&expression);
+            let _ = validate_route_selection_expression(WEBSOCKET_PROTOCOL_TYPE, &expression);
+            let _ = evaluated_selection_expression(&expression, &|_| None);
+        }
     }
 }

@@ -16,7 +16,7 @@
 //! Region and it changes continuously), so the entry a model id addresses is MATERIALISED
 //! on the first call that addresses it, under the `aws` account namespace the pattern
 //! mandates — but ONLY for a model id the catalogue publishes
-//! ([`PUBLISHED_MODEL_NAMESPACES`]): a well-formed ARN naming content the catalogue does
+//! ([`publishes_model`]): a well-formed ARN naming content the catalogue does
 //! not publish resolves to nothing, and the call that addresses it is refused rather than
 //! served against a source that does not exist. From then on the entry is ordinary stored
 //! state of the hub-content store:
@@ -98,27 +98,84 @@ const PUBLISHED_MODEL_NAMESPACES: &[&str] = &[
 /// [`PUBLISHED_MODEL_NAMESPACES`].
 const PUBLISHED_MODEL_SEGMENTS: usize = 3;
 
+/// The TASKS the public catalogue publishes models for: the second dash-separated segment
+/// of a published model id.
+///
+/// A published model id is `<namespace>-<task>-<model name>`, and the middle segment names
+/// the problem the model solves, spelled the way the catalogue spells it — image
+/// classification as `ic`, text classification as `tc`, extractive question answering as
+/// `eqa`, semantic segmentation as `semseg`, text-to-text generation as `text2text`
+/// (`pytorch-ic-resnet18`, `huggingface-eqa-bert-base-cased`,
+/// `huggingface-text2text-flan-t5-base`, `autogluon-classification-ensemble`). The
+/// catalogue publishes models for the tasks it serves and for no others, so an id whose
+/// middle segment is not one of these addresses no content of the catalogue however
+/// well-formed the ARN carrying it is: recorded wire behaviour refuses a reference whose
+/// source names a task segment this set does not carry, in the same breath as it resolves
+/// ids under the segments below.
+///
+/// The set is the catalogue's, not the pattern's, so it is as wide as the task segments
+/// published ids are known to carry and no wider: a segment missing from it refuses a
+/// source the catalogue may well publish, which is the direction that reports an absent
+/// source rather than inventing one, and a segment is added here by being observed on a
+/// published id.
+const PUBLISHED_MODEL_TASKS: &[&str] = &[
+    "asr",
+    "audioembedding",
+    "classification",
+    "depth2img",
+    "eqa",
+    "fillmask",
+    "ic",
+    "icembedding",
+    "inpainting",
+    "is",
+    "llm",
+    "ner",
+    "od",
+    "regression",
+    "semseg",
+    "sentencesimilarity",
+    "spc",
+    "summarization",
+    "tc",
+    "tcembedding",
+    "text2text",
+    "textembedding",
+    "textgeneration",
+    "translation",
+    "txt2img",
+    "upscaling",
+    "zstc",
+];
+
 /// Whether the public catalogue publishes a model called `model`.
 ///
 /// The catalogue is Amazon's and this emulator holds no copy of it, so membership is
 /// decided from the published id FORM: the id names one of the namespaces
-/// ([`PUBLISHED_MODEL_NAMESPACES`]) and carries the task and model-name segments beside it.
+/// ([`PUBLISHED_MODEL_NAMESPACES`]), one of the tasks the catalogue publishes models for
+/// ([`PUBLISHED_MODEL_TASKS`]), and the model's own name beside them.
 /// Published ids are lower case while `SageMakerPublicHubContentArn`'s pattern admits
-/// either case, so the namespace is matched without regard to case.
+/// either case, so both segments are matched without regard to case.
 ///
-/// Everything else the pattern admits — a bare word, a name under no published namespace —
-/// addresses no content of the catalogue, and the call that addresses it is refused rather
-/// than served against a source that does not exist.
+/// Everything else the pattern admits — a bare word, a name under no published namespace,
+/// a name under no published task — addresses no content of the catalogue, and the call
+/// that addresses it is refused rather than served against a source that does not exist.
 #[must_use]
 pub fn publishes_model(model: &str) -> bool {
     let mut segments = model.split('-').filter(|segment| !segment.is_empty());
     let Some(namespace) = segments.next() else {
         return false;
     };
+    let Some(task) = segments.next() else {
+        return false;
+    };
     PUBLISHED_MODEL_NAMESPACES
         .iter()
         .any(|published| published.eq_ignore_ascii_case(namespace))
-        && segments.count() + 1 >= PUBLISHED_MODEL_SEGMENTS
+        && PUBLISHED_MODEL_TASKS
+            .iter()
+            .any(|published| published.eq_ignore_ascii_case(task))
+        && segments.count() + 2 >= PUBLISHED_MODEL_SEGMENTS
 }
 
 /// The ARN of ONE version of one public hub content:
@@ -276,11 +333,11 @@ mod tests {
     fn the_public_hub_publishes_a_model_under_the_aws_namespace() {
         // Rows differ along the hub the source names (the published one, another hub of the
         // `aws` namespace, one differing only in case) and the shape of the model id (ids
-        // under several published namespaces, a single character, the longest the pattern
-        // admits, a bare namespace, a namespace and a task with no model name, and a name
-        // under no published namespace).
+        // under several published namespaces and tasks, a single character, the longest the
+        // pattern admits, a bare namespace, a namespace and a task with no model name, a
+        // name under no published namespace, and names under no published task).
         let longest = "a".repeat(64);
-        let cases: [(&str, &str, &str, bool); 12] = [
+        let cases: [(&str, &str, &str, bool); 15] = [
             ("published-hub", PUBLIC_HUB_NAME, "autogluon-classification-ensemble", true),
             ("other-model", PUBLIC_HUB_NAME, "xgboost-classification-model", true),
             // An entry under a namespace whose ids carry more than three segments.
@@ -293,6 +350,12 @@ mod tests {
             ("namespace-and-task-only", PUBLIC_HUB_NAME, "autogluon-classification", false),
             ("unpublished-namespace", PUBLIC_HUB_NAME, "definitely-nonexistent-probe-model", false),
             ("namespace-merely-starts-the-same", PUBLIC_HUB_NAME, "metaphor-textgeneration-xl", false),
+            // A task the catalogue serves no models for, however published the namespace.
+            ("unpublished-task", PUBLIC_HUB_NAME, "pytorch-handwriting-recognizer", false),
+            // A task segment the published set does not carry, under a namespace it does.
+            ("task-not-in-the-published-set", PUBLIC_HUB_NAME, "huggingface-storytelling-flan-xl", false),
+            // A task that merely BEGINS like a published one.
+            ("task-merely-starts-the-same", PUBLIC_HUB_NAME, "pytorch-icicle-detector", false),
             ("another-hub", "OtherPublicHub", "autogluon-classification-ensemble", false),
             ("case-differs", "sagemakerpublichub", "autogluon-classification-ensemble", false),
         ];
@@ -363,6 +426,52 @@ mod tests {
             assert!(
                 !publishes_model(&lookalike),
                 "case {namespace}: {lookalike} is under no published namespace"
+            );
+        }
+    }
+
+    /// RULE: every task the catalogue publishes models for publishes a model id formed
+    /// `<namespace>-<task>-<model name>` under it, and an id whose task segment is not one
+    /// of them — including one that merely begins like a published task — is published
+    /// under none.
+    #[test]
+    fn every_published_task_publishes_an_id_under_it() {
+        for task in PUBLISHED_MODEL_TASKS {
+            let published = format!("huggingface-{task}-probe-model");
+            assert!(
+                publishes_model(&published),
+                "case {task}: the catalogue publishes ids for the tasks it serves, \
+                 got {published} unpublished"
+            );
+            // The namespace and the task alone name no model: the model's own name is part
+            // of every published id.
+            let unnamed = format!("huggingface-{task}");
+            assert!(
+                !publishes_model(&unnamed),
+                "case {task}: a namespace and a task name no model"
+            );
+            // A longer segment that merely BEGINS with the task is a different task.
+            let lookalike = format!("huggingface-{task}ish-probe-model");
+            assert!(
+                !publishes_model(&lookalike),
+                "case {task}: {lookalike} is under no published task"
+            );
+        }
+
+        // Published ids written OUT rather than built from the table above, so the positive
+        // side does not merely restate the set the implementation consults: one id per
+        // published id form — a provider's own model, a sequence-to-sequence model, a
+        // tabular ensemble, an image classifier and a detector.
+        for published in [
+            "meta-textgeneration-llama-3-8b-instruct",
+            "huggingface-text2text-flan-t5-base",
+            "autogluon-classification-ensemble",
+            "pytorch-ic-resnet18",
+            "tensorflow-od-faster-rcnn-resnet50-v1-640x640-coco17",
+        ] {
+            assert!(
+                publishes_model(published),
+                "case {published}: the catalogue publishes this id form"
             );
         }
     }

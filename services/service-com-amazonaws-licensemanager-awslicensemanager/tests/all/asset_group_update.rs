@@ -48,8 +48,10 @@ const STATUS_DELETED: &str = "DELETED";
 /// How this service refuses a `LicenseAssetGroupArn` that resolves to no stored group.
 const INVALID_GROUP_ARN_MESSAGE: &str = "Invalid LicenseAssetGroup Arn.";
 
-/// How this service refuses an update that would change the group's usage dimensions.
-const USAGE_DIMENSION_MESSAGE: &str = "LicenseAssetGroup UsageDimension cannot be updated.";
+/// The fixed text of the refusal of an update that would change the group's usage
+/// dimensions; the dimensions the stored group allows follow it.
+const USAGE_DIMENSION_PREFIX: &str =
+    "Not allowed to change Usage Dimension for existing Product. Only allowed dimensions: ";
 
 /// How this service refuses an update that would change the group's association.
 const ASSOCIATION_MESSAGE: &str =
@@ -477,7 +479,7 @@ async fn a_refused_update_changes_nothing() {
                 json!([{"UsageDimension": "vCPU"}]),
             )],
             code: "ValidationException",
-            message: USAGE_DIMENSION_MESSAGE.to_string(),
+            message: format!("{USAGE_DIMENSION_PREFIX}{DIMENSION}"),
         },
         RefusedCase {
             case: "one usage dimension added beside the stored one",
@@ -487,14 +489,14 @@ async fn a_refused_update_changes_nothing() {
                 json!([{"UsageDimension": DIMENSION}, {"UsageDimension": "vCPU"}]),
             )],
             code: "ValidationException",
-            message: USAGE_DIMENSION_MESSAGE.to_string(),
+            message: format!("{USAGE_DIMENSION_PREFIX}{DIMENSION}"),
         },
         RefusedCase {
             case: "the configurations emptied",
             reassociate: false,
             changes: vec![("LicenseAssetGroupConfigurations", json!([]))],
             code: "ValidationException",
-            message: USAGE_DIMENSION_MESSAGE.to_string(),
+            message: format!("{USAGE_DIMENSION_PREFIX}{DIMENSION}"),
         },
         RefusedCase {
             case: "another ruleset in place of the stored one",
@@ -765,6 +767,252 @@ async fn an_update_of_a_group_that_does_not_exist_is_refused() {
             status, 400,
             "case {case:?}: expected the refused update of {what} to have stored nothing, got \
              {status} {response}"
+        );
+    }
+}
+
+/// Create one group whose `LicenseAssetGroupConfigurations` are exactly
+/// `configurations`, and return the ARN the service minted.
+async fn create_group_with_configurations(
+    router: &MultiServiceRouter,
+    case: &str,
+    ruleset_arns: &[String],
+    configurations: Value,
+) -> String {
+    let (status, response) = call(
+        router,
+        "CreateLicenseAssetGroup",
+        &json!({
+            "Name": "group",
+            "LicenseAssetGroupConfigurations": configurations,
+            "AssociatedLicenseAssetRulesetARNs": ruleset_arns,
+            "ClientToken": format!("token-group-{case}"),
+        }),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected CreateLicenseAssetGroup to succeed, got {status} {response}"
+    );
+    response["LicenseAssetGroupArn"]
+        .as_str()
+        .unwrap_or_else(|| panic!("case {case:?}: no LicenseAssetGroupArn in {response}"))
+        .to_string()
+}
+
+/// The refusal of an update that would change a group's usage dimensions names the
+/// dimensions the STORED group allows, after the fixed sentence about the existing
+/// product — so the caller can resubmit with a dimension set the group takes.
+///
+/// The table spans what the rule generalises over: HOW MANY dimensions the stored group
+/// holds (one, two, three), their values (dimensions the recorded case did not carry),
+/// a stored list that repeats one dimension and one that carries a configuration with
+/// no dimension at all, and — in every row — a REQUESTED dimension set the message must
+/// not be built from.
+#[tokio::test]
+async fn the_usage_dimension_refusal_enumerates_the_stored_groups_dimensions() {
+    // Each row: the case, the configurations the create carries, the configurations the
+    // refused update carries, and the dimensions the refusal must enumerate.
+    let cases: [(&str, Value, Value, &str); 5] = [
+        (
+            "one stored dimension",
+            json!([{"UsageDimension": "vCPU"}]),
+            json!([{"UsageDimension": "Instance"}]),
+            "vCPU",
+        ),
+        (
+            "another single stored dimension",
+            json!([{"UsageDimension": "Instance"}]),
+            json!([{"UsageDimension": "Core"}]),
+            "Instance",
+        ),
+        (
+            "two stored dimensions",
+            json!([{"UsageDimension": "vCPU"}, {"UsageDimension": "Instance"}]),
+            json!([{"UsageDimension": "vCPU"}]),
+            "vCPU, Instance",
+        ),
+        (
+            "three stored dimensions, the update dropping one",
+            json!([
+                {"UsageDimension": "Core"},
+                {"UsageDimension": "Socket"},
+                {"UsageDimension": "vCPU"},
+            ]),
+            json!([{"UsageDimension": "Core"}, {"UsageDimension": "Socket"}]),
+            "Core, Socket, vCPU",
+        ),
+        (
+            "a stored dimension repeated beside a configuration carrying none",
+            json!([{"UsageDimension": "vCPU"}, {}, {"UsageDimension": "vCPU"}]),
+            json!([{"UsageDimension": "Instance"}]),
+            "vCPU",
+        ),
+    ];
+
+    for (case, created, requested, allowed) in cases {
+        let router = emulator();
+        let ruleset = create_ruleset(&router, case, "ruleset").await;
+        let group = create_group_with_configurations(
+            &router,
+            case,
+            std::slice::from_ref(&ruleset),
+            created.clone(),
+        )
+        .await;
+
+        let (status, response) = update_group(
+            &router,
+            &group,
+            &format!("token-update-{case}"),
+            std::slice::from_ref(&ruleset),
+            &[("LicenseAssetGroupConfigurations", requested)],
+        )
+        .await;
+
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected the dimension change to be refused, got {status} {response}"
+        );
+        assert_eq!(
+            error_code(&response),
+            "ValidationException",
+            "case {case:?}: expected the modelled ValidationException, got {response}"
+        );
+        assert_eq!(
+            error_message(&response),
+            format!("{USAGE_DIMENSION_PREFIX}{allowed}"),
+            "case {case:?}: expected the stored group's dimensions enumerated after the fixed \
+             sentence, got {}",
+            error_message(&response)
+        );
+
+        // The enumeration is the STORED set: nothing the refused request carried leaks
+        // into it, and the stored configurations are untouched.
+        let read = read_group(&router, case, &group).await;
+        assert_eq!(
+            read["LicenseAssetGroupConfigurations"], created,
+            "case {case:?}: expected the refused update to have changed nothing, got {read}"
+        );
+    }
+}
+
+/// One case of the empty-association table: where the empty list arrives and what else
+/// the request carries beside it.
+struct EmptyAssociationCase {
+    /// What the case is called in a failure message.
+    case: &'static str,
+    /// Whether the empty list arrives on the create rather than on the update.
+    on_create: bool,
+    /// The members the request carries beside the association.
+    extra: Vec<(&'static str, Value)>,
+}
+
+/// The constraint report a list member carried EMPTY earns, over the collection the
+/// request carried: `AssociatedLicenseAssetRulesetARNs` names at least one ruleset on
+/// every call that carries it, and the member's own floor is stated in the envelope a
+/// constraint is reported in.
+///
+/// The table spans both operations the member is `@required` on and what else the
+/// request carries beside it, so the report is the member's and not one call's.
+#[tokio::test]
+async fn an_empty_ruleset_association_earns_the_member_length_constraint_report() {
+    // The member's lowerCamel path, the empty list as a clause quotes one, and the
+    // floor the service holds the member to.
+    let expected = "1 validation error detected: Value '[]' at \
+                    'associatedLicenseAssetRulesetARNs' failed to satisfy constraint: Member \
+                    must have length greater than or equal to 1";
+
+    let cases = [
+        EmptyAssociationCase {
+            case: "an update carrying nothing else",
+            on_create: false,
+            extra: Vec::new(),
+        },
+        EmptyAssociationCase {
+            case: "an update renaming the group",
+            on_create: false,
+            extra: vec![("Name", json!("renamed"))],
+        },
+        EmptyAssociationCase {
+            case: "an update repeating the stored configurations",
+            on_create: false,
+            extra: vec![(
+                "LicenseAssetGroupConfigurations",
+                json!([{"UsageDimension": DIMENSION}]),
+            )],
+        },
+        EmptyAssociationCase {
+            case: "a create of a new group",
+            on_create: true,
+            extra: Vec::new(),
+        },
+    ];
+
+    for EmptyAssociationCase {
+        case,
+        on_create,
+        extra,
+    } in cases
+    {
+        let router = emulator();
+        let ruleset = create_ruleset(&router, case, "ruleset").await;
+        let group = create_group(
+            &router,
+            case,
+            "group",
+            std::slice::from_ref(&ruleset),
+            None,
+        )
+        .await;
+
+        let (status, response) = if on_create {
+            call(
+                &router,
+                "CreateLicenseAssetGroup",
+                &json!({
+                    "Name": "empty-association",
+                    "LicenseAssetGroupConfigurations": [{"UsageDimension": DIMENSION}],
+                    "AssociatedLicenseAssetRulesetARNs": [],
+                    "ClientToken": format!("token-create-{case}"),
+                }),
+            )
+            .await
+        } else {
+            update_group(
+                &router,
+                &group,
+                &format!("token-update-{case}"),
+                &[],
+                &extra,
+            )
+            .await
+        };
+
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected the empty association to be refused, got {status} \
+             {response}"
+        );
+        assert_eq!(
+            error_code(&response),
+            "ValidationException",
+            "case {case:?}: expected the modelled ValidationException, got {response}"
+        );
+        assert_eq!(
+            error_message(&response),
+            expected,
+            "case {case:?}: expected the member's own length-floor report, got {}",
+            error_message(&response)
+        );
+
+        // The refused call stored nothing and changed nothing: the group still names the
+        // ruleset the create associated it with.
+        let read = read_group(&router, case, &group).await;
+        assert_eq!(
+            read["AssociatedLicenseAssetRulesetARNs"],
+            json!([ruleset]),
+            "case {case:?}: expected the refused call to have changed nothing, got {read}"
         );
     }
 }

@@ -274,12 +274,13 @@ pub(crate) fn member(case: &str, body: &str, name: &str) -> String {
 /// The authorization id the AUTHORIZATION-DETAILS pointer in `message` hands out, or `None`
 /// for a message that carries no pointer a caller could follow.
 ///
-/// The pointer names the id twice — in the console address of the detail, and again after the
-/// API to read that detail from — and the SAME id in both, so a message naming two different
-/// ids answers `None` exactly as one naming none does. It is read through the very text these
-/// suites STATE the clause as ([`AUTHORIZATION_DETAILS_CONSOLE`],
-/// [`AUTHORIZATION_DETAILS_API`]), so the reader and the writer of this clause cannot drift
-/// apart.
+/// No suite here STATES that clause — this service publishes none ([`denial_sentence_alone`]) —
+/// so the reading exists to detect one that must not be there, and the two halves of the clause
+/// it reads through ([`AUTHORIZATION_DETAILS_CONSOLE`], [`AUTHORIZATION_DETAILS_API`]) are
+/// written out as the services that DO publish an id word them. The pointer names the id twice
+/// — in the console address of the detail, and again after the API to read that detail from —
+/// and the SAME id in both, so a message naming two different ids answers `None` exactly as one
+/// naming none does.
 pub(crate) fn authorization_id(message: &str) -> Option<String> {
     let addressed = message
         .split_once(AUTHORIZATION_DETAILS_CONSOLE)?
@@ -290,12 +291,13 @@ pub(crate) fn authorization_id(message: &str) -> Option<String> {
     (!addressed.is_empty() && addressed == handed_out).then(|| addressed.to_string())
 }
 
-/// What a refusal no readable grant of the refused call stood behind reads as: `head` — the
-/// sentence naming the principal, the action and the resource — and nothing after it.
+/// What an `AssumeRole` this service refuses reads as: `head` — the sentence naming the
+/// principal, the action and the resource — and nothing after it.
 ///
-/// Such a refusal publishes no authorization id, so a message carrying the pointer clause at
-/// the record of a decision ([`authorization_id`] reads one back) is compared against the head
-/// plus a sentinel naming the id it handed out, so the assertion fails and says what was extra.
+/// This service publishes no authorization id for a refused assume, so a message carrying the
+/// pointer clause at the record of a decision ([`authorization_id`] reads one back) is compared
+/// against the head plus a sentinel naming the id it handed out, so the assertion fails and says
+/// what was extra.
 pub(crate) fn denial_sentence_alone(head: &str, message: &str) -> String {
     match authorization_id(message) {
         Some(id) => format!("{head}<an authorization-details pointer naming {id}, which a \
@@ -306,10 +308,10 @@ pub(crate) fn denial_sentence_alone(head: &str, message: &str) -> String {
 
 /// What the console address of an authorization-details pointer reads up to the id.
 ///
-/// Written out here rather than taken from the service under test, so these suites assert AWS's
+/// Written out here rather than taken from any service, so [`authorization_id`] detects AWS's
 /// text and not the emulator's. The console is the one of the partition's authorization details,
-/// which is the console the identity service's own refusals address — the record a refusal of
-/// this service points at is that service's to serve.
+/// which is the console the identity service's own refusals address — that service, and not this
+/// one, is what publishes such a record.
 const AUTHORIZATION_DETAILS_CONSOLE: &str = ". Go to https://us-east-1.console.aws.amazon.com\
                                              /iam/home?region=us-east-1\
                                              #/authorization-details/";
@@ -319,54 +321,6 @@ const AUTHORIZATION_DETAILS_CONSOLE: &str = ". Go to https://us-east-1.console.a
 const AUTHORIZATION_DETAILS_API: &str = " for complete details, or call the \
                                          GetRequestAuthorizationDetails API with the following \
                                          authorization id: ";
-
-/// The whole pointer clause a refusal naming `authorization_id` closes with.
-pub(crate) fn authorization_details_pointer(authorization_id: &str) -> String {
-    format!(
-        "{AUTHORIZATION_DETAILS_CONSOLE}{authorization_id}{AUTHORIZATION_DETAILS_API}\
-         {authorization_id}"
-    )
-}
-
-/// The authorization id the pointer clause of `message` names, asserted to be there, to be
-/// spelled in the alphabet the modelled `authorizationId` admits
-/// (`^[0123456789abcdefghijklmnopqrstuvwxyz]+$`, from the IAM Toolbox model's
-/// `GetRequestAuthorizationDetailsInput$authorizationId`), and to be the SAME id in the console
-/// address and after the API the clause names.
-pub(crate) fn asserted_authorization_id(case: &str, message: &str) -> String {
-    let Some((address, id)) = message.split_once(AUTHORIZATION_DETAILS_API) else {
-        panic!(
-            "case {case:?}: expected the refusal to point at the authorization details of its \
-             decision, got {message:?}"
-        );
-    };
-    assert!(
-        !id.is_empty()
-            && id
-                .chars()
-                .all(|character| character.is_ascii_lowercase() || character.is_ascii_digit()),
-        "case {case:?}: expected the authorization id to be spelled in lowercase alphanumerics, \
-         got {id:?} in {message:?}"
-    );
-    assert!(
-        address.ends_with(&format!("{AUTHORIZATION_DETAILS_CONSOLE}{id}")),
-        "case {case:?}: expected the console address of the detail to name the same authorization \
-         id {id:?}, got {message:?}"
-    );
-    id.to_string()
-}
-
-/// What a refusal whose decision turned on a `Condition` of a grant of the refused call reads
-/// as: `head` — the sentence naming the principal, the action and the resource — CLOSED by the
-/// pointer at the detail of that decision, naming the per-request authorization id twice.
-///
-/// The id itself is minted per refused request, so it is read back out of `message`
-/// ([`asserted_authorization_id`], which is what asserts the clause is there and names one id);
-/// every other character of the expected text is stated here.
-pub(crate) fn denial_pointing_at_its_detail(case: &str, head: &str, message: &str) -> String {
-    let id = asserted_authorization_id(case, message);
-    format!("{head}{}", authorization_details_pointer(&id))
-}
 
 /// Seconds since the Unix epoch in an awsQuery ISO-8601 timestamp
 /// (`2026-10-21T21:53:16Z`), via the SDK's own parser.

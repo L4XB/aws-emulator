@@ -244,6 +244,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         }
+        // The project-profile family exists only in the newer domain version, so a domain
+        // created at the older one does not serve this call at all — refused for the
+        // domain's VERSION, before the rest of the request is examined and before anything
+        // is written.
+        if store.refuses_v2_only_api(&input.domain_identifier) {
+            return Err(CreateProjectProfileErrorModeled::ValidationException(
+                ValidationException {
+                    message: crate::state::API_NOT_SUPPORTED_FOR_DOMAIN_VERSION_MESSAGE
+                        .to_string(),
+                },
+            )
+            .into());
+        }
 
         // The profile is created IN a domain, and the check above read this same store
         // under this same lock, so the domain is there; what is read here is the state it

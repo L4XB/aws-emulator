@@ -1,22 +1,14 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! What an `AssumeRole` this service will not perform SAYS: the refusal sentence, and — for one
-//! class of refusal — the pointer at the detail of the decision that refused it.
+//! What an `AssumeRole` this service will not perform SAYS.
 //!
 //! RULE: an assume refused on the policies in force is answered with HTTP 403 `AccessDenied`
-//! whose message opens with the one sentence naming the principal that signed, the action it
-//! asked to perform and the ARN the request addressed. That sentence CLOSES the message, unless
-//! a statement in force was ABOUT this very call and the call was refused anyway — the
-//! caller's own identity-based documents state an `Allow` SPELLING the action asked for, or the
-//! role's trust policy grants this very call to this very caller and a `Condition` on that
-//! grant did not hold for what the request carried. Such a refusal says the decision a second
-//! time, in the pointer at its authorization detail — the console address of the record and the
-//! API to read it from, both naming the same authorization id, minted for that one refused
-//! request — because the sentence alone does not say what withheld a call something in force
-//! was about. Where no readable statement was about the call — a trust policy naming another
-//! principal or another action with nothing on the caller spelling it, an explicit `Deny`, a
-//! role ARN the account holds nothing for — there is no such detail to point at and the message
-//! stops at the sentence.
+//! whose message is the ONE sentence naming the principal that signed, the action it asked to
+//! perform and the ARN the request addressed, and nothing after it. This service states WHAT it
+//! refused and never WHY, so one sentence answers an explicit `Deny`, a grant a `Condition`
+//! withheld, a document about another principal or another action, and a role ARN the account
+//! holds nothing for — and the refusal hands the caller no authorization id, console address or
+//! any other pointer at the decision behind it.
 //!
 //! The rows differ along what the rule generalises over: WHICH condition key the trust policy's
 //! grant was narrowed by (the global multi-factor key, the external id, the session name, the
@@ -25,20 +17,17 @@
 //! the separate grant of carrying session tags), WHAT the caller's own documents say about the
 //! action (an `Allow` spelling it, one reaching it through a namespace wildcard, none at all),
 //! WHICH credential signed the refused request (an IAM user's own long-term key, a session of a
-//! role), and — for the rows that state their sentence alone — WHY nothing in force was about
-//! the call (a service principal in the trust policy, another principal of the account, another
-//! action only, an explicit `Deny` beside an unconditioned `Allow`, an ARN the account holds
-//! nothing for).
+//! role), and WHY the documents in force refused it (a service principal in the trust policy,
+//! another principal of the account, another action only, an explicit `Deny` beside an
+//! unconditioned `Allow`, an ARN the account holds nothing for).
 //!
 //! IAM is mounted beside this service on one shared engine, as the router mounts them: every
 //! role and its trust policy are written through IAM's own operations, so each decision reads
 //! what those calls stored.
 
-use std::collections::BTreeSet;
-
 use super::sts_sessions::{
-    call, denial_pointing_at_its_detail, denial_sentence_alone, element, emulator_account,
-    emulator_with_iam, member, LONG_TERM_KEY,
+    call, denial_sentence_alone, element, emulator_account, emulator_with_iam, member,
+    LONG_TERM_KEY,
 };
 
 /// The access key id the setup calls are made with: the account's own credential, which no
@@ -153,11 +142,7 @@ enum Signer {
 enum Expect {
     /// The documents in force admit it, so a session is minted.
     Minted,
-    /// Refused, naming `action`, with the message CLOSING at the pointer at the detail of the
-    /// decision: a statement granted this very call and a `Condition` on it withheld it.
-    PointsAtItsDetail(&'static str),
-    /// Refused, naming `action`, with the message stopping at the sentence: no readable grant
-    /// of the call stood behind the decision.
+    /// Refused, naming `action`, with the message stopping at the sentence.
     SentenceAlone(&'static str),
 }
 
@@ -175,7 +160,7 @@ struct Row {
 
 /// RULE: see the module docs.
 #[tokio::test]
-async fn a_refused_assume_points_at_its_detail_only_where_a_condition_withheld_the_grant() {
+async fn a_refused_assume_states_its_sentence_and_nothing_after_it() {
     let (router, _engine) = emulator_with_iam();
     let setup = "the roles an assume of this account is decided on";
     let account = emulator_account();
@@ -290,7 +275,7 @@ async fn a_refused_assume_points_at_its_detail_only_where_a_condition_withheld_t
             )])),
             extra: Vec::new(),
             signer: Signer::LongTermKey,
-            expect: Expect::PointsAtItsDetail(ASSUME),
+            expect: Expect::SentenceAlone(ASSUME),
         },
         // The same shape over the external id, under an equality: the request carries a value,
         // and it is not the one the clause names.
@@ -306,10 +291,10 @@ async fn a_refused_assume_points_at_its_detail_only_where_a_condition_withheld_t
             )])),
             extra: vec![("ExternalId", PRESENTED_EXTERNAL_ID.to_string())],
             signer: Signer::LongTermKey,
-            expect: Expect::PointsAtItsDetail(ASSUME),
+            expect: Expect::SentenceAlone(ASSUME),
         },
         // ... and over the session name, under a PATTERN, signed by a session of a role: the
-        // class of the credential does not change which refusals carry the pointer.
+        // class of the credential does not change how a refusal is worded.
         Row {
             case: "the assume gated on a session-name pattern a session's request does not match",
             trust: Some(document(&[statement(
@@ -320,7 +305,7 @@ async fn a_refused_assume_points_at_its_detail_only_where_a_condition_withheld_t
             )])),
             extra: Vec::new(),
             signer: Signer::RoleSession,
-            expect: Expect::PointsAtItsDetail(ASSUME),
+            expect: Expect::SentenceAlone(ASSUME),
         },
         // ... and over the ARN of the calling principal, naming a principal of this account
         // that is not the caller.
@@ -336,7 +321,7 @@ async fn a_refused_assume_points_at_its_detail_only_where_a_condition_withheld_t
             )])),
             extra: Vec::new(),
             signer: Signer::RoleSession,
-            expect: Expect::PointsAtItsDetail(ASSUME),
+            expect: Expect::SentenceAlone(ASSUME),
         },
         // The grant of CARRYING SESSION TAGS, narrowed to one tag value: the assume itself is
         // admitted and the refusal is the tag grant's, so the rule is about whichever action
@@ -360,11 +345,11 @@ async fn a_refused_assume_points_at_its_detail_only_where_a_condition_withheld_t
                 ("Tags.member.1.Value", PRESENTED_TAG_VALUE.to_string()),
             ],
             signer: Signer::LongTermKey,
-            expect: Expect::PointsAtItsDetail(TAG_SESSION),
+            expect: Expect::SentenceAlone(TAG_SESSION),
         },
         // The recorded trust-MISMATCH class: the document admits a SERVICE principal, so no
         // statement of it is about this caller at all — and nothing in force on the caller
-        // spells the assume either, so there is no decision detail to read.
+        // spells the assume either.
         Row {
             case: "a trust policy admitting a service principal and not the caller",
             trust: Some(document(&[statement(
@@ -379,7 +364,7 @@ async fn a_refused_assume_points_at_its_detail_only_where_a_condition_withheld_t
         },
         // The same document, assumed by a caller whose OWN inline policy spells the assume: the
         // caller was granted the call and the role's document refused it, which is the other
-        // way a refusal has a detail worth reading.
+        // way a refusal could have had a detail worth reading, and it is worded the same.
         Row {
             case: "a service principal's role assumed by a caller whose own policy spells the \
                    assume",
@@ -391,7 +376,7 @@ async fn a_refused_assume_points_at_its_detail_only_where_a_condition_withheld_t
             )])),
             extra: Vec::new(),
             signer: Signer::GrantedRoleSession,
-            expect: Expect::PointsAtItsDetail(ASSUME),
+            expect: Expect::SentenceAlone(ASSUME),
         },
         // ... and by a caller whose policy reaches the assume only through a wildcard over this
         // service's namespace: a grant about everything the holder may do is not one about this
@@ -476,9 +461,6 @@ async fn a_refused_assume_points_at_its_detail_only_where_a_condition_withheld_t
         },
     ];
 
-    // Every authorization id the table was handed, so no two refusals share a record.
-    let mut minted: Vec<String> = Vec::new();
-
     // The service-linked role is its own row: IAM writes its trust policy, so it is driven
     // beside the table rather than inside it.
     let service_linked = (
@@ -547,25 +529,12 @@ async fn a_refused_assume_points_at_its_detail_only_where_a_condition_withheld_t
         let head = format!(
             "User: {principal} is not authorized to perform: {action} on resource: {role_arn}"
         );
-        let expected = match expect {
-            Expect::PointsAtItsDetail(_) => denial_pointing_at_its_detail(case, &head, &message),
-            _ => denial_sentence_alone(&head, &message),
-        };
+        let expected = denial_sentence_alone(&head, &message);
         assert_eq!(
             message, expected,
             "case {case:?}: expected the refusal to name the principal, the action and the role, \
-             and to point at the detail of its decision only where a condition withheld the \
-             grant, got {message:?}"
+             and to stop there, got {message:?}"
         );
-        if let Expect::PointsAtItsDetail(_) = expect {
-            minted.push(
-                message
-                    .rsplit("authorization id: ")
-                    .next()
-                    .unwrap_or_default()
-                    .to_string(),
-            );
-        }
         assert!(
             element(&body, "AccessKeyId").is_none(),
             "case {case:?}: a refused assume must mint nothing, got {body}"
@@ -573,24 +542,20 @@ async fn a_refused_assume_points_at_its_detail_only_where_a_condition_withheld_t
     }
 
     // The role IAM itself wrote the trust policy of: it admits the service the role is linked
-    // to and nothing else. Assumed by a session whose role's own policy SPELLS the assume, the
-    // refusal points at the detail of that decision — the caller was granted the call and the
-    // role's own document refused it; assumed with the account's own long-term key, which no
-    // identity-based document bounds, nothing in force is about the call and the same refusal
-    // states its sentence alone.
+    // to and nothing else. Whether it is assumed by a session whose role's own policy SPELLS
+    // the assume, or with the account's own long-term key which no identity-based document
+    // bounds, the refusal is the same one sentence.
     let (case, role_arn) = service_linked;
-    for (signer, signing_key, principal, points_at_its_detail) in [
+    for (signer, signing_key, principal) in [
         (
             "a caller whose own policy spells the assume",
             granted_session.0.as_str(),
             granted_session.1.as_str(),
-            true,
         ),
         (
             "the account's own long-term key",
             LONG_TERM_KEY,
             user_arn.as_str(),
-            false,
         ),
     ] {
         let case = &format!("{case}, assumed by {signer}");
@@ -603,43 +568,19 @@ async fn a_refused_assume_points_at_its_detail_only_where_a_condition_withheld_t
         let head = format!(
             "User: {principal} is not authorized to perform: {ASSUME} on resource: {role_arn}"
         );
-        let expected = if points_at_its_detail {
-            minted.push(
-                message
-                    .rsplit("authorization id: ")
-                    .next()
-                    .unwrap_or_default()
-                    .to_string(),
-            );
-            denial_pointing_at_its_detail(case, &head, &message)
-        } else {
-            denial_sentence_alone(&head, &message)
-        };
+        let expected = denial_sentence_alone(&head, &message);
         assert_eq!(
             message, expected,
-            "case {case:?}: expected the refusal to point at the detail of its decision only \
-             where a statement in force was about the call, got {message:?}"
+            "case {case:?}: expected the refusal to state its sentence and stop there, got \
+             {message:?}"
         );
     }
-
-    // Each refusal that pointed at a detail was pointed at a record of its OWN: the id is
-    // minted per refused request, so no two of them name one record.
-    assert!(
-        minted.len() >= 2,
-        "the table must refuse at least two requests on a condition, got {minted:?}"
-    );
-    let distinct: BTreeSet<&String> = minted.iter().collect();
-    assert_eq!(
-        distinct.len(),
-        minted.len(),
-        "expected every refusal to be pointed at its own authorization id, got {minted:?}"
-    );
 }
 
 /// The action a row's refusal names, or `None` for a row the documents in force admit.
 fn refused_action(expect: Expect) -> Option<&'static str> {
     match expect {
         Expect::Minted => None,
-        Expect::PointsAtItsDetail(action) | Expect::SentenceAlone(action) => Some(action),
+        Expect::SentenceAlone(action) => Some(action),
     }
 }

@@ -274,12 +274,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             authorizer_configuration: input.authorizer_configuration,
             role_arn: input.role_arn,
             kms_key_arn: input.kms_key_arn,
-            workload_identity_details: Some(WorkloadIdentityDetails {
-                workload_identity_arn: crate::state::workload_identity_arn(
-                    &region,
-                    &payment_manager_id,
-                ),
-            }),
+            // The manager runs under a workload identity minted 1:1 with it: the create
+            // WRITES that identity into the account's workload-identity directory, so the
+            // ARN reported here is one this account really holds — the identity plane
+            // resolves a `workloadName` against that directory before it mints a workload
+            // access token.
+            workload_identity_details: Some(store.materialise_workload_identity(
+                &region,
+                &payment_manager_id,
+                now,
+            )),
             tags: crate::state::sorted_map(input.tags),
             // A manager is created with no payment connectors: only
             // `CreatePaymentConnector` adds one.

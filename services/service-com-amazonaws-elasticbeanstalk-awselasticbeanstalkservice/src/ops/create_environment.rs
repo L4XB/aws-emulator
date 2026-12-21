@@ -359,13 +359,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .described(&launched.environment_id)
             .unwrap_or(launched.output);
         let launched = Launched { output, ..launched };
+        // The application is given the credential of the role the environment's
+        // instances run as from the moment it STARTS: an instance holds its
+        // profile's credentials before the application on it runs, so the process
+        // the launch starts can make the calls that role permits
+        // (`crate::state::application_identity`). Resolved with no store guard
+        // held, since minting a session takes other stores.
+        let deployed = launched.deployed.map(|deployed| {
+            deployed.running_as(crate::state::application_aws_access(
+                &*self.engine,
+                ctx.callback(),
+                Some(ctx.credential_store()),
+                &region,
+                &launched.environment_id,
+            ))
+        });
         // "Launches an environment for the specified application using the
         // specified configuration": the launch DEPLOYS that version to the
         // environment's instances, which starts the application's web process on
         // them — so the process is started by the launch, while the launch the
         // clock owes is still running, rather than by whichever request first
         // reaches the address.
-        match (launched.streaming, launched.deployed) {
+        match (launched.streaming, deployed) {
             (Some(streaming), deployed) => {
                 let started = match deployed {
                     Some(deployed) => deployed.startup_output().await,

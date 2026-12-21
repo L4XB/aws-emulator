@@ -49,6 +49,25 @@ pub fn invalid_sort_key() -> InvalidParameterException {
     }
 }
 
+/// Whether a listing defines a `Filters[].Name` vocabulary at ALL.
+///
+/// `Filter$Name`'s doc publishes the valid values per action — "the valid values
+/// for `Name` depend on the action that you're including the filter in,
+/// ListResolverEndpoints, ListResolverRules, ListResolverRuleAssociations,
+/// ListResolverQueryLogConfigs, or ListResolverQueryLogConfigAssociations" — and
+/// `ListResolverDnssecConfigs` is not among those actions, even though
+/// `Filter`'s own doc counts it among the listings that take the member. So that
+/// listing selects on no member: every key is outside its vocabulary and is
+/// refused exactly as an unknown key of any other listing is
+/// ([`traced_invalid_filter_name`]), rather than being read as a filter it does
+/// not define and answering a page that does not answer the query.
+///
+/// Stated as a predicate over the operation so the one reading of that doc is
+/// written once, beside the per-listing codes the refusals carry.
+pub fn listing_defines_no_filter_key(operation: &str) -> bool {
+    operation == "ListResolverDnssecConfigs"
+}
+
 /// [`invalid_filter_name`] closed with the trace clause of the request.
 ///
 /// The refusals of the configurations-for-DNSSEC slice carry that clause — as

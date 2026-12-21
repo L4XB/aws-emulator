@@ -203,6 +203,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `Deleted` the domain reached by this call, not the `Active` it carried while held.
         let removed = store.domains.remove(&input.domain);
 
+        // The domain's permission on its key goes with the domain: the grant this service
+        // took on a customer managed key when the domain was created is retired, so
+        // `kms:ListGrants` stops reporting it and this service can no longer reach the key
+        // for a domain that is gone. See [`crate::state::domain_encryption`].
+        if let Some(domain) = removed.as_ref() {
+            crate::state::domain_encryption::retire_domain_grant(
+                &*self.engine,
+                &crate::state::request_region(ctx.parts()),
+                &domain.arn,
+            );
+        }
+
         Ok(DeleteDomainOutput {
             domain: removed.as_ref().map(crate::state::Domain::deleted_description),
         })

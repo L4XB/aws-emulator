@@ -496,6 +496,25 @@ pub fn untrusted_role_message(role_arn: &str) -> String {
 /// rather than creating a job whose run can produce nothing.
 pub const NO_OUTPUTS_SELECTED_MESSAGE: &str = "No outputs were selected for this job.";
 
+/// Whether a job write selects NOWHERE to write: each of the three modelled output lists
+/// (`Outputs`, `DataCatalogOutputs`, `DatabaseOutputs`) is absent or carries no entry.
+///
+/// A job's purpose is the objects its runs write, so a write that leaves it with no output
+/// at all is refused ([`NO_OUTPUTS_SELECTED_MESSAGE`]) rather than stored as a job whose
+/// run can produce nothing. An empty list selects no output exactly as an absent one does
+/// (the modelled lists are `len 1..`), so the two are judged alike — and the question is
+/// asked by every operation that STORES a recipe job's outputs, the create and the update,
+/// so neither can admit a job the other refuses.
+pub fn selects_no_output(
+    outputs: Option<&[Output]>,
+    data_catalog_outputs: Option<&[DataCatalogOutput]>,
+    database_outputs: Option<&[DatabaseOutput]>,
+) -> bool {
+    outputs.unwrap_or_default().is_empty()
+        && data_catalog_outputs.unwrap_or_default().is_empty()
+        && database_outputs.unwrap_or_default().is_empty()
+}
+
 /// The `MaxCapacity` a job carries when the create asked for none.
 ///
 /// `MaxCapacity` is "the maximum number of nodes that DataBrew can consume when the job
@@ -1603,7 +1622,66 @@ pub struct ProfileJobDefinition {
     pub validation_configurations: Vec<ValidationConfiguration>,
 }
 
+/// The definition of a RECIPE job, as the one operation that MODIFIES one carries it.
+///
+/// `UpdateRecipeJob` is a PUT that carries the job's whole definition (model:
+/// `UpdateRecipeJob` `PUT /recipeJobs/{Name}`, with `RoleArn`, `MaxCapacity`, `MaxRetries`
+/// and `Timeout` required and the three output lists optional), so the members here are
+/// the ones an update REPLACES — gathered into one value for the reason
+/// [`ProfileJobDefinition`] gives.
+#[derive(Debug, Clone)]
+pub struct RecipeJobDefinition {
+    /// The Amazon S3 outputs the job writes, as the request selected them; they are
+    /// recorded the way every stored output is ([`job_execution::recorded_outputs`]).
+    pub outputs: Vec<Output>,
+    /// The Glue Data Catalog outputs the request selected, held so a read reports what
+    /// the job now writes to, for the reason [`JobRecord::data_catalog_outputs`] gives.
+    pub data_catalog_outputs: Vec<DataCatalogOutput>,
+    /// The JDBC database outputs the request selected, held for that same reason.
+    pub database_outputs: Vec<DatabaseOutput>,
+    pub role_arn: String,
+    pub max_capacity: i32,
+    pub max_retries: i32,
+    pub timeout: i32,
+    pub encryption_mode: Option<String>,
+    pub encryption_key_arn: Option<String>,
+    pub log_subscription: Option<String>,
+}
+
 impl JobRecord {
+    /// Apply an `UpdateRecipeJob` request's definition onto this record and stamp the
+    /// audit's last-modified pair, so a later read of the job — and the next run of it —
+    /// serves what the update wrote.
+    ///
+    /// The operation "modifies the definition of an existing DataBrew recipe job" (model:
+    /// `UpdateRecipeJob`) and carries that whole definition, so each definition member is
+    /// REPLACED by what the request carries and an optional member the request omits is
+    /// cleared, exactly as [`JobRecord::apply_profile_update`] replaces the other job
+    /// kind's. The members that are not the operation's to change keep their values — the
+    /// name, the job's `Type`, the dataset and project it reads, the recipe version it
+    /// applies, the ARN, the tags and the create pair are not in its input — and so do the
+    /// sampling, profiling and validation members, which belong to a PROFILE job (model:
+    /// `Job$JobSample` — "a sample configuration for profile jobs only") and which a
+    /// recipe job holds none of.
+    pub fn apply_recipe_update(
+        &mut self,
+        definition: RecipeJobDefinition,
+        at: SystemTime,
+        principal: String,
+    ) {
+        self.outputs = job_execution::recorded_outputs(&definition.outputs);
+        self.data_catalog_outputs = definition.data_catalog_outputs;
+        self.database_outputs = definition.database_outputs;
+        self.role_arn = definition.role_arn;
+        self.max_capacity = effective_max_capacity(definition.max_capacity);
+        self.max_retries = definition.max_retries;
+        self.timeout = definition.timeout;
+        self.encryption_mode = definition.encryption_mode;
+        self.encryption_key_arn = definition.encryption_key_arn;
+        self.log_subscription = definition.log_subscription;
+        self.audit.modified(at, principal);
+    }
+
     /// Apply an `UpdateProfileJob` request's definition onto this record and stamp the
     /// audit's last-modified pair, so a later read of the job — and the next run of it —
     /// serves what the update wrote.

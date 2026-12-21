@@ -352,6 +352,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let name = input.job_queue_name.clone();
         let arn = batch::job_queue_arn(&region, &name);
+        // A service environment serves ONE quota-management job queue: the queue over it is
+        // where that environment's capacity is shared out, so attaching a second to an
+        // environment another queue already holds is refused — naming the environment and the
+        // queue holding it
+        // ([`batch::ComAmazonawsBatchAwsbatchv20160810State::service_environment_attached_elsewhere`]).
+        // It is a conflict with what this service HOLDS rather than a defect of the request,
+        // so it is answered after the rules that judge the request itself, and before anything
+        // is written: the refused create leaves no job queue behind.
+        if let Some(detail) =
+            state.service_environment_attached_elsewhere(&service_environment_order, None)
+        {
+            return Err(
+                CreateJobQueueErrorModeled::ClientException(batch::client_exception(detail)).into(),
+            );
+        }
         // `JobQueueDetail$jobQueueType` is reported for EVERY queue: "For service jobs that
         // run on SageMaker Training, this value is SAGEMAKER_TRAINING. For regular container
         // jobs, this value is EKS, ECS, or ECS_FARGATE depending on the compute

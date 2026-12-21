@@ -446,7 +446,10 @@ async fn list_selects_catalogs_by_resource_share_type() {
     }
 
     // A value outside the modelled enum never reaches the handler: the boundary
-    // validator refuses it against `ResourceShareType`'s own enum value set.
+    // validator refuses it against `ResourceShareType`'s own enum value set, and this
+    // service answers that class with its own modelled `InvalidInputException` (the
+    // `enum_value_refusal` rule, covered over a table of operations by
+    // `boundary_refusal_vocabulary.rs`).
     let (status, payload) =
         call(&router, "ListLFTags", &json!({ "ResourceShareType": "SOMETHING" })).await;
     assert_eq!(
@@ -455,8 +458,8 @@ async fn list_selects_catalogs_by_resource_share_type() {
     );
     assert_eq!(
         error_code(&payload),
-        "ValidationException",
-        "case ResourceShareType=SOMETHING: expected ValidationException, got {payload:?}"
+        "InvalidInputException",
+        "case ResourceShareType=SOMETHING: expected InvalidInputException, got {payload:?}"
     );
 }
 

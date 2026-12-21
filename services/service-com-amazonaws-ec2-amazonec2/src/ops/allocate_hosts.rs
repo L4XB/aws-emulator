@@ -193,7 +193,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         use crate::state::{
             availability_zones_in_region, host_limit_exceeded, host_payload_bytes,
             instance_family_is_modelled, instance_family_of, instance_type_is_modelled,
-            invalid_request, outpost_id_of_arn_in_region, recompute_dedicated_host_capacity,
+            invalid_request, outpost_id_of_arn_in_region, recompute_dedicated_host_derived_members,
             request_region, require_service_state,
             system_time_to_date_time,
             tag_list_bytes, tags_from_specifications, unsupported_host_instance_family,
@@ -534,6 +534,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let host_id = store.next_id("h");
             let mut host = Host {
                 host_id: Some(host_id),
+                // The mechanism EC2 maintains this host by follows the host's own maintenance
+                // setting, so it is written by the one writer of the derived members
+                // ([`crate::state::recompute_dedicated_host_derived_members`], called below).
+                reboot_migration: None,
                 auto_placement: Some(auto_placement.clone()),
                 availability_zone: Some(zone.zone_name.clone()),
                 availability_zone_id: Some(zone.zone_id.clone()),
@@ -557,7 +561,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     // (`Host$HostProperties`): the core, socket and vCPU counts of the
                     // physical server this host's instance family runs on, derived from the
                     // instance-type catalog by the one writer of them
-                    // ([`crate::state::recompute_dedicated_host_capacity`], called below
+                    // ([`crate::state::recompute_dedicated_host_derived_members`], called below
                     // once the record is built).
                     cores: None,
                     sockets: None,
@@ -578,7 +582,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // The capacity available on a host is what its hardware offers less what is
                 // running on it, and nothing is running on a host this call has only just
                 // allocated — derived, like the hardware above, by
-                // [`crate::state::recompute_dedicated_host_capacity`] below.
+                // [`crate::state::recompute_dedicated_host_derived_members`] below.
                 available_capacity: None,
                 client_token: input.client_token.clone(),
                 // "This returns a null response if the Dedicated Host doesn't have an
@@ -622,7 +626,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // by the one function that derives them rather than restated here — the same one
             // every later read of the host store runs
             // ([`crate::state::ComAmazonawsEc2Amazonec2State::resync_dedicated_host_capacity`]).
-            recompute_dedicated_host_capacity(&mut host);
+            recompute_dedicated_host_derived_members(&mut host);
             // The bytes each record retains are charged at the insert, so no path can store
             // them uncharged — and the batch gate above asked for exactly this many per
             // host.

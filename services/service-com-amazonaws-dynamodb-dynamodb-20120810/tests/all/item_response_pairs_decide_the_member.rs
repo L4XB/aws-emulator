@@ -6,14 +6,12 @@
 //! RULE under test: what an `ItemResponse` carries is one optional `Item` member and nothing
 //! else (`smithy_query(query="shape", shape="ItemResponse")`), holding the MAP the read
 //! projected to — and WHICH reads leave that member out is each operation's own answer. A
-//! `TransactGetItems` get leaves it out wherever its read came to no name-value pair ("If a
-//! requested item could not be
-//! retrieved, the corresponding ItemResponse object is Null, or if the requested item has no
-//! projected attributes, the corresponding ItemResponse object is an empty Map",
-//! `TransactGetItems$Responses`: both clauses are the object with no member in it); a statement of a
-//! PartiQL read transaction leaves it out only where its key matched no row, because
+//! `TransactGetItems` get CARRIES it whatever its read came to, holding the map with nothing in it
+//! where it came to no pair ("if the requested item has no projected attributes, the corresponding
+//! ItemResponse object is an empty Map", `TransactGetItems$Responses`); a statement of a
+//! PartiQL read transaction leaves it out where its key matched no row, because
 //! `ExecuteTransactionOutput$Responses` documents no such clause. The two therefore AGREE on the
-//! pairs and on the key that holds nothing, and PART on the row that matched and projected
+//! pairs and on the row that matched and projected nothing, and PART on the key that holds
 //! nothing — which is what this suite pins, so neither reader can drift onto the other's rule.
 //!
 //! Each half is pinned on its own beside this file — `transactional_slot_is_empty_without_a_pair`
@@ -100,14 +98,14 @@ async fn each_reader_reports_the_item_response_the_rule_calls_for() {
             "a projection naming an attribute the item does not hold",
             "seed",
             "absent",
-            json!([{}]),
+            json!([{"Item": {}}]),
             json!([{"Item": {}}]),
         ),
         (
             "a key the table holds no item for",
             "absent",
             "note",
-            json!([{}]),
+            json!([{"Item": {}}]),
             json!([{}]),
         ),
         (

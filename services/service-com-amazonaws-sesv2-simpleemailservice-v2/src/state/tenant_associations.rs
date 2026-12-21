@@ -58,6 +58,30 @@ pub fn tenant_associations_blocking_delete(
         .then(|| resource_has_tenant_associations(resource_arn))
 }
 
+/// Whether `tenant` holds an association to the resource `resource_arn` names.
+///
+/// `CreateTenantResourceAssociation` binds a resource ARN to a tenant and
+/// `DeleteTenantResourceAssociation` removes that binding, so this is the one reading of
+/// "is this resource one the tenant may be used with": the association rows of THIS tenant
+/// record ([`TenantResourceAssociationRecord::belongs_to`], so a row left behind by a
+/// deleted tenant holds nothing), compared the way this service resolves an ARN to a
+/// record ([`names_one_resource`]) — the resource kind and the id it addresses — so an
+/// association made against another Region's or account's spelling of the same resource
+/// still holds it.
+///
+/// Reporting only: the association table is read and nothing is written.
+pub fn tenant_holds_resource(
+    store: &ComAmazonawsSesv2SimpleemailserviceV2State,
+    tenant: &super::TenantRecord,
+    resource_arn: &str,
+) -> bool {
+    store
+        .tenant_resource_associations
+        .values()
+        .filter(|record| record.belongs_to(tenant))
+        .any(|record| names_one_resource(&record.resource_arn, resource_arn))
+}
+
 /// Whether two caller- or service-supplied ARNs address ONE resource of this service.
 ///
 /// An association stores the `ResourceArn` as the request spelled it, and a delete mints

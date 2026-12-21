@@ -189,6 +189,22 @@ fn error_message(payload: &Value) -> &str {
         .unwrap_or("<no message>")
 }
 
+/// The Amazon SES identity of this account a pool sending its own email names
+/// (`EmailConfigurationType.SourceArn`), in a Region a pool may name one in.
+const SES_IDENTITY_ARN: &str = "arn:aws:ses:us-east-1:000000000000:identity/sender@example.com";
+
+/// The email sender a pool that offers EMAIL message MFA carries: that factor's codes go
+/// out through the pool's own email sender, and Amazon Cognito's built-in sending account
+/// does not deliver them, so such a pool sends through the caller's own Amazon SES.
+fn pool_sending_its_own_email() -> Value {
+    json!({
+        "EmailConfiguration": {
+            "EmailSendingAccount": "DEVELOPER",
+            "SourceArn": SES_IDENTITY_ARN,
+        },
+    })
+}
+
 /// Create a pool named `name`, with `extra` merged into the request, and return its
 /// minted id.
 async fn pool(emulator: &Emulator, name: &str, extra: Value) -> String {
@@ -712,7 +728,12 @@ async fn a_pool_that_requires_mfa_asks_a_user_with_no_factor_to_set_one_up() {
     for (index, row) in MFA_CASES.iter().enumerate() {
         let emulator = emulator();
         let case = row.case;
-        let user_pool_id = pool(&emulator, &format!("mfa-pool-{index}"), json!({})).await;
+        let user_pool_id = pool(
+            &emulator,
+            &format!("mfa-pool-{index}"),
+            pool_sending_its_own_email(),
+        )
+        .await;
         let client_id = app_client(&emulator, &user_pool_id, "mfa-client", json!({})).await;
         user(
             &emulator,

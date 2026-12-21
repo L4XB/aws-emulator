@@ -1,15 +1,18 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op CreateEnvironmentProfile
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `CreateEnvironmentProfile`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`CreateEnvironmentProfile::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Mints an environment profile under a PERSISTED, available domain and stores the whole
+//! record there, so `GetEnvironmentProfile` and `ListEnvironmentProfiles` answer from the
+//! stored record and the profile disappears with its domain.
+//!
+//! The documented prerequisites are enforced against the store, not assumed: the blueprint
+//! the profile is created from and the project that owns it must both be held by that same
+//! domain, since an environment made from the profile is provisioned by that blueprint into
+//! that project.
+//!
+//! A profile carries no status member at all, so a created one is settled at once and owes
+//! the clock no transition.
 //!
 //! ## Shape of an operation
 //!
@@ -186,18 +189,155 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `CreateEnvironmentProfile` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(CreateEnvironmentProfileErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("CreateEnvironmentProfile"))
+        let _ = ctx;
+        use crate::state::{
+            caller_user_id, now_ms, EnvironmentProfile, ResourceKind, DOMAIN_STATUS_AVAILABLE,
+            MAX_ENVIRONMENT_PROFILES_PER_DOMAIN,
+        };
+
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            CreateEnvironmentProfileErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: "the DataZone store is unavailable".to_string(),
+                },
+            )
+        })?;
+        let mut store = state.lock();
+        let now = now_ms();
+        store.settle_clock(now);
+
+        // Authorization comes FIRST: a DataZone permission is held on a domain, so a caller
+        // holds none on an identifier this store serves no domain for, and the request is
+        // denied before any resource lookup rather than reported as a miss.
+        if !store.authorizes_domain(&input.domain_identifier) {
+            return Err(CreateEnvironmentProfileErrorModeled::AccessDeniedException(
+                AccessDeniedException {
+                    message: crate::state::not_permitted_message(Self::NAME),
+                },
+            )
+            .into());
+        }
+
+        // The check above read this same store under this same lock, so the domain is
+        // there; what is read here is the state it is in, whether it holds the blueprint
+        // and the project the request names, and how many profiles it already holds.
+        let domain = store.domains.get(&input.domain_identifier).ok_or_else(|| {
+            CreateEnvironmentProfileErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: "the DataZone store lost the domain mid-request".to_string(),
+                },
+            )
+        })?;
+        // A domain still being created, or already being deleted, cannot take an
+        // environment profile: the request conflicts with the domain's current state.
+        if domain.status != DOMAIN_STATUS_AVAILABLE {
+            return Err(CreateEnvironmentProfileErrorModeled::ConflictException(
+                ConflictException {
+                    message: format!(
+                        "Domain {} is {}, so it cannot accept an environment profile",
+                        input.domain_identifier, domain.status
+                    ),
+                },
+            )
+            .into());
+        }
+        // The profile names the blueprint an environment made from it is provisioned by;
+        // a blueprint this domain does not hold cannot provision one.
+        if !domain
+            .environment_blueprints
+            .contains_key(&input.environment_blueprint_identifier)
+        {
+            return Err(
+                CreateEnvironmentProfileErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: ResourceKind::EnvironmentBlueprint.not_found_message(),
+                    },
+                )
+                .into(),
+            );
+        }
+        // And it names the project that owns it; a project that is not there cannot own
+        // one.
+        if !domain.projects.contains_key(&input.project_identifier) {
+            return Err(
+                CreateEnvironmentProfileErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: ResourceKind::Project.not_found_message(),
+                    },
+                )
+                .into(),
+            );
+        }
+        // The store is bounded, so a create loop cannot grow the emulator's heap without
+        // limit; the refusal is the error the operation already models.
+        if domain.environment_profiles.len() >= MAX_ENVIRONMENT_PROFILES_PER_DOMAIN {
+            return Err(
+                CreateEnvironmentProfileErrorModeled::ServiceQuotaExceededException(
+                    ServiceQuotaExceededException {
+                        message: format!(
+                            "this emulator stores at most \
+                             {MAX_ENVIRONMENT_PROFILES_PER_DOMAIN} environment profiles in \
+                             one domain"
+                        ),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        let id = store.mint_id(now);
+        let profile = EnvironmentProfile {
+            id: id.clone(),
+            domain_id: input.domain_identifier.clone(),
+            name: input.name,
+            description: input.description,
+            environment_blueprint_id: input.environment_blueprint_identifier,
+            project_id: input.project_identifier,
+            aws_account_id: input.aws_account_id,
+            aws_account_region: input.aws_account_region,
+            user_parameters: input.user_parameters,
+            created_by: caller_user_id(),
+            created_at_ms: now,
+            // Nothing has updated the profile yet, so its last update IS its creation.
+            updated_at_ms: now,
+        };
+
+        let output = CreateEnvironmentProfileOutput {
+            id: profile.id.clone(),
+            domain_id: profile.domain_id.clone(),
+            aws_account_id: profile.aws_account_id.clone(),
+            aws_account_region: profile.aws_account_region.clone(),
+            created_by: profile.created_by.clone(),
+            created_at: Some(profile.created_at()),
+            updated_at: Some(profile.updated_at()),
+            name: profile.name.clone(),
+            description: profile.description.clone(),
+            environment_blueprint_id: profile.environment_blueprint_id.clone(),
+            project_id: Some(profile.project_id.clone()),
+            // `userParameters` on the ANSWER is a `CustomParameterList` — the blueprint's
+            // own description of what an environment made from this profile may be given —
+            // and not the `EnvironmentParameter` values the create carried. Nothing in this
+            // store declares such a description for a blueprint, so the member is reported
+            // absent rather than invented out of the request.
+            user_parameters: None,
+        };
+
+        // The domain was read under this same lock a few lines up, so it is still there;
+        // if it somehow were not, the profile would be dropped while the response said it
+        // was created, so that impossible case is answered as a server fault rather than
+        // silently.
+        let Some(stored) = store.domains.get_mut(&input.domain_identifier) else {
+            return Err(CreateEnvironmentProfileErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: format!(
+                        "Domain {} disappeared while the environment profile was being stored",
+                        input.domain_identifier
+                    ),
+                },
+            )
+            .into());
+        };
+        stored.environment_profiles.insert(id, profile);
+        Ok(output)
     }
 }

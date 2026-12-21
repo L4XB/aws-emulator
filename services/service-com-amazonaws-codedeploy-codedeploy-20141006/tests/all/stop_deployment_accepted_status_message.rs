@@ -42,6 +42,8 @@ use bytes::Bytes;
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
+use crate::lambda_traffic_shifting::HOLDING_INTERVAL_MINUTES;
+
 /// The Region every call here is signed for.
 const REGION: &str = "us-east-1";
 
@@ -503,7 +505,8 @@ async fn stopping_a_deployment_mid_traffic_shift_answers_the_fixed_status_messag
 
     // A canary holds its first increment for the window its interval describes, which is what
     // keeps the deployment non-terminal while the stop is made; nothing here measures that
-    // window.
+    // window, so it asks for the one a case that acts inside a window asks for
+    // ([`HOLDING_INTERVAL_MINUTES`]).
     let config = format!("{application}-config");
     codedeploy_ok(
         &router,
@@ -513,7 +516,10 @@ async fn stopping_a_deployment_mid_traffic_shift_answers_the_fixed_status_messag
             "computePlatform": "Lambda",
             "trafficRoutingConfig": {
                 "type": "TimeBasedCanary",
-                "timeBasedCanary": {"canaryPercentage": 10, "canaryInterval": 5},
+                "timeBasedCanary": {
+                    "canaryPercentage": 10,
+                    "canaryInterval": HOLDING_INTERVAL_MINUTES,
+                },
             },
         }),
     )

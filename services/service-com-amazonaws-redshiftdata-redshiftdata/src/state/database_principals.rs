@@ -4,17 +4,18 @@
 //! them, and the privileges granted to each — and the statements that change
 //! them.
 //!
-//! A Redshift database authorizes work through GROUPS: a client creates one
-//! (`CREATE GROUP`), puts users in it (`ALTER GROUP … ADD USER`), grants the
-//! group what it may do (`GRANT USAGE ON SCHEMA … TO GROUP`, `GRANT SELECT ON
-//! … TO GROUP`) and drops it again (`DROP GROUP`). None of that is work for a
-//! SQL engine: a group is not a relation, and the engine behind this service has
-//! no grammar for the statements at all — so they are READ here and applied to
-//! this catalogue, exactly as a statement about the catalogue of SCHEMAS is
-//! ([`super::redshift_sql::Translated::CreateSchema`]).
+//! A Redshift database authorizes work through USERS and GROUPS: a client
+//! creates a database user (`CREATE USER`), creates a group (`CREATE GROUP`),
+//! puts users in it (`ALTER GROUP … ADD USER`), grants the group what it may do
+//! (`GRANT USAGE ON SCHEMA … TO GROUP`, `GRANT SELECT ON … TO GROUP`) and drops
+//! either again (`DROP USER`, `DROP GROUP`). None of that is work for a SQL
+//! engine: neither a user nor a group is a relation, and the engine behind this
+//! service has no grammar for the statements at all — so they are READ here and
+//! applied to this catalogue, exactly as a statement about the catalogue of
+//! SCHEMAS is ([`super::redshift_sql::Translated::CreateSchema`]).
 //!
 //! The reading is the DIALECT's, never a text scan: the `GRANT` and `REVOKE`
-//! forms are read off the parsed statement, and the three group statements —
+//! forms are read off the parsed statement, and the user and group statements —
 //! which the parser models no more than it models `LOCK` — off the token stream
 //! the dialect's own tokenizer produced ([`read_tokens`]), so a keyword inside a
 //! string literal or a comment starts no statement.
@@ -27,10 +28,11 @@
 //! says so.
 //!
 //! Source for every grammar and every sentence below: the Amazon Redshift *SQL
-//! reference* entries for `CREATE GROUP`, `ALTER GROUP`, `DROP GROUP`, `GRANT`
-//! and `REVOKE`, and — for the wording of a refusal, which Amazon Redshift takes
-//! from the PostgreSQL server it is derived from — PostgreSQL's own sentences for
-//! a role, a schema or a privilege a statement names.
+//! reference* entries for `CREATE USER`, `ALTER USER`, `DROP USER`, `CREATE
+//! GROUP`, `ALTER GROUP`, `DROP GROUP`, `GRANT` and `REVOKE`, and — for the
+//! wording of a refusal, which Amazon Redshift takes from the PostgreSQL server
+//! it is derived from — PostgreSQL's own sentences for a role, a schema or a
+//! privilege a statement names.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -40,6 +42,13 @@ use sqlparser::ast::{Action, Statement};
 use sqlparser::tokenizer::Token;
 
 use super::redshift_sql::{is_keyword, qualified_name};
+
+/// The USER family of this vocabulary — `CREATE USER`, `ALTER USER` and `DROP
+/// USER` — which changes the accounts this catalogue holds exactly as the group
+/// family changes its groups.
+mod user_statements;
+
+pub use user_statements::UserPassword;
 
 /// How many groups ONE database's catalogue holds.
 ///
@@ -179,6 +188,37 @@ pub enum PrincipalStatement {
         /// Who they are revoked from.
         principals: Vec<Principal>,
     },
+    /// `CREATE USER <name> [ WITH ] PASSWORD { '<password>' | DISABLE } [
+    /// <option> … ]`.
+    CreateUser {
+        /// The account to create.
+        name: String,
+        /// The password the statement names for it, which may be none at all.
+        password: UserPassword,
+        /// Whether `CREATEUSER` made it a SUPERUSER.
+        superuser: bool,
+        /// The groups `IN GROUP` puts it in, which may be none.
+        groups: Vec<String>,
+    },
+    /// `ALTER USER <name> [ WITH ] <option> [, …]`.
+    AlterUser {
+        /// The account to change.
+        name: String,
+        /// The password the statement sets, where it names one.
+        password: Option<UserPassword>,
+        /// What `CREATEUSER`/`NOCREATEUSER` makes of it, where the statement
+        /// names one of them.
+        superuser: Option<bool>,
+        /// What `RENAME TO` renames it to, where the statement names one.
+        renamed: Option<String>,
+    },
+    /// `DROP USER [ IF EXISTS ] <name> [, …]`.
+    DropUser {
+        /// The accounts to drop, in the order the statement names them.
+        names: Vec<String>,
+        /// `IF EXISTS`: dropping one that is not there is not an error.
+        if_exists: bool,
+    },
 }
 
 impl PrincipalStatement {
@@ -193,6 +233,9 @@ impl PrincipalStatement {
             }
             Self::Grant { .. } => "GRANT",
             Self::Revoke { .. } => "REVOKE",
+            Self::CreateUser { .. } => "CREATE USER",
+            Self::AlterUser { .. } => "ALTER USER",
+            Self::DropUser { .. } => "DROP USER",
         }
     }
 
@@ -503,6 +546,21 @@ impl Principals {
                 objects,
                 principals,
             } => self.change_grants(privileges, objects, principals, catalog, false),
+            PrincipalStatement::CreateUser {
+                name,
+                password,
+                superuser,
+                groups,
+            } => self.create_user(name, password, *superuser, groups),
+            PrincipalStatement::AlterUser {
+                name,
+                password,
+                superuser,
+                renamed,
+            } => self.alter_user(name, password.as_ref(), *superuser, renamed.as_deref()),
+            PrincipalStatement::DropUser { names, if_exists } => {
+                self.drop_users(names, *if_exists)
+            }
         }
     }
 
@@ -751,12 +809,14 @@ fn folded_privilege(privilege: &str) -> String {
     privilege.to_ascii_uppercase()
 }
 
-/// `CREATE GROUP`, `ALTER GROUP` and `DROP GROUP`, read from the token stream.
+/// The statements of this vocabulary the PARSER does not model: the GROUP family
+/// (`CREATE GROUP`, `ALTER GROUP`, `DROP GROUP`) and the USER family
+/// ([`user_statements`]), read from the token stream.
 ///
-/// The parser models none of the three — exactly as it models no `LOCK` — so
-/// there is no parsed form of them to read. `None` for every other statement,
-/// and for one of these three whose form this grammar does not admit: the engine
-/// is then what reports on it, rather than this module guessing what it meant.
+/// The parser models none of them — exactly as it models no `LOCK` — so there is
+/// no parsed form of them to read. `None` for every other statement, and for one
+/// of these whose form this grammar does not admit: the engine is then what
+/// reports on it, rather than this module guessing what it meant.
 #[must_use]
 pub fn read_tokens(tokens: &[Token]) -> Option<PrincipalStatement> {
     let first = tokens.first()?;
@@ -772,7 +832,9 @@ pub fn read_tokens(tokens: &[Token]) -> Option<PrincipalStatement> {
     if is_keyword(first, "alter") && is_keyword(tokens.get(1)?, "group") {
         return alter_group(&tokens[2..]);
     }
-    None
+    // And the family that changes the ACCOUNTS this catalogue holds, which the
+    // parser models no more than it models these three.
+    user_statements::read_tokens(tokens)
 }
 
 /// `CREATE GROUP <name> [ [ WITH ] USER <username> [, …] ]`.
@@ -976,7 +1038,7 @@ mod tests {
 
     /// The catalogue every case below starts from: one group of no members, and
     /// a database holding one schema and two users.
-    struct Database;
+    pub(super) struct Database;
 
     impl DatabaseCatalog for Database {
         fn holds_schema(&self, name: &str) -> bool {
@@ -990,7 +1052,7 @@ mod tests {
 
     /// One statement, read as this dialect reads it: from the tokens where the
     /// parser models nothing, and from the parse otherwise.
-    fn read(sql: &str) -> Option<PrincipalStatement> {
+    pub(super) fn read(sql: &str) -> Option<PrincipalStatement> {
         let dialect = RedshiftSqlDialect {};
         let tokens: Vec<Token> = Tokenizer::new(&dialect, sql)
             .tokenize()
@@ -1006,7 +1068,7 @@ mod tests {
     }
 
     /// Apply one statement to `held`, reporting the refusal where there is one.
-    fn apply(held: &mut Principals, sql: &str) -> Result<(), PrincipalRefusal> {
+    pub(super) fn apply(held: &mut Principals, sql: &str) -> Result<(), PrincipalRefusal> {
         let statement = read(sql).unwrap_or_else(|| panic!("case {sql:?}: must be read at all"));
         held.apply(&statement, &Database)
     }

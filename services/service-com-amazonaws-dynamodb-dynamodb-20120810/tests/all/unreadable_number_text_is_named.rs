@@ -8,10 +8,10 @@
 //!
 //! > A text an `N` carries that cannot be read as a number at all is refused with
 //! > `ValidationException` stating "The parameter cannot be converted to a numeric value",
-//! > and the text the request sent is named behind it as `: <text>`. The SENTENCE is the
-//! > fixed half of the template and the separator belongs to the text behind it, so a text of
-//! > NO characters names nothing and the message is the sentence alone, while every other
-//! > text is named behind the separator.
+//! > and the text the request sent is named behind it as `: <text>`. The SENTENCE and its
+//! > separator are the fixed half of the template and the text behind it is the variable one,
+//! > so a text of NO characters is named behind that separator as the nothing it is, exactly
+//! > as every other text is.
 //!
 //! The rows differ along what the rule generalises over: the FORM the unreadable text takes (no
 //! characters at all, whitespace, a word, a sign with no digits, two decimal points, a
@@ -40,13 +40,10 @@ const ENVELOPE: &str = "1 validation error detected: ";
 const NOT_NUMERIC: &str = "The parameter cannot be converted to a numeric value";
 
 /// The clause `text` earns: the fixed sentence, and behind it — introduced by the separator
-/// that belongs to it — the text as the request sent it. A text of no characters names
-/// nothing, so the clause is the sentence alone.
+/// that belongs to that sentence — the text as the request sent it, a text of no characters
+/// included, which is named behind the separator as the nothing it is.
 fn conversion_clause(text: &str) -> String {
-    match text.is_empty() {
-        true => NOT_NUMERIC.to_string(),
-        false => format!("{NOT_NUMERIC}: {text}"),
-    }
+    format!("{NOT_NUMERIC}: {text}")
 }
 
 /// An emulator holding one active table.

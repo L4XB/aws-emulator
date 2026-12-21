@@ -408,15 +408,6 @@ fn website_endpoint(bucket_a: &str, _bucket_b: &str, _active: &str) -> String {
     format!("{bucket_a}.s3-website-{REGION}.amazonaws.com")
 }
 
-/// The authority of the base an emulator served on no port at all reports for itself
-/// (`smithy_server_runtime::UNSERVED_URL_BASE`, a name RFC 6761 reserves so that nothing
-/// resolves it) — the endpoint the stack's published bucket addresses are rooted on in these
-/// rows, since this target drives the router in process and opens no socket.
-fn unserved_authority() -> &'static str {
-    let base = ::smithy_server_runtime::UNSERVED_URL_BASE;
-    base.split_once("://").map_or(base, |(_scheme, authority)| authority)
-}
-
 /// The rows.
 const ROWS: &[Row] = &[
     Row {
@@ -424,12 +415,11 @@ const ROWS: &[Row] = &[
         template: repointed_origin_template,
         expected_origin_domain: |bucket_a, bucket_b, active| {
             let bucket = if active == BUCKET_A { bucket_a } else { bucket_b };
-            // The address the STACK published for that bucket, which is the address this
-            // emulator serves it at — its own endpoint with the bucket beneath it — and not a
-            // host in Amazon S3's own endpoint zone, which resolves nowhere near this process.
-            // The router these rows drive is served on no port at all, so the authority is the
-            // base the framework reports for such a process.
-            format!("{}/{bucket}", unserved_authority())
+            // The address the STACK published for that bucket, which is the host Amazon S3
+            // serves its REST surface under in the Region of these rows
+            // (`AWS::S3::Bucket`'s `RegionalDomainName`): the bucket as the leading label of
+            // that endpoint's name.
+            format!("{bucket}.s3.{REGION}.amazonaws.com")
         },
         expected_http_port: None,
         expected_https_port: None,

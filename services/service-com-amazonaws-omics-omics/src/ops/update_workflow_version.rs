@@ -210,6 +210,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // As on `UpdateWorkflow`: DYNAMIC storage sizes itself, so a capacity named beside
+        // it is refused before the record is reached, leaving the version as it stood.
+        if let Some(why) = crate::state::dynamic_storage_capacity_rejection(
+            input.storage_type.as_deref(),
+            input.storage_capacity,
+        ) {
+            crate::state::audit(
+                Self::NAME,
+                ctx,
+                crate::state::AuditOutcome::ValidationRefused,
+                Some(&input.version_name),
+            );
+            return Err(UpdateWorkflowVersionErrorModeled::ValidationException(
+                ValidationException { message: why },
+            )
+            .into());
+        }
+
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             crate::state::audit(
                 Self::NAME,

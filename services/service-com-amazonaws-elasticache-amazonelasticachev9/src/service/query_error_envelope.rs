@@ -389,6 +389,25 @@ impl<Eng: Send + Sync + 'static> ErasedServiceDefinition for ElastiCacheDefiniti
     }
 
     fn wire_protocol(&self, req: &RtRequest) -> smithy_server_runtime::WireProtocol<'_> {
+        // A request the SHARED AWS Query wire form alone claimed — it names no service in any
+        // routing signal — states the API it is for in its own parameters, and this endpoint
+        // publishes four action names Amazon EC2 publishes too
+        // ([`::service_common::query_wire_form::states_another_query_api`] is the one reading of
+        // that question, and the catalog behind it). One that states ANOTHER API is answered
+        // here as the request of another protocol it is, which is what the router's arbitration
+        // between claimants of the shared form reads first: without it two services name an
+        // operation for one request and the router answers neither of them.
+        //
+        // A request this service SERVES is never told its protocol is unrecognised: this service
+        // names an operation only for a request that does not state another API
+        // (`crate::service::EmulatedService::override_operation`).
+        if ::service_common::query_wire_form::states_another_query_api(
+            req,
+            self.identity().signing_name(),
+            crate::service::API_VERSION,
+        ) {
+            return smithy_server_runtime::WireProtocol::unrecognised();
+        }
         self.entry.wire_protocol(req)
     }
 }

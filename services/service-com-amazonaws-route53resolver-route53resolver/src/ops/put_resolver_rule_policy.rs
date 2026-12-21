@@ -163,7 +163,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         };
 
-        // The policy document is checked before the store is touched, so a
+        // The policy document is checked before anything is written, so a
         // document the service will not attach leaves the rule with whatever
         // policy it already carried.
         //
@@ -198,6 +198,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         };
+
+        // The document also has to SCOPE those grants to the rule being shared —
+        // "in the Resource section of the statement, specify the ARN for the
+        // rule that you want to share with another account. Specify the same ARN
+        // that you specified in Arn"
+        // (`crate::state::sharing_policy_names_only_resource`). Asked once the
+        // `Arn` has resolved, because a document can only be scoped to a rule
+        // that exists; nothing has been written yet, so the rule keeps the
+        // policy it carried.
+        if !crate::state::sharing_policy_names_only_resource(
+            &input.resolver_rule_policy,
+            &input.arn,
+        ) {
+            return Err(PutResolverRulePolicyErrorModeled::InvalidPolicyDocument(
+                crate::state::invalid_resolver_rule_policy(),
+            )
+            .into());
+        }
 
         // A resource policy is held on the rule as the SHARE the document asks
         // for: the account that owns the rule already reaches it, so a

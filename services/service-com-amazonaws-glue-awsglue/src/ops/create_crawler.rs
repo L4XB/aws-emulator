@@ -41,6 +41,11 @@
 //! holds — so what that store answers about a target's bucket refuses nothing, and whether a
 //! crawl can read a target is decided by the crawl (see `crate::state::crawl`).
 //!
+//! The policies a create states have to be able to hold at once: a recrawl behaviour that
+//! crawls only the folders added since the last run beside a schema-change policy that writes
+//! what the crawl finds into the catalog's tables is refused with `InvalidInputException` and
+//! nothing persisted (see [`crate::state::incremental_crawl_rewrites_tables`]).
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -274,6 +279,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
                 .into());
             }
+        }
+
+        // The two policies a crawler is written with have to be able to hold at once: an
+        // incremental crawl reads only what appeared since the last run, so it is no source
+        // for a table's schema and cannot be combined with a schema-change policy that writes
+        // what it finds into the catalog's tables
+        // ([`crate::state::incremental_crawl_rewrites_tables`]). Such a create is refused
+        // rather than stored as a crawler whose later crawls could follow neither setting.
+        if crate::state::incremental_crawl_rewrites_tables(
+            input.recrawl_policy.as_ref(),
+            input.schema_change_policy.as_ref(),
+        ) {
+            return Err(CreateCrawlerErrorModeled::InvalidInputException(
+                InvalidInputException {
+                    message: Some(
+                        crate::state::messages::INCREMENTAL_CRAWL_CANNOT_REWRITE_TABLES
+                            .to_string(),
+                    ),
+                    from_federation_source: None,
+                },
+            )
+            .into());
         }
 
         let catalog_id = crate::state::resolve_catalog_id(input.catalog_id.as_ref());

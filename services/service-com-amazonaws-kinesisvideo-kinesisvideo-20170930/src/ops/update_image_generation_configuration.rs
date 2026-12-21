@@ -221,13 +221,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // ([`crate::state::stored_image_generation_configuration`]), so the read reports
         // the value the service applies rather than nothing.
         let stream_name = stream.stream_name.clone();
-        stream.image_generation_configuration = input
-            .image_generation_configuration
-            .map(crate::state::stored_image_generation_configuration);
+        let wrote = crate::state::store_if_changed(
+            &mut stream.image_generation_configuration,
+            input
+                .image_generation_configuration
+                .map(crate::state::stored_image_generation_configuration),
+        );
 
-        // The record changed, so its optimistic-concurrency token is re-minted: a
-        // `CurrentVersion` read before this write is a stale read from here on.
-        store.remint_stream_version(&region, &stream_name);
+        // Only a call that changed the record re-mints its optimistic-concurrency token: a
+        // `CurrentVersion` read before a write really made is a stale read from here on,
+        // while a call restating the configuration the stream already holds — or clearing
+        // one from a stream that carries none — wrote nothing and leaves the token as it
+        // was, so that earlier read still satisfies the guard.
+        if wrote {
+            store.remint_stream_version(&region, &stream_name);
+        }
 
         Ok(UpdateImageGenerationConfigurationOutput {})
     }

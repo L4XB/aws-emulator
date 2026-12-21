@@ -312,6 +312,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // — and ahead of resolving any resource the content names.
         let carried = request_content(form, &input.content)?;
 
+        // The STORED template this message renders from, if any: a resource of the account,
+        // which is one of the resources a tenant has to hold for a send through it to be
+        // served ([`crate::state::send_referenced_resources`]). Content the request carries
+        // inline belongs to no stored template, so it names none.
+        let referenced_template = match &carried {
+            RequestContent::Templated(templated) => {
+                templated.selector.template_name().map(str::to_string)
+            }
+            RequestContent::Composed(_) => None,
+        };
+
         // The configuration set this message is sent through, which a message the caller
         // composed itself may name in the request OR in the document: resolved here, off
         // the request alone, so the set-level gates below weigh the set the message
@@ -366,6 +377,39 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 message: Some(message),
             })
             .into());
+        }
+
+        // The tenant that DID resolve then gates the send on what it holds and on its own
+        // sending capability: a tenant is the container a resource is granted to, so a send
+        // through one may use only the identity, configuration set and template that tenant
+        // is associated with, and only while the tenant's sending status allows it
+        // ([`crate::state::send_tenant_refusal`]). Weighed here, with the tenant the send
+        // named, so nothing is minted or logged for a send the tenant does not admit — and
+        // ahead of the gates on the account's own sending below, since a caller the tenant's
+        // resources were never granted to is told that rather than anything about the
+        // account.
+        if let Some(refusal) = crate::state::send_tenant_refusal(
+            &store,
+            input.tenant_name.as_deref(),
+            &crate::state::send_referenced_resources(
+                &store,
+                &region,
+                &from,
+                configuration_set_name.as_deref(),
+                referenced_template.as_deref(),
+            ),
+        ) {
+            return Err(match refusal {
+                crate::state::SendTenantRefusal::ResourcesNotAssociated(message) => {
+                    crate::scaffolded::AccessDeniedException::new(message).into()
+                }
+                crate::state::SendTenantRefusal::SendingDisabled(message) => {
+                    SendEmailErrorModeled::MessageRejected(MessageRejected {
+                        message: Some(message),
+                    })
+                    .into()
+                }
+            });
         }
 
         // "An object used to specify a list or topic to which an email belongs, which

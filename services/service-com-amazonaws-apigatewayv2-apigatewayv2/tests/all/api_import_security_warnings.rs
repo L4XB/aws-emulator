@@ -22,9 +22,8 @@
 //! document whose `GET /foo` declares `security` against a scheme of type `http` — is ONE row.
 //!
 //! The rows span what the rule generalises over: the scheme's `type` (one API Gateway can
-//! build no authorizer from, one it can, and a scheme declaring no type at all), where the
-//! document declares the catalogue (the OpenAPI 3 `components.securitySchemes` and the
-//! Swagger 2.0 root `securityDefinitions`), where the security requirement is stated (on the
+//! build no authorizer from, one it can, one an older dialect names, and a scheme declaring no
+//! type at all), where the security requirement is stated (on the
 //! operation, on the document, and nowhere), the empty requirement list that states that
 //! nothing secures a method, how many methods and paths ask for it, and the method they are
 //! declared under.
@@ -65,15 +64,10 @@ fn integration() -> Value {
     })
 }
 
-/// A document declaring `schemes` under the member `catalogue` names, the `security` the
+/// A document declaring `schemes` under `components.securitySchemes`, the `security` the
 /// document itself states, and one operation per entry of `operations`.
-///
-/// `catalogue` is the OpenAPI 3 pair (`components` / `securitySchemes`) or the Swagger 2.0 root
-/// member (`securityDefinitions`), so the same table is submitted in both spellings of the one
-/// catalogue.
 fn definition(
     name: &str,
-    version: Version,
     schemes: &[(&str, Value)],
     document_security: Option<Value>,
     operations: &[Operation],
@@ -89,44 +83,22 @@ fn definition(
             .or_insert_with(|| json!({}));
         item[*method] = operation;
     }
-    let mut document = match version {
-        Version::OpenApi3 => json!({
-            "openapi": "3.0.1",
-            "info": { "title": name, "version": "1.0" },
-            "paths": Value::Object(paths),
-        }),
-        Version::Swagger2 => json!({
-            "swagger": "2.0",
-            "info": { "title": name, "version": "1.0" },
-            "paths": Value::Object(paths),
-        }),
-    };
+    let mut document = json!({
+        "openapi": "3.0.1",
+        "info": { "title": name, "version": "1.0" },
+        "paths": Value::Object(paths),
+    });
     if !schemes.is_empty() {
         let declared: serde_json::Map<String, Value> = schemes
             .iter()
             .map(|(name, scheme)| ((*name).to_string(), scheme.clone()))
             .collect();
-        match version {
-            Version::OpenApi3 => {
-                document["components"] = json!({ "securitySchemes": Value::Object(declared) });
-            }
-            Version::Swagger2 => {
-                document["securityDefinitions"] = Value::Object(declared);
-            }
-        }
+        document["components"] = json!({ "securitySchemes": Value::Object(declared) });
     }
     if let Some(security) = document_security {
         document["security"] = security;
     }
     document.to_string()
-}
-
-/// Which version a row's document is written as, which is which member its scheme catalogue
-/// lives under.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Version {
-    OpenApi3,
-    Swagger2,
 }
 
 /// The warning an import reports for a scheme it can build no authorizer from.
@@ -190,7 +162,6 @@ fn rows() -> Vec<Row> {
             case: "an http scheme named by the one method the document declares",
             definition: definition(
                 "recorded",
-                Version::OpenApi3,
                 &[("basicAuth", a_scheme("http"))],
                 None,
                 &[("get", "/foo", Some(json!([{ "basicAuth": [] }])))],
@@ -204,7 +175,6 @@ fn rows() -> Vec<Row> {
             case: "a mutualTLS scheme, the other OpenAPI 3 type no authorizer carries",
             definition: definition(
                 "mutual-tls",
-                Version::OpenApi3,
                 &[("clientCerts", a_scheme("mutualTLS"))],
                 None,
                 &[("post", "/orders", Some(json!([{ "clientCerts": [] }])))],
@@ -215,12 +185,11 @@ fn rows() -> Vec<Row> {
             ],
         },
         Row {
-            // The same catalogue under the name Swagger 2.0 gives it, with that version's own
-            // scheme type.
-            case: "a Swagger 2.0 basic scheme declared under securityDefinitions",
+            // A scheme type of an OLDER definition dialect: an authorizer can be built from
+            // neither, so the type is reported as the unsupported one it is whatever names it.
+            case: "a basic scheme, a type no authorizer carries",
             definition: definition(
-                "swagger-basic",
-                Version::Swagger2,
+                "legacy-basic",
                 &[("basic", a_scheme("basic"))],
                 None,
                 &[("get", "/legacy", Some(json!([{ "basic": [] }])))],
@@ -234,7 +203,6 @@ fn rows() -> Vec<Row> {
             case: "a scheme that declares no type at all",
             definition: definition(
                 "typeless",
-                Version::OpenApi3,
                 &[("mystery", json!({ "description": "no type stated" }))],
                 None,
                 &[("patch", "/mystery", Some(json!([{ "mystery": [] }])))],
@@ -250,7 +218,6 @@ fn rows() -> Vec<Row> {
             case: "an oauth2 scheme, a type an authorizer can be built from",
             definition: definition(
                 "oauth2",
-                Version::OpenApi3,
                 &[(
                     "tokens",
                     json!({ "type": "oauth2", "flows": { "clientCredentials": {} } }),
@@ -264,7 +231,6 @@ fn rows() -> Vec<Row> {
             case: "an apiKey scheme, the type a REQUEST authorizer is built from",
             definition: definition(
                 "api-key",
-                Version::OpenApi3,
                 &[(
                     "keys",
                     json!({ "type": "apiKey", "name": "x-api-key", "in": "header" }),
@@ -281,7 +247,6 @@ fn rows() -> Vec<Row> {
             case: "a document-wide requirement over two methods on two paths",
             definition: definition(
                 "document-wide",
-                Version::OpenApi3,
                 &[("basicAuth", a_scheme("http"))],
                 Some(json!([{ "basicAuth": [] }])),
                 &[("get", "/alpha", None), ("post", "/beta", None)],
@@ -299,7 +264,6 @@ fn rows() -> Vec<Row> {
             case: "an operation overriding the document's requirement with an empty list",
             definition: definition(
                 "overridden",
-                Version::OpenApi3,
                 &[("tokens", json!({ "type": "oauth2", "flows": {} }))],
                 Some(json!([{ "tokens": [] }])),
                 &[("get", "/open", Some(json!([])))],
@@ -310,7 +274,6 @@ fn rows() -> Vec<Row> {
             case: "a catch-all method that asks to be secured",
             definition: definition(
                 "catch-all",
-                Version::OpenApi3,
                 &[("tokens", json!({ "type": "oauth2", "flows": {} }))],
                 None,
                 &[(
@@ -325,7 +288,6 @@ fn rows() -> Vec<Row> {
             case: "a definition that declares no security anywhere",
             definition: definition(
                 "unsecured",
-                Version::OpenApi3,
                 &[],
                 None,
                 &[("get", "/public", None)],
@@ -344,7 +306,6 @@ async fn an_import_reports_the_security_it_could_not_carry_over() {
     // reimport reports is the reimported document's own.
     let seed = definition(
         "reimport-seed",
-        Version::OpenApi3,
         &[],
         None,
         &[("get", "/seed", None)],
@@ -465,7 +426,6 @@ async fn a_method_the_import_could_not_secure_is_imported_unsecured() {
     let router = emulator();
     let body = definition(
         "unsecured-method",
-        Version::OpenApi3,
         &[("basicAuth", json!({ "type": "http", "scheme": "basic" }))],
         None,
         &[("get", "/foo", Some(json!([{ "basicAuth": [] }])))],

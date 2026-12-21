@@ -351,7 +351,20 @@ const MAX_CLOCK_TICKS: usize = 1_200;
 /// After how long with no tick recorded another caller may take the clock over: a task that
 /// ENDED without releasing the claim (a panic, a runtime shut down under it) would otherwise
 /// keep these events from ever being published again.
-const CLAIM_LAPSES_AFTER: ::std::time::Duration = ::std::time::Duration::from_secs(30);
+///
+/// Longer than the longest single step run one pass may perform — the wait for an interpreter
+/// and the wait for the thread a script runs on
+/// ([`super::automation::actions::SCRIPT_PERMIT_WAIT`],
+/// [`super::automation::actions::SCRIPT_HOST_WAIT`]) — because a clock BUSY performing a step's
+/// action records no tick while it waits for that run, and a clock mistaken for one that ended
+/// is ABORTED where it stands ([`AutomationEventClock::set_task`]): the step it had taken would
+/// then be left claimed with nothing recorded for it, so the execution would make no progress
+/// until that claim lapsed ([`super::automation::ACTION_CLAIM_LEASE`]) and the pass that took it
+/// up again would be aborted the same way. A pass records a tick around every action it
+/// performs, so this window has to cover ONE of them and not a whole pass.
+const CLAIM_LAPSES_AFTER: ::std::time::Duration = super::automation::actions::SCRIPT_PERMIT_WAIT
+    .saturating_add(super::automation::actions::SCRIPT_HOST_WAIT)
+    .saturating_add(::std::time::Duration::from_secs(30));
 
 /// Which clock is publishing this store's automation status changes, and when it last ticked.
 ///
@@ -481,7 +494,11 @@ pub fn drive_automation_event_clock<Eng: Send + Sync + 'static>(
                 );
                 for region in &owed {
                     super::automation::actions::advance_automation_actions(
-                        &*engine, &ctx, region, None,
+                        &*engine,
+                        &ctx,
+                        region,
+                        None,
+                        Some(generation),
                     )
                     .await;
                     // And what a step whose work is Amazon EC2's has reached in that service
@@ -543,6 +560,18 @@ async fn publish_by_region(
 }
 
 impl ComAmazonawsSsmAmazonssmState {
+    /// Record a HEARTBEAT for the clock of `generation`, answering whether it still holds the
+    /// claim — `false` for a clock another task has taken over, which stands down where it
+    /// stands.
+    ///
+    /// A pass that performs a step's action records one around every run it begins
+    /// ([`super::automation::actions::advance_automation_actions`]): the run is the one thing
+    /// a clock spends a span of its own on, and a clock that recorded nothing for that span
+    /// would be mistaken for one that ended ([`CLAIM_LAPSES_AFTER`]) and aborted mid-run.
+    pub fn automation_clock_still_held(&mut self, generation: u64, now: SystemTime) -> bool {
+        self.automation_event_clock.ticked(generation, now)
+    }
+
     /// Whether any automation execution this store holds has still to reach a terminal
     /// status, which is what tells a clock there is anything left to carry.
     pub fn automation_executions_still_running(&self) -> bool {
@@ -602,5 +631,54 @@ impl ComAmazonawsSsmAmazonssmState {
             changes.push(AutomationEvent::of_execution(execution, at));
         }
         changes
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// RULE: a clock that is PERFORMING a step's action is not one that ended, so the window
+    /// after which another caller may take its claim over — and stop it where it stands — is
+    /// longer than the longest single run one pass may wait for. A window under that sum would
+    /// have the clock aborted mid-run, leaving the step it took claimed with nothing recorded
+    /// for it, so the execution would make no progress until that claim lapsed and the pass
+    /// that took it up again would be stopped the same way.
+    ///
+    /// The spans one run may wait are read from the action module's own published constants
+    /// rather than from this module's composition of them.
+    #[test]
+    fn the_claim_window_outlasts_one_run_of_a_steps_action() {
+        let case = "a clock performing one step's action";
+        let longest = super::super::automation::actions::SCRIPT_PERMIT_WAIT
+            .saturating_add(super::super::automation::actions::SCRIPT_HOST_WAIT);
+        assert!(
+            CLAIM_LAPSES_AFTER > longest,
+            "case {case:?}: expected a claim window longer than the longest single run a pass \
+             waits for — an interpreter permit ({:?}) and the thread the script runs on \
+             ({:?}), {longest:?} together — got {CLAIM_LAPSES_AFTER:?}",
+            super::super::automation::actions::SCRIPT_PERMIT_WAIT,
+            super::super::automation::actions::SCRIPT_HOST_WAIT,
+        );
+        assert!(
+            CLAIM_LAPSES_AFTER > CLOCK_TICK,
+            "case {case:?}: expected a claim window longer than one tick of the clock \
+             ({CLOCK_TICK:?}), got {CLAIM_LAPSES_AFTER:?}"
+        );
+    }
+
+    /// RULE: a step one pass TOOK is left to that pass for longer than the pass may spend on
+    /// it, so no second pass takes a step that is still being run — and the lease is what frees
+    /// a step whose runner went away.
+    #[test]
+    fn the_action_claim_outlasts_one_run_of_it() {
+        let case = "a step another pass has taken";
+        let longest = super::super::automation::actions::SCRIPT_PERMIT_WAIT
+            .saturating_add(super::super::automation::actions::SCRIPT_HOST_WAIT);
+        assert!(
+            super::super::automation::ACTION_CLAIM_LEASE >= longest,
+            "case {case:?}: expected the claim lease to outlast one run of {longest:?}, got {:?}",
+            super::super::automation::ACTION_CLAIM_LEASE
+        );
     }
 }

@@ -207,6 +207,17 @@ async fn read(router: &MultiServiceRouter, case: &str, execution_id: &str) -> Va
     response["AutomationExecution"].clone()
 }
 
+/// Read one execution back until it has come to rest, and answer what it came to rest as.
+///
+/// A step whose action a HOST run performs is run by the service's own clock rather than by a
+/// read (`crate::state::automation::actions`), so a case that asserts what such a step came to
+/// looks AGAIN until the execution is terminal — the CONDITION, never a span. The one poll
+/// loop this crate's suites share ([`crate::automation_step_actions::settled_on_the_clock`]),
+/// which reads through the same front door.
+async fn read_at_rest(router: &MultiServiceRouter, case: &str, execution_id: &str) -> Value {
+    crate::automation_step_actions::settled_on_the_clock(router, case, execution_id).await
+}
+
 /// Each step of an execution as `(name, status)`, in the runbook's own order.
 fn steps(execution: &Value) -> Vec<(String, String)> {
     execution["StepExecutions"]
@@ -581,7 +592,7 @@ async fn a_step_whose_action_this_emulator_does_not_run_fails_the_execution() {
         .await;
         let id = started(&router, case, &json!({"DocumentName": name})).await;
         pick_up(&engine, REGION);
-        let execution = read(&router, case, &id).await;
+        let execution = read_at_rest(&router, case, &id).await;
 
         assert_eq!(
             text(&execution, "AutomationExecutionStatus"),
@@ -628,7 +639,7 @@ async fn a_step_whose_action_this_emulator_does_not_run_fails_the_execution() {
     )
     .await;
     pick_up(&engine, REGION);
-    let execution = read(&router, "a published runbook", &id).await;
+    let execution = read_at_rest(&router, "a published runbook", &id).await;
     assert_eq!(
         (
             text(&execution, "DocumentName"),
@@ -720,7 +731,7 @@ async fn a_failed_steps_on_failure_and_criticality_decide_the_walk() {
         runbook(&router, &name, &content).await;
         let id = started(&router, case, &json!({"DocumentName": name})).await;
         pick_up(&engine, REGION);
-        let execution = read(&router, case, &id).await;
+        let execution = read_at_rest(&router, case, &id).await;
 
         assert_eq!(
             text(&execution, "AutomationExecutionStatus"),
@@ -1233,15 +1244,10 @@ async fn a_rate_controlled_start_runs_one_execution_per_target_value() {
     for (case, body, values, expected_status) in rows {
         let parent_id = started(&router, case, &body).await;
         pick_up(&engine, REGION);
-        // `MaxConcurrency` releases the children in batches, so the walk is read until it
-        // settles — each read materialises what the clock owes at that instant.
-        let mut parent = read(&router, case, &parent_id).await;
-        for _ in 0..values.len() {
-            if text(&parent, "AutomationExecutionStatus") != "InProgress" {
-                break;
-            }
-            parent = read(&router, case, &parent_id).await;
-        }
+        // `MaxConcurrency` releases the children in batches and a step whose action a host run
+        // performs runs on the service's own clock, so the parent is read until it has come to
+        // rest.
+        let parent = read_at_rest(&router, case, &parent_id).await;
 
         assert_eq!(
             text(&parent, "AutomationExecutionStatus"),

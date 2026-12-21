@@ -255,19 +255,30 @@ fn is_reserved_header(name: &str) -> bool {
 ///
 /// Each one is a field the send already states through its OWN input member — the originator
 /// and recipient fields a `FromEmailAddress`, a `Destination`, `ReplyToAddresses` and a
-/// `FeedbackForwardingEmailAddress` state, and the subject a `Message$Subject` or a rendered
-/// template states — or one of the MIME fields SES composes the message's own structure with
-/// from the body parts and the attachments it was given. A request stating such a field twice
-/// states two different things about one message, which is why SES refuses it rather than
-/// choosing. Written in the spelling the standards use; the comparison is case-insensitive
-/// ([`is_reserved_header`]).
+/// `FeedbackForwardingEmailAddress` state, the subject a `Message$Subject` or a rendered
+/// template states, and the MIME fields of a part that `Attachment`'s own members state
+/// (`ContentDisposition`, `ContentId`, `ContentTransferEncoding`, `ContentType`,
+/// `ContentDescription` — `smithy_query(query="shape",shape="Attachment")`) — or one of the
+/// fields SES stamps on the document it assembles: the origination date, the message
+/// identifier it accepted the send under, the MIME structure it composes from the body parts,
+/// the signature it signs the message with, the bounce address it sets, and the trace field
+/// its mail stack writes. A request stating such a field twice states two different things
+/// about one message, which is why SES refuses it rather than choosing. Written in the
+/// spelling the standards use; the comparison is case-insensitive ([`is_reserved_header`]).
 const RESERVED_HEADERS: &[&str] = &[
     "Bcc",
     "Cc",
+    "Content-Description",
+    "Content-Disposition",
+    "Content-ID",
     "Content-Transfer-Encoding",
     "Content-Type",
+    "DKIM-Signature",
+    "Date",
     "From",
     "MIME-Version",
+    "Message-ID",
+    "Received",
     "Reply-To",
     "Return-Path",
     "Sender",

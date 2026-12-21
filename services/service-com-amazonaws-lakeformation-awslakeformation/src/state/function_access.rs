@@ -16,6 +16,12 @@
 //! (`GetGlueFunctionSessionContext`) and "you must have the EXECUTE permission on the
 //! function" (`GetTemporaryGlueFunctionCredentials`) are the rule both apply, and
 //! [`EXECUTE_PERMISSION`] is the value of the `Permission` enum that names it.
+//!
+//! Ahead of that permission comes the question of whether Lake Formation governs the
+//! function at all — "You can grant permissions only on functions whose `GovernanceMode` is
+//! `LAKE_FORMATION`" — which is [`governs_function`]: a function IAM alone governs is one
+//! Lake Formation hands out nothing for, whoever asks, and that is a different answer from
+//! "governed, and you may not".
 
 use std::time::Duration;
 
@@ -79,7 +85,7 @@ impl UserDefinedFunctionRef {
 }
 
 /// The function `arn` names, or the refusal a value that names none draws
-/// ([`UNSUPPORTED_RESOURCE_ARN`]).
+/// ([`INVALID_UDF_ARN`]).
 ///
 /// `ResourceArnString` carries no pattern in the model, so the boundary validator admits
 /// any string and this is what refuses a value that is not the ARN of a user-defined
@@ -87,25 +93,29 @@ impl UserDefinedFunctionRef {
 /// owns the function, and a resource field of exactly
 /// `userDefinedFunction/<database>/<function>` with both names non-empty. Nothing is
 /// indexed or unwrapped — a malformed value is answered, never panicked on.
+///
+/// Every way of failing to be one draws the SAME sentence, which names the member and the
+/// form it has to take: the ARN is read as a whole, so there is no part of it the service
+/// reports separately.
 pub fn read_user_defined_function_arn(arn: &str) -> Result<UserDefinedFunctionRef, String> {
-    validate_resource_arn(arn)?;
+    validate_resource_arn(arn).map_err(|_| INVALID_UDF_ARN.to_string())?;
     let fields: Vec<&str> = arn.splitn(6, ':').collect();
     let (Some(service), Some(account), Some(resource)) =
         (fields.get(2), fields.get(4), fields.get(5))
     else {
-        return Err(UNSUPPORTED_RESOURCE_ARN.to_string());
+        return Err(INVALID_UDF_ARN.to_string());
     };
     if *service != GLUE_SERVICE {
-        return Err(UNSUPPORTED_RESOURCE_ARN.to_string());
+        return Err(INVALID_UDF_ARN.to_string());
     }
     let mut parts = resource.split('/');
     let (Some(resource_type), Some(database), Some(name), None) =
         (parts.next(), parts.next(), parts.next(), parts.next())
     else {
-        return Err(UNSUPPORTED_RESOURCE_ARN.to_string());
+        return Err(INVALID_UDF_ARN.to_string());
     };
     if resource_type != FUNCTION_ARN_RESOURCE_TYPE || database.is_empty() || name.is_empty() {
-        return Err(UNSUPPORTED_RESOURCE_ARN.to_string());
+        return Err(INVALID_UDF_ARN.to_string());
     }
     Ok(UserDefinedFunctionRef {
         // "The ID of the Data Catalog. By default, it's your account ID."
@@ -115,6 +125,38 @@ pub fn read_user_defined_function_arn(arn: &str) -> Result<UserDefinedFunctionRe
         database_name: glue_state::fold_name(database),
         name: name.to_string(),
     })
+}
+
+/// Whether Lake Formation GOVERNS `function`, which is what the two operations that hand
+/// out access to one ask before they weigh any permission.
+///
+/// "You can grant permissions only on functions whose `GovernanceMode` is `LAKE_FORMATION`"
+/// (`smithy_query(query="doc",shape="UserDefinedFunctionResource")`, and `Resource$AnyResource`
+/// says the same), so a function under the other governance mode is one IAM alone decides
+/// access to and Lake Formation vends nothing for it ([`not_a_governed_function`]).
+///
+/// WHERE THE ANSWER COMES FROM: the Data Catalog this emulator serves keeps no record of the
+/// user-defined functions themselves ([`super::missing_grant_entity`] says so, and Glue's own
+/// function operations are not implemented), so the one evidence of a function's governance
+/// mode this store holds is a Lake Formation permission record ON that function: a permission
+/// on a function is recorded only where that function's governance mode is `LAKE_FORMATION`,
+/// by the rule above. A function no record of this store covers is therefore an IAM-governed
+/// one, whoever is asking — governance is a property of the FUNCTION, so the answer does not
+/// depend on the caller and an administrator of the catalog gets it too.
+///
+/// A record on the database's function WILDCARD counts, exactly as it counts for the
+/// permission itself ([`grant_covers_function`]): it is a grant on "every user-defined
+/// function in the database, including functions created after the grant".
+///
+/// Reading only: it decides from the records the store holds and writes nothing.
+pub fn governs_function(
+    store: &ComAmazonawsLakeformationAwslakeformationState,
+    function: &UserDefinedFunctionRef,
+) -> bool {
+    store
+        .permission_grants
+        .values()
+        .any(|grant| grant_covers_function(&grant.resource, function))
 }
 
 /// Whether `caller` holds `permission` on `function`.

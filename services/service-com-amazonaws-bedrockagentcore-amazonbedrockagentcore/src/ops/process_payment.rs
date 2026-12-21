@@ -1,15 +1,13 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ProcessPayment
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ProcessPayment`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ProcessPayment::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Processes a payment using a payment instrument within a payment session: the call decides
+//! what IAM lets the caller do, resolves the manager, the session and the instrument the
+//! request names, computes the proof the rail it names answers with
+//! ([`crate::state::payment_proof`]) and records the payment it made
+//! ([`crate::state::ProcessedPaymentRecord`]), so a replay of its `clientToken` is answered
+//! with that payment rather than with a second proof.
 //!
 //! ## Shape of an operation
 //!
@@ -150,7 +148,7 @@ pub enum ProcessPaymentErrorModeled {
     ServiceQuotaExceededException(ServiceQuotaExceededException),
     SubscriptionRequiredException(SubscriptionRequiredException),
     ThrottlingException(ThrottlingException),
-    ValidationException(ValidationException),
+    ValidationException(ValidationRefusal),
 }
 
 /// This operation's error channel, as the generated `impl Operation` names it
@@ -176,6 +174,49 @@ impl From<ProcessPaymentErrorModeled> for ProcessPaymentError {
 /// concrete engine where it mounts the service, not here.
 pub struct ProcessPayment<Eng> {
     engine: ::std::sync::Arc<Eng>,
+}
+
+/// The modelled server error for an engine that does not carry this service's state, which is
+/// the only way the store can be out of reach.
+fn missing_state() -> ProcessPaymentError {
+    internal("the shared engine does not carry this service's state")
+}
+
+/// A modelled server failure carrying `message`: this emulator could not do what the request
+/// asked, which is not a statement about the request.
+fn internal(message: &str) -> ProcessPaymentError {
+    ProcessPaymentErrorModeled::InternalServerException(InternalServerException {
+        message: Some(message.to_string()),
+    })
+    .into()
+}
+
+/// The modelled authorization verdict on this request, carrying `message`.
+fn denied(message: String) -> ProcessPaymentError {
+    ProcessPaymentErrorModeled::AccessDeniedException(AccessDeniedException {
+        message: Some(message),
+    })
+    .into()
+}
+
+/// The modelled refusal of a call naming a session or an instrument this manager holds none
+/// of, worded by the plane's own sentence for the resource that did not resolve.
+fn not_found(message: String) -> ProcessPaymentError {
+    ProcessPaymentErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+        message: Some(message),
+    })
+    .into()
+}
+
+/// The modelled 400 for a request this operation's own rules do not admit.
+///
+/// The body carries `message` alone ([`ValidationRefusal::unclassified`]): every member of the
+/// request is well formed by the time this handler runs — what is refused holds BETWEEN two of
+/// them (the payment type against the input union and against the instrument id) or inside the
+/// `Document` the rail's payload is carried as, which the validating walk does not describe —
+/// so there is no member-level failure for `reason` to classify or for `fieldList` to name.
+fn validation(message: String) -> ProcessPaymentError {
+    ProcessPaymentErrorModeled::ValidationException(ValidationRefusal::unclassified(message)).into()
 }
 
 impl<Eng> ProcessPayment<Eng> {
@@ -204,18 +245,133 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ProcessPayment` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ProcessPaymentErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ProcessPayment"))
+        let region = crate::state::request_region(ctx.parts());
+        // IAM decides FIRST, on the resource the request addresses — the payment manager the
+        // payment is made under — before anything it named is resolved or minted.
+        crate::state::authorize(&*self.engine, ctx, Self::NAME, &input.payment_manager_arn)
+            .map_err(ProcessPaymentErrorModeled::AccessDeniedException)?;
+        // Then the plane's own pre-condition: the manager is owned by the CONTROL plane, so a
+        // request naming one the account does not hold is denied here as it is for every other
+        // call of this plane.
+        crate::state::payment_manager_resolved(&*self.engine, &input.payment_manager_arn).map_err(
+            |denial| match denial {
+                Some(message) => denied(message.to_string()),
+                None => missing_state(),
+            },
+        )?;
+
+        // What the request says about ITSELF, decided before anything is looked up: the
+        // `paymentType` and the `paymentInput` union have to name one rail between them, and
+        // the instrument id has to be of the kind that rail is paid with.
+        let expected_member = crate::state::payment_input_member(&input.payment_type)
+            .ok_or_else(|| internal("the payment type is outside what the model declares"))?;
+        if crate::state::payment_input_member_of(&input.payment_input) != expected_member {
+            return Err(validation(crate::state::payment_input_mismatch_message(
+                &input.payment_type,
+                expected_member,
+            )));
+        }
+        let instrument = crate::state::instrument_for_payment_type(
+            &input.payment_type,
+            &input.payment_instrument_id,
+        )
+        .map_err(validation)?;
+
+        let state = crate::state::service_state(&*self.engine).ok_or_else(missing_state)?;
+        let mut store = state.lock();
+
+        // `clientToken` is an `@idempotencyToken` on an `@idempotent` call: answer with the
+        // payment that token already made under this manager, so no second proof is generated
+        // and the caller is not charged twice. DELIBERATELY before the session and the
+        // instrument are resolved: what the token identifies is a payment that was already
+        // made, and a proof this plane already handed out does not stop standing for that
+        // payment because the session it was made in has since been deleted.
+        if let Some(token) = input.client_token.as_deref() {
+            if let Some(made) = store.processed_payment_for_token(&input.payment_manager_arn, token)
+            {
+                return Ok(made.response());
+            }
+        }
+
+        // The session the payment is made IN, resolved under the manager that owns it.
+        store
+            .resolve_payment_session(&input.payment_manager_arn, &input.payment_session_id)
+            .map_err(not_found)?;
+
+        // The instrument it is drawn ON. The service-managed AWS Billing instrument is held by
+        // no record of this plane — nothing creates it — so only a created instrument is
+        // resolved, within the manager that owns it: the instrument is addressed by its id
+        // alone, and the `userId` of the request that pays with it is "the user ID associated
+        // with this payment" rather than a second key the instrument is looked up by.
+        let wallet_address = match instrument {
+            crate::state::PaymentInstrumentChoice::ServiceManaged => None,
+            crate::state::PaymentInstrumentChoice::Created => {
+                let held = store
+                    .payment_instrument(
+                        &input.payment_manager_arn,
+                        &input.payment_instrument_id,
+                        None,
+                    )
+                    .ok_or_else(|| {
+                        // The plane's ONE instrument-level sentence
+                        // ([`crate::state::payment_instrument_not_found`]), so a payment and a
+                        // balance read cannot word the same condition differently.
+                        not_found(crate::state::payment_instrument_not_found(
+                            &input.payment_instrument_id,
+                        ))
+                    })?;
+                let crate::ops::types::PaymentInstrumentDetails::embeddedCryptoWallet(wallet) =
+                    &held.payment_instrument_details;
+                wallet.wallet_address.clone()
+            }
+        };
+
+        let now = ::std::time::SystemTime::now();
+        let seq = store.next_seq();
+        let process_payment_id = crate::state::mint_process_payment_id(now, seq);
+        let payment_output = crate::state::payment_proof(
+            &input.payment_input,
+            &crate::state::PaymentProofRequest {
+                region: &region,
+                payment_manager_arn: &input.payment_manager_arn,
+                payment_session_id: &input.payment_session_id,
+                payment_instrument_id: &input.payment_instrument_id,
+                process_payment_id: &process_payment_id,
+                payment_type: &input.payment_type,
+                user_id: input.user_id.as_deref(),
+                wallet_address: wallet_address.as_deref(),
+                generated_at: now,
+            },
+        )
+        .map_err(|problem| match problem {
+            crate::state::PaymentProofProblem::Refused(message) => validation(message),
+            // Nothing could be signed, so there is no proof: the plane answers its own server
+            // error rather than a payment nothing stands behind.
+            crate::state::PaymentProofProblem::Unsignable => {
+                ::tracing::warn!(
+                    payment_type = %input.payment_type,
+                    "a payment proof could not be signed, so no payment was generated",
+                );
+                internal("the payment proof could not be signed")
+            }
+        })?;
+
+        let record = crate::state::ProcessedPaymentRecord {
+            process_payment_id,
+            payment_manager_arn: input.payment_manager_arn.clone(),
+            payment_session_id: input.payment_session_id.clone(),
+            payment_instrument_id: input.payment_instrument_id.clone(),
+            payment_type: input.payment_type.clone(),
+            user_id: input.user_id.clone(),
+            payment_output,
+            created_at: now,
+            updated_at: now,
+            seq,
+        };
+        // Built from what is about to be stored, so the response and the store cannot disagree.
+        let output = record.response();
+        store.insert_processed_payment(record, input.client_token);
+
+        Ok(output)
     }
 }

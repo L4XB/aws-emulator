@@ -47,6 +47,7 @@ pub use primary_identifiers::{
 };
 pub use registry_schema::{
     model_validation_failure, property_left_to_the_service, required_key_clause,
+    required_key_clause_at,
 };
 pub use reported_instants::reported_instant;
 pub use request_listing::{

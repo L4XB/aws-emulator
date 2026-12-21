@@ -11,8 +11,14 @@
 //! create that repeats an `IdempotencyToken` already recorded answers with the
 //! framework that token made and makes no second one — the model documents that
 //! retrying with the same token "results in a success message with no action
-//! taken"; any OTHER create naming a framework this account already holds is
-//! refused with `AlreadyExistsException`.
+//! taken"; any OTHER create naming a framework this account already holds, or
+//! carrying the controls one it already holds evaluates
+//! ([`crate::state::framework_with_the_same_controls`]), is refused with
+//! `AlreadyExistsException` and stores nothing.
+//!
+//! The tags the create would assign are judged before anything is minted: a key
+//! in the namespace AWS assigns tags from is not one a caller may state
+//! ([`crate::state::rejected_framework_tag_keys`]).
 //!
 //! ## Shape of an operation
 //!
@@ -207,6 +213,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
+        // The tags the create would assign are judged before the framework is
+        // minted: a key in the namespace AWS assigns tags from is not one a
+        // caller may state, and Backup Audit Manager words that refusal over the
+        // framework and the account rather than over the rule
+        // (`crate::state::rejected_framework_tag_keys`). The rule binds a
+        // CALLER, so a provisioning service's in-process request may carry one.
+        if let Some(refusal) = crate::state::rejected_framework_tag_keys(
+            crate::state::tag_key_origin(ctx),
+            &input.framework_name,
+            input
+                .framework_tags
+                .iter()
+                .flatten()
+                .map(|(key, _value)| key.as_str()),
+        ) {
+            return Err(
+                CreateFrameworkErrorModeled::InvalidParameterValueException(refusal).into(),
+            );
+        }
+
         let mut store = state.lock();
         // Materialise the deployments the clock has already made due, so a
         // replayed token answers from the framework's current state rather than
@@ -229,6 +255,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // account already holds is refused, and the refusal discloses nothing
         // about the stored framework.
         if store.frameworks.contains_key(&input.framework_name) {
+            return Err(CreateFrameworkErrorModeled::AlreadyExistsException(
+                crate::state::framework_already_exists(&input.framework_name),
+            )
+            .into());
+        }
+
+        // Nor may a create add a SECOND framework evaluating what one this
+        // account already holds evaluates: a framework is the controls it holds
+        // and the scope each is evaluated over
+        // (`crate::state::framework_with_the_same_controls`), so a create whose
+        // controls duplicate a stored framework's is refused under whatever name
+        // it asked for, and the refusal tells the caller to change the number or
+        // the scope of the controls.
+        if store
+            .framework_with_the_same_controls(&input.framework_controls)
+            .is_some()
+        {
             return Err(CreateFrameworkErrorModeled::AlreadyExistsException(
                 crate::state::framework_already_exists(&input.framework_name),
             )

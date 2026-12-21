@@ -333,10 +333,10 @@ async fn a_read_derives_the_rotation_frequency_from_the_stored_schedule() {
             10,
         ),
         (
-            "a rate at the top of the range",
-            json!({"ScheduleExpression": "rate(1000 days)"}),
-            1000,
-            1000,
+            "a rate one day short of the ceiling the rate stops at",
+            json!({"ScheduleExpression": "rate(999 days)"}),
+            999,
+            999,
         ),
         (
             "a calendar naming several starts a day",

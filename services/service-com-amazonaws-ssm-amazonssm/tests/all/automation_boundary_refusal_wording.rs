@@ -318,8 +318,9 @@ async fn the_execution_report_accepts_every_filter_key_its_type_admits() {
             continue;
         }
         let expected = format!(
-            "The following filter value is not valid: {value}. The {key} filter key takes a \
-             timestamp, for example 2024-07-07T00:00:00Z."
+            "Fail to parse the {} filter value: {value}. Please use date time in format \
+             2018-01-01T00:00:00Z",
+            key.trim_end_matches("Before").trim_end_matches("After")
         );
         let stated = error_message(&answered);
         assert_eq!(

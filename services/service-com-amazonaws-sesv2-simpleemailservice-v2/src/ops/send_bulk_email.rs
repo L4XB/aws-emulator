@@ -2,8 +2,9 @@
 
 //! @op SendBulkEmail
 //! Composes one message per destination from ONE template and sends each of them, while
-//! the account's sending switch is on — and, where the request names a configuration set,
-//! while that set's own switch is on too — from an identity verified for sending. The
+//! the account's sending switch is on, from an identity verified for sending and — where the
+//! request names a tenant — through a tenant the resources it references are associated
+//! with. The
 //! template is the request's `DefaultContent`, and each `BulkEmailEntries` entry supplies
 //! what is its own about the message it gets: its destination, the values to substitute
 //! into the template ([`crate::state::template_rendering`]), the headers to add to it and
@@ -19,8 +20,10 @@
 //! ([`crate::state::event_publication::notification::RenderingFailure`]). An entry nothing
 //! could be sent
 //! for carries the `BulkEmailStatus` of what stopped it instead of an id, and the other
-//! entries are sent: only a failure of the REQUEST (the template, the sender, the
-//! configuration set, the account's switches) refuses the whole call — and a call with no
+//! entries are sent: that is what the sending switch of a configuration set the request
+//! names stops too, reported per entry rather than as a refusal, and only a failure of the
+//! REQUEST (the template, the sender, the tenant, the account's switches) refuses the whole
+//! call — and a call with no
 //! message to compose at all, every one of its entries carrying a defect of its own, is
 //! settled on those entries alone, so none of those request gates is weighed for it. This is
 //! the ONLY file to touch for this operation.
@@ -393,18 +396,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let now = ::std::time::SystemTime::now();
 
         // Everything about the REQUEST is settled first, under the lock, and the template's
-        // content is copied out of the store: substituting a destination's values into a
-        // template is work the CALLER sizes, so it is not done while the store every other
-        // request shares is locked.
+        // content and the state of the configuration set it names are copied out of the
+        // store: substituting a destination's values into a template is work the CALLER
+        // sizes, so it is not done while the store every other request shares is locked.
         //
         // Every gate here is a gate on the REQUEST — the account's sending switch, the
-        // configuration set it names, the identity every message of this call is sent from,
-        // and the template they are rendered from — so a call that HAS a message to compose
-        // passes them whatever else its entries carry: a request this account has no ability
-        // to send, has no identity to send as, or names a resource it does not hold, is
-        // refused whole rather than reported entry by entry. A call with no message at all was
-        // already settled on its entries above, so nothing here is read for one.
-        let content = {
+        // configuration set it names, the tenant it is sent through, the identity every
+        // message of this call is sent from, and the template they are rendered from — so a
+        // call that HAS a message to compose passes them whatever else its entries carry: a
+        // request this account has no ability to send, has no identity to send as, or names a
+        // resource it does not hold, is refused whole rather than reported entry by entry. A
+        // call with no message at all was already settled on its entries above, so nothing
+        // here is read for one. The one state of the set that is NOT such a gate is its own
+        // sending switch: `BulkEmailStatus` reports that per entry, so it travels out of here
+        // as a fact about the messages rather than as a refusal of the call.
+        let (content, configuration_set_paused) = {
             let mut store = state.lock();
             store.settle(now);
 
@@ -425,6 +431,39 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     },
                 )
                 .into());
+            }
+
+            // The tenant that DID resolve then gates the call on what it holds and on its
+            // own sending capability, exactly as a single send is gated
+            // (`crate::ops::send_email`): a send through a tenant may use only the identity,
+            // configuration set and template that tenant is associated with, and only while
+            // the tenant's sending status allows it
+            // ([`crate::state::send_tenant_refusal`]). A failure here is a failure of the
+            // REQUEST — every message of the call is sent from the one identity, through the
+            // one set and from the one template — so it refuses the call rather than being
+            // reported entry by entry.
+            if let Some(refusal) = crate::state::send_tenant_refusal(
+                &store,
+                input.tenant_name.as_deref(),
+                &crate::state::send_referenced_resources(
+                    &store,
+                    &region,
+                    &from,
+                    input.configuration_set_name.as_deref(),
+                    template_name_of(template).as_deref(),
+                ),
+            ) {
+                return Err(match refusal {
+                    crate::state::SendTenantRefusal::ResourcesNotAssociated(message) => {
+                        crate::scaffolded::AccessDeniedException::new(message).into()
+                    }
+                    crate::state::SendTenantRefusal::SendingDisabled(message) => {
+                        SendBulkEmailErrorModeled::MessageRejected(MessageRejected {
+                            message: Some(message),
+                        })
+                        .into()
+                    }
+                });
             }
 
             // The account-level sending switch (`GetAccount`'s `SendingEnabled`, which
@@ -493,28 +532,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
             // The set's own sending switch (`SendingOptions$SendingEnabled`, which
             // `PutConfigurationSetSendingOptions` writes and `GetConfigurationSet`
-            // reports) gates every message sent with that set: while it is off, a send
-            // naming the set has no ability to send, whatever the account-wide switch
-            // says. Read AFTER the identities of the call have passed their gate, so the
-            // paused set does not shadow a refusal the caller would have to fix first,
-            // and still before anything is minted or logged, so a send refused for it
-            // leaves the account exactly as it was.
-            if let Some(set_name) = input.configuration_set_name.as_deref() {
-                if store
-                    .configuration_sets
-                    .get(set_name)
-                    .is_some_and(|configuration_set| !configuration_set.sending_enabled)
-                {
-                    return Err(SendBulkEmailErrorModeled::SendingPausedException(
-                        SendingPausedException {
-                            message: Some(crate::state::configuration_set_sending_paused(
-                                set_name,
-                            )),
-                        },
-                    )
-                    .into());
-                }
-            }
+            // reports) gates every message sent with that set: while it is off, a message
+            // sent with the set has no ability to go out, whatever the account-wide switch
+            // says. That is a gate on the MESSAGE rather than on the call: `BulkEmailStatus`
+            // carries `CONFIGURATION_SET_SENDING_PAUSED` for exactly this, so each entry's
+            // own result reports it and the call is still answered with one result per entry
+            // ([`STATUS_CONFIGURATION_SET_SENDING_PAUSED`]). Read here, once the identities
+            // of the call have passed their gate, so a paused set does not shadow a refusal
+            // the caller would have to fix first.
+            let configuration_set_paused = input
+                .configuration_set_name
+                .as_deref()
+                .and_then(|set_name| store.configuration_sets.get(set_name))
+                .is_some_and(|configuration_set| !configuration_set.sending_enabled);
 
             // The TAGS this call states, the default set and each entry's replacement set:
             // read here, once the identities of the call have passed their gate
@@ -525,7 +555,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // the account's template store: a resource of the account, resolved for the
             // messages this call has to render — and this call has at least one, or it
             // would have been settled on its entries above.
-            template_content(&store, template)?
+            (
+                template_content(&store, template)?,
+                configuration_set_paused,
+            )
         };
 
         // One message composed per entry, with no lock held: each entry's own values are
@@ -577,6 +610,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 }
                 Composed::Ready(message) => message,
             };
+            // The configuration set this call names has its own sending switched off, so
+            // nothing is sent with it: the entry occupies its result slot with the modelled
+            // status for exactly that and no `MessageId`, and the entries of a call that
+            // names another set are unaffected. Read before the quota is charged and before
+            // anything is minted or logged, so a paused set leaves the account exactly as it
+            // was.
+            if configuration_set_paused {
+                results.push(BulkEmailEntryResult {
+                    status: Some(STATUS_CONFIGURATION_SET_SENDING_PAUSED.to_string()),
+                    error: input
+                        .configuration_set_name
+                        .as_deref()
+                        .map(crate::state::configuration_set_sending_paused),
+                    message_id: None,
+                });
+                continue;
+            }
             // Each recipient of each message counts as one message against the account's
             // 24-hour sending quota.
             let recipients = (message.to.len() + message.cc.len() + message.bcc.len()) as f64;
@@ -790,6 +840,15 @@ const STATUS_ACCOUNT_DAILY_QUOTA_EXCEEDED: &str = "ACCOUNT_DAILY_QUOTA_EXCEEDED"
 /// `BulkEmailStatus`'s value for an entry nothing was composed for: "FAILED".
 const STATUS_FAILED: &str = "FAILED";
 
+/// `BulkEmailStatus`'s value for an entry whose message was to be sent with a configuration
+/// set whose own sending switch is off: "CONFIGURATION_SET_SENDING_PAUSED".
+///
+/// The set's switch stops the MESSAGE rather than the call — the model carries this status
+/// for an entry and `SendBulkEmail` answers one result per entry — so an entry it stopped
+/// reports it here, beside the entries of the same call that were sent, each in its own slot
+/// and with no `MessageId` for the one that was not.
+const STATUS_CONFIGURATION_SET_SENDING_PAUSED: &str = "CONFIGURATION_SET_SENDING_PAUSED";
+
 /// How this operation refuses a request whose default content carries no template content —
 /// one carrying no `Template` member at all, and one whose template states neither the name
 /// nor the ARN of a template and carries no content of its own, which are the same absence.
@@ -984,11 +1043,14 @@ fn compose(
         Some(raw) => match crate::state::template_rendering::message_variables(raw) {
             Ok(variables) => variables,
             // The values THIS destination states supply none: the defect is this entry's
-            // own, so it is reported as this entry's result and stops no other message.
-            Err(defect) => {
+            // own, so it is reported as this entry's result — in the sentence a per-entry
+            // slot carries, which is not the one a refused REQUEST states
+            // ([`crate::state::template_rendering::invalid_entry_template_data`]) — and stops
+            // no other message.
+            Err(_) => {
                 return Ok(Composed::Refused {
                     status: STATUS_INVALID_PARAMETER,
-                    error: defect,
+                    error: crate::state::template_rendering::invalid_entry_template_data(),
                 })
             }
         },

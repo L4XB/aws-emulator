@@ -9,8 +9,10 @@
 //! selector tag was written on; the apex of such a zone is a sender both SES APIs accept
 //! once the verification the clock owes it is due; and a configuration set's sending
 //! switch — written on either API — decides whether a send naming that set is served:
-//! while the switch is off every v2 send naming the set is refused
-//! `SendingPausedException` (HTTP 400) in the sentence that names the set, and while it is
+//! while the switch is off every single v2 send naming the set is refused
+//! `SendingPausedException` (HTTP 400) in the sentence that names the set and every entry
+//! of a bulk send with it reports `CONFIGURATION_SET_SENDING_PAUSED` in that sentence, and
+//! while it is
 //! on the same sends are served, each message answering a `MessageId` of its own — one per
 //! bulk entry.**
 //!
@@ -1067,19 +1069,39 @@ async fn a_paused_configuration_set_blocks_the_sends_that_name_it_and_restoring_
 
         let refused_bulk = send_bulk_email(&router, case, apex, row.set, row.entries).await;
         assert_eq!(
-            (refused_bulk.status, refused_bulk.error_code().as_str()),
-            (400, "SendingPausedException"),
-            "case {case:?}: a bulk send naming a paused set is refused the same way, got {} with \
+            refused_bulk.status, 200,
+            "case {case:?}: a bulk send names the set per MESSAGE, so the paused set is \
+             reported in each entry's own result rather than refusing the call, got {} with \
              body {}",
             refused_bulk.status,
             refused_bulk.text
         );
+        let paused_results = refused_bulk.json["BulkEmailEntryResults"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
         assert_eq!(
-            refused_bulk.message(),
-            paused_message(row.set),
-            "case {case:?}: the bulk refusal names the set whose sending is paused, got {}",
+            paused_results.len(),
+            row.entries,
+            "case {case:?}: a bulk send answers one result per entry, got {}",
             refused_bulk.text
         );
+        for result in &paused_results {
+            assert_eq!(
+                (
+                    result["Status"].as_str(),
+                    result["Error"].as_str(),
+                    result["MessageId"].as_str()
+                ),
+                (
+                    Some("CONFIGURATION_SET_SENDING_PAUSED"),
+                    Some(paused_message(row.set).as_str()),
+                    None
+                ),
+                "case {case:?}: every entry of a send with the paused set reports that \
+                 switch and no MessageId, got {result}"
+            );
+        }
 
         // The pause gates the sends that NAME the set, and no others.
         let unnamed = send_email(&router, case, apex, None).await;

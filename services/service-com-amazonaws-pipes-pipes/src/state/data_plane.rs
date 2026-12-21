@@ -59,7 +59,9 @@
 //!   ([`event_bus`]); an Amazon Kinesis data stream takes up to five hundred records per
 //!   `PutRecords`, each under the partition key its `PipeTargetKinesisStreamParameters`
 //!   configures ([`kinesis_target`]); Firehose takes one rendered record per event in
-//!   `PutRecordBatch` ([`firehose_target`]); an Amazon SNS topic's `Publish` takes one `Message`
+//!   `PutRecordBatch` ([`firehose_target`]); a CloudWatch Logs log group takes up to ten
+//!   thousand events per `PutLogEvents` ([`log_group_target`]); an ECS cluster runs tasks
+//!   with per-event overrides ([`ecs_target`]); an Amazon SNS topic's `Publish` takes one `Message`
 //!   per call, so that batch becomes N publications the topic carries to its own
 //!   subscriptions ([`sns_target`]). A target
 //!   parameter's value is used as configured unless it is a JSON path into the event
@@ -140,8 +142,9 @@
 //! Every call this module makes goes to the emulator it is running inside, over the
 //! in-process callback ([`smithy_server_runtime::EmbeddedEmulator`]): the pipe reaches
 //! the sqs, sns, dynamodbstreams, kinesis, lambda and states surfaces of this same emulator,
-//! and the cloudwatchlogs surface its own execution log is written to
-//! ([`execution_log`]), and nothing else.
+//! and the cloudwatchlogs surface a log group target is written into
+//! ([`log_group_target`]) and its own execution log goes to ([`execution_log`]), and nothing
+//! else.
 //!
 //! Every one of those calls is made AS THE PIPE'S EXECUTION ROLE, so each stage asks
 //! first whether the policies in force on that role let it make the call it is about to
@@ -186,6 +189,7 @@ mod execution_log;
 mod input_template;
 mod kinesis_source;
 mod kinesis_target;
+mod log_group_target;
 mod sns_target;
 mod state_machine;
 mod supervisor;
@@ -285,8 +289,8 @@ const SQS_EVENT_SOURCE: &str = "aws:sqs";
 
 /// The ARN service namespaces the stages below address: an SQS queue, a DynamoDB table's
 /// stream, a Kinesis data stream, an Amazon SNS topic, an EventBridge event bus, a Lambda
-/// function and a Step Functions state machine (`states`, the namespace Step Functions signs
-/// and publishes its endpoint under).
+/// function, a Step Functions state machine (`states`, the namespace Step Functions signs
+/// and publishes its endpoint under) and a CloudWatch Logs log group.
 const SQS_NAMESPACE: &str = "sqs";
 const DYNAMODB_NAMESPACE: &str = "dynamodb";
 const KINESIS_NAMESPACE: &str = "kinesis";
@@ -295,6 +299,7 @@ const SNS_NAMESPACE: &str = "sns";
 const EVENTS_NAMESPACE: &str = "events";
 const LAMBDA_NAMESPACE: &str = "lambda";
 const STATES_NAMESPACE: &str = "states";
+const LOGS_NAMESPACE: &str = "logs";
 
 /// The resource types the enrichment ARNs name within those namespaces.
 const FUNCTION_RESOURCE: &str = "function";
@@ -3600,6 +3605,15 @@ async fn deliver_batch(
             kinesis_target::put(callback, clients, stream, payloads).await?;
             Ok(::service_common::batch_item_failures::BatchReport::WholeBatchProcessed)
         }
+        Target::LogGroup(group) => {
+            // `PutLogEvents` answers what it ACCEPTED of the events it was handed — the log
+            // events it took, not the source records they were derived from — so it reports
+            // nothing about the records of the batch: a call the group took is the whole batch
+            // processed, and a call it refused fails the attempt
+            // ([`log_group_target::put`]).
+            log_group_target::put(callback, clients, group, payloads).await?;
+            Ok(::service_common::batch_item_failures::BatchReport::WholeBatchProcessed)
+        }
     }
 }
 
@@ -3675,6 +3689,9 @@ pub(crate) fn resolved_parameters(
     }
     if let Some(bus) = parameters.event_bridge_event_bus_parameters.as_ref() {
         named.extend(event_bus::resolved_parameters(bus));
+    }
+    if let Some(group) = parameters.cloud_watch_logs_parameters.as_ref() {
+        named.extend(log_group_target::resolved_parameters(group));
     }
     named
 }
@@ -3934,6 +3951,10 @@ enum Target {
     Ecs(Box<ecs_target::Task>),
     /// Firehose receives one record per rendered event via PutRecordBatch.
     Firehose(firehose_target::Stream),
+    /// A CloudWatch Logs log group: the events are PUT into it as log events, up to ten
+    /// thousand per call, in the stream its `CloudWatchLogsParameters` configure
+    /// ([`log_group_target`]).
+    LogGroup(log_group_target::LogGroup),
 }
 
 impl Target {
@@ -3949,6 +3970,7 @@ impl Target {
             Self::Stream(_) => kinesis_target::PUT_RECORDS_ACTION,
             Self::Ecs(_) => ecs_target::ACTION,
             Self::Firehose(_) => firehose_target::ACTION,
+            Self::LogGroup(_) => log_group_target::PUT_LOG_EVENTS_ACTION,
         }
     }
 }
@@ -4270,10 +4292,18 @@ fn resolve_target(
                 parameters.and_then(|p| p.kinesis_stream_parameters.as_ref()),
             )?,
         )),
+        (LOGS_NAMESPACE, log_group_target::LOG_GROUP_RESOURCE) => Ok(Target::LogGroup(
+            log_group_target::resolve(
+                arn,
+                parsed.region,
+                parameters.and_then(|p| p.cloud_watch_logs_parameters.as_ref()),
+            )?,
+        )),
         (vendor, _) => Err(format!(
             "its Target names a {vendor} resource, and only an Amazon SQS queue, an Amazon SNS \
-             topic, an EventBridge event bus, a Kinesis data stream, a Firehose delivery stream, an ECS cluster, a Lambda function or a \
-             Step Functions state machine target is delivered to by this emulator"
+             topic, an EventBridge event bus, a Kinesis data stream, a Firehose delivery stream, an ECS cluster, a CloudWatch Logs log \
+             group, a Lambda function or a Step Functions state machine target is delivered to \
+             by this emulator"
         )),
     }
 }
@@ -4522,6 +4552,7 @@ struct Clients {
     sfn: Option<(String, ::aws_sdk_sfn::Client)>,
     dynamodbstreams: Option<(String, ::aws_sdk_dynamodbstreams::Client)>,
     kinesis: Option<(String, ::aws_sdk_kinesis::Client)>,
+    logs: Option<(String, ::aws_sdk_cloudwatchlogs::Client)>,
 }
 
 /// WHO one pipe's stages make their calls as: a session of the execution role the pipe's own
@@ -4667,6 +4698,8 @@ impl Clients {
     // (`streams.dynamodb.<region>.amazonaws.com`) and signs as `dynamodb`.
     callback_client!(dynamodbstreams, aws_sdk_dynamodbstreams, "streams.dynamodb");
     callback_client!(kinesis, aws_sdk_kinesis, "kinesis");
+    // CloudWatch Logs publishes its endpoint and signs under `logs`.
+    callback_client!(logs, aws_sdk_cloudwatchlogs, "logs");
 }
 
 #[cfg(test)]

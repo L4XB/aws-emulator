@@ -81,14 +81,15 @@ pub const SPACE_RELEASED_AFTER: Duration = USER_PROFILE_RELEASED_AFTER;
 /// space.
 pub const SPACE_ENTITY: &str = "Space";
 
-/// How `UpdateSpace` states the one change its `SpaceSettings` does not admit: the
-/// sentence that operation's own documentation states the rule in — "You can't edit the app
-/// type of a space in the SpaceSettings."
+/// How `UpdateSpace` states the one change its `SpaceSettings` does not admit — the app
+/// type a space was created with, which that operation's own documentation calls out ("You
+/// can't edit the app type of a space in the `SpaceSettings`").
 ///
 /// FIXED text, carrying nothing from the request: the rule is about the member, not about
-/// any value a caller chose.
-pub const SPACE_APP_TYPE_NOT_EDITABLE: &str =
-    "You can't edit the app type of a space in the SpaceSettings.";
+/// any value a caller chose. The sentence is the service's own for an unsupported update of
+/// that member, not the documentation's prose, so the member and the resource it belongs to
+/// are named the way the refusal names them.
+pub const SPACE_APP_TYPE_NOT_EDITABLE: &str = "Updating AppType for Space is not supported.";
 
 /// The store key a `(DomainId, SpaceName)` pair maps to.
 ///

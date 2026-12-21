@@ -45,6 +45,9 @@ mod pool_encryption_key;
 /// The Amazon SES identity a pool's email is sent from: whether the identity a
 /// write names authorizes this service to send through it and is verified.
 mod ses_sender_gate;
+/// What a pool's `EmailConfiguration` may say: the Amazon SES Regions its sender
+/// may live in, and what the built-in sending account takes.
+mod pool_email_configuration;
 /// The always-block address ranges a pool's threat protection evaluates an
 /// authentication request against.
 mod risk_exceptions;
@@ -219,6 +222,7 @@ pub use refresh_token_auth::*;
 pub use saml_signing_certificate::*;
 pub use explicit_auth_flow_order::*;
 pub use scope_order::*;
+pub use pool_email_configuration::*;
 pub use ses_sender_gate::*;
 pub use sessions::*;
 pub use session_tracking::*;

@@ -184,7 +184,6 @@ async fn every_paged_read_words_a_foreign_pagination_token_the_same_way() {
     let router = emulator();
 
     let actions = [
-        "DescribeVpcs",
         "DescribeTags",
         "DescribeNatGateways",
         "DescribeTransitGatewayAttachments",
@@ -248,6 +247,12 @@ async fn a_read_with_a_recorded_sentence_words_a_foreign_token_as_a_parameter() 
             ),
             (
                 "DescribeSubnets",
+                format!(
+                    "Value ( {echoed} ) for parameter NextToken is invalid. The token is invalid."
+                ),
+            ),
+            (
+                "DescribeVpcs",
                 format!(
                     "Value ( {echoed} ) for parameter NextToken is invalid. The token is invalid."
                 ),

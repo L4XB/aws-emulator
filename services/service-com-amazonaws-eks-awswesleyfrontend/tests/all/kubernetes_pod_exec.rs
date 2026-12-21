@@ -88,7 +88,7 @@ const SENTINEL: (&str, &str) = ("SENTINEL", "read-from-the-container");
 
 /// The remote-command protocol a current client offers, which is the newest this server
 /// speaks.
-const PROTOCOL: &str = "v5.channel.k8s.io";
+pub(crate) const PROTOCOL: &str = "v5.channel.k8s.io";
 
 /// The channels the command's descriptors travel on, as the protocol numbers them.
 const STANDARD_INPUT_CHANNEL: u8 = 0;
@@ -443,7 +443,7 @@ async fn cluster_with_two_pods(
 /// What one exec conversation came to: what the command wrote on each channel, and the
 /// outcome object the error channel carried.
 #[derive(Debug, Default)]
-struct Carried {
+pub(crate) struct Carried {
     standard_output: Vec<u8>,
     standard_error: Vec<u8>,
     outcome: Value,
@@ -453,7 +453,7 @@ struct Carried {
 
 impl Carried {
     /// What the command wrote on standard output, as the text a client reads.
-    fn output(&self) -> String {
+    pub(crate) fn output(&self) -> String {
         String::from_utf8_lossy(&self.standard_output).to_string()
     }
 
@@ -465,7 +465,12 @@ impl Carried {
 
 /// The exec path and query a client asks a command with: one `command` parameter per
 /// word, and the descriptors it attaches.
-fn exec_target(pod: &str, container: Option<&str>, command: &[&str], flags: &[(&str, &str)]) -> String {
+pub(crate) fn exec_target(
+    pod: &str,
+    container: Option<&str>,
+    command: &[&str],
+    flags: &[(&str, &str)],
+) -> String {
     let mut target = format!("/api/v1/namespaces/{NAMESPACE}/pods/{pod}/exec?");
     let mut parameters: Vec<String> = command
         .iter()
@@ -487,7 +492,7 @@ fn exec_target(pod: &str, container: Option<&str>, command: &[&str], flags: &[(&
 ///
 /// `Err` is the refusal the request was answered with instead of a switch: the status and
 /// the `Status` object carried with it.
-async fn exec(
+pub(crate) async fn exec(
     config: &Kubeconfig,
     case: &str,
     target: &str,

@@ -20,7 +20,20 @@
 use super::*;
 
 /// The recipe member one artifact entry names its location in.
-const RECIPE_ARTIFACT_URI_KEY: &str = "Uri";
+pub const RECIPE_ARTIFACT_URI_KEY: &str = "Uri";
+
+/// The recipe member one artifact entry carries its digest in, and the member naming the
+/// algorithm that digest was computed with (the IoT Greengrass component recipe reference
+/// publishes an artifact's members in the order `Uri`, `Digest`, `Algorithm`).
+pub const RECIPE_ARTIFACT_DIGEST_KEY: &str = "Digest";
+/// See [`RECIPE_ARTIFACT_DIGEST_KEY`].
+pub const RECIPE_ARTIFACT_ALGORITHM_KEY: &str = "Algorithm";
+
+/// The algorithm a component artifact's digest is computed with: the one IoT Greengrass
+/// hashes an artifact with, and the one the service that owns a Lambda function computes a
+/// deployment package's `CodeSha256` with — one value, because both name the digest a core
+/// device verifies a downloaded artifact against.
+pub const ARTIFACT_DIGEST_ALGORITHM: &str = "SHA-256";
 
 /// What an artifact URI naming an Amazon S3 object opens with: IoT Greengrass takes a
 /// private component's artifacts from the account's own S3 objects, which is where the
@@ -66,7 +79,8 @@ pub fn declared_artifact(recipe: &[u8], artifact_name: &str) -> Option<ArtifactO
 /// A document that cannot be read, or that declares no manifest or no artifact, declares no
 /// location — which is the same answer as a document whose artifacts are all named
 /// something else, and is why this cannot report an artifact a recipe does not carry.
-fn declared_artifact_uris(recipe: &[u8]) -> Vec<String> {
+#[must_use]
+pub fn declared_artifact_uris(recipe: &[u8]) -> Vec<String> {
     let Ok(text) = std::str::from_utf8(recipe) else {
         return Vec::new();
     };

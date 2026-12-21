@@ -279,76 +279,15 @@ impl ResolverDnssecConfigRecord {
             validation_status: Some(self.validation_status_at(now).to_string()),
         }
     }
-
-    /// Whether this configuration satisfies one `ListResolverDnssecConfigs`
-    /// filter: does the value it presents for `key` appear in `values`?
-    pub fn matches_filter(
-        &self,
-        key: DnssecConfigFilterKey,
-        values: &HashSet<String>,
-        now: Instant,
-    ) -> bool {
-        match key {
-            DnssecConfigFilterKey::Id => values.contains(self.id.as_str()),
-            DnssecConfigFilterKey::OwnerId => values.contains(self.owner_id.as_str()),
-            DnssecConfigFilterKey::ResourceId => values.contains(self.resource_id.as_str()),
-            DnssecConfigFilterKey::ValidationStatus => values.contains(self.validation_status_at(now)),
-        }
-    }
-}
-
-/// The member a `ListResolverDnssecConfigs` filter selects on.
-///
-/// `Filter$Name`'s doc ("The valid values for `Name` depend on the action that
-/// you're including the filter in") names no catalog for this operation, so the
-/// catalog is the members the listed shape presents
-/// (`smithy_query(query="shape",shape="ResolverDnssecConfig")`): `Id`,
-/// `OwnerId`, `ResourceId`, `ValidationStatus`. A name outside it is refused
-/// rather than silently ignored, so a caller is never handed a page that does
-/// not answer the query it asked.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DnssecConfigFilterKey {
-    Id,
-    OwnerId,
-    ResourceId,
-    ValidationStatus,
-}
-
-impl DnssecConfigFilterKey {
-    /// The canonical name of this key, used to describe a filter set in a
-    /// pagination cursor's scope.
-    pub fn canonical_name(self) -> &'static str {
-        match self {
-            Self::Id => "Id",
-            Self::OwnerId => "OwnerId",
-            Self::ResourceId => "ResourceId",
-            Self::ValidationStatus => "ValidationStatus",
-        }
-    }
-
-    /// Resolve a wire filter name, or `None` when it is outside the catalog.
-    /// The name is folded by [`fold_filter_name`], as [`FilterKey::parse`] folds
-    /// the endpoint catalog's names.
-    pub fn parse(name: &str) -> Option<Self> {
-        match fold_filter_name(name).as_str() {
-            "ID" => Some(Self::Id),
-            "OWNERID" => Some(Self::OwnerId),
-            "RESOURCEID" => Some(Self::ResourceId),
-            "VALIDATIONSTATUS" => Some(Self::ValidationStatus),
-            _ => None,
-        }
-    }
 }
 
 /// The cursor scope of one `ListResolverDnssecConfigs` query, for the same
 /// reason and in the same shape as [`endpoint_list_scope`]'s.
-pub fn dnssec_config_list_scope(filters: &[(DnssecConfigFilterKey, HashSet<String>)]) -> String {
-    filter_list_scope(
-        "ListResolverDnssecConfigs",
-        filters
-            .iter()
-            .map(|(key, values)| (key.canonical_name(), values)),
-    )
+///
+/// This listing selects on no member ([`listing_defines_no_filter_key`]), so
+/// there is one query of the collection and one scope for it.
+pub fn dnssec_config_list_scope() -> String {
+    filter_list_scope("ListResolverDnssecConfigs", ::std::iter::empty())
 }
 
 /// `AutodefinedReverseFlag` values, the model's whole enum

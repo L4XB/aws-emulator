@@ -71,12 +71,13 @@ pub const TRANSITION_SPAN: Duration = Duration::from_secs(3);
 /// (`CreateSpace`), and "After 2 hours, the token starts a new event" (`CreateEvent`).
 pub const IDEMPOTENCY_WINDOW: Duration = Duration::from_secs(2 * 60 * 60);
 
-/// The page `ListEvents` serves when the request names no `maxResults`: its own doc, "The
-/// maximum number of events to return, from 1 to 100. The default is 20."
+/// The page a paginated read of a space's contents serves when the request names no
+/// `maxResults`: `ListEvents`'s own doc, "The maximum number of events to return, from 1 to
+/// 100. The default is 20."
 ///
-/// `SearchEvents`'s `maxResults` doc states the same default in the same words, so both
-/// operations read this one constant.
-pub const DEFAULT_LIST_EVENTS_PAGE_SIZE: i32 = 20;
+/// `SearchEvents`, `ListMemories` and `SearchMemories` state the same default in the same
+/// words for their own records, so every one of them reads this one constant.
+pub const DEFAULT_PAGE_SIZE: i32 = 20;
 
 /// The page `ListSpaces` serves when the request names no `maxResults`: its own doc, "The
 /// maximum number of spaces to return, from 1 to 100. The default is 100."

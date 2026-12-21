@@ -40,6 +40,7 @@ use crate::framework::{
     FRAMEWORK_STATUS_ACTIVE, FRAMEWORK_STATUS_UNAVAILABLE, MAX_FRAMEWORK_NAME_LENGTH,
     PAST_FRAMEWORK_SETTLE,
 };
+use crate::framework_deletion::settled_framework;
 use crate::vault_and_backup_job::{call, error_code, router};
 
 /// `DeploymentStatus` of a framework whose update is not deployed yet — one of
@@ -82,10 +83,18 @@ fn control(name: &str) -> Value {
     json!({"ControlName": name})
 }
 
-/// The one control every row's framework is created with, so what an update
-/// does to a control list is read against a known starting point.
-pub(crate) fn created_controls() -> Value {
-    json!([control("BACKUP_RECOVERY_POINT_ENCRYPTED")])
+/// The one control every row's framework is created with, SCOPED to that
+/// framework's own name.
+///
+/// A framework is unique by the number and scope of its controls, so two
+/// frameworks of one account may not state the same ones: the scope names the
+/// framework the control belongs to, which is what keeps each row's create a
+/// framework of its own while leaving the control list a known starting point.
+pub(crate) fn created_controls(name: &str) -> Value {
+    json!([{
+        "ControlName": "BACKUP_RECOVERY_POINT_ENCRYPTED",
+        "ControlScope": {"ComplianceResourceIds": [name]},
+    }])
 }
 
 /// The framework every row's update is applied to: the same starting state,
@@ -97,7 +106,7 @@ pub(crate) fn create_request(name: &str) -> Value {
     json!({
         "FrameworkName": name,
         "FrameworkDescription": "as created",
-        "FrameworkControls": created_controls(),
+        "FrameworkControls": created_controls(name),
     })
 }
 
@@ -128,12 +137,15 @@ fn merge_cases() -> Vec<(&'static str, Value, Value, Value)> {
             ],
         },
     ]);
-    vec![
+    // A row whose controls column is `null` expects the controls its create
+    // stored, which are scoped to that row's own framework name
+    // ([`created_controls`]), so the column is filled in per row below.
+    let rows: Vec<(&'static str, Value, Value, Value)> = vec![
         (
             "the description alone",
             json!({"FrameworkDescription": "updated description"}),
             json!("updated description"),
-            created_controls(),
+            Value::Null,
         ),
         (
             "the control list alone",
@@ -151,19 +163,19 @@ fn merge_cases() -> Vec<(&'static str, Value, Value, Value)> {
             "neither: an update that names no member at all",
             json!({}),
             json!("as created"),
-            created_controls(),
+            Value::Null,
         ),
         (
             "a description of one character, the shortest the pattern admits",
             json!({"FrameworkDescription": "x"}),
             json!("x"),
-            created_controls(),
+            Value::Null,
         ),
         (
             "a description at the longest length the model admits",
             json!({"FrameworkDescription": description_of_length(MAX_DESCRIPTION_LENGTH)}),
             json!(description_of_length(MAX_DESCRIPTION_LENGTH)),
-            created_controls(),
+            Value::Null,
         ),
         (
             "an idempotency token beside the members it writes",
@@ -172,9 +184,20 @@ fn merge_cases() -> Vec<(&'static str, Value, Value, Value)> {
                 "IdempotencyToken": "merge-row-token",
             }),
             json!("written with a token"),
-            created_controls(),
+            Value::Null,
         ),
-    ]
+    ];
+    rows.into_iter()
+        .enumerate()
+        .map(|(index, (case, request, description, controls))| {
+            let controls = if controls.is_null() {
+                created_controls(&merge_row_name(index))
+            } else {
+                controls
+            };
+            (case, request, description, controls)
+        })
+        .collect()
 }
 
 /// A framework name for row `index` of the merge table.
@@ -308,7 +331,7 @@ async fn an_update_during_a_previous_action_is_conflict() {
         // then starts one of its own, so the action in flight below is that
         // update's.
         let expected_description = if case == "while an update is deploying" {
-            std::thread::sleep(PAST_FRAMEWORK_SETTLE);
+            settled_framework(&router, "RacedFramework").await;
             let (status, body) = update_framework(
                 &router,
                 "RacedFramework",
@@ -352,12 +375,13 @@ async fn an_update_during_a_previous_action_is_conflict() {
                 text(&read, "FrameworkDescription").as_str(),
                 read.get("FrameworkControls"),
             ),
-            (200, expected_description, Some(&created_controls())),
+            (200, expected_description, Some(&created_controls("RacedFramework"))),
             "case {case:?}: a refused update must change nothing, got {status} {read:?}"
         );
 
-        // Once the action in flight is settled, the same update is accepted.
-        std::thread::sleep(PAST_FRAMEWORK_SETTLE);
+        // Once the action in flight is settled, the same update is accepted:
+        // the wait is on that CONDITION, looked for again until it holds.
+        settled_framework(&router, "RacedFramework").await;
         let (status, accepted) = update_framework(
             &router,
             "RacedFramework",
@@ -660,7 +684,9 @@ async fn an_update_outside_what_aws_accepts_is_refused_and_writes_nothing() {
             status, 200,
             "case {case:?}: expected CreateFramework 200, got {status} {body:?}"
         );
-        std::thread::sleep(PAST_FRAMEWORK_SETTLE);
+        // The create's deployment has to be settled before an update is allowed
+        // to run: the wait is on that CONDITION, looked for again until it holds.
+        settled_framework(&router, "GuardedFramework").await;
 
         let (status, refused) = update_framework(&router, "GuardedFramework", &request).await;
         assert_eq!(
@@ -683,7 +709,7 @@ async fn an_update_outside_what_aws_accepts_is_refused_and_writes_nothing() {
             (
                 200,
                 "as created",
-                Some(&created_controls()),
+                Some(&created_controls("GuardedFramework")),
                 DEPLOYMENT_COMPLETED,
             ),
             "case {case:?}: a refused update must write nothing, got {status} {read:?}"

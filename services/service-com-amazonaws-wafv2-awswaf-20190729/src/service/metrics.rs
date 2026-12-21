@@ -28,6 +28,14 @@
 //! because that flag is the caller's instruction about the metrics and not about the
 //! enforcement.
 //!
+//! Beside those per-dimension series the web ACL publishes ONE aggregate of its own,
+//! keyed by the reserved [`ALL_RULES`] value of the `Rule` dimension: one observation per
+//! request the web ACL SETTLED, in the counter named for the action it settled it with, so
+//! a reader gets the web ACL's own block, allow, CAPTCHA and challenge rates without
+//! having to enumerate the names of its rules. That series is the WEB ACL's, so it is
+//! asked for by the web ACL's own `CloudWatchMetricsEnabled` and carries the requests a
+//! rule settled whatever that rule's own switch says.
+//!
 //! HOW A SERIES IS IDENTIFIED. [`NAMESPACE`], and the three dimensions together:
 //! [`WEB_ACL_DIMENSION`] naming the web ACL the traffic was decided by,
 //! [`RULE_DIMENSION`] naming the acting dimension's `MetricName`, and
@@ -57,6 +65,14 @@ pub const RULE_DIMENSION: &str = "Rule";
 
 /// The dimension naming the Region the series is reported for.
 pub const REGION_DIMENSION: &str = "Region";
+
+/// The value [`RULE_DIMENSION`] takes for the web ACL's OWN aggregate series: the one
+/// series that stands for every rule of the web ACL together rather than for one named
+/// dimension of it.
+///
+/// Reserved by WAF for that aggregate, so no rule dimension of a web ACL can be read
+/// under it.
+pub const ALL_RULES: &str = "ALL";
 
 /// The value [`REGION_DIMENSION`] takes for a web ACL that belongs to no Region: a
 /// CLOUDFRONT-scoped web ACL is reached through one endpoint and applied at every edge
@@ -151,7 +167,13 @@ pub fn reported_region(scope: &str, web_acl_arn: &str) -> String {
         .to_string()
 }
 
-/// Count every dimension that acted on ONE request into that dimension's own series.
+/// Count every dimension that acted on ONE request into that dimension's own series, and
+/// the request itself into the web ACL's [`ALL_RULES`] aggregate.
+///
+/// `settled` is the `ActionValue` the web ACL SETTLED this request with — the terminating
+/// rule's action, or the one its `DefaultAction` applied — and is `Some` only for a web
+/// ACL whose own `CloudWatchMetricsEnabled` asks for its counters, because the aggregate
+/// is the web ACL's series rather than any rule's.
 ///
 /// `at_millis` is the instant the request was evaluated at, which is the instant the
 /// observation carries: a counter of requests is read back over the window the traffic
@@ -164,9 +186,14 @@ pub fn publish<Eng: Send + Sync + 'static>(
     web_acl_name: &str,
     region: &str,
     acted: &[ActedDimension],
+    settled: Option<&str>,
     at_millis: i64,
 ) {
-    if acted.is_empty() {
+    let aggregate = settled.map(|action_value| ActedDimension {
+        metric_name: ALL_RULES.to_string(),
+        action_value: action_value.to_string(),
+    });
+    if acted.is_empty() && aggregate.is_none() {
         return;
     }
     let Some(state) = cloudwatch::state::service_state(engine) else {
@@ -174,7 +201,7 @@ pub fn publish<Eng: Send + Sync + 'static>(
     };
     let timestamp_secs = at_millis as f64 / MILLIS_PER_SECOND;
     let mut store = state.lock();
-    for dimension in acted {
+    for dimension in acted.iter().chain(aggregate.iter()) {
         let Some(metric_name) = action_metric(&dimension.action_value) else {
             continue;
         };

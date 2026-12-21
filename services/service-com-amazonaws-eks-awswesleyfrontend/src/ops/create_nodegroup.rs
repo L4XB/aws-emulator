@@ -843,12 +843,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &format!("nodegroup/{cluster_name}/{nodegroup_name}/{nodegroup_id}"),
         );
 
-        // The instance type the node group's own nodes launch as: the first of its
-        // effective `instanceTypes`, which is what the launch template created below
-        // carries. Read before the list is moved onto the record.
-        let launch_instance_type: Option<String> = instance_types
-            .as_ref()
-            .and_then(|types| types.first().cloned());
+        // The instance types the node group's own nodes launch as: its effective
+        // `instanceTypes`, which is what the launch template and the Auto Scaling
+        // group created below are configured from. Read before the list is moved onto
+        // the record.
+        let launch_instance_types: Vec<String> = instance_types.clone().unwrap_or_default();
+        // "The capacity type of your managed node group"
+        // (`CreateNodegroupRequest$capacityType`), with the default a request that
+        // names none runs under: the Auto Scaling group behind the node group is
+        // configured from it, so it is read here rather than off the stored record.
+        let capacity_type = input
+            .capacity_type
+            .clone()
+            .unwrap_or_else(|| DEFAULT_CAPACITY_TYPE.to_string());
         let ec2_ssh_key: Option<String> = input
             .remote_access
             .as_ref()
@@ -869,10 +876,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // Nothing is being removed: the removal instant is written only once
             // `DeleteNodegroup` accepts a delete on this record.
             removed_at: None,
-            capacity_type: input
-                .capacity_type
-                .clone()
-                .unwrap_or_else(|| DEFAULT_CAPACITY_TYPE.to_string()),
+            capacity_type: capacity_type.clone(),
             scaling_config,
             instance_types,
             subnets: input.subnets.clone(),
@@ -939,7 +943,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 min_size,
                 max_size,
                 desired_size,
-                instance_type: launch_instance_type.as_deref(),
+                instance_types: &launch_instance_types,
+                capacity_type: capacity_type.as_str(),
                 ec2_ssh_key: ec2_ssh_key.as_deref(),
                 ami_type: ami_type_of_the_capacity.as_str(),
             },

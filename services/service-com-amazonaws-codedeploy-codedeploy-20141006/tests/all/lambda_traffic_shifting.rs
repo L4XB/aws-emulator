@@ -89,13 +89,22 @@ const DRAWS_PER_CASE: usize = 200;
 /// [`DRAWS_PER_CASE`] samples, and narrower than the gap between the rows below.
 const SHARE_TOLERANCE: f64 = 0.15;
 
-/// The interval, in minutes, the configurations of the split table state.
+/// The interval, in minutes, every case that reads or acts INSIDE a traffic-shift
+/// window asks its configuration for.
 ///
-/// The round of draws is taken while the FIRST increment holds, so the window only
-/// has to outlast that round on any host: an interval of several minutes leaves it
-/// room to spare, and no case waits for the window to close — each ends its
-/// deployment with `StopDeployment`.
-const HOLDING_INTERVAL_MINUTES: i64 = 5;
+/// Such a case can only see what an increment holds WHILE that increment holds: the
+/// interval is minutes the caller asked for, measured in minutes, and the deployment
+/// leaves the window on its own once they have passed — after which the share that
+/// increment put on the target version is gone and no later read brings it back. So
+/// the window a case reads in is asked to outlast, by a wide margin, the whole budget
+/// that case is prepared to wait for its read ([`SHIFT_WINDOW_DEADLINE`]): a host
+/// that delays the case by the whole of that budget, or a wall clock stepped forward
+/// under it — which moves every instant the deployment's increments fall due and
+/// nothing of the case's own deadline — still leaves the window open. Asking for it
+/// costs nothing: no case that reads inside a window waits for that window to CLOSE,
+/// each ends its deployment with `StopDeployment`, and a case whose subject IS how
+/// long a window lasts states its own short interval instead.
+pub(crate) const HOLDING_INTERVAL_MINUTES: i64 = 60;
 
 /// The `ErrorCode` a deployment its alarms stopped reports
 /// (`smithy_query(query="shape",shape="ErrorCode")` carries it).
@@ -454,13 +463,18 @@ async fn a_stop_that_rolls_back_restores_the_alias_the_shift_had_moved() {
         let function = format!("stop-fn-{index}");
         let application = format!("stop-app-{index}");
         function_with_versions(&emulator, &function, 2).await;
-        // A canary whose interval is long enough that the window is comfortably
-        // open while the stop is made: the SECOND increment is what the stop has
-        // to come before, and nothing here measures how long the window is.
+        // A canary whose interval holds the window comfortably open while the stop
+        // is made: the SECOND increment is what the stop has to come before, and
+        // nothing here measures how long the window is
+        // ([`HOLDING_INTERVAL_MINUTES`]).
         let group = lambda_group(
             &emulator,
             &application,
-            Some(traffic_routing("TimeBasedCanary", 10, 5)),
+            Some(traffic_routing(
+                "TimeBasedCanary",
+                10,
+                HOLDING_INTERVAL_MINUTES,
+            )),
             &json!({}),
         )
         .await;
@@ -694,10 +708,11 @@ async fn an_increment_that_holds_splits_invocations_between_the_two_versions() {
     }
 
     // Rows differ along the share the increment moves and along the kind of
-    // configuration that moves it. Each states a long interval, so the window the
-    // round of draws is taken in cannot close under it on any host — how long a
-    // window lasts is the test above's subject, not this one's — and the stop at
-    // the end of each row is what ends the deployment.
+    // configuration that moves it. Each states the interval a case that reads inside
+    // a window asks for ([`HOLDING_INTERVAL_MINUTES`]), so the window the round of
+    // draws is taken in cannot close under it — how long a window lasts is the test
+    // above's subject, not this one's — and the stop at the end of each row is what
+    // ends the deployment.
     let cases = [
         Case {
             case: "a 10% canary",

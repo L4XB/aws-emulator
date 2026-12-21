@@ -251,6 +251,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // naming no ARN names nothing an occurrence could be delivered to, and is
             // refused rather than stored.
             .or_else(|| crate::state::target_arn_violation(&input.target.arn))
+            // ...and the ARN has to name a resource of a service this one has a TARGET for:
+            // a templated target names a resource of one of the services EventBridge
+            // Scheduler publishes a templated target for, and a universal target names a
+            // call under this service's own namespace with neither Region nor account. An
+            // ARN that is neither could be delivered to nothing, so the write is refused
+            // naming the service it belongs to (`crate::state::target_service`).
+            .or_else(|| crate::state::target_service_violation(&input.target.arn))
             // A universal target names the CALL the occurrence makes rather than a
             // resource, so the service, the operation it names and the request the
             // `Input` hands it are request validation too: a schedule whose target

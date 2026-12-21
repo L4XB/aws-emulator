@@ -15,10 +15,14 @@
 //! * a name under no such zone is left to the resolver's own reading, since this service
 //!   decides nothing about it.
 //!
-//! An instance whose data plane this emulator SERVES publishes the ADDRESS that plane is
-//! answered at rather than a name ([`super::DbInstanceRecord::endpoint_address`]), so it
-//! publishes no name in any zone and this register answers for none of its own: an address
-//! literal is not a name a resolver is asked about.
+//! An instance whose data plane this emulator serves and which a client OUTSIDE the VPC reaches
+//! publishes the ADDRESS that plane is answered at rather than a name
+//! ([`super::DbInstanceRecord::endpoint_address`]), so it publishes no name in any zone and this
+//! register answers for none of its own: an address literal is not a name a resolver is asked
+//! about. One reached only from inside the VPC publishes its NAME
+//! ([`super::DbInstanceRecord::publishes_its_endpoint_name`]), which is answered here and dialled
+//! through the register of the planes served in process
+//! ([`announce_instance_endpoint_name`]).
 //!
 //! Which names those are and which address each one stands for are this service's records, so
 //! this module records that reading in the register the carrying components ask
@@ -83,6 +87,90 @@ pub fn register_as_the_vpc_instance_names<Eng: Send + Sync + 'static>(engine: &E
     }
 }
 
+/// Record the pair a client composes from the endpoint NAME a DB instance publishes as an address
+/// the plane behind it answers at, together with the address that name is answered with inside the
+/// VPC — so the value the control plane handed a client of that network really reaches this
+/// instance's engine.
+///
+/// An instance publishes its name only where this emulator answers that name
+/// ([`super::DbInstanceRecord::publishes_its_endpoint_name`]), and a client there either dials the
+/// name as it stands or resolves it first and dials the address it was answered with; both are the
+/// same endpoint, so both are recorded against the SAME protocol handler
+/// (`service_common::dialable_data_planes`, the register an in-process client of this emulator
+/// opens its connection through). Nothing is recorded for an instance that publishes the address
+/// its plane is answered at, which that listener already answers at.
+///
+/// Called by every operation that writes what the pair is READ off — the creates and restores that
+/// place the instance's interface, and the modification that changes whether the instance publishes
+/// a name at all — with the instance's `served_endpoint`, `vpc_interface` and
+/// `publicly_accessible` already set: the pair is read off the record itself, so what is recorded
+/// here and what the control plane publishes cannot drift. A second call REPLACES what the first
+/// recorded, which is what an instance that has stopped publishing a name needs.
+pub fn announce_instance_endpoint_name<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    record: &super::DbInstanceRecord,
+    endpoint: &mut super::data_plane::DbEngineEndpoint,
+) {
+    // An instance that publishes the ADDRESS its plane is answered at has nothing to record here:
+    // the listener already answers at it. Recording nothing also WITHDRAWS the pair an earlier call
+    // recorded, which is the instance that no longer publishes a name.
+    let announced: Vec<String> = match (
+        record.publishes_its_endpoint_name(),
+        u16::try_from(record.published_port()).ok(),
+    ) {
+        // A port outside the range a client can dial is no pair to announce: a record under it
+        // could never be matched, and the listener's own address still answers.
+        (true, Some(port)) => {
+            let authority = |host: String| {
+                ::service_common::data_plane_addressing::host_port_authority(&host, port)
+            };
+            [
+                Some(record.endpoint_address()),
+                record.private_vpc_address().map(|address| address.to_string()),
+            ]
+            .into_iter()
+            .flatten()
+            .map(authority)
+            .collect()
+        }
+        _ => Vec::new(),
+    };
+    endpoint.answer_at_announced_names(engine, announced, Vec::new());
+}
+
+/// The NAME a DB instance publishes for its endpoint and the ZONE that name sits in, for an
+/// instance that publishes a name at all — in the form a name is COMPARED in ([`asked_name`]).
+///
+/// The value is read through the one projection the control plane publishes it by
+/// ([`super::DbInstanceRecord::endpoint_address`]), so what a register answers for and what a
+/// client was handed cannot drift. `None` for an instance publishing an ADDRESS, which names no
+/// zone at all ([`endpoint_zone_of`]) and is no name a resolver is asked about.
+///
+/// The one reading of that question, asked by BOTH registers this service answers names out of —
+/// the in-VPC one below and the published one
+/// ([`super::published_instance_names`]) — so a change to how a published value is
+/// normalised or how its zone is derived is made once.
+pub(super) fn published_endpoint_name(
+    instance: &super::DbInstanceRecord,
+) -> Option<(String, String)> {
+    let published = instance.endpoint_address().to_ascii_lowercase();
+    let zone = endpoint_zone_of(&published)?.to_string();
+    Some((published, zone))
+}
+
+/// `name` as a register COMPARES it: without the trailing dot of a fully qualified name and
+/// case-folded, because a name is compared without regard to case (RFC 4343). The counterpart of
+/// [`published_endpoint_name`], and the same reason for being stated once.
+pub(super) fn asked_name(name: &str) -> String {
+    name.trim().trim_end_matches('.').to_ascii_lowercase()
+}
+
+/// Whether the name `asked` sits UNDER `zone` — a name of that zone other than the zone itself,
+/// which is what a zone establishes the absence of when it publishes nothing at it.
+pub(super) fn under_the_zone(asked: &str, zone: &str) -> bool {
+    asked.ends_with(&format!(".{zone}"))
+}
+
 impl ComAmazonawsRdsAmazonrdsv19State {
     /// What this service answers for `name` asked inside the VPC `vpc_id`, and `None` for a
     /// name under no endpoint zone of its own — a name nothing of this service's is known by.
@@ -96,7 +184,7 @@ impl ComAmazonawsRdsAmazonrdsv19State {
         vpc_id: &str,
         name: &str,
     ) -> Option<InVpcNameAnswer> {
-        let asked = name.trim().trim_end_matches('.').to_ascii_lowercase();
+        let asked = asked_name(name);
         if asked.is_empty() || vpc_id.is_empty() {
             return None;
         }
@@ -111,12 +199,7 @@ impl ComAmazonawsRdsAmazonrdsv19State {
             if placed.vpc_id != vpc_id {
                 continue;
             }
-            // The value the instance PUBLISHES, read through the one projection the control
-            // plane publishes it by. A resource whose plane this emulator serves publishes the
-            // ADDRESS that plane answers at, which names no zone at all
-            // ([`endpoint_zone_of`]), so such an instance is answered for by nothing here.
-            let published = instance.endpoint_address().to_ascii_lowercase();
-            let Some(zone) = endpoint_zone_of(&published) else {
+            let Some((published, zone)) = published_endpoint_name(instance) else {
                 continue;
             };
             if published == asked {
@@ -129,7 +212,7 @@ impl ComAmazonawsRdsAmazonrdsv19State {
                     Err(_) => InVpcNameAnswer::Addresses(Vec::new()),
                 });
             }
-            if asked.ends_with(&format!(".{zone}")) {
+            if under_the_zone(&asked, &zone) {
                 under_an_endpoint_zone = true;
             }
         }
@@ -144,7 +227,7 @@ impl ComAmazonawsRdsAmazonrdsv19State {
 ///
 /// `None` for a published value that is no such name: an address literal, and anything with
 /// fewer labels than the form carries, neither of which names a zone at all.
-fn endpoint_zone_of(published: &str) -> Option<&str> {
+pub(super) fn endpoint_zone_of(published: &str) -> Option<&str> {
     if published.parse::<::std::net::IpAddr>().is_ok() {
         return None;
     }

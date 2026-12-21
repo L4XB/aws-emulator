@@ -1,0 +1,322 @@
+{
+  "smithy": "2.0",
+  "shapes": {
+    "com.amazonaws.ec2#Host": {
+      "type": "structure",
+      "members": {
+        "AutoPlacement": {
+          "target": "com.amazonaws.ec2#AutoPlacement",
+          "traits": {
+            "aws.protocols#ec2QueryName": "AutoPlacement",
+            "smithy.api#xmlName": "autoPlacement"
+          }
+        },
+        "AvailabilityZone": {
+          "target": "com.amazonaws.ec2#String",
+          "traits": {
+            "aws.protocols#ec2QueryName": "AvailabilityZone",
+            "smithy.api#xmlName": "availabilityZone"
+          }
+        },
+        "AvailableCapacity": {
+          "target": "com.amazonaws.ec2#AvailableCapacity",
+          "traits": {
+            "aws.protocols#ec2QueryName": "AvailableCapacity",
+            "smithy.api#xmlName": "availableCapacity"
+          }
+        },
+        "ClientToken": {
+          "target": "com.amazonaws.ec2#String",
+          "traits": {
+            "aws.protocols#ec2QueryName": "ClientToken",
+            "smithy.api#xmlName": "clientToken"
+          }
+        },
+        "HostId": {
+          "target": "com.amazonaws.ec2#String",
+          "traits": {
+            "aws.protocols#ec2QueryName": "HostId",
+            "smithy.api#xmlName": "hostId"
+          }
+        },
+        "HostProperties": {
+          "target": "com.amazonaws.ec2#HostProperties",
+          "traits": {
+            "aws.protocols#ec2QueryName": "HostProperties",
+            "smithy.api#xmlName": "hostProperties"
+          }
+        },
+        "HostReservationId": {
+          "target": "com.amazonaws.ec2#String",
+          "traits": {
+            "aws.protocols#ec2QueryName": "HostReservationId",
+            "smithy.api#xmlName": "hostReservationId"
+          }
+        },
+        "Instances": {
+          "target": "com.amazonaws.ec2#HostInstanceList",
+          "traits": {
+            "aws.protocols#ec2QueryName": "Instances",
+            "smithy.api#xmlName": "instances"
+          }
+        },
+        "State": {
+          "target": "com.amazonaws.ec2#AllocationState",
+          "traits": {
+            "aws.protocols#ec2QueryName": "State",
+            "smithy.api#xmlName": "state"
+          }
+        },
+        "AllocationTime": {
+          "target": "com.amazonaws.ec2#DateTime",
+          "traits": {
+            "aws.protocols#ec2QueryName": "AllocationTime",
+            "smithy.api#xmlName": "allocationTime"
+          }
+        },
+        "ReleaseTime": {
+          "target": "com.amazonaws.ec2#DateTime",
+          "traits": {
+            "aws.protocols#ec2QueryName": "ReleaseTime",
+            "smithy.api#xmlName": "releaseTime"
+          }
+        },
+        "Tags": {
+          "target": "com.amazonaws.ec2#TagList",
+          "traits": {
+            "aws.protocols#ec2QueryName": "TagSet",
+            "smithy.api#xmlName": "tagSet"
+          }
+        },
+        "HostRecovery": {
+          "target": "com.amazonaws.ec2#HostRecovery",
+          "traits": {
+            "aws.protocols#ec2QueryName": "HostRecovery",
+            "smithy.api#xmlName": "hostRecovery"
+          }
+        },
+        "AllowsMultipleInstanceTypes": {
+          "target": "com.amazonaws.ec2#AllowsMultipleInstanceTypes",
+          "traits": {
+            "aws.protocols#ec2QueryName": "AllowsMultipleInstanceTypes",
+            "smithy.api#xmlName": "allowsMultipleInstanceTypes"
+          }
+        },
+        "OwnerId": {
+          "target": "com.amazonaws.ec2#String",
+          "traits": {
+            "aws.protocols#ec2QueryName": "OwnerId",
+            "smithy.api#xmlName": "ownerId"
+          }
+        },
+        "AvailabilityZoneId": {
+          "target": "com.amazonaws.ec2#String",
+          "traits": {
+            "aws.protocols#ec2QueryName": "AvailabilityZoneId",
+            "smithy.api#xmlName": "availabilityZoneId"
+          }
+        },
+        "MemberOfServiceLinkedResourceGroup": {
+          "target": "com.amazonaws.ec2#Boolean",
+          "traits": {
+            "aws.protocols#ec2QueryName": "MemberOfServiceLinkedResourceGroup",
+            "smithy.api#xmlName": "memberOfServiceLinkedResourceGroup"
+          }
+        },
+        "OutpostArn": {
+          "target": "com.amazonaws.ec2#String",
+          "traits": {
+            "aws.protocols#ec2QueryName": "OutpostArn",
+            "smithy.api#xmlName": "outpostArn"
+          }
+        },
+        "HostMaintenance": {
+          "target": "com.amazonaws.ec2#HostMaintenance",
+          "traits": {
+            "aws.protocols#ec2QueryName": "HostMaintenance",
+            "smithy.api#xmlName": "hostMaintenance"
+          }
+        },
+        "RebootMigration": {
+          "target": "com.amazonaws.ec2#HostMaintenance",
+          "traits": {
+            "aws.protocols#ec2QueryName": "RebootMigration",
+            "smithy.api#xmlName": "rebootMigration"
+          }
+        },
+        "AssetId": {
+          "target": "com.amazonaws.ec2#AssetId",
+          "traits": {
+            "aws.protocols#ec2QueryName": "AssetId",
+            "smithy.api#xmlName": "assetId"
+          }
+        },
+        "CpuOptions": {
+          "target": "com.amazonaws.ec2#HostCpuOptions",
+          "traits": {
+            "aws.protocols#ec2QueryName": "CpuOptions",
+            "smithy.api#xmlName": "cpuOptions"
+          }
+        }
+      }
+    },
+    "com.amazonaws.ec2#DhcpOptions": {
+      "type": "structure",
+      "members": {
+        "OwnerId": {
+          "target": "com.amazonaws.ec2#String",
+          "traits": {
+            "aws.protocols#ec2QueryName": "OwnerId",
+            "smithy.api#xmlName": "ownerId"
+          }
+        },
+        "Tags": {
+          "target": "com.amazonaws.ec2#TagList",
+          "traits": {
+            "aws.protocols#ec2QueryName": "TagSet",
+            "smithy.api#xmlName": "tagSet"
+          }
+        },
+        "DhcpOptionsId": {
+          "target": "com.amazonaws.ec2#String",
+          "traits": {
+            "aws.protocols#ec2QueryName": "DhcpOptionsId",
+            "smithy.api#xmlName": "dhcpOptionsId"
+          }
+        },
+        "DhcpConfigurations": {
+          "target": "com.amazonaws.ec2#DhcpConfigurationList",
+          "traits": {
+            "aws.protocols#ec2QueryName": "DhcpConfigurationSet",
+            "smithy.api#xmlName": "dhcpConfigurationSet"
+          }
+        },
+        "Type": {
+          "target": "com.amazonaws.ec2#String",
+          "traits": {
+            "aws.protocols#ec2QueryName": "Type",
+            "smithy.api#xmlName": "type"
+          }
+        }
+      }
+    },
+    "com.amazonaws.ec2#String": {
+      "type": "string"
+    },
+    "com.amazonaws.ec2#Boolean": {
+      "type": "boolean"
+    },
+    "com.amazonaws.ec2#DateTime": {
+      "type": "timestamp"
+    },
+    "com.amazonaws.ec2#AssetId": {
+      "type": "string"
+    },
+    "com.amazonaws.ec2#AutoPlacement": {
+      "type": "enum",
+      "members": {
+        "on": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "on" } },
+        "off": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "off" } }
+      }
+    },
+    "com.amazonaws.ec2#HostRecovery": {
+      "type": "enum",
+      "members": {
+        "on": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "on" } },
+        "off": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "off" } }
+      }
+    },
+    "com.amazonaws.ec2#HostMaintenance": {
+      "type": "enum",
+      "members": {
+        "on": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "on" } },
+        "off": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "off" } }
+      }
+    },
+    "com.amazonaws.ec2#AllowsMultipleInstanceTypes": {
+      "type": "enum",
+      "members": {
+        "on": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "on" } },
+        "off": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "off" } }
+      }
+    },
+    "com.amazonaws.ec2#AllocationState": {
+      "type": "enum",
+      "members": {
+        "available": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "available" }
+        },
+        "under_assessment": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "under-assessment" }
+        },
+        "permanent_failure": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "permanent-failure" }
+        },
+        "released": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "released" }
+        },
+        "released_permanent_failure": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "released-permanent-failure" }
+        },
+        "pending": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "pending" }
+        },
+        "configuring": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "configuring" }
+        }
+      }
+    },
+    "com.amazonaws.ec2#HostInstanceList": {
+      "type": "list",
+      "member": {
+        "target": "com.amazonaws.ec2#HostInstance",
+        "traits": { "smithy.api#xmlName": "item" }
+      }
+    },
+    "com.amazonaws.ec2#TagList": {
+      "type": "list",
+      "member": {
+        "target": "com.amazonaws.ec2#Tag",
+        "traits": { "smithy.api#xmlName": "item" }
+      }
+    },
+    "com.amazonaws.ec2#DhcpConfigurationList": {
+      "type": "list",
+      "member": {
+        "target": "com.amazonaws.ec2#DhcpConfiguration",
+        "traits": { "smithy.api#xmlName": "item" }
+      }
+    },
+    "com.amazonaws.ec2#AvailableCapacity": {
+      "type": "structure",
+      "members": {}
+    },
+    "com.amazonaws.ec2#HostProperties": {
+      "type": "structure",
+      "members": {}
+    },
+    "com.amazonaws.ec2#HostCpuOptions": {
+      "type": "structure",
+      "members": {}
+    },
+    "com.amazonaws.ec2#HostInstance": {
+      "type": "structure",
+      "members": {}
+    },
+    "com.amazonaws.ec2#Tag": {
+      "type": "structure",
+      "members": {}
+    },
+    "com.amazonaws.ec2#DhcpConfiguration": {
+      "type": "structure",
+      "members": {}
+    }
+  }
+}

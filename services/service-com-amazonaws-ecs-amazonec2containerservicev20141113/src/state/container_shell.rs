@@ -2226,20 +2226,29 @@ impl ContainerShell {
                 if !self.take_command_budget().await {
                     return status;
                 }
-                let Some(value) = self.expand_word(&word.value).await else {
+                // The words of the list are the FIELDS they expand to: "the results of
+                // expansions" are split, so `for i in $(seq 1 100)` iterates once per number
+                // that command wrote and a word whose expansion came to nothing contributes no
+                // iteration at all ([`Self::expand_word_fields`]).
+                let Some(fields) = self.expand_word_fields(&word.value).await else {
                     return self.declined();
                 };
-                if !self.set_variable(clause.variable_name.clone(), value) {
-                    return self.declined();
-                }
-                status = self.run_compound_list(&clause.body.list).await;
-                if self.unwinding() {
-                    return status;
-                }
-                match self.taken_loop_control() {
-                    Some(true) => continue,
-                    Some(false) => break,
-                    None => {}
+                for value in fields {
+                    if !self.take_command_budget().await {
+                        return status;
+                    }
+                    if !self.set_variable(clause.variable_name.clone(), value) {
+                        return self.declined();
+                    }
+                    status = self.run_compound_list(&clause.body.list).await;
+                    if self.unwinding() {
+                        return status;
+                    }
+                    match self.taken_loop_control() {
+                        Some(true) => continue,
+                        Some(false) => return status,
+                        None => {}
+                    }
                 }
             }
             status
@@ -3103,10 +3112,10 @@ impl ContainerShell {
             for (in_prefix, item) in items {
                 match item {
                     ::brush_parser::ast::CommandPrefixOrSuffixItem::Word(word) => {
-                        let Some(expanded) = self.expand_word(&word.value).await else {
+                        let Some(fields) = self.expand_word_fields(&word.value).await else {
                             return self.word_failure().await;
                         };
-                        words.push(expanded);
+                        words.extend(fields);
                     }
                     ::brush_parser::ast::CommandPrefixOrSuffixItem::AssignmentWord(
                         assignment,
@@ -3115,10 +3124,10 @@ impl ContainerShell {
                         if !in_prefix {
                             // After the command name it is an ARGUMENT: the word itself,
                             // expanded like any other.
-                            let Some(expanded) = self.expand_word(&word.value).await else {
+                            let Some(fields) = self.expand_word_fields(&word.value).await else {
                                 return self.word_failure().await;
                             };
-                            words.push(expanded);
+                            words.extend(fields);
                             continue;
                         }
                         let Some(pair) = self.assignment_of(assignment).await else {
@@ -3135,8 +3144,26 @@ impl ContainerShell {
                 }
             }
             let name = match simple.word_or_name.as_ref() {
-                Some(word) => match self.expand_word(&word.value).await {
-                    Some(expanded) => Some(expanded),
+                Some(word) => match self.expand_word_fields(&word.value).await {
+                    // The command name is the FIRST field this word came to and the fields
+                    // after it are operands of their own, so a variable holding a whole
+                    // command line names the command it begins with. A word that came to NO
+                    // field at all names nothing — "if there is no command name" — so the
+                    // first word after it is the command, which is what `$unset cmd` runs.
+                    Some(fields) => {
+                        let mut fields = fields.into_iter();
+                        let first = fields.next();
+                        let mut rest: Vec<String> = fields.collect();
+                        if !rest.is_empty() {
+                            rest.append(&mut words);
+                            words = rest;
+                        }
+                        match first {
+                            Some(name) => Some(name),
+                            None if words.is_empty() => None,
+                            None => Some(words.remove(0)),
+                        }
+                    }
                     None => return self.word_failure().await,
                 },
                 None => None,

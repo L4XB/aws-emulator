@@ -188,6 +188,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
         let now = batch::now_millis();
+        // An entry that names NOTHING — blank, or nothing but whitespace — makes the REQUEST
+        // malformed rather than one job unaddressable, so the whole call is refused naming
+        // that entry's position and NO job in it is cancelled
+        // ([`batch::blank_bulk_job_entry_detail`]). Checked before any cancellation, which is
+        // what keeps a caller that sent one blank id from having its other jobs cancelled
+        // irreversibly.
+        if let Some(detail) = batch::blank_bulk_job_entry_detail(&input.jobs) {
+            return Err(CancelJobsErrorModeled::ClientException(
+                batch::client_exception_enveloped(detail),
+            )
+            .into());
+        }
         // `jobs` is a plain `StringList` in the model, so the framework admits any string:
         // each entry is held to the shape rule the singular `CancelJob` applies before any
         // lookup, and one outside it is reported on this operation's PER-JOB `errors` list

@@ -324,6 +324,109 @@ async fn a_fresh_account_holds_the_option_set_its_default_vpc_names() {
     );
 }
 
+/// One DHCP option a `CreateDhcpOptions` row asks for: its key and the values under it.
+type DhcpOption = (&'static str, Vec<&'static str>);
+
+// ---------------------------------------------------------------------------
+// The kind of option set a set is
+// ---------------------------------------------------------------------------
+
+/// The rule: EVERY DHCP option set `DescribeDhcpOptions` reports carries the KIND of set it
+/// is — `type` valued [`ec2::state::DHCP_OPTIONS_TYPE_VPC`] for a set of the VPC API, which
+/// is the only kind EC2 creates through this service — whatever created it and whatever it
+/// holds.
+///
+/// The rows differ along what that generalises over: a set a caller created carrying one
+/// option, one carrying several options, one whose single option carries several values, and
+/// the Region's own default set a VPC inherits — read both one id at a time and over the whole
+/// store.
+#[tokio::test]
+async fn every_dhcp_option_set_reports_the_kind_of_set_it_is() {
+    let router = emulator();
+    // The word AWS's own describe carries on a VPC DHCP options set, pinned here rather than
+    // read off the code under test; the crate's constant has to be that word.
+    let expected = "vpc";
+    assert_eq!(
+        ec2::state::DHCP_OPTIONS_TYPE_VPC,
+        expected,
+        "the kind a set of the VPC API carries is {expected:?}"
+    );
+
+    // Sets a caller created: the configurations differ, the kind does not.
+    let created: [(&str, Vec<DhcpOption>); 3] = [
+        (
+            "one option",
+            vec![("domain-name", vec!["example.internal"])],
+        ),
+        (
+            "several options",
+            vec![
+                ("domain-name-servers", vec!["10.0.0.2", "10.0.0.3"]),
+                ("ntp-servers", vec!["10.0.0.4"]),
+            ],
+        ),
+        (
+            "an option carrying several values",
+            vec![(
+                "netbios-name-servers",
+                vec!["10.0.0.5", "10.0.0.6", "10.0.0.7"],
+            )],
+        ),
+    ];
+    let mut ids: Vec<String> = Vec::new();
+    for (case, options) in created {
+        let mut params: Vec<Param> = Vec::new();
+        for (nth, (key, values)) in options.iter().enumerate() {
+            let nth = nth + 1;
+            params.push(param(&format!("DhcpConfiguration.{nth}.Key"), key));
+            params.extend(indexed(&format!("DhcpConfiguration.{nth}.Value"), values.as_slice()));
+        }
+        let body = ok(case, &router, SEEDED_REGION, "CreateDhcpOptions", &params).await;
+        assert_eq!(
+            elements(&body, "type"),
+            vec![expected.to_string()],
+            "case {case:?}: the created set must report its kind, got {body}"
+        );
+        ids.push(member(case, &body, "dhcpOptionsId"));
+    }
+
+    // And the Region's own default set, which the service minted for a VPC rather than a
+    // caller.
+    ids.push(created_vpc_option_set("the inherited set", &router, "eu-west-1", "10.40.0.0/16").await);
+
+    for id in &ids {
+        let case = format!("the set {id}");
+        let case = case.as_str();
+        let body = ok(
+            case,
+            &router,
+            SEEDED_REGION,
+            "DescribeDhcpOptions",
+            &indexed("DhcpOptionsId", &[id]),
+        )
+        .await;
+        assert_eq!(
+            elements(&body, "type"),
+            vec![expected.to_string()],
+            "case {case:?}: expected the set's kind {expected:?} once, got {body}"
+        );
+    }
+
+    // Over the WHOLE store: one kind per reported set, none of them missing it.
+    let body = ok("every set", &router, SEEDED_REGION, "DescribeDhcpOptions", &[]).await;
+    let reported = elements(&body, "dhcpOptionsId");
+    assert!(
+        reported.len() >= ids.len(),
+        "case \"every set\": expected at least the {} sets created here, got {reported:?}",
+        ids.len()
+    );
+    assert_eq!(
+        elements(&body, "type"),
+        vec![expected.to_string(); reported.len()],
+        "case \"every set\": every reported set carries its kind, got {body}"
+    );
+}
+
 // ---------------------------------------------------------------------------
 // What DescribeDhcpOptions selects
 // ---------------------------------------------------------------------------

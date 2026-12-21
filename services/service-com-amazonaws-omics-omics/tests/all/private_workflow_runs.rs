@@ -171,7 +171,7 @@ pub(crate) async fn delete_workflow(router: &MultiServiceRouter, id: &str) -> (u
     call(router, "DELETE", &format!("/workflow/{id}"), None).await
 }
 
-async fn list_workflows(router: &MultiServiceRouter, query: &str) -> (u16, Value) {
+pub(crate) async fn list_workflows(router: &MultiServiceRouter, query: &str) -> (u16, Value) {
     call(router, "GET", &format!("/workflow{query}"), None).await
 }
 
@@ -593,7 +593,10 @@ fn workflow_cases() -> Vec<WorkflowCase> {
             // reported for it.
             absent: vec!["digest"],
         },
-        // The high published bound, several parameters and several tags.
+        // The high published bound, several parameters and several tags. The capacity goes
+        // with the STATIC storage type: a capacity named beside DYNAMIC storage is refused
+        // (see `a_storage_capacity_is_refused_for_dynamic_run_storage`), so the DYNAMIC
+        // value of the catalog is exercised by the rows that name no capacity.
         WorkflowCase {
             case: "capacity-high-bound",
             request: json!({
@@ -603,7 +606,7 @@ fn workflow_cases() -> Vec<WorkflowCase> {
                 "main": "workflow-definition/main.nf",
                 "definitionUri": "s3://omics-emulator-bucket/high.zip",
                 "storageCapacity": CAPACITY_RANGE.1,
-                "storageType": "DYNAMIC",
+                "storageType": "STATIC",
                 "parameterTemplate": {
                     "reads": { "description": "input reads" },
                     "reference": { "description": "reference genome", "optional": true },
@@ -618,7 +621,7 @@ fn workflow_cases() -> Vec<WorkflowCase> {
                 "main": "workflow-definition/main.nf",
                 "definition": "s3://omics-emulator-bucket/high.zip",
                 "storageCapacity": CAPACITY_RANGE.1,
-                "storageType": "DYNAMIC",
+                "storageType": "STATIC",
                 "parameterTemplate": {
                     "reads": { "description": "input reads" },
                     "reference": { "description": "reference genome", "optional": true },

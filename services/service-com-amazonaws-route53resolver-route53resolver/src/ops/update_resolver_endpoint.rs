@@ -200,6 +200,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
+        // `Name`'s pattern carries a negative lookahead the boundary validator's
+        // regex engine does not accept, so a name the MODELLED pattern excludes
+        // reaches this handler and is refused here instead, with the sentence
+        // the framework states for a constraint violation
+        // (`crate::state::name_pattern_violation`) and under the
+        // `ValidationException` such a violation travels as. Refused before the
+        // store is touched, so nothing is written.
+        if let Some(name) = input.name.as_deref() {
+            if !crate::state::name_satisfies_pattern(name) {
+                return Err(crate::scaffolded::Scaffolded::validation(
+                    crate::state::name_pattern_violation(name),
+                ));
+            }
+        }
+
         // "Updates the name, or endpoint type for an inbound or an outbound Resolver
         // endpoint": the settings belong to an endpoint that has to EXIST, so the endpoint
         // the request addresses is resolved before any cap this service applies to the

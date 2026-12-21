@@ -43,21 +43,22 @@
 //! half of this rule, and the Region (and so the partition) the rule is read over is varied by
 //! [`super::stack_task_definition_image_names_its_ecr_registry`].
 //!
-//! "REFERS to" is the deployment's own reference relation — the `Ref`, the `Fn::GetAtt` and the
-//! `Fn::Sub` variable a declaration reads the resource through, and the `DependsOn` that only
-//! waits for it — which is also the relation the deployment is ordered by. A declaration that
-//! names the repository in NONE of those ways reads nothing of it, so every value it carries is
-//! its own however it is spelled: that is the last row, which writes the registry host AWS
-//! publishes for this account, this Region and that repository's name out of the pseudo
-//! parameters and gets it back exactly as written.
+//! "REFERS to" is read per VALUE, not per declaration: a value carries the published authority
+//! only where the intrinsic that produced it READS the repository — the `Ref`, the `Fn::GetAtt`
+//! or the `Fn::Sub` variable naming it. A `DependsOn` only ORDERS the two ("specifies that the
+//! creation of a specific resource follows another"), so a declaration that waits for the
+//! repository and composes its image out of nothing but the pseudo parameters stated that image
+//! for itself and gets it back exactly as written — the second row — and the last row is the
+//! same value written by a declaration that does not even wait for the repository.
 //!
 //! The rows differ along what the rule generalises over: the registry the declared reference
 //! names (the repository of this stack, another account's registry, the public gallery, Docker
 //! Hub through a name carrying no registry at all), how the declaration composes it (the
 //! repository's own `RepositoryUri` attribute, the registry host spelled out of the pseudo
-//! parameters and a `Ref` to the repository, a literal), what selects the image inside the
-//! repository (a tag, a digest), and whether the declaration refers to the repository resource
-//! at all.
+//! parameters and a `Ref` to the repository, the same host spelled out of the pseudo parameters
+//! alone, a literal), what selects the image inside the repository (a tag, a digest), and how
+//! the declaration relates to the repository resource (reading it, only waiting for it, naming
+//! it nowhere).
 
 use serde_json::json;
 
@@ -167,11 +168,12 @@ const ROWS: &[Row] = &[
     },
     Row {
         case: "the same registry host over the pseudo parameters and the repository's name \
-               written out, reached only through DependsOn, with the image pinned by a digest",
+               written out, waited for through DependsOn alone, with the image pinned by a digest",
         stack: "xsvc-pinned-digest",
-        // The declaration names the repository through `DependsOn` alone, which is inside the
-        // deployment's reference relation, and the repository's own name carries a path
-        // segment.
+        // The declaration names the repository through `DependsOn` alone, which ORDERS the two
+        // and reads nothing of the repository: no variable of this `Fn::Sub` names it, so the
+        // image is the string the template wrote, and the repository's own name carries a path
+        // segment inside it.
         template: r#"{
           "Resources": {
             "Repository": {
@@ -200,10 +202,10 @@ const ROWS: &[Row] = &[
           }
         }"#,
         family: "xsvc-pinned-digest",
-        expected: Expected::ItsStacksRegistry {
-            repository: "xsvc/pinned-digest",
-            selector: "@sha256:cbbf2f9a99b47fc460d422812b6a5adff7dfee951d8fa2e4a98caa0382cfbdbf",
-        },
+        expected: Expected::AsDeclared(
+            "{account}.dkr.ecr.{region}.amazonaws.com/xsvc/pinned-digest@sha256:\
+             cbbf2f9a99b47fc460d422812b6a5adff7dfee951d8fa2e4a98caa0382cfbdbf",
+        ),
     },
     Row {
         case: "an image composed from the repository's own published address through Fn::Sub, \

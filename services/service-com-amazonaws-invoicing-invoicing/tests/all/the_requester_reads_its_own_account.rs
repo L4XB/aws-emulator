@@ -5,14 +5,14 @@
 //! `X-Amz-Target: Invoicing.BatchGetInvoiceProfile` and an awsJson1_0 body, through the
 //! same `MultiServiceRouter` the production router uses).
 //!
-//! The rule under test: the operation answers an invoice profile for the account the request
-//! is SIGNED FOR and for the LINKED accounts of
+//! The rule under test: the operation answers an invoice profile for the LINKED accounts of
 //! the requester's organization — "the accounts must be linked accounts under the requester
 //! management account organization" — and
 //! refuses the request WHOLE with the modelled 403 `AccessDeniedException`, naming the first
-//! account id in request order that is neither. What links an account in is this service's
-//! STATE; the caller's own id needs no configuration, because the documented sentence scopes
-//! the read to the requester's own organization and the requester is inside it.
+//! account id in request order that is not one of them. What links an account in is this
+//! service's STATE; the caller's own id needs a configuration like any other, the documented
+//! sentence scoping the read to the organization's LINKED accounts rather than to its
+//! management account.
 //!
 //! The rows span what the rule generalises over: how (and whether) a configuration names
 //! the account asked about, in each of the ways this service's state can name one (nowhere,
@@ -399,12 +399,12 @@ async fn assert_reported(
     }
 }
 
-/// RULE, the caller's own account: it is answered with its invoice profile under EVERY
-/// arrangement of this service's state, including the arrangements that link nothing — the
-/// identity the request is signed for admits it — whatever shape the batch
+/// RULE, the caller's own account: it is answered with its invoice profile under exactly the
+/// arrangements of this service's state that LINK it — the identity the request is signed for
+/// admits nothing of itself — and refused by name under the rest, whatever shape the batch
 /// it is asked about in takes.
 #[tokio::test]
-async fn the_callers_own_account_is_answered_whatever_state_links() {
+async fn the_callers_own_account_is_answered_only_where_state_links_it() {
     let own = own_account();
 
     for arrangement in ARRANGEMENTS {
@@ -417,6 +417,7 @@ async fn the_callers_own_account_is_answered_whatever_state_links() {
                  other accounts"
             );
         }
+        let own_is_linked = arrangement.links_the_subject();
 
         // The batch shapes the own account can be asked about in. Every OTHER id of these
         // shapes is one the arrangement really linked, so the own account is the only id of
@@ -447,13 +448,17 @@ async fn the_callers_own_account_is_answered_whatever_state_links() {
 
         for (shape, requested) in shapes {
             let label = format!("{arrangement:?}, {shape}");
-            let mut expected: Vec<String> = Vec::new();
-            for id in &requested {
-                if !expected.contains(id) {
-                    expected.push(id.clone());
+            if own_is_linked {
+                let mut expected: Vec<String> = Vec::new();
+                for id in &requested {
+                    if !expected.contains(id) {
+                        expected.push(id.clone());
+                    }
                 }
+                assert_reported(&router, &label, &requested, &expected).await;
+            } else {
+                assert_refused(&router, &label, &requested, &own).await;
             }
-            assert_reported(&router, &label, &requested, &expected).await;
         }
 
         // Every account the arrangement linked into the organization is readable whatever the
@@ -468,7 +473,7 @@ async fn the_callers_own_account_is_answered_whatever_state_links() {
 
 /// RULE, the other accounts' half: an account id that is NOT the caller's own is readable
 /// exactly when this service's state links it into the organization — which is the whole of
-/// the decision the caller's own id is exempt from — so the arrangement decides
+/// the decision for the caller's own id too — so the arrangement decides
 /// its answer, and an id no configuration links refuses
 /// the request WHOLE, naming the first such id in request order.
 #[tokio::test]
@@ -551,25 +556,24 @@ async fn an_account_outside_the_organization_refuses_the_whole_batch_by_name() {
     }
 }
 
-/// RULE, the state half: what admits an account id other than the caller's own is a stored
+/// RULE, the state half: what admits an account id — the caller's own included — is a stored
 /// configuration linking it and nothing else — so a create that links it turns the very same
-/// refused request into an answer — while the caller's own id is answered by a bare
-/// organization already. A read (reported or
+/// refused request into an answer. A read (reported or
 /// refused) changes nothing a
 /// later caller sees and never teaches the service about an account.
 #[tokio::test]
-async fn a_stored_configuration_admits_an_account_beyond_the_own_account() {
+async fn a_stored_configuration_admits_an_account_the_own_account_included() {
     let router = emulator();
     let own = own_account();
     let other = account(21);
 
-    // Against a bare organization the caller's own account is readable and no other is;
+    // Against a bare organization no account is readable, the caller's own included;
     // repeating either request answers identically, so neither read changed state.
-    assert_reported(
+    assert_refused(
         &router,
         "bare organization, the caller's own account",
         std::slice::from_ref(&own),
-        std::slice::from_ref(&own),
+        &own,
     )
     .await;
     let own_first = batch_get(&router, std::slice::from_ref(&own)).await;
@@ -590,13 +594,13 @@ async fn a_stored_configuration_admits_an_account_beyond_the_own_account() {
          account, got {first:?} then {second:?}"
     );
 
-    // A create linking the other account is what admits it: the caller's own id was already
-    // readable, so the create is the whole of the difference for the other one.
+    // A create linking both accounts is what admits them, the caller's own id exactly as the
+    // other one.
     create_unit(
         &router,
         "admits-two-accounts",
         &account(1),
-        std::slice::from_ref(&other),
+        &[other.clone(), own.clone()],
         &[],
     )
     .await;

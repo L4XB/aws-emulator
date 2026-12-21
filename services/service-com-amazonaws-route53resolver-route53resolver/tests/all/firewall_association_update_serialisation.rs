@@ -193,7 +193,7 @@ async fn updates_inside_the_settle_window_are_all_served() {
                     name: Some("d"),
                 },
                 Write {
-                    priority: Some(9900),
+                    priority: Some(9899),
                     name: Some("e"),
                 },
             ],

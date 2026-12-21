@@ -24,9 +24,8 @@
 
 use serde_json::{json, Value};
 
-use crate::framework::{
-    create_framework, describe_framework, text, DEPLOYMENT_COMPLETED, PAST_FRAMEWORK_SETTLE,
-};
+use crate::framework::{create_framework, describe_framework, text, DEPLOYMENT_COMPLETED};
+use crate::framework_deletion::settled_framework;
 use crate::framework_update::{
     create_request as framework_create_request, created_controls, update_framework,
     DEPLOYMENT_UPDATE_IN_PROGRESS,
@@ -161,8 +160,9 @@ async fn an_update_token_is_a_retry_only_of_that_frameworks_last_update() {
     let router = router();
     let rows = rows();
 
-    // Every framework is created up front, so ONE wait settles every create's
-    // deployment rather than one wait per row.
+    // Every framework is created up front, so the deployments the clock owes
+    // them fall due together; each is then waited for by looking again until it
+    // is reported settled rather than by waiting a fixed time.
     let (status, body) = create_framework(
         &router,
         &create_request(NEIGHBOUR, NEIGHBOUR_CREATE_TOKEN),
@@ -182,7 +182,10 @@ async fn an_update_token_is_a_retry_only_of_that_frameworks_last_update() {
         );
         created.push(body);
     }
-    std::thread::sleep(PAST_FRAMEWORK_SETTLE);
+    settled_framework(&router, NEIGHBOUR).await;
+    for index in 0..rows.len() {
+        settled_framework(&router, &row_name(index)).await;
+    }
 
     // The updates the probes below repeat the tokens of: the neighbour's, and
     // each row's own.
@@ -211,8 +214,12 @@ async fn an_update_token_is_a_retry_only_of_that_frameworks_last_update() {
     }
     // That update's own deployment is settled, so what the probe meets is a
     // framework no action is in flight on: a probe that does nothing leaves the
-    // terminal status, and one that acts re-enters the non-terminal one.
-    std::thread::sleep(PAST_FRAMEWORK_SETTLE);
+    // terminal status, and one that acts re-enters the non-terminal one. The
+    // wait is on the CONDITION the probe needs, looked for again until it holds.
+    settled_framework(&router, NEIGHBOUR).await;
+    for index in 0..rows.len() {
+        settled_framework(&router, &row_name(index)).await;
+    }
 
     for (index, &(case, _, probe, takes_no_action)) in rows.iter().enumerate() {
         let name = row_name(index);
@@ -276,7 +283,7 @@ async fn an_update_token_is_a_retry_only_of_that_frameworks_last_update() {
             200,
             NEIGHBOUR_DESCRIPTION,
             DEPLOYMENT_COMPLETED,
-            Some(&created_controls()),
+            Some(&created_controls(NEIGHBOUR)),
         ),
         "an update of one framework must not write another, got {status} {neighbour:?}"
     );

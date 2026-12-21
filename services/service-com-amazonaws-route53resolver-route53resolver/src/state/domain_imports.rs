@@ -26,13 +26,6 @@ use super::*;
 /// [`firewall_domain_list_import_download_failed`]).
 pub const MAX_DOMAIN_FILE_BYTES: usize = MAX_DOMAINS_PER_LIST * 256;
 
-/// The most characters a domain name an import writes may hold: the model's own
-/// `FirewallDomainName` length (1..255)
-/// (`smithy_query(query="shape",shape="FirewallDomainName")`), which the
-/// framework enforces on the domains a request carries but cannot enforce on
-/// the lines of a file.
-pub const MAX_FIREWALL_DOMAIN_CHARS: usize = 255;
-
 /// What the file a `DomainFileUrl` addresses holds.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FirewallDomainFile {
@@ -101,7 +94,7 @@ fn domains_of(text: &str) -> FirewallDomainFile {
         if domain.is_empty() {
             continue;
         }
-        if !firewall_domain_is_wellformed(domain) || domain.len() > MAX_FIREWALL_DOMAIN_CHARS {
+        if !firewall_domain_names_a_domain(domain) {
             return FirewallDomainFile::NotDomains(domain.to_string());
         }
         let canonical = firewall_domain_canonical(domain);

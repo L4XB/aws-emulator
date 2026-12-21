@@ -19,8 +19,10 @@
 //!    published for the operation and the name AWS publishes it against. The rows differ along
 //!    what the rule generalises over: the entry point the payload arrives through (`Invoke`,
 //!    `InvokeWithResponseStream`), the invocation type (named, not named), the quota that type
-//!    is held to (the synchronous one, the asynchronous one) and the size class around each
-//!    figure (far under, exactly at, one byte over, far over).
+//!    is held to (the synchronous one, the asynchronous one, and NONE for the dry run, whose
+//!    call hands no body to a runtime on the buffered entry point and so passes no payload cap
+//!    at any size) and the size class around each figure (far under, exactly at, one byte over,
+//!    far over).
 //! 2. **A request refused at that cap is no invocation of the function**: it never reaches
 //!    the function, so it contributes no `AWS/Lambda` `Invocations` datapoint, while an
 //!    admitted invocation beside it contributes exactly one. That half is read where a client
@@ -192,12 +194,38 @@ const ROWS: &[Row] = &[
         bytes: SYNCHRONOUS_CAP + 8_192,
         refused: Some(Refusal::PayloadCap("RequestResponse", SYNCHRONOUS_CAP)),
     },
+    // The dry run hands no body to a runtime on this surface, so it passes no payload cap at
+    // all: no size inside the entity ceiling is refused for it, and the payload sentence never
+    // names it.
     Row {
-        case: "DryRun, which is held to the synchronous cap",
+        case: "DryRun, far under every cap",
         surface: Surface::Invoke,
         invocation_type: Some("DryRun"),
-        bytes: SYNCHRONOUS_CAP + 2,
-        refused: Some(Refusal::PayloadCap("DryRun", SYNCHRONOUS_CAP)),
+        bytes: 32,
+        refused: None,
+    },
+    Row {
+        case: "DryRun, one byte over the asynchronous cap",
+        surface: Surface::Invoke,
+        invocation_type: Some("DryRun"),
+        bytes: ASYNCHRONOUS_CAP + 1,
+        refused: None,
+    },
+    Row {
+        case: "DryRun, one byte over the synchronous cap",
+        surface: Surface::Invoke,
+        invocation_type: Some("DryRun"),
+        bytes: SYNCHRONOUS_CAP + 1,
+        refused: None,
+    },
+    // The entity ceiling is the REQUEST's rather than the invocation type's, so the dry run is
+    // held to it in the per-operation sentence like every other type.
+    Row {
+        case: "DryRun, one byte past the entity ceiling",
+        surface: Surface::Invoke,
+        invocation_type: Some("DryRun"),
+        bytes: ENTITY_CEILING + 1,
+        refused: Some(Refusal::OperationCeiling(INVOKE_ACTION, SYNCHRONOUS_CAP)),
     },
     Row {
         case: "Event, exactly its own cap",

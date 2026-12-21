@@ -47,8 +47,7 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use crate::cloudformation_firehose_stream_stabilisation::wait_for_stack_status;
 use crate::query_wire::{
-    authorization_details_pointer, elements, form_encode, physical_ids_of,
-    without_its_authorization_id,
+    elements, form_encode, physical_ids_of, without_its_authorization_id,
 };
 
 /// The Region every request here is signed for.
@@ -600,16 +599,12 @@ fn expected(row: &Row) -> Value {
             "code": ACCESS_DENIED,
             // How the token service words an assume it will not perform: the sentence naming the
             // principal the call was signed as, the action it asked to perform and the resource
-            // it named — closed by the pointer at the detail of the decision that refused it,
-            // because a statement of the EXECUTION ROLE's own document spells that very assume
-            // on that very role, so the caller was granted the call and the target's trust
-            // policy is what withheld it. The id in that pointer is minted per refused request,
-            // so the row states the placeholder it is read back through.
+            // it named, and nothing after it — that service states what it refused and never
+            // why, so one sentence answers every class of refused assume.
             "message": format!(
-                "User: {} is not authorized to perform: {ASSUME_ROLE_ACTION} on resource: {}{}",
+                "User: {} is not authorized to perform: {ASSUME_ROLE_ACTION} on resource: {}",
                 session_arn(EXEC_ROLE, FUNCTION),
                 role_arn(role),
-                authorization_details_pointer("<authorization-id>"),
             ),
             "status": ACCESS_DENIED_STATUS,
         }),
@@ -619,9 +614,9 @@ fn expected(row: &Row) -> Value {
     }
 }
 
-/// `payload` with the per-request authorization id of a refusal's pointer replaced by the
-/// placeholder a row names: the id is minted per refused request, so it is not a value any row
-/// can state, while the clause carrying it is.
+/// `payload` with the per-request authorization id of any pointer clause its message carries
+/// replaced by a placeholder: a message that carries none is left as it is, so a pointer that
+/// reappeared is compared against a row that states none and fails.
 fn reported_with_a_placeholder_authorization_id(payload: &Value) -> Value {
     let mut reported = payload.clone();
     if let Some(message) = reported.get("message").and_then(Value::as_str) {
@@ -667,8 +662,6 @@ async fn an_in_function_call_is_signed_as_the_credentials_its_client_holds() {
             function_error(&headers)
         );
         let wanted = expected(row);
-        // The authorization id a refusal's pointer names is minted per refused request, so the
-        // reported message is compared with that id replaced by the placeholder the row names.
         let reported = reported_with_a_placeholder_authorization_id(&payload);
         assert_eq!(
             reported, wanted,

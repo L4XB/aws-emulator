@@ -51,6 +51,48 @@ pub const RESOURCE_ALREADY_REGISTERED: &str = "Resource is already registered";
 /// Wholly fixed text: the value the request carried is not echoed.
 pub const UNSUPPORTED_RESOURCE_ARN: &str = "Un-supported resource arn format";
 
+/// What an operation handed a value that is not the ARN of a Glue user-defined function
+/// answers.
+///
+/// Fixed text naming the MEMBER a function is addressed by and the form that member has to
+/// take (`UserDefinedFunctionArn`, targeting `ResourceArnString`, which carries no pattern —
+/// `smithy_query(query="operation",operation="GetTemporaryGlueFunctionCredentials")`). The
+/// value the request carried is not echoed. It is the SINGULAR member name whichever
+/// operation refuses the value, because what is refused is one function's ARN: the operation
+/// that takes a LIST of them (`GetGlueFunctionSessionContext$UserDefinedFunctionArns`) is
+/// refused for one of its entries, and each entry is a `UserDefinedFunctionArn`.
+pub const INVALID_UDF_ARN: &str = "UserDefinedFunctionArn must be a valid UDF ARN.";
+
+/// The fixed text of the refusal a request for ACCESS to a user-defined function Lake
+/// Formation does not govern draws, which the function's own name follows.
+///
+/// NOT wholly fixed: the function is the sentence's one variable part, named as the
+/// `UserDefinedFunctionArn` the request carried names it — not as an ARN.
+pub const FUNCTION_NOT_GOVERNED_PREFIX: &str = "UserDefinedFunction: ";
+
+/// The rest of that sentence, from the function's name onwards.
+pub const FUNCTION_NOT_GOVERNED_SUFFIX: &str = " is not a LakeFormation-governed function";
+
+/// What a request for access to `function` — a function whose governance is IAM's rather
+/// than Lake Formation's — is refused with.
+pub fn not_a_governed_function(function: &str) -> String {
+    format!("{FUNCTION_NOT_GOVERNED_PREFIX}{function}{FUNCTION_NOT_GOVERNED_SUFFIX}")
+}
+
+/// The rest of the sentence a member that has to carry an Amazon Web Services ACCOUNT ID and
+/// carries something else draws, from the member's own name onwards.
+///
+/// NOT wholly fixed: the member is the sentence's one variable part, spelled as the model
+/// spells it, so a request carrying more than one such member is told which one to fix. The
+/// twelve digits are the account-id form itself (`AccountIdString` is `@pattern ^\d{12}$`,
+/// `smithy_query(query="shape",shape="AccountIdString")`), not a value of any one request.
+pub const NOT_AN_ACCOUNT_ID_SUFFIX: &str = " must be a valid 12-digit AWS account ID";
+
+/// What a value at `member` that is not a 12-digit account id is refused with.
+pub fn not_an_account_id(member: &str) -> String {
+    format!("{member}{NOT_AN_ACCOUNT_ID_SUFFIX}")
+}
+
 /// What a create of a data cells filter whose `RowFilter` names both of its alternatives
 /// answers.
 ///

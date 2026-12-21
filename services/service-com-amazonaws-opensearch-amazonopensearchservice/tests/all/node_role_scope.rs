@@ -178,10 +178,10 @@ fn accepted_rows() -> Vec<Row> {
                 "InstanceCount": 2,
                 "NodeOptions": [{
                     "NodeType": "coordinator",
-                    "NodeConfig": { "Enabled": true, "Type": "c5.large.search", "Count": 2 },
+                    "NodeConfig": { "Enabled": true, "Type": "r5.large.search", "Count": 2 },
                 }],
             }),
-            instance_type: "c5.large.search",
+            instance_type: "r5.large.search",
             role: "coordinator",
             reported_at: &["NodeOptions", "0", "NodeConfig", "Type"],
         },

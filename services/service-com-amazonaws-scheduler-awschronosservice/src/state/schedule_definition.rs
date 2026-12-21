@@ -39,10 +39,10 @@
 //! database.
 //!
 //! The tables and the normalisation that reading needs ([`RATE_UNITS`],
-//! [`CRON_FIELDS`], [`AT_EXPRESSION_FORMAT`], [`normalised_cron`]) are declared
-//! here ONCE and used by [`super::occurrence`] as well, which computes the instants
-//! an accepted expression names: the validator and the evaluator have to read one
-//! grammar, or an expression this accepts is one the clock names no instant for.
+//! [`documented_cron_fields`], [`AT_EXPRESSION_FORMAT`], [`normalised_cron`]) are
+//! declared here ONCE and used by [`super::occurrence`] as well, which computes the
+//! instants an accepted expression names: the validator and the evaluator have to read
+//! one grammar, or an expression this accepts is one the clock names no instant for.
 
 use std::time::SystemTime;
 
@@ -63,8 +63,23 @@ pub(crate) const RATE_UNITS: &[(&str, u64)] = &[
 ];
 
 /// How many whitespace-separated fields a `cron(...)` body carries: "cron(fields)
-/// […] Minutes Hours Day-of-month Month Day-of-week Year" — six.
-pub(crate) const CRON_FIELDS: usize = 6;
+/// […] Minutes Hours Day-of-month Month Day-of-week Year" — six, the last of which a
+/// body may leave out ([`CRON_FIELDS_WITHOUT_YEAR`]).
+const CRON_FIELDS: usize = 6;
+
+/// How many fields a body that states no YEAR carries: the five that come before it.
+///
+/// The YEAR is the LAST of the documented fields, so a body stating one fewer states
+/// every field but that one, and the instants it names fall in every year the field
+/// admits — which is what the year standing at [`EVERY_YEAR`] says. Such a body is
+/// therefore read as the six documented fields with that value in the sixth place
+/// ([`documented_cron_fields`]), rather than refused for a field it did not have to
+/// state.
+const CRON_FIELDS_WITHOUT_YEAR: usize = CRON_FIELDS - 1;
+
+/// What a field states when it names every value that field admits, which is the YEAR a
+/// body stating none names its instants in.
+const EVERY_YEAR: &str = "*";
 
 /// The indexes of the two fields a `?` ("no specific value") is a statement in —
 /// day-of-month and day-of-week — which is the same statement `*` makes in the
@@ -191,10 +206,11 @@ fn cron_expression_states_its_instants(body: &str) -> bool {
 /// The six fields of a `cron(...)` body this service can read, or `None` for a body
 /// that states no instants at all.
 ///
-/// A body is read when it carries the six documented fields, each field states
-/// values that field admits ([`cron_field_states_its_values`]), the two DAY fields
-/// state between them exactly one specific day ([`one_day_field_is_specific`]), and
-/// the fields the shared grammar reads combine into an expression it accepts.
+/// A body is read when it states the documented fields ([`documented_cron_fields`], which
+/// is where the YEAR a body leaves out is filled in), each field states values that field
+/// admits ([`cron_field_states_its_values`]), the two DAY fields state between them
+/// exactly one specific day ([`one_day_field_is_specific`]), and the fields the shared
+/// grammar reads combine into an expression it accepts.
 ///
 /// The `cron` crate reads the seven-field form (seconds first), so a literal `0`
 /// seconds field is prepended, and a `?` in the day-of-month or day-of-week field
@@ -204,10 +220,7 @@ fn cron_expression_states_its_instants(body: &str) -> bool {
 /// instead of being refused on the parser's — the CROSS-FIELD rules below still
 /// hold for it, since they are the service's own and not the parser's.
 fn cron_fields(body: &str) -> Option<Vec<&str>> {
-    let fields: Vec<&str> = body.split_whitespace().collect();
-    if fields.len() != CRON_FIELDS {
-        return None;
-    }
+    let fields = documented_cron_fields(body)?;
     if !one_day_field_is_specific(&fields) {
         return None;
     }
@@ -440,6 +453,22 @@ pub fn schedule_occurrence_violation(
         .then(|| never_schedules_an_invocation(expression, start_date, end_date))
 }
 
+/// The SIX documented fields `body` states, the YEAR standing at [`EVERY_YEAR`] for a
+/// body that states none, or `None` for a body carrying any other number of fields.
+///
+/// How many fields a body carries is the first thing read of it, and it is read HERE for
+/// both halves of the service — the validator that accepts the expression and the
+/// evaluator that names its instants ([`super::occurrence`]) — so the two cannot differ
+/// about which bodies state a schedule. A body carrying MORE fields than the format
+/// documents states a field the format does not have, so it states no schedule at all.
+pub(crate) fn documented_cron_fields(body: &str) -> Option<Vec<&str>> {
+    let mut fields: Vec<&str> = body.split_whitespace().collect();
+    if fields.len() == CRON_FIELDS_WITHOUT_YEAR {
+        fields.push(EVERY_YEAR);
+    }
+    (fields.len() == CRON_FIELDS).then_some(fields)
+}
+
 /// The six documented fields as the seven-field expression the `cron` crate reads.
 pub(crate) fn normalised_cron(fields: &[&str]) -> String {
     let mut expression = String::from(NEUTRAL_CRON_FIELDS[0]);
@@ -583,7 +612,7 @@ mod tests {
     #[test]
     fn an_expression_states_one_of_the_three_documented_forms() {
         // (case, expression, states a schedule)
-        let rows: [(&str, &str, bool); 26] = [
+        let rows: [(&str, &str, bool); 31] = [
             ("a rate of minutes", "rate(5 minutes)", true),
             ("a rate of one minute", "rate(1 minute)", true),
             // A singular unit with a plural count, and the reverse, are both
@@ -606,7 +635,16 @@ mod tests {
             ("a cron on the last day of the month", "cron(0 8 L * ? *)", true),
             ("a cron on the nearest weekday", "cron(0 8 15W * ? *)", true),
             ("a cron on the second Tuesday", "cron(0 8 ? * 3#2 *)", true),
-            ("a cron of five fields", "cron(0 8 1 * ?)", false),
+            ("a cron of five fields, which states no year", "cron(0 8 1 * ?)", true),
+            ("a five-field cron naming every minute", "cron(* * * * ?)", true),
+            ("a five-field cron naming weekdays", "cron(0 18 ? * MON-FRI)", true),
+            (
+                "a five-field cron whose day fields both state a day",
+                "cron(0 8 1 * MON)",
+                false,
+            ),
+            ("a cron of seven fields", "cron(0 0 8 1 * ? *)", false),
+            ("a cron of four fields", "cron(0 8 1 *)", false),
             ("a cron of prose", "cron(not a cron)", false),
             ("a cron with a field nothing parses", "cron(0 8 1 * QQ *)", false),
             ("an empty cron", "cron()", false),

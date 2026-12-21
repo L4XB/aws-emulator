@@ -1896,6 +1896,9 @@ mod harness_managed_memory;
 /// Re-exported, so a handler names `crate::state::…` for it exactly as it does for the
 /// memory record itself.
 mod memories;
+/// The workload identity a resource's create mints for it in the account's directory. The
+/// module adds one method to the state struct, so there is nothing to re-export from it.
+mod resource_workload_identities;
 pub use gateway_target_record::*;
 pub use harness_default_model::*;
 pub use harness_defaults::*;

@@ -423,6 +423,7 @@ impl<Eng: Send + Sync + 'static> StartBackupJob<Eng> {
         self.started_job(
             input,
             &region,
+            crate::state::tag_key_origin(ctx),
             withheld,
             Captured {
                 restore_metadata: captured_restore_metadata,
@@ -471,6 +472,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> StartBackupJob<En
     ///
     /// `captured` is what the capture read off the protected resource ([`Captured`]).
     ///
+    /// `tag_origin` is where the recovery-point tags this job would assign came from, which is
+    /// what decides whether a key in the namespace AWS keeps for itself may be stored
+    /// (`crate::state::tag_key_origin`): the request carries that fact, and this call does not.
+    ///
     /// Separate from `handle` so this store's lock lives for exactly this call: the
     /// publication `handle` makes afterwards awaits, and a guard must not be held
     /// across an await. `region` is the Region of the call, which every ARN this
@@ -479,6 +484,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> StartBackupJob<En
         &self,
         input: StartBackupJobInput,
         region: &str,
+        tag_origin: crate::state::TagKeyOrigin,
         withheld: Option<crate::state::BackupFailure>,
         captured: Captured,
         origin: Option<crate::state::plan_clock::Origin>,
@@ -567,6 +573,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> StartBackupJob<En
         // applies — so no point is created with a retention the service could
         // never honour.
         if let Some(refusal) = crate::state::rejected_lifecycle(input.lifecycle.as_ref()) {
+            return Err(StartBackupJobErrorModeled::InvalidParameterValueException(refusal).into());
+        }
+
+        // The tags the job would assign to the recovery point it writes are
+        // judged before anything is minted. Their COUNT is the ceiling every
+        // resource of this service carries ([`crate::state::MAX_TAGS_PER_RESOURCE`],
+        // the same one `TagResource` applies, refused in the one sentence this
+        // service states for that quota — `crate::state::too_many_tags`), so a
+        // job cannot write a point carrying more tags than a tagging call may put
+        // on it; their KEYS are judged by the one reading of the
+        // reserved-namespace rule this service shares
+        // (`crate::state::rejected_tag_keys`), since a key in the namespace AWS
+        // assigns tags from is not one a caller may state.
+        let recovery_point_tags = input.recovery_point_tags.iter().flatten();
+        if recovery_point_tags.clone().count() > crate::state::MAX_TAGS_PER_RESOURCE {
+            return Err(
+                StartBackupJobErrorModeled::LimitExceededException(crate::state::too_many_tags())
+                    .into(),
+            );
+        }
+        if let Some(refusal) = crate::state::rejected_tag_keys(
+            tag_origin,
+            recovery_point_tags.map(|(key, _value)| key.as_str()),
+        ) {
             return Err(StartBackupJobErrorModeled::InvalidParameterValueException(refusal).into());
         }
 

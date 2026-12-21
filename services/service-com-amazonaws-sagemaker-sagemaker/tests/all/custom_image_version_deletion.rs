@@ -425,24 +425,25 @@ async fn a_selection_that_resolves_to_nothing_is_refused_as_resource_not_found()
         );
         let refusal = message(&parsed);
         let image_arn = format!("arn:aws:sagemaker:us-east-1:{ACCOUNT}:image/{name}");
-        // The refusal names the resource the REQUEST identified, so what it names follows
-        // from the selection rather than from the row's values: the image's ARN when no
-        // image is stored under the name, the version's OWN ARN when the request named it
-        // by number, and the image's ARN beside the alias when the alias determines no
-        // version ARN at all.
-        let expected = match (image_exists, selector) {
-            (false, _) => format!("Image with ARN {image_arn} does not exist"),
-            (true, By::Version(version)) => format!(
+        // The refusal names the resource the REQUEST ADDRESSED, so what it names follows
+        // from the selection rather than from the row's values: a request carrying a
+        // `Version` addresses that version, so its OWN ARN is named whether the missing part
+        // is the version or the image it would belong to, while an alias determines no
+        // version ARN and so falls back to the image — the image's ARN when nothing is
+        // stored under the name, and the unresolved alias beside it when the image is there.
+        let expected = match selector {
+            By::Version(version) => format!(
                 "ImageVersion with ARN {} does not exist",
                 version_arn("us-east-1", name, version)
             ),
-            (true, By::Alias(alias)) => {
+            By::Alias(_) if !image_exists => format!("Image with ARN {image_arn} does not exist"),
+            By::Alias(alias) => {
                 format!("Could not find alias \"{alias}\" of image \"{image_arn}\".")
             }
         };
         assert_eq!(
             refusal, expected,
-            "case {case}: the refusal names the resource the request identified, \
+            "case {case}: the refusal names the resource the request addressed, \
              got {refusal:?}"
         );
 

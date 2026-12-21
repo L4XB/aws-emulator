@@ -4,7 +4,9 @@
 //!
 //! Accepts a message a caller composed itself: reads the sender and the
 //! recipients out of the raw MIME message (or the parameters that override
-//! them), checks them the way SES does, appends the message to this account's
+//! them), checks them the way SES does — every address of a recipient line on its
+//! own, and the message's own `From` field held to the same identity check as the
+//! `Source` parameter — appends the message to this account's
 //! send log, hands it to the receive path for every recipient this account holds
 //! an identity for ([`crate::state::inbound_delivery`]), and answers with the id
 //! it stored.
@@ -538,13 +540,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             for header in RECIPIENT_HEADERS {
                 for value in ::mailparse::MailHeaderMap::get_all_values(headers, header) {
                     let Some(addresses) = header_addresses(&value) else {
-                        // A recipient line that is not an address list names no
-                        // mailbox at all, reported as the mail stack's own reading of
-                        // the value it could not read.
-                        return Err(parameter_fault(
-                            crate::state::send_parameters::address_defect(&value)
-                                .unwrap_or(crate::state::send_parameters::ILLEGAL_ADDRESS),
-                        ));
+                        // The line is an address LIST, so a value the mail stack
+                        // cannot read as one is read address by address: the defect
+                        // reported is then the one in the address at fault, weighed
+                        // by the reading a `Destinations` entry is weighed by, rather
+                        // than the one a reading of the whole line found
+                        // ([`crate::state::address_list_entries`]).
+                        for entry in crate::state::address_list_entries(&value) {
+                            let Some(addresses) = header_addresses(entry) else {
+                                return Err(parameter_fault(
+                                    crate::state::send_parameters::address_defect(entry)
+                                        .unwrap_or(crate::state::send_parameters::ILLEGAL_ADDRESS),
+                                ));
+                            };
+                            destinations.extend(addresses);
+                        }
+                        continue;
                     };
                     destinations.extend(addresses);
                 }
@@ -669,8 +680,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             SOURCE_ARN_HEADER,
         )
         .or_else(|| stated_either_way(input.from_arn.as_deref(), headers, FROM_ARN_HEADER));
+        // A raw send states its originator TWICE where the request names a `Source`
+        // and the document carries a `From` field of its own, and Amazon SES weighs
+        // both: the `From` field is what a recipient is shown the message as being
+        // from, so a message cannot claim a `From` identity this account has not
+        // verified by naming a verified `Source` beside it. The `From` field is
+        // weighed under its own sending-authorization ARN where the send states one
+        // ([`FROM_ARN_HEADER`]), exactly as the envelope sender is.
+        let weighed_sender =
+            crate::state::send_parameters::weighed_identity(sender_arn.as_deref(), &source);
+        let from_arn = stated_either_way(input.from_arn.as_deref(), headers, FROM_ARN_HEADER);
+        let from_mailbox = first_mailbox(headers, FROM_HEADER);
+        let weighed_from = from_mailbox.as_deref().map(|mailbox| {
+            crate::state::send_parameters::weighed_identity(from_arn.as_deref(), mailbox)
+        });
+        let mut weighed_senders: Vec<&str> = vec![weighed_sender];
+        if let Some(weighed_from) = weighed_from {
+            if weighed_from != weighed_sender {
+                weighed_senders.push(weighed_from);
+            }
+        }
         if let Some(failed) = state.identities_refusing_send(
-            crate::state::send_parameters::weighed_identity(sender_arn.as_deref(), &source),
+            &weighed_senders,
             &destinations,
             None,
         ) {
@@ -678,6 +709,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(rejected(crate::state::unverified_identities_message(
                 &region, &named,
             )));
+        }
+
+        // The custom MAIL FROM setup of the identity this message is sent from, read
+        // for the reason and in the place `send_email.rs` records
+        // ([`crate::state::MailFromSettings::rejects_send`]).
+        if state.mail_from_refusing_send(weighed_sender) {
+            return Err(
+                SendRawEmailErrorModeled::MailFromDomainNotVerifiedException(
+                    MailFromDomainNotVerifiedException {
+                        message: Some(
+                            crate::state::MAIL_FROM_DOMAIN_NOT_VERIFIED_MESSAGE.to_string(),
+                        ),
+                    },
+                )
+                .into(),
+            );
         }
 
         // The account's own 24-hour quota, which every recipient of this message

@@ -295,6 +295,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(bad_request(message));
         }
 
+        // A route's request models are keyed by a SELECTION KEY, and what picks the entry a
+        // message is validated against is `ModelSelectionExpression` — so a route naming
+        // models without one carries bindings nothing could ever select
+        // (`crate::state::route_request_models`, the one place both writers of a route read
+        // the rule from). Checked BEFORE anything is written, so a refused create leaves the
+        // api's routes exactly as they were.
+        if let Err(message) = crate::state::validate_route_request_models(
+            input
+                .request_models
+                .as_ref()
+                .is_some_and(|models| !models.is_empty()),
+            input
+                .model_selection_expression
+                .as_deref()
+                .is_some_and(|expression| !expression.is_empty()),
+        ) {
+            return Err(bad_request(message));
+        }
+
         // A route key identifies the route within its api, so one api cannot carry two
         // routes with the same key. The sentence is the one every writer of a route key
         // shares (`crate::state::duplicate_identity`).

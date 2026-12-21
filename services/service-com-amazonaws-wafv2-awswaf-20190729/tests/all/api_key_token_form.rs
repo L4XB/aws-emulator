@@ -29,15 +29,16 @@
 //!   value by accident.
 //!
 //! Each suite asserts that over a TABLE spanning the class: both scopes, one to the
-//! documented maximum of five token domains, the shortest and the longest domain the
-//! model allows, and the punctuation `TokenDomain`'s pattern permits. A table keeps
-//! within [`MAX_API_KEYS_PER_SCOPE`] keys per scope, the bound a mint is refused
-//! past.
+//! documented maximum of five token domains, the shortest domain the model allows and the
+//! longest one key's data carries, and the punctuation `TokenDomain`'s pattern permits. A
+//! table keeps within [`MAX_API_KEYS_PER_SCOPE`] keys per scope, the bound a mint is
+//! refused past.
 
 use serde_json::{json, Value};
 use service_com_amazonaws_wafv2_awswaf_20190729::state::{
-    decrypt_api_key, is_api_key_shaped, API_KEY_ENVELOPE_OVERHEAD_LEN, MAX_API_KEYS_PER_SCOPE,
-    MAX_TOKEN_DOMAINS_PER_API_KEY, SCOPE_CLOUDFRONT, SCOPE_REGIONAL,
+    api_key_data_bytes, decrypt_api_key, is_api_key_shaped, API_KEY_ENVELOPE_OVERHEAD_LEN,
+    MAX_API_KEYS_PER_SCOPE, MAX_API_KEY_DATA_BYTES, MAX_TOKEN_DOMAINS_PER_API_KEY,
+    SCOPE_CLOUDFRONT, SCOPE_REGIONAL,
 };
 
 use crate::web_acl_lifecycle::{create_web_acl, visibility, Waf};
@@ -64,6 +65,14 @@ const BASE64_PAD: char = '=';
 /// suite pins the sentence and not merely its reuse.
 const FORMAT_NOT_VALID: &str = "The parameter contains formatting that is not valid.";
 
+/// The longest a SINGLE token domain can be and still be a whole key's definition: one
+/// key's data bound (`MAX_API_KEY_DATA_BYTES`) less the record's own fixed fields, which is
+/// narrower than `TokenDomain`'s own maximum — a key carries only as much data as its
+/// sealing seals — so the narrower of the two is what a single domain is minted up to.
+fn widest_single_domain() -> usize {
+    (MAX_API_KEY_DATA_BYTES - api_key_data_bytes(&[])).min(MAX_TOKEN_DOMAIN_LENGTH)
+}
+
 /// One definition a key is minted over.
 struct Definition {
     /// What the row is called in an assertion.
@@ -88,7 +97,7 @@ fn domain_of_width(label: &str, width: usize) -> String {
 fn definitions() -> Vec<Definition> {
     let longest = format!(
         "{}.example.com",
-        "d".repeat(MAX_TOKEN_DOMAIN_LENGTH - ".example.com".len())
+        "d".repeat(widest_single_domain() - ".example.com".len())
     );
     vec![
         Definition {
@@ -107,9 +116,9 @@ fn definitions() -> Vec<Definition> {
             domains: vec!["a".to_string()],
         },
         Definition {
-            case: "the longest domain the model allows".to_string(),
+            case: "the longest domain one key's data carries".to_string(),
             scope: SCOPE_REGIONAL,
-            domains: vec![longest.clone()],
+            domains: vec![longest],
         },
         Definition {
             case: "two domains".to_string(),
@@ -129,25 +138,41 @@ fn definitions() -> Vec<Definition> {
                 .collect(),
         },
         Definition {
-            case: "five domains, each as long as the model allows".to_string(),
+            case: "five domains, as wide as one key's data carries".to_string(),
             scope: SCOPE_REGIONAL,
-            domains: (0..MAX_TOKEN_DOMAINS_PER_API_KEY)
-                .map(|index| format!("{index}{}", &longest[1..]))
-                .collect(),
+            domains: widest_definition(MAX_TOKEN_DOMAINS_PER_API_KEY),
         },
     ]
 }
 
-/// The widths a single token domain is minted at, spanning `TokenDomain`'s own
-/// bounds: the shortest the model allows, the next one up, two in between and the
-/// longest it allows
-/// (`smithy_query(query="shape",shape="TokenDomain")` → `length 1..253`).
-const SINGLE_DOMAIN_WIDTHS: [usize; 5] = [1, 2, 17, 64, MAX_TOKEN_DOMAIN_LENGTH];
+/// The widest definition of `count` token domains one key's data carries: domains as
+/// long as `TokenDomain` allows, narrowed until the definition's key data fits inside
+/// the quota a key's data is bounded by (`MAX_API_KEY_DATA_BYTES`) — the widest
+/// definition `CreateAPIKey` mints a key for.
+fn widest_definition(count: usize) -> Vec<String> {
+    (1..=MAX_TOKEN_DOMAIN_LENGTH)
+        .rev()
+        .map(|width| {
+            (0..count)
+                .map(|index| domain_of_width(&format!("n{index}"), width))
+                .collect::<Vec<String>>()
+        })
+        .find(|domains| api_key_data_bytes(domains) <= MAX_API_KEY_DATA_BYTES)
+        .unwrap_or_else(|| panic!("a definition of {count} domains must fit one key's data"))
+}
 
-/// One row per width in [`SINGLE_DOMAIN_WIDTHS`]: a definition of ONE domain, in one
+/// The widths a single token domain is minted at, spanning the bounds it is minted
+/// between: the shortest `TokenDomain` allows, the next one up, two in between and the
+/// longest one key's data carries
+/// (`smithy_query(query="shape",shape="TokenDomain")` → `length 1..253`).
+fn single_domain_widths() -> [usize; 5] {
+    [1, 2, 17, 64, widest_single_domain()]
+}
+
+/// One row per width in [`single_domain_widths`]: a definition of ONE domain, in one
 /// scope, so two rows differ in nothing but how long that domain is.
 fn length_cases() -> Vec<Definition> {
-    let table: Vec<Definition> = SINGLE_DOMAIN_WIDTHS
+    let table: Vec<Definition> = single_domain_widths()
         .into_iter()
         .map(|width| Definition {
             case: format!("a single domain of {width} characters"),
@@ -334,7 +359,7 @@ async fn a_minted_keys_width_grows_with_the_length_of_its_definition() {
     }
     assert_eq!(
         measured.len(),
-        SINGLE_DOMAIN_WIDTHS.len(),
+        single_domain_widths().len(),
         "the table must mint one key per width, got {measured:?}"
     );
     for pair in measured.windows(2) {

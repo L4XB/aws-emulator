@@ -102,6 +102,9 @@ pub fn reject_blank_members(members: &[(&str, Option<&str>)]) -> Result<(), Stri
 /// identifier for the Data Catalog. By default, it is the account ID of the caller."
 pub fn requested_catalog_id(requested: Option<&str>) -> Result<String, String> {
     reject_blank_members(&[(CATALOG_ID_MEMBER, requested)])?;
+    // ... and to the SIZE the service admits for one, which the model's character-counted
+    // maximum does not bound (see [`super::catalog_id_size`]).
+    reject_oversize_catalog_id(CATALOG_ID_MEMBER, requested)?;
     Ok(resolve_catalog_id(requested))
 }
 
@@ -128,7 +131,10 @@ pub fn requested_catalog_id(requested: Option<&str>) -> Result<String, String> {
 /// is the one place this operation applies it ([`super::listed_table_scope`]).
 pub fn stated_catalog_id(stated: Option<&str>) -> Result<String, String> {
     match stated {
-        Some(id) if !id.trim().is_empty() => Ok(id.to_string()),
+        Some(id) if !id.trim().is_empty() => {
+            reject_oversize_catalog_id(CATALOG_ID_MEMBER, stated)?;
+            Ok(id.to_string())
+        }
         _ => Err(empty_member_refusal(CATALOG_ID_MEMBER)),
     }
 }
@@ -183,7 +189,9 @@ pub fn validate_filter_identity(
 /// is the same for all of them, so they are enumerated here once — from the members the
 /// model declares on each shape (`smithy_query(query="shape",shape="Resource")` and the
 /// shapes it targets) — rather than checked at each site that reads one kind.
-fn resource_identifier_members(resource: &Resource) -> Vec<(&'static str, Option<&str>)> {
+pub(crate) fn resource_identifier_members(
+    resource: &Resource,
+) -> Vec<(&'static str, Option<&str>)> {
     let mut members: Vec<(&'static str, Option<&str>)> = Vec::new();
     if let Some(any) = &resource.any_resource {
         members.push((CATALOG_ID_MEMBER, any.catalog_id.as_deref()));
@@ -243,5 +251,9 @@ fn resource_identifier_members(resource: &Resource) -> Vec<(&'static str, Option
 /// `Ok(())` when no identifier of the resource `resource` names was supplied blank, else the
 /// refusal naming the first that was.
 pub fn validate_resource_identifiers(resource: &Resource) -> Result<(), String> {
-    reject_blank_members(&resource_identifier_members(resource))
+    reject_blank_members(&resource_identifier_members(resource))?;
+    // ... and every catalog identifier of it is held to the SIZE the service admits for one
+    // ([`super::catalog_id_size`]), which is the other rule the model's own constraints
+    // cannot express.
+    validate_catalog_identifier_sizes(resource)
 }

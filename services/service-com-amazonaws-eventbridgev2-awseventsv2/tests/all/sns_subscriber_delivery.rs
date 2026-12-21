@@ -128,7 +128,7 @@ pub(crate) fn emulator() -> MultiServiceRouter {
 
 /// A SigV4 `Authorization` header naming `region` and `service`, which is how a
 /// request names both.
-fn authorization(service: &str) -> String {
+pub(crate) fn authorization(service: &str) -> String {
     format!(
         "AWS4-HMAC-SHA256 Credential=AKIDTESTONLY/20260101/{REGION}/{service}/aws4_request, \
          SignedHeaders=host;x-amz-date, Signature=0000"

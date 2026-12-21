@@ -27,7 +27,15 @@ pub struct DescribeHostsOutput {
     pub next_token: Option<String>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.ec2#Host")]
+/// Describes the properties of the Dedicated Host, declared from this crate's own overlay
+/// model: AWS answers an allocated host with one element the published snapshot declares
+/// nowhere on this shape — `rebootMigration`, the mechanism EC2 maintains the host by — so the
+/// shape is declared from `smithy-model/local-additions.json`, which restates every member the
+/// snapshot declares plus that one (see `smithy-model/LOCAL-ADDITIONS.md`).
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.ec2#Host",
+    model = "smithy-model/local-additions.json"
+)]
 #[derive(Debug, Clone, Default)]
 pub struct Host {
     pub auto_placement: Option<String>,
@@ -49,6 +57,10 @@ pub struct Host {
     pub member_of_service_linked_resource_group: Option<bool>,
     pub outpost_arn: Option<String>,
     pub host_maintenance: Option<String>,
+    /// The element the snapshot does not declare: how EC2 moves this host's instances off it
+    /// when the host needs maintaining, which follows the host's own `HostMaintenance`
+    /// ([`crate::state::dedicated_host_reboot_migration`]).
+    pub reboot_migration: Option<String>,
     pub asset_id: Option<String>,
     pub cpu_options: Option<HostCpuOptions>,
 }

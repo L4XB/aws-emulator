@@ -12,17 +12,16 @@
 //! The rule under test: a request whose `instanceProfileName` names no instance profile of
 //! this account is refused HTTP 400 `InvalidParameterValueException`
 //! (`smithy_query(query="shape",shape="InvalidParameterValueException")`: a client error,
-//! `@httpError` 400) stating `The value supplied for parameter '<member>' is not valid. The
-//! provided instance
+//! `@httpError` 400) stating `Invalid parameter value for <member>: The provided instance
 //! profile does not exist. Please specify a different instance profile and try again.`, where
 //! `<member>` is the input member the value arrived in and the name the caller submitted is
 //! withheld — the same words from every operation that carries that member, with nothing of
-//! the store changed. The requirement that class states is one the ACCOUNT has to satisfy
-//! rather than one the request broke, and this service states it in the one sentence it states
-//! every refused parameter value in.
+//! the store changed. WHICH of the two renderings this service states a refused parameter
+//! value in follows the refusal CLASS rather than the service, and this class — the instance
+//! profile the account has to already hold — is the one recorded in the colon rendering.
 //!
 //! A value the member's own modelled `@pattern` does not admit is a value this service
-//! refuses too, and states in that same sentence with its
+//! refuses too, and states in the OTHER rendering, the parameter-value sentence, with its
 //! own requirement; the two are read side by side in
 //! `tests/all/instance_profile_refusal_prefix.rs`.
 //!
@@ -76,7 +75,7 @@ const UPDATED_CONFIGURATION: &str = "absent-profile-update-target";
 /// The words the refusal of `member` has to state: the parameter the lookup refused, named as
 /// the API addresses it, then the requirement that value had to satisfy.
 fn expected_message(member: &str) -> String {
-    format!("The value supplied for parameter '{member}' is not valid. {REQUIREMENT}")
+    format!("Invalid parameter value for {member}: {REQUIREMENT}")
 }
 
 /// One emulator: imagebuilder and IAM on a single shared engine behind the production

@@ -385,7 +385,11 @@ const ROWS: &[Row] = &[
                                 {
                                     "FirewallDomainListId": { "Ref": "DomainList" },
                                     "Priority": 200,
-                                    "Action": "ALERT"
+                                    "Action": "ALERT",
+                                    // A rule group holds one rule per domain list and query
+                                    // type, so the second rule on this list evaluates one of
+                                    // its own.
+                                    "Qtype": "AAAA"
                                 }
                             ],
                             "Tags": [{ "Key": "Owner", "Value": "networking" }]
@@ -455,7 +459,7 @@ const ROWS: &[Row] = &[
                 "      Name: yaml-association",
                 "      FirewallRuleGroupId: !Ref RuleGroup",
                 "      VpcId: vpc-00112233445566778",
-                "      Priority: \"9900\"",
+                "      Priority: \"9899\"",
                 "Outputs:",
                 "  DomainListId:",
                 "    Value: !Ref DomainList",
@@ -472,8 +476,10 @@ const ROWS: &[Row] = &[
         expected_group_name: "overriding-group",
         expected_rules: &[(300, "BLOCK", Some("OVERRIDE"))],
         expected_vpc_id: Some("vpc-00112233445566778"),
-        // The highest priority an association's doc publishes, written as a quoted scalar.
-        expected_priority: Some(9900),
+        // The highest priority an association admits, written as a quoted scalar: the band
+        // its doc publishes is "between 100 and 9900", whose bound values the service keeps
+        // for itself.
+        expected_priority: Some(9899),
         expected_association_name: Some("yaml-association"),
         // The association declares none, so it reports the documented default.
         expected_mutation_protection: Some("DISABLED"),

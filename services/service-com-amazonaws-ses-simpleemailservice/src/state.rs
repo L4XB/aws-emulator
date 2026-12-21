@@ -366,27 +366,14 @@ pub const MAX_IDENTITY_POLICIES: usize = 20;
 /// message may be 10 MB, so a bounded prefix is kept rather than a whole body.
 pub const MAX_LOGGED_TEXT: usize = 1024;
 
-/// How long a custom MAIL FROM setup stays [`CustomMailFromStatus::Pending`]
-/// before the clock owes it its move to [`CustomMailFromStatus::Success`].
-///
-/// SES reports the setup `Pending` until it has read the MAIL FROM domain's MX
-/// record, and nothing a caller does moves it on: the move is the service's own,
-/// so it is owed by the CLOCK from the moment
-/// `SetIdentityMailFromDomain` records the setup. The span is this emulator's
-/// choice — AWS takes as long as its DNS lookup takes — and it is not zero, so a
-/// caller reading the setup straight after writing it still sees `Pending`, the
-/// state whose behaviour `BehaviorOnMXFailure` describes.
-pub const MAIL_FROM_SETUP_SPAN: Duration = Duration::from_secs(3);
-
 /// How long an identity stays [`VerificationStatus::Pending`] before the clock
 /// owes it its move to [`VerificationStatus::Success`].
 ///
 /// Requesting verification only STARTS it: SES completes it when it observes
 /// something this emulator cannot observe — the recipient following the link in
 /// the verification message, or the domain's TXT record appearing in DNS — so
-/// the span is this emulator's CHOICE rather than a documented duration, the
-/// same convention the custom MAIL FROM setup follows
-/// ([`MAIL_FROM_SETUP_SPAN`]). It is not zero, so a caller that reads or sends
+/// the span is this emulator's CHOICE rather than a documented duration. It is
+/// not zero, so a caller that reads or sends
 /// straight after asking for verification still sees `Pending` and the refusals
 /// that go with it. The due instant is stored on the record
 /// ([`Identity::verification_due`]); nothing ever sleeps for it.
@@ -690,45 +677,45 @@ pub struct MailFromSettings {
     /// The custom MAIL FROM domain, as the request named it.
     pub domain: String,
     /// Whether SES has read the domain's MX record yet.
+    ///
+    /// A recorded setup stays [`CustomMailFromStatus::Pending`]: what moves it on is
+    /// Amazon SES reading the MX record the owner publishes for the domain —
+    /// `SetIdentityMailFromDomain` documents the records a caller has to publish for
+    /// the setup to succeed — which is the domain owner's act outside this API and in
+    /// a zone this emulator never resolves. Reporting `Success` would report a reading
+    /// nothing performed, so the status waits on the record rather than on a clock,
+    /// exactly as an identity's Easy DKIM setup does ([`EasyDkimSettings::status`]) —
+    /// and it is also what a MAIL FROM domain with no MX record reads as at Amazon SES,
+    /// which is the state [`Self::behavior_on_mx_failure`] describes what a send does
+    /// in.
     pub status: CustomMailFromStatus,
     /// What a send does while the status is not
     /// [`CustomMailFromStatus::Success`].
     pub behavior_on_mx_failure: BehaviorOnMxFailure,
-    /// The INSTANT the move out of [`CustomMailFromStatus::Pending`] is due, and
-    /// `None` once there is no move left to make. An instant rather than a timer:
-    /// nothing sleeps for it, and a reader materialises the move only once the
-    /// clock has already made it due ([`Self::settle`]).
-    pub status_due: Option<SystemTime>,
 }
 
 impl MailFromSettings {
-    /// A freshly recorded setup for `domain`: `Pending`, with its move to
-    /// `Success` due [`MAIL_FROM_SETUP_SPAN`] after the call that recorded it.
-    pub fn pending(
-        domain: String,
-        behavior_on_mx_failure: BehaviorOnMxFailure,
-        now: SystemTime,
-    ) -> Self {
+    /// A freshly recorded setup for `domain`, with its MX record still to be read
+    /// ([`Self::status`]).
+    pub fn pending(domain: String, behavior_on_mx_failure: BehaviorOnMxFailure) -> Self {
         Self {
             domain,
             status: CustomMailFromStatus::Pending,
             behavior_on_mx_failure,
-            status_due: Some(now + MAIL_FROM_SETUP_SPAN),
         }
     }
 
-    /// Materialise the status move the clock already owes at `now`, and answer
-    /// the status to report.
+    /// Whether a send from the identity this setup is on is REFUSED because Amazon SES
+    /// has not read the MAIL FROM domain's MX record.
     ///
-    /// This is the ONLY write a reporting operation makes: the move was owed at
-    /// `now` whether or not anyone called, so applying it changes nothing a
-    /// later caller would otherwise have seen.
-    pub fn settle(&mut self, now: SystemTime) -> CustomMailFromStatus {
-        if self.status_due.is_some_and(|due| now >= due) {
-            self.status = CustomMailFromStatus::Success;
-            self.status_due = None;
-        }
-        self.status
+    /// `BehaviorOnMXFailure` states what a send does in that case: `RejectMessage`
+    /// "Amazon SES returns a `MailFromDomainNotVerified` error and does not send the
+    /// email", while `UseDefaultValue` sends it under Amazon SES's own MAIL FROM domain
+    /// instead. The reading is the setup's own, so every send path of this surface
+    /// weighs it the same way.
+    pub fn rejects_send(&self) -> bool {
+        self.status != CustomMailFromStatus::Success
+            && self.behavior_on_mx_failure == BehaviorOnMxFailure::RejectMessage
     }
 }
 
@@ -1714,16 +1701,45 @@ impl ComAmazonawsSesSimpleemailserviceState {
     /// ([`unverified_identities_message`]): every address the check weighed and
     /// rejected, named as the request spelled its mailbox ([`addr_spec`]), in the
     /// order the request states them, and one mailbox named twice named once.
+    ///
+    /// `senders` is every address the message states ITSELF as from, in the order the
+    /// request states them: a send states one in most cases, and a RAW send states two
+    /// where the request names a `Source` and the document carries a `From` field of
+    /// its own — SES weighs each of them, so a message cannot claim a `From` identity
+    /// the account has not verified by naming a verified `Source` beside it.
     pub fn identities_refusing_send(
         &self,
-        sender: &str,
+        senders: &[&str],
         recipients: &[String],
         return_path: Option<&str>,
     ) -> Option<Vec<String>> {
-        let weighed = ::std::iter::once(sender)
+        let weighed = senders
+            .iter()
+            .copied()
             .chain(self.weighed_recipients(recipients).iter().map(String::as_str))
             .chain(return_path);
         self.unverified_among(weighed)
+    }
+
+    /// Whether the custom MAIL FROM setup that governs a send from `sender` REFUSES it:
+    /// Amazon SES has not read the MAIL FROM domain's MX record and the setup says to
+    /// reject the message ([`MailFromSettings::rejects_send`]).
+    ///
+    /// The setup that governs the send is the MOST GRANULAR verified identity covering
+    /// the sender ([`Self::sending_identity`]) — the identity the message is sent from,
+    /// which is the record `SetIdentityMailFromDomain` writes the setup on. A sender one
+    /// label below a verified subdomain is therefore held to THAT subdomain's setup and
+    /// not to the apex above it, and an identity whose own verification has not
+    /// completed holds nobody to its setup, because the identity that covers the sender
+    /// is still the verified one above it.
+    ///
+    /// An identity ARN the send authorizes itself through names the identity the setup
+    /// is read from, like every other value this surface resolves to one
+    /// ([`identity_key`]), so the caller hands the value it weighed the sender as.
+    pub fn mail_from_refusing_send(&self, sender: &str) -> bool {
+        self.sending_identity(sender)
+            .and_then(|identity| identity.mail_from.as_ref())
+            .is_some_and(MailFromSettings::rejects_send)
     }
 
     /// The same check for ONE destination of a bulk call, which carries its own
@@ -2340,6 +2356,47 @@ pub fn header_addresses(value: &str) -> Option<Vec<String>> {
         }
     }
     Some(addresses)
+}
+
+/// The ADDRESSES one address header's value lists, as the text of each, in the order
+/// the field states them.
+///
+/// An address header is an RFC 5322 address list — "mailbox-list = (mailbox *("," mailbox))"
+/// — so its addresses are separated by commas, and a comma inside a quoted display name
+/// (`"Doe, John" <j@example.com>`) or inside an angle-addr belongs to the address it sits
+/// in rather than separating two. This is the splitting by itself: every entry is still
+/// read as an address by [`header_addresses`], which is the one address reading of this
+/// crate, so nothing here decides what an address IS.
+///
+/// What it is for is REPORTING: a line the mail stack cannot read as a list as a whole
+/// still names the addresses it was written from, so the defect a send reports is the one
+/// in the address at fault rather than one found by reading the whole line as a single
+/// address. Entries that are empty once the surrounding spaces are off are left out,
+/// since a trailing or doubled comma lists no address.
+#[must_use]
+pub fn address_list_entries(value: &str) -> Vec<&str> {
+    let mut entries = Vec::new();
+    let mut start = 0;
+    let mut quoted = false;
+    let mut angled = false;
+    for (at, character) in value.char_indices() {
+        match character {
+            '"' if !angled => quoted = !quoted,
+            '<' if !quoted => angled = true,
+            '>' if !quoted => angled = false,
+            ',' if !quoted && !angled => {
+                entries.push(&value[start..at]);
+                start = at + character.len_utf8();
+            }
+            _ => {}
+        }
+    }
+    entries.push(&value[start..]);
+    entries
+        .into_iter()
+        .map(str::trim)
+        .filter(|entry| !entry.is_empty())
+        .collect()
 }
 
 /// The identity an ARN of this service names, when it names one: the ARN's
@@ -3341,11 +3398,16 @@ pub fn unverified_tracking_domain_message(custom_redirect_domain: &str) -> Strin
 /// Whether `value` is a domain name with at least two non-empty labels, the
 /// `[SubDomain.]Domain.TopLevelDomain` form SES documents.
 ///
-/// The shared reading again: a label is 7-bit ASCII letters, digits and hyphens,
-/// and the top-level label must carry a letter, which admits an
-/// internationalised (`xn--…`) TLD and refuses an all-numeric one.
+/// The shared reading again, in its PREFERRED NAME SYNTAX form
+/// (`service_common::email_address::is_preferred_domain_name`): a label is 7-bit ASCII
+/// letters, digits and hyphens and begins and ends with a letter or a digit, and the
+/// top-level label must carry a letter, which admits an internationalised (`xn--…`)
+/// TLD and refuses an all-numeric one. Amazon SES records a domain as a RESOURCE of
+/// the account — an identity, a custom MAIL FROM domain, a tracking domain — and holds
+/// the caller to a name a DNS zone is published under, so a label with a leading or
+/// trailing hyphen names no domain here.
 pub fn is_domain_name(value: &str) -> bool {
-    ::service_common::email_address::is_domain_name(value)
+    ::service_common::email_address::is_preferred_domain_name(value)
 }
 
 /// The domain an identity's mail comes from: the identity itself for a domain
@@ -3437,6 +3499,69 @@ pub const ACCOUNT_SENDING_PAUSED_MESSAGE: &str = "Sending is paused for this acc
 /// so one condition reads the same whichever API reports it.
 pub fn configuration_set_sending_paused_message(configuration_set_name: &str) -> String {
     format!("Sending is paused for configuration set {configuration_set_name}")
+}
+
+/// The sentence a read is refused with when it asks for a page size outside the bounds
+/// the member publishes, naming that member.
+///
+/// Amazon SES answers such a request with the `InvalidParameterValue` sender error of
+/// this query surface and one sentence: the fixed text `Value `, ` for parameter `, ` is
+/// invalid. `, ` must be between `, ` and `, `.`, carrying the member the request named
+/// it in, the value it named and the two ends of the published range. The value is the
+/// REQUEST's and the bounds are the member's own documentation, so the sentence states
+/// what the caller has to change and nothing of this service's own reading.
+///
+/// One wording for every page-size member of this surface whose bounds are a RANGE a
+/// value outside is refused on — as against the members whose documentation says a value
+/// past the ceiling is clamped instead ([`crate::ops::list_templates`],
+/// [`crate::ops::list_configuration_sets`]), which refuse only a value below the floor
+/// and in Amazon SES's own words for those operations.
+pub fn page_size_out_of_range_message(
+    member: &str,
+    value: i32,
+    range: &std::ops::RangeInclusive<i32>,
+) -> String {
+    format!(
+        "Value {value} for parameter {member} is invalid. {member} must be between {} and {}.",
+        range.start(),
+        range.end()
+    )
+}
+
+/// The refusal a `Domain` member of this surface gets when it names no domain, or `None`
+/// for a value that names one.
+///
+/// Amazon SES answers a domain it cannot act on with the `InvalidParameterValue` sender
+/// error of this query surface and one of two sentences: fixed text `Invalid domain name `
+/// around the domain the request named, with a trailing period, for a value that is not a
+/// domain name ([`is_domain_name`]) — and the fixed `Domain name not specified.`, which
+/// names no value at all, for a request that states no domain.
+///
+/// One reading for every operation of this surface that takes a domain to record as an
+/// identity, so `VerifyDomainIdentity` and `VerifyDomainDkim` cannot disagree about which
+/// values name a domain or about how a refusal reads. The value the sentence carries is
+/// the REQUEST's own spelling, which is what the caller has to correct.
+pub fn domain_identity_fault(value: &str) -> Option<String> {
+    if value.trim().is_empty() {
+        return Some(UNSPECIFIED_DOMAIN_NAME.to_string());
+    }
+    (!is_domain_name(&domain_identity_name(value)))
+        .then(|| format!("Invalid domain name {value}."))
+}
+
+/// The sentence a request that states no domain at all is refused with: fixed text naming
+/// no value, because there is no value to name.
+pub const UNSPECIFIED_DOMAIN_NAME: &str = "Domain name not specified.";
+
+/// The domain an operation of this surface RECORDS for a `Domain` the request named: the
+/// value without the spaces a form field may be written with, and without the root label
+/// of a fully qualified name, which names the same domain.
+///
+/// The ONE reading of that member, so the identity `VerifyDomainIdentity` records and the
+/// one `VerifyDomainDkim` sets Easy DKIM up for are one identity of the account.
+pub fn domain_identity_name(value: &str) -> String {
+    let trimmed = value.trim();
+    trimmed.strip_suffix('.').unwrap_or(trimmed).to_string()
 }
 
 /// Whether `candidate` is a domain strictly BELOW `parent`: it ends in `parent`
@@ -3616,6 +3741,19 @@ pub fn unverified_identities_message(region: &str, identities: &[&str]) -> Strin
         identities.join(", ")
     )
 }
+
+/// How a send refuses a message whose custom MAIL FROM domain Amazon SES could not read
+/// the MX record for, for every operation that gates a send on one.
+///
+/// `MailFromDomainNotVerifiedException` is "the message could not be sent because Amazon
+/// SES could not read the MX record required to use the specified MAIL FROM domain", and
+/// the sentence the service answers for it is FIXED text with no variable part at all: it
+/// names neither the identity nor the MAIL FROM domain, because what is wrong is the DNS
+/// setup of the domain the identity is already configured with, which
+/// `GetIdentityMailFromDomainAttributes` reports. One wording, for the same reason as
+/// [`unverified_identities_message`].
+pub const MAIL_FROM_DOMAIN_NOT_VERIFIED_MESSAGE: &str =
+    "DNS setup for MAIL FROM domain is invalid.";
 
 /// How a send refuses a message that would take the account past its 24-hour
 /// sending quota, for every operation that counts against it.

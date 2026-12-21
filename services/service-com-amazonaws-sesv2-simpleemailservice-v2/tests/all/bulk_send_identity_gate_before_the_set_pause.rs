@@ -16,8 +16,9 @@
 //!   identity the account has not verified is refused 400 `MessageRejected` in the
 //!   sentence naming the identities that failed the check — whether the set it names is
 //!   sending or paused, and however many entries it carries. A call whose sender DID pass
-//!   that check and whose set is paused is refused 400 `SendingPausedException` naming
-//!   that set.
+//!   that check and whose set is paused is ANSWERED, with each entry's own result reporting
+//!   `CONFIGURATION_SET_SENDING_PAUSED` (`tests/all/bulk_entry_result_slots.rs`), because
+//!   that switch stops a message rather than the call.
 //! * The set the request names is still RESOLVED ahead of both gates: a name the account
 //!   holds nothing under is refused 404 `NotFoundException` for the set, whatever the
 //!   sender.
@@ -391,8 +392,10 @@ async fn the_sender_gate_is_weighed_before_the_configuration_set_pause() {
                 let reply = ses.send_bulk(request(sender, set, entries)).await;
 
                 // The expected answer, in the order the gates are weighed: the set is
-                // resolved first, then the sending identity of the call, then the set's
-                // own switch.
+                // resolved first, then the sending identity of the call. The set's own
+                // switch is no gate on the CALL: it stops each message, which each entry's
+                // result reports, so a verified sender through the paused set is answered
+                // rather than refused.
                 let expected: Option<(u16, &str, String)> = match (set, sender) {
                     (Set::Absent, _) => Some((
                         404,
@@ -404,12 +407,7 @@ async fn the_sender_gate_is_weighed_before_the_configuration_set_pause() {
                         "MessageRejected",
                         unverified_sentence(sender.address()),
                     )),
-                    (Set::Paused, Sender::Verified) => Some((
-                        400,
-                        "SendingPausedException",
-                        paused_sentence(PAUSED_SET),
-                    )),
-                    (Set::Unnamed | Set::Sending, Sender::Verified) => None,
+                    (Set::Unnamed | Set::Sending | Set::Paused, Sender::Verified) => None,
                 };
 
                 match expected {
@@ -440,11 +438,17 @@ async fn the_sender_gate_is_weighed_before_the_configuration_set_pause() {
                             "case {case:?}: expected the send to be accepted, got {} {:?}",
                             reply.status, reply.body
                         );
+                        // Every entry of a call through the PAUSED set reports that switch
+                        // and nothing is sent; every entry of any other served call is sent.
+                        let per_entry = match set {
+                            Set::Paused => "CONFIGURATION_SET_SENDING_PAUSED",
+                            _ => "SUCCESS",
+                        };
                         let statuses = reply.statuses();
                         assert_eq!(
                             statuses,
-                            vec!["SUCCESS".to_string(); entries],
-                            "case {case:?}: expected one accepted result per entry, got \
+                            vec![per_entry.to_string(); entries],
+                            "case {case:?}: expected one {per_entry} result per entry, got \
                              {statuses:?}"
                         );
                     }

@@ -131,14 +131,40 @@ impl Wire {
         input_schema: &Schema,
         input: &I,
     ) -> (u16, String, String) {
+        let (status, body) = self.refusal(case, operation, input_schema, input).await;
+        let (code, message) = error_envelope(case, &body);
+        (status, code, message)
+    }
+
+    /// The same refusal, with every text member of its envelope: for a suite that
+    /// asserts on a member beside the message, such as `resourceId`.
+    pub async fn refused_members<I: SerializableStruct>(
+        &self,
+        case: &str,
+        operation: &str,
+        input_schema: &Schema,
+        input: &I,
+    ) -> (u16, std::collections::BTreeMap<String, String>) {
+        let (status, body) = self.refusal(case, operation, input_schema, input).await;
+        (status, error_members(case, &body))
+    }
+
+    /// The status and body of a call that must be refused, which both readers above
+    /// decode — so neither can disagree about what counts as a refusal.
+    async fn refusal<I: SerializableStruct>(
+        &self,
+        case: &str,
+        operation: &str,
+        input_schema: &Schema,
+        input: &I,
+    ) -> (u16, bytes::Bytes) {
         let (status, body) = self.call(operation, input_schema, input).await;
         assert!(
             status >= 400,
             "case {case:?}: expected {operation} to refuse the request, got {status}: {:?}",
             String::from_utf8_lossy(&body)
         );
-        let (code, message) = error_envelope(case, &body);
-        (status, code, message)
+        (status, body)
     }
 
     /// A connection this account holds, created over the same wire: the happy path
@@ -247,17 +273,35 @@ pub fn seconds(at: ::aws_smithy_types::DateTime) -> f64 {
 
 /// The `__type` and `message` of an rpcv2Cbor error envelope, decoded as CBOR
 /// rather than scanned as text, so the message asserted on is the WHOLE message.
+pub fn error_envelope(case: &str, body: &[u8]) -> (String, String) {
+    let members = error_members(case, body);
+    let code = members
+        .get("__type")
+        .unwrap_or_else(|| panic!("case {case:?}: the envelope names no error type"))
+        .rsplit('#')
+        .next()
+        .unwrap_or_default()
+        .to_string();
+    let message = members
+        .get("message")
+        .unwrap_or_else(|| panic!("case {case:?}: the envelope carries no message"))
+        .clone();
+    (code, message)
+}
+
+/// Every TEXT member of an rpcv2Cbor error envelope, keyed by member name: the error's
+/// own members (`resourceId`, `resourceType`, `reason`) beside `__type` and `message`, so
+/// a suite asserting on one of them decodes the envelope the same single way.
 ///
 /// An envelope arrives written either with its member count or indefinitely,
-/// terminated by a break, and a member a suite does not read is skipped whatever it
+/// terminated by a break, and a member whose value is not text is skipped whatever it
 /// carries — both are valid CBOR and an encoder picks.
-pub fn error_envelope(case: &str, body: &[u8]) -> (String, String) {
+pub fn error_members(case: &str, body: &[u8]) -> std::collections::BTreeMap<String, String> {
     let mut decoder = aws_smithy_cbor::Decoder::new(body);
     let declared = decoder.map().unwrap_or_else(|error| {
         panic!("case {case:?}: the error envelope is not a CBOR map: {error}")
     });
-    let mut code = None;
-    let mut message = None;
+    let mut members = std::collections::BTreeMap::new();
     let mut read = 0_u64;
     while !at_end(&mut decoder, declared, read, case) {
         let key = decoder
@@ -277,11 +321,7 @@ pub fn error_envelope(case: &str, body: &[u8]) -> (String, String) {
                     panic!("case {case:?}: the value of {key:?} does not read: {error}")
                 })
                 .into_owned();
-            match key.as_str() {
-                "__type" => code = Some(value),
-                "message" => message = Some(value),
-                _ => {}
-            }
+            members.insert(key, value);
         } else {
             decoder.skip().unwrap_or_else(|error| {
                 panic!("case {case:?}: the value of {key:?} does not read: {error}")
@@ -289,14 +329,7 @@ pub fn error_envelope(case: &str, body: &[u8]) -> (String, String) {
         }
         read += 1;
     }
-    (
-        code.unwrap_or_else(|| panic!("case {case:?}: the envelope names no error type"))
-            .rsplit('#')
-            .next()
-            .unwrap_or_default()
-            .to_string(),
-        message.unwrap_or_else(|| panic!("case {case:?}: the envelope carries no message")),
-    )
+    members
 }
 
 /// Whether a map that declared `declared` members (or none, for an indefinite one)

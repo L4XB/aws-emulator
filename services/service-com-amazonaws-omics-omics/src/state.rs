@@ -1159,6 +1159,34 @@ pub fn apply_storage_settings(
     }
 }
 
+/// What a request that configures a workflow's, or a workflow version's, default run
+/// storage is refused with when it names a storage capacity for DYNAMIC run storage.
+///
+/// Fixed text for the whole error class: the sentence states the rule and echoes nothing of
+/// the request, so one wording serves every operation that sets those two members together.
+pub const DYNAMIC_STORAGE_CAPACITY_MESSAGE: &str = "You cannot set the storage capacity for \
+     workflows that use DYNAMIC run storage type. The system automatically adjusts the \
+     storage size as required during the run.";
+
+/// Why a request that sets a workflow's, or one of its versions', default run storage is
+/// refused, or `None` when the two settings it names can stand together.
+///
+/// DYNAMIC storage "dynamically scales the storage up or down, based on file system
+/// utilization", so there is no fixed size for the caller to choose: a request that names
+/// that storage type AND a capacity is asking for a configuration the service does not hold,
+/// and is refused rather than stored. One rule, stated once, because `CreateWorkflow`,
+/// `CreateWorkflowVersion`, `UpdateWorkflow` and `UpdateWorkflowVersion` all model the same
+/// two members over records that keep their own copy of them. A RUN resolves its own storage
+/// under its own documented rule — `StartRun`'s `storageCapacity` says the system "ignores
+/// any value that you enter" when the storage type is DYNAMIC — so that path is not this one.
+pub fn dynamic_storage_capacity_rejection(
+    requested_type: Option<&str>,
+    requested_capacity: Option<i32>,
+) -> Option<String> {
+    (requested_type == Some(STORAGE_TYPE_DYNAMIC) && requested_capacity.is_some())
+        .then(|| DYNAMIC_STORAGE_CAPACITY_MESSAGE.to_string())
+}
+
 /// One stored sequence store: every member `GetSequenceStore` reports.
 #[derive(Debug, Clone, Default)]
 pub struct SequenceStore {

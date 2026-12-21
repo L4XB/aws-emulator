@@ -44,7 +44,7 @@ use std::time::{Duration, SystemTime};
 
 use bytes::Bytes;
 use serde_json::{json, Value};
-use service_com_amazonaws_ssm_amazonssm::state::{automation, ComAmazonawsSsmAmazonssmState};
+use service_com_amazonaws_ssm_amazonssm::state::ComAmazonawsSsmAmazonssmState;
 use smithy_server_runtime::MultiServiceRouter;
 
 /// The Region every request signs for. Deliberately not the emulator's default, so a step's
@@ -57,13 +57,6 @@ const TARGET_PREFIX: &str = "AmazonSSM";
 /// A well-formed `AutomationExecutionId` (the modelled length is exactly 36) no execution
 /// was ever minted under.
 const UNKNOWN_EXECUTION_ID: &str = "11111111-2222-3333-4444-555555555555";
-
-/// The `AutomationExecutionStatus` values an execution never leaves again, from
-/// `smithy_query(query="shape",shape="AutomationExecutionStatus")` as the Automation slice
-/// reads them (`automation::TERMINAL_STATUSES`).
-fn terminal(status: &str) -> bool {
-    automation::TERMINAL_STATUSES.contains(&status)
-}
 
 /// A router with just this service mounted, and the engine it was mounted on — the handle a
 /// case moves the clock with.
@@ -186,25 +179,16 @@ pub(crate) async fn read(router: &MultiServiceRouter, case: &str, execution_id: 
     response["AutomationExecution"].clone()
 }
 
-/// How many reads an execution is given to come to rest.
-///
-/// Each read performs the runs the execution's parked steps are owed, so one read is enough
-/// for every runbook here; this is generous headroom for a loaded host, and the loop waits
-/// for the CONDITION — a terminal status — rather than for a span.
-const READS_UNTIL_AT_REST: usize = 200;
-
 /// Read `execution_id` until it has come to rest, and answer the execution it came to rest
 /// as.
+///
+/// A step whose action a HOST run performs is run by the service's own clock rather than by
+/// this read (`crate::state::automation::actions`), so the loop looks again until the
+/// execution has come to rest or [`SETTLE_DEADLINE`] passes — waiting for the CONDITION, never
+/// for a span. It is [`settled_on_the_clock`] under another name, kept so the suites that
+/// read an execution to rest need not say which of the two they mean.
 pub(crate) async fn at_rest(router: &MultiServiceRouter, case: &str, execution_id: &str) -> Value {
-    let mut last = Value::Null;
-    for _ in 0..READS_UNTIL_AT_REST {
-        last = read(router, case, execution_id).await;
-        if terminal(&text(&last, "AutomationExecutionStatus")) {
-            return last;
-        }
-        ::tokio::task::yield_now().await;
-    }
-    panic!("case {case:?}: the automation never came to rest, last read {last}")
+    settled_on_the_clock(router, case, execution_id).await
 }
 
 /// How long a case that leaves the service entirely to ITS OWN clock looks for a terminal
@@ -227,9 +211,10 @@ pub(crate) const TERMINAL_STATUSES: &[&str] =
 /// Read `execution_id` until it has come to rest on the SERVICE's own clock, and answer what it
 /// came to rest as — or fail the case at [`SETTLE_DEADLINE`].
 ///
-/// The clock-based counterpart of [`at_rest`], which spins on the read count: a case whose
-/// runbook declares waits and windows the service's clock has to REACH polls for the condition
-/// here, and nothing in this loop touches the service's state.
+/// The one loop a suite reads an execution to rest with ([`at_rest`] is this under another
+/// name): a case whose runbook declares waits, windows or steps whose action a host run
+/// performs polls for the CONDITION here, and nothing in this loop touches the service's
+/// state.
 pub(crate) async fn settled_on_the_clock(
     router: &MultiServiceRouter,
     case: &str,
@@ -1088,14 +1073,19 @@ async fn waiting(
     runbook(router, name, &content).await;
     let id = started(router, case, &json!({"DocumentName": name})).await;
     pick_up(engine);
-    for _ in 0..READS_UNTIL_AT_REST {
+    let deadline = ::std::time::Instant::now() + SETTLE_DEADLINE;
+    loop {
         let execution = read(router, case, &id).await;
         if text(&execution, "AutomationExecutionStatus") == "Waiting" {
             return (id, step_name);
         }
-        ::tokio::task::yield_now().await;
+        assert!(
+            ::std::time::Instant::now() < deadline,
+            "case {case:?}: the automation never reached Waiting within {SETTLE_DEADLINE:?}, \
+             last read {execution}"
+        );
+        ::tokio::time::sleep(LOOK_AGAIN_AFTER).await;
     }
-    panic!("case {case:?}: the automation never reached Waiting")
 }
 
 /// The execution id a signal names has to be one this endpoint holds, and the step a

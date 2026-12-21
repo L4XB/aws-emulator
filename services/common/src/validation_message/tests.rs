@@ -16,7 +16,8 @@ use super::{
     enum_value_bucket,
     enum_value_not_found,
     envelope_over, float_value_text, hashed_enum_order, in_float_value_rendering,
-    in_hashed_enum_order, in_length_bounds_first_order, in_member_path_order,
+    in_hashed_enum_order, in_length_bounds_first_order, in_length_ceiling_first_order,
+    in_member_path_order,
     in_pattern_first_order, in_stated_enum_order,
     in_tabled_enum_order, instance_type_mismatch, invalid_parameter_value, map_key_refusal,
     map_key_refusal_quoting, map_key_requirements_refusal, member_named_clause,
@@ -324,6 +325,100 @@ fn a_members_length_bounds_are_stated_before_its_pattern() {
             "the bounds already reported ahead of the expression",
             vec![floor("name"), pattern("name")],
             vec![("name", "floor"), ("name", "pattern")],
+        ),
+        (
+            "a member with no bound at all keeps its clauses where they were",
+            vec![pattern("name"), range("name")],
+            vec![("name", "pattern"), ("name", "other")],
+        ),
+        (
+            "two members, the second with a ceiling and an expression",
+            vec![
+                pattern("first"),
+                pattern("second"),
+                ceiling("second"),
+                range("first"),
+            ],
+            vec![
+                ("first", "pattern"),
+                ("first", "other"),
+                ("second", "ceiling"),
+                ("second", "pattern"),
+            ],
+        ),
+        ("no violation at all", Vec::new(), Vec::new()),
+    ];
+
+    for (case, violations, expected) in cases {
+        let actual = stated(&violations);
+        assert_eq!(
+            actual, expected,
+            "case {case:?}: expected the order {expected:?}, got {actual:?}"
+        );
+    }
+}
+
+/// RULE: with the ceiling-first order, one member's clauses come out ceiling, expression,
+/// then everything else — its `@length` floor included — and the members themselves stay
+/// where the walk found them.
+///
+/// The rows span what the order generalises over: which bound the value broke (a ceiling, a
+/// floor, both), whether the walk reported the expression first already, a member with no
+/// bound at all, several members interleaved, and the empty refusal.
+#[test]
+fn a_members_length_ceiling_is_stated_before_its_pattern_and_its_floor_behind_it() {
+    /// The `(path, the requirement class)` pairs one ordering produced, as a reader sees
+    /// them.
+    fn stated(violations: &[Violation]) -> Vec<(&str, &'static str)> {
+        in_length_ceiling_first_order(violations)
+            .into_iter()
+            .map(|violation| {
+                (
+                    violation.path.as_str(),
+                    match violation.kind {
+                        ViolationKind::MinLength(_) => "floor",
+                        ViolationKind::MaxLength(_) => "ceiling",
+                        ViolationKind::Pattern(_) => "pattern",
+                        _ => "other",
+                    },
+                )
+            })
+            .collect()
+    }
+
+    let pattern =
+        |path: &str| violation(path, ViolationKind::Pattern("^[a-z]+$".to_owned()), "NOPE");
+    let floor = |path: &str| violation(path, ViolationKind::MinLength(2), "q");
+    let ceiling = |path: &str| violation(path, ViolationKind::MaxLength(8), "overlong value");
+    let range = |path: &str| violation(path, ViolationKind::MaxValue("1".to_owned()), "2.5");
+
+    /// One row: the case, the violations the walk collected, and the order they come out in.
+    type Row = (
+        &'static str,
+        Vec<Violation>,
+        Vec<(&'static str, &'static str)>,
+    );
+
+    let cases: [Row; 7] = [
+        (
+            "a value past its ceiling and outside its expression",
+            vec![pattern("name"), ceiling("name")],
+            vec![("name", "ceiling"), ("name", "pattern")],
+        ),
+        (
+            "a value under its floor and outside its expression",
+            vec![floor("name"), pattern("name")],
+            vec![("name", "pattern"), ("name", "floor")],
+        ),
+        (
+            "the ceiling already reported ahead of the expression",
+            vec![ceiling("name"), pattern("name")],
+            vec![("name", "ceiling"), ("name", "pattern")],
+        ),
+        (
+            "a value outside both bounds and its expression",
+            vec![floor("name"), pattern("name"), ceiling("name")],
+            vec![("name", "ceiling"), ("name", "pattern"), ("name", "floor")],
         ),
         (
             "a member with no bound at all keeps its clauses where they were",

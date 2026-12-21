@@ -983,7 +983,7 @@ async fn write_events(
     let mut ordered: Vec<(i64, &str)> = events.to_vec();
     ordered.sort_by_key(|(at, _)| *at);
     let mut delivered = true;
-    for batch in batches(&ordered) {
+    for batch in put_log_events_batches(&ordered) {
         let inputs: Vec<::aws_sdk_cloudwatchlogs::types::InputLogEvent> = batch
             .iter()
             .filter_map(|(at, record)| {
@@ -1020,10 +1020,18 @@ async fn write_events(
 /// [`MAX_BATCH_EVENTS`] events, weighing at most [`MAX_BATCH_BYTES`] between them and
 /// covering at most [`MAX_BATCH_SPAN_MS`].
 ///
+/// The ONE split of a delivery into requests in this tree, shared with a service that makes
+/// the put itself rather than through [`delivered`] — one signing its calls as a role of its
+/// own, or failing its own work on a refusal — so no two deliverers split a batch
+/// differently. `ordered` is `(instant in epoch milliseconds, message)` in chronological
+/// order, because "the log events in the batch must be in chronological order by their
+/// timestamp" is a property of each request this answers.
+///
 /// A single record past the batch weight is its own batch rather than being dropped here:
 /// what CloudWatch Logs does with an event over its own per-event limit is that service's to
 /// answer, and this is only the split.
-fn batches<'r>(ordered: &[(i64, &'r str)]) -> Vec<Vec<(i64, &'r str)>> {
+#[must_use]
+pub fn put_log_events_batches<'r>(ordered: &[(i64, &'r str)]) -> Vec<Vec<(i64, &'r str)>> {
     let mut batches: Vec<Vec<(i64, &str)>> = Vec::new();
     let mut batch: Vec<(i64, &str)> = Vec::new();
     let mut bytes: usize = 0;
@@ -1086,7 +1094,8 @@ fn logs_client(
 ///
 /// An instant before the epoch, which no log event can carry, clamps to the epoch rather
 /// than wrapping.
-fn epoch_millis(at: ::std::time::SystemTime) -> i64 {
+#[must_use]
+pub fn epoch_millis(at: ::std::time::SystemTime) -> i64 {
     at.duration_since(::std::time::SystemTime::UNIX_EPOCH)
         .map(|since| i64::try_from(since.as_millis()).unwrap_or(i64::MAX))
         .unwrap_or_default()
@@ -1265,7 +1274,7 @@ mod tests {
                 .iter()
                 .map(|(at, record)| (*at, record.as_str()))
                 .collect();
-            let split = batches(&ordered);
+            let split = put_log_events_batches(&ordered);
             assert_eq!(
                 split.len(),
                 expected,

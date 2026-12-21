@@ -5,19 +5,18 @@
 //!
 //! RULE: which resource the value ADDRESSES decides how a miss on it is reported.
 //!
-//! * A value that ADDRESSES A DB CLUSTER — an ARN of this service whose resource type is
-//!   `cluster` (`arn:aws:rds:<region>:<account>:cluster:<identifier>`) — but names a cluster this
-//!   service holds nothing under is reported as the missing resource it addresses: the
-//!   operation's modelled `ResourceNotFoundFault`
+//! * A value that ADDRESSES A MAINTAINED RESOURCE — an ARN of this service whose resource type is
+//!   a DB cluster's (`arn:aws:rds:<region>:<account>:cluster:<identifier>`) or a DB instance's
+//!   (`…:db:<identifier>`) — but names one this service holds nothing under is reported as the
+//!   missing resource it addresses: the operation's modelled `ResourceNotFoundFault`
 //!   (`smithy_query(query="operation", operation="ApplyPendingMaintenanceAction")` lists it at
 //!   HTTP 404 with awsQuery code `ResourceNotFoundFault`, "The specified resource ID was not
-//!   found."), and the fixed text `Resource not found: ` followed by the cluster IDENTIFIER the
+//!   found."), and the fixed text `Resource not found: ` followed by the resource IDENTIFIER the
 //!   ARN carries, never the whole ARN.
-//! * EVERY OTHER value that names no resource of the account — a DB instance ARN nothing was
-//!   created for, an ARN of a resource type that carries no maintenance action, another vendor's
-//!   ARN, a value that is no ARN at all — is judged as a parameter VALUE instead:
-//!   `InvalidParameterValue` (HTTP 400) and `Unknown resource: ` followed by the value the member
-//!   carried, WHOLE.
+//! * EVERY OTHER value that names no resource of the account — an ARN of a resource type that
+//!   carries no maintenance action, another vendor's ARN, a value that is no ARN at all — is
+//!   judged as a parameter VALUE instead: `InvalidParameterValue` (HTTP 400) and
+//!   `Unknown resource: ` followed by the value the member carried, WHOLE.
 //!
 //! The rows span what the rule generalises over: the resource type the value names, and — for
 //! the cluster half — the ARN's region, account and partition, the identifier's length at the
@@ -79,9 +78,9 @@ async fn seed(router: &MultiServiceRouter) {
     wait_for_settle();
 }
 
-/// RULE, the cluster and instance half: a value addressing a DB CLUSTER this service holds nothing
-/// under is the modelled not-found fault naming the cluster the ARN addresses, while one
-/// addressing a DB INSTANCE is the parameter refusal echoing the whole ARN.
+/// RULE, the cluster and instance half: a value addressing a DB CLUSTER or a DB INSTANCE this
+/// service holds nothing under is the modelled not-found fault naming the resource the ARN
+/// addresses.
 #[tokio::test]
 async fn a_maintained_resource_arn_that_names_nothing_is_reported_by_what_it_addresses() {
     let router = emulator();
@@ -95,55 +94,55 @@ async fn a_maintained_resource_arn_that_names_nothing_is_reported_by_what_it_add
             "a cluster ARN for a cluster that was never created",
             cluster_arn("emu-maint-cluster-absent"),
             "emu-maint-cluster-absent".to_string(),
-            Class::ClusterNotFound,
+            Class::ResourceNotFound,
         ),
         (
             "a near-miss of the stored cluster",
             cluster_arn(&format!("{STORED_CLUSTER}-2")),
             format!("{STORED_CLUSTER}-2"),
-            Class::ClusterNotFound,
+            Class::ResourceNotFound,
         ),
         (
             "the stored cluster's identifier differing only in case",
             cluster_arn(&STORED_CLUSTER.to_ascii_uppercase()),
             STORED_CLUSTER.to_ascii_uppercase(),
-            Class::ClusterNotFound,
+            Class::ResourceNotFound,
         ),
         (
             "a one-character identifier",
             cluster_arn("c"),
             "c".to_string(),
-            Class::ClusterNotFound,
+            Class::ResourceNotFound,
         ),
         (
             "an identifier as long as the member admits",
             cluster_arn(&longest),
             longest.clone(),
-            Class::ClusterNotFound,
+            Class::ResourceNotFound,
         ),
         (
             "an identifier one character past that bound",
             cluster_arn(&past_the_bound),
             past_the_bound.clone(),
-            Class::ClusterNotFound,
+            Class::ResourceNotFound,
         ),
         (
             "the stored cluster's ARN in another region",
             foreign_cluster_arn("aws", "eu-west-1", ACCOUNT, STORED_CLUSTER),
             STORED_CLUSTER.to_string(),
-            Class::ClusterNotFound,
+            Class::ResourceNotFound,
         ),
         (
             "the stored cluster's ARN in another account",
             foreign_cluster_arn("aws", REGION, "210987654321", STORED_CLUSTER),
             STORED_CLUSTER.to_string(),
-            Class::ClusterNotFound,
+            Class::ResourceNotFound,
         ),
         (
             "a cluster ARN in the China partition",
             foreign_cluster_arn("aws-cn", "cn-north-1", ACCOUNT, "emu-maint-cluster-cn"),
             "emu-maint-cluster-cn".to_string(),
-            Class::ClusterNotFound,
+            Class::ResourceNotFound,
         ),
         (
             "a cluster ARN in a GovCloud partition",
@@ -154,25 +153,25 @@ async fn a_maintained_resource_arn_that_names_nothing_is_reported_by_what_it_add
                 "emu-maint-cluster-gov",
             ),
             "emu-maint-cluster-gov".to_string(),
-            Class::ClusterNotFound,
+            Class::ResourceNotFound,
         ),
         (
             "the stored DB instance's identifier under the cluster resource type",
             cluster_arn(STORED_INSTANCE),
             STORED_INSTANCE.to_string(),
-            Class::ClusterNotFound,
+            Class::ResourceNotFound,
         ),
         (
             "a DB instance ARN for an instance that was never created",
             format!("arn:aws:rds:{REGION}:{ACCOUNT}:db:emu-maint-cluster-absent-db"),
             "emu-maint-cluster-absent-db".to_string(),
-            Class::ParameterValue,
+            Class::ResourceNotFound,
         ),
         (
             "the stored cluster's identifier under the DB instance resource type",
             format!("arn:aws:rds:{REGION}:{ACCOUNT}:db:{STORED_CLUSTER}"),
             STORED_CLUSTER.to_string(),
-            Class::ParameterValue,
+            Class::ResourceNotFound,
         ),
     ];
 

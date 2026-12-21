@@ -194,10 +194,12 @@ const SECURE_TRANSPORT_KEY: &str = "aws:SecureTransport";
 /// A fact of the CONNECTION rather than of anything the request's parameters say, so this
 /// gate answers it for every call a CLIENT makes ([`connection_context`]) — which is what makes a
 /// clause confining a grant to a set of addresses decided rather than left undecided. A call
-/// another service of this emulator makes as its own service principal is made over no such
-/// connection, and AWS answers no address for a request a service makes on your behalf, so for
-/// such a call the key carries no value at all ([`made_by_a_service`]) and a clause over it is
-/// decided from that absence.
+/// another service of this emulator makes is made over no such connection, and AWS answers no
+/// address for a request a service makes on your behalf, so for such a call the key carries no
+/// value at all and a clause over it is decided from that absence: the call arrived through the
+/// in-process callback rather than on a connection ([`connection_context`]), and the credential
+/// it presents says a service principal made it ([`made_by_a_service`]) — two readings of one
+/// fact, which agree.
 const SOURCE_IP_KEY: &str = "aws:SourceIp";
 
 /// The header a proxy in front of this emulator states the address it forwarded a request
@@ -1053,9 +1055,24 @@ fn condition_context(
 /// and otherwise [`LOOPBACK_SOURCE_IP`], the host every connection to this emulator is made
 /// from. So a statement gated on a network either admits or refuses a real signed call,
 /// rather than leaving the clause undecided.
+///
+/// The call another service of this emulator makes INTO this one arrived on no such connection
+/// at all ([`crate::service::region_admission::is_in_process_call`], the crate's one reading of
+/// where a request came from): it is made from inside this process, for a resource of that
+/// service, rather than dialled from an address. So it carries NO value for the key — a fact
+/// about that call rather than one this gate cannot answer, which is why the key is published
+/// either way ([`PUBLISHED_CONDITION_KEYS`]): a clause over it is then decided from the absence,
+/// so the network perimeter a queue writes for its DIRECT callers — a `Deny` of the addresses
+/// they may not send from — is about no such hand-over, exactly as the clause confining them to
+/// a VPC path is ([`SOURCE_VPC_ENDPOINT_KEY`]). The gate reaches the same answer for a call the
+/// credential it presents records as a service principal's ([`made_by_a_service`]); the two are
+/// readings of one fact, so neither is the only thing holding it.
 fn connection_context(
     ctx: &::smithy_server_runtime::OperationContext<'_>,
 ) -> Vec<(String, String)> {
+    if crate::service::region_admission::is_in_process_call(ctx) {
+        return Vec::new();
+    }
     let source_ip = ctx
         .parts()
         .headers

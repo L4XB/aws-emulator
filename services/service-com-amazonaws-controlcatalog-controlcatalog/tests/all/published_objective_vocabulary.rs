@@ -68,7 +68,7 @@ struct PublishedSet {
 /// The published common-control sets this suite drives the rule over.
 const PUBLISHED_SETS: &[PublishedSet] = &[
     // The authentication objective: eleven published identifiers, of which this crate can
-    // name five — the published set is the whole membership the page may carry, and the
+    // name seven — the published set is the whole membership the page may carry, and the
     // named records are the ones whose published text is known.
     PublishedSet {
         objective_identifier: "ed77in07qyp1nr2ccgkcrz7km",
@@ -128,12 +128,37 @@ const PUBLISHED_SETS: &[PublishedSet] = &[
             PublishedRecord {
                 identifier: "8yxptsa95v8m5ix1zmnadd4q2",
                 name: "Administrative account password management",
-                description: None,
+                description: Some(
+                    "Implement processes to manage, store, and rotate passwords and secrets \
+                     for privileged accounts, like breakglass or root, to enforce user \
+                     attribution. Automate password rotation where possible per defined \
+                     policies to prevent sharing between users.",
+                ),
+            },
+            PublishedRecord {
+                identifier: "7rwdt7vcuamw163zh2nawowhx",
+                name: "Privileged account permissions and management",
+                description: Some(
+                    "Manage and control privileged access and permissions to systems, \
+                     applications, and data to authorized personnel, based on their job \
+                     functions and responsibilities. Maintain an updated list of all \
+                     privileged users and accounts.",
+                ),
+            },
+            PublishedRecord {
+                identifier: "7qgw19gs6o1qgzro6vxbz6x47",
+                name: "Secrets expiration and rotation policies",
+                description: Some(
+                    "Define and technically enforce password and secret expiration, reuse, \
+                     and first-time use policies. Require users to change their passwords \
+                     within a specifically defined timeframe or immediately after first-time \
+                     use, and disallows reuse of a specified number of previous passwords.",
+                ),
             },
         ],
     },
     // The identity-governance objective of the same domain: five published identifiers, of
-    // which this crate can name two.
+    // which this crate can name three.
     PublishedSet {
         objective_identifier: "9ucn0zcov6v75qgybs43bqlb8",
         objective_name: "Identity governance and administration (IGA)",
@@ -148,17 +173,37 @@ const PUBLISHED_SETS: &[PublishedSet] = &[
             PublishedRecord {
                 identifier: "7cxtmfjcqbt9mnab6rtvbk6cw",
                 name: "User and system access reviews, audits, and inactive accounts",
-                description: None,
+                description: Some(
+                    "Perform periodic reviews and verification of user, system, and \
+                     application accounts, and their access entitlements to ensure access \
+                     remains appropriate for the function being performed. Address any \
+                     inappropriate access or inactive accounts that have exceeded the \
+                     defined threshold.",
+                ),
             },
             PublishedRecord {
                 identifier: "eu2s4xn412uoa702trgzc1r4w",
                 name: "Role mining and entitlement analysis",
-                description: None,
+                description: Some(
+                    "Identify, document and periodically affirm roles and entitlements \
+                     within an organization. This information will be used to support \
+                     role-based access control (RBAC) policies.",
+                ),
+            },
+            PublishedRecord {
+                identifier: "3ewm1v3v8alvsjq59enbaubpd",
+                name: "Access request and approval workflows",
+                description: Some(
+                    "Require and enable mechanisms that allow users to request access to \
+                     resources or information to ensure that access requests are properly \
+                     logged, reviewed, and approved.",
+                ),
             },
         ],
     },
     // The incident-response-planning objective of the incident management domain: two
-    // published identifiers, the record under each of them named by the recorded page.
+    // published identifiers, the record under each of them named and quoted by the recorded
+    // page.
     PublishedSet {
         objective_identifier: "asbzma1bnognuxjbc67dbbbxb",
         objective_name: "Incident response planning",
@@ -167,17 +212,28 @@ const PUBLISHED_SETS: &[PublishedSet] = &[
             PublishedRecord {
                 identifier: "e2xifa36cto8h9fqplre8f531",
                 name: "Incident response plans",
-                description: None,
+                description: Some(
+                    "Develop, document, and maintain plans for responding to security \
+                     incidents. This includes mechanisms to support and/or facilitate prompt \
+                     forensic investigations in the event of a suspected or confirmed \
+                     security incident. Define roles and responsibilities and train incident \
+                     response personnel. Test and update incident response plans \
+                     periodically.",
+                ),
             },
             PublishedRecord {
                 identifier: "e5fr27p85axx3uaywzsi3bpcx",
                 name: "Incident response team",
-                description: None,
+                description: Some(
+                    "Identify and assemble a team to respond to security incidents (Security \
+                     Incident Response Team SIRT) that is available to respond to security \
+                     alerts at all times.",
+                ),
             },
         ],
     },
     // The containment objective of the incident management domain: two published
-    // identifiers, the record under each of them named by the recorded page.
+    // identifiers, the record under each of them named and quoted by the recorded page.
     PublishedSet {
         objective_identifier: "q5m8ag0ewo2q1gj2egt0oiw6",
         objective_name: "Incident containment and mitigation",
@@ -186,12 +242,61 @@ const PUBLISHED_SETS: &[PublishedSet] = &[
             PublishedRecord {
                 identifier: "511q9ualrmwboau2nkgfa6i84",
                 name: "Incident containment and response",
-                description: None,
+                description: Some(
+                    "Define, document, and implement processes for responding to, and \
+                     containing / limiting the impact of, security incidents such as \
+                     automated responses, isolating affected systems, blocking network \
+                     traffic, or disabling user accounts.",
+                ),
             },
             PublishedRecord {
                 identifier: "ep7zosvj6gg2vuascya563pts",
                 name: "Root cause mitigation",
-                description: None,
+                description: Some(
+                    "Define, document, and implement processes for determining and \
+                     mitigating root causes of security incidents.",
+                ),
+            },
+        ],
+    },
+    // The investigation objective of the incident management domain: four published
+    // identifiers, of which the recorded page names three.
+    PublishedSet {
+        objective_identifier: "h9ksc6g04mhzx2ewthrtktco",
+        objective_name: "Incident investigation and response",
+        published_identifiers: &[
+            "4wx2pl6xtkg0ughh18kg8tbyi",
+            "8gmrhp0xmc5azuccgm97ghztz",
+            "62rkueuxm8sp2x7q91ipkft6a",
+            "2bszf09njsuc63yca8q0adybi",
+        ],
+        named_records: &[
+            PublishedRecord {
+                identifier: "4wx2pl6xtkg0ughh18kg8tbyi",
+                name: "Evidence analysis",
+                description: Some(
+                    "Define, document, and implement techniques for analysis of systems, \
+                     devices, and evidence collected during incident response activities to \
+                     identify cause and scope of any security incident. This includes \
+                     forensic analysis where applicable.",
+                ),
+            },
+            PublishedRecord {
+                identifier: "8gmrhp0xmc5azuccgm97ghztz",
+                name: "Incident remediation measures",
+                description: Some(
+                    "Develop, document, and implement measures to remediate security \
+                     incidents and prevent similar incidents from reoccurring.",
+                ),
+            },
+            PublishedRecord {
+                identifier: "62rkueuxm8sp2x7q91ipkft6a",
+                name: "Evidence preservation procedures and chain of custody",
+                description: Some(
+                    "Develop, document, and implement procedures for identifying and \
+                     preserving digital and physical evidence, and maintaining chain of \
+                     custody during a security incident response activity.",
+                ),
             },
         ],
     },

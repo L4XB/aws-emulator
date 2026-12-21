@@ -221,14 +221,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // refusal is the one every describe of this service words, with the name taken
             // from the request — and an entry naming NO filter is reported by the name EC2
             // has for an absent one.
-            let name = filter
-                .name
-                .clone()
-                .unwrap_or_else(|| crate::state::UNNAMED_FILTER.to_string());
+            let name = crate::state::named_filter(filter.name.as_deref()).to_string();
             if name != INSTANCE_ID_FILTER {
-                return Err(Scaffolded::invalid_parameter_value(format!(
-                    "The filter '{name}' is invalid"
-                )));
+                return Err(crate::state::invalid_filter_value(name.as_str()));
             }
             let values = filter.values.clone().unwrap_or_default();
             if values.len() > MAX_FILTER_VALUES {

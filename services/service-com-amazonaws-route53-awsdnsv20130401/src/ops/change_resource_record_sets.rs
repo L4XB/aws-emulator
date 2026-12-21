@@ -107,6 +107,7 @@
 use super::types::*;
 
 use crate::state::geo_location::{self, Location};
+use crate::state::request_authorization;
 use crate::state::vpc_association_authority::caller_arn;
 use crate::state::zone_tree::RECORD_TYPE_NS;
 use crate::state::{
@@ -1780,6 +1781,34 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )]),
             )
             .into());
+        }
+
+        // WHETHER THE CALLER MAY CHANGE THESE RECORD SETS AT ALL, before any other rule of
+        // the request is applied and before this service's store is locked: authorization is
+        // decided at the IAM layer ahead of the service looking at the request, from the
+        // caller's policies and the condition keys the batch materialises — the normalized
+        // record names it names, the types it names and the actions it asks for
+        // ([`request_authorization`]). The whole batch is judged at once, so a batch carrying
+        // one entry the grant does not cover applies none of them. It comes after the batch
+        // LENGTH bound alone, because reading the batch's condition keys is itself O(batch).
+        let mut scope = request_authorization::RecordSetScope::new();
+        for change in &input.change_batch.changes {
+            scope.action(&change.action);
+            scope.record(
+                &change.resource_record_set.name,
+                &change.resource_record_set.r#type,
+            );
+        }
+        if let Err(denied) = request_authorization::authorize(
+            &*self.engine,
+            ctx,
+            <Self as smithy_server_runtime::Operation>::NAME,
+            &input.hosted_zone_id,
+            &scope,
+        ) {
+            return Err(crate::scaffolded::Scaffolded::access_denied(
+                denied.message(),
+            ));
         }
 
         let zone_id = normalize_zone_id(&input.hosted_zone_id).to_string();

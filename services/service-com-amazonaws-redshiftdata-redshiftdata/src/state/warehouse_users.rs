@@ -61,13 +61,40 @@ impl ComAmazonawsRedshiftdataRedshiftdataState {
         name: &str,
         superuser: bool,
     ) -> Vec<DatabaseHandle> {
-        if name.is_empty() {
+        if !self.record_warehouse_user(target, name, superuser) {
             return Vec::new();
+        }
+        self.warehouse_handles(target)
+            .into_iter()
+            .map(|(_database, handle)| handle)
+            .collect()
+    }
+
+    /// Record the user, and nothing else, answering whether the warehouse holds
+    /// it now: what
+    /// [`ComAmazonawsRedshiftdataRedshiftdataState::hold_warehouse_user`] does
+    /// before it answers with the databases to tell.
+    ///
+    /// Called on its own by a statement of the USER family, which is carried out
+    /// where the warehouse's records live and so already holds this store's
+    /// lock: the database that statement RAN on has recorded the account in its
+    /// own catalogue of principals already, and a database of the warehouse this
+    /// emulator opens from here on is given it as it opens
+    /// ([`seed_users`]). Nothing is locked here, because a database may never be
+    /// locked with this store's lock held.
+    pub(crate) fn record_warehouse_user(
+        &mut self,
+        target: &ConnectionTarget,
+        name: &str,
+        superuser: bool,
+    ) -> bool {
+        if name.is_empty() {
+            return false;
         }
         if self.held_users_count() >= MAX_WAREHOUSE_USERS
             && !self.holds_warehouse_user(target, name)
         {
-            return Vec::new();
+            return false;
         }
         let held = self.warehouse_users.entry(target.key()).or_default();
         if !held.iter().any(|user| user.name.eq_ignore_ascii_case(name)) {
@@ -76,10 +103,49 @@ impl ComAmazonawsRedshiftdataRedshiftdataState {
                 superuser,
             });
         }
-        self.warehouse_handles(target)
-            .into_iter()
-            .map(|(_database, handle)| handle)
-            .collect()
+        true
+    }
+
+    /// Change the user `name` the warehouse `target` holds as an `ALTER USER`
+    /// changed it: its superuser flag, its name, or both.
+    ///
+    /// A warehouse holding no user of that name records nothing: the statement
+    /// was carried out against the database's own catalogue, which is what
+    /// refuses one naming an account it does not hold.
+    pub(crate) fn alter_warehouse_user(
+        &mut self,
+        target: &ConnectionTarget,
+        name: &str,
+        superuser: Option<bool>,
+        renamed: Option<&str>,
+    ) {
+        let Some(held) = self.warehouse_users.get_mut(&target.key()) else {
+            return;
+        };
+        let Some(user) = held
+            .iter_mut()
+            .find(|user| user.name.eq_ignore_ascii_case(name))
+        else {
+            return;
+        };
+        if let Some(superuser) = superuser {
+            user.superuser = superuser;
+        }
+        if let Some(renamed) = renamed {
+            user.name = renamed.to_string();
+        }
+    }
+
+    /// Forget the user `name` of the warehouse `target`, which a `DROP USER`
+    /// dropped.
+    pub(crate) fn forget_warehouse_user(&mut self, target: &ConnectionTarget, name: &str) {
+        let Some(held) = self.warehouse_users.get_mut(&target.key()) else {
+            return;
+        };
+        held.retain(|user| !user.name.eq_ignore_ascii_case(name));
+        if held.is_empty() {
+            self.warehouse_users.remove(&target.key());
+        }
     }
 
     /// The database users the warehouse `target` holds, in the order they were

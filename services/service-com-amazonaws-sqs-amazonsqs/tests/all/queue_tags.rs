@@ -310,8 +310,8 @@ async fn a_queue_url_no_queue_answers_to_is_refused_as_queue_does_not_exist() {
             format!("https://{HOST}/{}/never-created", account()),
         ),
         (
-            "another account's queue of the same name",
-            format!("https://{HOST}/210987654321/existing"),
+            "this account's url of the live queue's name with a further path segment",
+            format!("https://{HOST}/{}/existing/inbound", account()),
         ),
         (
             "the account and a name no queue carries, with no endpoint before them",

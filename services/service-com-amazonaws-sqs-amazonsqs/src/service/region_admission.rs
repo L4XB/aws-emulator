@@ -61,8 +61,10 @@ pub(super) fn refusal<Eng: Send + Sync + 'static>(
 ///
 /// Shared with the endpoint's other front-door refusal
 /// ([`super::credential_admission`]), which holds a CLIENT's request to its own rule for the
-/// same reason.
-pub(super) fn is_in_process_call(ctx: &OperationContext<'_>) -> bool {
+/// same reason, and with the authorization gate, which answers the condition keys a request's own
+/// NETWORK PATH fills from it ([`crate::state::authorization`]): the crate's ONE reading of where
+/// a request came from, so the two cannot answer differently.
+pub(crate) fn is_in_process_call(ctx: &OperationContext<'_>) -> bool {
     ctx.parts()
         .extensions
         .get::<::smithy_server_runtime::CallbackRecursionDepth>()

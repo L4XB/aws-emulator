@@ -340,8 +340,8 @@ async fn the_region_setting_is_what_every_principal_agrees_on() {
         (
             "the root user and a user off for the same type",
             vec![
-                (root(), "prefix-list", false),
-                (iam_arn("user/frank"), "prefix-list", false),
+                (root(), "route-table", false),
+                (iam_arn("user/frank"), "route-table", false),
             ],
         ),
         (

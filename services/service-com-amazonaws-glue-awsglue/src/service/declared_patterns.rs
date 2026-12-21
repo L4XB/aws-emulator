@@ -658,13 +658,16 @@ fn refusal_of(
     // elements broke is stated at the list member quoting the whole list, and only this side
     // of the walk can read it back.
     let submitted_lists = (judged.lists)(protocol, req);
-    let quoted_collection = |collection: &str| submitted_lists.get(collection).cloned();
+    let positions = |member: &str| super::carried_positions(member, &submitted_lists, &echoed);
+    let stated_lists = super::stated_collections(judged.operation, &submitted_lists, &positions);
+    let quoted_collection = |collection: &str| stated_lists.get(collection).cloned();
     let response = super::stated_response(
         judged.operation,
         judged.input_schema,
         protocol,
         &echoed,
         &quoted_collection,
+        &positions,
     )?;
     Some((judged.operation, response))
 }

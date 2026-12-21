@@ -2262,20 +2262,72 @@ const SOURCE_ARN_KEY: &str = "aws:SourceArn";
 /// it by.
 const SOURCE_ACCOUNT_KEY: &str = "aws:SourceAccount";
 
+/// The condition key saying that the call is made BY an Amazon Web Services service itself:
+/// "`aws:PrincipalIsAWSService` — indicates whether the call to your resource is being made
+/// directly by an Amazon Web Services service principal" (AWS General Reference, *Global
+/// condition context keys*), beside "`aws:PrincipalServiceName` — the service principal name"
+/// of that service.
+///
+/// A publication is exactly such a call — Amazon S3 performs it as its own service principal,
+/// acting for the publishing bucket — so this decision answers both, the second with the
+/// principal it publishes under ([`S3_SERVICE_PRINCIPAL`]). That is what makes the exception a
+/// resource policy writes for service calls decided rather than left undecided.
+const PRINCIPAL_IS_AWS_SERVICE_KEY: &str = "aws:PrincipalIsAWSService";
+/// See [`PRINCIPAL_IS_AWS_SERVICE_KEY`].
+const PRINCIPAL_SERVICE_NAME_KEY: &str = "aws:PrincipalServiceName";
+
+/// The value [`PRINCIPAL_IS_AWS_SERVICE_KEY`] carries for a publication, as IAM's boolean
+/// literals spell it.
+const PRINCIPAL_IS_AWS_SERVICE_VALUE: &str = "true";
+
+/// The condition keys naming the NETWORK PATH a request reached the destination's own service
+/// over: the address it was made from ([`super::source_address::SOURCE_IP_KEY`]) and the
+/// private path a request through a VPC endpoint took — "`aws:SourceVpce` — the endpoint
+/// identifier", "`aws:SourceVpc` — the VPC the request came through", "`aws:VpcSourceIp` — the
+/// IP address from which a request is made, present only when the request is made through a
+/// VPC endpoint" (AWS General Reference, *Global condition context keys*).
+///
+/// A publication travels NONE of them: it is a call Amazon S3 makes from inside the service,
+/// over no client connection and through no customer network at all, so the request carries no
+/// value for any of these keys. That is a fact the publication knows about itself rather than a
+/// key this emulator cannot answer, which is why each is declared as a key it models and left
+/// without a value ([`publication_context`]): a clause over one is then DECIDED from that
+/// absence — a plain comparison matches nothing, while a negated spelling, an `IfExists` one
+/// and a `Null` asking for absence hold — instead of leaving its statement undecided. So a
+/// destination whose policy confines its direct callers to a set of addresses, beside the grant
+/// the publication needs, still takes this bucket's notifications.
+const SOURCE_VPC_KEY: &str = "aws:SourceVpc";
+/// See [`SOURCE_VPC_KEY`].
+const SOURCE_VPC_ENDPOINT_KEY: &str = "aws:SourceVpce";
+/// See [`SOURCE_VPC_KEY`].
+const VPC_SOURCE_IP_KEY: &str = "aws:VpcSourceIp";
+
 /// The condition keys the publication ANSWERS FOR, and so the keys this decision declares as
 /// ones it models: the bucket the notification is published for, the account that owns that
-/// bucket, and the transport the publication is made over.
+/// bucket, the transport the publication is made over, WHAT KIND of principal makes it
+/// ([`PRINCIPAL_IS_AWS_SERVICE_KEY`], and the two keys that say no service carried a caller's
+/// identity into it), and the network path it did not travel ([`SOURCE_VPC_KEY`]).
 ///
 /// One list beside the one context that fills it ([`publication_context`]), so a key the
-/// publication supplies a value for is a key a clause over it can be decided by.
+/// publication supplies a value for — and a key it answers by carrying no value — is a key a
+/// clause over it can be decided by.
 const PUBLICATION_CONDITION_KEYS: &[&str] = &[
     SOURCE_ARN_KEY,
     SOURCE_ACCOUNT_KEY,
     super::refusals::SECURE_TRANSPORT_KEY,
+    PRINCIPAL_IS_AWS_SERVICE_KEY,
+    PRINCIPAL_SERVICE_NAME_KEY,
+    super::source_address::VIA_AWS_SERVICE_KEY,
+    super::source_address::CALLED_VIA_KEY,
+    super::source_address::SOURCE_IP_KEY,
+    SOURCE_VPC_KEY,
+    SOURCE_VPC_ENDPOINT_KEY,
+    VPC_SOURCE_IP_KEY,
 ];
 
 /// The condition context the publication carries: a value for each of
-/// [`PUBLICATION_CONDITION_KEYS`].
+/// [`PUBLICATION_CONDITION_KEYS`] the publication HAS one for, and none at all for the keys it
+/// answers by carrying none.
 ///
 /// `aws:SourceAccount` is the account that OWNS the publishing bucket, which here is the one
 /// account this emulator serves ([`::engine::emulator_account_id`]) — the same account every
@@ -2286,6 +2338,17 @@ const PUBLICATION_CONDITION_KEYS: &[&str] = &[
 /// *Global condition context keys*), which this publication knows about itself: it is made
 /// over the same encrypted transport every endpoint of this emulator serves, exactly as the
 /// gate over a request S3 SERVES answers that key ([`super::refusals::SECURE_TRANSPORT_KEY`]).
+///
+/// What KIND of principal makes it is a fact of the publication too: Amazon S3 performs it as
+/// its OWN service principal ([`PRINCIPAL_IS_AWS_SERVICE_KEY`]) rather than carrying a caller's
+/// identity into a second call, which is what `aws:ViaAWSService` answers `false` and
+/// `aws:CalledVia` answers nothing for — "this key is not present when the principal makes the
+/// request directly" ([`super::source_address::CALLED_VIA_KEY`]).
+///
+/// The keys a request's own NETWORK PATH answers are therefore filled by nothing at all
+/// ([`SOURCE_VPC_KEY`]): the publication reaches the destination's service over no client
+/// connection, so it carries no address and no VPC path — the ABSENCE is the answer, and the
+/// keys are published so that absence decides a clause rather than leaving it undecided.
 fn publication_context(bucket: &str) -> Vec<(String, String)> {
     vec![
         (SOURCE_ARN_KEY.to_string(), bucket_arn(bucket)),
@@ -2296,6 +2359,18 @@ fn publication_context(bucket: &str) -> Vec<(String, String)> {
         (
             super::refusals::SECURE_TRANSPORT_KEY.to_string(),
             super::refusals::SECURE_TRANSPORT_VALUE.to_string(),
+        ),
+        (
+            PRINCIPAL_IS_AWS_SERVICE_KEY.to_string(),
+            PRINCIPAL_IS_AWS_SERVICE_VALUE.to_string(),
+        ),
+        (
+            PRINCIPAL_SERVICE_NAME_KEY.to_string(),
+            S3_SERVICE_PRINCIPAL.to_string(),
+        ),
+        (
+            super::source_address::VIA_AWS_SERVICE_KEY.to_string(),
+            super::source_address::VIA_AWS_SERVICE_VALUE.to_string(),
         ),
     ]
 }
@@ -2318,8 +2393,12 @@ fn publication_context(bucket: &str) -> Vec<(String, String)> {
 /// evaluator's fail-closed reading). The guardrail AWS publishes for a resource that requires
 /// encrypted transport — a `Deny` of every principal whose request did not arrive over SSL —
 /// is such a statement, and it is about no publication this emulator makes, so a destination
-/// carrying it beside the grant is published to rather than refused. A clause over a key the
-/// publication answers nothing for keeps the fail-closed reading.
+/// carrying it beside the grant is published to rather than refused. The same holds for the
+/// network guardrail beside it, a `Deny` confining the destination's DIRECT callers to a set of
+/// addresses: the publication travels no such path and answers those keys by carrying no value
+/// ([`SOURCE_VPC_KEY`]), so a plain comparison over one of them does not hold while a negated
+/// spelling and a `Null` asking for absence do. A clause over a key the publication answers
+/// nothing for at all keeps the fail-closed reading.
 fn destination_granted(document: &str, action: &str, resource: &str, bucket: &str) -> bool {
     let principals = [S3_SERVICE_PRINCIPAL.to_string()];
     let context = publication_context(bucket);
@@ -2864,5 +2943,191 @@ mod tests {
             "case \"the EventBridge detail\": expected an unquoted etag, got {:?}",
             detail["object"]["etag"]
         );
+    }
+
+    /// The queue the documents below are written on, and the bucket whose notifications the
+    /// publication is made for.
+    const DESTINATION: &str = "arn:aws:sqs:us-east-1:000000000000:object-events";
+    const PUBLISHING_BUCKET: &str = "notification-source-bucket";
+
+    /// An address range of the block RFC 5737 reserves for documentation, which is the value a
+    /// clause confining a destination's direct callers states here.
+    const DOCUMENTATION_BLOCK: &str = "203.0.113.0/24";
+
+    /// One destination policy: the grant the publication needs — `sqs:SendMessage` for the
+    /// Amazon S3 service principal, narrowed to the publishing bucket and the account that owns
+    /// it, the way a published grant narrows it — carrying `grant_condition` INSTEAD where a row
+    /// writes one, beside a `Deny` of the same call under `deny_condition` where a row writes
+    /// one.
+    fn destination_policy(
+        grant_condition: Option<::serde_json::Value>,
+        deny_condition: Option<::serde_json::Value>,
+    ) -> String {
+        let mut statements = vec![::serde_json::json!({
+            "Sid": "AllowS3Publish",
+            "Effect": "Allow",
+            "Principal": { "Service": S3_SERVICE_PRINCIPAL },
+            "Action": SEND_MESSAGE_ACTION,
+            "Resource": DESTINATION,
+            "Condition": grant_condition.unwrap_or_else(|| ::serde_json::json!({
+                "ArnEquals": { SOURCE_ARN_KEY: bucket_arn(PUBLISHING_BUCKET) },
+                "StringEquals": { SOURCE_ACCOUNT_KEY: ::engine::emulator_account_id() },
+            })),
+        })];
+        if let Some(condition) = deny_condition {
+            statements.push(::serde_json::json!({
+                "Sid": "DenyUnderTheClause",
+                "Effect": "Deny",
+                "Principal": { "AWS": "*" },
+                "Action": SEND_MESSAGE_ACTION,
+                "Resource": DESTINATION,
+                "Condition": condition,
+            }));
+        }
+        ::serde_json::json!({ "Version": "2012-10-17", "Statement": statements }).to_string()
+    }
+
+    /// RULE: a destination's resource policy is decided for the request THE PUBLICATION ITSELF
+    /// makes — Amazon S3's own service principal, acting for the publishing bucket, reaching the
+    /// destination's service over no client connection — so a statement conditioned on a key
+    /// that request answers is decided from the value it carries or from the ABSENCE of one,
+    /// and only a clause over a key the publication answers nothing for leaves its statement
+    /// undecided (which still refuses).
+    ///
+    /// The rows differ along what the rule generalises over: which key the clause names (the
+    /// requester's address, the VPC path, what kind of principal calls, the transport, and one
+    /// key the publication answers nothing for), which operator states it (`IpAddress`,
+    /// `NotIpAddress`, the `IfExists` spelling, `Null`, `Bool`, `StringEquals`), which effect
+    /// the statement carries, and whether the value stated is the one the publication carries.
+    /// Each key is named as the AWS General Reference, *Global condition context keys*, spells
+    /// it.
+    #[test]
+    fn a_destination_policy_is_decided_for_the_request_the_publication_makes() {
+        let address = ::serde_json::json!({ "aws:SourceIp": DOCUMENTATION_BLOCK });
+        // (case, the grant's own condition, the deny's condition, whether the publication is
+        //  permitted)
+        let rows: Vec<(&str, Option<::serde_json::Value>, Option<::serde_json::Value>, bool)> = vec![
+            ("the grant alone", None, None, true),
+            (
+                "a deny of the addresses the destination's direct callers may not use",
+                None,
+                Some(::serde_json::json!({ "IpAddress": address })),
+                true,
+            ),
+            (
+                "a deny of every caller outside one address range",
+                None,
+                Some(::serde_json::json!({ "NotIpAddress": address })),
+                false,
+            ),
+            (
+                "a deny of an address under the IfExists spelling",
+                None,
+                Some(::serde_json::json!({ "IpAddressIfExists": address })),
+                false,
+            ),
+            (
+                "a deny of every caller carrying no address at all",
+                None,
+                Some(::serde_json::json!({ "Null": { "aws:SourceIp": "true" } })),
+                false,
+            ),
+            (
+                "a deny of the VPC a request came through",
+                None,
+                Some(::serde_json::json!({
+                    "StringEquals": { SOURCE_VPC_KEY: "vpc-0dcba9876543210ff" }
+                })),
+                true,
+            ),
+            (
+                "a deny of every caller that reached no VPC endpoint",
+                None,
+                Some(::serde_json::json!({ "Null": { SOURCE_VPC_ENDPOINT_KEY: "true" } })),
+                false,
+            ),
+            (
+                "a deny of the private address inside a VPC",
+                None,
+                Some(::serde_json::json!({ "IpAddress": { VPC_SOURCE_IP_KEY: DOCUMENTATION_BLOCK } })),
+                true,
+            ),
+            (
+                "a deny of every call an Amazon Web Services service principal makes",
+                None,
+                Some(::serde_json::json!({
+                    "Bool": { PRINCIPAL_IS_AWS_SERVICE_KEY: "true" }
+                })),
+                false,
+            ),
+            (
+                "a deny of every caller that is no service principal",
+                None,
+                Some(::serde_json::json!({
+                    "Bool": { PRINCIPAL_IS_AWS_SERVICE_KEY: "false" }
+                })),
+                true,
+            ),
+            (
+                "a deny naming another service as the calling principal",
+                None,
+                Some(::serde_json::json!({
+                    "StringEquals": { PRINCIPAL_SERVICE_NAME_KEY: "sns.amazonaws.com" }
+                })),
+                true,
+            ),
+            (
+                "a deny of a request another service carried a caller's identity into",
+                None,
+                Some(::serde_json::json!({
+                    "Bool": { super::super::source_address::VIA_AWS_SERVICE_KEY: "true" }
+                })),
+                true,
+            ),
+            (
+                "the transport guardrail AWS publishes",
+                None,
+                Some(::serde_json::json!({
+                    "Bool": { super::super::refusals::SECURE_TRANSPORT_KEY: "false" }
+                })),
+                true,
+            ),
+            (
+                "a deny over a key the publication answers nothing for",
+                None,
+                Some(::serde_json::json!({
+                    "StringEquals": { "aws:PrincipalOrgID": "o-a1b2c3d4e5" }
+                })),
+                false,
+            ),
+            (
+                "the grant itself conditioned on an address",
+                Some(::serde_json::json!({ "IpAddress": address })),
+                None,
+                false,
+            ),
+            (
+                "the grant itself conditioned on being made by a service principal",
+                Some(::serde_json::json!({
+                    "Bool": { PRINCIPAL_IS_AWS_SERVICE_KEY: "true" }
+                })),
+                None,
+                true,
+            ),
+        ];
+        for (case, grant_condition, deny_condition, permitted) in rows {
+            let document = destination_policy(grant_condition, deny_condition);
+            let granted = destination_granted(
+                &document,
+                SEND_MESSAGE_ACTION,
+                DESTINATION,
+                PUBLISHING_BUCKET,
+            );
+            assert_eq!(
+                granted, permitted,
+                "case {case:?}: expected the publication to be permitted={permitted}, got \
+                 {granted} for {document}"
+            );
+        }
     }
 }

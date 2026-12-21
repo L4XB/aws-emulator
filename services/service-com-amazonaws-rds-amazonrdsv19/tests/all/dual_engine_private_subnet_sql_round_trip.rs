@@ -6,6 +6,13 @@
 //! and its published `Endpoint` opened with that engine's own driver for a
 //! CREATE / upsert / SELECT round trip in that engine's OWN dialect — PostgreSQL's
 //! `ON CONFLICT … DO UPDATE` on the one, MySQL's `ON DUPLICATE KEY UPDATE` on the other.
+//!
+//! The instances are NOT publicly accessible, so each publishes the NAME its own VPC's DNS
+//! answers with the private address it holds there
+//! (`crate::served_private_instance_endpoint_names`) and the session below is opened the way a
+//! client INSIDE that VPC opens one: on the published pair, through the register of the planes
+//! this emulator serves in process (`service_common::dialable_data_planes`), which is the seam a
+//! handler running in that VPC dials through.
 
 use std::sync::Arc;
 
@@ -13,7 +20,8 @@ use service_com_amazonaws_rds_amazonrdsv19::EmulatedService;
 use smithy_server_runtime::{EmbeddedEmulator, MultiServiceRouter};
 
 use crate::db_instance_engine_endpoint::{
-    endpoint_of, mysql_login, postgres_login, Transport, MASTER_PASSWORD, MASTER_USER,
+    endpoint_of, mysql_login_on, postgres_login_on, Client, Transport, MASTER_PASSWORD,
+    MASTER_USER,
 };
 use crate::db_instances::{call_in, expect_ok, text, REGION};
 
@@ -36,6 +44,37 @@ struct Engine {
     /// The port the security group admits the caller on, as a client authorises it.
     port: i32,
     database: &'static str,
+}
+
+/// Open a connection to the pair `address:port` the control plane published, as a client INSIDE
+/// the instance's VPC opens one: through the register of the planes this emulator serves in
+/// process, which answers for the very address that control plane handed out.
+///
+/// A private DB instance publishes a NAME, and the only client that resolves it is one on the
+/// instance's own network; this register is where such a client's connection lands
+/// (`service_common::dialable_data_planes`).
+async fn dial_inside_the_vpc(
+    case: &str,
+    engine: &Arc<engine::InMemoryEngine>,
+    address: &str,
+    port: u16,
+) -> Client {
+    let planes = ::service_common::dialable_data_planes::DialablePlanes::of(&**engine)
+        .expect("the engine vends the records of the planes it has opened");
+    let dialed = planes.dialable(address, port).unwrap_or_else(|| {
+        panic!(
+            "case {case:?}: the published pair {address}:{port} must reach a plane this emulator \
+             serves"
+        )
+    });
+    assert_eq!(
+        dialed.served_by, "rds",
+        "case {case:?}: expected the pair to reach this service's own plane, got {dialed:?}"
+    );
+    let conn = dialed.plane.dial(None).await.unwrap_or_else(|error| {
+        panic!("case {case:?}: the plane must accept a connection: {error}")
+    });
+    Box::new(conn) as Client
 }
 
 #[tokio::test]
@@ -254,11 +293,11 @@ async fn both_engines_created_together_in_private_subnets_serve_their_own_round_
             tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         }
         let (address, port) = endpoint;
+        let conn = dial_inside_the_vpc(case, &engine, address, *port).await;
         let read = match row.wire {
             Wire::Postgres => {
-                let mut session = postgres_login(
-                    address,
-                    *port,
+                let mut session = postgres_login_on(
+                    conn,
                     Transport::Tls,
                     MASTER_USER,
                     MASTER_PASSWORD,
@@ -291,9 +330,8 @@ async fn both_engines_created_together_in_private_subnets_serve_their_own_round_
                     .unwrap_or_else(|refusal| panic!("case {case:?}: the read: {refusal:?}"))
             }
             Wire::MySql => {
-                let mut session = mysql_login(
-                    address,
-                    *port,
+                let mut session = mysql_login_on(
+                    conn,
                     Transport::Plaintext,
                     MASTER_USER,
                     MASTER_PASSWORD,

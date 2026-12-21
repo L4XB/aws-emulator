@@ -43,12 +43,15 @@ const SQSD: &str = "aws:elasticbeanstalk:sqsd";
 /// The worker tier, by the two members that name it ("For Standard-mode EC2-based
 /// backend application with Amazon SQS – `Worker`", "For Worker tier –
 /// `SQS/HTTP`").
-const WORKER_TIER: &[(&str, &str)] = &[("Tier.Name", "Worker"), ("Tier.Type", "SQS/HTTP")];
+///
+/// `pub(crate)`: the suite that drives the worker DAEMON launches its environments
+/// the same way, so neither suite keeps a second statement of what the tier is.
+pub(crate) const WORKER_TIER: &[(&str, &str)] = &[("Tier.Name", "Worker"), ("Tier.Type", "SQS/HTTP")];
 
 /// One awsJson call against the Amazon SQS service mounted beside Elastic
 /// Beanstalk, answered as it came back — a refusal included, which one row below
 /// asserts.
-async fn sqs_call(emulator: &Emulator, operation: &str, body: &Value) -> Answer {
+pub(crate) async fn sqs_call(emulator: &Emulator, operation: &str, body: &Value) -> Answer {
     let request = http::Request::builder()
         .method("POST")
         .uri("/")
@@ -68,7 +71,7 @@ async fn sqs_call(emulator: &Emulator, operation: &str, body: &Value) -> Answer 
 }
 
 /// The same call, asserting Amazon SQS answered it, with its document parsed.
-async fn sqs(emulator: &Emulator, operation: &str, body: &Value, case: &str) -> Value {
+pub(crate) async fn sqs(emulator: &Emulator, operation: &str, body: &Value, case: &str) -> Value {
     let answer = sqs_call(emulator, operation, body).await;
     assert_eq!(
         answer.status, 200,
@@ -123,7 +126,10 @@ async fn application(emulator: &Emulator) {
 /// tier, which is the platform the daemon's options belong to. Read from the
 /// service's own published catalogue, so this cannot name a platform the catalogue
 /// does not offer.
-fn worker_solution_stack(emulator: &Emulator) -> String {
+///
+/// `pub(crate)` for the daemon suite beside this one, which launches on the same
+/// platform.
+pub(crate) fn worker_solution_stack(emulator: &Emulator) -> String {
     let store = emulator.store();
     let stack = eb::state::SOLUTION_STACKS
         .iter()

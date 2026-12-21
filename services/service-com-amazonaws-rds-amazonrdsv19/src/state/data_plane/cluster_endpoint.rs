@@ -97,8 +97,8 @@ pub fn announce_cluster_endpoint_names<Eng: Send + Sync + 'static>(
     };
     endpoint.answer_at_announced_names(
         engine,
-        Some(announced(record.endpoint())),
-        Some(announced(record.reader_endpoint())),
+        vec![announced(record.endpoint())],
+        vec![announced(record.reader_endpoint())],
     );
 }
 

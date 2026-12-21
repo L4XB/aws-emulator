@@ -159,7 +159,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let state = crate::state::service_state(&*self.engine)
             .ok_or_else(|| crate::scaffolded::Scaffolded::validation(crate::state::NO_STATE))?;
 
-        let region = crate::state::request_region(ctx);
         let now = ::std::time::SystemTime::now();
         // Every decision is taken under ONE guard, which is released before anything is
         // recorded, so no record is emitted while the store is locked. The block answers
@@ -170,16 +169,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .notebook_instances
                 .get_mut(&input.notebook_instance_name)
             else {
-                // A call that ACTS on the instance names the resource it could not act on,
-                // in this family's `does not exist` sentence; the READER alone answers the
-                // bare sentinel token.
-                let arn = crate::state::resource_arn(
-                    &region,
-                    crate::state::NOTEBOOK_INSTANCE_ARN_KIND,
-                    &input.notebook_instance_name,
-                );
+                // The record lookup answered nothing, and this call — like the reader's and
+                // the update's — reports that as the bare sentinel token, carrying nothing
+                // of the request (`crate::state::NOTEBOOK_INSTANCE_RECORD_NOT_FOUND`). The
+                // calls that act on the running compute instance word it as the
+                // resource-and-sentence form instead.
                 return Err(crate::scaffolded::Scaffolded::validation(
-                    crate::state::notebook_instance_does_not_exist(&arn),
+                    crate::state::NOTEBOOK_INSTANCE_RECORD_NOT_FOUND,
                 ));
             };
 

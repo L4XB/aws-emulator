@@ -25,7 +25,9 @@
 
 use serde_json::{json, Value};
 
-use crate::pipe_lifecycle::{call, create, describe, minimal_body, router, Reply, PAST_SETTLE, REGION};
+use crate::pipe_lifecycle::{
+    call, create, describe, minimal_body, resting, router, Reply, PAST_SETTLE, REGION,
+};
 use crate::pipe_update::update;
 
 const ROLE: &str = "arn:aws:iam::000000000000:role/pipes-role";
@@ -318,22 +320,23 @@ async fn a_lifecycle_call_and_an_update_leave_every_container_reported() {
     }
 }
 
-/// RULE: a parameters object an `UpdatePipe` DOES carry REPLACES the stored one, and the
-/// read reports what the pipe is left configured with, with the batch size in force —
-/// the update path writes the same configuration a create does.
+/// RULE: a parameters object an `UpdatePipe` DOES carry REPLACES the stored one — except the
+/// `BatchSize` the pipe polls its source with, which stays in force until a request states
+/// another — and the read reports what the pipe is left configured with: the update path
+/// writes the same configuration a create does.
 #[tokio::test]
 async fn an_update_that_replaces_a_container_is_reported_with_the_batch_size_in_force() {
     // (the case, the SourceParameters the update carries, what the read must report)
     let cases = [
         (
-            // The update restates the batching window only, so the created batch size is
-            // gone with the object it belonged to and the read reports the one the pipe
-            // polls the queue with instead.
-            "update-drops-the-batch-size",
+            // The update restates the batching window only. The rest of the object it names
+            // is back at its default, but the batch size the pipe polls the queue with is
+            // the one the create put in force, so the read still reports that.
+            "update-omits-the-batch-size",
             json!({"SqsQueueParameters": {"MaximumBatchingWindowInSeconds": 5}}),
             json!({
                 "SqsQueueParameters": {
-                    "BatchSize": DEFAULT_BATCH_SIZE,
+                    "BatchSize": 3,
                     "MaximumBatchingWindowInSeconds": 5,
                 },
             }),
@@ -364,7 +367,7 @@ async fn an_update_that_replaces_a_container_is_reported_with_the_batch_size_in_
             created.status, 200,
             "case {case:?}: CreatePipe must succeed, got {created:?}"
         );
-        tokio::time::sleep(PAST_SETTLE).await;
+        resting(&router, &name).await;
 
         let updated = update(
             &router,
@@ -376,9 +379,7 @@ async fn an_update_that_replaces_a_container_is_reported_with_the_batch_size_in_
             updated.status, 200,
             "case {case:?}: UpdatePipe must succeed, got {updated:?}"
         );
-        tokio::time::sleep(PAST_SETTLE).await;
-
-        let described = describe(&router, &name).await;
+        let described = resting(&router, &name).await;
         assert_eq!(
             described.member("SourceParameters"),
             &expected,

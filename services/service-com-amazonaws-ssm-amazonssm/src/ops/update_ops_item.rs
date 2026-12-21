@@ -294,6 +294,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
             })
             .or_else(|| ops_items::operational_data_rejection(&operational_data))
+            // An OpsItem's deduplication data is the work item it stands for, written when
+            // the item was created: an edit may not write another value under the reserved
+            // dedup key and may not remove it
+            // (`crate::state::ops_items::dedup_update_rejection`).
+            .or_else(|| {
+                ops_items::dedup_update_rejection(
+                    &record.operational_data,
+                    &additions,
+                    input.operational_data_to_delete.as_deref().unwrap_or(&[]),
+                )
+            })
             // "The Amazon Resource Name (ARN) of an SNS topic where notifications are sent
             // when this OpsItem is edited or changed" (`Notifications`): an edit that points
             // the OpsItem at a value that is not written as the ARN of a topic points it at
@@ -328,7 +339,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             {
                 return Err(UpdateOpsItemErrorModeled::OpsItemAlreadyExistsException(
                     OpsItemAlreadyExistsException {
-                        message: Some("The OpsItem already exists.".to_string()),
+                        message: Some(ops_items::ops_item_already_exists_message(
+                            &other.ops_item_id,
+                        )),
                         ops_item_id: Some(other.ops_item_id.clone()),
                     },
                 )

@@ -180,7 +180,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             instance_type_supports_topology, invalid_pagination_token_for, page_from_cursor,
             request_region, require_service_state, CompiledFilter, MatchBudget, PageTokenRule,
             MAX_FILTERS, MAX_FILTER_MATCH_STEPS, MAX_FILTER_VALUES, MAX_FILTER_VALUE_BYTES,
-            UNNAMED_FILTER,
         };
 
         // An instance's topology is where it sits "within an Availability Zone or Local Zone",
@@ -238,11 +237,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let filters: &[Filter] = input.filters.as_deref().unwrap_or_default();
         let mut selectors: Vec<CompiledFilter> = Vec::with_capacity(filters.len());
         for filter in filters {
-            let name = filter.name.as_deref().unwrap_or(UNNAMED_FILTER);
+            let name = crate::state::named_filter(filter.name.as_deref());
             if !INSTANCE_TOPOLOGY_FILTERS.contains(&name) {
-                return Err(Scaffolded::invalid_parameter_value(format!(
-                    "The filter '{name}' is invalid"
-                )));
+                return Err(crate::state::invalid_filter_value(name));
             }
             let values = filter.values.as_deref().unwrap_or_default();
             if values.len() > MAX_FILTER_VALUES {

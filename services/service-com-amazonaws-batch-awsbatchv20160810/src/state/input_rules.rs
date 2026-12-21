@@ -80,6 +80,32 @@ pub fn is_supported_identifier(identifier: &str, name: &str) -> bool {
     identifier.starts_with(ARN_PREFIX) || is_valid_resource_name(name, MAX_IDENTIFIER_NAME_LEN)
 }
 
+/// How AWS Batch states that an entry of a bulk job call's `jobs` list carries no identifier
+/// at all: the POSITION of that entry in the list the request sent, zero-based.
+///
+/// Recorded for `CancelJobs` carrying a blank entry — the whole call is refused with the
+/// modelled `ClientException` (HTTP 400) inside Batch's frontend envelope and nothing in it
+/// is processed. The index is read out of the request, so the sentence carries no other
+/// value of the call.
+pub fn blank_bulk_job_entry_message(index: usize) -> String {
+    format!("Job at index {index} must be a non-blank string.")
+}
+
+/// The detail a bulk job call carrying a BLANK `jobs` entry is refused WHOLE with, and
+/// `None` when every entry of the list names something.
+///
+/// A blank entry — empty, or nothing but whitespace — addresses no job and tells the service
+/// nothing it could report per entry, so it is not the per-entry report an identifier of a
+/// shape this service cannot address earns ([`split_bulk_job_entries`]): the REQUEST is
+/// malformed, so the call is refused before anything in it is processed and none of the jobs
+/// it names is touched. The refusal names the first blank entry's position, which is the only
+/// part of such an entry a caller can act on.
+pub fn blank_bulk_job_entry_detail<S: AsRef<str>>(jobs: &[S]) -> Option<String> {
+    jobs.iter()
+        .position(|job| job.as_ref().trim().is_empty())
+        .map(blank_bulk_job_entry_message)
+}
+
 /// The `code` a bulk job operation reports a per-entry refusal of an identifier's SHAPE
 /// under.
 ///

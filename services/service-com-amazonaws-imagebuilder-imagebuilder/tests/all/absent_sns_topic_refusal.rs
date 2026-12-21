@@ -172,8 +172,9 @@ async fn sns(
     (status, body)
 }
 
-/// The text of the first `<tag>…</tag>` element of an awsQuery response.
-fn element(body: &str, tag: &str) -> Option<String> {
+/// The text of the first `<tag>…</tag>` element of an awsQuery response. `pub(crate)` because
+/// the sibling suite that reads the same wire reads it through this one copy.
+pub(crate) fn element(body: &str, tag: &str) -> Option<String> {
     let open = format!("<{tag}>");
     let close = format!("</{tag}>");
     let start = body.find(&open)? + open.len();

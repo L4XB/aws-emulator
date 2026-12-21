@@ -18,6 +18,9 @@ pub mod component_arns;
 /// Which artifacts a component version declares, and where each one's object is downloaded
 /// from.
 pub mod component_artifacts;
+/// Whether the artifacts a recipe declares can be READ when the version is published, and
+/// the digest the service computes over the bytes each one holds.
+pub mod artifact_validation;
 /// The core-device fleet, the client-device associations, and the pieces the
 /// core-device operations share.
 pub mod core_devices;
@@ -31,6 +34,7 @@ pub mod connectivity_info;
 /// The refusals the legacy Greengrass surface answers in the elder envelope.
 pub mod legacy_refusals;
 pub use component_arns::*;
+pub use artifact_validation::*;
 pub use component_artifacts::*;
 pub use connectivity_info::*;
 pub use core_devices::*;

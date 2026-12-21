@@ -20,9 +20,11 @@
 //! object, a top-level array, a JSON string, a number, a literal, the empty object — and text
 //! that is no document, an unclosed object, a document with trailing text after it, and a
 //! multi-line document whose fault is on its second line, which is what puts the reported
-//! position under test). The other kind the rule says nothing about — a UNIVERSAL target, whose
-//! `Input` is the named operation's own request rather than a payload — has its own suite
-//! below, because what it must carry is that request's required members and not a form.
+//! position under test). A UNIVERSAL target is held to the rule as well, and has its own
+//! suite below: its `Input` IS the named operation's own request, which is a JSON document
+//! whichever operation that is — WHICH members that request has to carry being a requirement
+//! of its own, stated in its own sentence
+//! (`tests/all/universal_target_written_form.rs` drives that family over its own table).
 
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -442,21 +444,24 @@ async fn one_text_is_refused_for_a_function_and_taken_for_a_queue() {
     );
 }
 
-/// A UNIVERSAL target's `Input` is the REQUEST of the operation its ARN names rather than a
-/// payload handed to a member, so this rule claims nothing about its form: text that is no
-/// document is taken and stored, and what such a target IS held to — the members that
-/// operation's request requires — is its own requirement, stated in its own sentence.
+/// A UNIVERSAL target's `Input` IS the REQUEST of the operation its ARN names, and a request
+/// is a JSON document: text that is no document could never be handed over as one, so such a
+/// write is refused in this same sentence and nothing is stored, while the operation's own
+/// request is taken and read back verbatim. WHICH members that request has to carry is a
+/// requirement of its own, stated in its own sentence
+/// (`tests/all/universal_target_written_form.rs`).
 #[tokio::test]
-async fn a_universal_targets_input_is_not_read_as_a_payload_document() {
+async fn a_universal_targets_input_is_read_as_the_requests_own_document() {
     let router = scheduler_router();
     let universal = TargetKind {
         case: "a universal target",
         arn: "arn:aws:scheduler:::aws-sdk:sqs:sendMessage",
-        document: false,
+        document: true,
     };
 
-    // Text that is no JSON document at all: it states no request either, which is left to the
-    // occurrence to report rather than refused as a malformed payload here.
+    // Text that is no JSON document at all: it is no request either, so the write is refused
+    // where the payload is read rather than stored for an occurrence that could never make
+    // the call.
     let case = "a universal target handed text that is no document";
     let text = "send the message";
     let (status, answer) = call(
@@ -466,20 +471,22 @@ async fn a_universal_targets_input_is_not_read_as_a_payload_document() {
         Some(schedule_body(&universal, text)),
     )
     .await;
-    assert_eq!(
-        status, 200,
-        "case {case:?}: CreateSchedule must take it, got {status} {:?}",
-        error_message(&answer)
+    assert_refusal(
+        case,
+        "CreateSchedule",
+        status,
+        &answer,
+        &expected_refusal(1, 1),
     );
     let (read_status, read) = read_schedule(&router, "universal-handed-text").await;
     assert_eq!(
-        (read_status, stored_input(&read).as_deref()),
-        (200, Some(text)),
-        "case {case:?}: expected the Input stored verbatim, got {read_status} {read}"
+        (read_status, error_code(&read).as_str()),
+        (404, "ResourceNotFoundException"),
+        "case {case:?}: a refused create writes nothing, got {read_status} {read}"
     );
 
-    // A document that IS JSON and states the request's members is taken as well, so what the
-    // kind is judged on is the request rather than the form.
+    // A document that IS JSON and states the request's members is taken, and stored as the
+    // text it was handed.
     let case = "a universal target handed the operation's own request";
     let request = serde_json::json!({ "QueueUrl": "http://127.0.0.1/q", "MessageBody": "m" })
         .to_string();
@@ -494,5 +501,11 @@ async fn a_universal_targets_input_is_not_read_as_a_payload_document() {
         status, 200,
         "case {case:?}: CreateSchedule must take it, got {status} {:?}",
         error_message(&answer)
+    );
+    let (read_status, read) = read_schedule(&router, "universal-handed-a-request").await;
+    assert_eq!(
+        (read_status, stored_input(&read).as_deref()),
+        (200, Some(request.as_str())),
+        "case {case:?}: expected the request stored verbatim, got {read_status} {read}"
     );
 }

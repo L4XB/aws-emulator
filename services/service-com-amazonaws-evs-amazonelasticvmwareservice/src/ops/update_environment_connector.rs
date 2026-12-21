@@ -6,8 +6,15 @@
 //! An `environmentId` this service holds no live environment for in the request's
 //! Region, or a `connectorId` that environment holds no live connector for
 //! ([`crate::state::live_connector_mut`]), is a `ResourceNotFoundException`, and nothing
-//! is written for it — a connector whose teardown has started included, because
-//! reconfiguring it would cancel a deletion the service already accepted.
+//! is written for it — a connector whose own teardown has started included, because
+//! reconfiguring it would cancel a deletion the service already accepted. Once the
+//! deletion of the ENVIRONMENT has been accepted it is that deletion the caller is told
+//! about instead, through the modelled `ValidationException` naming `environmentId`
+//! ([`crate::state::StoredEnvironment::refuse_once_deleting`], the gate every operation
+//! that changes the resources an environment holds applies): reconfiguring a connector
+//! changes a record the environment holds, and the accepted deletion has already moved
+//! every connector of it out of its live states while the environment still holds and
+//! reports those records.
 //!
 //! "You can update the Amazon Web Services Secrets Manager secret ARN or the appliance
 //! FQDN to reconfigure the connector metadata. You cannot update both the secret and
@@ -262,11 +269,44 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
             })?;
         let environment_id = environment.environment_id.clone();
+
+        // A connector is a resource OF that environment (`Connector$environmentId`) and
+        // reconfiguring one changes a record the environment holds, so once this service
+        // has ACCEPTED the environment's deletion there is no environment left to
+        // reconfigure a record in: the deletion takes every connector of it with it
+        // ("Amazon EVS environment deletion also deletes the associated Amazon EVS VLAN
+        // subnets", `DeleteEnvironment` doc), and a connector pointed at new metadata in
+        // that window is force-settled the moment the deletion comes due without ever
+        // connecting with it. So the update is refused through the one gate every
+        // operation that changes the resources of an environment applies to a deletion
+        // already in flight ([`crate::state::StoredEnvironment::refuse_once_deleting`]),
+        // which also fixes the member the refusal names and its error class — the same
+        // gate `CreateEnvironmentConnector`, `CreateEntitlement` and `AssociateEipToVlan`
+        // apply to the resource they would mint or consume. An environment that has
+        // already reached DELETED is not resolved at all (above); this is the same rule
+        // for the one on its way there.
+        //
+        // Asked BEFORE the connector below, exactly as `CreateEntitlement` asks it before
+        // the connector an entitlement is tracked through: the deletion has already moved
+        // every connector of this environment out of its live states
+        // ([`crate::state::StoredEnvironment::start_dependent_deletions`]), so the
+        // connector lookup would otherwise report a connector that is not found while
+        // `ListEnvironmentConnectors` against the same environment still reports that very
+        // record — the environment's accepted deletion is the reason, and this is where it
+        // is stated.
+        environment
+            .refuse_once_deleting(
+                "its connectors are deleted with it, so no connector in it can be \
+                 reconfigured",
+            )
+            .map_err(UpdateEnvironmentConnectorErrorModeled::ValidationException)?;
         // The connector the request reconfigures must be one it can still act on: a
-        // connector whose teardown `DeleteEnvironmentConnector` (or the deletion of its
-        // environment) already started resolves to nothing, exactly as it does for every
-        // other request that uses a connector (`crate::state::live_connector`). Writing
-        // to such a record would cancel a deletion the service already accepted.
+        // connector whose OWN teardown `DeleteEnvironmentConnector` already started
+        // resolves to nothing, exactly as it does for every other request that uses a
+        // connector (`crate::state::live_connector`). Writing to such a record would
+        // cancel a deletion the service already accepted. A connector moved out of its
+        // live states by the deletion of its environment is answered by the gate above
+        // instead, which names the reason it is no longer there.
         let connector = crate::state::live_connector_mut(environment, &input.connector_id)
             .ok_or_else(|| {
                 UpdateEnvironmentConnectorErrorModeled::ResourceNotFoundException(

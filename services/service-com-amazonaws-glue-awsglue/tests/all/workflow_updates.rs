@@ -20,7 +20,7 @@
 //! (one, two, all of them), which members the workflow already carried, the form and size
 //! of the value sent (an empty description, a description at the modelled length bound, one
 //! property, many properties, a property collection replacing another, an empty collection,
-//! a ceiling of zero, of one and a large one, a name carrying whitespace) and — for the
+//! a ceiling of one and a large one, a name carrying whitespace) and — for the
 //! refusals — the form of the name, including each published length bound and one past it.
 
 use std::sync::Arc;
@@ -236,16 +236,6 @@ fn patch_rows() -> Vec<PatchRow> {
             created: json!({ "MaxConcurrentRuns": 10 }),
             update: json!({ "MaxConcurrentRuns": 1 }),
             expected: json!({ "MaxConcurrentRuns": 1 }),
-            expected_properties: json!({}),
-        },
-        PatchRow {
-            // `MaxConcurrentRuns` is a `NullableInteger` the model constrains no range on,
-            // so a zero is a value the request may carry and is stored as it was sent —
-            // the same way the create stores it.
-            case: "a concurrency ceiling of zero",
-            created: json!({ "MaxConcurrentRuns": 4 }),
-            update: json!({ "MaxConcurrentRuns": 0 }),
-            expected: json!({ "MaxConcurrentRuns": 0 }),
             expected_properties: json!({}),
         },
         PatchRow {

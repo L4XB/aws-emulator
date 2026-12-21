@@ -3606,6 +3606,13 @@ mod host_reservations;
 mod network_interfaces_and_transit_gateways;
 mod elastic_ips_and_transit_gateway_route_tables;
 mod elastic_ip_associations;
+/// Which INSTANCES still hold a security group, read through the one reading of an instance's
+/// groups — its PRIMARY network interface's — in a file of its own rather than as more lines
+/// here. Everything it declares is re-exported below, so a caller reaches it as
+/// `crate::state::ComAmazonawsEc2Amazonec2State::instances_with_security_group`. It declares no
+/// items of its own — the reading is an inherent method of the store — so there is nothing to
+/// re-export below.
+mod instance_primary_interface_groups;
 mod byoip_and_capacity_reservations;
 mod resource_dependencies_and_conversion_tasks;
 mod security_group_rules_and_page_tokens;

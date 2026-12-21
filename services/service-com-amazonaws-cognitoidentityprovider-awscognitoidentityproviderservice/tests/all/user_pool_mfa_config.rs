@@ -103,8 +103,19 @@ fn error_code(payload: &Value) -> &str {
 }
 
 /// A pool created with `extra` merged into the create request, and its minted id.
+///
+/// Every pool here sends its email through the caller's own Amazon SES: email message
+/// MFA is delivered through the pool's own email sender, which Amazon Cognito's built-in
+/// sending account does not deliver, and this suite configures that factor. A row that
+/// names its own `EmailConfiguration` replaces it.
 async fn pool_with(router: &MultiServiceRouter, case: &str, extra: Value) -> String {
-    let mut request = json!({ "PoolName": "mfa-config-pool" });
+    let mut request = json!({
+        "PoolName": "mfa-config-pool",
+        "EmailConfiguration": {
+            "EmailSendingAccount": "DEVELOPER",
+            "SourceArn": "arn:aws:ses:us-east-1:000000000000:identity/sender@example.com",
+        },
+    });
     if let (Some(target), Some(members)) = (request.as_object_mut(), extra.as_object()) {
         for (name, value) in members {
             target.insert(name.clone(), value.clone());

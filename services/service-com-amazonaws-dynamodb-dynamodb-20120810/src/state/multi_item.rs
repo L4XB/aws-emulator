@@ -1219,15 +1219,15 @@ pub const INVALID_PARAMETER_CLAUSE: &str = "One or more parameter values were in
 /// * [`Self::Schema`] — the value is a well-formed attribute value and the table's KEY
 ///   SCHEMA is what does not admit it: a type the schema does not declare for that
 ///   attribute, a value past the size limit of the role the schema gives it, an attribute
-///   the schema declares no key for, or a key element a `Key`-shaped member leaves out —
-///   a member carrying no attribute at all leaving every one of them out.
+///   the schema declares no key for, or a key element the member leaves out — a `Key`-shaped
+///   member carrying no attribute at all leaving every one of them out, and an `Item`
+///   giving no value for one of them.
 ///   Deciding it needs the table, so it is a refusal OF THAT ELEMENT and the transaction
 ///   cancels with the documented `ValidationError` reason
 ///   ([`cancelled_by_element_reasons`]).
-/// * [`Self::Request`] — the member the request sent carries no value for a key the
-///   schema declares to be read at all: an `Item` that gives no value for a key
-///   attribute, or a value that is no value of its own type (a number whose text is not a
-///   number, an empty key value). Deciding it is deciding about the REQUEST, so the whole
+/// * [`Self::Request`] — the member the request sent carries a value that is no value of
+///   its own type (a number whose text is not a number, an empty key value), which needs no
+///   key schema to decide. Deciding it is deciding about the REQUEST, so the whole
 ///   call is refused with that `ValidationException` and nothing is cancelled.
 ///
 /// The SENTENCE is the same either way — each path words its refusal exactly as the
@@ -1248,6 +1248,15 @@ impl KeyRefusal {
     pub fn into_error(self) -> RequestError {
         match self {
             Self::Schema(error) | Self::Request(error) => error,
+        }
+    }
+
+    /// The sentence this refusal states, whichever side decided it — for a caller whose own
+    /// answer follows the WORDING (a surface that states one of those sentences as its own
+    /// rule instead).
+    pub fn message(&self) -> &str {
+        match self {
+            Self::Schema(error) | Self::Request(error) => error.message(),
         }
     }
 }

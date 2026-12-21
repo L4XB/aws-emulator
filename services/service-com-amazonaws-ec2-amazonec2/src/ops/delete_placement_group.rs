@@ -174,6 +174,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let state_handle = state::require_service_state(&*self.engine)?;
         let mut store = state_handle.lock();
 
+        // Whether an instance still holds a place in the group is a question about the
+        // CURRENT states, so a termination the clock already owed is applied before it is
+        // asked: that move was due at that instant whether or not anybody called.
+        store.materialize_due_transitions();
+
         // "Deletes the specified placement group": a name the account holds no group under
         // is a refusal, not a no-op — a caller that deletes twice, or that probes a name
         // after deleting it, has to be able to tell the deletion it performed from one it
@@ -182,16 +187,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .placement_group_id_for_name(group_name)
             .ok_or_else(|| state::invalid_placement_group_unknown(group_name))?;
 
-        // "You cannot delete a placement group that is a parent of a cluster placement
-        // group. Delete the cluster placement groups first" (`DeletePlacementGroup`): a
-        // group another group still names as its parent is in use, so it stays stored.
-        //
-        // "You must terminate all instances in the placement group before you can delete
-        // the placement group" is the other dependency AWS names, and this emulator records
-        // no instance's placement group — a launch stores an instance's Availability Zone
-        // and nothing narrower — so no stored instance holds a place in a group for this
-        // check to find.
-        if store.has_placement_group_children(&group_id) {
+        // "You must terminate all instances in the placement group before you can delete the
+        // placement group" and "you cannot delete a placement group that is a parent of a
+        // cluster placement group. Delete the cluster placement groups first"
+        // (`DeletePlacementGroup`): the two dependencies AWS names, and a group either of them
+        // holds is in use, so it stays stored. An instance that has reached `terminated` holds
+        // no place in it any more ([`crate::state::ComAmazonawsEc2Amazonec2State::instances_in_placement_group`]),
+        // which is what makes a group deletable once its members are gone.
+        if !store.instances_in_placement_group(group_name).is_empty()
+            || store.has_placement_group_children(&group_id)
+        {
             return Err(state::invalid_placement_group_in_use(group_name));
         }
 

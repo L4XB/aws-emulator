@@ -499,6 +499,20 @@ fn resolved_change(
                     state::instance_type_refusal_message(&requested),
                 ));
             }
+            // A resize does not change the machine code the instance already holds: its image
+            // was built for one architecture, so a type whose processor cannot run that
+            // architecture is not a type this instance can take
+            // ([`crate::state::instance_type_runs_architecture`], the one reading of that
+            // agreement, which a launch pairing a type with an image reads too). The sentence
+            // is EC2's for this error class, naming the type the REQUEST asked for, the
+            // instance it was asked of and the architecture that instance runs.
+            if !state::instance_type_runs_architecture(&requested, &instance.architecture) {
+                return Err(invalid_instance_attribute_value(format!(
+                    "'{requested}' is not a valid instance type for instance \
+                     '{instance_id}' of architecture '{architecture}'.",
+                    architecture = instance.architecture,
+                )));
+            }
             bytes.charge = requested.len();
             bytes.refund = instance.instance_type.len();
             Change::InstanceType(requested)

@@ -246,6 +246,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .unwrap_or_default()
             .into_iter()
             .collect();
+        // The tags the create would assign are judged before the vault is
+        // minted, by the one reading of that rule this service shares
+        // (`crate::state::rejected_tag_keys`): a key in the namespace AWS
+        // assigns tags from is not one a caller may state.
+        if let Some(refusal) = crate::state::rejected_tag_keys(
+            crate::state::tag_key_origin(ctx),
+            tags.keys().map(String::as_str),
+        ) {
+            return Err(
+                CreateLogicallyAirGappedBackupVaultErrorModeled::InvalidParameterValueException(
+                    refusal,
+                )
+                .into(),
+            );
+        }
 
         let mut store = state.lock();
         // A vault name is unique across vault types WITHIN one region of the

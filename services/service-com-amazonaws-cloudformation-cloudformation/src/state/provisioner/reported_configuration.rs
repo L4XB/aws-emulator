@@ -1282,6 +1282,20 @@ impl Provisioner {
                 ))
                 .await
             }
+            // Amazon DataZone's own read of the resource this physical id names: its
+            // `GetDomain` by the identifier that service minted, or its `Get…` of the one kind
+            // the declaration is, addressed by the domain and the minted identifier the pair
+            // carries. Boxed, as the arms that reach a service through another of this
+            // emulator's own are.
+            Self::DataZoneResource(resource_kind) => {
+                Box::pin(describe_datazone_resource(
+                    ctx,
+                    region,
+                    resource_kind,
+                    physical_resource_id,
+                ))
+                .await
+            }
             // Mail Manager's own read of the resource this physical id names — its `Get…` of
             // the one kind the declaration is. Boxed, as the arms that reach a service through
             // another of this emulator's own are.

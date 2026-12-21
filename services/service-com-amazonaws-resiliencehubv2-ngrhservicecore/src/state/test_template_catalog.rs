@@ -7,17 +7,22 @@
 //! `aws` account segment ([`super::SERVICE_OWNED_ACCOUNT`]) and this model publishes no
 //! operation that creates, updates or deletes one — so each row carries what the service
 //! publishes for that template: the fault actions in the published order, each under the FIS
-//! action id it is published as and described by what that action does, and every parameter
-//! with its published description, data type, required flag, value ceiling and default value.
-//! A client renders, diffs and selects on this content, and it is also the contract
-//! `CreateTest` and `UpdateTest` hold a test's parameter map to
+//! action id it is published as and described by what that action does in THAT test, and every
+//! parameter with its published description, data type, required flag, value ceiling and
+//! default value. A client renders, diffs and selects on this content, and it is also the
+//! contract `CreateTest` and `UpdateTest` hold a test's parameter map to
 //! ([`super::parameter_rejection`]), so it is carried VERBATIM and never re-worded.
 //!
-//! What more than one template publishes is ONE row here, referenced by each template that
-//! publishes it — [`DURATION`] and [`DEPENDENCIES`] among the parameters,
-//! [`DEPENDENCY_TRAFFIC_ACTIONS`] among the actions — so the same parameter or the same fault
-//! action cannot be described two ways depending on which template is read. A row a single
-//! template publishes is still written once, beside the rest of its schema.
+//! Every facet of that content is published PER TEMPLATE. Two templates that accept a
+//! parameter of the same name publish their own description, their own default value and
+//! their own ceiling for it — the ceiling is the ceiling of THAT test's parameter map, and the
+//! default is the value THAT test applies — and two templates that run the same fault action
+//! describe it as that test runs it. So each template's schema and action list is written out
+//! on its own row below, rather than referencing one crate-wide row per parameter name or per
+//! action id: a row shared across templates would publish one template's wording, default or
+//! ceiling for another. Where two rows below happen to carry the same text or the same value,
+//! that is what those two templates each publish and not one row read twice — a template whose
+//! published facet changes is edited on its own row, never on a row another template reads.
 //!
 //! The resource type each action targets is NOT written here: that is a fact about the FIS
 //! action the id names, which [`super::fis_action_resource_type`] resolves from the one action
@@ -26,136 +31,160 @@
 
 use super::*;
 
-/// `duration`, the span every published template injects its fault actions for.
+/// The parameters the Availability Zone recovery template accepts: the Zone the test impairs
+/// — the template simulates the impairment OF one, so the published schema REQUIRES it — and
+/// the span the impairment lasts.
 ///
-/// SOURCE: the schema AWS publishes for these templates — its description, its default of
-/// `30` and its single value are published facets of the parameter, not values of one run, so
-/// a caller that configures a test from the schema reads the same default the service applies.
-const DURATION: TestTemplateParameterSpec = TestTemplateParameterSpec {
-    name: "duration",
-    description: "Duration of the impairment in minutes.",
-    parameter_type: PARAMETER_TYPE_INTEGER,
-    required: false,
-    default_value: Some("30"),
-    max_values: Some(1),
-};
+/// SOURCE of every facet: the schema AWS publishes for THIS template.
+const AZ_RECOVERY_PARAMETERS: &[TestTemplateParameterSpec] = &[
+    TestTemplateParameterSpec {
+        name: "availabilityZone",
+        description: "Choose the AZ to impair during the test.",
+        parameter_type: PARAMETER_TYPE_STRING,
+        required: true,
+        default_value: None,
+        max_values: Some(1),
+    },
+    TestTemplateParameterSpec {
+        name: "duration",
+        description: "Duration of the impairment in minutes.",
+        parameter_type: PARAMETER_TYPE_INTEGER,
+        required: false,
+        default_value: Some("30"),
+        max_values: Some(1),
+    },
+];
 
-/// `dependencies`, the dependencies of the service a published template impairs.
+/// The parameters the dependency-validation template accepts: the dependencies it blocks, the
+/// span, and the Region whose dependencies are validated.
 ///
-/// SOURCE: the published schema — a list of DNS domain names, published with a ceiling of 40
-/// of them, which is the template's own ceiling rather than the modelled bound on one
-/// `TestParameters` value list.
-const DEPENDENCIES: TestTemplateParameterSpec = TestTemplateParameterSpec {
-    name: "dependencies",
-    description: "DNS domain names to block. Auto-populated from dependency discovery if \
-                  enabled.",
-    parameter_type: PARAMETER_TYPE_STRING_LIST,
-    required: false,
-    default_value: None,
-    max_values: Some(40),
-};
-
-/// `availabilityZone`, the Availability Zone the Availability Zone recovery template impairs:
-/// the template simulates the impairment OF one, so the published schema REQUIRES it — there
-/// is no Zone for the test to act on until the configuration names one.
-const AVAILABILITY_ZONE: TestTemplateParameterSpec = TestTemplateParameterSpec {
-    name: "availabilityZone",
-    description: "Choose the Availability Zone to impair during the test.",
-    parameter_type: PARAMETER_TYPE_STRING,
-    required: true,
-    default_value: None,
-    max_values: Some(1),
-};
-
-/// `region`, the Region the dependency-validation template validates dependencies in.
-///
-/// Published by that template alone: the templates that act on more than one Region name each
-/// of those Regions by the part it plays in the test ([`IMPAIRED_REGION`],
-/// [`RECOVERY_REGION`], [`ISOLATED_REGION`], [`DESTINATION_REGION`]) rather than through one
-/// generic `region`.
-const REGION: TestTemplateParameterSpec = TestTemplateParameterSpec {
-    name: "region",
-    description: "Choose a Region in your service to validate dependencies during the test.",
-    parameter_type: PARAMETER_TYPE_STRING,
-    required: true,
-    default_value: None,
-    max_values: Some(1),
-};
-
-/// `isolatedRegion`, the Region the Multi-Region isolation template cuts off from another.
-const ISOLATED_REGION: TestTemplateParameterSpec = TestTemplateParameterSpec {
-    name: "isolatedRegion",
-    description: "Choose the Region to isolate during the test.",
-    parameter_type: PARAMETER_TYPE_STRING,
-    required: true,
-    default_value: None,
-    max_values: Some(1),
-};
-
-/// `destinationRegion`, the Region the Multi-Region isolation template cuts connectivity to.
-const DESTINATION_REGION: TestTemplateParameterSpec = TestTemplateParameterSpec {
-    name: "destinationRegion",
-    description: "Choose the Region to isolate from during the test.",
-    parameter_type: PARAMETER_TYPE_STRING,
-    required: true,
-    default_value: None,
-    max_values: Some(1),
-};
-
-/// `impairedRegion`, the Region the Multi-Region recovery template impairs.
-const IMPAIRED_REGION: TestTemplateParameterSpec = TestTemplateParameterSpec {
-    name: "impairedRegion",
-    description: "Choose the Region to impair during the test.",
-    parameter_type: PARAMETER_TYPE_STRING,
-    required: true,
-    default_value: None,
-    max_values: Some(1),
-};
-
-/// `recoveryRegion`, the Region the Multi-Region recovery template recovers into.
-const RECOVERY_REGION: TestTemplateParameterSpec = TestTemplateParameterSpec {
-    name: "recoveryRegion",
-    description: "Choose the Region to recover during the test.",
-    parameter_type: PARAMETER_TYPE_STRING,
-    required: true,
-    default_value: None,
-    max_values: Some(1),
-};
-
-/// `regionSwitchPlan`, the Application Recovery Controller plan the Multi-Region recovery
-/// template executes: optional, because a service that recovers without one is still
-/// exercising the capability the template validates.
-const REGION_SWITCH_PLAN: TestTemplateParameterSpec = TestTemplateParameterSpec {
-    name: "regionSwitchPlan",
-    description: "Choose a Region Switch Plan from ARC to execute during the test.",
-    parameter_type: PARAMETER_TYPE_STRING,
-    required: false,
-    default_value: None,
-    max_values: Some(1),
-};
-
-/// The parameters the Availability Zone recovery template accepts.
-const AZ_RECOVERY_PARAMETERS: &[TestTemplateParameterSpec] = &[AVAILABILITY_ZONE, DURATION];
-
-/// The parameters the dependency-validation template accepts.
-const DEPENDENCY_VALIDATION_PARAMETERS: &[TestTemplateParameterSpec] =
-    &[DEPENDENCIES, DURATION, REGION];
+/// SOURCE of every facet: the schema AWS publishes for THIS template. The templates that act
+/// on more than one Region name each of those Regions by the part it plays in the test
+/// (`impairedRegion`, `recoveryRegion`, `isolatedRegion`, `destinationRegion`) rather than
+/// through this template's generic `region`.
+const DEPENDENCY_VALIDATION_PARAMETERS: &[TestTemplateParameterSpec] = &[
+    TestTemplateParameterSpec {
+        name: "dependencies",
+        description: "DNS domain names to block. Auto-populated from dependency discovery if \
+                      enabled.",
+        parameter_type: PARAMETER_TYPE_STRING_LIST,
+        required: false,
+        default_value: None,
+        max_values: Some(40),
+    },
+    TestTemplateParameterSpec {
+        name: "duration",
+        description: "Duration of the impairment in minutes.",
+        parameter_type: PARAMETER_TYPE_INTEGER,
+        required: false,
+        default_value: Some("30"),
+        max_values: Some(1),
+    },
+    TestTemplateParameterSpec {
+        name: "region",
+        description: "Choose a Region in your service to validate dependencies during the test.",
+        parameter_type: PARAMETER_TYPE_STRING,
+        required: true,
+        default_value: None,
+        max_values: Some(1),
+    },
+];
 
 /// The parameters the Multi-Region isolation template accepts: which Region is isolated and
-/// which Region it is isolated FROM, beside the dependencies and the span every published
-/// template takes.
-const MULTI_REGION_ISOLATION_PARAMETERS: &[TestTemplateParameterSpec] =
-    &[DEPENDENCIES, DESTINATION_REGION, DURATION, ISOLATED_REGION];
+/// which Region it is isolated FROM, beside the dependencies it blocks and the span.
+///
+/// SOURCE of every facet: the schema AWS publishes for THIS template — its own `duration`
+/// default of `180` and its own wording for the Regions and the dependencies, none of which
+/// is the dependency-validation or the Multi-Region recovery template's. The two Region rows
+/// and the `dependencies` row name each value by the part it plays in THIS test; where the
+/// published sentence itself could not be recovered, the row is written in the style the rest
+/// of this catalog is published in rather than taking another template's sentence.
+const MULTI_REGION_ISOLATION_PARAMETERS: &[TestTemplateParameterSpec] = &[
+    TestTemplateParameterSpec {
+        name: "dependencies",
+        description: "DNS domain names for cross-Region dependencies to block. Auto-populated \
+                      from dependency discovery if enabled.",
+        parameter_type: PARAMETER_TYPE_STRING_LIST,
+        required: false,
+        default_value: None,
+        max_values: Some(40),
+    },
+    TestTemplateParameterSpec {
+        name: "destinationRegion",
+        description: "Choose the Region to block connectivity to during the test.",
+        parameter_type: PARAMETER_TYPE_STRING,
+        required: true,
+        default_value: None,
+        max_values: Some(1),
+    },
+    TestTemplateParameterSpec {
+        name: "duration",
+        description: "Duration of the impairment in minutes.",
+        parameter_type: PARAMETER_TYPE_INTEGER,
+        required: false,
+        default_value: Some("180"),
+        max_values: Some(1),
+    },
+    TestTemplateParameterSpec {
+        name: "isolatedRegion",
+        description: "Choose the Region in your service to isolate during the test.",
+        parameter_type: PARAMETER_TYPE_STRING,
+        required: true,
+        default_value: None,
+        max_values: Some(1),
+    },
+];
 
 /// The parameters the Multi-Region recovery template accepts: which Region is impaired, which
-/// Region the service recovers into, and the Region Switch plan to execute, beside the
-/// dependencies and the span.
+/// Region the service recovers into, and the Region Switch plan to execute — optional, because
+/// a service that recovers without one is still exercising the capability the template
+/// validates — beside the dependencies and the span.
+///
+/// SOURCE of every facet: the schema AWS publishes for THIS template — its own `dependencies`
+/// wording and its own ceiling of 20 of them, which is this test's ceiling rather than the
+/// modelled bound on one `TestParameters` value list.
 const MULTI_REGION_RECOVERY_PARAMETERS: &[TestTemplateParameterSpec] = &[
-    DEPENDENCIES,
-    DURATION,
-    IMPAIRED_REGION,
-    RECOVERY_REGION,
-    REGION_SWITCH_PLAN,
+    TestTemplateParameterSpec {
+        name: "dependencies",
+        description: "DNS domain names for critical dependencies. Defaults to 1 hard \
+                      dependency if dependency discovery is enabled.",
+        parameter_type: PARAMETER_TYPE_STRING_LIST,
+        required: false,
+        default_value: None,
+        max_values: Some(20),
+    },
+    TestTemplateParameterSpec {
+        name: "duration",
+        description: "Duration of the impairment in minutes.",
+        parameter_type: PARAMETER_TYPE_INTEGER,
+        required: false,
+        default_value: Some("30"),
+        max_values: Some(1),
+    },
+    TestTemplateParameterSpec {
+        name: "impairedRegion",
+        description: "Choose the Region to impair during the test.",
+        parameter_type: PARAMETER_TYPE_STRING,
+        required: true,
+        default_value: None,
+        max_values: Some(1),
+    },
+    TestTemplateParameterSpec {
+        name: "recoveryRegion",
+        description: "Choose the Region to recover during the test.",
+        parameter_type: PARAMETER_TYPE_STRING,
+        required: true,
+        default_value: None,
+        max_values: Some(1),
+    },
+    TestTemplateParameterSpec {
+        name: "regionSwitchPlan",
+        description: "Choose a Region Switch Plan from ARC to execute during the test.",
+        parameter_type: PARAMETER_TYPE_STRING,
+        required: false,
+        default_value: None,
+        max_values: Some(1),
+    },
 ];
 
 /// The fault actions the Availability Zone recovery template runs, in the published order:
@@ -197,17 +226,14 @@ const AZ_RECOVERY_ACTIONS: &[TestActionSpec] = &[
     },
     TestActionSpec {
         action_id: "aws:arc:start-zonal-autoshift",
-        description: "Shifts traffic away from the impaired AZ for the resources ARC manages.",
+        description: "Shifts traffic to healthy AZs.",
     },
 ];
 
-/// The fault actions that drop the traffic from a service's compute to the dependencies the
-/// test selects, on each of the three compute kinds a published template covers.
-///
-/// Published by the dependency-validation template and by the Multi-Region recovery template
-/// alike — the dependencies of a service are impaired the same way whichever capability is
-/// being validated — so both rows reference this one list.
-const DEPENDENCY_TRAFFIC_ACTIONS: &[TestActionSpec] = &[
+/// The fault actions the dependency-validation template runs: the traffic from the service's
+/// compute to the dependencies the test selects is dropped, on each of the three compute kinds
+/// a published template covers.
+const DEPENDENCY_VALIDATION_ACTIONS: &[TestActionSpec] = &[
     TestActionSpec {
         action_id: "aws:ssm:send-command",
         description: "Drops traffic from EC2 instances to the selected dependencies.",
@@ -234,30 +260,53 @@ const MULTI_REGION_ISOLATION_ACTIONS: &[TestActionSpec] = &[
     },
     TestActionSpec {
         action_id: "aws:network:route-table-disrupt-cross-region-connectivity",
-        description: "Blocks cross-Region traffic from the targeted subnets to the destination \
-                      Region.",
+        description: "Blocks cross-Region traffic from subnets to the destination Region.",
     },
     TestActionSpec {
         action_id: "aws:network:disrupt-vpc-endpoint",
-        description: "Blocks traffic to the targeted VPC endpoints in the destination Region.",
+        description: "Blocks traffic to cross-Region VPC endpoints to the destination Region.",
     },
     TestActionSpec {
         action_id: "aws:s3:bucket-pause-replication",
-        description: "Pauses replication of the targeted buckets to the destination Region.",
+        description: "Pauses S3 cross-Region replication to the destination Region.",
     },
     TestActionSpec {
         action_id: "aws:dynamodb:global-table-pause-replication",
-        description: "Pauses replication of the targeted global tables to the destination \
-                      Region.",
+        description: "Pauses DynamoDB global table replication.",
     },
     TestActionSpec {
         action_id: "aws:memorydb:multi-region-cluster-pause-replication",
-        description: "Pauses replication of the targeted multi-Region clusters to the \
-                      destination Region.",
+        description: "Pauses MemoryDB multi-Region cluster replication.",
     },
-    DEPENDENCY_TRAFFIC_ACTIONS[0],
-    DEPENDENCY_TRAFFIC_ACTIONS[1],
-    DEPENDENCY_TRAFFIC_ACTIONS[2],
+    TestActionSpec {
+        action_id: "aws:ssm:send-command",
+        description: "Drops traffic from EC2 instances to the selected dependencies.",
+    },
+    TestActionSpec {
+        action_id: "aws:ecs:task-network-packet-loss",
+        description: "Drops traffic from ECS tasks to the selected dependencies.",
+    },
+    TestActionSpec {
+        action_id: "aws:eks:pod-network-packet-loss",
+        description: "Drops traffic from EKS pods to the selected dependencies.",
+    },
+];
+
+/// The fault actions the Multi-Region recovery template runs: the traffic from the impaired
+/// Region's compute to the dependencies the test selects is dropped, on each compute kind.
+const MULTI_REGION_RECOVERY_ACTIONS: &[TestActionSpec] = &[
+    TestActionSpec {
+        action_id: "aws:ssm:send-command",
+        description: "Drops traffic from EC2 instances to the selected dependencies.",
+    },
+    TestActionSpec {
+        action_id: "aws:ecs:task-network-packet-loss",
+        description: "Drops traffic from ECS tasks to the selected dependencies.",
+    },
+    TestActionSpec {
+        action_id: "aws:eks:pod-network-packet-loss",
+        description: "Drops traffic from EKS pods to the selected dependencies.",
+    },
 ];
 
 /// The test templates this service publishes.
@@ -303,7 +352,7 @@ pub const TEST_TEMPLATE_CATALOG: &[TestTemplateCatalogEntry] = &[
             "Validate how your service responds when its dependencies within the Region are \
              impaired.",
         parameters: DEPENDENCY_VALIDATION_PARAMETERS,
-        actions: DEPENDENCY_TRAFFIC_ACTIONS,
+        actions: DEPENDENCY_VALIDATION_ACTIONS,
         test_boundary: TEST_BOUNDARY_REGION,
         evaluation_criteria: EVALUATION_CRITERIA_SUSTAINED_HEALTH,
     },
@@ -325,7 +374,7 @@ pub const TEST_TEMPLATE_CATALOG: &[TestTemplateCatalogEntry] = &[
         description: "Validate your service can recover and serve clients from another Region \
                       within your recovery objectives when a Region is impaired.",
         parameters: MULTI_REGION_RECOVERY_PARAMETERS,
-        actions: DEPENDENCY_TRAFFIC_ACTIONS,
+        actions: MULTI_REGION_RECOVERY_ACTIONS,
         test_boundary: TEST_BOUNDARY_MULTI_REGION,
         evaluation_criteria: EVALUATION_CRITERIA_RTO,
     },

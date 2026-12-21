@@ -415,6 +415,19 @@ const TAGGING_OPERATIONS: [&str; 3] = ["TagResource", "UntagResource", "ListTags
 /// framework spells a member path.
 const RESOURCE_ARN_MEMBER_PATH: &str = "resourceArn";
 
+/// The operations that carry a pool's `EmailConfiguration`
+/// (`smithy_query(query="operation",operation="CreateUserPool,UpdateUserPool")`, each
+/// carrying `EmailConfiguration` as an `EmailConfigurationType`). Amazon Cognito reads
+/// that structure's `SourceArn` as the Amazon SES identity it names and judges the Region
+/// that identity lives in ([`crate::state::email_sender_region_refusal`]), so a submitted
+/// value outside the member's declared EXPRESSION is served through to the handler (see
+/// [`served_despite`]).
+const POOL_EMAIL_CONFIGURATION_OPERATIONS: [&str; 2] = ["CreateUserPool", "UpdateUserPool"];
+
+/// The validation path of the member those operations name the pool's Amazon SES sender in,
+/// as the framework spells a nested member path.
+const EMAIL_SOURCE_ARN_MEMBER_PATH: &str = "emailConfiguration.sourceArn";
+
 /// One identifier member of one operation that Amazon Cognito RESOLVES against its stored
 /// resources rather than holding to the form the member's shape declares: see
 /// [`resolved_rather_than_refused`].
@@ -1759,6 +1772,20 @@ const NEXT_TOKEN_MEMBER_MODELLED: &str = "NextToken";
 /// lookup that resolves nothing rather than a request this API reads as malformed, so it is
 /// served through to the handler and answered by that lookup's own
 /// `ResourceNotFoundException`.
+///
+/// An eleventh is the `SourceArn` a pool's `EmailConfiguration` names its Amazon SES sender
+/// in ([`POOL_EMAIL_CONFIGURATION_OPERATIONS`], [`EMAIL_SOURCE_ARN_MEMBER_PATH`]): "the
+/// Region value of the `SourceArn` parameter must indicate a supported Amazon Web Services
+/// Region of your user pool" (that member in this service's model), so Amazon Cognito reads
+/// the value as the identity it names and judges the REGION that identity lives in — a value
+/// whose Region field names no single Region is outside the Regions the pool may send from
+/// exactly as a foreign Region is, and both are refused with the set the pool may name one in
+/// ([`crate::state::email_sender_region_refusal`]), which the constraint walk could only
+/// report as a member position and an expression. So a value outside the member's expression
+/// that still READS as an ARN ([`names_an_arn`]) is served through to the handler, which
+/// reads it; a value that is no ARN at all names no identity whose Region could be read and
+/// keeps the constraint report, as do the member's declared length bounds, and a request that
+/// omits the member names no sender at all.
 fn served_despite(operation: &str, violation: &Violation, echo: &SubmittedEcho) -> bool {
     satisfies_the_published_expression(violation, echo)
         || resolved_rather_than_refused(operation, violation)
@@ -1800,6 +1827,27 @@ fn served_despite(operation: &str, violation: &Violation, echo: &SubmittedEcho) 
                 violation.kind,
                 ViolationKind::Pattern(_) | ViolationKind::MinLength(_)
             ))
+        || (POOL_EMAIL_CONFIGURATION_OPERATIONS.contains(&operation)
+            && violation.path == EMAIL_SOURCE_ARN_MEMBER_PATH
+            && matches!(violation.kind, ViolationKind::Pattern(_))
+            && names_an_arn(echo))
+}
+
+/// Whether `echo` renders a value that READS as an Amazon Resource Name: the tree's one ARN
+/// parse answers it ([`service_common::arn::parse`]), so what counts as one here is what
+/// counts as one everywhere else.
+///
+/// For a member whose value this service reads as the resource it names rather than holding to
+/// the expression its shape declares: that reading is available only for a value an ARN can be
+/// read out of, so a value the walk declined to render, and one that is no ARN at all, keep the
+/// constraint report.
+fn names_an_arn(echo: &SubmittedEcho) -> bool {
+    match echo {
+        SubmittedEcho::Rendered(submitted) => {
+            ::service_common::arn::parse(submitted).is_some()
+        }
+        _ => false,
+    }
 }
 
 /// Whether `path` is the position of the VALUE of one entry of the attribute list submitted

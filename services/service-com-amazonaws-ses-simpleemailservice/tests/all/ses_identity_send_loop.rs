@@ -457,8 +457,8 @@ async fn list_identities_filters_by_type_and_pages_over_every_page_size() {
         );
         assert_eq!(
             element(&body, "Code").as_deref(),
-            Some("ValidationException"),
-            "case MaxItems={max_items}: expected a validation refusal, got {body}"
+            Some("InvalidParameterValue"),
+            "case MaxItems={max_items}: expected the parameter refusal, got {body}"
         );
     }
 }

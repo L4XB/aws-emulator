@@ -50,7 +50,7 @@
 use ::service_common::iam_authorization as iam;
 
 use super::receipt_destinations::{
-    rule_scoped_context, withholds, SES_SERVICE_PRINCIPAL, SOURCE_ACCOUNT_KEY, SOURCE_ARN_KEY,
+    source_scoped_context, withholds, SES_SERVICE_PRINCIPAL, SOURCE_ACCOUNT_KEY, SOURCE_ARN_KEY,
 };
 
 /// The Amazon S3 action an `S3Action` performs: it SAVES the received message into the
@@ -231,7 +231,7 @@ async fn bucket_policy(
 fn bucket_policy_permits_write(policy: &str, bucket: &str, prefix: &str, rule_arn: &str) -> bool {
     let object = object_arn(bucket, &format!("{prefix}{SETUP_NOTIFICATION_OBJECT}"));
     let principals = [SES_SERVICE_PRINCIPAL.to_string()];
-    let scoped = rule_scoped_context(rule_arn);
+    let scoped = source_scoped_context(rule_arn);
     let context = [
         scoped[0].clone(),
         scoped[1].clone(),

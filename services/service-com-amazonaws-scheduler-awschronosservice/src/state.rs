@@ -13,7 +13,9 @@
 //! write a schedule reach them the way they reach the rest of this module. The
 //! FORM of the ARN its target names — the one ARN-valued member of a schedule
 //! the model leaves without a `@pattern` — is [`target_arn`], which also holds the
-//! dead-letter queue a write names to the Region the write was made in, and the values the
+//! dead-letter queue a write names to the Region the write was made in, and WHICH service that
+//! ARN may name at all — the services this one publishes a target for — is
+//! [`target_service`]. The values the
 //! service FILLS IN for the optional members a write leaves out, so a stored
 //! schedule is its effective configuration, are [`server_defaults`].
 //!
@@ -92,6 +94,7 @@ mod target_input;
 mod target_input_document;
 mod target_parameters;
 mod target_policy;
+mod target_service;
 mod universal_target;
 
 pub mod caller_authorization;
@@ -126,6 +129,7 @@ pub use target_arn::{dead_letter_region_violation, target_arn_violation};
 pub use target_input::{target_input_violation, MAX_TARGET_INPUT_BYTES};
 pub use target_input_document::target_input_document_violation;
 pub(crate) use target_parameters::target_parameters_violation;
+pub(crate) use target_service::target_service_violation;
 pub use universal_target::universal_target_violation;
 
 use std::collections::{BTreeMap, BTreeSet};

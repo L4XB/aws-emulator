@@ -248,7 +248,7 @@ async fn read_profile(dz: &Emulator, domain: &str, profile: &str, label: &str) -
 #[tokio::test]
 async fn a_created_project_profile_is_stored_and_read_back() {
     let dz = Emulator::new();
-    let domain = dz.available_domain("project-profiles").await;
+    let domain = dz.available_v2_domain("project-profiles").await;
     let root_unit = root_domain_unit(&dz, &domain).await;
     let blueprint = a_blueprint_id(&dz, &domain).await;
 
@@ -409,8 +409,8 @@ async fn a_created_project_profile_is_stored_and_read_back() {
 #[tokio::test]
 async fn a_project_profile_is_scoped_to_its_own_domain() {
     let dz = Emulator::new();
-    let first = dz.available_domain("profile-scope-first").await;
-    let second = dz.available_domain("profile-scope-second").await;
+    let first = dz.available_v2_domain("profile-scope-first").await;
+    let second = dz.available_v2_domain("profile-scope-second").await;
 
     let here = create_profile(&dz, &first, "scope", json!({ "name": "here" })).await;
     let there = create_profile(&dz, &second, "scope", json!({ "name": "there" })).await;
@@ -472,7 +472,7 @@ async fn a_project_profile_is_scoped_to_its_own_domain() {
 #[tokio::test]
 async fn a_project_profile_names_a_domain_unit_the_domain_holds() {
     let dz = Emulator::new();
-    let domain = dz.available_domain("profile-domain-unit").await;
+    let domain = dz.available_v2_domain("profile-domain-unit").await;
     let root_unit = root_domain_unit(&dz, &domain).await;
 
     let unit = dz
@@ -529,7 +529,7 @@ struct RefusalCase {
 #[tokio::test]
 async fn a_project_profile_request_the_store_refuses_is_refused_as_modelled() {
     let dz = Emulator::new();
-    let domain = dz.available_domain("profile-refusals").await;
+    let domain = dz.available_v2_domain("profile-refusals").await;
 
     // The rows differ along WHAT makes the request refusable: the domain is not served, the
     // profile is not stored, the domain unit is not held, and a member of an enum shape
@@ -655,7 +655,7 @@ async fn a_project_profile_request_the_store_refuses_is_refused_as_modelled() {
 #[tokio::test]
 async fn a_domain_that_is_not_available_takes_no_project_profile() {
     let (dz, engine) = Emulator::with_engine();
-    let domain = dz.available_domain("profile-unavailable-domain").await;
+    let domain = dz.available_v2_domain("profile-unavailable-domain").await;
     park_domain_unavailable(&engine, &domain);
 
     let refused = dz

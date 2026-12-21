@@ -52,10 +52,6 @@ const CONNECTION_CREATION: &str = "CONNECTION_CREATION";
 /// exchange it is read in.
 const AUTHENTICATION: &str = "AUTHENTICATION";
 
-/// The property type of a value the service supplies and the caller only reads, one of the
-/// modelled `PropertyType` values (`smithy_query shape=PropertyType`).
-const READ_ONLY: &str = "READ_ONLY";
-
 /// The data types a descriptor's value may carry, which are values of the modelled
 /// `FieldDataType` enum (`smithy_query shape=FieldDataType`).
 const DATA_TYPES: &[&str] = &["STRING", "BOOLEAN"];
@@ -272,11 +268,15 @@ fn assert_descriptor(case: &str, key: &str, descriptor: &Value) {
         .and_then(Value::as_array)
         .unwrap_or(&Vec::new())
     {
-        assert_eq!(
-            value.get("DisplayName").and_then(Value::as_str),
-            value.get("Value").and_then(Value::as_str),
-            "case {case}: a value descriptor {key} admits is labelled by the value itself, \
-             got {value}"
+        // A value is labelled by the value itself where the catalog publishes no other
+        // label for it, and by what it names — the environment of the product, the API the
+        // records travel through — where it does
+        // ([`crate::connection_type_connector_catalog`] pins those); what is asserted here
+        // is that every admitted value carries a label at all.
+        let label = value.get("DisplayName").and_then(Value::as_str);
+        assert!(
+            label.is_some_and(|label| !label.is_empty()),
+            "case {case}: a value descriptor {key} admits must carry a label, got {value}"
         );
     }
 }
@@ -365,24 +365,17 @@ async fn the_credential_descriptors_carry_their_envelope_and_the_secrets_form() 
         ] {
             for (key, descriptor) in descriptors(configuration, member) {
                 assert_descriptor(case, &key, &descriptor);
-                // The phase a credential value is supplied at follows WHO supplies it: a
-                // value the service supplies and the caller only reads is supplied in the
-                // authentication exchange, which [`crate::connection_type_credential_supply_phase`]
-                // pins; what is asserted here is that every credential descriptor states one
-                // of the two phases and never none.
-                let supplied_by_the_service = descriptor
-                    .get("PropertyType")
-                    .and_then(Value::as_str)
-                    .is_some_and(|property_type| property_type == READ_ONLY);
-                let expected = if supplied_by_the_service {
-                    AUTHENTICATION
-                } else {
-                    CONNECTION_CREATION
-                };
-                assert_eq!(
-                    descriptor.get("Phase").and_then(Value::as_str),
-                    Some(expected),
-                    "case {case}: {member}.{key} is supplied at {expected}, got {descriptor}"
+                // WHICH of the two phases a credential value is supplied at is pinned by
+                // [`crate::connection_type_credential_supply_phase`], per member: a value the
+                // connector's authorization exchange itself consumes is due in that exchange,
+                // whoever supplies it, and every other when the connection is created. What
+                // is asserted here is that every credential descriptor states one of the two
+                // and never none.
+                let phase = descriptor.get("Phase").and_then(Value::as_str);
+                assert!(
+                    phase == Some(AUTHENTICATION) || phase == Some(CONNECTION_CREATION),
+                    "case {case}: {member}.{key} states the phase its value is supplied at, \
+                     got {descriptor}"
                 );
             }
         }

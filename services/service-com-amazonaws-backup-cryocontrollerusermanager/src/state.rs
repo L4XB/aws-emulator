@@ -201,6 +201,16 @@ pub use tiering::*;
 mod tagging;
 pub use tagging::*;
 
+/// The tag keys a caller may not state, and the sentence a write that states one
+/// is refused with. Re-exported for the reason given on `events`.
+mod reserved_tag_keys;
+pub use reserved_tag_keys::*;
+
+/// What makes two audit frameworks the same framework, which a create that would
+/// duplicate one is refused by. Re-exported for the reason given on `events`.
+mod framework_identity;
+pub use framework_identity::*;
+
 /// The authorization decision a call that addresses a recovery point by ARN takes
 /// before resolving it. Re-exported for the reason given on `events`.
 mod authorization;

@@ -22,9 +22,16 @@
 //!
 //! Two target kinds are outside this rule for reasons of their own: a SageMaker PIPELINE
 //! target is handed no payload at all ([`super::sagemaker_pipeline`]), so its `Input` reaches
-//! no member to be a document of; and a UNIVERSAL target's `Input` IS the request of the
-//! operation its ARN names, which has its own resolution and its own refusals
-//! ([`super::universal_target`]).
+//! no member to be a document of; and a kind whose invocation hands the payload over as text
+//! or bytes is not held to a rule about a document.
+//!
+//! A UNIVERSAL target is INSIDE the rule: its `Input` IS the request of the operation its ARN
+//! names, and a request is a JSON document whichever service and operation that is — "the
+//! input must be a well-formed JSON" (`Target$Input`) — so text that is no document could not
+//! be handed over as that request at all, and it earns this same sentence. WHICH members that
+//! request has to carry, and whether the operation is one a schedule invokes, is the
+//! resolution beside this one ([`super::universal_target`]), which both writing operations
+//! apply first.
 //!
 //! One concern, shared by the two operations that WRITE a schedule (`CreateSchedule` and
 //! `UpdateSchedule`): both carry the member, so an update cannot move a stored schedule onto a
@@ -87,10 +94,10 @@ pub fn target_input_document_violation(target_arn: &str, input: Option<&str>) ->
 /// resource, and the vendor together with the resource type where it invokes several — so a
 /// target this emulator hands no payload to is not held to a rule about one.
 fn handed_over_as_a_json_document(parsed: &::service_common::arn::Arn<'_>) -> bool {
-    // A universal target's `Input` is the named operation's own request, resolved and refused
-    // where that call is read.
+    // A universal target's `Input` is the named operation's own request, which is a JSON
+    // document whichever operation that is.
     if super::universal_target::names_universal_target(parsed) {
-        return false;
+        return true;
     }
     match parsed.vendor {
         super::invocation::LAMBDA_ARN_NAMESPACE | super::invocation::STATES_ARN_NAMESPACE => true,
@@ -158,10 +165,10 @@ mod tests {
                 false,
             ),
             (
-                // Its own request, resolved and refused where that call is read.
+                // Its own request, which is a JSON document whichever operation it is of.
                 "a universal target, whose Input is the named operation's request",
                 "arn:aws:scheduler:::aws-sdk:sqs:sendMessage",
-                false,
+                true,
             ),
         ];
         // One payload: the case, the text, and the position the reading of it stops at —

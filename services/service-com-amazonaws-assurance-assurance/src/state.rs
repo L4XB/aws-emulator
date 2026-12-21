@@ -220,6 +220,16 @@ impl StoredFramework {
     pub fn control_groups_are_full(&self) -> bool {
         self.control_groups.len() >= MAX_CONTROL_GROUPS_PER_FRAMEWORK
     }
+
+    /// Whether this framework version holds no controls at all — no node of the control tree
+    /// bound to it — which is the state a publish refuses.
+    ///
+    /// A control tree hangs off the framework version: a control group is the node a create
+    /// puts in it, and a leaf control is created inside a group, so a version holding a group
+    /// holds a control.
+    pub fn holds_no_controls(&self) -> bool {
+        self.control_groups.is_empty()
+    }
 }
 
 impl StoredEnvironment {
@@ -466,7 +476,8 @@ pub fn project_not_found_message(environment_id: &str, project: &str) -> String 
     format!("Project {project} not found in environment {environment_id}.")
 }
 
-/// How this service states that the framework a request named does not exist.
+/// How this service states that the framework a request named does not exist, where the
+/// request names the framework and the operation reports on it rather than changing it.
 ///
 /// AWS's template for a framework: the fixed text "Framework not found: " and the name the
 /// request asked for. The name alone identifies it in the sentence — neither the version nor
@@ -474,6 +485,33 @@ pub fn project_not_found_message(environment_id: &str, project: &str) -> String 
 /// custom or managed.
 pub fn framework_not_found_message(framework: &str) -> String {
     format!("Framework not found: {framework}")
+}
+
+/// How this service states that the framework VERSION a request addressed for a change of the
+/// framework record itself does not exist.
+///
+/// An operation that changes the framework record — a publish that moves its release status,
+/// an update that rewords it — addresses one version of one name, so its refusal names the
+/// identity the request addressed: the same fixed text as [`framework_not_found_message`],
+/// then the fixed text " version " and the version the request asked for. A caller can then
+/// tell a name it never created from a version of a name it did.
+pub fn framework_version_not_found_message(framework: &str, version: &str) -> String {
+    format!(
+        "{} version {version}",
+        framework_not_found_message(framework)
+    )
+}
+
+/// How this service states that the framework version a publish addressed holds no controls,
+/// so there is nothing for a published framework to assess against.
+///
+/// The sentence names the version the request addressed and what to do about it, because the
+/// caller's next call is the create of the control it is missing.
+pub fn empty_framework_message(framework: &str, version: &str) -> String {
+    format!(
+        "Framework {framework} version {version} has no controls. Add at least one control \
+         before publishing it"
+    )
 }
 
 /// How this service states that the environment already holds that framework version.

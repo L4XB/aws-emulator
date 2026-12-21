@@ -1368,13 +1368,22 @@ pub const DEFAULT_AUTO_PLACEMENT: &str = "off";
 /// of the modelled `HostRecovery` enum.
 pub const DEFAULT_HOST_RECOVERY: &str = "off";
 
-/// The host maintenance a Dedicated Host gets when the request names none: `on`, the setting
-/// "Host maintenance" in the Amazon EC2 User Guide — the page
-/// `AllocateHostsRequest$HostMaintenance` and `Host$HostMaintenance` send a reader to — states
-/// a newly allocated Dedicated Host is maintained with. A value of the modelled
-/// `HostMaintenance` enum ([`crate::ops::types::HOST_MAINTENANCE_VALUES`]), so the member a
-/// host reports is one of the two the model publishes rather than absent.
-pub const DEFAULT_HOST_MAINTENANCE: &str = "on";
+/// Host maintenance ENABLED for a Dedicated Host: the `on` member of the modelled
+/// `HostMaintenance` enum ([`crate::ops::types::HOST_MAINTENANCE_VALUES`]), "whether host
+/// maintenance is enabled or disabled for the Dedicated Host" (`Host$HostMaintenance`).
+pub const HOST_MAINTENANCE_ON: &str = "on";
+
+/// Host maintenance DISABLED for a Dedicated Host: the enum's `off` member.
+pub const HOST_MAINTENANCE_OFF: &str = "off";
+
+/// The host maintenance a Dedicated Host gets when the request names none: `off`, as every
+/// other on/off setting of an allocation the request leaves out comes back
+/// ([`DEFAULT_AUTO_PLACEMENT`], [`DEFAULT_HOST_RECOVERY`]) — neither
+/// `AllocateHostsRequest$HostMaintenance` nor `Host$HostMaintenance` publishes a default of its
+/// own, and a recorded describe of a host allocated without naming the member reports it `off`.
+/// A value of the modelled `HostMaintenance` enum, so the member a host reports is one of the
+/// two the model publishes rather than absent.
+pub const DEFAULT_HOST_MAINTENANCE: &str = HOST_MAINTENANCE_OFF;
 
 /// The AMD SEV-SNP setting a Dedicated Host gets when the request's `CpuOptions` names
 /// none: "If you don't specify a value, AMD SEV-SNP is `disabled`"

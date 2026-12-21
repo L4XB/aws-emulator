@@ -109,6 +109,7 @@ use super::kubernetes_objects::{
     SERVICE_ACCOUNT_FIELD_SELECTORS,
 };
 use super::kubernetes_objects::{ApiRefusal, ClusterObjects};
+use super::kubernetes_oidc_identity;
 use super::kubernetes_openapi;
 use super::kubernetes_pod_addressing;
 use super::kubernetes_pod_exec::{self, PreparedExec};
@@ -841,12 +842,19 @@ async fn answer(
             }
             None => TokenVerdict::Unverified,
         };
+        // And WHETHER an ID token of an identity provider this cluster's control plane
+        // associated really signed it: the key set that issuer publishes is read over the
+        // same in-process seam, which is a cross-service call, so it is made HERE with no
+        // store of this service held ([`super::kubernetes_oidc_identity`]).
+        let oidc_token_signed =
+            oidc_token_signed(&state, &key, authorization.as_deref(), &callback).await;
         let api_request = ApiRequest {
             method: method.as_str(),
             path: &path,
             authorization: authorization.as_deref(),
             cluster_id: cluster_id.as_deref(),
             token_verdict,
+            oidc_token_signed,
             user_agent: user_agent.as_deref(),
             query: query.as_deref(),
             accept: accept.as_deref(),
@@ -943,6 +951,67 @@ async fn answer(
     })
 }
 
+/// Whether the value the request presents is an ID token an identity provider the cluster
+/// keyed `key` TRUSTS really signed.
+///
+/// Two steps, in the order every credential of this address is established in: which issuer
+/// this cluster trusts for that value, read under this service's store and RELEASED; then
+/// the key set that issuer publishes, asked for over this emulator's own in-process seam
+/// with no store held — no socket is opened and no name resolved
+/// ([`super::kubernetes_oidc_identity::published_key_set`]). `false` for a request
+/// presenting no such token, for an issuer no configuration of this cluster carries, for one
+/// that publishes no key set this process can read, and for a signature that issuer did not
+/// produce.
+async fn oidc_token_signed(
+    state: &::engine::ServiceState<ServiceStore>,
+    key: &(String, String),
+    authorization: Option<&str>,
+    callback: &::smithy_server_runtime::EmbeddedEmulator,
+) -> bool {
+    let Some(token) = service_account_tokens::presented_bearer_token(authorization) else {
+        return false;
+    };
+    let issuer = {
+        let store = state.lock();
+        store
+            .clusters
+            .get(key)
+            .and_then(|cluster| kubernetes_oidc_identity::trusted_issuer(cluster, token))
+    };
+    let Some(issuer) = issuer else {
+        return false;
+    };
+    let Some(key_set) = kubernetes_oidc_identity::published_key_set(&issuer, callback).await
+    else {
+        return false;
+    };
+    kubernetes_oidc_identity::signed_by_the_issuer(token, &key_set)
+}
+
+/// The identity an OIDC ID token the request presents names at the cluster keyed `key`,
+/// and `None` for a request presenting no token an identity provider this cluster trusts
+/// issued ([`super::kubernetes_oidc_identity`]).
+///
+/// Read under ONE take of this service's store, released with the identity: deciding what
+/// that identity may do re-reads it, exactly as the cluster's other authenticators are
+/// read. Only a token whose SIGNATURE that issuer's own key set verified reaches it
+/// ([`oidc_token_signed`], established before the request was served).
+#[must_use]
+fn presented_oidc_identity(
+    state: &::engine::ServiceState<ServiceStore>,
+    key: &(String, String),
+    request: &ApiRequest<'_>,
+    now: SystemTime,
+) -> Option<rbac::SubjectIdentity> {
+    if !request.oidc_token_signed {
+        return None;
+    }
+    let token = service_account_tokens::presented_bearer_token(request.authorization)?;
+    let store = state.lock();
+    let cluster = store.clusters.get(key)?;
+    kubernetes_oidc_identity::oidc_identity(cluster, token, now)
+}
+
 /// Whether the answer to a request addressing `path` is decided by the cluster's
 /// NODES: the node collection and one node of it, and the pods those nodes take —
 /// the scheduler places a pod on a node of the cluster, and what a pod reports about
@@ -979,6 +1048,13 @@ pub struct ApiRequest<'request> {
     /// refused — an unissued credential, or one signed for another cluster — speaks
     /// for nobody here.
     pub token_verdict: TokenVerdict,
+    /// Whether the ID token this request presents is one an identity provider this
+    /// cluster's control plane ASSOCIATED really signed, established before the request
+    /// was served ([`super::kubernetes_oidc_identity`]): the key set that issuer publishes
+    /// was read over this emulator's own in-process seam and the token verified against
+    /// it. `false` for every request that presents no such token, and for one whose
+    /// signature is not that issuer's — a claim set nothing signed authenticates nobody.
+    pub oidc_token_signed: bool,
     /// The `User-Agent`, which the audit record names.
     pub user_agent: Option<&'request str>,
     /// The query string, which is where a list states the chunk it asks for.
@@ -1343,8 +1419,21 @@ pub fn serve(
     // ([`authentication::token_verdict`]), because asking for it reaches the token
     // service and no store of this service may be held for that.
     let caller = authentication::presented_token(request.authorization).and_then(|presented| {
-        if request.token_verdict == TokenVerdict::Refused {
-            return None;
+        // Matched EXHAUSTIVELY, so what each verdict admits is stated rather than left to
+        // a fall-through: a verdict this server does not yet know is a compile error here
+        // rather than a silent admission.
+        match request.token_verdict {
+            // The token service accepted the presigned request the token carries, signed
+            // for this cluster: the credential is one this emulator issued.
+            TokenVerdict::Verified => {}
+            // It refused it, or the token's own text names another cluster.
+            TokenVerdict::Refused => return None,
+            // NOTHING could be established about the token: this emulator verifies no
+            // signature at all (`--auth off` hands out no credential to verify against),
+            // and such an emulator accepts a request whatever signed it on every one of
+            // its surfaces — this address must not be its single exception. A token
+            // service that ANSWERED is one of the two verdicts above.
+            TokenVerdict::Unverified => {}
         }
         principals.caller(&presented.access_key_id, received_at)
     });
@@ -1359,9 +1448,12 @@ pub fn serve(
         // identity is the service account it was issued for
         // ([`super::kubernetes_service_account_tokens`]). The account has to be one
         // this cluster still HOLDS — a token issued for an account that has since
-        // been deleted names an identity the cluster no longer has. A request that
-        // presents neither — no token at all, a credential this server cannot read,
-        // one naming a session that has run out — speaks for nobody.
+        // been deleted names an identity the cluster no longer has. Failing that, it
+        // may be an ID token of an identity provider the cluster's control plane
+        // ASSOCIATED ([`super::kubernetes_oidc_identity`]), which is the other
+        // credential a Kubernetes API server authenticates. A request that presents
+        // none of them — no token at all, a credential this server cannot read, one
+        // naming a session that has run out — speaks for nobody.
         None => service_account_tokens::presented_bearer_token(request.authorization)
             .and_then(|token| {
                 service_account_tokens::issued_service_account(
@@ -1379,6 +1471,7 @@ pub fn serve(
             .map(|(namespace, account)| {
                 service_account_tokens::service_account_identity(&namespace, &account)
             })
+            .or_else(|| presented_oidc_identity(state, key, request, received_at))
             .ok_or_else(ApiRefusal::unauthorized),
     };
     let (identity, admitted, answer) = match authenticated {

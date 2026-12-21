@@ -92,7 +92,10 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
 ///   carry that validator's envelope and error type;
 /// * `CreateTieringConfiguration` and `UpdateTieringConfiguration`, whose selection carrying
 ///   a transition day count outside the modelled span is refused with this service's own
-///   sentence rather than with the constraint report the boundary builds.
+///   sentence rather than with the constraint report the boundary builds;
+/// * `PutBackupVaultNotifications`, whose event list carrying a value no vault can be
+///   subscribed to is refused over the events that ARE selectable rather than with that same
+///   constraint report.
 ///
 /// Every other operation resolves through the generated routing table, and so does a gated
 /// one whose request the decision passes on — the gate delegates to it rather than serving
@@ -121,6 +124,7 @@ fn pre_handler_gates<Eng: Send + Sync + 'static>() -> HashMap<&'static str, Box<
         start_scan_job::StartScanJob,
         create_tiering_configuration::CreateTieringConfiguration,
         update_tiering_configuration::UpdateTieringConfiguration,
+        put_backup_vault_notifications::PutBackupVaultNotifications,
     );
     gates
 }

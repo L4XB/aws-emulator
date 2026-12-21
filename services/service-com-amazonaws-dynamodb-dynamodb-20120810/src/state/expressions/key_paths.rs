@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! What a document path may address once the addressed table's KEY SCHEMA is known: a
-//! key attribute is a scalar, so no path may reach inside one.
+//! key attribute is a scalar, so no path a request WRITES THROUGH or DECIDES a value by may
+//! reach inside one.
 //!
 //! "KeyType ... HASH - partition key" over an `AttributeDefinition` whose
 //! `AttributeType` is one of `S`, `N` or `B`
@@ -11,6 +12,14 @@
 //! location the table cannot hold, whatever any item holds: the request is refused
 //! naming the key attribute it dereferenced.
 //!
+//! The rule is about the paths a request states against the key schema in force where it
+//! states them: an update's own paths, a condition's operands and the whole of a READ — its
+//! filter and its projection alike — are held to it, and a read is held to the key schema it
+//! ADDRESSES rather than to every key the table declares
+//! ([`check_scalar_addressed_key_paths`]): the table's own, plus the named index's when the
+//! request states an `IndexName`, because a read is served over the entries of ONE source and
+//! an attribute that is only another index's key is an ordinary attribute of that walk.
+//!
 //! The rule needs the table's key schema, so it is the one path rule a request cannot be
 //! held to before the table is resolved — the table-independent rules are settled where
 //! the expression is read ([`super`]). The attributes a table DECLARES a type for are
@@ -18,10 +27,10 @@
 //! ([`Table::declared_type`]), which is what makes one reading of the schema cover an
 //! index key as well as a table key.
 //!
-//! A read's FILTER is held to the key schema that read ADDRESSES instead — the table's own,
-//! plus the named index's when the request states an `IndexName`
-//! ([`check_scalar_filter_key_paths`]) — because a filter is decided over the entries the
-//! read walks, and an attribute that is only another index's key is an ordinary attribute of
+//! A READ is held to the key schema it ADDRESSES instead — the table's own, plus the named
+//! index's when the request states an `IndexName`
+//! ([`check_scalar_addressed_key_paths`]) — because a read is served over the entries of ONE
+//! source, and an attribute that is only another index's key is an ordinary attribute of
 //! that walk.
 
 use super::*;
@@ -40,6 +49,11 @@ const KEY_PATH_NOT_SCALAR_CLAUSE: &str =
 /// is stated BARE, outside the `<N> validation error(s) detected: ` envelope, because it
 /// is a fact of the table's key schema rather than a violation of a rule over one member's
 /// value.
+///
+/// The members held to it are the ones a request states its intent through: an update's own
+/// paths ([`ParsedUpdate::stated_paths`]), a conditional write's condition
+/// ([`check_scalar_condition_key_paths`]) and an export's filter and projection. A READ is
+/// held to the key schema it ADDRESSES instead ([`check_scalar_addressed_key_paths`]).
 pub fn check_scalar_key_paths<'p>(
     table: &Table,
     paths: impl IntoIterator<Item = &'p DocumentPath>,
@@ -54,20 +68,23 @@ pub fn check_scalar_key_paths<'p>(
     Ok(())
 }
 
-/// Hold every document path a read's FILTER names to the key schema that read ADDRESSES:
-/// the table's own, and the named secondary index's when the read is pointed at one.
+/// Hold every document path a read ADDRESSES — the paths of its filter and of its
+/// projection — to the key schema that read walks: the table's own, and the named secondary
+/// index's when the read is pointed at one.
 ///
-/// A filter is decided over the entries the read WALKS, so the key attributes in force are
-/// the ones of the key schema it walks — "A FilterExpression does not allow key attributes"
-/// is about exactly those (`Query$FilterExpression`). An attribute that is only ANOTHER
-/// index's key is an ordinary attribute of that walk: the read never addresses that index,
-/// so no rule of its key schema is in force, and a path reaching inside the attribute is
-/// held to nothing but the paths' own grammar.
+/// A read is served over the entries of one source, so the key attributes in force are the
+/// ones of the key schema it walks — "A FilterExpression does not allow key attributes" is
+/// about exactly those (`Query$FilterExpression`), and a projection narrows the very entries
+/// that walk reports. An attribute that is only ANOTHER index's key is an ordinary attribute
+/// of that walk: the read never addresses that index, so no rule of its key schema is in
+/// force, and a path reaching inside the attribute is held to nothing but the paths' own
+/// grammar — it addresses a location the entries do not hold, which a read answers with the
+/// attributes it did find and nothing for that path.
 ///
 /// `index_name` is the `IndexName` the request stated, and a name this table declares no
 /// index for contributes nothing: resolving one is that read's own refusal, stated where the
 /// index is resolved ([`resolve_index`]).
-pub fn check_scalar_filter_key_paths<'p>(
+pub fn check_scalar_addressed_key_paths<'p>(
     table: &Table,
     index_name: Option<&str>,
     paths: impl IntoIterator<Item = &'p DocumentPath>,

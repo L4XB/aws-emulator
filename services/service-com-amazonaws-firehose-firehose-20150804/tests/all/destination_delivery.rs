@@ -1055,13 +1055,18 @@ async fn a_streams_buffer_is_delivered_as_an_object_in_the_destination_bucket() 
             row.case
         );
 
-        // Nothing is delivered before the buffer is due: a caller reading the destination
-        // straight after its put still sees the data buffered.
-        let immediate = emulator.keys(&bucket).await;
-        assert!(
-            immediate.is_empty(),
-            "case {:?}: the buffer is delivered after its window, not during the put, \
-             got {immediate:?}",
+        // Nothing is delivered BY THE PUT: the records are still in the stream's buffer when it
+        // is answered, so the destination is written by the delivery and never by the
+        // ingestion. (A read of the destination is a request of its own, and a destination that
+        // asked for no window of its own is owed its records by then — see
+        // `crate::state::delivery::DeliveryFloor` — so what the put did is read off the buffer
+        // rather than off the bucket.)
+        let buffered = emulator.buffered(&stream);
+        assert_eq!(
+            buffered,
+            records,
+            "case {:?}: the buffer holds the records the put accepted, not the destination, \
+             got {buffered:?}",
             row.case
         );
 

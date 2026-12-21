@@ -38,6 +38,12 @@ async fn settle() {
 /// nothing of the value that was sent.
 const UNISSUED_NEXT_TOKEN: &str = "[RSLVR-01801] The value of NextToken is invalid.";
 
+/// What this listing states ahead of the key it refused, from the recorded
+/// `InvalidParameterException` of `ListResolverDnssecConfigs`: this listing's own
+/// service error code for an unknown filter key, and the fixed first half of the
+/// sentence that states it.
+const INVALID_FILTER_KEY_LEAD: &str = "[RSLVR-01809] The filter key";
+
 /// The `ResolverDnssecConfigs` of one page.
 fn page_items(body: &Value) -> Vec<Value> {
     body.get("ResolverDnssecConfigs")
@@ -444,29 +450,14 @@ async fn a_next_token_this_query_did_not_mint_is_refused() {
         .to_string();
 
     // Rows spanning the ways a cursor can fail to be this query's: nothing like
-    // a cursor, a cursor whose payload was edited, a truncated one, a plausible
-    // plaintext offset nobody minted, and a cursor minted for another query of
-    // the same collection (a different filter set).
+    // a cursor, a cursor whose payload was edited, a truncated one, and a
+    // plausible plaintext offset nobody minted.
     let tampered = {
         let mut bytes = minted.clone().into_bytes();
         let last = bytes.len() - 1;
         bytes[last] = if bytes[last] == b'0' { b'1' } else { b'0' };
         String::from_utf8(bytes).expect("still ASCII")
     };
-    let filtered = ok(
-        &router,
-        "ListResolverDnssecConfigs",
-        json!({
-            "MaxResults": 1,
-            "Filters": [{ "Name": "ValidationStatus", "Values": [DNSSEC_STATUS_ENABLED] }],
-        }),
-    )
-    .await;
-    let other_query = filtered
-        .get("NextToken")
-        .and_then(Value::as_str)
-        .expect("the filtered query also leaves items over")
-        .to_string();
 
     for (case, token) in [
         ("not a cursor at all", "not-a-cursor".to_string()),
@@ -480,7 +471,6 @@ async fn a_next_token_this_query_did_not_mint_is_refused() {
             "a plaintext offset",
             hex::encode("ListResolverDnssecConfigs/all:2"),
         ),
-        ("a cursor minted for another filter set", other_query),
     ] {
         let (status, body) = call(
             &router,
@@ -526,18 +516,21 @@ async fn a_next_token_this_query_did_not_mint_is_refused() {
     );
 }
 
-/// A filter selects the subset of the collection whose member holds one of the
-/// filter's values, filters combine with AND, and a name outside the catalog is
-/// refused rather than silently ignored.
+/// `Filter$Name`'s doc publishes the valid filter keys per ACTION and this
+/// listing is not among the actions it names, so the listing selects on no
+/// member: every `Filters[].Name` is refused with `InvalidParameterException`,
+/// and the collection a caller reads is the unfiltered one.
 ///
-/// The rows span the catalog — the members `ResolverDnssecConfig` declares — and
-/// both the documented spelling of a name and the upper-snake spelling
-/// `Filter$Name`'s doc says is "still supported".
+/// The rows span the keys a caller might reach for — the members
+/// `ResolverDnssecConfig` declares, the upper-snake spelling `Filter$Name`'s doc
+/// says is "still supported", a key of another listing's vocabulary and a name
+/// outside every vocabulary. (The empty string is not among them:
+/// `Filter$Name`'s modelled length excludes it.)
 #[tokio::test]
-async fn a_filter_selects_the_subset_it_names() {
+async fn every_filter_key_is_refused_because_this_listing_defines_none() {
     let router = emulator();
     let enabled = update(&router, "vpc-filter-enabled", VALIDATION_ENABLE).await;
-    let local = update(
+    update(
         &router,
         "vpc-filter-local",
         VALIDATION_USE_LOCAL_RESOURCE_SETTING,
@@ -553,66 +546,16 @@ async fn a_filter_selects_the_subset_it_names() {
         "case \"unfiltered\": the three configured VPCs must be reported, got {all:?}"
     );
 
-    for (case, filters, expected) in [
-        (
-            "ResourceId selects one VPC",
-            json!([{ "Name": "ResourceId", "Values": ["vpc-filter-enabled"] }]),
-            vec![enabled.clone()],
-        ),
-        (
-            "RESOURCE_ID, the upper-snake spelling, selects the same VPC",
-            json!([{ "Name": "RESOURCE_ID", "Values": ["vpc-filter-enabled"] }]),
-            vec![enabled.clone()],
-        ),
-        (
-            "Id selects the configuration it names",
-            json!([{ "Name": "Id", "Values": [local.clone()] }]),
-            vec![local.clone()],
-        ),
-        (
-            "ValidationStatus selects every VPC in that status",
-            json!([{ "Name": "ValidationStatus", "Values": [DNSSEC_STATUS_USE_LOCAL_RESOURCE_SETTING] }]),
-            vec![local.clone()],
-        ),
-        (
-            "OwnerId selects every configuration of this account",
-            json!([{ "Name": "OwnerId", "Values": [ACCOUNT] }]),
-            all.iter().map(|item| string_member(item, "Id")).collect(),
-        ),
-        (
-            "two values of one filter select both",
-            json!([{ "Name": "ResourceId", "Values": ["vpc-filter-enabled", "vpc-filter-local"] }]),
-            vec![enabled.clone(), local.clone()],
-        ),
-        (
-            "two filters combine with AND",
-            json!([
-                { "Name": "ResourceId", "Values": ["vpc-filter-enabled", "vpc-filter-local"] },
-                { "Name": "ValidationStatus", "Values": [DNSSEC_STATUS_ENABLED] },
-            ]),
-            vec![enabled.clone()],
-        ),
-        (
-            "a filter no configuration satisfies selects none",
-            json!([{ "Name": "ResourceId", "Values": ["vpc-not-configured"] }]),
-            Vec::new(),
-        ),
+    for case in [
+        "ResourceId",
+        "RESOURCE_ID",
+        "Id",
+        "OwnerId",
+        "ValidationStatus",
+        "Status",
+        "Name",
+        "SomethingElse",
     ] {
-        let walked: Vec<String> = walk(&router, &json!({ "Filters": filters }), case)
-            .await
-            .iter()
-            .map(|item| string_member(item, "Id"))
-            .collect();
-        assert_eq!(
-            walked, expected,
-            "case {case:?}: the filter must select exactly the configurations it names"
-        );
-    }
-
-    // A name outside the catalog is refused, with the parameter it names. (The
-    // empty string is not among the rows: `Filter$Name`'s modelled length
-    // excludes it, so it never reaches the catalog.)
-    for case in ["Status", "ResourceID ", "Name", "SomethingElse"] {
         let (status, body) = call(
             &router,
             "ListResolverDnssecConfigs",
@@ -621,11 +564,40 @@ async fn a_filter_selects_the_subset_it_names() {
         .await;
         assert_eq!(
             status, 400,
-            "case {case:?}: a filter name outside the catalog must be refused, got {status}: {body}"
+            "case {case:?}: a filter key must be refused by a listing that defines none, got \
+             {status}: {body}"
         );
         assert!(
             error_type(&body).contains("InvalidParameterException"),
             "case {case:?}: the refusal must name InvalidParameterException, got {body}"
         );
+        let message = string_member(&body, "Message");
+        let (stated, trace) = traced_message(&message).unwrap_or_else(|| {
+            panic!("case {case:?}: the refusal must close with its trace clause, got {body}")
+        });
+        assert_eq!(
+            stated,
+            format!("{INVALID_FILTER_KEY_LEAD} \"{case}\" is invalid."),
+            "case {case:?}: the refusal must state the invalid-filter-key fault, got {message:?}"
+        );
+        assert!(
+            !trace.is_empty(),
+            "case {case:?}: the clause must carry this request's trace id, got {body}"
+        );
     }
+
+    // Every refusal above changed nothing: the collection is still the three
+    // configurations, and the one a refused filter named is still reported.
+    let after = walk(&router, &json!({}), "after the refusals").await;
+    assert_eq!(
+        after, all,
+        "case \"after the refusals\": a refused filter must change nothing"
+    );
+    assert!(
+        after
+            .iter()
+            .any(|item| string_member(item, "Id") == enabled),
+        "case \"after the refusals\": the configuration a refused filter named is still reported, \
+         got {after:?}"
+    );
 }

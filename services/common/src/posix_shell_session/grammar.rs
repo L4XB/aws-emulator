@@ -940,12 +940,16 @@ pub(super) const LIST_COMMAND: &str = "ls";
 
 /// The variable a shell publishes the FIELD SEPARATORS in, which is what the result of an
 /// expansion performed on an unquoted word is split on.
-pub(super) const FIELD_SEPARATOR_VARIABLE: &str = "IFS";
+///
+/// Public because field splitting is ONE rule of this workspace: every session that performs
+/// caller-supplied shell text splits a word the same way, so each reads the separators out of
+/// this one name ([`splits_into_fields`]).
+pub const FIELD_SEPARATOR_VARIABLE: &str = "IFS";
 
 /// The separators a word's expansions are split on when the session publishes none of its own:
 /// "if IFS is not set, the shell shall behave as if the value of IFS is <space>, <tab> and
 /// <newline>" (POSIX, IFS).
-pub(super) const DEFAULT_FIELD_SEPARATORS: &str = " \t\n";
+pub const DEFAULT_FIELD_SEPARATORS: &str = " \t\n";
 
 /// What the expression `arguments` make comes to, or `None` for one [`EXPRESSION_COMMAND`] does
 /// not evaluate ([`crate::posix_shell_numbers::expression_text`], the one reading of which words
@@ -1087,8 +1091,24 @@ impl Addition {
 /// deliberately conservative: a word mixing a quoted piece with an unquoted expansion is left as
 /// the one field it is today rather than split on a guess about which of its bytes came from
 /// which piece.
-pub(super) fn splits_into_fields(text: &str) -> bool {
+pub fn splits_into_fields(text: &str) -> bool {
     text.contains(['$', '`']) && !text.contains(['"', '\''])
+}
+
+/// The FIELDS one field of an expanded word comes to once it is split on `separators`.
+///
+/// A RUN of separators is one separator and leading or trailing ones leave no field, so an
+/// expansion that came to nothing, or to separators alone, contributes no field at all — which
+/// is why `cmd $empty` runs `cmd` with no operand. Held beside [`splits_into_fields`] because
+/// the two are one rule, read by every session of this workspace that performs caller-supplied
+/// shell text: the session here and the container session of
+/// `…ecs…::state::container_shell`, whose walk is async and whose catalog is its own.
+pub fn separated_fields(expanded: &str, separators: &str) -> Vec<String> {
+    expanded
+        .split(|character| separators.contains(character))
+        .filter(|part| !part.is_empty())
+        .map(str::to_string)
+        .collect()
 }
 
 /// How deeply ONE arithmetic expansion's expression is walked.

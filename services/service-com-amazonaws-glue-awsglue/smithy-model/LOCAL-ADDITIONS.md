@@ -69,36 +69,50 @@ targets)
 
 - **What AWS does**: `DescribeConnectionType` answers a credential whose requiredness depends on
   the OAuth2 grant an access token is obtained by — the authorization-code leg's own fields —
-  with the cases it is required IN rather than with a bare `Required` of every create: one entry
-  per case, each naming the member that decides it (`OAuth2Properties$OAuth2GrantType`) and the
-  value of that member the case is. The snapshot declares no such member.
+  or on which client application the connection is authorized through, with the cases it is
+  required IN rather than with a bare `Required` of every create: one entry per case, each
+  naming the member that decides it (`OAuth2Properties$OAuth2GrantType`, and the key a create
+  states the choice of client application under) and the value of that member the case is. The
+  snapshot declares no such member.
 - **Where it is filled**: the catalog's property builders
-  (`crate::state::required_for_grants`), for the OAuth2 properties the authorization-code grant
-  calls for; every other property states its requiredness once and carries no condition.
+  (`crate::state::required_for_grants` for the OAuth2 properties the authorization-code grant
+  calls for, and `crate::state::required_for_caller_managed_client_application` /
+  `crate::state::required_for_service_managed_client_application` for the properties of one of
+  the two client applications); every other property states its requiredness once and carries
+  no condition.
 
 ## The property members the connection-type document carries beside the modelled ones
 
 `Property$PropertyType`, `Property$DisplayName`, `Property$DataType`, `Property$Phase`,
-`Property$Validations` (and the `Validation` shape it targets), `AllowedValue$DisplayName`
+`Property$Order`, `Property$DocumentationUrl`, `Property$Validations` (and the `Validation`
+shape it targets), `AllowedValue$DisplayName`
 
 - **What AWS does**: `DescribeConnectionType` answers each property descriptor with the
   PRIMARY property type beside the `PropertyTypes` list, with the human-readable label a
   console renders in place of the key a request sends the value under, with the type of the
   VALUE the property takes, with the phase of the connection's life the value is supplied
-  at, and with the validations the catalog declares for the value beside the constraints its
-  type and its allowed values already state. Each value a property admits carries the same
-  kind of label. The phase follows WHO supplies the value: a credential the service itself
-  supplies and the caller only reads is supplied during the authentication exchange
-  (`AUTHENTICATION`), and a value the caller states on the create at `CONNECTION_CREATION`.
+  at, with the position the property is presented at among the connector's own properties,
+  with the page its value is documented on, and with the validations the catalog declares
+  for the value beside the constraints its type and its allowed values already state. Each
+  value a property admits carries the same kind of label. The phase is recorded PER MEMBER:
+  a value the connector's authorization exchange itself consumes — the environment of the
+  product it authorizes against, the tenant the provider's endpoints are addressed by, the
+  endpoints, the scopes and the choice of client application — is due in that exchange
+  (`AUTHENTICATION`) whoever supplies it, and every other value when the connection is
+  created (`CONNECTION_CREATION`).
 - **Where they are filled**: the catalog's property builders, from what the descriptor
   already states — `PropertyType` is the first entry of the modelled `PropertyTypes`, so the
-  two can never disagree; `DisplayName` is composed from the property's own name, and an
-  allowed value's from the value itself; `DataType` follows from the values the property
-  admits; `Phase` is reported for the properties of the connection's own configuration and for
-  every credential descriptor, at the phase that descriptor's own value is supplied at
-  (`crate::state::supplied_at_credential_phase`); and
-  `Validations` is the empty list for a property whose value has no form of its own, the
-  Secrets Manager secret being the one that has.
+  two can never disagree; `DisplayName` is the label the connector's catalog publishes, or
+  the one composed from the property's own name where it publishes none, and an allowed
+  value's is what that value names (the environment, the API version) or the value itself;
+  `DataType` follows from the values the property admits; `Phase` is the one the catalog
+  records for that member and otherwise the one that follows who supplies the value
+  (`crate::state::supplied_at_credential_phase`); `Order` is the position the connector's own
+  catalog lists the property at (`crate::state::ordered`, filled for a connector's own create
+  properties and for nothing a connector publishes no position for); `DocumentationUrl` is
+  the page that catalog records for the property (`crate::state::documented`); and
+  `Validations` is the empty list for a property whose value has no form of its own, an
+  address, an ARN and a tenant key being the ones that have.
 
 ## The capability flags of a connection type
 
@@ -251,6 +265,9 @@ connection-type document of a registered type,
 `tests/all/connection_type_descriptor_document.rs` the descriptor envelope, the capability
 flags and the publication of both kinds of type, and
 `tests/all/connection_type_published_descriptors.rs` the published prose, labels, value forms
-and shape tags of that document. If the snapshot is ever refreshed with
+and shape tags of that document, and
+`tests/all/connection_type_published_property_form.rs` the position, form, documentation page
+and value labels a connector's own catalog publishes per property. If the snapshot is ever
+refreshed with
 these members, the overlay declaration should give way to the modelled shape and each derive
 should go back to naming the snapshot alone.

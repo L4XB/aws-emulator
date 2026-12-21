@@ -138,22 +138,24 @@ fn assert_refusal(
 /// priority another association of the same VPC already holds with the one
 /// RSLVR-coded body, which names the association that holds it.
 ///
-/// The table spans what the rule generalises over: both published bounds of the
-/// priority range and a value between them, each in its own VPC, so the body is
-/// the same whatever value clashed; and the association the refusal names is
+/// The table spans what the rule generalises over: the smallest and the largest
+/// priority a caller may set — the published bounds are the service's own
+/// ([`association_priority_is_usable`]) — and a value between them, each in its
+/// own VPC, so the body is the same whatever value clashed; and the association
+/// the refusal names is
 /// the one the store holds the priority under, read out of the response that
 /// minted it rather than written here. A row also updates an association to the
 /// priority it already holds, which clashes with nothing.
 #[tokio::test]
 async fn a_priority_another_association_holds_is_refused_with_the_coded_sentence() {
     let router = emulator();
-    let lowest = *ASSOCIATION_PRIORITY_RANGE.start();
-    let highest = *ASSOCIATION_PRIORITY_RANGE.end();
+    let lowest = *ASSOCIATION_PRIORITY_RANGE.start() + 1;
+    let highest = *ASSOCIATION_PRIORITY_RANGE.end() - 1;
 
     for (case, priority) in [
-        ("the lowest published priority", lowest),
+        ("the lowest priority a caller may set", lowest),
         ("a priority inside the range", (lowest + highest) / 2),
-        ("the highest published priority", highest),
+        ("the highest priority a caller may set", highest),
     ] {
         let vpc = format!("vpc-clash-{priority}");
         router.hold_vpcs([&vpc]);

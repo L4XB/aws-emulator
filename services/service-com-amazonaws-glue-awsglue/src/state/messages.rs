@@ -202,6 +202,20 @@ pub fn schedule_not_a_cron_expression(expression: &str) -> String {
 /// No trailing full stop, as recorded.
 pub const CRAWLER_TARGETS_NOT_DEFINED: &str = "Targets are not defined";
 
+/// `CreateCrawler` whose recrawl policy asks for an incremental crawl while its
+/// schema-change policy asks for what that crawl finds to be written into the catalog's
+/// tables ([`super::incremental_crawl_rewrites_tables`]).
+///
+/// NOT recorded, so what is pinned is the behaviour — 400 with the create's modelled
+/// `InvalidInputException` and nothing persisted — and the sentence is worded as this service
+/// words two settings that exclude each other, the form the machine learning transform create
+/// states its own such refusal in ([`TRANSFORM_MAX_CAPACITY_EXCLUDES_WORKERS`]): the two
+/// settings in the spelling the request itself sends them in, with no trailing period and
+/// nothing of the crawler the request asked for.
+pub const INCREMENTAL_CRAWL_CANNOT_REWRITE_TABLES: &str =
+    "Cannot set RecrawlBehavior CRAWL_NEW_FOLDERS_ONLY and SchemaChangePolicy UpdateBehavior \
+     UPDATE_IN_DATABASE at the same time";
+
 /// `CreateCrawler` for a name already taken. NOT recorded: inferred from the
 /// recorded `CreateDatabase` duplicate, whose already-exists wording states the
 /// resource kind and withholds the name. What is pinned here is the behaviour — 400,
@@ -2326,6 +2340,17 @@ pub fn table_not_found(name: &str) -> String {
     format!("Table {} not found.", super::fold_name(name))
 }
 
+/// `StartDataQualityRulesetEvaluationRun` for a `DataSource` — the one the run is started
+/// for, or one of the additional ones it reads — whose Glue table the catalog holds nothing
+/// for.
+///
+/// RECORDED constant, and the whole message: the start answers the service's fixed
+/// absent-entity sentence, naming neither the table, the database nor the reference the data
+/// source arrived under, so one wording answers every data source that resolved to nothing. The
+/// refusal is the start's modelled `InvalidInputException` — the value of an INPUT member names
+/// no table, which is a bad request rather than a miss of the run being addressed.
+pub const DATA_QUALITY_DATA_SOURCE_NOT_FOUND: &str = "Entity Not Found";
+
 /// `CreateTable` for a table name the database already holds. NOT recorded either:
 /// inferred from the recorded `CreateDatabase` duplicate, like
 /// [`CRAWLER_ALREADY_EXISTS`].
@@ -2972,6 +2997,19 @@ pub const BLUEPRINT_RUNS_NOT_FOUND: &str = "Entity not found";
 /// workflow miss and the run miss alike.
 pub const WORKFLOW_NOT_FOUND: &str = "Entity not found";
 
+/// A workflow WRITE (`CreateWorkflow`, `UpdateWorkflow`) whose `MaxConcurrentRuns` admits no
+/// run at all ([`super::MIN_WORKFLOW_MAX_CONCURRENT_RUNS`]).
+///
+/// NOT recorded, so what is pinned is the behaviour — 400 with the write's modelled
+/// `InvalidInputException` and nothing written — and the sentence is worded as this service
+/// words a value it will not take: one terse clause naming the member as the request spells it
+/// and the bound it has to clear, with no trailing period, as
+/// [`TRANSFORM_MAX_CAPACITY_EXCLUDES_WORKERS`] and
+/// [`FIND_MATCHES_NEEDS_A_PRIMARY_KEY_COLUMN`] are worded. It echoes nothing of the stored
+/// workflow: a write refused for its ceiling is refused before the store is read at all.
+pub const WORKFLOW_MAX_CONCURRENT_RUNS_BELOW_MINIMUM: &str =
+    "MaxConcurrentRuns should be greater than 0";
+
 /// `StartWorkflowRun` for a workflow no trigger can begin a run of. RECORDED
 /// template: the sentence is fixed and its one variable part is the workflow the
 /// request named, taken from the request's own `Name`. The start is refused with the
@@ -3221,6 +3259,62 @@ pub fn ml_transform_already_exists(name: &str) -> String {
     format!("Transform with name {name} already exists")
 }
 
+/// `CreateMLTransform` whose `Parameters` name a find-matches transform and carry no
+/// find-matches parameters at all ([`super::transform_parameters_defect`]).
+///
+/// RECORDED constant, and the whole message: the sentence states that the parameters of the
+/// algorithm have not been set, in the SPACED-OUT prose spelling this surface names the
+/// algorithm in, with no trailing period and nothing of the request in it. The refusal is the
+/// create's modelled `InvalidInputException`, with no transform registered.
+pub const FIND_MATCHES_PARAMETERS_NOT_SET: &str = "Find Matches parameters have not been set";
+
+/// `CreateMLTransform` whose find-matches parameters name no column to identify rows by
+/// ([`super::transform_parameters_defect`]).
+///
+/// RECORDED constant, and the whole message: a DIFFERENT sentence from the one answered when
+/// the find-matches parameters are missing altogether ([`FIND_MATCHES_PARAMETERS_NOT_SET`]) —
+/// the two are recorded for the two shapes of one create — stating what has to be specified
+/// and where, with no trailing period and nothing of the request in it.
+pub const FIND_MATCHES_NEEDS_A_PRIMARY_KEY_COLUMN: &str =
+    "A primary key must be specified in Find Matches parameters";
+
+/// `CreateMLTransform` asking for its capacity BOTH ways: "MaxCapacity is a mutually exclusive
+/// option with NumberOfWorkers and WorkerType" (`CreateMLTransform$MaxCapacity`).
+///
+/// RECORDED constant, and the whole message: entirely fixed text with no variable part, naming
+/// the two capacity members in this surface's own abbreviated spelling and closing with no
+/// period. It is NOT the sentence the JOB surface states the same rule in
+/// ([`MAX_CAPACITY_EXCLUDES_WORKERS`]): the two are recorded side by side for one and the same
+/// request shape, so each surface words its own refusal.
+pub const TRANSFORM_MAX_CAPACITY_EXCLUDES_WORKERS: &str =
+    "Cannot set Max Capacity and Worker Num/Type at the same time";
+
+/// `CreateMLTransform` naming, as the security configuration its task runs run under, a
+/// configuration this account holds that names no KMS key
+/// ([`super::task_run_security_configuration_defect`]).
+///
+/// NOT recorded, so what is pinned is the behaviour — 400 with the create's modelled
+/// `InvalidInputException` and no transform registered — and the sentence states, in one terse
+/// clause, what the configuration has to carry, of its one variable part: the configuration the
+/// request itself named, which is the whole address of a security configuration, exactly as the
+/// miss of that record states it ([`security_configuration_not_found`]).
+pub fn task_run_security_configuration_without_a_key(name: &str) -> String {
+    format!("Security configuration {name} does not specify a KMS key")
+}
+
+/// `StartImportLabelsTaskRun` for an object the store serves that holds no byte at all
+/// ([`super::LabelImportDefect`]).
+///
+/// RECORDED template: the fixed text states that the file is no label file and its one variable
+/// part is the SIZE of the object the request named, in bytes, which is what the check is about
+/// — the path and the transform are not disclosed. The refusal is the start's modelled
+/// `InvalidInputException`, with no task run recorded. An object the store serves that this
+/// service cannot read a label file OUT of is a condition on the RUN instead, reported as the
+/// status that run comes to rest in.
+pub fn invalid_label_file(bytes: usize) -> String {
+    format!("Invalid label file of size {bytes}")
+}
+
 /// `StartDataQualityRuleRecommendationRun` for a data source whose recommendation run
 /// has not finished. NOT recorded: what is pinned is the behaviour — 400 with the
 /// operation's modelled `ConflictException` — and the sentence names the table the
@@ -3361,14 +3455,21 @@ pub const INCLUSION_ANNOTATION_REQUIRES_A_VALUE: &str =
 
 /// `BatchPutDataQualityStatisticAnnotation` whose entries name more than one statistic.
 ///
-/// NOT recorded: the sentence states the requirement the operation documents for its input —
+/// RECORDED template, reproduced as the service words this error class and NOT corrected: the
+/// fixed text misspells "single", and a client matching on the refusal sees that spelling, so
+/// repairing it would be a divergence rather than a tidy-up. Its one variable part is HOW MANY
+/// distinct `StatisticId`s the batch named, counted over the whole
+/// `InclusionAnnotations` list — the requirement the operation documents for its input is that
 /// "if there are multiple InclusionAnnotations, the list must refer to a single statisticId
-/// across multiple profileIds" (`BatchPutDataQualityStatisticAnnotationRequest$InclusionAnnotations`)
-/// — and names nothing of the request, so one wording answers every batch that spans two
-/// statistics.
-pub const INCLUSION_ANNOTATIONS_SPAN_ONE_STATISTIC: &str =
-    "Invalid InclusionAnnotations: the list must refer to a single StatisticId across multiple \
-     ProfileIds";
+/// across multiple profileIds"
+/// (`BatchPutDataQualityStatisticAnnotationRequest$InclusionAnnotations`), so the count of the
+/// ids it did name is what the sentence states. Nothing of the ids themselves appears in it.
+pub fn inclusion_annotations_span_several_statistics(statistic_ids: usize) -> String {
+    format!(
+        "Operation requires a sinlge statisticId across all datapoints. {statistic_ids} \
+         statisticIds provided"
+    )
+}
 
 /// `AnnotationError$FailureReason` of a batch annotation entry whose datapoint this account
 /// does not hold.
@@ -3719,6 +3820,20 @@ pub const SECURITY_CONFIGURATION_ALREADY_EXISTS: &str =
 /// not a miss of the record the call addresses.
 pub fn security_configuration_not_found(name: &str) -> String {
     format!("Security configuration not found: {name}. Verify that it exists.")
+}
+
+/// A data quality WRITE (`CreateDataQualityRuleset`, `StartDataQualityRuleRecommendationRun`)
+/// naming a security configuration this account holds that was not created with the data
+/// quality encryption option ([`super::data_quality_encryption_defect`]).
+///
+/// NOT recorded, so what is pinned is the behaviour — 400 with the write's modelled
+/// `InvalidInputException` and nothing stored — and the sentence states, in one terse clause,
+/// the option the member asks for ("the security configuration created with the data quality
+/// encryption option") of its one variable part: the name the request itself sent, which is the
+/// whole address of a security configuration, exactly as the miss of that record states it
+/// ([`security_configuration_not_found`]).
+pub fn data_quality_encryption_not_enabled(name: &str) -> String {
+    format!("Security configuration {name} is not enabled for data quality encryption")
 }
 
 /// A resource-policy read or delete (`GetResourcePolicy`, `DeleteResourcePolicy`) for

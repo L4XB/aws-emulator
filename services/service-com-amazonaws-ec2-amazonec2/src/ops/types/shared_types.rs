@@ -1447,13 +1447,23 @@ pub struct MacSystemIntegrityProtectionConfiguration {
     pub status: Option<String>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.ec2#DhcpOptions")]
+/// The set of DHCP options, declared from this crate's own overlay model: AWS answers every
+/// DHCP options set with a `type` element the published snapshot declares nowhere on this
+/// shape, so the shape is declared from `smithy-model/local-additions.json`, which restates
+/// every member the snapshot declares plus that one (see `smithy-model/LOCAL-ADDITIONS.md`).
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.ec2#DhcpOptions",
+    model = "smithy-model/local-additions.json"
+)]
 #[derive(Debug, Clone, Default)]
 pub struct DhcpOptions {
     pub owner_id: Option<String>,
     pub tags: Option<Vec<Tag>>,
     pub dhcp_options_id: Option<String>,
     pub dhcp_configurations: Option<Vec<DhcpConfiguration>>,
+    /// The element the snapshot does not declare: the KIND of option set this is
+    /// ([`crate::state::DHCP_OPTIONS_TYPE_VPC`]), carried on the stored record.
+    pub r#type: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.ec2#DhcpConfiguration")]

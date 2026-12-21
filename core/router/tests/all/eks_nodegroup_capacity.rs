@@ -12,6 +12,12 @@
 //!   answers with the node group as it was created and no resources, the reads that
 //!   follow name the group Auto Scaling itself answers a describe for, and deleting
 //!   the node group releases it;
+//! * that group is CONFIGURED from the node group's own capacity settings: Capacity
+//!   Rebalancing is enabled on every managed node group's group, and a node group
+//!   whose capacity type is Spot runs a group launching from a mixed instances policy
+//!   whose instances distribution allocates every node from the cheapest Spot pools
+//!   with spare capacity and none from On-Demand, and whose launch template overrides
+//!   name one instance type per type the node group declares;
 //! * a Fargate profile may only use PRIVATE subnets ("the subnets must be private
 //!   subnets", `CreateFargateProfileRequest$subnets`), and a subnet is public exactly
 //!   when the route table that governs it carries a route to an internet gateway, so
@@ -30,7 +36,7 @@ use std::sync::Arc;
 use aws_emulator_router::{build_router, InMemoryEngine};
 
 use crate::eks_wire::{autoscaling, cluster_body, ec2, eks, role_arn, Answer, REGION};
-use crate::query_wire::{element, elements, opt_element};
+use crate::query_wire::{block_of, element, elements, opt_element};
 
 /// Keep this at or above `boot_serve.rs`'s stack: the same assembly runs here.
 const BOOT_STACK_SIZE: usize = 64 * 1024 * 1024;
@@ -347,6 +353,266 @@ fn a_managed_node_group_reports_the_auto_scaling_group_that_really_backs_it() {
         .expect("spawn the eks nodegroup-capacity thread")
         .join()
         .expect("the eks nodegroup-capacity thread");
+}
+
+/// One case of the capacity-type suite below: a node group to create and the two
+/// members of its request the Auto Scaling group behind it is configured from.
+///
+/// A struct rather than a tuple because the row carries four values of which two are
+/// optional, and a reader of the assertions has to know which is which.
+struct CapacityTypeRow {
+    /// What this row is, named in every assertion it fails.
+    case: &'static str,
+    /// The node group's own name.
+    nodegroup: &'static str,
+    /// The `capacityType` the request names, or `None` for a request that leaves the
+    /// member out and runs under the default.
+    capacity_type: Option<&'static str>,
+    /// The `instanceTypes` the request declares; empty for a request that declares
+    /// none and runs on the type Amazon EKS chooses.
+    instance_types: &'static [&'static str],
+}
+
+/// The sizes every row of the capacity-type suite below creates its node group with:
+/// the smallest a node group can run at, so the group is configured and read without
+/// launching an instance for the reading.
+const IDLE_SCALING_CONFIG: (i32, i32, i32) = (0, 1, 0);
+
+#[test]
+fn a_managed_node_groups_auto_scaling_group_is_configured_from_its_capacity_type() {
+    std::thread::Builder::new()
+        .name("eks-nodegroup-capacity-type".to_string())
+        .stack_size(BOOT_STACK_SIZE)
+        .spawn(|| {
+            let engine: Arc<InMemoryEngine> = Arc::new(InMemoryEngine::new());
+            let mut router = build_router(engine);
+            router.set_request_authentication(false);
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .build()
+                .expect("a current-thread runtime");
+
+            let defaults = ec2(
+                &router,
+                &runtime,
+                "DescribeSubnets",
+                &[
+                    ("Filter.1.Name", "default-for-az"),
+                    ("Filter.1.Value.1", "true"),
+                ],
+            );
+            assert_eq!(
+                defaults.status, 200,
+                "setup: DescribeSubnets must succeed, got {defaults:?}"
+            );
+            let available = elements(&defaults.text, "subnetId");
+            assert!(
+                available.len() >= 2,
+                "setup: the account must have default subnets, got {available:?}"
+            );
+            let subnets = vec![available[0].clone(), available[1].clone()];
+
+            let cluster = "nodegroup-capacity-type-host";
+            let created = eks(
+                &router,
+                &runtime,
+                "POST",
+                "/clusters",
+                Some(cluster_body(cluster, &subnets)),
+            );
+            assert_eq!(
+                created.status, 200,
+                "setup: the cluster must be created, got {created:?} ({})",
+                created.message()
+            );
+            wait_for_active_cluster(&router, &runtime, cluster);
+
+            // The rows span the whole published `CapacityTypes` enum
+            // (`smithy_query(query="shape",shape="CapacityTypes")`: CAPACITY_BLOCK,
+            // ON_DEMAND, SPOT) and differ along HOW MANY instance types a node group
+            // declares — none, one, several — because the overrides the Spot group
+            // diversifies over are one per declared type.
+            let rows = vec![
+                CapacityTypeRow {
+                    case: "no capacity type named",
+                    nodegroup: "ngct-default",
+                    capacity_type: None,
+                    instance_types: &[],
+                },
+                CapacityTypeRow {
+                    case: "on-demand over several instance types",
+                    nodegroup: "ngct-ondemand",
+                    capacity_type: Some("ON_DEMAND"),
+                    instance_types: &["m5.large", "m5a.large"],
+                },
+                CapacityTypeRow {
+                    case: "capacity reserved in a capacity block",
+                    nodegroup: "ngct-block",
+                    capacity_type: Some("CAPACITY_BLOCK"),
+                    instance_types: &["t3.medium"],
+                },
+                CapacityTypeRow {
+                    case: "spot over one instance type",
+                    nodegroup: "ngct-spot-one",
+                    capacity_type: Some("SPOT"),
+                    instance_types: &["t3.medium"],
+                },
+                CapacityTypeRow {
+                    case: "spot over three instance types",
+                    nodegroup: "ngct-spot-three",
+                    capacity_type: Some("SPOT"),
+                    instance_types: &["t3.small", "t3a.small", "m5.large"],
+                },
+                CapacityTypeRow {
+                    case: "spot declaring no instance type",
+                    nodegroup: "ngct-spot-default",
+                    capacity_type: Some("SPOT"),
+                    instance_types: &[],
+                },
+            ];
+
+            for CapacityTypeRow {
+                case,
+                nodegroup,
+                capacity_type,
+                instance_types,
+            } in &rows
+            {
+                let (min_size, max_size, desired_size) = IDLE_SCALING_CONFIG;
+                let mut body = serde_json::json!({
+                    "nodegroupName": nodegroup,
+                    "nodeRole": role_arn("eksNodeRole"),
+                    "subnets": subnets,
+                    "scalingConfig": {
+                        "minSize": min_size,
+                        "maxSize": max_size,
+                        "desiredSize": desired_size,
+                    },
+                });
+                if let Some(capacity_type) = capacity_type {
+                    body["capacityType"] = serde_json::json!(capacity_type);
+                }
+                if !instance_types.is_empty() {
+                    body["instanceTypes"] = serde_json::json!(instance_types);
+                }
+                let answer = eks(
+                    &router,
+                    &runtime,
+                    "POST",
+                    &format!("/clusters/{cluster}/node-groups"),
+                    Some(body),
+                );
+                assert_eq!(
+                    answer.status, 200,
+                    "case {case:?}: the node group must be created, got {answer:?} ({})",
+                    answer.message()
+                );
+
+                // The node group as Amazon EKS stores it: the group it runs on, and the
+                // instance types it ended up declaring — the overrides below are compared
+                // against THOSE rather than against the request, so a node group that
+                // declared none is judged by the type it actually runs.
+                let read = describe_nodegroup(&router, &runtime, cluster, nodegroup);
+                let group_name = read.body["nodegroup"]["resources"]["autoScalingGroups"][0]
+                    ["name"]
+                    .as_str()
+                    .unwrap_or_else(|| {
+                        panic!("case {case:?}: the node group must report its group, got {}", read.text)
+                    })
+                    .to_string();
+                let declared: Vec<String> = read.body["nodegroup"]["instanceTypes"]
+                    .as_array()
+                    .cloned()
+                    .unwrap_or_default()
+                    .iter()
+                    .filter_map(|value| value.as_str().map(str::to_string))
+                    .collect();
+                assert!(
+                    !declared.is_empty(),
+                    "case {case:?}: the node group must declare an instance type, got {}",
+                    read.text
+                );
+
+                let described = autoscaling(
+                    &router,
+                    &runtime,
+                    "DescribeAutoScalingGroups",
+                    &[("AutoScalingGroupNames.member.1", group_name.as_str())],
+                );
+                assert_eq!(
+                    described.status, 200,
+                    "case {case:?}: Auto Scaling must answer for {group_name:?}, got \
+                     {described:?}"
+                );
+
+                // CAPACITY REBALANCING is on for every managed node group's group,
+                // whatever its capacity type.
+                assert_eq!(
+                    opt_element(&described.text, "CapacityRebalance").as_deref(),
+                    Some("true"),
+                    "case {case:?}: the group must report Capacity Rebalancing enabled, got \
+                     {}",
+                    described.text
+                );
+                // And the sizes are still the node group's own.
+                assert_eq!(
+                    (
+                        element(&described.text, "MinSize"),
+                        element(&described.text, "MaxSize"),
+                        element(&described.text, "DesiredCapacity"),
+                    ),
+                    (
+                        min_size.to_string(),
+                        max_size.to_string(),
+                        desired_size.to_string()
+                    ),
+                    "case {case:?}: the group must carry the node group's sizes, got {}",
+                    described.text
+                );
+
+                let policy = block_of(&described.text, "MixedInstancesPolicy");
+                if *capacity_type != Some("SPOT") {
+                    // Capacity that is not Spot is not a MIX of lifecycles: the group
+                    // launches from the node group's launch template directly.
+                    assert!(
+                        policy.is_none(),
+                        "case {case:?}: a group whose capacity is not Spot must carry no \
+                         mixed instances policy, got {}",
+                        described.text
+                    );
+                    continue;
+                }
+                let policy = policy.unwrap_or_else(|| {
+                    panic!(
+                        "case {case:?}: a Spot node group's group must carry a mixed \
+                         instances policy, got {}",
+                        described.text
+                    )
+                });
+                assert_eq!(
+                    (
+                        opt_element(policy, "SpotAllocationStrategy"),
+                        opt_element(policy, "OnDemandBaseCapacity"),
+                        opt_element(policy, "OnDemandPercentageAboveBaseCapacity"),
+                    ),
+                    (
+                        Some("price-capacity-optimized".to_string()),
+                        Some("0".to_string()),
+                        Some("0".to_string()),
+                    ),
+                    "case {case:?}: the Spot group's instances distribution must allocate \
+                     every node from the cheapest Spot pools with capacity, got {policy}"
+                );
+                assert_eq!(
+                    elements(policy, "InstanceType"),
+                    declared,
+                    "case {case:?}: the policy must override one instance type per type the \
+                     node group declares, got {policy}"
+                );
+            }
+        })
+        .expect("spawn the eks nodegroup-capacity-type thread")
+        .join()
+        .expect("the eks nodegroup-capacity-type thread");
 }
 
 #[test]

@@ -556,8 +556,8 @@ async fn a_domain_that_is_no_domain_name_is_refused_and_nothing_is_stored() {
         );
         assert_eq!(
             element(&body, "Code"),
-            Some("ValidationException".to_string()),
-            "case VerifyDomainDkim({domain:?}): expected ValidationException, got {body}"
+            Some("InvalidParameterValue".to_string()),
+            "case VerifyDomainDkim({domain:?}): expected InvalidParameterValue, got {body}"
         );
         assert!(
             reported(&router, domain).await.is_none(),

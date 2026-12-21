@@ -210,7 +210,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let page_size = usize::try_from(
             input
                 .max_results
-                .unwrap_or(crate::state::DEFAULT_LIST_EVENTS_PAGE_SIZE)
+                .unwrap_or(crate::state::DEFAULT_PAGE_SIZE)
                 .clamp(crate::state::MIN_PAGE_SIZE, crate::state::MAX_PAGE_SIZE),
         )
         .unwrap_or(1);
@@ -219,13 +219,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // does not accept is refused rather than evaluated — "The service validates it".
         let now = ::std::time::SystemTime::now();
         search::check_query_body_size(&input.query, input.sort.as_ref()).map_err(refused)?;
-        let query = search::parse_query(&input.query, now).map_err(refused)?;
+        let query = search::parse_query(&input.query, now, search::Plane::Events).map_err(refused)?;
         let sort = search::parse_sort(input.sort.as_ref()).map_err(refused)?;
 
         let scope = search::search_scope(
             &input.space_id,
             &input.actor_id,
-            input.session_ids.as_deref(),
+            input.session_ids.as_deref().unwrap_or_default(),
             &input.query,
             input.sort.as_ref(),
         );
@@ -288,18 +288,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .is_none_or(|sessions| sessions.contains(&event.session_id))
             })
             .flat_map(search::event_chunks)
-            .filter_map(|chunk| {
-                query
-                    .score(&chunk)
-                    .map(|score| search::Hit { chunk, score })
-            })
+            .filter_map(|doc| query.score(&doc).map(|score| search::Hit { doc, score }))
             .collect();
         search::rank(&mut hits, &sort);
 
         let page: Vec<&search::Hit> = hits.iter().skip(offset).take(page_size).collect();
         // "If the results are larger than 5 MiB, the request fails with
         // ValidationException (reason queryBodyTooLarge). Lower maxResults."
-        let bytes: usize = page.iter().map(|hit| hit.chunk.response_bytes()).sum();
+        let bytes: usize = page.iter().map(|hit| hit.doc.response_bytes()).sum();
         if bytes > search::MAX_RESULT_BYTES {
             return Err(SearchEventsErrorModeled::ValidationException(
                 crate::state::invalid_field(
@@ -317,7 +313,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let events: Vec<EventSearchSummary> = page
             .iter()
-            .map(|hit| hit.chunk.summary(hit.score))
+            .map(|hit| hit.doc.event_summary(hit.score))
             .collect();
         // A cursor is issued only when a matching chunk is left after this page, so an
         // exhausted search never hands one out.

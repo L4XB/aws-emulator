@@ -18,8 +18,8 @@
 //! The rows span what the rule generalises over: how many declarations are carried, added
 //! and dropped (one of each, all three at once, every key replaced, none at all), what
 //! changes about a carried declaration (its integration's URI, its integration's type and
-//! payload format version, nothing at all), the document's spelling (OpenAPI 3 and Swagger
-//! 2.0, including a route key written as a catch-all `ANY` operation), whether the
+//! payload format version, nothing at all), the form of the declaration (a literal path, a
+//! route key written as a catch-all `ANY` operation), whether the
 //! declaration carries an integration at all, and the `Basepath` the reimport is read
 //! under — which is what makes the same bytes declare different keys. The recorded case
 //! that filed the issue — an import, then a reimport of an unchanged path, then `GetRoutes`
@@ -236,8 +236,8 @@ fn rows() -> Vec<Row> {
             expect_dropped: vec![],
         },
         Row {
-            case: "the document's spelling changes from OpenAPI 3 to Swagger 2.0 and the \
-                   catch-all key it declares is carried all the same",
+            case: "the same catch-all key is declared again by another revision of the \
+                   document and is carried all the same",
             first: json!({
                 "openapi": "3.0.1",
                 "info": { "title": "catch-all", "version": "1.0" },
@@ -249,7 +249,7 @@ fn rows() -> Vec<Row> {
             })
             .to_string(),
             second: json!({
-                "swagger": "2.0",
+                "openapi": "3.0.1",
                 "info": { "title": "catch-all", "version": "2.0" },
                 "paths": {
                     "/{proxy+}": { "x-amazon-apigateway-any-method": {
@@ -292,9 +292,9 @@ fn rows() -> Vec<Row> {
             case: "read under Basepath=prepend the same bytes declare another key, so \
                    nothing is carried and the previous key is dropped",
             first: json!({
-                "swagger": "2.0",
+                "openapi": "3.0.1",
                 "info": { "title": "prefixed", "version": "1.0" },
-                "basePath": "/live",
+                "servers": [{ "url": "https://api.example.com/live" }],
                 "paths": {
                     "/items": { "get": {
                         "x-amazon-apigateway-integration": http_proxy("https://items.example.com/one")
@@ -303,9 +303,9 @@ fn rows() -> Vec<Row> {
             })
             .to_string(),
             second: json!({
-                "swagger": "2.0",
+                "openapi": "3.0.1",
                 "info": { "title": "prefixed", "version": "2.0" },
-                "basePath": "/live",
+                "servers": [{ "url": "https://api.example.com/live" }],
                 "paths": {
                     "/items": { "get": {
                         "x-amazon-apigateway-integration": http_proxy("https://items.example.com/two")

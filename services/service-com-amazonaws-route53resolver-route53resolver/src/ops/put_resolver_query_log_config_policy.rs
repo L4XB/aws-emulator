@@ -245,6 +245,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         };
 
+        // What the document may GRANT is the model's own list for this member: a
+        // document that names an operation beyond the ones a share of a query
+        // logging configuration delegates
+        // (`crate::state::QUERY_LOG_CONFIG_SHARED_ACTIONS`) asks for a share the
+        // service cannot make and is not attached, with this slice's own coded
+        // sentence for a document it will not attach. What the document says
+        // about the SHARE is judged once the configuration being shared has
+        // resolved — the order the Resolver rule policy's own resource check
+        // follows — and nothing has been written yet, so the configuration keeps
+        // the policy it carried.
+        if !crate::state::sharing_policy_grants_only(
+            &input.resolver_query_log_config_policy,
+            crate::state::QUERY_LOG_CONFIG_SHARED_ACTIONS,
+        ) {
+            return Err(
+                PutResolverQueryLogConfigPolicyErrorModeled::InvalidRequestException(
+                    crate::state::invalid_query_log_config_policy(),
+                )
+                .into(),
+            );
+        }
+
         // A resource policy is held on the configuration as the PARSED policy,
         // so a read reports the service's own serialization of the document
         // that was put (`crate::state::stored_policy_document`); a configuration

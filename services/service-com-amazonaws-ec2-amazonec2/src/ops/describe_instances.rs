@@ -247,18 +247,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )));
             }
             for filter in input.filters.iter().flatten() {
-                // An entry that names NO filter is still an entry the operation cannot use,
-                // and EC2 reports it by the name it has for an absent one
-                // ([`crate::state::UNNAMED_FILTER`]) rather than by an empty name, so the
-                // caller can see which entry was refused.
-                let name = filter
-                    .name
-                    .clone()
-                    .unwrap_or_else(|| crate::state::UNNAMED_FILTER.to_string());
+                // An entry that names NO filter — the `Name` left out, or carrying no
+                // characters at all — is still an entry the operation cannot use, and EC2
+                // reports it by the name it has for an absent one, through the crate's one
+                // reading of that member ([`crate::state::named_filter`]), so the caller can
+                // see which entry was refused.
+                let name = crate::state::named_filter(filter.name.as_deref()).to_string();
                 if !filter_name_supported(&name) {
-                    return Err(Scaffolded::invalid_parameter_value(format!(
-                        "The filter '{name}' is invalid"
-                    )));
+                    return Err(crate::state::invalid_filter_value(name.as_str()));
                 }
                 let values = filter.values.clone().unwrap_or_default();
                 if values.len() > MAX_FILTER_VALUES {

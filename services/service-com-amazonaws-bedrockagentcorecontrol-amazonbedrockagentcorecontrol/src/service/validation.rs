@@ -18,17 +18,17 @@
 //! 1. the envelope is AWS's `N validation error(s) detected: ` over one clause per failing
 //!    (member, requirement), joined with `; ` ([`envelope`]). The MEMBERS are stated in the
 //!    order the validating walk found them, and the clauses about ONE member in the order
-//!    this endpoint states a member's broken rules ([`stated_order`]): its `@length` BOUNDS,
-//!    the floor then the ceiling, then the `@pattern` the value had to match, then every
-//!    other requirement — a `@length` bound being a measure OF the value that the expression
-//!    is then read over, so a value past its ceiling is stated as too long and then as
-//!    outside the expression, exactly as a value under its floor is stated as too short and
-//!    then as outside it. It is the order this endpoint states a member's WHOLE constraint
-//!    set in wherever one clause carries all of it — rule 4's nested set, whose recorded
-//!    form runs `@length` ceiling, `@length` floor, then `@pattern`
-//!    ([`element_requirements`]). The order is the tree's shared one
-//!    (`service_common::validation_message::in_length_bounds_first_order`), and only the
-//!    ORDER is this rule: every clause is the same sentence wherever it is stated;
+//!    this endpoint states a member's broken rules ([`stated_order`]): its `@length` FLOOR,
+//!    then the `@pattern` the value had to match, then every other requirement — the floor
+//!    being the one bound a value can fail by carrying too little for the expression to be
+//!    read as a measure of it, so a value under it is stated as too short and then as outside
+//!    the expression, while a value past its `@length` CEILING is stated as outside the
+//!    expression and then as too long. The order is the tree's shared one
+//!    (`service_common::validation_message::in_length_floor_first_order`), and only the
+//!    ORDER is this rule: every clause is the same sentence wherever it is stated. The one
+//!    clause that carries a member's WHOLE constraint set — rule 4's nested set, whose
+//!    recorded form runs `@length` ceiling, `@length` floor, then `@pattern`
+//!    ([`element_requirements`]) — states that set in its own recorded order;
 //! 2. a clause names the member's dotted path and the requirement it failed. Whether it
 //!    also quotes the VALUE the member held depends on which of this endpoint's backends
 //!    serves the operation — rule 5;
@@ -295,17 +295,20 @@ pub(super) fn echo_of(input_schema: &Schema) -> Echo {
 ///
 /// WHY ONE ORDER AND NOT ONE PER FAMILY: the order is a property of the ENDPOINT, not of the
 /// resource family rule 5's echo policy and rule 6's form are read off. The recorded
-/// refusals state the SAME situation — a value whose length breaks a `@length` ceiling and
-/// whose shape the `@pattern` therefore rejects as well — ceiling first under `/runtimes`
-/// (`GetAgentRuntime`'s `agentRuntimeVersion`), under `/gateways` (`GetGatewayRule`,
-/// `DeleteGatewayRule` and `UpdateGatewayRule`'s `ruleId`), under `/configuration-bundles`
-/// (`GetConfigurationBundle`'s `branchName`) and under `/payments`
-/// (`CreatePaymentManager`'s `name`), and a member below its `@length` FLOOR floor-first,
-/// which the recorded refusal of an empty `/identities` name shows. Both halves of the
-/// window are therefore stated ahead of the expression, which is also how the one clause
-/// that carries a member's whole set states it ([`element_requirements`]).
+/// refusals state the SAME situation alike wherever it arises — a value under its `@length`
+/// FLOOR, whose shape the `@pattern` therefore rejects as well, floor-first (the recorded
+/// refusal of an empty `/identities` name, and the one the policy backend keys by field,
+/// rule 9), and a value past its `@length` CEILING expression-first, under `/gateways`
+/// (`GetGatewayRateLimit`, `DeleteGatewayRateLimit` and `UpdateGatewayRateLimit`'s
+/// `rateLimitId`) as under `/configuration-bundles` (`GetConfigurationBundle`'s
+/// `branchName`). The FLOOR is the one bound a value can fail by carrying too little for the
+/// expression to be read as a measure of it at all, which is why it alone precedes the
+/// expression; a value that carries too MUCH is stated as the wrong shape first and as too
+/// long behind it. The nested clause that carries a member's WHOLE set states that set in an
+/// order of its own ([`element_requirements`]), which is the recorded form of that one
+/// clause rather than of this list.
 fn stated_order(violations: &[Violation]) -> Vec<&Violation> {
-    service_common::validation_message::in_length_bounds_first_order(violations)
+    service_common::validation_message::in_length_floor_first_order(violations)
 }
 
 /// This service's wording for the violations the framework found, or `None` when there is

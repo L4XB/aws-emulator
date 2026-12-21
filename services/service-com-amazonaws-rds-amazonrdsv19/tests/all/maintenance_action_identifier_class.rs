@@ -4,12 +4,13 @@
 //! `ResourceIdentifier` with, driven end to end over the awsQuery wire.
 //!
 //! RULE: the class FOLLOWS what the value addresses. An ARN of this service whose resource type
-//! is `cluster` ADDRESSES a DB cluster, so one naming a cluster this endpoint does not hold is
-//! answered with the operation's modelled `ResourceNotFoundFault`
+//! is a DB instance's (`db`) or a DB cluster's (`cluster`) ADDRESSES a resource this call acts on,
+//! so one naming a resource this endpoint does not hold is answered with the operation's modelled
+//! `ResourceNotFoundFault`
 //! (`smithy_query(query="operation", operation="ApplyPendingMaintenanceAction")` lists it at
 //! httpError 404 with awsQueryError code `ResourceNotFoundFault`) and the fixed text
-//! `Resource not found: ` followed by the cluster identifier the ARN carries. Every other
-//! unresolvable value — a `db` ARN, an ARN of a type that carries no maintenance action, another
+//! `Resource not found: ` followed by the resource identifier the ARN carries. Every other
+//! unresolvable value — an ARN of a type that carries no maintenance action, another
 //! vendor's ARN, a value that is no ARN at all — is judged as a PARAMETER VALUE: HTTP 400 with
 //! the Query API's `InvalidParameterValue` and the fixed text `Unknown resource: ` followed by the
 //! value the member carried, WHOLE.
@@ -61,9 +62,9 @@ async fn apply(router: &MultiServiceRouter, resource: &str) -> (u16, String) {
     .await
 }
 
-/// RULE: an unresolvable value that ADDRESSES a DB cluster is the modelled not-found fault naming
-/// that cluster; every other unresolvable value — whatever resource type its ARN names, and
-/// whether it is an ARN at all — is refused as the value it carried at HTTP 400.
+/// RULE: an unresolvable value that ADDRESSES a DB instance or a DB cluster is the modelled
+/// not-found fault naming that resource; every other unresolvable value — whatever resource type
+/// its ARN names, and whether it is an ARN at all — is refused as the value it carried at HTTP 400.
 #[tokio::test]
 async fn an_unresolvable_identifier_is_reported_by_the_resource_it_addresses() {
     let router = emulator();
@@ -83,15 +84,15 @@ async fn an_unresolvable_identifier_is_reported_by_the_resource_it_addresses() {
     );
     wait_for_settle();
 
-    // (case, the value the request carries, the DB cluster identifier it ADDRESSES when its ARN
-    // names one, else the resource identifier inside it — the part a parameter refusal's sentence
-    // must NOT shrink to)
+    // (case, the value the request carries, the resource identifier it ADDRESSES when its ARN
+    // names a maintained resource, else the resource identifier inside it — the part a parameter
+    // refusal's sentence must NOT shrink to — and whether it addresses a maintained resource)
     let rows: Vec<(&str, String, Option<&str>, bool)> = vec![
         (
             "a DB instance ARN for an instance that was never created",
             instance_arn("emu-maint-class-absent"),
             Some("emu-maint-class-absent"),
-            false,
+            true,
         ),
         (
             "a DB cluster ARN for a cluster that was never created",
@@ -109,7 +110,7 @@ async fn an_unresolvable_identifier_is_reported_by_the_resource_it_addresses() {
             "the stored instance's ARN in another region",
             format!("arn:aws:rds:eu-west-1:{ACCOUNT}:db:{STORED_INSTANCE}"),
             Some(STORED_INSTANCE),
-            false,
+            true,
         ),
         (
             "the stored cluster's ARN in another account",
@@ -121,7 +122,7 @@ async fn an_unresolvable_identifier_is_reported_by_the_resource_it_addresses() {
             "a DB instance ARN in the China partition",
             format!("arn:aws-cn:rds:cn-north-1:{ACCOUNT}:db:emu-maint-class-cn"),
             Some("emu-maint-class-cn"),
-            false,
+            true,
         ),
         (
             "a DB snapshot ARN, a resource type that carries no maintenance action",
@@ -149,12 +150,12 @@ async fn an_unresolvable_identifier_is_reported_by_the_resource_it_addresses() {
         ),
     ];
 
-    for (case, resource, inner, addresses_a_cluster) in &rows {
+    for (case, resource, inner, addresses_a_maintained_resource) in &rows {
         let answered = apply(&router, resource).await;
-        let body = if *addresses_a_cluster {
+        let body = if *addresses_a_maintained_resource {
             let body = expect_error(case, answered, 404, RESOURCE_NOT_FOUND_FAULT);
             let message = text(&body, "Message");
-            let addressed = inner.expect("a cluster ARN carries the identifier it addresses");
+            let addressed = inner.expect("such an ARN carries the identifier it addresses");
             let expected = format!("{RESOURCE_NOT_FOUND}{addressed}");
             assert_eq!(
                 message, expected,

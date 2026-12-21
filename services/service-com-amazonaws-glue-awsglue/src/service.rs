@@ -460,7 +460,7 @@ fn with_rest_json_media_type(
 /// `N validation error(s) detected: Value '<value>' at '<member path>' failed to satisfy
 /// constraint: <requirement>`. Three things this service adds: the MEMBER PATH and the
 /// ORDER an enumerated type's admissible value set is listed in, both in
-/// [`as_glue_clause`] — the path because Glue states the path of its own request model
+/// [`as_glue_clauses_at`] — the path because Glue states the path of its own request model
 /// ([`api_request_path`]), which spells the member carrying a resource definition for the
 /// resource it carries, and the order because it is the one the layer in front of this
 /// service enumerates its own table of those values in — and how a `@pattern` requirement
@@ -536,16 +536,19 @@ fn glue_stated_pattern(pattern: &str) -> String {
 ///
 /// Both extra renderings need what the refusal seam is handed none of — the shape and the
 /// request — so the pre-handler wrapper at the end of this file, which knows the operation it
-/// serves and holds the bytes it was sent, is the path that states them. Everything else is
+/// serves and holds the bytes it was sent, is the path that states them. `stated_paths` is
+/// the third thing only that wrapper can state: the member paths Glue's own request model
+/// spells for the operation it serves ([`request_model_paths`]). Everything else is
 /// [`glue_constraint_refusal`]'s.
 fn glue_constraint_refusal_of(
     input_schema: &'static ::aws_smithy_schema::Schema,
     violations: &[Violation],
     quoted_collection: &dyn Fn(&str) -> Option<String>,
+    stated_paths: &dyn Fn(&str) -> Vec<String>,
 ) -> Option<Refused> {
     let stated: Vec<Violation> = in_floating_point_form(input_schema, violations);
     ::service_common::validation_message::aws_validation_refusal_over_elements_quoting(
-        &as_glue_states_it(&Refusal::Invalid(stated)),
+        &as_glue_states_it_at(&Refusal::Invalid(stated), stated_paths),
         &[input_schema],
         glue_stated_pattern,
         quoted_collection,
@@ -565,10 +568,11 @@ fn glue_constraint_refusal_of_withholding(
     input_schema: &'static ::aws_smithy_schema::Schema,
     violations: &[Violation],
     quoted_collection: &dyn Fn(&str) -> Option<String>,
+    stated_paths: &dyn Fn(&str) -> Vec<String>,
 ) -> Option<Refused> {
     let stated: Vec<Violation> = in_floating_point_form(input_schema, violations);
     ::service_common::validation_message::aws_validation_refusal_over_elements_quoting_withholding(
-        &as_glue_states_it(&Refusal::Invalid(stated)),
+        &as_glue_states_it_at(&Refusal::Invalid(stated), stated_paths),
         &[input_schema],
         glue_stated_pattern,
         quoted_collection,
@@ -587,21 +591,49 @@ fn glue_constraint_refusal_of_withholding(
 fn glue_constraint_refusal_withholding(
     input_schema: &'static ::aws_smithy_schema::Schema,
     violations: &[Violation],
+    stated_paths: &dyn Fn(&str) -> Vec<String>,
 ) -> Option<Refused> {
     let stated = in_floating_point_form(input_schema, violations);
     ::service_common::validation_message::aws_validation_refusal_withholding_with(
-        &as_glue_states_it(&Refusal::Invalid(stated)),
+        &as_glue_states_it_at(&Refusal::Invalid(stated), stated_paths),
         glue_stated_pattern,
         |_| true,
     )
 }
 
-/// `refusal` with every violation stated the way Glue states one ([`as_glue_clause`]).
+/// `refusal` with every violation stated the way Glue states one ([`as_glue_clauses_at`]),
+/// at the member paths the wire input shape spells ([`api_request_path`]).
 fn as_glue_states_it(refusal: &Refusal) -> Refusal {
+    as_glue_states_it_at(refusal, &|path| vec![api_request_path(path)])
+}
+
+/// [`as_glue_states_it`] at the member paths `stated_paths` spells, for the caller that knows
+/// WHICH operation read the request ([`stated_refusal`]) and can therefore state the paths
+/// Glue's own request model spells for it ([`request_model_paths`]).
+///
+/// One violation becomes one clause PER path that function answers, so a value the request
+/// model carries in more than one place is stated — and counted by the envelope — once per
+/// place. A function answering no path at all leaves the violation at the member the
+/// framework's walk reported it at, which states the requirement rather than losing the
+/// clause.
+///
+/// BOUNDED by the ceiling the shared renderer states a message's clauses under
+/// (`service_common::validation::MAX_VIOLATIONS`), lazily, so a clause this restating adds
+/// can never carry the violation list — nor the value each of its clauses holds a copy of —
+/// past the number of clauses that renderer would state anyway. The ceiling is a constant of
+/// that crate, so neither the work here nor the message is sized by the request.
+fn as_glue_states_it_at(
+    refusal: &Refusal,
+    stated_paths: &dyn Fn(&str) -> Vec<String>,
+) -> Refusal {
     match refusal {
-        Refusal::Invalid(violations) => {
-            Refusal::Invalid(violations.iter().map(as_glue_clause).collect())
-        }
+        Refusal::Invalid(violations) => Refusal::Invalid(
+            violations
+                .iter()
+                .flat_map(|violation| as_glue_clauses_at(violation, stated_paths))
+                .take(::service_common::validation::MAX_VIOLATIONS)
+                .collect(),
+        ),
         other => other.clone(),
     }
 }
@@ -621,32 +653,55 @@ const PUBLISHED_ENUM_VALUE_SETS: &::service_common::validation_message::StatedEn
     'static,
 > = &[(&["PYTHON", "SCALA"], &["PYTHON", "SCALA", "SQL"])];
 
-/// One violation as Glue's own clause states it: at the member path Glue's API spells
-/// ([`api_request_path`]), over the value set this service publishes for the enumerated type
-/// ([`PUBLISHED_ENUM_VALUE_SETS`]), and with that set listed in the order the layer in front
-/// of this service enumerates its own table of those values
-/// (`service_common::validation_message::in_hashed_enum_order` — the order of its own hash
-/// table over the value texts, which is neither the model's declaration order nor
-/// alphabetical).
-///
-/// The published set is stated FIRST and the order taken over whatever set came out of it,
-/// so one derivation orders every set this service lists: a type the model declares whole is
-/// ordered exactly as before, and the one whose published set carries a further value is
-/// ordered as the front door's table holds that same set.
-///
-/// The clause, the requirement and the envelope stay the shared renderer's and the
-/// framework's: only the member path, the value SET and its ORDER move, so every Glue
-/// refusal path words one constraint identically.
-fn as_glue_clause(violation: &Violation) -> Violation {
+/// `violation` with the admissible value SET and its ORDER stated the way this service
+/// publishes them, and nothing of its member path: the half of [`as_glue_clauses_at`] that
+/// holds whichever path the clause is stated at, so one derivation serves both the path the
+/// wire input shape spells ([`api_request_path`]) and the one Glue's own request model spells
+/// ([`request_model_paths`]).
+fn over_published_values(violation: &Violation) -> Violation {
     let published = ::service_common::validation_message::in_stated_enum_order(
         violation,
         PUBLISHED_ENUM_VALUE_SETS,
     );
-    let stated = ::service_common::validation_message::in_hashed_enum_order(&published);
-    Violation {
-        path: api_request_path(&stated.path),
-        ..stated
+    ::service_common::validation_message::in_hashed_enum_order(&published)
+}
+
+/// One violation as Glue's own clause states it, at every member path `stated_paths` spells
+/// for the one the framework's walk reported, in the order it spells them: ONE clause per
+/// path, each stating the same requirement about the same value, so a value Glue's own
+/// request model carries in more than one place is stated once per place.
+///
+/// The value SET of an enumerated type is the one this service publishes
+/// ([`PUBLISHED_ENUM_VALUE_SETS`]), listed in the order the layer in front of this service
+/// enumerates its own table of those values
+/// (`service_common::validation_message::in_hashed_enum_order` — the order of its own hash
+/// table over the value texts, which is neither the model's declaration order nor
+/// alphabetical). The published set is stated FIRST and the order taken over whatever set
+/// came out of it, so one derivation orders every set this service lists: a type the model
+/// declares whole is ordered exactly as before, and the one whose published set carries a
+/// further value is ordered as the front door's table holds that same set.
+///
+/// The clause, the requirement and the envelope stay the shared renderer's and the
+/// framework's: only the member path, the value SET and its ORDER move, so every Glue
+/// refusal path words one constraint identically. A path function answering nothing leaves
+/// the clause at the member the framework's walk reported, which is the fail-safe direction
+/// — the requirement is still stated.
+fn as_glue_clauses_at(
+    violation: &Violation,
+    stated_paths: &dyn Fn(&str) -> Vec<String>,
+) -> Vec<Violation> {
+    let stated = over_published_values(violation);
+    let paths = stated_paths(&stated.path);
+    if paths.is_empty() {
+        return vec![stated];
     }
+    paths
+        .into_iter()
+        .map(|path| Violation {
+            path,
+            ..stated.clone()
+        })
+        .collect()
 }
 
 /// `violations` with the value half of each clause about a FLOATING-POINT member of
@@ -709,6 +764,210 @@ fn api_request_path(path: &str) -> String {
         Some(under) => format!("{stated}.{under}"),
         None => stated.to_string(),
     }
+}
+
+/// What a spelling below stands one ELEMENT POSITION of a batch member in, counted from one
+/// exactly as the framework's walk counts a list's positions.
+const POSITION_PLACEHOLDER: &str = "{}";
+
+/// One member of one operation as GLUE'S OWN REQUEST MODEL spells it, where that model
+/// differs from the wire input shape this service is generated from.
+struct RequestModelMember {
+    /// The operation whose request model this is.
+    operation: &'static str,
+    /// The member as the framework's walk reports it, spelled the way that walk spells a
+    /// violation path (lowerCamel, a nested member under its enclosing member).
+    reported: &'static str,
+    /// Every place that model carries the same value, in the order a report states them. A
+    /// [`POSITION_PLACEHOLDER`] stands for one element position of [`Self::repeated_on`], so
+    /// such a spelling states one clause per element the request carried there.
+    stated: &'static [&'static str],
+    /// The request's own LIST member whose elements a [`POSITION_PLACEHOLDER`] counts, and
+    /// the empty name where no spelling carries one.
+    repeated_on: &'static str,
+    /// The most element positions a spelling is repeated over: the modelled `@length`
+    /// MAXIMUM of [`Self::repeated_on`], which is the most elements that member admits, so a
+    /// request carrying more than this broke that member's own bound and is refused about
+    /// the member rather than about its elements. A MODEL constant, so how much work one
+    /// restating does — and how many copies of the refused value the clauses hold — is never
+    /// chosen by the request.
+    at_most: usize,
+}
+
+/// The members Glue's own request model spells differently from the wire input shape, or
+/// carries in more than one place.
+///
+/// RECORDED, per operation, for the reason [`CONSTRAINT_IN_MODELLED_ERROR_OPERATIONS`] is:
+/// what the layer in front of this service validates is its OWN request model and not the
+/// wire shape, and how that model carries a value cannot be read off the wire shape — the
+/// database a partition write addresses is carried on the partition definition the request
+/// carries, and the batch forms carry it BOTH there and on the request itself, so a value
+/// outside its bound is one clause per place. The spellings themselves follow this API's own
+/// naming: a member carrying a resource DEFINITION is named for the resource it carries
+/// (`partitionInput` as `partition`, the list of them as `partitions`, exactly as
+/// [`api_request_path`] states the single ones), and the database a resource belongs to is
+/// that resource's `namespaceName`.
+const REQUEST_MODEL_MEMBERS: [RequestModelMember; 6] = [
+    // The connection a call addresses is named by the connection's OWN name member, not by
+    // the wire member the name travels in — the same member this service already states a
+    // value-less one at (`crate::state::messages::entity_read_names_no_connection`).
+    RequestModelMember {
+        operation: "DescribeEntity",
+        reported: "connectionName",
+        stated: &["name"],
+        repeated_on: "",
+        at_most: 0,
+    },
+    RequestModelMember {
+        operation: "ListEntities",
+        reported: "connectionName",
+        stated: &["name"],
+        repeated_on: "",
+        at_most: 0,
+    },
+    // The definition a connection test is handed inline is the CONNECTION's definition, so
+    // the model names it for the resource it carries rather than for the operation.
+    RequestModelMember {
+        operation: "TestConnection",
+        reported: "testConnectionInput",
+        stated: &["connectionInput"],
+        repeated_on: "",
+        at_most: 0,
+    },
+    // The partition writes: the addressed database is carried on each partition the request
+    // carries, and the batch forms carry it on the request as well. Each batch member admits
+    // 100 elements — `PartitionInputList` and `BatchUpdatePartitionRequestEntryList`, both
+    // `@length` max 100
+    // (`smithy_query(query="shape",shape="PartitionInputList,BatchUpdatePartitionRequestEntryList")`).
+    RequestModelMember {
+        operation: "CreatePartition",
+        reported: "databaseName",
+        stated: &["partition.namespaceName"],
+        repeated_on: "",
+        at_most: 0,
+    },
+    RequestModelMember {
+        operation: "BatchCreatePartition",
+        reported: "databaseName",
+        stated: &["partitions.{}.member.namespaceName", "databaseName"],
+        repeated_on: "partitionInputList",
+        at_most: 100,
+    },
+    RequestModelMember {
+        operation: "BatchUpdatePartition",
+        reported: "databaseName",
+        stated: &["entries.{}.member.partition.namespaceName", "databaseName"],
+        repeated_on: "entries",
+        at_most: 100,
+    },
+];
+
+/// Every member path `operation`'s own request model states the violation at `path` at, in
+/// the order a report states them — and the wire shape's own path ([`api_request_path`])
+/// for every member that model spells the same way, which is nearly all of them.
+///
+/// `positions` answers how many elements the request carried at a list member, so a spelling
+/// repeated per element states one path per element the request really sent and none for a
+/// batch that carried nothing. That count is CLAMPED to the element ceiling the member's own
+/// model declares ([`RequestModelMember::at_most`]), so the paths one restating builds are
+/// bounded by a model constant however many elements a request carries.
+fn request_model_paths(
+    operation: &str,
+    path: &str,
+    positions: &dyn Fn(&str) -> usize,
+) -> Vec<String> {
+    let (member, under) = match path.split_once('.') {
+        Some((member, under)) => (member, Some(under)),
+        None => (path, None),
+    };
+    let Some(spelled) = REQUEST_MODEL_MEMBERS
+        .iter()
+        .find(|spelled| spelled.operation == operation && spelled.reported == member)
+    else {
+        return vec![api_request_path(path)];
+    };
+    let mut stated: Vec<String> = Vec::new();
+    for spelling in spelled.stated {
+        match spelling.split_once(POSITION_PLACEHOLDER) {
+            Some((ahead, behind)) => stated.extend(
+                (1..=positions(spelled.repeated_on).min(spelled.at_most))
+                    .map(|position| under_member(&format!("{ahead}{position}{behind}"), under)),
+            ),
+            None => stated.push(under_member(spelling, under)),
+        }
+    }
+    stated
+}
+
+/// `stated` carrying the segments `under` the member it replaces, which name members of the
+/// value that member holds and which both models spell the same way.
+fn under_member(stated: &str, under: Option<&str>) -> String {
+    match under {
+        Some(under) => format!("{stated}.{under}"),
+        None => stated.to_string(),
+    }
+}
+
+/// The collections one request carried, keyed by the member path a clause quoting one is
+/// STATED at rather than by the member the walk collected it under — so a clause Glue's own
+/// request model names another member ([`request_model_paths`]) still quotes the collection
+/// the request carried there.
+///
+/// EVERY path that function answers is keyed, so a collection stated at more than one place
+/// is reachable from each of them rather than from the first alone.
+///
+/// Shared by the two layers that word a pre-handler refusal of this service, so neither can
+/// key one request's collections differently from the other.
+fn stated_collections(
+    operation: &str,
+    submitted_lists: &HashMap<String, String>,
+    positions: &dyn Fn(&str) -> usize,
+) -> HashMap<String, String> {
+    let mut stated: HashMap<String, String> = HashMap::new();
+    for (member, collection) in submitted_lists {
+        let paths = request_model_paths(operation, member, positions);
+        if paths.is_empty() {
+            stated.insert(member.clone(), collection.clone());
+            continue;
+        }
+        for path in paths {
+            stated.insert(path, collection.clone());
+        }
+    }
+    stated
+}
+
+/// How many elements ONE request carried at the list member `member`, read off the positions
+/// that request's own walk reported: the highest position any collection it collected
+/// (`lists`) or any violation it found sits under.
+///
+/// Read off the walk rather than from a second read of the request, so the count is the one
+/// the violations were found against. A member nothing was reported under is `0`, which
+/// states no clause at all rather than one about an element the request never sent. The
+/// number is the REQUEST's, so a caller clamps it to a model constant before it sizes any
+/// work ([`request_model_paths`]).
+fn carried_positions(
+    member: &str,
+    lists: &HashMap<String, String>,
+    echoed: &[(Violation, SubmittedEcho)],
+) -> usize {
+    if member.is_empty() {
+        return 0;
+    }
+    let under = format!("{member}.");
+    lists
+        .keys()
+        .map(String::as_str)
+        .chain(echoed.iter().map(|(violation, _)| violation.path.as_str()))
+        .filter_map(|path| {
+            path.strip_prefix(&under)?
+                .split('.')
+                .next()?
+                .parse::<usize>()
+                .ok()
+        })
+        .max()
+        .unwrap_or(0)
 }
 
 // ---------------------------------------------------------------------------
@@ -1322,11 +1581,16 @@ const VALIDATION_EXCEPTION_STATUS: u16 = 400;
 
 /// The operations whose own input validation Glue words itself, each wrapped so a member
 /// the request supplied no value for is answered in the operation's own modelled error, and
-/// so a constraint clause quotes the value the request carried in its modelled form.
+/// so a constraint clause quotes the value the request carried in its modelled form, at the
+/// member paths that operation's own request model spells.
 ///
-/// Exactly the operations the sentences above word a refusal for: one added to that set is
-/// wrapped by adding one line here, and one that judges no member of its own is served
-/// straight from the generated routing table.
+/// Every operation the sentences above word a refusal for, plus every one whose CLAUSE this
+/// file states something of its own in — the value a collection member's clause quotes, the
+/// requirement set a list element's clause nests, the paths [`REQUEST_MODEL_MEMBERS`] spells
+/// — because none of those can be stated from the refusal seam, which is handed the
+/// violations and neither the request nor the operation. One added to either set is wrapped
+/// by adding one line here, and one that needs neither is served straight from the generated
+/// routing table.
 fn glue_input_validation_table<Eng: Send + Sync + 'static>(
 ) -> HashMap<&'static str, Box<dyn ErasedOperation>> {
     let mut refusals: HashMap<&'static str, Box<dyn ErasedOperation>> = HashMap::new();
@@ -1481,6 +1745,52 @@ fn glue_input_validation_table<Eng: Send + Sync + 'static>(
             Eng,
         >,
     >(&mut refusals);
+    // The operations addressing a batch of resources by a BOUNDED LIST of their names: each
+    // judges no member of its own, and a clause about a list past that bound quotes the list
+    // the request carried ([`as_submitted`]), which the refusal seam cannot state because it
+    // is handed the violations and not the request.
+    register_input_validation::<crate::ops::batch_delete_connection::BatchDeleteConnection<Eng>>(
+        &mut refusals,
+    );
+    register_input_validation::<crate::ops::batch_get_crawlers::BatchGetCrawlers<Eng>>(
+        &mut refusals,
+    );
+    register_input_validation::<crate::ops::batch_get_workflows::BatchGetWorkflows<Eng>>(
+        &mut refusals,
+    );
+    register_input_validation::<crate::ops::batch_get_blueprints::BatchGetBlueprints<Eng>>(
+        &mut refusals,
+    );
+    register_input_validation::<crate::ops::batch_get_dev_endpoints::BatchGetDevEndpoints<Eng>>(
+        &mut refusals,
+    );
+    register_input_validation::<crate::ops::get_crawler_metrics::GetCrawlerMetrics<Eng>>(
+        &mut refusals,
+    );
+    // The PARTITION operations addressing a partition by its VALUE LIST: a constraint one of
+    // those values breaks is stated at the list member over the value shape's whole
+    // requirement set, quoting the list the request carried
+    // ([`glue_constraint_refusal_of`]) — which only this side of the walk can read back.
+    register_input_validation::<crate::ops::delete_partition::DeletePartition<Eng>>(
+        &mut refusals,
+    );
+    register_input_validation::<crate::ops::get_partition::GetPartition<Eng>>(&mut refusals);
+    // The operations whose own request model spells a member of theirs differently from the
+    // wire input shape, or carries it in more than one place ([`REQUEST_MODEL_MEMBERS`]): the
+    // wrapper is the only layer that knows WHICH operation read the request and can therefore
+    // state those paths.
+    register_input_validation::<crate::ops::create_partition::CreatePartition<Eng>>(
+        &mut refusals,
+    );
+    register_input_validation::<crate::ops::batch_create_partition::BatchCreatePartition<Eng>>(
+        &mut refusals,
+    );
+    register_input_validation::<crate::ops::batch_update_partition::BatchUpdatePartition<Eng>>(
+        &mut refusals,
+    );
+    register_input_validation::<crate::ops::describe_entity::DescribeEntity<Eng>>(&mut refusals);
+    register_input_validation::<crate::ops::list_entities::ListEntities<Eng>>(&mut refusals);
+    register_input_validation::<crate::ops::test_connection::TestConnection<Eng>>(&mut refusals);
     refusals
 }
 
@@ -1668,13 +1978,20 @@ fn stated_then_served<'r>(
             } else {
                 lists(protocol, req)
             };
-            let quoted_collection = |collection: &str| submitted_lists.get(collection).cloned();
+            // How many elements the request carried at one of its LIST members, for the
+            // operations whose request model repeats a member on each element of a batch
+            // ([`REQUEST_MODEL_MEMBERS`]): read off the positions this one walk already
+            // reported rather than from a read of its own.
+            let positions = |member: &str| carried_positions(member, &submitted_lists, &echoed);
+            let stated_lists = stated_collections(operation, &submitted_lists, &positions);
+            let quoted_collection = |collection: &str| stated_lists.get(collection).cloned();
             stated_response(
                 operation,
                 input_schema,
                 protocol,
                 &echoed,
                 &quoted_collection,
+                &positions,
             )
         };
         if let Some(response) = refused {
@@ -1712,8 +2029,15 @@ fn stated_response(
     protocol: &dyn ServerHttpProtocol,
     echoed: &[(Violation, SubmittedEcho)],
     quoted_collection: &dyn Fn(&str) -> Option<String>,
+    positions: &dyn Fn(&str) -> usize,
 ) -> Option<aws_smithy_runtime_api::http::Response> {
-    match stated_refusal(operation, input_schema, echoed, quoted_collection) {
+    match stated_refusal(
+        operation,
+        input_schema,
+        echoed,
+        quoted_collection,
+        positions,
+    ) {
         // Glue's own refusal, in the operation's own modelled error: a member
         // it was given no value for, or — for an operation that reports every
         // refusal of its input that way — the constraint envelope inside that
@@ -1957,12 +2281,20 @@ enum StatedRefusal {
 /// parameter, which is all of it this reads: so the one body here — the two layers, every
 /// sentence and the whole clause rendering under them — is shared by every wrapped operation
 /// instead of compiled once per operation.
+///
+/// Glue's own sentences are chosen by the member the framework's walk REPORTED, and only the
+/// constraint clause is then stated at the member paths that operation's own request model
+/// spells ([`request_model_paths`], which `positions` answers one batch member's element
+/// count for): what a sentence of this service answers is decided by the member the request
+/// carried, while what a clause NAMES is what the layer in front of this service names.
 fn stated_refusal(
     operation: &str,
     input_schema: &'static ::aws_smithy_schema::Schema,
     echoed: &[(Violation, SubmittedEcho)],
     quoted_collection: &dyn Fn(&str) -> Option<String>,
+    positions: &dyn Fn(&str) -> usize,
 ) -> Option<StatedRefusal> {
+    let stated_paths = |path: &str| request_model_paths(operation, path, positions);
     let violations: Vec<Violation> = echoed
         .iter()
         .map(|(violation, _)| violation.clone())
@@ -1980,7 +2312,10 @@ fn stated_refusal(
             Some(sentence) => sentence,
             // The value half is dropped: this surface's recorded constraint clauses name
             // the member and the requirement and quote no value at all.
-            None => glue_constraint_refusal_withholding(input_schema, &violations)?.message,
+            None => {
+                glue_constraint_refusal_withholding(input_schema, &violations, &stated_paths)?
+                    .message
+            }
         };
         return Some(StatedRefusal::Modelled(Some(json_enveloped(&text))));
     }
@@ -2007,9 +2342,19 @@ fn stated_refusal(
             // ([`CONSTRAINT_WITHHOLDING_THE_VALUE_OPERATIONS`]); everything else about the
             // clause is one rendering either way.
             let stated = if CONSTRAINT_WITHHOLDING_THE_VALUE_OPERATIONS.contains(&operation) {
-                glue_constraint_refusal_of_withholding(input_schema, &submitted, quoted_collection)?
+                glue_constraint_refusal_of_withholding(
+                    input_schema,
+                    &submitted,
+                    quoted_collection,
+                    &stated_paths,
+                )?
             } else {
-                glue_constraint_refusal_of(input_schema, &submitted, quoted_collection)?
+                glue_constraint_refusal_of(
+                    input_schema,
+                    &submitted,
+                    quoted_collection,
+                    &stated_paths,
+                )?
             };
             // Which ERROR the clause travels in is the surface's own: the operations
             // recorded answering a modelled-constraint violation in Glue's own error class

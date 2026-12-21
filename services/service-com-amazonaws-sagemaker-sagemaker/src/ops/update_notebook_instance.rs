@@ -225,18 +225,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .notebook_instances
             .get_mut(&input.notebook_instance_name)
         else {
-            // A call that ACTS on the instance names the resource it could not act on:
-            // the ARN the requested name resolves to in the Region signed for, in this
-            // family's `does not exist` sentence
-            // (`crate::state::notebook_instance_does_not_exist`). The READER alone answers
-            // the bare sentinel token.
-            let arn = crate::state::resource_arn(
-                &crate::state::request_region(ctx),
-                crate::state::NOTEBOOK_INSTANCE_ARN_KIND,
-                &input.notebook_instance_name,
-            );
+            // The record lookup answered nothing, and this call — like the reader's and the
+            // start's — reports that as the bare sentinel token, carrying nothing of the
+            // request (`crate::state::NOTEBOOK_INSTANCE_RECORD_NOT_FOUND`). The calls that
+            // act on the running compute instance word it as the resource-and-sentence form
+            // instead.
             return Err(crate::scaffolded::Scaffolded::validation(
-                crate::state::notebook_instance_does_not_exist(&arn),
+                crate::state::NOTEBOOK_INSTANCE_RECORD_NOT_FOUND,
             ));
         };
 

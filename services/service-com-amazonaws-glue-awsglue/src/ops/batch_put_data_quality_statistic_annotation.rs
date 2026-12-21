@@ -257,19 +257,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     crate::state::messages::invalid_data_quality_statistic_id(),
                 ));
             }
-            // "The list must refer to a single statisticId across multiple profileIds": a
-            // batch naming two statistics is not a batch this operation serves. Every entry is
-            // compared with the FIRST one, which is what names the batch's statistic, so the
-            // reading costs one comparison per entry however long the list is.
-            if annotations
-                .first()
-                .is_some_and(|(_, named, _)| *named != statistic_id)
-            {
-                return Err(invalid_input(
-                    crate::state::messages::INCLUSION_ANNOTATIONS_SPAN_ONE_STATISTIC.to_string(),
-                ));
-            }
             annotations.push((profile_id, statistic_id, value));
+        }
+
+        // "The list must refer to a single statisticId across multiple profileIds": a batch
+        // naming two statistics is not a batch this operation serves. The refusal states HOW
+        // MANY statistics the batch named, so the DISTINCT ids are counted over the whole list
+        // rather than the first disagreement being reported — one set insertion per entry
+        // however long the list is, and the list's own bound is answered above.
+        let named_statistics: ::std::collections::BTreeSet<&str> = annotations
+            .iter()
+            .map(|(_, statistic_id, _)| *statistic_id)
+            .collect();
+        if named_statistics.len() > 1 {
+            return Err(invalid_input(
+                crate::state::messages::inclusion_annotations_span_several_statistics(
+                    named_statistics.len(),
+                ),
+            ));
         }
 
         let now = ::std::time::SystemTime::now();

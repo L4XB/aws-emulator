@@ -17,7 +17,7 @@
 //! 3. the read is `@paginated`: a walk with any page size reports every attribute exactly
 //!    once, in one order, and a token minted for another query is refused rather than served;
 //! 4. an id the catalog holds no listing under is the modelled 404 with this service's own
-//!    not-found message, not an empty page;
+//!    not-found message, which NAMES the `listingId` the caller asked for, not an empty page;
 //! 5. the mark of a certification the trust center names is the CERTIFYING BODY's own
 //!    image, published at that body's own address — one per scheme, and the same address
 //!    wherever the scheme is reported.
@@ -31,7 +31,9 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use service_com_amazonaws_marketplacediscovery_awsmarketplacediscovery::ops::types::LISTING_ATTRIBUTE_TYPE_VALUES;
-use service_com_amazonaws_marketplacediscovery_awsmarketplacediscovery::state::not_found_message;
+use service_com_amazonaws_marketplacediscovery_awsmarketplacediscovery::state::{
+    not_found_message, not_found_message_naming_id,
+};
 
 use crate::catalog_drilldown::{array, call, ok, router, text};
 
@@ -548,18 +550,29 @@ async fn a_token_from_another_query_is_refused() {
     }
 }
 
+/// Well-formed `listingId`s the seeded catalog holds no listing under, spanning what the
+/// member admits: `ListingId` is `@length(1..255)` with pattern `^[\w\-]+$`
+/// (`smithy_query(query="shape",shape="ListingId")`), so the rows differ in length (the
+/// shortest and the longest admissible id), in character class (letters, digits, hyphens,
+/// underscores, mixed case) and in whether they look like one of this catalog's own slugs.
+fn unknown_listing_ids() -> Vec<String> {
+    vec![
+        "l-no-such-listing".to_string(),
+        "l-0000-nothing".to_string(),
+        "LISTING".to_string(),
+        "9999".to_string(),
+        "a".to_string(),
+        "absent_listing_0".to_string(),
+        "l".repeat(255),
+    ]
+}
+
 /// RULE 4: an id the catalog holds no listing under is the modelled 404 with this service's
 /// own message, over a table of well-formed ids the catalog does not hold.
 #[tokio::test]
 async fn an_unknown_listing_is_refused_as_not_found() {
     let router = router();
-    for listing_id in [
-        "l-no-such-listing",
-        "l-0000-nothing",
-        "LISTING",
-        "9999",
-        &"l".repeat(255),
-    ] {
+    for listing_id in unknown_listing_ids() {
         let (status, body) = call(
             &router,
             "listListingAttributes",
@@ -576,10 +589,110 @@ async fn an_unknown_listing_is_refused_as_not_found() {
         );
         assert_eq!(
             text(&body, "message"),
-            not_found_message("listingId"),
+            not_found_message_naming_id("listingId", &listing_id),
             "case {listing_id}: expected this service's not-found message, got {body}"
         );
     }
+}
+
+/// RULE 4, its VARIABLE part: this read's refusal names the `listingId` it was asked for,
+/// taken verbatim from the request, so every absent id is answered with its own message
+/// rather than one constant — what a caller fanning the read out over several ids relies
+/// on to tell which one was missing.
+///
+/// The sibling by-id read of the same resource is kept beside it as the contrast: its own
+/// recorded refusal carries the fixed text alone, so this change reaches only the refusal
+/// whose recorded wording names the identifier.
+#[tokio::test]
+async fn the_not_found_message_names_the_listing_id_it_was_asked_for() {
+    let router = router();
+
+    // The positive control: a listing the catalog DOES hold still answers 200, so the
+    // refusals below are about the id and not about the read.
+    let known = sampled_listings(&router).await;
+    let known_id = known.first().expect("a seeded listing").clone();
+    let found = ok(
+        &router,
+        "listListingAttributes",
+        &json!({
+            "listingId": &known_id,
+            "attributeTypes": ["CASE_STUDY"],
+            "maxResults": WHOLE_PAGE,
+        }),
+    )
+    .await;
+    assert!(
+        found.get("listingAttributes").is_some(),
+        "case listingId={known_id}: the positive control must resolve, got {found}"
+    );
+
+    // A known id with a suffix differs from a real one only in its last characters, so a
+    // message built from the request is the only way to tell the two apart.
+    let mut cases = unknown_listing_ids();
+    cases.push(format!("{known_id}-x"));
+
+    let mut seen: BTreeSet<String> = BTreeSet::new();
+    for listing_id in &cases {
+        let (status, body) = call(
+            &router,
+            "listListingAttributes",
+            &json!({
+                "listingId": listing_id,
+                "attributeTypes": ["CASE_STUDY"],
+            }),
+        )
+        .await;
+        assert_eq!(
+            status, 404,
+            "case listingId={listing_id}: expected HTTP 404, got {status} with {body}"
+        );
+        assert_eq!(
+            text(&body, "__type")
+                .rsplit('#')
+                .next()
+                .unwrap_or_default(),
+            "ResourceNotFoundException",
+            "case listingId={listing_id}: expected ResourceNotFoundException, got {body}"
+        );
+        let actual = text(&body, "message");
+        // The fixed text, written out here rather than taken from the crate's helper, so
+        // this row checks the wording itself and not only the handler's use of it.
+        let expected = format!("Listing not found: {listing_id}");
+        assert_eq!(
+            actual, expected,
+            "case listingId={listing_id}: expected {expected:?}, got {actual:?}"
+        );
+        assert!(
+            actual.ends_with(listing_id.as_str()),
+            "case listingId={listing_id}: the message must carry the requested id verbatim, \
+             got {actual:?}"
+        );
+        assert!(
+            seen.insert(actual.clone()),
+            "case listingId={listing_id}: each absent id must get its own message, but \
+             {actual:?} was already seen"
+        );
+
+        // The contrast: the by-id read of the same resource answers its own recorded
+        // wording, which carries no part of the request.
+        let (status, body) = call(&router, "getListing", &json!({ "listingId": listing_id })).await;
+        assert_eq!(
+            status, 404,
+            "case getListing listingId={listing_id}: expected HTTP 404, got {status} with {body}"
+        );
+        let sibling = text(&body, "message");
+        assert_eq!(
+            sibling,
+            not_found_message("listingId"),
+            "case getListing listingId={listing_id}: expected the fixed text alone, got \
+             {sibling:?}"
+        );
+    }
+    assert_eq!(
+        seen.len(),
+        cases.len(),
+        "case table: expected one message per absent id, got {seen:?}"
+    );
 }
 
 /// RULE 5: the mark of a certification is the CERTIFYING BODY's own image, so the address is

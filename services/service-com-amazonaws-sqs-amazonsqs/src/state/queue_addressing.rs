@@ -19,12 +19,17 @@
 //! Read the other way round, the `/<accountId>/<QueueName>` path is what names the queue:
 //! a value supplied for a `QueueUrl` is resolved by that pair and not by its authority
 //! ([`queue_address`]), so a client reaches its queue through whichever endpoint of this
-//! emulator it holds a url for. A value that carries a path but no such pair is no address
-//! of this endpoint at all, which is a different fault from an address whose queue is
-//! absent, and the two are reported as the two different modelled errors every one of those
-//! operations declares ([`unresolved_queue_address`]). A request that addressed NO queue —
-//! one supplying no value, or one naming an endpoint with no queue under it — named no
-//! queue at all, so it is answered for the absence it named and not for an address.
+//! emulator it holds a url for.
+//!
+//! A value that resolves no queue is refused for one of two reasons, and they are not the
+//! same fault ([`unresolved_queue_address`]). This endpoint answers for exactly ONE account,
+//! so an address whose path names THAT account is one of its own: when it holds no queue of
+//! the name, the queue is what is missing, and the caller has one to create or stop
+//! addressing. A value that is no address of this endpoint — one naming another account's
+//! id, one naming no account at all, a url naming an endpoint with no queue path under it,
+//! or a lone value shaped like no queue name, a queue ARN being the common one — names no
+//! queue of this endpoint to be absent, so what the caller has to fix is the address itself,
+//! and the refusal names where that value points.
 //!
 //! # The region a url addresses
 //!
@@ -106,75 +111,119 @@ pub enum QueueAddress<'a> {
     /// The queue called this, of the account this endpoint answers for — in whichever
     /// region the call was made in ([`super::ComAmazonawsSqsAmazonsqsState::queue_by_url`]).
     OfThisAccount(&'a str),
-    /// A queue address of ANOTHER account: a well-formed address, naming a queue that is
-    /// not this endpoint's to hold.
+    /// An address of THIS account that names no queue: the account segment is the last one,
+    /// or a further segment follows the queue name — and a request that addressed no queue
+    /// at all, supplying no text or the root path alone. What it addressed is a queue that
+    /// is not here.
+    NoQueueOfThatAddress,
+    /// A queue address of ANOTHER account: well formed, and no address this endpoint serves
+    /// — it answers for exactly one account's addresses, so no queue can stand at one
+    /// ([`super::queue_url_of_account`]).
     OfAnotherAccount,
-    /// NOTHING is addressed: the request supplied no value at all, or a value that names an
-    /// ENDPOINT and no queue under it. A `QueueUrl` is how a request addresses its queue,
-    /// so such a request named no queue rather than a bad one.
-    NoQueueAddressed,
-    /// No queue address for this endpoint at all: the value carries a path, and that path
-    /// is no `<accountId>/<QueueName>` pair and no bare queue name either, so there is no
-    /// queue for it to name.
-    NotForThisEndpoint,
+    /// NO queue address at all: a path naming no account id anywhere, a url naming an
+    /// ENDPOINT with no queue path under it, or a lone value shaped like no `QueueName` —
+    /// a queue ARN supplied where a url belongs being the common one. Nothing in it names
+    /// a queue of any account, so there is no queue of it to be absent.
+    NotAnAddress,
 }
 
-/// The queue `value` addresses, read off the `(account, QueueName)` pair it carries.
+/// The queue `value` addresses, read off the `<accountId>/<QueueName>` path it carries.
 ///
-/// A queue address names its queue by that pair: the name is the last path segment, and the
-/// account is the segment BEFORE it. Reading the pair rather than the whole string is what
-/// lets a client reach its queue through any endpoint this emulator answers on — the url it
-/// was handed, or one built for another host name — and is why the authority decides
-/// nothing here.
+/// That path is what names a queue: the OWNING ACCOUNT's id, and the queue's name as the
+/// segment right after it. Reading the path rather than the whole string is what lets a
+/// client reach its queue through any endpoint this emulator answers on — the url it was
+/// handed, one built for another host name, the same url with its scheme, its endpoint or
+/// its query dropped — and is why the authority decides nothing here. A url's query and
+/// fragment name no part of the path, and a trailing `/` is part of no segment: RECORDED —
+/// a `GetQueueAttributes` whose `QueueUrl` is the queue's url with a query string appended
+/// is served that queue's attributes.
 ///
-/// A value carrying no path at all is a bare `QueueName`, which addresses the caller's own
+/// A value carrying no path at all is a bare `QueueName`, which addresses this account's
 /// queue of that name: RECORDED — a `GetQueueAttributes` whose `QueueUrl` is the queue's
-/// name alone is served that queue's attributes, not refused.
+/// name alone is served that queue's attributes. It is a name, so it has to be shaped like
+/// one ([`shaped_like_a_queue_name`]); a lone value that is not — a queue ARN — names no
+/// queue and carries no path either, so it is no address at all.
 ///
-/// A value that names an ENDPOINT and nothing under it, and a value carrying no text at
-/// all, address no queue at all ([`addresses_no_queue`]): a `QueueUrl` is how a request
-/// addresses its queue, so such a request named no queue rather than a bad one.
-///
-/// Everything else carries a path and no pair, so it addresses no queue of any account and
-/// is not an address this endpoint serves: a url whose path names only one segment (the
-/// segment before the name is then not an account id), one whose account segment is no
-/// account number, and one whose name segment is empty. A trailing `/` is not part of the
-/// name.
+/// This endpoint answers for exactly ONE account, so WHICH account the path names is what
+/// decides whether the address is one it serves at all. A path naming this account's id
+/// addresses a queue of this endpoint, and names it when the queue's name is the one segment
+/// that follows: RECORDED — a url or an `<accountId>/<QueueName>` path with one further
+/// segment appended is refused as the ABSENCE of a queue, not as a bad address. A path
+/// naming another account's id is an address this endpoint does not serve, and so is one
+/// naming no account at all: RECORDED — a `GetQueueAttributes` whose `QueueUrl` is a
+/// well-formed queue url under another account's id is refused as an address fault.
 pub fn queue_address(value: &str) -> QueueAddress<'_> {
-    let trimmed = value.trim_end_matches('/');
-    if addresses_no_queue(trimmed) {
-        return QueueAddress::NoQueueAddressed;
+    // A url names its path up to the query and the fragment; neither is part of it.
+    let addressed = value
+        .split('#')
+        .next()
+        .unwrap_or(value)
+        .split('?')
+        .next()
+        .unwrap_or(value);
+    let trimmed = addressed.trim_end_matches('/');
+    if trimmed.is_empty() {
+        // No text at all, or the root path alone: the request addressed no queue.
+        return QueueAddress::NoQueueOfThatAddress;
     }
-    let Some((prefix, name)) = trimmed.rsplit_once('/') else {
-        // No separator at all: a bare `QueueName`.
-        return QueueAddress::OfThisAccount(trimmed);
+    let (path, under_an_endpoint) = match trimmed.split_once("://") {
+        // A url: its path is whatever follows the authority, and an authority with nothing
+        // under it names an endpoint and no queue of it.
+        Some((_, after_scheme)) => match after_scheme.split_once('/') {
+            Some((_, path)) => (path, true),
+            None => return QueueAddress::NotAnAddress,
+        },
+        // No scheme: the value is the path itself, rooted at an endpoint or relative to it.
+        None => match trimmed.strip_prefix('/') {
+            Some(rooted) => (rooted, true),
+            None => (trimmed, false),
+        },
     };
-    // `<...>/<accountId>/<QueueName>`, or `<accountId>/<QueueName>` with no endpoint
-    // before it: the segment ahead of the name has to be an account id either way.
-    let account = prefix.rsplit_once('/').map_or(prefix, |(_, account)| account);
-    if name.is_empty() || !addresses_an_account(account) {
-        return QueueAddress::NotForThisEndpoint;
+    // The path is read a segment at a time, so no value of a request is ever collected.
+    let mut after_this_account = path
+        .split('/')
+        .skip_while(|segment| *segment != ::engine::emulator_account_id());
+    if after_this_account.next().is_some() {
+        // This account's address: the queue is the ONE segment following its id.
+        return match (after_this_account.next(), after_this_account.next()) {
+            (Some(name), None) if !name.is_empty() => QueueAddress::OfThisAccount(name),
+            _ => QueueAddress::NoQueueOfThatAddress,
+        };
     }
-    match account == ::engine::emulator_account_id() {
-        true => QueueAddress::OfThisAccount(name),
-        false => QueueAddress::OfAnotherAccount,
+    if path.split('/').any(addresses_an_account) {
+        return QueueAddress::OfAnotherAccount;
+    }
+    let mut segments = path.split('/');
+    match (segments.next(), segments.next()) {
+        // A lone value under no endpoint is a bare `QueueName`, where it is shaped like one.
+        (Some(name), None) if !under_an_endpoint && shaped_like_a_queue_name(name) => {
+            QueueAddress::OfThisAccount(name)
+        }
+        _ => QueueAddress::NotAnAddress,
     }
 }
 
-/// Whether `value` — its trailing `/` already dropped — addresses no queue at all, as
-/// against addressing one this endpoint does not serve.
+/// Whether `value` is shaped like a `QueueName` — which is what a value carrying no path at
+/// all has to be for there to be a queue it names.
 ///
-/// Two values name nothing: one the request did not supply (absent, or carrying no text),
-/// and one naming an ENDPOINT with no path under it, which is that endpoint's own root and
-/// so no queue of it. Either way the request addressed no queue, which is the absence
-/// [`unresolved_queue_address`] reports; a value carrying a path that is no queue path is a
-/// different fault, because what the caller has to fix is the path it did supply.
-fn addresses_no_queue(value: &str) -> bool {
-    match value.split_once("://") {
-        // `scheme://authority` with nothing under it: an endpoint, not a queue.
-        Some((_, after_scheme)) => !after_scheme.contains('/'),
-        None => value.is_empty(),
-    }
+/// The shape is the characters `CreateQueueRequest$QueueName` admits ("Valid values:
+/// alphanumeric characters, hyphens (-), and underscores (_)", plus the
+/// [`super::FIFO_QUEUE_NAME_SUFFIX`] a FIFO queue's name ends with). A value holding
+/// anything else could be no queue's name in any account, and a lone value is nothing but a
+/// name, so it addresses nothing at all: a queue ARN passed where a url belongs is exactly
+/// such a value.
+///
+/// The published LENGTH bound is deliberately not part of this: a name-shaped value longer
+/// than a queue's name can be still addresses a queue by name, one that no account can hold
+/// — an absence, not an unreadable address.
+fn shaped_like_a_queue_name(value: &str) -> bool {
+    let body = value
+        .strip_suffix(super::FIFO_QUEUE_NAME_SUFFIX)
+        .unwrap_or(value);
+    !body.is_empty()
+        && body
+            .chars()
+            .all(|character| character.is_ascii_alphanumeric() || character == '-' || character == '_')
 }
 
 /// Whether `segment` is shaped like the account id a queue address carries: an Amazon Web
@@ -230,10 +279,12 @@ pub fn holding_region<Eng: Send + Sync + 'static>(
 /// look like a missing queue forever.
 #[derive(Debug)]
 pub enum UnresolvedQueueAddress {
-    /// The value is no queue address of this endpoint ([`QueueAddress::NotForThisEndpoint`]).
+    /// The value is no queue address at all ([`QueueAddress::NotAnAddress`]), so there is no
+    /// queue of it to be absent.
     NotForThisEndpoint(InvalidAddress),
-    /// A well-formed address whose queue this region does not hold, or a request that
-    /// addressed no queue at all ([`QueueAddress::NoQueueAddressed`]).
+    /// A queue ADDRESS whose queue this region does not hold — one naming no queue of any
+    /// account ([`QueueAddress::NoQueueOfThatAddress`]), one of another account, or one this
+    /// region simply holds no queue under.
     NoSuchQueue(QueueDoesNotExist),
 }
 
@@ -253,73 +304,77 @@ impl UnresolvedQueueAddress {
 }
 
 /// How a `QueueUrl` that resolved no queue is refused: `InvalidAddress` for a value that is
-/// no address of this endpoint, and `QueueDoesNotExist` for an address whose queue is
-/// absent.
+/// no queue address this endpoint serves, and `QueueDoesNotExist` for one of its own
+/// addresses whose queue is absent.
 ///
 /// The ONE classification every operation that resolves a `QueueUrl` refuses through, so
 /// the fault a caller is told about is the one its value has.
+///
+/// RECORDED: a `GetQueueAttributes` whose `QueueUrl` is a well-formed queue url under
+/// ANOTHER account's id, and a `SetQueueAttributes` whose `QueueUrl` is the queue's ARN, are
+/// each refused `InvalidAddress`; a url or an `<accountId>/<QueueName>` path of THIS account
+/// carrying a further segment is refused `QueueDoesNotExist`, which is the same answer the
+/// address of a queue that was never created earns.
 pub fn unresolved_queue_address(
     value: &str,
     parts: &::http::request::Parts,
 ) -> UnresolvedQueueAddress {
     match queue_address(value) {
-        QueueAddress::NotForThisEndpoint => {
+        QueueAddress::NotAnAddress | QueueAddress::OfAnotherAccount => {
             UnresolvedQueueAddress::NotForThisEndpoint(invalid_queue_address(value, parts))
         }
-        // A request that addressed no queue named none, so what it asked about is a queue
-        // this endpoint does not have — not an address it cannot serve.
-        QueueAddress::NoQueueAddressed
-        | QueueAddress::OfThisAccount(_)
-        | QueueAddress::OfAnotherAccount => {
+        // An address this endpoint does serve, naming a queue that is not here.
+        QueueAddress::NoQueueOfThatAddress | QueueAddress::OfThisAccount(_) => {
             UnresolvedQueueAddress::NoSuchQueue(super::queue_does_not_exist(parts))
         }
     }
 }
 
-/// The modelled refusal of a value that is no queue address of this endpoint, worded as
+/// The modelled refusal of a value that is no queue address this endpoint serves, worded as
 /// Amazon SQS words it ([`super::invalid_address_for_endpoint_message`]).
 ///
-/// The one variable part is the ADDRESS that value names — [`addressed_endpoint`], the
-/// endpoint it points at rather than the whole string: what the caller has to fix or
-/// re-address is where it is pointing, and the path it carried is precisely the part that
-/// named no queue.
+/// The one variable part is the ADDRESS the refusal is about ([`refused_address`]): the
+/// endpoint the value points at, or the value itself where it points at no endpoint.
+///
+/// RECORDED: a `QueueUrl` naming a queue of another account is refused naming the ENDPOINT
+/// root its url carried, with the path dropped, and one that is a queue ARN naming that ARN
+/// verbatim.
 pub fn invalid_queue_address(value: &str, parts: &::http::request::Parts) -> InvalidAddress {
     InvalidAddress {
         message: Some(super::invalid_address_for_endpoint_message(
-            &addressed_endpoint(value, parts),
+            &refused_address(value, parts),
         )),
     }
 }
 
-/// The address a value supplied for a `QueueUrl` NAMES: the endpoint it points at — its
-/// scheme and the authority the shared reading of a url reports for it
-/// ([`::service_common::data_plane_addressing::url_authority`]), followed by the `/` that
-/// begins the path.
+/// The ADDRESS a refusal of `value` names: where that value POINTS.
 ///
-/// RECORDED: a `GetQueueAttributes` whose `QueueUrl` carries a path that names no queue —
-/// two segments whose first is not an account id — is refused naming the url's ENDPOINT,
-/// with the path it carried dropped. So what a refusal names is WHERE the value points,
-/// which is what the caller has to fix or re-address, and not the string it supplied: the
-/// path is the part that named nothing.
+/// A value carrying an authority of its own points at THAT endpoint: its scheme, that
+/// authority as the shared reading of a url reports it
+/// ([`::service_common::data_plane_addressing::url_authority`]) and the `/` that begins the
+/// path, with the path itself dropped. RECORDED: a `QueueUrl` naming another account's queue
+/// on the service's own endpoint is refused naming that endpoint's root alone.
 ///
-/// A value that names NO endpoint of its own — a path with nothing before it, a bare name,
-/// an empty value — points at the endpoint the REQUEST was sent to, which is the endpoint
-/// that answered it: a client whose `QueueUrl` resolves to no address of its own addresses
-/// the service endpoint it is configured for, so that is the address its call named. RECORDED:
-/// a path-only `QueueUrl` is refused naming the service endpoint the request reached, not the
-/// path the request carried.
-pub fn addressed_endpoint(value: &str, parts: &::http::request::Parts) -> String {
-    let Some((scheme, _)) = value.split_once("://") else {
-        return reached_endpoint(parts);
-    };
-    // The shared reading drops the scheme; what it leaves is the authority followed by the
-    // path, and the path is what this drops.
-    let after_scheme = ::service_common::data_plane_addressing::url_authority(value);
-    let authority = after_scheme
-        .split('/')
-        .next()
-        .unwrap_or(after_scheme);
-    format!("{scheme}://{authority}/")
+/// A value carrying a PATH and no authority points at the endpoint the REQUEST was sent to,
+/// which is the endpoint that answered it: a client whose `QueueUrl` resolves against the
+/// service endpoint it is configured for addressed that endpoint.
+///
+/// A value that is neither — no authority and no path — points at no endpoint at all, so
+/// there is nothing to name but the value itself. RECORDED: a `SetQueueAttributes` whose
+/// `QueueUrl` is the queue's ARN is refused naming that ARN verbatim, and a caller that
+/// passed an ARN has only that string to fix.
+pub fn refused_address(value: &str, parts: &::http::request::Parts) -> String {
+    if let Some((scheme, _)) = value.split_once("://") {
+        // The shared reading drops the scheme; what it leaves is the authority followed by
+        // the path, and the path is what this drops.
+        let after_scheme = ::service_common::data_plane_addressing::url_authority(value);
+        let authority = after_scheme.split('/').next().unwrap_or(after_scheme);
+        return format!("{scheme}://{authority}/");
+    }
+    match value.contains('/') || value.is_empty() {
+        true => reached_endpoint(parts),
+        false => value.to_string(),
+    }
 }
 
 /// The service endpoint the request `parts` arrived at, written as an address: its scheme,
@@ -360,6 +415,131 @@ mod tests {
     use std::time::SystemTime;
 
     use super::*;
+
+    /// An account id that is not this emulator's, for the rows about another account's
+    /// address.
+    const ANOTHER_ACCOUNT: &str = "111122223333";
+
+    /// RULE: this endpoint answers for exactly ONE account, so what a value addresses is
+    /// read off the account its path names — the queue being the one segment that follows
+    /// that account's id, or the whole value where it carries no path and is shaped like a
+    /// `QueueName`. A path naming another account's id, or none at all, addresses no queue
+    /// of this endpoint; one naming this account's with anything else after it addresses a
+    /// queue of this endpoint that is not here.
+    ///
+    /// The rows span WHOSE account the path names, WHAT follows the account id (the name,
+    /// a further segment, nothing), whether an endpoint stands before the path, and the
+    /// forms that carry no path at all — a bare name, a queue ARN, an endpoint root, no
+    /// text.
+    #[test]
+    fn what_a_value_supplied_for_a_queue_url_addresses() {
+        let account = ::engine::emulator_account_id();
+        assert_ne!(
+            ANOTHER_ACCOUNT, account,
+            "the rows about another account need an account this endpoint does not answer for"
+        );
+        let name = "addressing-unit";
+        // (case, the value, what it addresses)
+        let rows: Vec<(&str, String, QueueAddress<'_>)> = vec![
+            (
+                "the url this endpoint mints",
+                format!("https://sqs.us-east-1.amazonaws.com/{account}/{name}"),
+                QueueAddress::OfThisAccount(name),
+            ),
+            (
+                "that url with a query string",
+                format!("https://sqs.us-east-1.amazonaws.com/{account}/{name}?probe=1"),
+                QueueAddress::OfThisAccount(name),
+            ),
+            (
+                "that url with a fragment",
+                format!("https://sqs.us-east-1.amazonaws.com/{account}/{name}#top"),
+                QueueAddress::OfThisAccount(name),
+            ),
+            (
+                "that url with a trailing slash",
+                format!("https://sqs.us-east-1.amazonaws.com/{account}/{name}/"),
+                QueueAddress::OfThisAccount(name),
+            ),
+            (
+                "the path alone",
+                format!("/{account}/{name}"),
+                QueueAddress::OfThisAccount(name),
+            ),
+            (
+                "the account and the name alone",
+                format!("{account}/{name}"),
+                QueueAddress::OfThisAccount(name),
+            ),
+            (
+                "the bare QueueName",
+                name.to_string(),
+                QueueAddress::OfThisAccount(name),
+            ),
+            (
+                "this account's url with a further path segment",
+                format!("https://sqs.us-east-1.amazonaws.com/{account}/{name}/inbound"),
+                QueueAddress::NoQueueOfThatAddress,
+            ),
+            (
+                "this account's id with nothing after it",
+                format!("https://sqs.us-east-1.amazonaws.com/{account}/"),
+                QueueAddress::NoQueueOfThatAddress,
+            ),
+            (
+                "no text at all",
+                String::new(),
+                QueueAddress::NoQueueOfThatAddress,
+            ),
+            (
+                "the root path alone",
+                "/".to_string(),
+                QueueAddress::NoQueueOfThatAddress,
+            ),
+            (
+                "another account's url",
+                format!("https://sqs.us-east-1.amazonaws.com/{ANOTHER_ACCOUNT}/{name}"),
+                QueueAddress::OfAnotherAccount,
+            ),
+            (
+                "another account's path alone",
+                format!("{ANOTHER_ACCOUNT}/{name}"),
+                QueueAddress::OfAnotherAccount,
+            ),
+            (
+                "a url naming no account id at all",
+                format!("https://sqs.us-east-1.amazonaws.com/{name}"),
+                QueueAddress::NotAnAddress,
+            ),
+            (
+                "a path whose first segment is a word",
+                format!("/queue-owner/{name}"),
+                QueueAddress::NotAnAddress,
+            ),
+            (
+                "an endpoint root",
+                "https://sqs.us-east-1.amazonaws.com/".to_string(),
+                QueueAddress::NotAnAddress,
+            ),
+            (
+                "the queue's ARN",
+                format!("arn:aws:sqs:us-east-1:{account}:{name}"),
+                QueueAddress::NotAnAddress,
+            ),
+            (
+                "a lone value holding characters no queue name admits",
+                "addressing unit!".to_string(),
+                QueueAddress::NotAnAddress,
+            ),
+        ];
+        for (case, value, expected) in &rows {
+            let actual = queue_address(value);
+            assert_eq!(
+                actual, *expected,
+                "case {case} ({value:?}): expected {expected:?}, got {actual:?}"
+            );
+        }
+    }
 
     /// An engine whose queue store holds a queue called `name` in each of `regions`.
     fn store_holding(regions: &[&str], name: &str) -> Arc<::engine::InMemoryEngine> {

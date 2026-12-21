@@ -321,6 +321,16 @@ impl Provisioner {
             Self::BedrockDataAutomation(kind) => {
                 bedrock_data_automation_readiness(ctx, region, kind, physical_resource_id).await
             }
+            // `CreateDomain` answers the governance domain's `DomainStatus`, which is
+            // `CREATING` until Amazon DataZone has stood the domain up — a domain in that
+            // state takes none of the resources a stack declares beside it — so a DOMAIN is
+            // held open until that service reports it `AVAILABLE`. The three resources a
+            // domain HOLDS carry no status at all and are complete as their creates answer,
+            // which is what that arm says of them. Boxed, as the arms that reach a service
+            // through another of this emulator's own are.
+            Self::DataZoneResource(datazone_resources::Resource::Domain) => {
+                Box::pin(datazone_domain_readiness(ctx, region, physical_resource_id)).await
+            }
             // `ImportHypervisorConfiguration` leaves the hypervisor `PENDING` — the first of
             // the states `HypervisorDetails$State` documents, in which Backup Gateway has not
             // reached the host yet, so no gateway can be associated with it and no metadata
@@ -878,6 +888,18 @@ impl Provisioner {
                 bedrock_data_automation_ready_attributes(ctx, region, kind, physical_resource_id)
                     .await
             }
+            // The values Amazon DataZone publishes for a domain it now reports up: the ARN it
+            // built around the identifier it minted and that identifier itself, read off its
+            // own report of the domain. Boxed, as the arms that reach a service through another
+            // of this emulator's own are.
+            Self::DataZoneResource(datazone_resources::Resource::Domain) => {
+                Box::pin(datazone_domain_ready_attributes(
+                    ctx,
+                    region,
+                    physical_resource_id,
+                ))
+                .await
+            }
             // A pipe's `CurrentState`, its `StateReason` and the instant it was last
             // modified are not the ones its create answered with once that service has
             // brought it up, so the type's attributes are read off the pipe again when it
@@ -1266,6 +1288,15 @@ impl Provisioner {
             // deletes answer, which is what that arm says of them.
             Self::BedrockDataAutomation(kind) => {
                 bedrock_data_automation_removal(ctx, region, kind, physical_resource_id).await
+            }
+            // `DeleteDomain` ACCEPTS the delete and answers the `DomainStatus` the governance
+            // domain now carries, so the domain is still there when the delete answers and the
+            // deletion is finished once Amazon DataZone reports it `DELETED` or no longer
+            // serves it at all. The three resources a domain HOLDS are gone as their own
+            // deletes answer, which is what the arm below this one says of them. Boxed, as the
+            // arms that reach a service through another of this emulator's own are.
+            Self::DataZoneResource(datazone_resources::Resource::Domain) => {
+                Box::pin(datazone_domain_removal(ctx, region, physical_resource_id)).await
             }
             // `DeleteEnvironment` leaves the environment `DELETING` — "the request to delete
             // the environment is in progress" — so it is still there when the delete answers

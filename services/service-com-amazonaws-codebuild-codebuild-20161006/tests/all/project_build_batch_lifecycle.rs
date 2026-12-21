@@ -375,7 +375,8 @@ async fn the_project_to_build_batch_path_is_served_from_stored_state() {
     )
     .await;
     assert_eq!(
-        projects["projects"][0], project,
+        projects["projects"][0],
+        crate::project_effective_configuration::as_reported(&project),
         "StartBuildBatch must not alter the project, got {projects}"
     );
 
@@ -501,10 +502,16 @@ async fn each_override_replaces_the_project_setting_for_that_batch_build_only() 
             json!("arn:aws:iam::000000000000:role/other"),
         ),
         (
+            // The alias form the member documents is accepted on input and read back as the
+            // alias's own ARN (`crate::state::resolved_encryption_key`).
             "encryption key",
             json!({"encryptionKeyOverride": "alias/batch-key"}),
             vec!["encryptionKey"],
-            json!("alias/batch-key"),
+            json!(format!(
+                "arn:aws:kms:{}:{}:alias/batch-key",
+                crate::project_build_lifecycle::REGION,
+                engine::EMULATOR_ACCOUNT_ID
+            )),
         ),
         (
             "compute type, an enum member the issue did not cite",
@@ -647,7 +654,8 @@ async fn each_override_replaces_the_project_setting_for_that_batch_build_only() 
         )
         .await;
         assert_eq!(
-            projects["projects"][0], project,
+            projects["projects"][0],
+            crate::project_effective_configuration::as_reported(&project),
             "case {case:?}: an override must leave the project unaltered, got {projects}"
         );
     }

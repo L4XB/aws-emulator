@@ -17,9 +17,10 @@
 //!   answered by whatever gate applies to it next;
 //! * rendering DATA that is not the set of key-value pairs the model says it is — text the
 //!   JSON reader cannot read at all as much as a JSON value that is no object — is ONE
-//!   failure of the member, refused with one fixed sentence by every surface that reads it:
-//!   the render preview, the single send, a bulk send's default data and one bulk entry's
-//!   replacement data;
+//!   failure of the member wherever it is read: the render preview, the single send and a
+//!   bulk send's default data each refuse the request with one fixed sentence, and one bulk
+//!   entry's replacement data occupies that entry's own result slot with the fixed sentence a
+//!   slot states;
 //! * data that IS such a set but states no value for an attribute the template names is the
 //!   DISTINCT refusal naming that attribute, it changes nothing the account holds, and data
 //!   stating every attribute renders the template's parts into one MIME document.
@@ -59,9 +60,15 @@ const DATA: &str = "{\"name\":\"Ada\"}";
 /// AWS's sentence for a bulk send that states no default values at all: wholly fixed text.
 const NO_DEFAULT_DATA: &str = "The default template data does not exist";
 
-/// AWS's sentence for rendering data that is not a set of key-value pairs: fixed text, with
-/// no variable part and no trailing full stop.
+/// AWS's sentence for rendering data that is not a set of key-value pairs, where the data is
+/// the REQUEST's and the request is refused: fixed text, with no variable part and no
+/// trailing full stop.
 const INVALID_DATA: &str = "Template rendering data is invalid";
+
+/// AWS's sentence for the same data carried by ONE bulk entry, which occupies that entry's
+/// own result slot rather than refusing the request: fixed text of its own, likewise with no
+/// variable part (`tests/all/bulk_entry_result_slots.rs`).
+const INVALID_ENTRY_DATA: &str = "The template data is invalid";
 
 /// The calls these cases drive beside the shared harness's own.
 trait TemplateDataCalls {
@@ -378,10 +385,11 @@ const MALFORMED_DATA: [(&str, &str); 10] = [
 
 #[tokio::test]
 async fn rendering_data_that_is_no_set_of_key_value_pairs_is_refused_in_one_sentence() {
-    // One failure of the member, however the data fails to be that set, and one sentence for
-    // it wherever the data is read: the surface that PREVIEWS a render, the single send and a
-    // bulk send's default data each refuse the whole call, and the same data carried by ONE
-    // bulk entry is that entry's own `INVALID_PARAMETER` result inside an accepted call.
+    // One failure of the member, however the data fails to be that set: the surface that
+    // PREVIEWS a render, the single send and a bulk send's default data each refuse the whole
+    // call in one sentence, and the same data carried by ONE bulk entry is that entry's own
+    // `INVALID_PARAMETER` result inside an accepted call, in the sentence a per-entry slot
+    // states.
     for (case, data) in MALFORMED_DATA {
         let ses = seeded(true).await;
 
@@ -424,8 +432,8 @@ async fn rendering_data_that_is_no_set_of_key_value_pairs_is_refused_in_one_sent
         );
         assert_eq!(
             (results[1].0.as_str(), results[1].2.as_str()),
-            ("INVALID_PARAMETER", INVALID_DATA),
-            "case {case:?}: expected the entry to report {INVALID_DATA:?}, got {results:?}"
+            ("INVALID_PARAMETER", INVALID_ENTRY_DATA),
+            "case {case:?}: expected the entry to report {INVALID_ENTRY_DATA:?}, got {results:?}"
         );
         assert_eq!(
             results[0].0.as_str(),

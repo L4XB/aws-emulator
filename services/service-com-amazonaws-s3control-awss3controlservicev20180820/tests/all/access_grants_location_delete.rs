@@ -33,6 +33,7 @@ use crate::access_point_lifecycle::{
     assert_foreign_account_refused, call_in_region, Emulator, Reply, ACCOUNT, NO_CONTENT,
     OTHER_ACCOUNT, REGION,
 };
+use crate::path_identifier_parsing::{UNASSIGNED_GRANT_ID, UNASSIGNED_LOCATION_ID};
 
 use service_com_amazonaws_s3control_awss3controlservicev20180820::state::{
     ACCESS_GRANTS_LOCATION_DEFAULT_ID, DEFAULT_LOCATION_SCOPE, PERMISSION_READ,
@@ -503,10 +504,10 @@ async fn an_id_the_instance_holds_no_location_of_is_refused_and_removes_nothing(
     // and the registered id in another Region's instance.
     let unknown: Vec<(&str, &str, &str, String)> = vec![
         (
-            "an id no register call assigned",
+            "an id of the assigned form no register call handed out",
             case.account_id,
             case.region,
-            "no-such-location".to_string(),
+            UNASSIGNED_LOCATION_ID.to_string(),
         ),
         (
             "the default id with no default location registered",
@@ -555,7 +556,7 @@ async fn an_id_the_instance_holds_no_location_of_is_refused_and_removes_nothing(
 
     // A grant id that instance holds no grant of is refused the same way, and
     // deletes nothing.
-    let refused = delete_grant(&emulator, case.account_id, case.region, "no-such-grant").await;
+    let refused = delete_grant(&emulator, case.account_id, case.region, UNASSIGNED_GRANT_ID).await;
     assert_eq!(
         (refused.status, refused.code()),
         (404, "NoSuchAccessGrantError".to_string()),

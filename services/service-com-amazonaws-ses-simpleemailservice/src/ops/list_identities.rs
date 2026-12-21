@@ -177,11 +177,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             None => DEFAULT_MAX_ITEMS,
             Some(max_items) if MAX_ITEMS_RANGE.contains(&max_items) => max_items as usize,
             Some(max_items) => {
-                return Err(crate::scaffolded::Scaffolded::validation(format!(
-                    "MaxItems must be between {} and {} inclusive, got {max_items}",
-                    MAX_ITEMS_RANGE.start(),
-                    MAX_ITEMS_RANGE.end()
-                )))
+                // The refusal a page size outside the published bounds gets is the
+                // `InvalidParameterValue` sender error of this query surface, in the
+                // words Amazon SES states a parameter it cannot act on with: the
+                // member, the value the request named and the bounds it has to be
+                // within ([`crate::state::page_size_out_of_range_message`]).
+                return Err(crate::scaffolded::Scaffolded::invalid_parameter_value(
+                    crate::state::page_size_out_of_range_message(
+                        "MaxItems",
+                        max_items,
+                        &MAX_ITEMS_RANGE,
+                    ),
+                ));
             }
         };
 

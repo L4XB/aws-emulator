@@ -24,6 +24,11 @@
 //! form in its own `can_handle`, and the seam that carries a running function's own outbound
 //! HTTP into this emulator attributes a presigned URL on the emulator's own endpoint to the
 //! service it was signed for.
+//!
+//! The SigV4 form states its whole credential SCOPE there, not only the service, so the same
+//! query is where the REGION such a request was signed for is read from
+//! ([`signed_region`]) — a presigned request sends no `Authorization` header for a service
+//! that answers per Region to read one out of.
 
 /// The query parameters a LEGACY presigned URL carries its credential in: the access key id,
 /// the signature and the expiry, all three required — "`AWSAccessKeyId`, `Signature` and
@@ -62,6 +67,49 @@ pub fn carries_a_legacy_credential(query: Option<&str>) -> bool {
     LEGACY_CREDENTIAL_PARAMETERS
         .iter()
         .all(|parameter| crate::query_parameter(query, parameter).is_some())
+}
+
+/// The query parameter a SigV4 presigned URL carries its credential scope in.
+const SIGV4_CREDENTIAL_PARAMETER: &str = "X-Amz-Credential";
+
+/// The five fields of a SigV4 credential scope, and the terminator its last field is.
+const SIGV4_SCOPE_TERMINATOR: &str = "aws4_request";
+
+/// The REGION the credential in `uri`'s query is scoped to, or `None` for a URI carrying no
+/// SigV4 presigned credential.
+///
+/// A presigned URL states its whole credential scope — `<access key id>/<date>/<region>/
+/// <service>/aws4_request` — in its query, so the Region such a request was signed for is
+/// there and NOT in an `Authorization` header a presigned request does not send. A service
+/// that answers per Region reads it here, so a presigned call reaches the same Region's
+/// resources a header-signed call of the same scope reaches.
+///
+/// The vendored reader of that scope answers the SERVICE field alone
+/// (`emulator_server::service_from_sigv4_query`, which [`signed_for`] calls), so the REGION is
+/// read here beside it, over the same grammar and with the same strictness: a scope that is
+/// not five `/`-separated fields closed by the terminator states no region, exactly as it
+/// states no service. The separators arrive percent-encoded from a signer, so they are
+/// decoded first; every other character of a scope is drawn from a set a signer does not
+/// escape.
+#[must_use]
+pub fn signed_region(uri: &::http::Uri) -> Option<String> {
+    let credential = crate::query_parameter(uri.query()?, SIGV4_CREDENTIAL_PARAMETER)?;
+    let decoded = credential.replace("%2F", "/").replace("%2f", "/");
+    let mut fields = decoded.split('/');
+    let (Some(_access_key_id), Some(_date), Some(region), Some(_service), Some(terminator), None) = (
+        fields.next(),
+        fields.next(),
+        fields.next(),
+        fields.next(),
+        fields.next(),
+        fields.next(),
+    ) else {
+        return None;
+    };
+    if terminator != SIGV4_SCOPE_TERMINATOR || region.is_empty() {
+        return None;
+    }
+    Some(region.to_string())
 }
 
 #[cfg(test)]
@@ -185,6 +233,73 @@ mod tests {
                 actual, row.expected,
                 "case {case:?}: expected {:?}, got {actual:?}",
                 row.expected
+            );
+        }
+    }
+
+    /// RULE: the SigV4 form states its whole credential scope in the query, so the REGION it
+    /// was signed for is read from the same scope the service is — and a query that states no
+    /// well-formed scope states no region either.
+    ///
+    /// The rows span what the rule generalises over: which Region the scope names, how the
+    /// scope's separators are encoded, where the parameter sits among the others, and the
+    /// queries that state no scope (no credential at all, a credential that is not a scope, a
+    /// scope whose last field is not the terminator, one naming no region, and the legacy form,
+    /// whose credential carries no scope).
+    #[test]
+    fn a_presigned_query_names_the_region_it_was_signed_for() {
+        // (case, the query string, the Region the scope names)
+        let rows: [(&str, Option<&str>, Option<&str>); 9] = [
+            (
+                "a scope with its separators encoded, as a signer writes them",
+                Some(
+                    "X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=AKIDEXAMPLE%2F20240101\
+                     %2Fus-west-2%2Fec2%2Faws4_request&X-Amz-Signature=deadbeef",
+                ),
+                Some("us-west-2"),
+            ),
+            (
+                "another Region, with the parameter last among the others",
+                Some(
+                    "Action=DescribeSecurityGroups&X-Amz-Date=20240101T000000Z&\
+                     X-Amz-Credential=AKID%2F20240101%2Feu-central-1%2Fec2%2Faws4_request",
+                ),
+                Some("eu-central-1"),
+            ),
+            (
+                "a scope whose separators arrive decoded",
+                Some("X-Amz-Credential=AKID/20240101/ap-southeast-1/s3/aws4_request"),
+                Some("ap-southeast-1"),
+            ),
+            (
+                "the separators encoded in lower case",
+                Some("X-Amz-Credential=AKID%2f20240101%2fus-east-1%2fs3%2faws4_request"),
+                Some("us-east-1"),
+            ),
+            ("a credential that is not a scope at all", Some("X-Amz-Credential=AKIDEXAMPLE"), None),
+            (
+                "a scope whose last field is not the terminator",
+                Some("X-Amz-Credential=AKID%2F20240101%2Fus-east-1%2Fs3%2Fnot_the_terminator"),
+                None,
+            ),
+            (
+                "a scope naming no region",
+                Some("X-Amz-Credential=AKID%2F20240101%2F%2Fs3%2Faws4_request"),
+                None,
+            ),
+            (
+                "the legacy form, whose credential carries no scope",
+                Some("AWSAccessKeyId=AKIDEXAMPLE&Signature=abc&Expires=1762000000"),
+                None,
+            ),
+            ("no query at all", None, None),
+        ];
+        for (case, query, expected) in rows {
+            let region = signed_region(&addressed(query));
+            let actual = region.as_deref();
+            assert_eq!(
+                actual, expected,
+                "case {case:?}: expected {expected:?}, got {actual:?}"
             );
         }
     }

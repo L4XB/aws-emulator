@@ -195,8 +195,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // own documentation): the app type is settled when the space is created, so an
         // update may only RESTATE the one the space already holds — asking for any other
         // value, including one for a space that holds none, is refused before anything is
-        // written, with the sentence the model states the rule in. The operation models no
-        // error for a bad request, so this is a 400 `ValidationException`.
+        // written, with the service's own sentence for that unsupported update
+        // (`crate::state::SPACE_APP_TYPE_NOT_EDITABLE`). The operation models no error for a
+        // bad request, so this is a 400 `ValidationException`.
         let asked_app_type = input
             .space_settings
             .as_ref()

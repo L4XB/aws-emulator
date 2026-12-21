@@ -495,6 +495,28 @@ pub trait AuditedService: Send + Sync + 'static {
         Vec::new()
     }
 
+    /// The resources the call acted on, from the parameters it carried AND the answer it
+    /// made — the reading for a call that MINTS the resource it acted on, whose identifier
+    /// no request carries because the serving API hands it out.
+    ///
+    /// The default is [`Self::resources`], the reading off the parameters alone, which is
+    /// the whole of it for every call that addresses a resource that already exists. A
+    /// service overrides this one where a create's record must name what the create made:
+    /// `response_elements` is the document the record reports for that call
+    /// ([`Self::recorded_answer`]), already withheld member by member, and it is `None` for
+    /// a reporting call and for one that was refused — so such a record names only what its
+    /// request addressed.
+    fn resources_answered(
+        &self,
+        operation: &str,
+        request_parameters: &serde_json::Value,
+        response_elements: Option<&serde_json::Value>,
+        region: &str,
+    ) -> Vec<crate::management_events::AuditedResource> {
+        let _ = response_elements;
+        self.resources(operation, request_parameters, region)
+    }
+
     /// The members this service's model declares `@sensitive` whose records carry the
     /// redaction literal in place of the value. A value held at one of them is replaced by
     /// that literal and never stored.
@@ -1196,9 +1218,12 @@ impl ServedCall<'_> {
             // protocol version and the cipher suite its connection settled on, and the host
             // the client itself addressed.
             transport: crate::recorded_transport::recorded_transport(ctx.parts()),
-            resources: self
-                .service
-                .resources(self.operation, request_parameters, &region),
+            resources: self.service.resources_answered(
+                self.operation,
+                request_parameters,
+                response_elements.as_ref(),
+                &region,
+            ),
             aws_region: region,
             // The parameters the call was DISPATCHED with, and none for a call the serving
             // API stopped before it was dispatched at all (see

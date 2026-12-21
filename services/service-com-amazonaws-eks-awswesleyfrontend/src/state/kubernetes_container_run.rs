@@ -211,6 +211,33 @@ pub const MAX_CONTAINER_RUNS_PER_REQUEST: usize = 16;
 /// instant is stored on the pod; nothing sleeps for it.
 pub const POD_CONTAINER_RUN_SPAN: Duration = UPDATE_COMPLETION_DELAY;
 
+/// How many commands ONE container's program performs before the session performing it
+/// gives up on it.
+///
+/// Read off the very configuration the session is built with
+/// ([`container_session_config`]), because a program that spends the WHOLE of that budget
+/// is one the session stopped rather than one that ended: a loop with no end of its own
+/// ([`ContainerRun::is_unending`]). The two cannot drift, since there is one statement of
+/// the configuration.
+#[must_use]
+fn container_command_budget() -> usize {
+    container_session_config().bounds.commands
+}
+
+/// The configuration every session a container's program and a client's commands run in is
+/// built with: how much of what they write is kept, and the bounds the work they do is held
+/// to.
+#[must_use]
+fn container_session_config() -> SessionConfig {
+    SessionConfig {
+        output: Some(OutputLimits {
+            lines: MAX_LOG_LINES_PER_CONTAINER,
+            line_bytes: MAX_LOG_LINE_BYTES,
+        }),
+        ..SessionConfig::default()
+    }
+}
+
 /// What ONE container's program did, or the fact that nothing was performed for it.
 #[derive(Debug, Clone)]
 pub enum ContainerRun {
@@ -223,6 +250,15 @@ pub enum ContainerRun {
         /// The time the program stated it took ([`ShellSession::slept`]), which is how
         /// long the container RAN for; zero for a program that stated none.
         slept: Duration,
+        /// Whether the program has NO END OF ITS OWN: the session stopped performing it
+        /// where its own command budget ran out ([`container_command_budget`]) rather
+        /// than at a command the program ended with — a loop with no end, which is what
+        /// a program driving load into a container is written as.
+        ///
+        /// Such a program is one the container is STILL performing for as long as it
+        /// runs, which is what a reading of the work the cluster observed it do counts
+        /// ([`super::kubernetes_container_usage`]).
+        unending: bool,
     },
     /// NOTHING was performed for the container: it declared no vector at all, or one
     /// naming a program this emulator provides none of. No status and no output are
@@ -309,6 +345,24 @@ impl ContainerRun {
             Self::NotPerformed | Self::Shipped | Self::Serving { .. } => Duration::ZERO,
         }
     }
+
+    /// Whether the program of this container has NO END OF ITS OWN, so the container is
+    /// still performing its work for as long as it runs: a loop the session stopped
+    /// performing where its own command budget ran out, and the SERVER a program started,
+    /// which is a program that does not return either.
+    ///
+    /// Read by the work a reading of this container's CPU counts
+    /// ([`super::kubernetes_container_usage`]): work that is still being performed is
+    /// reported at the rate it is running at, while work that is OVER falls out of the
+    /// reading as the window moves past it.
+    #[must_use]
+    pub fn is_unending(&self) -> bool {
+        match self {
+            Self::Performed { unending, .. } => *unending,
+            Self::Serving { .. } | Self::Shipped => true,
+            Self::NotPerformed => false,
+        }
+    }
 }
 
 /// What the node's kubelet made of the PROGRAMS one pod's containers run.
@@ -343,6 +397,10 @@ pub struct PodRunRecord {
     /// container nothing was performed for has no entry, and a command that only WAITED is
     /// not counted, because waiting consumes no CPU.
     pub commands: Vec<(String, usize)>,
+    /// The FILES each container's program left in the container's own file system, by
+    /// container name ([`container_file_system`]) — what the next command run inside that
+    /// container reads.
+    pub files: Vec<(String, BTreeMap<String, String>)>,
 }
 
 /// The log file a node keeps for ONE container: what it holds, as the bytes a read of it
@@ -863,11 +921,33 @@ fn record_run(
     // long the container was observed performing that work: a program that waits between
     // its commands spends its CPU time across the whole of that span, so a reading counts
     // the part of it its own window covers rather than the whole of it.
+    //
+    // And whether that run is STILL being performed ([`ContainerRun::is_unending`]): a
+    // program with no end of its own is one the container goes on performing for as long
+    // as it runs, so a reading reports it at the rate it is running at rather than letting
+    // it fall out of the window.
     let performed_at = pod.concludes_at.unwrap_or_else(SystemTime::now);
     for (container, commands) in &record.commands {
-        let over = record.of(container).map_or(Duration::ZERO, ContainerRun::ran_for);
+        let held = record.of(container);
+        let unending = held.is_some_and(ContainerRun::is_unending);
+        let over = held.map_or(Duration::ZERO, ContainerRun::ran_for);
         pod.work
-            .performed_work(container, performed_at, over, *commands);
+            .performed_work(container, performed_at, over, unending, *commands);
+    }
+    // And the FILES each of them left in the container's own file system, held on the pod
+    // so the next command run inside that container reads them
+    // ([`super::kubernetes_objects::PodObject::container_files`]). A container that holds
+    // none keeps no entry, so the pod's record follows those files in both directions.
+    for (container, files) in &record.files {
+        match files.is_empty() {
+            true => {
+                pod.container_files.remove(container);
+            }
+            false => {
+                pod.container_files
+                    .insert(container.clone(), files.clone());
+            }
+        }
     }
     pod.run = Some(record);
     // The servers this pod's containers started are LISTENING at the pod's own address, now
@@ -1146,7 +1226,7 @@ fn image_half(container: &::serde_json::Value) -> ImageHalf {
 /// the program its IMAGE declares, which the registry serving that image answers for — and
 /// empty too for a vector past this emulator's own ceilings ([`MAX_PROGRAM_WORDS`],
 /// [`MAX_PROGRAM_WORD_BYTES`]).
-fn declared_program(container: &::serde_json::Value) -> Vec<String> {
+pub(super) fn declared_program(container: &::serde_json::Value) -> Vec<String> {
     let words = |member: &str| -> Vec<String> {
         container
             .get(member)
@@ -1199,6 +1279,27 @@ pub struct PodEnvironment<'a> {
     pub serving: &'a PodServing,
     pub hostname: &'a PodHostname,
     pub network: &'a PodNetwork,
+}
+
+/// What the STORAGE of one container holds for a program that runs in it: the volumes the
+/// pod mounts into it, the files the node materialised there out of the cluster's own
+/// objects, and the container's own file system.
+///
+/// Carried as one value rather than as a parameter each, because they are one thing: the
+/// files a program finds in the container it runs in. Every one of them is a SNAPSHOT read
+/// off the cluster while the store was held, so performing the program takes no lock of
+/// this service.
+#[derive(Debug, Clone, Copy)]
+pub struct ContainerStorage<'a> {
+    /// The persistent volumes the container mounts and what each one holds
+    /// ([`super::kubernetes_persistent_volumes`]).
+    pub mounts: &'a [ClaimMount],
+    /// The files the node MATERIALISED into the container out of the pod's own
+    /// declarations ([`super::kubernetes_container_sources`]).
+    pub materialized: &'a [MountedFile],
+    /// The files the container's OWN file system holds
+    /// ([`super::kubernetes_objects::PodObject::container_files`]).
+    pub held: &'a BTreeMap<String, String>,
 }
 
 /// The command name the session would be given for `program`, when that name is one the
@@ -1271,15 +1372,21 @@ pub fn run_declared_program(
     variables: &BTreeMap<String, String>,
     pod: PodEnvironment<'_>,
     aws: ContainerAwsDelivery<'_>,
-    mounts: &[ClaimMount],
-    materialized: &[MountedFile],
-) -> (ContainerRun, ContainerLogFile, Vec<WrittenVolume>, usize) {
+    storage: ContainerStorage<'_>,
+) -> (
+    ContainerRun,
+    ContainerLogFile,
+    Vec<WrittenVolume>,
+    usize,
+    BTreeMap<String, String>,
+) {
     let Some(line) = command_line(program, pod) else {
         return (
             ContainerRun::NotPerformed,
             ContainerLogFile::default(),
             Vec::new(),
             0,
+            storage.held.clone(),
         );
     };
     // What this container STARTED is recorded where both the session and this function
@@ -1289,7 +1396,7 @@ pub fn run_declared_program(
     // What the node keeps for the container is ONE log file carrying both of its
     // descriptors in the order it wrote them, so the session is told that its caller's
     // API is one stream.
-    let mut session = container_session(variables, pod, aws, mounts, materialized, &started)
+    let mut session = container_session(variables, pod, aws, storage, &started)
         .reporting_one_stream();
     let status = session.run(&line);
     // An `exit` the program performed is the status it ended with, the way a shell takes
@@ -1317,11 +1424,18 @@ pub fn run_declared_program(
         None => ContainerRun::Performed {
             status,
             slept: session.slept(),
+            // A program that spent the WHOLE of the session's command budget did not end:
+            // the session stopped performing it, so the container goes on performing it
+            // for as long as it runs.
+            unending: session.performed_commands() >= container_command_budget(),
         },
     };
     // What the program LEFT on each volume it mounted, taken off the session's tree
     // before it is dropped: the files under the mount point, by their path under it.
-    let left = volume_writes(&session, mounts);
+    let left = volume_writes(&session, storage.mounts);
+    // ... and what it left in the container's OWN file system, which the next command run
+    // inside that container reads.
+    let files = container_file_system(&session, storage, aws);
     (
         outcome,
         ContainerLogFile {
@@ -1332,13 +1446,12 @@ pub fn run_declared_program(
         },
         left,
         // The WORK the program did, which is what a reading of this container's CPU usage
-        // counts ([`super::kubernetes_container_usage`]).
-        // The WORK the program did, which is what a reading of this container's CPU usage
         // counts ([`super::kubernetes_container_usage`]): the commands it performed MINUS
         // the ones that only WAITED, because a program that waits consumes no CPU at all.
         session
             .performed_commands()
             .saturating_sub(session.waited_commands()),
+        files,
     )
 }
 
@@ -1374,17 +1487,10 @@ fn container_session(
     variables: &BTreeMap<String, String>,
     pod: PodEnvironment<'_>,
     aws: ContainerAwsDelivery<'_>,
-    mounts: &[ClaimMount],
-    materialized: &[MountedFile],
+    storage: ContainerStorage<'_>,
     started: &Arc<Mutex<Vec<StartedServer>>>,
 ) -> ShellSession {
-    let config = SessionConfig {
-        output: Some(OutputLimits {
-            lines: MAX_LOG_LINES_PER_CONTAINER,
-            line_bytes: MAX_LOG_LINE_BYTES,
-        }),
-        ..SessionConfig::default()
-    };
+    let config = container_session_config();
     // A container has storage of its own — its writable layer and the volumes the pod
     // mounts into it — so the session performs the file utilities over its own tree,
     // which is also what makes `sh -c` a program it can run.
@@ -1396,11 +1502,19 @@ fn container_session(
     let (variable, value) = pod.hostname.variable();
     environment.entry(variable).or_insert(value);
     let mut session = ShellSession::new(environment, config).with_file_utilities();
+    // What the container's OWN file system holds: the files its program and the commands a
+    // client has run inside it left there
+    // ([`super::kubernetes_objects::PodObject::container_files`]). They are put in the tree
+    // FIRST, so what the node writes into the container below — a volume's own files, a
+    // materialised declaration, a projected token — stands where both name one path.
+    for (path, contents) in storage.held {
+        let _ = session.put_file(path, contents);
+    }
     // What the volumes the pod mounts into this container HOLD, put in that tree at the
     // path each one is mounted at: the files are the volume's own
     // ([`super::kubernetes_persistent_volumes`]), so a program reads what the pod before
     // it left on the same claim.
-    for mount in mounts {
+    for mount in storage.mounts {
         for (path, contents) in &mount.files {
             let _ = session.put_file(&mounted_path(&mount.mount_path, path), contents);
         }
@@ -1442,7 +1556,7 @@ fn container_session(
     // ... and the rest of what the node MATERIALISED into it out of the pod's declarations:
     // the values of a ConfigMap or downward API volume it mounts, at the path that mount
     // makes each of them readable at ([`super::kubernetes_container_sources`]).
-    for file in materialized {
+    for file in storage.materialized {
         let _ = session.put_file(&file.path, &file.contents);
     }
     session
@@ -1491,15 +1605,22 @@ pub fn run_command(
     variables: &BTreeMap<String, String>,
     pod: PodEnvironment<'_>,
     aws: ContainerAwsDelivery<'_>,
-    mounts: &[ClaimMount],
-    materialized: &[MountedFile],
+    storage: ContainerStorage<'_>,
     input: Option<String>,
-) -> (ContainerCommand, Vec<WrittenVolume>) {
+) -> (
+    ContainerCommand,
+    Vec<WrittenVolume>,
+    BTreeMap<String, String>,
+) {
     let Some(line) = command_line(program, pod) else {
-        return (ContainerCommand::default(), Vec::new());
+        return (
+            ContainerCommand::default(),
+            Vec::new(),
+            storage.held.clone(),
+        );
     };
     let started: Arc<Mutex<Vec<StartedServer>>> = Arc::new(Mutex::new(Vec::new()));
-    let mut session = container_session(variables, pod, aws, mounts, materialized, &started)
+    let mut session = container_session(variables, pod, aws, storage, &started)
         .reporting_both_streams();
     if let Some(input) = input {
         session = session.with_standard_input(input);
@@ -1516,7 +1637,11 @@ pub fn run_command(
             .performed_commands()
             .saturating_sub(session.waited_commands()),
     };
-    (command, volume_writes(&session, mounts))
+    (
+        command,
+        volume_writes(&session, storage.mounts),
+        container_file_system(&session, storage, aws),
+    )
 }
 
 /// The lines a program wrote as the BYTES of that descriptor: each line as it was
@@ -1532,6 +1657,71 @@ pub(super) fn written_bytes(lines: &[String], newline_terminated: bool) -> Vec<u
         }
     }
     written.into_bytes()
+}
+
+/// How many files ONE container's own writable file system holds, and how many bytes
+/// those files hold together.
+///
+/// EMULATOR ceilings, under the rule every bound of this data plane follows: the files are
+/// a caller's own, written by the container's program and by the commands a client runs
+/// inside it, and they are RETAINED on the pod between those commands
+/// ([`super::kubernetes_objects::PodObject::container_files`]) — so what one container
+/// keeps is bounded here rather than by the session's own tree. A file past them is not
+/// kept: the next command finds the container as these bounds left it.
+pub const MAX_CONTAINER_FILES: usize = 64;
+/// See [`MAX_CONTAINER_FILES`].
+pub const MAX_CONTAINER_FILE_BYTES: usize = 64 * 1024;
+
+/// The files `session` leaves in the container's OWN file system: what its program and the
+/// commands a client runs in it wrote, within the bounds one container's file system is
+/// kept to.
+///
+/// What the NODE put in the container is not its own and is not kept: the files of a volume
+/// the pod mounts ([`volume_writes`] answers for those), the files the node materialised out
+/// of the cluster's objects, the projected service account tokens its kubelet wrote and the
+/// resolver configuration it wrote are all put in the container again every time a session
+/// is built for it ([`container_session`]), from what the cluster holds NOW — so keeping a
+/// copy would leave a stale one readable after the node stopped writing it, and would hold
+/// a minted token in this service's state.
+///
+/// It is what makes a container's OWN storage outlive one command: the next session built
+/// for the same container is seeded with it, so a file a client wrote inside the container
+/// is there for the next command and for the program running there.
+#[must_use]
+fn container_file_system(
+    session: &ShellSession,
+    storage: ContainerStorage<'_>,
+    aws: ContainerAwsDelivery<'_>,
+) -> BTreeMap<String, String> {
+    let seeded_by_the_node = |path: &str| -> bool {
+        path == RESOLV_CONF_PATH
+            || storage
+                .mounts
+                .iter()
+                .any(|mount| path.starts_with(&format!("{}/", mount.mount_path)))
+            || storage
+                .materialized
+                .iter()
+                .any(|file| file.path == path)
+            || aws.tokens.iter().any(|(written, _)| *written == path)
+    };
+    let mut kept = BTreeMap::new();
+    let mut bytes = 0usize;
+    for (path, contents) in session.tree_files() {
+        if seeded_by_the_node(path) {
+            continue;
+        }
+        if kept.len() >= MAX_CONTAINER_FILES {
+            break;
+        }
+        let weighed = path.len().saturating_add(contents.len());
+        if bytes.saturating_add(weighed) > MAX_CONTAINER_FILE_BYTES {
+            continue;
+        }
+        bytes = bytes.saturating_add(weighed);
+        kept.insert(path.to_string(), contents.to_string());
+    }
+    kept
 }
 
 /// The path inside the container at which the file `path` of a volume mounted at
@@ -1615,7 +1805,7 @@ fn attempt(
         let (outcome, file) = if run.shipped_software {
             (ContainerRun::Shipped, ContainerLogFile::default())
         } else {
-            let (outcome, file, wrote, commands) = run_declared_program(
+            let (outcome, file, wrote, commands, files) = run_declared_program(
                 &container.program,
                 &container.variables,
                 PodEnvironment {
@@ -1628,13 +1818,23 @@ fn attempt(
                     tokens: &container.tokens,
                     cli: run.aws.as_ref(),
                 },
-                &container.mounts,
-                &container.materialized,
+                ContainerStorage {
+                    mounts: &container.mounts,
+                    materialized: &container.materialized,
+                    // A container starts with a file system of its own holding nothing:
+                    // what it holds is what this program and the commands a client runs
+                    // inside it leave there.
+                    held: &BTreeMap::new(),
+                },
             );
             left.extend(wrote);
             if commands > 0 {
                 record.commands.push((container.name.clone(), commands));
             }
+            // Recorded for every container a program was performed for, EMPTY included: a
+            // container whose file system holds nothing is a container whose files the
+            // pod no longer keeps.
+            record.files.push((container.name.clone(), files));
             (outcome, file)
         };
         match outcome {

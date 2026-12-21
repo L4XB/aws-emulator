@@ -78,19 +78,20 @@
 //! `ResourceIdentifier` carries the ARN of the resource this call ACTS ON, and WHICH resource the
 //! value addresses decides how a value that resolves to nothing is reported.
 //!
-//! A value addressing a DB CLUSTER — an ARN of this service whose resource type is the DB
-//! cluster's — that names no cluster of this endpoint is reported as the resource it is: the
-//! modelled `ResourceNotFoundFault` (HTTP 404, awsQuery code `ResourceNotFoundFault`, "The
-//! specified resource ID was not found."), naming the cluster identifier the ARN addresses
-//! ([`resource_not_found_message`]).
+//! A value that ADDRESSES a resource carrying pending maintenance actions — an ARN of this
+//! service whose resource type is a DB instance's or a DB cluster's
+//! ([`crate::state::MAINTAINED_ARN_RESOURCE_TYPES`]) — and names none this endpoint holds is
+//! reported as the resource it is: the modelled `ResourceNotFoundFault` (HTTP 404, awsQuery code
+//! `ResourceNotFoundFault`, "The specified resource ID was not found."), naming the resource
+//! identifier the ARN addresses ([`resource_not_found_message`]) rather than the whole ARN.
 //!
-//! EVERY OTHER value that resolves to no resource of this endpoint — a well-formed ARN of a DB
-//! instance this service holds nothing under, an ARN of a resource type that carries no
-//! maintenance action, another vendor's ARN, a value that is no ARN at all — is judged as a
-//! PARAMETER VALUE instead: the Query API's `InvalidParameterValue` (HTTP 400) carrying the
-//! `Unknown resource: <resource-identifier>` sentence ([`unknown_resource_message`]), which echoes
-//! the value the member carried WHOLE, as the caller spelled it, and never a field parsed out of
-//! it.
+//! EVERY OTHER value that resolves to no resource of this endpoint — an ARN of a resource type
+//! that carries no maintenance action, another vendor's ARN, a value that is no ARN at all — is
+//! judged as a PARAMETER VALUE instead: the Query API's `InvalidParameterValue` (HTTP 400)
+//! carrying the `Unknown resource: <resource-identifier>` sentence
+//! ([`unknown_resource_message`]), which echoes the value the member carried WHOLE, as the caller
+//! spelled it, and never a field parsed out of it. Such a value names no resource for the call to
+//! be missing: it is a value the caller has to correct.
 //!
 //! The two state faults have no path here: they need a maintenance action to be pending, which
 //! nothing in this service schedules.
@@ -162,8 +163,8 @@ fn check_value(member: &str, value: &str, allowed: &[&str]) -> Result<(), String
     ))
 }
 
-/// The message Amazon RDS reports a `ResourceIdentifier` that addresses no resource of this
-/// endpoint with: the fixed text `Unknown resource: `, then the value the member carried.
+/// The message Amazon RDS reports a `ResourceIdentifier` that addresses no MAINTAINED resource at
+/// all with: the fixed text `Unknown resource: `, then the value the member carried.
 ///
 /// The variable part is the value itself — the whole ARN when the caller sent one, not the
 /// resource identifier inside it: such a value is judged as a parameter value, so what the
@@ -172,34 +173,33 @@ fn unknown_resource_message(resource_identifier: &str) -> String {
     format!("Unknown resource: {resource_identifier}")
 }
 
-/// What a `ResourceIdentifier` that resolved to no resource of this endpoint, and addresses no
-/// DB cluster, earns: the Query API's `InvalidParameterValue` (HTTP 400) and
-/// [`unknown_resource_message`] over the value the member carried.
+/// What a `ResourceIdentifier` that addresses no resource carrying pending maintenance actions
+/// earns: the Query API's `InvalidParameterValue` (HTTP 400) and [`unknown_resource_message`]
+/// over the value the member carried.
 ///
-/// ONE answer for every such value, because it is not resolved as a resource of a type this
-/// endpoint reports on: a well-formed ARN of a DB instance nothing was created for, an ARN of a
-/// resource type that carries no maintenance action, another vendor's ARN and a value that is no
-/// ARN at all are all a value the caller has to correct. Nothing about the account's contents or
-/// the rest of the request moves it.
+/// ONE answer for every such value, because it REFERS to no resource this operation acts on: an
+/// ARN of a resource type that carries no maintenance action, another vendor's ARN and a value
+/// that is no ARN at all are all a value the caller has to correct. Nothing about the account's
+/// contents or the rest of the request moves it.
 fn unresolved_resource(resource_identifier: &str) -> ApplyPendingMaintenanceActionError {
     ApplyPendingMaintenanceActionError::invalid_parameter_value(unknown_resource_message(
         resource_identifier,
     ))
 }
 
-/// The sentence a `ResourceIdentifier` that ADDRESSES a DB cluster this endpoint holds nothing
-/// under is reported with: the fixed text `Resource not found: `, then the cluster identifier the
-/// ARN addresses.
+/// The sentence a `ResourceIdentifier` that ADDRESSES a maintained resource this endpoint holds
+/// nothing under is reported with: the fixed text `Resource not found: `, then the resource
+/// identifier the ARN addresses.
 ///
 /// The variable part is the resource rather than the whole ARN: the identifier the caller gave the
-/// cluster is what every other operation of this service answers about, and it is what the caller
-/// has to correct.
+/// DB instance or the DB cluster is what every other operation of this service answers about, and
+/// it is what the caller has to correct.
 fn resource_not_found_message(resource: &str) -> String {
     format!("Resource not found: {resource}")
 }
 
 /// The modelled `ResourceNotFoundFault` — HTTP 404, awsQuery code `ResourceNotFoundFault`, "The
-/// specified resource ID was not found." — for a DB cluster this endpoint does not hold.
+/// specified resource ID was not found." — for a maintained resource this endpoint does not hold.
 fn resource_not_found(resource: &str) -> ApplyPendingMaintenanceActionError {
     ApplyPendingMaintenanceActionErrorModeled::ResourceNotFoundFault(ResourceNotFoundFault {
         message: Some(resource_not_found_message(resource)),
@@ -275,16 +275,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .find(|arn| *arn == resource);
         // A value that resolves to no resource of this endpoint is reported as WHAT IT ADDRESSES.
-        // An ARN of this service naming a DB CLUSTER is a reference to a resource this endpoint
-        // reports on, so one naming a cluster the account does not hold is reported absent: the
-        // modelled `ResourceNotFoundFault` (HTTP 404), naming the cluster identifier the ARN
-        // addresses. Every OTHER unresolvable value is judged as a PARAMETER VALUE
-        // ([`unresolved_resource`]): the Query API's `InvalidParameterValue` (HTTP 400), echoing
-        // the value the member carried as the caller sent it. The resource is what this member
-        // selects, so nothing else about the request is judged first.
+        // An ARN of this service naming a DB INSTANCE or a DB CLUSTER is a reference to a resource
+        // this operation acts on, so one naming a resource the account does not hold is reported
+        // absent: the modelled `ResourceNotFoundFault` (HTTP 404), naming the resource identifier
+        // the ARN addresses. Every OTHER unresolvable value addresses no such resource at all and
+        // is judged as a PARAMETER VALUE ([`unresolved_resource`]): the Query API's
+        // `InvalidParameterValue` (HTTP 400), echoing the value the member carried as the caller
+        // sent it. The resource is what this member selects, so nothing else about the request is
+        // judged first.
         let Some(resource_arn) = resolved else {
             return Err(
-                match crate::state::addressed_db_cluster_identifier(&input.resource_identifier) {
+                match crate::state::addressed_maintained_resource_identifier(
+                    &input.resource_identifier,
+                ) {
                     Some(identifier) => resource_not_found(identifier),
                     None => unresolved_resource(&input.resource_identifier),
                 },
@@ -312,5 +315,85 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 pending_maintenance_action_details: Some(Vec::new()),
             }),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// RULE: a `ResourceIdentifier` that resolves to nothing is reported as what it ADDRESSES — the
+    /// modelled not-found fault over the resource identifier an ARN of a maintained resource type
+    /// carries, and the parameter refusal echoing the whole value for a value that addresses no such
+    /// resource.
+    #[test]
+    fn the_sentence_names_the_resource_an_arn_addresses_and_otherwise_the_whole_value() {
+        // The rows span what the reading generalises over: the two ARN resource types that carry
+        // pending maintenance actions, the fields around the type (partition, Region, account), the
+        // types that carry none, another vendor's ARN, an ARN carrying no identifier, and values
+        // that are no ARN at all.
+        let rows: &[(&str, &str, Option<&str>)] = &[
+            (
+                "a DB instance ARN",
+                "arn:aws:rds:us-west-2:000000000000:db:orders-1",
+                Some("orders-1"),
+            ),
+            (
+                "a DB cluster ARN",
+                "arn:aws:rds:us-west-2:000000000000:cluster:orders-cluster",
+                Some("orders-cluster"),
+            ),
+            (
+                "a DB instance ARN of another Region and account",
+                "arn:aws:rds:eu-west-1:210987654321:db:orders-1",
+                Some("orders-1"),
+            ),
+            (
+                "a DB cluster ARN of the China partition",
+                "arn:aws-cn:rds:cn-north-1:000000000000:cluster:orders-cluster",
+                Some("orders-cluster"),
+            ),
+            (
+                "a DB snapshot ARN, which carries no maintenance action",
+                "arn:aws:rds:us-west-2:000000000000:snapshot:orders-snap",
+                None,
+            ),
+            (
+                "a DB proxy ARN, which carries none either",
+                "arn:aws:rds:us-west-2:000000000000:db-proxy:orders-proxy",
+                None,
+            ),
+            (
+                "another vendor's ARN",
+                "arn:aws:ec2:us-west-2:000000000000:instance:i-0a1b2c3d4e5f60718",
+                None,
+            ),
+            (
+                "a DB instance ARN carrying no identifier",
+                "arn:aws:rds:us-west-2:000000000000:db:",
+                None,
+            ),
+            ("a bare identifier", "orders-1", None),
+            ("no value at all", "", None),
+        ];
+        for (case, value, addressed) in rows {
+            let identifier = crate::state::addressed_maintained_resource_identifier(value);
+            assert_eq!(
+                identifier, *addressed,
+                "case {case:?}: expected {value:?} to address {addressed:?}, got {identifier:?}"
+            );
+            let message = match identifier {
+                Some(identifier) => resource_not_found_message(identifier),
+                None => unknown_resource_message(value),
+            };
+            let expected = match addressed {
+                Some(identifier) => format!("Resource not found: {identifier}"),
+                None => format!("Unknown resource: {value}"),
+            };
+            assert_eq!(
+                message, expected,
+                "case {case:?}: expected the sentence {expected:?}, got {message:?}"
+            );
+        }
     }
 }

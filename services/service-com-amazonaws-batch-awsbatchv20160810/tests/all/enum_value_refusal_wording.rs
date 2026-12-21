@@ -58,6 +58,17 @@ const RESOURCE_TYPES: &[&str] = &["GPU", "VCPU", "MEMORY"];
 const SERVICE_JOB_RETRY_ACTIONS: &[&str] = &["RETRY", "EXIT"];
 /// See [`COMPUTE_RESOURCE_TYPES`].
 const JOB_RETRY_ACTIONS: &[&str] = &["RETRY", "EXIT"];
+/// See [`COMPUTE_RESOURCE_TYPES`].
+const ALLOCATION_STRATEGIES: &[&str] = &[
+    "BEST_FIT",
+    "BEST_FIT_PROGRESSIVE",
+    "BEST_FIT_PROGRESSIVE_ORDERED",
+    "SPOT_CAPACITY_OPTIMIZED",
+    "SPOT_PRICE_CAPACITY_OPTIMIZED",
+    "SPOT_CAPACITY_OPTIMIZED_PRIORITIZED",
+];
+/// See [`COMPUTE_RESOURCE_TYPES`].
+const SECCOMP_PROFILE_TYPES: &[&str] = &["RuntimeDefault", "Localhost", "Unconfined"];
 
 /// The `hostPath` of the device a refused permission is asserted against, and of the one
 /// beside it, so a refusal that names the wrong device is caught.
@@ -448,6 +459,56 @@ fn worded_members() -> Vec<WordedMember> {
             detail: |_value| "EvaluateOnExit action must be from [exit, retry].".to_string(),
             allowed: JOB_RETRY_ACTIONS,
             declared: shared_types::RETRY_ACTION_VALUES,
+        },
+        WordedMember {
+            label: "CreateComputeEnvironment computeResources.allocationStrategy",
+            reads_any_case: false,
+            uri: "/v1/createcomputeenvironment",
+            body: |value| {
+                json!({
+                    "computeEnvironmentName": "ce-strategy",
+                    "type": "MANAGED",
+                    "state": "ENABLED",
+                    "computeResources": {
+                        "type": "EC2",
+                        "allocationStrategy": value,
+                        "maxvCpus": 1,
+                        "subnets": ["subnet-worded"],
+                        "securityGroupIds": ["sg-worded"],
+                    },
+                })
+            },
+            // The sentence names the compute-resource TYPE the request stated beside the
+            // strategy it rejected, which is the sibling member of the refused one.
+            detail: |value| {
+                format!("Invalid compute resource allocation strategy {value} for type EC2.")
+            },
+            allowed: ALLOCATION_STRATEGIES,
+            declared: shared_types::C_R_ALLOCATION_STRATEGY_VALUES,
+        },
+        WordedMember {
+            label: "RegisterJobDefinition eksProperties securityContext.seccompProfile type",
+            reads_any_case: false,
+            uri: "/v1/registerjobdefinition",
+            body: |value| {
+                json!({
+                    "jobDefinitionName": "jd-seccomp",
+                    "type": "container",
+                    "eksProperties": {
+                        "podProperties": {
+                            "containers": [{
+                                "image": "public.ecr.aws/amazonlinux/amazonlinux:2",
+                                "securityContext": {
+                                    "seccompProfile": {"type": value},
+                                },
+                            }],
+                        },
+                    },
+                })
+            },
+            detail: |_value| "Unsupported seccomp profile type.".to_string(),
+            allowed: SECCOMP_PROFILE_TYPES,
+            declared: shared_types::EKS_SECCOMP_PROFILE_TYPE_VALUES,
         },
     ]
 }

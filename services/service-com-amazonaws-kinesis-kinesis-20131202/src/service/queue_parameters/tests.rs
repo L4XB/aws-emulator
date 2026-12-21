@@ -86,7 +86,8 @@ fn modelled_operations() -> Vec<(String, Vec<String>, Vec<String>)> {
 /// RULE over the whole MODEL: the operations stated as the modelled parameter error are exactly
 /// this service's queue RECORD operations — those whose input names the queue by `QueueARN` and
 /// carries either a batch of entries or a receive's `Limit` — and every one of them declares
-/// `InvalidArgumentException` while declaring no `ValidationException` at all.
+/// `InvalidArgumentException` while declaring no `ValidationException` at all. The DEAD-LETTER
+/// family of that surface is exactly those of them whose request shape is the dead-letter one.
 ///
 /// Derived from the model rather than from a second hand list, so an operation that joins the
 /// surface, or one whose declared errors change, fails here instead of silently answering an
@@ -104,6 +105,13 @@ fn the_surface_is_the_queue_record_operations_that_declare_no_validation_excepti
             "case {operation}: expected the queue record surface to be stated as the modelled \
              parameter error and nothing else, got stated={stated} for an operation whose input \
              members are {members:?}"
+        );
+        let dead_letter = DEAD_LETTER_RECORD_OPERATIONS.contains(&operation.as_str());
+        assert_eq!(
+            dead_letter,
+            stated && operation.contains("DeadLetter"),
+            "case {operation}: expected the dead-letter family to be the queue record operations \
+             acting on dead-letter records, got dead_letter={dead_letter}"
         );
         if !stated {
             continue;
@@ -278,33 +286,43 @@ fn a_receive_parameter_outside_its_range_is_stated_with_the_interval() {
     }
 }
 
-/// RULE: a `QueueARN` the member's own `@pattern` excludes keeps the shared constraint envelope —
-/// which names the member and the expression it had to match — unless it IS an ARN of this
-/// service naming a resource of another KIND, which is a defect this service can name: over both
-/// receives and every batch operation of the surface.
+/// RULE: a `QueueARN` the member's own `@pattern` excludes is stated as the modelled parameter
+/// error naming the part of the queue ARN grammar it breaks on the DEAD-LETTER record operations,
+/// whose own layer reads that grammar, as far as the value can be READ as an ARN of this service
+/// naming a resource — and keeps the shared constraint envelope on the live-queue record
+/// operations and for every value no such ARN can be read out of.
 #[test]
-fn a_queue_arn_outside_its_expression_keeps_the_envelope_unless_its_resource_is_nameable() {
-    // Each row: an ARN the member's `@pattern` excludes, and the sentence it earns here — `None`
-    // where the refusal keeps the shared constraint envelope.
+fn a_queue_arn_outside_its_expression_is_stated_by_the_layer_that_reads_the_grammar() {
+    // Each row: an ARN the member's `@pattern` excludes, and the part of the grammar a dead-letter
+    // operation names for it — `None` where the value can be read as no ARN of this service naming
+    // a resource, which keeps the shared constraint envelope on every operation of the surface.
     let cases: &[(&str, Option<&str>)] = &[
         ("not-an-arn", None),
         ("arn:aws:firehose:us-west-2:000000000000:queue/q", None),
-        ("arn:aws:kinesis:us-west-2:0000000000000:queue/q", None),
-        ("arn:aws:kinesis:us-west-2:000000000000:queue/a queue", None),
+        (
+            // A resource segment naming no resource at all is as far as the value can be read.
+            "arn:aws:kinesis:us-west-2:000000000000:a-queue",
+            None,
+        ),
+        (
+            "arn:aws:kinesis:us-west-2:0000000000000:queue/q",
+            Some("account ID must be 12 digits."),
+        ),
+        (
+            "arn:aws:kinesis:us-west-2:12345:queue/q",
+            Some("account ID must be 12 digits."),
+        ),
         (
             "arn:aws:kinesis:us-west-2:000000000000:stream/s",
             Some("resource must start with 'queue/'."),
         ),
         (
-            // A resource segment that carries no `<type>/<name>` at all cannot be named as a
-            // resource of another kind, so it keeps the envelope with every other value the
-            // expression excludes.
-            "arn:aws:kinesis:us-west-2:000000000000:a-queue",
-            None,
-        ),
-        (
             "arn:aws:kinesis:us-west-2:000000000000:queue/",
             Some("missing queue name."),
+        ),
+        (
+            "arn:aws:kinesis:us-west-2:000000000000:queue/a queue",
+            Some("queue name contains invalid characters."),
         ),
     ];
     let operations: Vec<(&str, Stated)> = batch_operations()
@@ -312,7 +330,8 @@ fn a_queue_arn_outside_its_expression_keeps_the_envelope_unless_its_resource_is_
         .chain(receive_operations())
         .collect();
     for (operation, stated) in operations {
-        for (arn, reason) in cases {
+        let dead_letter = DEAD_LETTER_RECORD_OPERATIONS.contains(&operation);
+        for (arn, in_dead_letter) in cases {
             let violations = vec![violation(
                 "queueARN",
                 ViolationKind::Pattern(
@@ -321,10 +340,12 @@ fn a_queue_arn_outside_its_expression_keeps_the_envelope_unless_its_resource_is_
                 Some(arn),
             )];
             let actual = stated(&violations);
-            let expected = reason.map(|reason| Refused {
-                code: INVALID_ARGUMENT_EXCEPTION.to_owned(),
-                message: format!("Value for parameter QueueARN is invalid. Reason: {reason}"),
-            });
+            let expected = in_dead_letter
+                .filter(|_| dead_letter)
+                .map(|reason| Refused {
+                    code: INVALID_ARGUMENT_EXCEPTION.to_owned(),
+                    message: format!("Value for parameter QueueARN is invalid. Reason: {reason}"),
+                });
             assert_eq!(
                 actual, expected,
                 "case {operation}/{arn}: expected {expected:?}, got {actual:?}"

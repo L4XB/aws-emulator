@@ -283,7 +283,7 @@ async fn a_batch_timeout_outside_the_published_window_is_refused_wherever_it_is_
             );
             assert_eq!(
                 stored_project(&router, &updated).await,
-                before,
+                crate::project_effective_configuration::as_reported(&before),
                 "case {case:?} / UpdateProject: a refused update must leave the project \
                  exactly as it was"
             );

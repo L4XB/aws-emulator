@@ -226,7 +226,7 @@ fn rows() -> Vec<Row> {
         "unverified.example.net",
         "clicks.unverified.example.net",
         "clicks.verified.example.com.example.net",
-        &format!("{}.example.net", "long-label-".repeat(4)),
+        &format!("{}long.example.net", "long-label-".repeat(4)),
     ] {
         rows.push(Row {
             case: format!("tracking options created for the unverified domain {domain}"),

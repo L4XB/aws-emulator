@@ -22,6 +22,12 @@
 //! reports it — against the LIST member's path, with the value rendered as the whole
 //! list and every constraint of the element shape in one set.
 //!
+//! Two QUOTAS bound the definition beside those constraints, and each answers the
+//! modelled `WAFLimitsExceededException` naming the quota it is: how many domains one key
+//! may be used for ([`crate::state::MAX_TOKEN_DOMAINS_PER_API_KEY`]), and how much key
+//! DATA one key carries ([`crate::state::MAX_API_KEY_DATA_BYTES`]) — a key is its
+//! definition sealed, so a definition the sealing cannot carry is no key WAF issues.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -242,6 +248,35 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(CreateAPIKeyErrorModeled::WAFLimitsExceededException(
                 crate::state::named_limit_exceeded_exception(
                     crate::state::NUM_TOKEN_DOMAINS_IN_API_KEY_QUOTA,
+                ),
+            )
+            .into());
+        }
+
+        // A key IS its definition encrypted, so one key carries only as much key data
+        // as its encryption seals into a value a client can be handed
+        // (`crate::state::MAX_API_KEY_DATA_BYTES`): a definition whose data is wider
+        // than that — however few domains it names — is a key WAF does not issue, and
+        // that bound is a QUOTA of the account's rather than a member a caller spelled
+        // wrongly, so WAF answers the modelled limits exception naming it. What
+        // corrects the request is splitting the definition over more keys or using
+        // shorter domains, which is the same correction the domain-count quota above
+        // asks for, and the count is checked first because a request naming more
+        // domains than one key can be used for has hit that quota however long its
+        // domains are.
+        if crate::state::api_key_data_bytes(&input.token_domains)
+            > crate::state::MAX_API_KEY_DATA_BYTES
+        {
+            crate::state::audit(
+                Self::NAME,
+                &input.scope,
+                "",
+                "",
+                "WAFLimitsExceededException",
+            );
+            return Err(CreateAPIKeyErrorModeled::WAFLimitsExceededException(
+                crate::state::named_limit_exceeded_exception(
+                    crate::state::API_KEY_DATA_BYTES_QUOTA,
                 ),
             )
             .into());

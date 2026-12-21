@@ -99,6 +99,43 @@ pub fn page_size_below_minimum() -> String {
     format!("Number of results per page cannot be smaller than {MIN_PAGE_SIZE}")
 }
 
+/// The refusal a report read whose `MaxResults` member is COUPLED to `SortBy` answers a
+/// nonzero page size that arrived without one with.
+///
+/// RECORDED, and wholly FIXED text for the error class: it names neither the member nor the
+/// page size the request carried, so every such refusal reads the same sentence — AWS's own
+/// singular "MaxResult" and its comma splice included.
+pub const MAX_RESULTS_WITHOUT_SORT_BY_REFUSAL: &str = "MaxResult parameter is not supported if you don't want to get sorted result, it will return all the results by default.";
+
+/// Whether a request that asked for `max_results` while carrying `sort_definitions` sort
+/// definitions breaks the `MaxResults`/`SortBy` coupling, and the sentence it is refused
+/// with when it does.
+///
+/// The RULE is the `MaxResults` member's own, for the report reads whose documentation
+/// states it (`smithy_query(query="doc", shape="GetCostCategoriesRequest",
+/// member="MaxResults")` and the same member of `GetTagsRequest`): "You can use this field
+/// only when you specify the SortBy value in the request. If you specify a nonzero
+/// MaxResults without SortBy, the request fails with a ValidationException." A page size
+/// is therefore meaningful only beside an ordering to cut the page out of, and a request
+/// that asks for one without naming that ordering is refused rather than answered with an
+/// arbitrarily ordered page.
+///
+/// `sort_definitions` is how many entries the request's `SortBy` list carried — zero both
+/// for an absent member and for an empty list, neither of which names an ordering. It is a
+/// count rather than the list itself so every operation that takes this member, whichever
+/// shape its own `SortBy` is modelled as, is judged here by the one body.
+///
+/// It applies ONLY where the member documents this coupling: `GetDimensionValues` documents
+/// the same pair the other way — "If you don't specify SortBy, Cost Explorer ignores
+/// MaxResults" — so a read of that plane must not be put through this.
+pub fn max_results_without_sort_by_refusal(
+    max_results: Option<i32>,
+    sort_definitions: usize,
+) -> Option<&'static str> {
+    let asked_for_a_page = max_results.is_some_and(|requested| requested != 0);
+    (asked_for_a_page && sort_definitions == 0).then_some(MAX_RESULTS_WITHOUT_SORT_BY_REFUSAL)
+}
+
 /// One page of a registry: the records it reports, and the cursor that resumes after them.
 #[derive(Debug)]
 pub struct Page<'a, T> {

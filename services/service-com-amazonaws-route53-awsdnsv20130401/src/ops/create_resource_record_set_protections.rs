@@ -98,6 +98,7 @@ use crate::state::record_set_protection::{
     StoredProtection, MAX_PROTECTIONS_PER_BATCH, MAX_PROTECTIONS_PER_ZONE,
     MAX_REPORTED_PROTECTION_ERRORS, PROTECTION_ERROR_ALREADY_EXISTS,
 };
+use crate::state::request_authorization;
 use crate::state::{canonical_dns_name, no_such_hosted_zone, normalize_zone_id};
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
@@ -171,7 +172,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        _ctx: &smithy_server_runtime::OperationContext<'_>,
+        ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             // Unreachable under the router, which always mounts this service on
@@ -192,6 +193,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 },
             )
             .into());
+        }
+
+        // WHETHER THE CALLER MAY PROTECT THESE RECORD SETS AT ALL, before any other rule of
+        // the request is applied and before this service's store is locked: the decision is
+        // the hosted zone's ([`request_authorization`]), taken with the record names and
+        // types the batch names as its condition context, so a batch carrying one entry the
+        // grant does not cover creates no protection at all. It comes after the batch LENGTH
+        // bound alone, because reading the batch's condition keys is itself O(batch).
+        let mut scope = request_authorization::RecordSetScope::new();
+        for entry in &input.protections {
+            scope.record(&entry.record_name, &entry.record_type);
+        }
+        if let Err(denied) = request_authorization::authorize(
+            &*self.engine,
+            ctx,
+            <Self as smithy_server_runtime::Operation>::NAME,
+            &input.hosted_zone_id,
+            &scope,
+        ) {
+            return Err(crate::scaffolded::Scaffolded::access_denied(
+                denied.message(),
+            ));
         }
 
         let mut store = state.lock();

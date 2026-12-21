@@ -1175,7 +1175,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // XtraBackup copy of another server's data files, which nothing in this emulator can
         // decode, so no row is claimed for it. What the instance reports is its own — the
         // control plane's record and the endpoint a client can open a session on.
-        let endpoint = match crate::state::engine_wire(&record.engine) {
+        let mut endpoint = match crate::state::engine_wire(&record.engine) {
             Some(wire) => Some(
                 crate::state::open_engine_endpoint(
                     &*self.engine,
@@ -1265,6 +1265,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // sits in, placed in the service that OWNS network interfaces, exactly as an
         // instance's own create places one ([`crate::state::place_instance_interface`]).
         record.vpc_interface = crate::state::place_instance_interface(&state, ctx, &record).await;
+        // A restored instance reached only from inside that VPC publishes the NAME of its
+        // endpoint, whose pair is recorded as an address its own plane answers at, exactly as an
+        // instance's own create records it ([`crate::state::announce_instance_endpoint_name`]).
+        if let Some(endpoint) = endpoint.as_mut() {
+            crate::state::announce_instance_endpoint_name(&*self.engine, &record, endpoint);
+        }
         let created = {
             let mut store = state.lock();
             store.settle_due_transitions(&region);

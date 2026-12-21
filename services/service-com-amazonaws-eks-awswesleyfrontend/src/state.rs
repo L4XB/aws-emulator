@@ -4873,6 +4873,7 @@ pub mod kubernetes_metrics;
 pub mod kubernetes_node_capacity;
 pub mod kubernetes_nodes;
 pub mod kubernetes_objects;
+pub mod kubernetes_oidc_identity;
 pub mod kubernetes_openapi;
 pub mod kubernetes_openapi_protobuf;
 pub mod kubernetes_patch;

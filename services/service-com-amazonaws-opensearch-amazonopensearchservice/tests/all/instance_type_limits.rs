@@ -217,6 +217,24 @@ pub(crate) fn limits_by_role(answer: &Answer, case: &str) -> Value {
     map.clone()
 }
 
+/// The `StorageTypeName` of every storage type a successful answer publishes, over all of
+/// its roles, as a set — the service's own answer about where a family's data sits, read
+/// here once for the suites that ask about it rather than per suite.
+pub(crate) fn storage_type_names(answer: &Answer, case: &str) -> BTreeSet<String> {
+    limits_by_role(answer, case)
+        .as_object()
+        .map(|roles| {
+            roles
+                .values()
+                .filter_map(|limits| limits["StorageTypes"].as_array())
+                .flatten()
+                .filter_map(|storage| storage["StorageTypeName"].as_str())
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 /// The role keys of one answer, as a set.
 fn role_keys(map: &Value) -> BTreeSet<String> {
     map.as_object()

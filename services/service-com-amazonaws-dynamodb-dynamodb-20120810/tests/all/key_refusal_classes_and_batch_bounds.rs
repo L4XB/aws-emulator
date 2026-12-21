@@ -275,11 +275,15 @@ async fn a_transactional_key_is_answered_by_the_side_that_decided_it() {
             ),
         ),
         (
+            // An `Item` is the whole item, so WHICH attributes of it are keys is the TABLE's
+            // key schema to say: an item that gives one of them no value is refused against
+            // that schema and cancels the element, naming the key it gave no value for the way
+            // the single-item write names it.
             "a put item that gives no value for either key",
             "TransactWriteItems",
             json!({"TransactItems": [{"Put": {"TableName": "Keys", "Item": {}}}]}),
-            Answer::Refuses,
-            KEY_SCHEMA_MISMATCH.to_string(),
+            Answer::Cancels,
+            format!("{INVALID_PARAMETER}: Missing the key pk in the item"),
         ),
         (
             // A `Key`-shaped member names the primary key as a whole, so which elements

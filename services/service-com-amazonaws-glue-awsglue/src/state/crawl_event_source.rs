@@ -363,3 +363,228 @@ impl CrawlPlan {
         queues
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// One ROW of the reading below: a body, and the objects it notifies.
+    struct Notified {
+        case: &'static str,
+        body: String,
+        names: &'static [(&'static str, &'static str)],
+    }
+
+    /// RULE: a consumed message names the objects its body notifies and nothing else — the records
+    /// envelope's `s3.bucket.name`/`s3.object.key` with the key URL decoded, or the EventBridge
+    /// envelope's `detail` with the key as it is — and a body that notifies no object names none,
+    /// so a crawl reads no change out of it rather than failing over it.
+    ///
+    /// The rows span the forms a body arrives in: both envelopes, several records in one body, a
+    /// key carrying the encodings a published notification spells (`%3D`, `+`, a percent-encoded
+    /// character), and the bodies nothing can be read out of — no JSON at all, a document that is
+    /// no notification, a record with no object, and one whose names are empty.
+    #[test]
+    fn a_messages_body_names_the_objects_it_notifies_and_nothing_else() {
+        let rows = vec![
+            Notified {
+                case: "the records envelope an object store publishes, with the key URL encoded",
+                body: ::serde_json::json!({
+                    "Records": [{
+                        "eventSource": "aws:s3",
+                        "eventName": "ObjectCreated:Put",
+                        "s3": {
+                            "bucket": { "name": "lake" },
+                            "object": { "key": "data/dt%3D2024-01-01/rows.csv" },
+                        },
+                    }],
+                })
+                .to_string(),
+                names: &[("lake", "data/dt=2024-01-01/rows.csv")],
+            },
+            Notified {
+                case: "a records key spelling a space as a plus and a character percent encoded",
+                body: ::serde_json::json!({
+                    "Records": [{
+                        "s3": {
+                            "bucket": { "name": "lake" },
+                            "object": { "key": "data/a+b/%C3%A9.csv" },
+                        },
+                    }],
+                })
+                .to_string(),
+                names: &[("lake", "data/a b/é.csv")],
+            },
+            Notified {
+                case: "several records in one body, in the order the body carries them",
+                body: ::serde_json::json!({
+                    "Records": [
+                        {
+                            "s3": {
+                                "bucket": { "name": "lake" },
+                                "object": { "key": "data/dt%3D2024-01-01/rows.csv" },
+                            },
+                        },
+                        {
+                            "s3": {
+                                "bucket": { "name": "other" },
+                                "object": { "key": "data/dt%3D2024-01-02/rows.csv" },
+                            },
+                        },
+                    ],
+                })
+                .to_string(),
+                names: &[
+                    ("lake", "data/dt=2024-01-01/rows.csv"),
+                    ("other", "data/dt=2024-01-02/rows.csv"),
+                ],
+            },
+            Notified {
+                case: "the EventBridge envelope of the same change, which carries the key as it is",
+                body: ::serde_json::json!({
+                    "source": "aws.s3",
+                    "detail-type": "Object Created",
+                    "detail": {
+                        "bucket": { "name": "lake" },
+                        "object": { "key": "data/dt=2024-01-01/rows.csv" },
+                    },
+                })
+                .to_string(),
+                names: &[("lake", "data/dt=2024-01-01/rows.csv")],
+            },
+            Notified {
+                case: "a body that is no JSON document at all",
+                body: "this is not an object change notification".to_string(),
+                names: &[],
+            },
+            Notified {
+                case: "a JSON document that is no notification",
+                body: ::serde_json::json!({ "not_an_s3_event": true }).to_string(),
+                names: &[],
+            },
+            Notified {
+                case: "a record whose s3 structure names no object",
+                body: ::serde_json::json!({ "Records": [{ "s3": {} }] }).to_string(),
+                names: &[],
+            },
+            Notified {
+                case: "a record naming an empty bucket and an empty key",
+                body: ::serde_json::json!({
+                    "Records": [{
+                        "s3": { "bucket": { "name": "" }, "object": { "key": "" } },
+                    }],
+                })
+                .to_string(),
+                names: &[],
+            },
+        ];
+        for row in rows {
+            let case = row.case;
+            let named = notified_objects(&row.body);
+            let expected: Vec<(String, String)> = row
+                .names
+                .iter()
+                .map(|(bucket, key)| ((*bucket).to_string(), (*key).to_string()))
+                .collect();
+            assert_eq!(
+                named, expected,
+                "case {case:?}: expected the body to notify {expected:?}, got {named:?}"
+            );
+        }
+    }
+
+    /// RULE: one body's records are read as far as the bound on them
+    /// ([`MAX_NOTIFICATION_RECORDS`]) and no further, so a body a caller wrote cannot set how much
+    /// work one crawl does.
+    #[test]
+    fn a_body_is_read_as_far_as_the_bound_on_its_records() {
+        let records: Vec<::serde_json::Value> = (0..MAX_NOTIFICATION_RECORDS + 25)
+            .map(|index| {
+                ::serde_json::json!({
+                    "s3": {
+                        "bucket": { "name": "lake" },
+                        "object": { "key": format!("data/dt%3D{index}/rows.csv") },
+                    },
+                })
+            })
+            .collect();
+        let body = ::serde_json::json!({ "Records": records }).to_string();
+        let named = notified_objects(&body);
+        assert_eq!(
+            named.len(),
+            MAX_NOTIFICATION_RECORDS,
+            "a body carrying more records than one crawl reads must be read as far as \
+             {MAX_NOTIFICATION_RECORDS} records, got {}",
+            named.len()
+        );
+    }
+
+    /// RULE: the slice of the data a change happened in is the object's own FOLDER — its key up to
+    /// and including its last separator, and the empty prefix for a key carrying none — which is
+    /// what an incremental crawl re-reads.
+    ///
+    /// The rows span the depths a key sits at: one folder level, several, an object at the root of
+    /// its bucket, a key that is itself a folder, and the empty key.
+    #[test]
+    fn the_changed_folder_is_the_keys_own_prefix() {
+        let rows: [(&str, &str, &str); 5] = [
+            ("one folder level", "data/rows.csv", "data/"),
+            (
+                "several folder levels",
+                "data/table1/dt=2024-01-01/rows.csv",
+                "data/table1/dt=2024-01-01/",
+            ),
+            ("an object at the root of its bucket", "rows.csv", ""),
+            (
+                "a key that is itself a folder",
+                "data/dt=2024-01-01/",
+                "data/dt=2024-01-01/",
+            ),
+            ("the empty key", "", ""),
+        ];
+        for (case, key, expected) in rows {
+            let folder = changed_folder(key);
+            assert_eq!(
+                folder, expected,
+                "case {case:?}: expected the folder of {key:?} to be {expected:?}, got {folder:?}"
+            );
+        }
+    }
+
+    /// RULE: a crawl holds the folders its consumed notifications named, each once, and holds no
+    /// more than the bound on them ([`MAX_CHANGED_FOLDERS`]) — so what one crawl keeps in memory is
+    /// bounded by this service and not by how much a caller queued.
+    #[test]
+    fn the_changed_folders_are_held_once_each_and_bounded() {
+        let mut consumed = ConsumedObjectChanges::default();
+        consumed.note("lake", "data/dt=2024-01-01/rows.csv");
+        consumed.note("lake", "data/dt=2024-01-01/more.csv");
+        consumed.note("other", "data/dt=2024-01-01/rows.csv");
+        assert_eq!(
+            consumed.folder_count(),
+            2,
+            "two objects of one folder must name one folder, and another bucket's folder is its \
+             own, got {}",
+            consumed.folder_count()
+        );
+        assert!(
+            consumed.names_folder("lake", "data/dt=2024-01-01/"),
+            "the folder the notifications named must be the one the crawl describes"
+        );
+        assert!(
+            !consumed.names_folder("lake", "data/dt=2024-02-01/"),
+            "a folder nothing named must not be one the crawl describes"
+        );
+
+        for index in 0..MAX_CHANGED_FOLDERS + 50 {
+            consumed.note("lake", &format!("data/dt={index}/rows.csv"));
+        }
+        assert_eq!(
+            consumed.folder_count(),
+            MAX_CHANGED_FOLDERS,
+            "more folders named than one crawl holds must leave it holding at most \
+             {MAX_CHANGED_FOLDERS}, got {}",
+            consumed.folder_count()
+        );
+    }
+}

@@ -15,7 +15,8 @@
 //! record beside it is not reported as that key at all.
 //!
 //! Each suite asserts that over a TABLE spanning the class: both scopes, one domain to
-//! the documented maximum of five, the shortest and the longest domain the model allows,
+//! the documented maximum of five, the shortest domain the model allows and the longest
+//! one key's data carries,
 //! and the punctuation `TokenDomain`'s pattern permits — each scope kept inside
 //! [`MAX_API_KEYS_PER_SCOPE`], the bound a mint is refused past.
 //!
@@ -25,8 +26,8 @@
 
 use serde_json::{json, Value};
 use service_com_amazonaws_wafv2_awswaf_20190729::state::{
-    decrypt_api_key, MAX_API_KEYS_PER_SCOPE, MAX_TOKEN_DOMAINS_PER_API_KEY, SCOPE_CLOUDFRONT,
-    SCOPE_REGIONAL,
+    api_key_data_bytes, decrypt_api_key, MAX_API_KEYS_PER_SCOPE, MAX_API_KEY_DATA_BYTES,
+    MAX_TOKEN_DOMAINS_PER_API_KEY, SCOPE_CLOUDFRONT, SCOPE_REGIONAL,
 };
 
 use crate::web_acl_lifecycle::Waf;
@@ -35,6 +36,14 @@ use crate::web_acl_lifecycle::Waf;
 /// (`smithy_query(query="shape",shape="TokenDomain")` → `length 1..253`, pattern
 /// `^[\w\.\-/]+$`).
 const MAX_TOKEN_DOMAIN_LENGTH: usize = 253;
+
+/// The longest a SINGLE token domain can be and still be a whole key's definition: one
+/// key's data bound (`MAX_API_KEY_DATA_BYTES`) less the record's own fixed fields, which is
+/// narrower than [`MAX_TOKEN_DOMAIN_LENGTH`] — a key carries only as much data as its
+/// sealing seals — so the narrower of the two is what a single domain is minted up to.
+fn widest_single_domain() -> usize {
+    (MAX_API_KEY_DATA_BYTES - api_key_data_bytes(&[])).min(MAX_TOKEN_DOMAIN_LENGTH)
+}
 
 /// One definition a key is minted over: what the row is called, the scope it lives in
 /// and the token domains it names.
@@ -49,7 +58,7 @@ struct Definition {
 fn definitions() -> Vec<Definition> {
     let longest = format!(
         "{}.example.com",
-        "d".repeat(MAX_TOKEN_DOMAIN_LENGTH - ".example.com".len())
+        "d".repeat(widest_single_domain() - ".example.com".len())
     );
     let table = vec![
         Definition {
@@ -68,7 +77,7 @@ fn definitions() -> Vec<Definition> {
             token_domains: vec!["a".to_string()],
         },
         Definition {
-            case: "the longest domain the model allows",
+            case: "the longest domain one key's data carries",
             scope: SCOPE_CLOUDFRONT,
             token_domains: vec![longest],
         },

@@ -26,12 +26,14 @@
 //! its width; this suite asserts the published ALPHABET over a TABLE spanning what the
 //! encoding generalises over: the scope the key lives in, how many token domains the
 //! definition names (one to the documented maximum of five) and how long they are (the
-//! shortest and the longest `TokenDomain` allows), since the bytes a key renders — and so
-//! the characters its rendering lands on — follow the definition it encodes.
+//! shortest `TokenDomain` allows and the longest one key's data carries), since the bytes a
+//! key renders — and so the characters its rendering lands on — follow the definition it
+//! encodes.
 
 use serde_json::{json, Value};
 use service_com_amazonaws_wafv2_awswaf_20190729::state::{
-    MAX_TOKEN_DOMAINS_PER_API_KEY, SCOPE_CLOUDFRONT, SCOPE_REGIONAL,
+    api_key_data_bytes, MAX_API_KEY_DATA_BYTES, MAX_TOKEN_DOMAINS_PER_API_KEY, SCOPE_CLOUDFRONT,
+    SCOPE_REGIONAL,
 };
 
 use crate::web_acl_lifecycle::Waf;
@@ -40,6 +42,14 @@ use crate::web_acl_lifecycle::Waf;
 /// (`smithy_query(query="shape",shape="TokenDomain")` → `length 1..253`, pattern
 /// `^[\w\.\-/]+$`).
 const MAX_TOKEN_DOMAIN_LENGTH: usize = 253;
+
+/// The longest a SINGLE token domain can be and still be a whole key's definition: one
+/// key's data bound (`MAX_API_KEY_DATA_BYTES`) less the record's own fixed fields, which is
+/// narrower than [`MAX_TOKEN_DOMAIN_LENGTH`] — a key carries only as much data as its
+/// sealing seals — so the narrower of the two is what a single domain is minted up to.
+fn widest_single_domain() -> usize {
+    (MAX_API_KEY_DATA_BYTES - api_key_data_bytes(&[])).min(MAX_TOKEN_DOMAIN_LENGTH)
+}
 
 /// The two characters base64's standard alphabet carries beyond the alphanumerics
 /// (RFC 4648 section 4).
@@ -91,17 +101,17 @@ fn definitions() -> Vec<Definition> {
             domains: vec!["a".to_string()],
         });
         rows.push(Definition {
-            case: format!("the longest domain the model allows, {scope}"),
+            case: format!("the longest domain one key's data carries, {scope}"),
             scope,
             domains: vec![format!(
                 "{}.example.com",
-                "d".repeat(MAX_TOKEN_DOMAIN_LENGTH - ".example.com".len())
+                "d".repeat(widest_single_domain() - ".example.com".len())
             )],
         });
         rows.push(Definition {
             case: format!("a domain of a middling width, {scope}"),
             scope,
-            domains: vec![domain_of_width("mid", MAX_TOKEN_DOMAIN_LENGTH / 2)],
+            domains: vec![domain_of_width("mid", widest_single_domain() / 2)],
         });
         rows.push(Definition {
             case: format!("the documented maximum of domains, {scope}"),

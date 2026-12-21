@@ -559,7 +559,7 @@ async fn the_project_to_build_path_is_served_from_stored_state() {
     );
     assert_eq!(
         fetched["projects"],
-        json!([project]),
+        json!([crate::project_effective_configuration::as_reported(&project)]),
         "BatchGetProjects must report the stored project verbatim, got {fetched}"
     );
     assert_eq!(
@@ -834,10 +834,12 @@ async fn create_project_persists_each_optional_member_it_was_given() {
             json!([{"key": "team", "value": "platform"}]),
         ),
         (
+            // The alias form the member documents is accepted on input and read back as the
+            // alias's own ARN (`crate::state::resolved_encryption_key`).
             "encryption key",
             json!({"encryptionKey": "alias/aws/s3"}),
             "encryptionKey",
-            json!("alias/aws/s3"),
+            json!(crate::read_response_shape::managed_s3_key()),
         ),
         (
             "badge enabled",
@@ -875,7 +877,8 @@ async fn create_project_persists_each_optional_member_it_was_given() {
         // And the read path reports the same record, not a recomputed one.
         let (_, fetched) = call(&router, "BatchGetProjects", json!({"names": [name]})).await;
         assert_eq!(
-            fetched["projects"][0], created,
+            fetched["projects"][0],
+            crate::project_effective_configuration::as_reported(&created),
             "{case}: BatchGetProjects must report the stored project, got {fetched}"
         );
     }

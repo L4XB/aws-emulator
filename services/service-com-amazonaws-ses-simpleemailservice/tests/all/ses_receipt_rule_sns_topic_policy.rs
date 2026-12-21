@@ -32,20 +32,16 @@
 //! The same pre-flight backs `CreateReceiptRule` and `UpdateReceiptRule`, so the table is
 //! driven through both.
 
-use crate::harness::{account, call, element, elements, error_envelope, field, sns, Field, REGION};
+use crate::harness::{
+    account, allow_ses_publish, call, create_sns_topic as create_topic, deny_ses_publish, element,
+    elements, error_envelope, field, set_topic_policy, sns, stored_topic_policy,
+    topic_policy as policy, Field, ANOTHER_ACCOUNT, REGION, SES_SERVICE_PRINCIPAL,
+};
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 /// The rule set every rule below is added to.
 const RULE_SET: &str = "sns-policy-rules";
-
-/// The service principal Amazon SES acts under when it carries out a receipt rule's actions,
-/// and so the principal a topic policy names to say something about those actions.
-const SES_SERVICE_PRINCIPAL: &str = "ses.amazonaws.com";
-
-/// An account that is NOT the one this emulator serves, for the rows whose condition names
-/// another account.
-const ANOTHER_ACCOUNT: &str = "210987654321";
 
 /// The action whose last-good state a refused UPDATE must leave the stored rule at: it
 /// addresses no destination of its own, so no pre-flight stands between it and the store.
@@ -115,35 +111,11 @@ struct PolicyCase {
     refused: bool,
 }
 
-/// A policy document carrying `statements`.
-fn policy(statements: Value) -> Value {
-    json!({"Version": "2008-10-17", "Id": "case-policy", "Statement": statements})
-}
-
-/// One statement denying the service principal the publish on `topic_arn` — the statement the
-/// recorded case appends to the topic's own policy.
-fn deny_ses_publish(topic_arn: &str) -> Value {
-    json!({
-        "Sid": "deny-ses-publish",
-        "Effect": "Deny",
-        "Principal": {"Service": SES_SERVICE_PRINCIPAL},
-        "Action": "sns:Publish",
-        "Resource": topic_arn,
-    })
-}
-
-/// One statement allowing the service principal that same publish.
-fn allow_ses_publish(topic_arn: &str) -> Value {
-    json!({
-        "Sid": "allow-ses-publish",
-        "Effect": "Allow",
-        "Principal": {"Service": SES_SERVICE_PRINCIPAL},
-        "Action": "sns:Publish",
-        "Resource": topic_arn,
-    })
-}
-
 /// The rows: the same rule, differing in what its topic's policy says about the publish.
+///
+/// The policy document, the deny and the allow every row is written from are the shared
+/// topic-policy fixtures ([`crate::harness::topic_policy`] and its two statements), so the two
+/// suites about what a topic's access policy decides state them once between them.
 const POLICY_CASES: &[PolicyCase] = &[
     PolicyCase {
         case: "the access policy Amazon SNS generates for a topic whose owner set none",
@@ -338,45 +310,6 @@ async fn create_rule_set(router: &MultiServiceRouter) {
         status, 200,
         "creating the rule set: expected 200, got {status} with {body}"
     );
-}
-
-/// Create the topic `name` through Amazon SNS's own operation, and answer its ARN.
-async fn create_topic(router: &MultiServiceRouter, case: &str, name: &str) -> String {
-    sns(router)
-        .create_topic()
-        .name(name)
-        .send()
-        .await
-        .unwrap_or_else(|error| panic!("case {case:?}: creating the topic {name}: {error}"))
-        .topic_arn()
-        .unwrap_or_else(|| panic!("case {case:?}: the created topic has an ARN"))
-        .to_string()
-}
-
-/// Make `document` the access policy of the topic `topic_arn`.
-async fn set_topic_policy(router: &MultiServiceRouter, case: &str, topic_arn: &str, document: &str) {
-    sns(router)
-        .set_topic_attributes()
-        .topic_arn(topic_arn)
-        .attribute_name("Policy")
-        .attribute_value(document)
-        .send()
-        .await
-        .unwrap_or_else(|error| panic!("case {case:?}: storing the topic's policy: {error}"));
-}
-
-/// The `Policy` attribute the topic `topic_arn` reports, read through Amazon SNS itself.
-async fn stored_topic_policy(router: &MultiServiceRouter, case: &str, topic_arn: &str) -> String {
-    sns(router)
-        .get_topic_attributes()
-        .topic_arn(topic_arn)
-        .send()
-        .await
-        .unwrap_or_else(|error| panic!("case {case:?}: reading the topic's attributes: {error}"))
-        .attributes()
-        .and_then(|attributes| attributes.get("Policy"))
-        .cloned()
-        .unwrap_or_default()
 }
 
 /// How many subscriptions Amazon SNS holds for the topic `topic_arn`.

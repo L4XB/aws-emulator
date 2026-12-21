@@ -317,6 +317,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
+        // The two default storage settings are modelled as independent members, but the
+        // configuration they describe together is not: DYNAMIC storage sizes itself, so a
+        // capacity named beside it is refused here, before anything is stored, rather than
+        // persisted as a workflow configuration this service does not hold.
+        if let Some(why) = crate::state::dynamic_storage_capacity_rejection(
+            input.storage_type.as_deref(),
+            input.storage_capacity,
+        ) {
+            crate::state::audit(
+                Self::NAME,
+                ctx,
+                crate::state::AuditOutcome::ValidationRefused,
+                None,
+            );
+            return Err(
+                CreateWorkflowErrorModeled::ValidationException(ValidationException {
+                    message: why,
+                })
+                .into(),
+            );
+        }
+
         let region = crate::state::request_region(ctx.parts());
         let now_ms = crate::state::now_epoch_millis();
         let digest = crate::state::definition_digest(input.definition_zip.as_deref());

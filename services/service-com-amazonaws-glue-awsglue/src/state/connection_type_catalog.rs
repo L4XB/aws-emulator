@@ -107,15 +107,19 @@ const OAUTH2_GRANT_TYPE_CONDITION: &str = "OAuth2GrantType";
 
 /// The type of a property's VALUE where that value is text, named by the modelled
 /// `FieldDataType` values ([`crate::ops::types::FIELD_DATA_TYPE_VALUES`]) — the one
-/// vocabulary this service names data types in. Every property of this catalog takes text
-/// unless the values it admits are the two boolean literals ([`DATA_TYPE_BOOLEAN`]).
+/// vocabulary this service names data types in. A property of the catalog's own SHARED
+/// descriptors takes text unless the values it admits are the two boolean literals
+/// ([`DATA_TYPE_BOOLEAN`]); a descriptor a CONNECTOR publishes takes the type that
+/// connector's catalog records, which for a script option a job writes into a map of strings
+/// is text whatever the option's values spell
+/// (`crate::state::PropertySpec::property`).
 pub const DATA_TYPE_STRING: &str = "STRING";
 
-/// The type of a property's value where the property admits the two boolean literals alone.
-/// See [`DATA_TYPE_STRING`].
+/// The type of a property's value where a SHARED descriptor admits the two boolean literals
+/// alone. See [`DATA_TYPE_STRING`].
 pub const DATA_TYPE_BOOLEAN: &str = "BOOLEAN";
 
-/// The two values a BOOLEAN property admits, which is what makes it one.
+/// The two values a BOOLEAN property admits, which is what makes a SHARED descriptor one.
 const BOOLEAN_VALUES: [&str; 2] = ["true", "false"];
 
 /// A validation that matches a property's value against patterns: the kind of check the
@@ -212,9 +216,6 @@ const DATA_OPERATION_WRITE: &str = "WRITE";
 const PROPERTY_TYPE_USER_INPUT: &str = "USER_INPUT";
 /// A property whose value is a credential; see [`PROPERTY_TYPE_USER_INPUT`].
 const PROPERTY_TYPE_SECRET: &str = "SECRET";
-/// A property that is either a credential or a plain value; see
-/// [`PROPERTY_TYPE_USER_INPUT`].
-const PROPERTY_TYPE_SECRET_OR_USER_INPUT: &str = "SECRET_OR_USER_INPUT";
 /// A property the service itself supplies, which the caller reads rather than sets; see
 /// [`PROPERTY_TYPE_USER_INPUT`].
 const PROPERTY_TYPE_READ_ONLY: &str = "READ_ONLY";
@@ -1117,12 +1118,24 @@ fn secret_arn_property() -> Property {
         optional_input("SecretArn", SECRET_ARN_DESCRIPTION),
         SECRET_ARN_DISPLAY_NAME,
     ));
-    property.validations = Some(vec![Validation {
-        validation_type: Some(VALIDATION_TYPE_REGEX.to_string()),
-        patterns: Some(vec![SECRET_ARN_PATTERN.to_string()]),
-        description: Some(ARN_VALIDATION_DESCRIPTION.to_string()),
-    }]);
+    property.validations = Some(vec![regex_validation(
+        SECRET_ARN_PATTERN,
+        ARN_VALIDATION_DESCRIPTION,
+    )]);
     property
+}
+
+/// The validation the catalog publishes for a value that has a FORM: the kind of check it is,
+/// the pattern the value is matched against, and what that pattern requires of the value.
+/// Every published form of this document is built here, so a client compiles the same kind of
+/// check whichever property it came from.
+#[must_use]
+pub fn regex_validation(pattern: &str, description: &str) -> Validation {
+    Validation {
+        validation_type: Some(VALIDATION_TYPE_REGEX.to_string()),
+        patterns: Some(vec![pattern.to_string()]),
+        description: Some(description.to_string()),
+    }
 }
 
 /// What the `SecretArn` property IS, as the catalog publishes the descriptor: the secret of
@@ -1192,23 +1205,36 @@ fn compute_environment_description(environment: &str) -> &'static str {
 /// that grant and of no other — so the descriptor states the grants it is required for
 /// ([`required_for_grants`]) rather than being reported required of every create of the type.
 fn oauth2_properties(profile: Option<&ConnectorProfile>) -> HashMap<String, Property> {
-    // The addresses of the provider's own authorization server, which the SERVICE publishes
-    // for the connector and the caller picks one of: the environments of the product a
-    // connection may be created against, and the one such a create reaches when it picks
-    // none.
-    let published_endpoint = |mut endpoint: Property, endpoints: &[PublishedValue]| {
-        if endpoints.is_empty() {
-            return endpoint;
-        }
-        endpoint.allowed_values = Some(
-            endpoints
-                .iter()
-                .map(|published| {
-                    allowed_value(published.value, published.description.map(ToString::to_string))
-                })
-                .collect(),
+    // An address of the provider's own authorization server, as the connector publishes it.
+    //
+    // Where the connector's catalog ENUMERATES the addresses — one per environment of the
+    // product, or one per version of the provider's API — the SERVICE is what supplies the
+    // address and the caller only picks one of them, so the descriptor is reported as a value
+    // the service supplies, read in the authentication exchange, and the values it admits are
+    // the published ones with the environment each of them names as its label. Where the
+    // catalog enumerates none the address is the TENANT's own, so the caller states it when
+    // the connection is created and its value takes the form such an address is written in;
+    // `due_of_every_create` is whether the connection can be authorized at all without it,
+    // which is what makes such an address required rather than conditional.
+    let endpoint = |name: &str,
+                    description: &str,
+                    published: &[PublishedValue],
+                    due_of_every_create: bool| {
+        let Some(default) = published.first() else {
+            let stated = property(
+                name,
+                description,
+                due_of_every_create,
+                PROPERTY_TYPE_USER_INPUT,
+            );
+            return url_valued(supplied_at(stated, PHASE_CONNECTION_CREATION));
+        };
+        let mut endpoint = supplied_at(
+            read_only_property(name, description),
+            PHASE_AUTHENTICATION,
         );
-        endpoint.default_value = endpoints.first().map(|published| published.value.to_string());
+        endpoint.allowed_values = Some(published.iter().map(published_allowed_value).collect());
+        endpoint.default_value = Some(default.value.to_string());
         endpoint
     };
     let token_urls = profile.map_or(&[][..], |profile| profile.token_urls);
@@ -1217,7 +1243,10 @@ fn oauth2_properties(profile: Option<&ConnectorProfile>) -> HashMap<String, Prop
     // the service supplies for the type, which is what makes the scope a property the caller
     // reads rather than one it states.
     let mut scope = required_for_grants(
-        read_only_property("Scope", SCOPE_DESCRIPTION),
+        labelled(
+            read_only_property("Scope", SCOPE_DESCRIPTION),
+            OAUTH_SCOPES_DISPLAY_NAME,
+        ),
         &[OAUTH2_GRANT_AUTHORIZATION_CODE],
     );
     scope.default_value = profile
@@ -1241,27 +1270,20 @@ fn oauth2_properties(profile: Option<&ConnectorProfile>) -> HashMap<String, Prop
             ),
             OAUTH2_GRANT_AUTHORIZATION_CODE,
         ),
-        // The token endpoint is the PROVIDER's, so the service publishes it for the connector
-        // and the caller reads it: a create states which of the published endpoints it reaches
-        // rather than writing an address of its own, which is why the descriptor is not
-        // reported as one the caller must supply.
-        published_endpoint(
-            read_only_property(
-                "TokenUrl",
-                "The URL of the provider's authentication server, where a token is obtained.",
-            ),
-            token_urls,
-        ),
-        // The authorization endpoint is the one the USER is sent to, so a create of the grant
-        // whose leg sends them there states it, out of the addresses the connector publishes.
+        // The token endpoint is the PROVIDER's: the connector publishes the addresses of it
+        // and the caller reads one, except where the address belongs to the caller's own
+        // tenant of the product, which only the caller knows — and then no token can be
+        // obtained without it, so every create of such a connection states it.
+        endpoint("TokenUrl", TOKEN_URL_DESCRIPTION, token_urls, true),
+        // The authorization endpoint is the one the USER is sent to, under the same rule; a
+        // create of the grant whose leg sends them there is the one it is due of, so it is
+        // conditional rather than required of every create even where the caller states it.
         required_for_grants(
-            published_endpoint(
-                optional_input(
-                    "AuthorizationCodeUrl",
-                    "The URL of the provider's authorization server the user is sent to, to issue \
-                     an authorization code for the AUTHORIZATION_CODE grant.",
-                ),
+            endpoint(
+                "AuthorizationCodeUrl",
+                AUTHORIZATION_CODE_URL_DESCRIPTION,
                 authorization_code_urls,
+                false,
             ),
             &[OAUTH2_GRANT_AUTHORIZATION_CODE],
         ),
@@ -1282,75 +1304,168 @@ fn oauth2_properties(profile: Option<&ConnectorProfile>) -> HashMap<String, Prop
         // publishes them for the type and the caller reads them, so the property is reported
         // as one the service supplies, at the phase it is supplied at.
         scope,
-        optional_input(
+        // The client application the CALLER manages: its id and its secret are due of a
+        // create that states the authorization-code grant and does not authorize through the
+        // client application this service registered, so each states that pair of cases as
+        // its condition rather than being reported required of every create.
+        required_for_caller_managed_client_application(optional_input(
             "UserManagedClientApplicationClientId",
-            "The client id of the client application, when the caller manages it.",
-        ),
-        optional_secret(
+            USER_MANAGED_CLIENT_ID_DESCRIPTION,
+        )),
+        required_for_caller_managed_client_application(optional_secret(
             "UserManagedClientApplicationClientSecret",
-            "The client secret of the client application, when the caller manages it.",
-        ),
-        read_only_property(
-            "AWSManagedClientApplicationReference",
-            "The reference to the client application registered with the provider on this \
-             service's side, used when the caller manages none of its own.",
-        ),
+            USER_MANAGED_CLIENT_SECRET_DESCRIPTION,
+        )),
+        // The client application THIS SERVICE registered with the provider: the reference to
+        // it is stated on the create, by a create that authorizes through it.
+        required_for_service_managed_client_application(supplied_at(
+            read_only_property(
+                "AWSManagedClientApplicationReference",
+                AWS_MANAGED_CLIENT_REFERENCE_DESCRIPTION,
+            ),
+            PHASE_CONNECTION_CREATION,
+        )),
         // The keys a CREATE states each OAuth2 value under, which are values of the modelled
         // `ConnectionPropertyKey` enum rather than members of the OAuth2 structures: the
         // configuration publishes a descriptor per key a create of an OAuth2 connection may
         // send, beside the structural descriptor of the same value, so a client collecting
         // the create's properties finds every one of them here.
-        allowing(
-            defaulting(
-                optional_input(
-                    "UseAWSManagedClientApplication",
-                    "Whether the client application registered with the provider on this \
-                     service's side is the one the connection is authorized through.",
+        //
+        // Which client application a connection is authorized through is chosen in the
+        // authorization exchange itself, so the choice is reported at that phase, and it is
+        // the authorization-code grant's leg that has one to make.
+        required_for_grants(
+            supplied_at(
+                allowing(
+                    defaulting(
+                        optional_input(
+                            "UseAWSManagedClientApplication",
+                            USE_AWS_MANAGED_CLIENT_APPLICATION_DESCRIPTION,
+                        ),
+                        "true",
+                    ),
+                    &BOOLEAN_VALUES,
                 ),
-                "true",
+                PHASE_AUTHENTICATION,
             ),
-            &BOOLEAN_VALUES,
+            &[OAUTH2_GRANT_AUTHORIZATION_CODE],
         ),
         read_only_property(
             "AWS_MANAGED_CLIENT_APPLICATION_CLIENT_ID",
-            "The client id of the client application registered with the provider on this \
-             service's side.",
+            AWS_MANAGED_CLIENT_ID_DESCRIPTION,
         ),
-        optional_secret(
-            "USER_MANAGED_CLIENT_APPLICATION_CLIENT_SECRET",
-            "The client secret of the client application, when the caller manages it.",
-        ),
-        optional_input(
-            "OAuthScopes",
-            SCOPE_DESCRIPTION,
-        ),
-        optional_input(
-            "Prompt",
-            "What the provider's authorization server prompts the user for when the user is \
-             sent to it.",
-        ),
-        optional_secret(
-            "ACCESS_TOKEN",
-            "The access token the connection reaches the source with, where the caller \
-             obtained one itself.",
-        ),
-        required_for_grants(
+        required_for_caller_managed_client_application(labelled(
             optional_secret(
-                "REFRESH_TOKEN",
-                "The refresh token a new access token is obtained with.",
+                "USER_MANAGED_CLIENT_APPLICATION_CLIENT_SECRET",
+                USER_MANAGED_CLIENT_SECRET_DESCRIPTION,
             ),
+            USER_MANAGED_CLIENT_SECRET_DISPLAY_NAME,
+        )),
+        // The scopes a create states for the token, which the authorization exchange asks
+        // the provider for: the same value the structural `Scope` descriptor publishes, and
+        // asked for at the same phase, but stated by the caller and stated of every create of
+        // an OAuth2 connection.
+        supplied_at(
+            labelled(
+                required_input("OAuthScopes", OAUTH_SCOPES_DESCRIPTION),
+                OAUTH_SCOPES_CREATE_DISPLAY_NAME,
+            ),
+            PHASE_AUTHENTICATION,
+        ),
+        // What the provider's authorization server prompts the user for is published by the
+        // connector and read by the caller, in the same exchange the user is sent through.
+        required_for_grants(
+            supplied_at(
+                read_only_property("Prompt", PROMPT_DESCRIPTION),
+                PHASE_AUTHENTICATION,
+            ),
+            &[OAUTH2_GRANT_AUTHORIZATION_CODE],
+        ),
+        optional_secret("ACCESS_TOKEN", ACCESS_TOKEN_DESCRIPTION),
+        required_for_grants(
+            optional_secret("REFRESH_TOKEN", REFRESH_TOKEN_DESCRIPTION),
             &["REFRESH_TOKEN"],
         ),
         required_for_grants(
-            optional_secret(
-                "JWT_TOKEN",
-                "The signed assertion an access token is obtained with for the JWT_BEARER \
-                 grant.",
-            ),
+            optional_secret("JWT_TOKEN", JWT_TOKEN_DESCRIPTION),
             &["JWT_BEARER"],
         ),
     ])
 }
+
+/// What each member of the OAuth2 configuration IS, as the catalog publishes the descriptor:
+/// the model's own account of the member whose value the descriptor states
+/// (`smithy_query(query="shape", shape="OAuth2Properties,OAuth2ClientApplication,OAuth2Credentials")`),
+/// so the prose a client renders beside a field and the prose the API documents for the value
+/// that field fills cannot disagree. A key a CREATE states one of these values under carries
+/// the account of the member it states, because the two name one value.
+const TOKEN_URL_DESCRIPTION: &str =
+    "The URL of the provider's authentication server, where a token is obtained.";
+
+/// See [`TOKEN_URL_DESCRIPTION`]: the authorization server's own endpoint, which the
+/// authorization-code grant's first leg sends the user to.
+const AUTHORIZATION_CODE_URL_DESCRIPTION: &str =
+    "The URL of the provider's authorization server the user is sent to, to issue an \
+     authorization code for the AUTHORIZATION_CODE grant.";
+
+/// See [`TOKEN_URL_DESCRIPTION`]; `OAuth2ClientApplication$UserManagedClientApplicationClientId`.
+const USER_MANAGED_CLIENT_ID_DESCRIPTION: &str =
+    "The client application clientID if the ClientAppType is USER_MANAGED.";
+
+/// See [`TOKEN_URL_DESCRIPTION`]; `OAuth2Credentials$UserManagedClientApplicationClientSecret`.
+const USER_MANAGED_CLIENT_SECRET_DESCRIPTION: &str =
+    "The client application client secret if the client application is user managed.";
+
+/// The label the catalog publishes the caller's own client secret under, for the key a create
+/// states it under: what the value IS, shorter than the key spells it.
+const USER_MANAGED_CLIENT_SECRET_DISPLAY_NAME: &str = "User Managed Client Secret";
+
+/// See [`TOKEN_URL_DESCRIPTION`]; `OAuth2ClientApplication$AWSManagedClientApplicationReference`.
+const AWS_MANAGED_CLIENT_REFERENCE_DESCRIPTION: &str =
+    "The reference to the SaaS-side client app that is Amazon Web Services managed.";
+
+/// See [`TOKEN_URL_DESCRIPTION`]: the client id of that same client app, which is the one the
+/// connection is authorized through when the caller manages none of its own.
+const AWS_MANAGED_CLIENT_ID_DESCRIPTION: &str =
+    "The client application clientID if the ClientAppType is AWS_MANAGED.";
+
+/// See [`TOKEN_URL_DESCRIPTION`]; the member the choice states is
+/// `OAuth2Properties$OAuth2ClientApplication`, "the client application type".
+const USE_AWS_MANAGED_CLIENT_APPLICATION_DESCRIPTION: &str =
+    "The client application type. For example, AWS_MANAGED or USER_MANAGED.";
+
+/// See [`TOKEN_URL_DESCRIPTION`]; `OAuth2Credentials$AccessToken`.
+const ACCESS_TOKEN_DESCRIPTION: &str =
+    "The access token used when the authentication type is OAuth2.";
+
+/// See [`TOKEN_URL_DESCRIPTION`]; `OAuth2Credentials$RefreshToken`.
+const REFRESH_TOKEN_DESCRIPTION: &str =
+    "The refresh token used when the authentication type is OAuth2.";
+
+/// See [`TOKEN_URL_DESCRIPTION`]; `OAuth2Credentials$JwtToken`.
+const JWT_TOKEN_DESCRIPTION: &str =
+    "The JSON Web Token (JWT) used when the authentication type is OAuth2.";
+
+/// What the `Prompt` property IS, as the catalog publishes the descriptor: what the
+/// provider's authorization server asks the user for when the user is sent to it, which the
+/// connector publishes and the caller reads.
+const PROMPT_DESCRIPTION: &str =
+    "The prompt the provider's authorization server shows the user when the user is sent to \
+     it to issue an authorization code.";
+
+/// What the scopes a CREATE states for the token are, as the catalog publishes the
+/// descriptor: the access the token is asked for, stated by the caller rather than read off
+/// the connector's own published list ([`SCOPE_DESCRIPTION`], which is the same access).
+const OAUTH_SCOPES_DESCRIPTION: &str = "The OAuth2 scopes the access token is requested for.";
+
+/// The label the catalog publishes the scopes of the OAuth2 structure under: what the value
+/// IS — the scopes an OAuth2 authorization asks for — rather than the words of the member's
+/// own name.
+const OAUTH_SCOPES_DISPLAY_NAME: &str = "OAuth Scopes";
+
+/// The label the catalog publishes the scopes a CREATE states under; see
+/// [`OAUTH_SCOPES_DISPLAY_NAME`].
+const OAUTH_SCOPES_CREATE_DISPLAY_NAME: &str = "OAuth2 Scopes";
 
 /// What the scopes of an OAuth2 connection ARE, as the catalog publishes the descriptor: the
 /// access the token is asked for, named the way the PROVIDER names it. The same account
@@ -1369,8 +1484,8 @@ const SCOPE_DESCRIPTION: &str =
 /// as a secret and as NOTHING else: these are the keys a create states the credential itself
 /// under, where the alternative of naming a secret that holds it is its own property of the
 /// configuration ([`secret_arn_property`]) rather than a second type on these two — so
-/// neither carries [`PROPERTY_TYPE_SECRET_OR_USER_INPUT`], which is the type of a property
-/// that is EITHER a credential or a plain value.
+/// neither carries the modelled `SECRET_OR_USER_INPUT`, which is the type of a property that
+/// is EITHER a credential or a plain value ([`secret_property`]).
 ///
 /// Where the source is reached by REST requests the connector writes, each is reported with
 /// the place in such a request it is sent in and the key it is sent under there
@@ -1427,10 +1542,11 @@ fn custom_authentication_properties(
 ) -> HashMap<String, Property> {
     let credentials: Vec<Property> = profile
         .map(|profile| {
+            let documentation_url = connection_properties_section_url(profile.connection_type);
             profile
                 .credentials
                 .iter()
-                .map(PropertySpec::property)
+                .map(|credential| credential.property(&documentation_url))
                 .collect()
         })
         .unwrap_or_default();
@@ -1453,14 +1569,17 @@ fn optional_input(name: &str, description: &str) -> Property {
     property(name, description, false, PROPERTY_TYPE_USER_INPUT)
 }
 
-/// A credential: required, and either held on the connection or in the secret the
-/// connection names, which is the pair of places the model documents for one.
+/// A credential: required, and supplied as a SECRET and as nothing else.
+///
+/// The place a credential may be held INSTEAD of on the connection — the Secrets Manager
+/// secret the connection names — is its own property of the configuration
+/// ([`secret_arn_property`]) and not a second type on the credential itself, so a credential
+/// descriptor carries [`PROPERTY_TYPE_SECRET`] alone and never the modelled
+/// `SECRET_OR_USER_INPUT`, which is the type of a property that is EITHER a credential or a
+/// plain value — what a REGISTERED connector's declaration may state of one of its own
+/// properties, and what no credential of a connector the service ships is.
 fn secret_property(name: &str, description: &str) -> Property {
-    let mut property = property(name, description, true, PROPERTY_TYPE_SECRET);
-    property
-        .property_types
-        .push(PROPERTY_TYPE_SECRET_OR_USER_INPUT.to_string());
-    property
+    property(name, description, true, PROPERTY_TYPE_SECRET)
 }
 
 /// The same credential, where supplying it is conditional rather than required: the caller
@@ -1502,11 +1621,10 @@ pub fn role_arn_property() -> Property {
     );
     // The value is an ARN, which is a FORM, so the descriptor states it the way the secret's
     // own descriptor states the form of a secret ARN ([`secret_arn_property`]).
-    role.validations = Some(vec![Validation {
-        validation_type: Some(VALIDATION_TYPE_REGEX.to_string()),
-        patterns: Some(vec![ROLE_ARN_PATTERN.to_string()]),
-        description: Some(ARN_VALIDATION_DESCRIPTION.to_string()),
-    }]);
+    role.validations = Some(vec![regex_validation(
+        ROLE_ARN_PATTERN,
+        ARN_VALIDATION_DESCRIPTION,
+    )]);
     role
 }
 
@@ -1549,9 +1667,12 @@ pub const BASE_URL_PROPERTY: &str = "URL";
 const BASE_URL_DESCRIPTION: &str = "baseUrl to be used for connecting to the REST Connection \
                                     type.";
 
-/// What the base URL validation requires of the value: a URL, stated the way the catalog
-/// states the form of an ARN-valued property ([`ARN_VALIDATION_DESCRIPTION`]).
-const BASE_URL_VALIDATION_DESCRIPTION: &str = "Entry must be in valid url format";
+/// What a validation of an ADDRESS requires of the value: a URL, stated the way the catalog
+/// states the form of an ARN-valued property ([`ARN_VALIDATION_DESCRIPTION`]). One
+/// requirement for every address-valued property of this document — the base URL of a
+/// REST-reached type ([`published_base_url`]) and an endpoint of a provider's own
+/// authorization server the caller supplies ([`url_valued`]).
+const URL_VALIDATION_DESCRIPTION: &str = "Entry must be in valid url format";
 
 /// The pattern the base URL is matched against, as the catalog publishes it: the address of an
 /// endpoint reached over HTTPS — which is what a REST source's API is reached over — whose
@@ -1606,11 +1727,10 @@ pub fn published_base_url(declared: Property) -> Property {
         name: BASE_URL_PROPERTY.to_string(),
         description: BASE_URL_DESCRIPTION.to_string(),
         display_name: Some(declared_name),
-        validations: Some(vec![Validation {
-            validation_type: Some(VALIDATION_TYPE_REGEX.to_string()),
-            patterns: Some(vec![BASE_URL_PATTERN.to_string()]),
-            description: Some(BASE_URL_VALIDATION_DESCRIPTION.to_string()),
-        }]),
+        validations: Some(vec![regex_validation(
+            BASE_URL_PATTERN,
+            URL_VALIDATION_DESCRIPTION,
+        )]),
         ..declared
     }
 }
@@ -1655,6 +1775,11 @@ fn property(name: &str, description: &str, required: bool, property_type: &str) 
         display_name: Some(display_label(name)),
         data_type: Some(DATA_TYPE_STRING.to_string()),
         phase: None,
+        // The position a property is presented at and the page its value is documented on
+        // are published per property by the connector's own catalog ([`ordered`],
+        // [`documented`]), so a property no catalog records either for carries neither.
+        order: None,
+        documentation_url: None,
         validations: Some(Vec::new()),
         // Requiredness is stated once for a property that is simply required or not;
         // a condition is reported only where one decides it ([`required_for_grants`]).
@@ -1737,10 +1862,16 @@ pub fn created_with(mut property: Property) -> Property {
 }
 
 /// The same property of an authentication configuration, stated at the phase its value is
-/// SUPPLIED at, which follows who supplies it: a descriptor the service itself supplies and
-/// the caller only reads ([`PROPERTY_TYPE_READ_ONLY`]) takes its value in the authentication
-/// exchange, so it is reported at [`PHASE_AUTHENTICATION`], while one the caller states is
-/// stated when the connection is created ([`PHASE_CONNECTION_CREATION`]).
+/// SUPPLIED at, where the descriptor does not state that phase ITSELF.
+///
+/// A descriptor the connector's own catalog records a phase for keeps it
+/// ([`supplied_at`]): which phase a value is due at is recorded per member, because a member
+/// the authorization exchange itself consumes is due before the connection exists whoever
+/// supplies it. For every other descriptor the phase follows who supplies the value: one the
+/// service itself supplies and the caller only reads ([`PROPERTY_TYPE_READ_ONLY`]) takes its
+/// value in the authentication exchange, so it is reported at [`PHASE_AUTHENTICATION`], while
+/// one the caller states is stated when the connection is created
+/// ([`PHASE_CONNECTION_CREATION`]).
 ///
 /// One rule for every credential descriptor of the document, whichever kind of type carries
 /// it: a connector the service ships and one an account registered describe the same
@@ -1748,6 +1879,9 @@ pub fn created_with(mut property: Property) -> Property {
 /// and not of which catalog the type came from.
 #[must_use]
 pub fn supplied_at_credential_phase(mut property: Property) -> Property {
+    if property.phase.is_some() {
+        return property;
+    }
     let supplied_by_the_service =
         property.property_type.as_deref() == Some(PROPERTY_TYPE_READ_ONLY);
     property.phase = Some(if supplied_by_the_service {
@@ -1755,6 +1889,50 @@ pub fn supplied_at_credential_phase(mut property: Property) -> Property {
     } else {
         PHASE_CONNECTION_CREATION.to_string()
     });
+    property
+}
+
+/// The same property, supplied at the phase the catalog records for THIS member — the phase
+/// stated per member, over the one that follows who supplies the value
+/// ([`supplied_at_credential_phase`]).
+#[must_use]
+pub fn supplied_at(mut property: Property, phase: &str) -> Property {
+    property.phase = Some(phase.to_string());
+    property
+}
+
+/// The same property, whose value is an ADDRESS: the form such a value is written in, as the
+/// model declares it for the one address of this configuration it binds
+/// (`OAuth2Properties$TokenUrl`, `@pattern`), published as the pattern a client validates the
+/// value against before sending it.
+#[must_use]
+pub fn url_valued(mut property: Property) -> Property {
+    property.validations = Some(vec![regex_validation(
+        ENDPOINT_URL_PATTERN,
+        URL_VALIDATION_DESCRIPTION,
+    )]);
+    property
+}
+
+/// The form an address of a provider's own authorization server is written in: the pattern
+/// the model declares for `OAuth2Properties$TokenUrl`
+/// (`smithy_query(query="shape", shape="OAuth2Properties")`), which is the one address of
+/// this configuration the model binds and so the form every such address takes.
+const ENDPOINT_URL_PATTERN: &str =
+    r"^(https?)://[-a-zA-Z0-9+&@#/%?=~_|!:,.;]*[-a-zA-Z0-9+&@#/%=~_|]$";
+
+/// The same property, presented at the position `order` of the map it is published in, as
+/// the connector's own catalog records that position.
+#[must_use]
+pub fn ordered(mut property: Property, order: i32) -> Property {
+    property.order = Some(order);
+    property
+}
+
+/// The same property, documented on the page the connector's own catalog records for it.
+#[must_use]
+pub fn documented(mut property: Property, documentation_url: &str) -> Property {
+    property.documentation_url = Some(documentation_url.to_string());
     property
 }
 
@@ -1788,18 +1966,67 @@ pub fn required_for_grants(mut property: Property, grants: &[&str]) -> Property 
     property
 }
 
+/// The same property, required of a create that authorizes through the client application
+/// the CALLER manages: one condition, naming the member that decides which client
+/// application is used ([`CLIENT_APPLICATION_CONDITION`]) and the grant whose leg the client
+/// application is presented in, because a create that authorizes through the application this
+/// service registered supplies none of the caller's own.
+#[must_use]
+pub fn required_for_caller_managed_client_application(property: Property) -> Property {
+    required_for_client_application(property, false)
+}
+
+/// The same property, required of a create that authorizes through the client application
+/// THIS SERVICE registered with the provider; see
+/// [`required_for_caller_managed_client_application`].
+#[must_use]
+pub fn required_for_service_managed_client_application(property: Property) -> Property {
+    required_for_client_application(property, true)
+}
+
+/// The condition a client application's own property is required under: the client
+/// application the create states, and the grant whose leg presents it.
+fn required_for_client_application(mut property: Property, service_managed: bool) -> Property {
+    property.conditionally_required = Some(vec![HashMap::from([
+        (
+            CLIENT_APPLICATION_CONDITION.to_string(),
+            service_managed.to_string(),
+        ),
+        (
+            OAUTH2_GRANT_TYPE_CONDITION.to_string(),
+            OAUTH2_GRANT_AUTHORIZATION_CODE.to_string(),
+        ),
+    ])]);
+    property
+}
+
+/// The member of the OAuth2 configuration a condition names the client application under:
+/// the key a create states the choice between the client application this service registered
+/// and the caller's own under.
+const CLIENT_APPLICATION_CONDITION: &str = "UseAWSManagedClientApplication";
+
 /// What the `AuthorizationCode` property IS, as the catalog publishes the descriptor: the
 /// code itself, which is the whole of what the catalog states about it.
 const AUTHORIZATION_CODE_DESCRIPTION: &str = "Authorization Code";
 
-/// The same properties, each stated when the connection is created ([`created_with`]).
+/// The same properties, each stated when the connection is created ([`created_with`]) —
+/// except the ones the connector's own catalog records a phase for, which keep it: a create
+/// property the authorization exchange itself consumes (the environment of the product a
+/// connection authorizes against, the tenant the provider's authorization URL is built from)
+/// is due before the connection exists, so it is published at that phase and not at the
+/// create's.
 #[must_use]
 pub fn at_connection_creation(
     properties: HashMap<String, Property>,
 ) -> HashMap<String, Property> {
     properties
         .into_iter()
-        .map(|(key, property)| (key, created_with(property)))
+        .map(|(key, property)| {
+            if property.phase.is_some() {
+                return (key, property);
+            }
+            (key, created_with(property))
+        })
         .collect()
 }
 

@@ -12,10 +12,10 @@
 use serde_json::{json, Value};
 use service_com_amazonaws_costexplorer_awsinsightsindexservice::ops::get_cost_categories::MAX_PAGE_SIZE;
 use service_com_amazonaws_costexplorer_awsinsightsindexservice::state::{
-    invalid_time_period_date, month_start_shifted, now_zoned_date_time, Timestamp,
-    invalid_report_cursor_refusal, EFFECTIVE_START_MONTHS_BACK, END_PAST_NEXT_MONTH_REFUSAL,
-    INVERTED_TIME_PERIOD_REFUSAL, MAX_LIVE_COST_CATEGORIES, PROCESSING_SPAN,
-    SERVICE_ARN_PATTERN,
+    encode_next_token, invalid_time_period_date, month_start_shifted, now_zoned_date_time,
+    Timestamp, invalid_report_cursor_refusal, EFFECTIVE_START_MONTHS_BACK,
+    END_PAST_NEXT_MONTH_REFUSAL, INVERTED_TIME_PERIOD_REFUSAL, MAX_LIVE_COST_CATEGORIES,
+    MAX_RESULTS_WITHOUT_SORT_BY_REFUSAL, PROCESSING_SPAN, SERVICE_ARN_PATTERN,
 };
 
 use crate::harness::{error_code, error_message, Emulator};
@@ -1775,82 +1775,87 @@ async fn the_search_string_searches_the_names_or_the_values() {
     }
 }
 
-/// RULE: the report is paginated — `MaxResults` cuts the page, `NextPageToken` resumes
-/// after it without repeating or skipping a name, `TotalSize` stays the whole result's
-/// size on every page, the last page carries no token, a page size outside the
-/// operation's published range is refused, and a token this service did not issue is
-/// refused with the modelled `InvalidNextTokenException`.
+/// RULE: on a report read whose `MaxResults` member documents the coupling, a page size is
+/// usable only beside a `SortBy` — a nonzero `MaxResults` that arrives without an ordering
+/// is refused 400 `ValidationException` with Cost Explorer's fixed sentence for it, whatever
+/// page size was asked for, while a read that names no page size is served.
+///
+/// The rows differ along the page size asked for (the smallest page, a small one, one under
+/// the published quota and the quota itself) and along how the ordering is missing (no
+/// member at all, or a list that names none). The rows that are NOT this refusal are the
+/// ones the rule does not reach: a page size outside the member's own range, and the same
+/// page size beside a real ordering.
 #[tokio::test]
-async fn the_report_pages_the_names_without_repeating_or_skipping_one() {
+async fn a_nonzero_max_results_without_sort_by_is_refused() {
     let emulator = Emulator::start();
-    let expected: Vec<String> = (0..5).map(|index| format!("Page{index}")).collect();
-    for name in &expected {
-        emulator
-            .ok("CreateCostCategoryDefinition", &create_body(name))
-            .await;
-    }
+    emulator
+        .ok("CreateCostCategoryDefinition", &create_body("Unsorted"))
+        .await;
 
     let this_month = month_period(0);
     let next_month = month_period(1);
 
-    // The walk: two at a time over five names.
-    let mut walked: Vec<String> = Vec::new();
-    let mut token: Option<String> = None;
-    let mut pages = 0;
-    loop {
-        let mut request = read_body(&this_month, &next_month);
-        request["MaxResults"] = json!(2);
-        if let Some(token) = &token {
-            request["NextPageToken"] = json!(token);
+    let page_sizes: [(&str, i64); 4] = [
+        ("the smallest page", 1),
+        ("a small page", 2),
+        ("one under the published quota", MAX_PAGE_SIZE as i64 - 1),
+        ("the published quota itself", MAX_PAGE_SIZE as i64),
+    ];
+    // Neither form names an ordering: an absent member and an empty list of sort
+    // definitions are the same request as far as the coupling goes.
+    let missing_orderings: [(&str, Option<Value>); 2] = [
+        ("no SortBy member", None),
+        ("an empty SortBy list", Some(json!([]))),
+    ];
+    for (case, max_results) in page_sizes {
+        for (ordering, sort_by) in &missing_orderings {
+            let mut request = read_body(&this_month, &next_month);
+            request["MaxResults"] = json!(max_results);
+            if let Some(sort_by) = sort_by {
+                request["SortBy"] = sort_by.clone();
+            }
+            let (status, body) = emulator.call("GetCostCategories", &request).await;
+            assert_eq!(
+                (
+                    status,
+                    error_code(&body).as_str(),
+                    error_message(&body).as_str()
+                ),
+                (
+                    400,
+                    "ValidationException",
+                    MAX_RESULTS_WITHOUT_SORT_BY_REFUSAL
+                ),
+                "case {case:?} with {ordering} (MaxResults {max_results}): expected the \
+                 coupling refusal, got {status}: {body}"
+            );
         }
-        let reported = emulator.ok("GetCostCategories", &request).await;
-        let page = string_list(&reported, "CostCategoryNames");
-        assert_eq!(
-            sizes(&reported),
-            (page.len() as i64, expected.len() as i64),
-            "case \"page {pages} of a two-at-a-time walk\": expected this page's size and \
-             the whole result's, got {reported}"
-        );
-        assert!(
-            page.len() <= 2,
-            "case \"page {pages} of a two-at-a-time walk\": a page is at most MaxResults \
-             long, got {reported}"
-        );
-        walked.extend(page);
-        token = reported
-            .get("NextPageToken")
-            .and_then(Value::as_str)
-            .map(str::to_string);
-        pages += 1;
-        if token.is_none() {
-            break;
-        }
-        assert!(
-            pages < 10,
-            "case \"a two-at-a-time walk over {} names\": the walk did not finish, at {walked:?}",
-            expected.len()
-        );
     }
+
+    // A read that names no page size at all is served from the registry as normal.
+    let served = emulator
+        .ok("GetCostCategories", &read_body(&this_month, &next_month))
+        .await;
     assert_eq!(
-        walked, expected,
-        "case \"a two-at-a-time walk over {} names\": expected every name exactly once \
-         in order, got {walked:?}",
-        expected.len()
-    );
-    assert_eq!(
-        pages, 3,
-        "case \"five names, two per page\": expected three pages, got {pages}"
+        string_list(&served, "CostCategoryNames"),
+        vec!["Unsorted".to_string()],
+        "case \"a read naming no page size\": expected the registry's own answer, got {served}"
     );
 
-    // The published bound is admitted, and one past it is refused.
+    // The same page size BESIDE an ordering is not refused for the pair: what this emulator
+    // cannot serve there is the ordering itself, which is a different answer.
     let mut request = read_body(&this_month, &next_month);
-    request["MaxResults"] = json!(MAX_PAGE_SIZE as i64);
-    let reported = emulator.ok("GetCostCategories", &request).await;
+    request["MaxResults"] = json!(2);
+    request["SortBy"] = json!([{"Key": "BlendedCost", "SortOrder": "DESCENDING"}]);
+    let (status, body) = emulator.call("GetCostCategories", &request).await;
     assert_eq!(
-        sizes(&reported),
-        (5, 5),
-        "case \"MaxResults at the published quota of {MAX_PAGE_SIZE}\": got {reported}"
+        (status, error_code(&body).as_str()),
+        (501, "NotImplemented"),
+        "case \"a page size beside an ordering\": the pair is admitted, got {status}: {body}"
     );
+
+    // A page size outside the member's own range is refused for THAT, not for the member it
+    // arrived without — the value is weighed before the pair it belongs to.
     for (case, max_results) in [
         ("one past the published quota", MAX_PAGE_SIZE as i64 + 1),
         ("a page size of zero", 0),
@@ -1863,6 +1868,71 @@ async fn the_report_pages_the_names_without_repeating_or_skipping_one() {
             (400, "ValidationException"),
             "case {case:?} (MaxResults {max_results}): expected a 400 ValidationException, \
              got {status}: {body}"
+        );
+        assert_ne!(
+            error_message(&body).as_str(),
+            MAX_RESULTS_WITHOUT_SORT_BY_REFUSAL,
+            "case {case:?} (MaxResults {max_results}): expected the refusal for the value \
+             itself, got {body}"
+        );
+    }
+}
+
+/// RULE: a report read that names no page size answers the WHOLE result in one page —
+/// `ReturnSize` and `TotalSize` both the result's own size, and no cursor — a page resumes
+/// at the value its `NextPageToken` names without repeating or skipping one, and a token
+/// this service did not issue is refused with the modelled `InvalidNextTokenException`.
+#[tokio::test]
+async fn the_report_resumes_at_the_cursor_without_repeating_or_skipping_a_name() {
+    let emulator = Emulator::start();
+    let expected: Vec<String> = (0..5).map(|index| format!("Page{index}")).collect();
+    for name in &expected {
+        emulator
+            .ok("CreateCostCategoryDefinition", &create_body(name))
+            .await;
+    }
+
+    let this_month = month_period(0);
+    let next_month = month_period(1);
+
+    // No page size asked for: the whole result, and nothing left to resume at.
+    let reported = emulator
+        .ok("GetCostCategories", &read_body(&this_month, &next_month))
+        .await;
+    assert_eq!(
+        (
+            string_list(&reported, "CostCategoryNames"),
+            sizes(&reported)
+        ),
+        (expected.clone(), (5, 5)),
+        "case \"a read naming no page size\": expected the whole result in one page, \
+         got {reported}"
+    );
+    assert!(
+        reported.get("NextPageToken").is_none(),
+        "case \"a read naming no page size\": the last page carries no cursor, got {reported}"
+    );
+
+    // A cursor resumes AT the value it names, in the one total order the result is reported
+    // in. The rows differ along where in that order the cursor falls.
+    let rows: [(&str, &str, &[String]); 4] = [
+        ("a cursor naming the first name", "Page0", &expected[..]),
+        ("a cursor naming an interior name", "Page2", &expected[2..]),
+        ("a cursor naming the last name", "Page4", &expected[4..]),
+        ("a cursor past every name", "Page9", &[]),
+    ];
+    for (case, resume_at, tail) in rows {
+        let mut request = read_body(&this_month, &next_month);
+        request["NextPageToken"] = json!(encode_next_token(resume_at));
+        let reported = emulator.ok("GetCostCategories", &request).await;
+        assert_eq!(
+            (
+                string_list(&reported, "CostCategoryNames"),
+                sizes(&reported)
+            ),
+            (tail.to_vec(), (tail.len() as i64, expected.len() as i64)),
+            "case {case:?}: expected the names at or after {resume_at:?} beside the whole \
+             result's size, got {reported}"
         );
     }
 

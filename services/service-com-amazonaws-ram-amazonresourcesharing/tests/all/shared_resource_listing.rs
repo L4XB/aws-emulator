@@ -589,13 +589,13 @@ async fn an_unanswerable_request_is_refused_with_the_modelled_error() {
         RefusalCase {
             case: "a resourceType this service does not share",
             request: json!({"resourceOwner": "SELF", "resourceType": "ec2:NotAResourceType"}),
-            error: "InvalidResourceTypeException",
+            error: "InvalidParameterException",
             message_names: "ec2:NotAResourceType".to_string(),
         },
         RefusalCase {
             case: "a resourceType that is not a resource type at all",
             request: json!({"resourceOwner": "SELF", "resourceType": "parameter"}),
-            error: "InvalidResourceTypeException",
+            error: "InvalidParameterException",
             message_names: "parameter".to_string(),
         },
         RefusalCase {
@@ -641,6 +641,116 @@ async fn an_unanswerable_request_is_refused_with_the_modelled_error() {
     assert_eq!(
         reported_arns(&router, "after the refusals", &json!({"resourceOwner": "SELF"})).await,
         BTreeSet::from([SUBNET.to_string()]),
+        "a refused read leaves what the shares share untouched"
+    );
+}
+
+/// A row of the resource-type filter table: the value `resourceType` carries, and the
+/// value the refusal sentence must name, or `None` when the type is one this service
+/// shares and the read is served.
+struct ResourceTypeFilterCase {
+    case: &'static str,
+    resource_type: String,
+    refused_naming: Option<String>,
+}
+
+#[tokio::test]
+async fn a_resource_type_filter_naming_no_shared_type_is_refused_with_rams_wording() {
+    let router = emulator();
+    share_with(&router, "fixture", "type-filter-share", &[SUBNET, BILLING_VIEW]).await;
+
+    // The rule generalises over the VALUE the filter carries, so the rows differ along
+    // the way a value misses the catalog: a resource code the service does not have, a
+    // service this one cannot share at all, a value carrying no service code, one
+    // carrying too many, and one longer than a refusal names in full. The served rows
+    // are types this service shares — the catalog `ListResourceTypes` publishes
+    // (`RESOURCE_TYPES` in `src/state.rs`), plus the shareable type it does not publish
+    // — spelled as the catalog publishes them and as a resource's own ARN spells them.
+    let long_type = format!("ec2:{}", "Z".repeat(120));
+    let cases = vec![
+        ResourceTypeFilterCase {
+            case: "a resource code a service this one shares does not have",
+            resource_type: "ec2:NoSuchResourceCode".to_string(),
+            refused_naming: Some("ec2:NoSuchResourceCode".to_string()),
+        },
+        ResourceTypeFilterCase {
+            case: "a resource code of a service that shares other types",
+            resource_type: "backup:RecoveryPointVault".to_string(),
+            refused_naming: Some("backup:RecoveryPointVault".to_string()),
+        },
+        ResourceTypeFilterCase {
+            case: "a well-formed type of a service this one cannot share",
+            resource_type: "s3:Bucket".to_string(),
+            refused_naming: Some("s3:Bucket".to_string()),
+        },
+        ResourceTypeFilterCase {
+            case: "a value carrying no service code",
+            resource_type: "Subnet".to_string(),
+            refused_naming: Some("Subnet".to_string()),
+        },
+        ResourceTypeFilterCase {
+            case: "a value carrying a third segment",
+            resource_type: "ec2:Subnet:extra".to_string(),
+            refused_naming: Some("ec2:Subnet:extra".to_string()),
+        },
+        ResourceTypeFilterCase {
+            case: "a value longer than a refusal names in full",
+            resource_type: long_type.clone(),
+            refused_naming: Some(format!("{}\u{2026}", &long_type[..64])),
+        },
+        ResourceTypeFilterCase {
+            case: "a type the catalog publishes",
+            resource_type: "ec2:Subnet".to_string(),
+            refused_naming: None,
+        },
+        ResourceTypeFilterCase {
+            case: "a published type spelled as a resource's own ARN spells it",
+            resource_type: "ssm:parameter".to_string(),
+            refused_naming: None,
+        },
+        ResourceTypeFilterCase {
+            case: "a type this service shares that the catalog does not publish",
+            resource_type: "billing:billingview".to_string(),
+            refused_naming: None,
+        },
+    ];
+
+    for ResourceTypeFilterCase {
+        case,
+        resource_type,
+        refused_naming,
+    } in cases
+    {
+        let request = json!({"resourceOwner": "SELF", "resourceType": resource_type});
+        let (status, body) = list_resources(&router, &request).await;
+        let Some(named) = refused_naming else {
+            assert_eq!(
+                status, 200,
+                "case {case:?}: a type this service shares is served, got {status} with {body:?}"
+            );
+            continue;
+        };
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected HTTP 400, got {status} with {body:?}"
+        );
+        assert_eq!(
+            error_code(&body),
+            "InvalidParameterException",
+            "case {case:?}: expected InvalidParameterException, got {body:?}"
+        );
+        assert_eq!(
+            error_message(&body),
+            format!("Invalid resource type: {named}"),
+            "case {case:?}: unexpected refusal wording, got {body:?}"
+        );
+    }
+
+    // A refused read reports nothing, so the resources the fixture share holds are still
+    // reported by a read this service can answer.
+    assert_eq!(
+        reported_arns(&router, "after the refusals", &json!({"resourceOwner": "SELF"})).await,
+        BTreeSet::from([SUBNET.to_string(), BILLING_VIEW.to_string()]),
         "a refused read leaves what the shares share untouched"
     );
 }

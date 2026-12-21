@@ -130,9 +130,9 @@ use std::time::{Duration, SystemTime};
 use crate::ops::types::{FlexibleTimeWindow, Target};
 
 use super::dead_letter::{
-    dead_letter_attributes, failure_of, failure_of_entry, withheld, Attempt, Exhaustion, Failure,
-    Report, RetryBounds, ACCESS_DENIED_CODE, AUTHORIZATION_ERROR_CODE, QUERY_ACCESS_DENIED_CODE,
-    RETRY_INTERVAL,
+    dead_letter_attributes, failure_of, failure_of_entry, withheld, Attempt, Attribute, Exhaustion,
+    Failure, Report, RetryBounds, ACCESS_DENIED_CODE, AUTHORIZATION_ERROR_CODE,
+    QUERY_ACCESS_DENIED_CODE, RETRY_INTERVAL,
 };
 use super::ecs_run_task::{
     names_cluster, run_task, run_task_request, run_task_resource, CLUSTER_CONDITION_KEY,
@@ -1697,7 +1697,7 @@ async fn dead_letter(
         return;
     }
     let scheduled_time = scheduled_time_text(pending.nominal);
-    let attributes = dead_letter_attributes(&Report {
+    let report = |truncated| Report {
         schedule_arn: &pending.schedule_arn,
         target_arn: &pending.target.arn,
         execution_id: &pending.execution_id,
@@ -1705,11 +1705,23 @@ async fn dead_letter(
         retries,
         exhausted,
         failure,
-    });
+        truncated,
+    };
+    // The record is ONE message of the dead-letter queue, so the failed event and the
+    // attributes reported beside it have to fit what that queue takes
+    // ([`largest_message`]): a payload past that bound is written as much of itself as
+    // fits rather than refused by the queue, and the record states that it was cut. The
+    // attributes are measured with the LONGER spelling of that flag, so the room left for
+    // the payload does not depend on the answer the cut comes to.
+    let room = largest_message(callback, region, &url)
+        .await
+        .saturating_sub(attributes_weight(&dead_letter_attributes(&report(false))));
+    let (body, truncated) = payload_within(event, room);
+    let attributes = dead_letter_attributes(&report(truncated));
     let mut request = sqs_client(callback, region)
         .send_message()
         .queue_url(url)
-        .message_body(event);
+        .message_body(body);
     for attribute in attributes {
         let value = ::aws_sdk_sqs::types::MessageAttributeValue::builder()
             .data_type(attribute.data_type)
@@ -1739,6 +1751,73 @@ async fn dead_letter(
         return;
     }
     metrics.count(&pending.group, INVOCATIONS_SENT_TO_DEAD_LETTER_COUNT);
+}
+
+/// The largest message the queue at `url` takes: its own `MaximumMessageSize`, "the limit
+/// of how many bytes a message can contain before Amazon SQS rejects it"
+/// (`SetQueueAttributes$Attributes`).
+///
+/// It is read from the QUEUE rather than assumed, so a record is cut to the bound the
+/// queue it is written to really carries, whatever that queue was created or set with.
+/// Reading an attribute reports and changes nothing, so asking leaves the queue as it was.
+/// [`DEFAULT_MAXIMUM_MESSAGE_SIZE`] for a queue that answers nothing for it: that is the
+/// figure a queue carries unless it was set another.
+async fn largest_message(
+    callback: &::smithy_server_runtime::EmbeddedEmulator,
+    region: &str,
+    url: &str,
+) -> usize {
+    let attribute = ::aws_sdk_sqs::types::QueueAttributeName::MaximumMessageSize;
+    let answered = sqs_client(callback, region)
+        .get_queue_attributes()
+        .queue_url(url)
+        .attribute_names(attribute.clone())
+        .send()
+        .await;
+    let stated = match answered {
+        Ok(answer) => answer
+            .attributes()
+            .and_then(|attributes| attributes.get(&attribute))
+            .and_then(|value| value.parse::<usize>().ok()),
+        Err(error) => {
+            ::tracing::debug!(
+                queue = %url,
+                error = ?error,
+                "Amazon SQS states no message bound for a schedule's dead-letter queue"
+            );
+            None
+        }
+    };
+    stated.unwrap_or(DEFAULT_MAXIMUM_MESSAGE_SIZE)
+}
+
+/// The largest message a queue takes unless it was set another: "Default: 1,048,576 bytes
+/// (1 MiB)" (`SetQueueAttributes$Attributes`, `MaximumMessageSize`).
+const DEFAULT_MAXIMUM_MESSAGE_SIZE: usize = 1_048_576;
+
+/// What one record's attributes weigh against that bound, which is what they leave for the
+/// payload beside them ([`Attribute::weight`]).
+fn attributes_weight(attributes: &[Attribute]) -> usize {
+    attributes
+        .iter()
+        .map(Attribute::weight)
+        .fold(0usize, usize::saturating_add)
+}
+
+/// As much of `payload` as `room` holds, and whether anything was left out of it.
+///
+/// The cut falls on a character boundary, so what is written is still the text the payload
+/// was: a payload cut mid-character would be no text at all. A payload the room holds
+/// whole is handed back untouched, and is the one nothing was left out of.
+fn payload_within(payload: &str, room: usize) -> (&str, bool) {
+    if payload.len() <= room {
+        return (payload, false);
+    }
+    let mut end = room;
+    while end > 0 && !payload.is_char_boundary(end) {
+        end -= 1;
+    }
+    (&payload[..end], true)
 }
 
 /// Hand `body` to the target `target.arn` names, through the one API that target's
@@ -2466,6 +2545,51 @@ mod tests {
             assert_eq!(
                 rendered, expected,
                 "case {case:?}: expected {expected:?}, got {rendered:?}"
+            );
+        }
+    }
+
+    /// A dead-letter record carries as much of the failed event as the room its own
+    /// attributes leave, and says whether anything was left out: the rows differ along how
+    /// the payload stands to that room (well inside it, exactly on it, one byte past it,
+    /// far past it, no room at all) and along whether its characters are single bytes.
+    #[test]
+    fn a_payload_is_written_as_much_of_itself_as_the_room_holds() {
+        // Two characters that are three bytes each, so a cut that ignored character
+        // boundaries would make text of neither.
+        let multibyte = "\u{2014}\u{2014}";
+        // (case, the payload, the room, what is written, whether anything was left out)
+        let rows: [(&str, &str, usize, &str, bool); 8] = [
+            ("a payload well inside the room", "abcdef", 100, "abcdef", false),
+            ("a payload exactly on the room", "abcdef", 6, "abcdef", false),
+            ("a payload one byte past the room", "abcdef", 5, "abcde", true),
+            ("a payload far past the room", "abcdef", 1, "a", true),
+            ("no room at all", "abcdef", 0, "", true),
+            ("an empty payload", "", 0, "", false),
+            (
+                "a multibyte payload the room holds whole",
+                multibyte,
+                6,
+                multibyte,
+                false,
+            ),
+            (
+                // Five bytes of room cannot hold the second character, and half of a
+                // character is not text: only the first is written.
+                "a multibyte payload cut inside a character",
+                multibyte,
+                5,
+                "\u{2014}",
+                true,
+            ),
+        ];
+        for (case, payload, room, written, truncated) in rows {
+            let held = payload_within(payload, room);
+            assert_eq!(
+                held,
+                (written, truncated),
+                "case {case:?}: expected {:?}, got {held:?}",
+                (written, truncated)
             );
         }
     }

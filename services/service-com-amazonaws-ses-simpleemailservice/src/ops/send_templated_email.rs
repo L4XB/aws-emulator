@@ -406,10 +406,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // as the request named it
         // ([`crate::state::send_parameters::weighed_identity`]).
         if let Some(failed) = state.identities_refusing_send(
-            crate::state::send_parameters::weighed_identity(
+            &[crate::state::send_parameters::weighed_identity(
                 input.source_arn.as_deref(),
                 &source,
-            ),
+            )],
             &destinations,
             input.return_path.as_deref().map(|return_path| {
                 crate::state::send_parameters::weighed_identity(
@@ -422,6 +422,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(rejected(crate::state::unverified_identities_message(
                 &region, &named,
             )));
+        }
+
+        // The custom MAIL FROM setup of the identity this message is sent from, read
+        // for the reason and in the place `send_email.rs` records
+        // ([`crate::state::MailFromSettings::rejects_send`]).
+        if state.mail_from_refusing_send(crate::state::send_parameters::weighed_identity(
+            input.source_arn.as_deref(),
+            &source,
+        )) {
+            return Err(
+                SendTemplatedEmailErrorModeled::MailFromDomainNotVerifiedException(
+                    MailFromDomainNotVerifiedException {
+                        message: Some(
+                            crate::state::MAIL_FROM_DOMAIN_NOT_VERIFIED_MESSAGE.to_string(),
+                        ),
+                    },
+                )
+                .into(),
+            );
         }
 
         // "The call must refer to an existing email template. You can create email

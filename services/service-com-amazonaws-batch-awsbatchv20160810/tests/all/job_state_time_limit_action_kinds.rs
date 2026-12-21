@@ -137,7 +137,11 @@ fn invalid_action(supported: &str) -> String {
 async fn each_kind_of_queue_accepts_the_action_its_environments_support() {
     let batch = Batch::new();
     let service = service_environment(&batch, "se-actions").await;
+    // A service environment serves ONE job queue, so the queue the UPDATE path builds below
+    // names an environment of its own.
+    let service_for_update = service_environment(&batch, "se-actions-updated").await;
     let compute = compute_environment(&batch, "ce-actions").await;
+    let kinds_for_update = queue_kinds(&service_for_update, &compute);
 
     for (index, kind) in queue_kinds(&service, &compute).iter().enumerate() {
         let name = format!("q-supported-{index}");
@@ -166,7 +170,7 @@ async fn each_kind_of_queue_accepts_the_action_its_environments_support() {
         batch
             .ok(
                 "/v1/createjobqueue",
-                create_body(kind, &updated_name, json!([])),
+                create_body(&kinds_for_update[index], &updated_name, json!([])),
             )
             .await;
         batch

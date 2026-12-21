@@ -16,8 +16,8 @@
 //! The rows span what the rule generalises over: the form the send's content takes (a simple
 //! message whose header block SES assembles, a raw MIME document the caller wrote, a templated
 //! message rendered from the request's own template), whether the message wrote a `Message-ID`
-//! of its own, how it wrote it (in the MIME header block, or through the `Headers` the content
-//! declares) and in which case it spelled the field name, and whether it wrote a `Date`. The
+//! of its own and in which case it spelled the field name, whether the content declares a
+//! header of the caller's own, and whether it wrote a `Date`. The
 //! recorded case is the raw row that writes no `Message-ID`.
 //!
 //! The sibling suite [`crate::ses_send_events_reach_a_subscribed_queue`] pins WHICH events a
@@ -95,11 +95,13 @@ const RAW_WITH_DATE: &[(&str, &str)] = &[
     ("Date", WRITTEN_DATE),
 ];
 
-/// The `Headers` a simple content declares for the row that writes its `Message-ID` that way:
-/// "the list of message headers that will be added to the email message"
+/// A header of the CALLER's own, which a simple content may declare: "the list of message
+/// headers that will be added to the email message"
 /// (`smithy_query(query="shape",shape="Message",model_path="services/service-com-amazonaws-sesv2-simpleemailservice-v2/smithy-model/com-amazonaws-sesv2-simpleemailservice-v2.json")`).
-const SUPPLIED_MESSAGE_ID: &[(&str, &str)] =
-    &[("Message-ID", "<supplied-by-parameter@senders.example.com>")];
+/// A field SES writes ITSELF — `Message-ID` among them — cannot be declared there, which
+/// `services/service-com-amazonaws-sesv2-simpleemailservice-v2/tests/all/send_reserved_message_headers.rs`
+/// pins; a raw document writes its own, which the rows below cover.
+const DECLARED_HEADER: &[(&str, &str)] = &[("X-Campaign", "spring")];
 
 /// What the message's own header block is, and the form the send's `Content` takes.
 enum Written {
@@ -165,14 +167,11 @@ const ROWS: &[Row] = &[
         wrote_message_id: None,
     },
     Row {
-        case: "a simple content whose declared headers supply a Message-ID",
-        written: Written::Simple(SUPPLIED_MESSAGE_ID),
+        case: "a simple content declaring a header of the caller's own",
+        written: Written::Simple(DECLARED_HEADER),
         subject: SIMPLE_SUBJECT,
         date: None,
-        wrote_message_id: Some((
-            "Message-ID",
-            "<supplied-by-parameter@senders.example.com>",
-        )),
+        wrote_message_id: None,
     },
     Row {
         case: "a templated content, rendered from the template the request carries",

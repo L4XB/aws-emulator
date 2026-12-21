@@ -6,10 +6,11 @@
 //!
 //! The setup is stored on the identity's own record
 //! ([`crate::state::MailFromSettings`]) and reported by
-//! `GetIdentityMailFromDomainAttributes`. A recorded setup starts `Pending`,
-//! because SES reports it `Pending` until it has read the domain's MX record, and
-//! the clock owes its move to `Success`
-//! ([`crate::state::MAIL_FROM_SETUP_SPAN`]). Omitting `MailFromDomain` disables
+//! `GetIdentityMailFromDomainAttributes`. A recorded setup stays `Pending` until
+//! Amazon SES has read the MAIL FROM domain's MX record, which is a record the
+//! domain's owner publishes in DNS ([`crate::state::MailFromSettings::status`]), so
+//! a send from the identity does what `BehaviorOnMXFailure` says it does while that
+//! record is unread. Omitting `MailFromDomain` disables
 //! the custom MAIL FROM setting, and a domain that is not a subdomain of the
 //! identity is refused with HTTP 400 `InvalidParameterValue`, leaving the stored
 //! setup as it was.
@@ -213,7 +214,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 Some(crate::state::MailFromSettings::pending(
                     domain,
                     behavior_on_mx_failure,
-                    std::time::SystemTime::now(),
                 ))
             }
             None => None,
@@ -222,7 +222,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         match (settings, record.mail_from.as_mut()) {
             // Re-setting the SAME domain changes only the behaviour the setup
             // carries: the MX record SES is reading is the same one, so the status
-            // it has reached — and any move the clock still owes it — stand.
+            // it has reached stands.
             (Some(settings), Some(stored)) if stored.domain == settings.domain => {
                 stored.behavior_on_mx_failure = settings.behavior_on_mx_failure;
             }

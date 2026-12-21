@@ -24,7 +24,17 @@
 //! covers the FORMS one instance's user data can carry the configuration in; what this one
 //! spans is the FLEET: one host, two hosts in two zones, two hosts in one subnet, and a host
 //! configured for a cluster that is not there.
+//!
+//! SECOND RULE under test: the registration is an Amazon ECS call the agent makes with the
+//! credentials of the instance profile its machine runs as, so it is subject to the same IAM
+//! decision every other call to this service is — a host whose role may not perform
+//! `ecs:RegisterContainerInstance` on the cluster the agent registers into never joins it, and a
+//! host nothing can be shown about joins exactly as before. That table spans AWS IAM too: the
+//! role, the policy in force on it and the instance profile that carries it are read back out of
+//! the records `CreateRole`, `PutRolePolicy`, `AttachRolePolicy` and `AddRoleToInstanceProfile`
+//! wrote.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -116,8 +126,13 @@ fn emulator() -> MultiServiceRouter {
         ),
     );
     router.register_service(service_com_amazonaws_ec2_amazonec2::EmulatedService::new(
-        engine,
+        Arc::clone(&engine),
     ));
+    // AWS IAM holds the role a host runs as, which is what decides whether its agent may
+    // register the host at all.
+    router.register_service(
+        service_com_amazonaws_iam_awsidentitymanagementv20100508::EmulatedService::new(engine),
+    );
     router
 }
 
@@ -162,8 +177,52 @@ async fn ecs(router: &MultiServiceRouter, case: &str, operation: &str, body: Val
     parsed
 }
 
-/// The Amazon EC2 API version an `ec2Query` body carries.
+/// The Amazon EC2 API version an `ec2Query` body carries, and the one AWS IAM's own query
+/// protocol carries.
 const EC2_API_VERSION: &str = "2016-11-15";
+const IAM_API_VERSION: &str = "2010-05-08";
+
+/// One form-encoded query call that has to succeed, answered with its XML body: the one calling
+/// convention Amazon EC2 and AWS IAM are both reached through here.
+async fn query(
+    router: &MultiServiceRouter,
+    case: &str,
+    signing_name: &str,
+    version: &str,
+    action: &str,
+    params: &[(&str, &str)],
+) -> String {
+    let mut body = format!("Action={action}&Version={version}");
+    for (name, value) in params {
+        body.push('&');
+        body.push_str(name);
+        body.push('=');
+        body.push_str(&form_encode(value));
+    }
+    // AWS IAM is a global service, so its host carries no Region.
+    let host = if signing_name == "iam" {
+        "iam.amazonaws.com".to_string()
+    } else {
+        format!("{signing_name}.{REGION}.amazonaws.com")
+    };
+    let request = http::Request::builder()
+        .method("POST")
+        .uri(format!("https://{host}/"))
+        .header("host", host)
+        .header("content-type", "application/x-www-form-urlencoded")
+        .header("authorization", authorization(signing_name))
+        .body(Bytes::from(body))
+        .expect("a well-formed query request");
+    let response = router.dispatch(request).await;
+    let status = response.status().as_u16();
+    let payload = String::from_utf8_lossy(response.body()).to_string();
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected {signing_name} {action} to answer 200, got {status} with \
+         {payload}"
+    );
+    payload
+}
 
 /// One `ec2Query` Amazon EC2 call that has to succeed, answered with its XML body.
 async fn ec2(
@@ -172,29 +231,17 @@ async fn ec2(
     action: &str,
     params: &[(&str, &str)],
 ) -> String {
-    let mut body = format!("Action={action}&Version={EC2_API_VERSION}");
-    for (name, value) in params {
-        body.push('&');
-        body.push_str(name);
-        body.push('=');
-        body.push_str(&form_encode(value));
-    }
-    let request = http::Request::builder()
-        .method("POST")
-        .uri(format!("https://ec2.{REGION}.amazonaws.com/"))
-        .header("host", format!("ec2.{REGION}.amazonaws.com"))
-        .header("content-type", "application/x-www-form-urlencoded")
-        .header("authorization", authorization("ec2"))
-        .body(Bytes::from(body))
-        .expect("a well-formed ec2Query request");
-    let response = router.dispatch(request).await;
-    let status = response.status().as_u16();
-    let payload = String::from_utf8_lossy(response.body()).to_string();
-    assert_eq!(
-        status, 200,
-        "case {case:?}: expected ec2 {action} to answer 200, got {status} with {payload}"
-    );
-    payload
+    query(router, case, "ec2", EC2_API_VERSION, action, params).await
+}
+
+/// One AWS IAM call that has to succeed, answered with its XML body.
+async fn iam(
+    router: &MultiServiceRouter,
+    case: &str,
+    action: &str,
+    params: &[(&str, &str)],
+) -> String {
+    query(router, case, "iam", IAM_API_VERSION, action, params).await
 }
 
 /// Create one VPC through Amazon EC2's own API and answer its id.
@@ -237,27 +284,28 @@ async fn subnet(
 /// variable, appended to its configuration file by the launch's user data. The text is the one
 /// the instance reads — a launch that carries it base64, as a client's does, is covered by the
 /// Amazon ECS crate's own suite.
+/// `profile_arn` is the instance profile the machine runs as, as a launch carries it, and `None`
+/// for a host launched with none at all.
 async fn launch(
     router: &MultiServiceRouter,
     case: &str,
     subnet_id: &str,
     cluster: &str,
+    profile_arn: Option<&str>,
 ) -> String {
     let user_data = format!("#!/bin/bash\necho ECS_CLUSTER={cluster} >> /etc/ecs/ecs.config\n");
-    let launched = ec2(
-        router,
-        case,
-        "RunInstances",
-        &[
-            ("ImageId", IMAGE_ID),
-            ("InstanceType", INSTANCE_TYPE),
-            ("SubnetId", subnet_id),
-            ("MinCount", "1"),
-            ("MaxCount", "1"),
-            ("UserData", user_data.as_str()),
-        ],
-    )
-    .await;
+    let mut params: Vec<(&str, &str)> = vec![
+        ("ImageId", IMAGE_ID),
+        ("InstanceType", INSTANCE_TYPE),
+        ("SubnetId", subnet_id),
+        ("MinCount", "1"),
+        ("MaxCount", "1"),
+        ("UserData", user_data.as_str()),
+    ];
+    if let Some(profile_arn) = profile_arn {
+        params.push(("IamInstanceProfile.Arn", profile_arn));
+    }
+    let launched = ec2(router, case, "RunInstances", &params).await;
     element(&launched, "instanceId")
 }
 
@@ -338,7 +386,7 @@ async fn every_instance_launched_into_a_cluster_becomes_one_of_its_container_ins
                     placed
                 }
             };
-            launched.push(launch(&router, case, &placed, row.cluster).await);
+            launched.push(launch(&router, case, &placed, row.cluster, None).await);
         }
 
         // The registration is owed by the CLOCK — the agent registers on its own, with no
@@ -425,6 +473,271 @@ async fn every_instance_launched_into_a_cluster_becomes_one_of_its_container_ins
             "case {case:?}: expected the cluster to count {} registered instance(s), got \
              {counted}",
             row.registered
+        );
+    }
+}
+
+/// The trust policy every instance role below carries: Amazon EC2 is what assumes it, which is
+/// what makes the role one a host can run as.
+const EC2_TRUST: &str = r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow",
+ "Principal":{"Service":"ec2.amazonaws.com"},"Action":"sts:AssumeRole"}]}"#;
+
+/// The actions the container agent makes on the host's behalf, as AWS publishes them for a
+/// container instance role (the managed policy [`AGENT_MANAGED_POLICY`]) — with the registration
+/// among them, and without it.
+const AGENT_ACTIONS_WITH_REGISTRATION: &str = r#"{"Version":"2012-10-17","Statement":[
+ {"Effect":"Allow","Action":["ecs:RegisterContainerInstance","ecs:DeregisterContainerInstance",
+ "ecs:DiscoverPollEndpoint","ecs:Poll","ecs:StartTelemetrySession","ecs:Submit*",
+ "ecs:UpdateContainerInstancesState"],"Resource":"*"}]}"#;
+const AGENT_ACTIONS_WITHOUT_REGISTRATION: &str = r#"{"Version":"2012-10-17","Statement":[
+ {"Effect":"Allow","Action":["ecs:DeregisterContainerInstance","ecs:DiscoverPollEndpoint",
+ "ecs:Poll","ecs:StartTelemetrySession","ecs:Submit*","ecs:UpdateContainerInstancesState"],
+ "Resource":"*"}]}"#;
+
+/// The same grant SCOPED to one cluster: `{cluster}` stands for the ARN of the cluster the hosts
+/// register into and `{other}` for another cluster's, each filled in by the test.
+const REGISTRATION_ON_THIS_CLUSTER: &str = r#"{"Version":"2012-10-17","Statement":[
+ {"Effect":"Allow","Action":"ecs:RegisterContainerInstance","Resource":"{cluster}"}]}"#;
+const REGISTRATION_ON_ANOTHER_CLUSTER: &str = r#"{"Version":"2012-10-17","Statement":[
+ {"Effect":"Allow","Action":"ecs:RegisterContainerInstance","Resource":"{other}"}]}"#;
+
+/// A document that grants everything and then DENIES the registration: an explicit deny is final,
+/// whatever else the role carries.
+const EVERYTHING_BUT_THE_REGISTRATION: &str = r#"{"Version":"2012-10-17","Statement":[
+ {"Effect":"Allow","Action":"*","Resource":"*"},
+ {"Effect":"Deny","Action":"ecs:RegisterContainerInstance","Resource":"*"}]}"#;
+
+/// The managed policy AWS publishes for a container instance role, which a documented
+/// ECS-on-EC2 setup attaches rather than writing a document of its own.
+const AGENT_MANAGED_POLICY: &str =
+    "arn:aws:iam::aws:policy/service-role/AmazonEC2ContainerServiceforEC2Role";
+
+/// A cluster name no `CreateCluster` of this suite creates, named only by the policy of the row
+/// whose grant is scoped elsewhere.
+const ELSEWHERE_CLUSTER: &str = "fleetelsewhere";
+
+/// One row of the authorization table: what the host's instance-profile role carries, and
+/// whether the host joins the cluster.
+struct RoleRow {
+    case: &'static str,
+    /// The inline identity policy put on the role, or `None` for a row that puts none.
+    inline: Option<&'static str>,
+    /// The managed policy attached to the role, or `None` for a row that attaches none.
+    attached: Option<&'static str>,
+    /// Whether the host's launch carries an instance profile at all.
+    runs_as_a_profile: bool,
+    joins: bool,
+}
+
+const ROLE_ROWS: &[RoleRow] = &[
+    RoleRow {
+        case: "a role granting the agent's actions, the registration among them",
+        inline: Some(AGENT_ACTIONS_WITH_REGISTRATION),
+        attached: None,
+        runs_as_a_profile: true,
+        joins: true,
+    },
+    RoleRow {
+        case: "a role granting only the agent's other actions",
+        inline: Some(AGENT_ACTIONS_WITHOUT_REGISTRATION),
+        attached: None,
+        runs_as_a_profile: true,
+        joins: false,
+    },
+    RoleRow {
+        case: "a role whose registration grant names this cluster",
+        inline: Some(REGISTRATION_ON_THIS_CLUSTER),
+        attached: None,
+        runs_as_a_profile: true,
+        joins: true,
+    },
+    RoleRow {
+        case: "a role whose registration grant names another cluster",
+        inline: Some(REGISTRATION_ON_ANOTHER_CLUSTER),
+        attached: None,
+        runs_as_a_profile: true,
+        joins: false,
+    },
+    RoleRow {
+        case: "a role granting everything and denying the registration",
+        inline: Some(EVERYTHING_BUT_THE_REGISTRATION),
+        attached: None,
+        runs_as_a_profile: true,
+        joins: false,
+    },
+    RoleRow {
+        case: "a role carrying no identity policy at all",
+        inline: None,
+        attached: None,
+        runs_as_a_profile: true,
+        joins: false,
+    },
+    RoleRow {
+        case: "a role carrying the managed policy AWS publishes for a container instance role",
+        inline: None,
+        attached: Some(AGENT_MANAGED_POLICY),
+        runs_as_a_profile: true,
+        joins: true,
+    },
+    RoleRow {
+        case: "a host running as no instance profile at all",
+        inline: None,
+        attached: None,
+        runs_as_a_profile: false,
+        joins: true,
+    },
+];
+
+/// Build the instance profile the row's host runs as — `CreateRole` with the trust policy,
+/// the identity policy the row carries, `CreateInstanceProfile` and `AddRoleToInstanceProfile`,
+/// each through AWS IAM's own API — and answer the profile's ARN.
+///
+/// Each row gets a role and a profile of its own, so one row's grant cannot decide another's
+/// host.
+async fn instance_profile_for(
+    router: &MultiServiceRouter,
+    case: &str,
+    index: usize,
+    inline: Option<String>,
+    attached: Option<&str>,
+) -> String {
+    let role = format!("fleetAuthRole{index}");
+    let profile = format!("fleetAuthProfile{index}");
+    iam(
+        router,
+        case,
+        "CreateRole",
+        &[
+            ("RoleName", role.as_str()),
+            ("AssumeRolePolicyDocument", EC2_TRUST),
+        ],
+    )
+    .await;
+    if let Some(document) = inline.as_deref() {
+        iam(
+            router,
+            case,
+            "PutRolePolicy",
+            &[
+                ("RoleName", role.as_str()),
+                ("PolicyName", "agent"),
+                ("PolicyDocument", document),
+            ],
+        )
+        .await;
+    }
+    if let Some(policy_arn) = attached {
+        iam(
+            router,
+            case,
+            "AttachRolePolicy",
+            &[("RoleName", role.as_str()), ("PolicyArn", policy_arn)],
+        )
+        .await;
+    }
+    let created = iam(
+        router,
+        case,
+        "CreateInstanceProfile",
+        &[("InstanceProfileName", profile.as_str())],
+    )
+    .await;
+    iam(
+        router,
+        case,
+        "AddRoleToInstanceProfile",
+        &[
+            ("InstanceProfileName", profile.as_str()),
+            ("RoleName", role.as_str()),
+        ],
+    )
+    .await;
+    element(&created, "Arn")
+}
+
+/// The Amazon EC2 instance ids of the cluster's container instances, as Amazon ECS reports the
+/// cluster's membership.
+async fn joined_hosts(router: &MultiServiceRouter, case: &str) -> BTreeSet<String> {
+    capacity_of(router, case, CLUSTER)
+        .await
+        .iter()
+        .filter_map(|instance| instance["ec2InstanceId"].as_str().map(str::to_string))
+        .collect()
+}
+
+#[tokio::test]
+async fn only_a_host_whose_role_allows_the_registration_joins_the_cluster() {
+    let case = "hosts of one cluster, each running as its own role";
+    let router = emulator();
+    ecs(&router, case, "CreateCluster", json!({ "clusterName": CLUSTER })).await;
+    let network = vpc(&router, case, "10.81.0.0/16").await;
+    let placed = subnet(&router, case, &network, "10.81.0.0/24", 'a').await;
+    // The resource a registration is judged against is the ARN of the cluster the agent
+    // registers into, in the account every ARN of this emulator carries.
+    let account = ::engine::emulator_account_id();
+    let cluster_arn = format!("arn:aws:ecs:{REGION}:{account}:cluster/{CLUSTER}");
+    let elsewhere_arn = format!("arn:aws:ecs:{REGION}:{account}:cluster/{ELSEWHERE_CLUSTER}");
+
+    // Every role and its profile exist BEFORE the host that runs as it is launched, so what
+    // decides each registration is the document in force when the agent reports in.
+    let mut hosts: Vec<(&RoleRow, String)> = Vec::new();
+    for (index, row) in ROLE_ROWS.iter().enumerate() {
+        let profile = if row.runs_as_a_profile {
+            let document = row.inline.map(|document| {
+                document
+                    .replace("{cluster}", &cluster_arn)
+                    .replace("{other}", &elsewhere_arn)
+            });
+            Some(instance_profile_for(&router, row.case, index, document, row.attached).await)
+        } else {
+            None
+        };
+        let host = launch(&router, row.case, &placed, CLUSTER, profile.as_deref()).await;
+        hosts.push((row, host));
+    }
+    let expected: BTreeSet<String> = hosts
+        .iter()
+        .filter(|(row, _)| row.joins)
+        .map(|(_, host)| host.clone())
+        .collect();
+
+    // The registration is owed by the CLOCK, so the test waits for the CONDITION — the
+    // membership the allowed hosts earn — which is what a client polling the listing does.
+    let deadline = Instant::now() + DEADLINE;
+    let mut joined = joined_hosts(&router, case).await;
+    while joined != expected && Instant::now() < deadline {
+        ::tokio::time::sleep(LOOK_AGAIN_AFTER).await;
+        joined = joined_hosts(&router, case).await;
+    }
+    assert_eq!(
+        joined, expected,
+        "case {case:?}: expected the cluster's members to be the hosts whose role allows the \
+         registration {expected:?}, got {joined:?}"
+    );
+    // And the hosts their role withholds it from never join: the membership is read again over
+    // a window far longer than the span a registration this emulator does owe falls due in, so
+    // what the row asserts HELD rather than was read too early.
+    for _ in 0..QUIET_LOOKS {
+        ::tokio::time::sleep(LOOK_AGAIN_AFTER).await;
+        let again = joined_hosts(&router, case).await;
+        assert_eq!(
+            again, expected,
+            "case {case:?}: expected the cluster's membership to stay {expected:?}, got {again:?}"
+        );
+    }
+    // Each row's own verdict, named, so a failure says which document was read how.
+    for (row, host) in &hosts {
+        let member = joined.contains(host);
+        assert_eq!(
+            member,
+            row.joins,
+            "case {:?}: expected the host {host} {} the cluster, got the members {joined:?}",
+            row.case,
+            if row.joins {
+                "to join"
+            } else {
+                "never to join"
+            }
         );
     }
 }

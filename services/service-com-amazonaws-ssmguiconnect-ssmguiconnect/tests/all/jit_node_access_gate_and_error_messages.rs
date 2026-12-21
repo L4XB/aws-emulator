@@ -32,6 +32,7 @@
 
 use std::sync::Arc;
 
+use service_com_amazonaws_ssmguiconnect_ssmguiconnect::state::just_in_time_node_access::ENROLLMENT_STORE_UNAVAILABLE;
 use service_com_amazonaws_ssmguiconnect_ssmguiconnect::state::{
     resource_not_found_message, CONNECTION_RECORDING_PREFERENCES,
     JUST_IN_TIME_NODE_ACCESS_DISABLED,
@@ -837,30 +838,46 @@ fn store_less_router() -> MultiServiceRouter {
     router
 }
 
+/// What a row of the staged-decision table is decided from, which is what decides whether
+/// a store nothing could read can change its answer.
+#[derive(Debug, Clone, Copy)]
+enum Staged<'a> {
+    /// Decided from the REQUEST alone: refused with this status and code whether or not any
+    /// store resolves, and with the very same sentence either way.
+    RefusedFromTheRequest(u16, &'a str),
+    /// Decided from persisted STATE: with no store to read it, the modelled server error
+    /// (500) is all the service can answer; with the stores in place, the state's own answer
+    /// is this status and code (an empty code for a success, which carries none).
+    AnsweredFromState(u16, &'a str),
+}
+
 /// One row of the staged-decision table: the case, the operation asked for, the request
-/// body, and the status and error code an earlier stage owes that call when one does.
-type StagedRow<'a> = (&'a str, &'a str, serde_json::Value, Option<(u16, &'a str)>);
+/// body, and what the call is decided from.
+type StagedRow<'a> = (&'a str, &'a str, serde_json::Value, Staged<'a>);
 
 /// RULE: a call is decided in STAGES — the request's own shape first, then the caller's
 /// identity-based policies, then the account-level precondition the feature is gated on,
-/// and only then this service's own stored record — so a refusal an earlier stage owes is
-/// what the caller gets, ahead of every condition of that store, this emulator's own
-/// inability to reach the store included. Only a call no earlier stage refuses can be
-/// answered from the store at all.
+/// and only then this service's own stored record — and a stage that reads PERSISTED state
+/// answers either what that state says or, when its store cannot be reached at all, the
+/// modelled server error (500): never a refusal asserting a fact about the caller or the
+/// account that nothing established. A refusal the REQUEST itself owes is therefore the
+/// same whatever any store holds, and a 500 reaches only a call no stage refused from the
+/// request.
 ///
-/// Each row is served TWICE: over a service whose store does not resolve
-/// ([`store_less_router`]) and over one carrying the ordinary shared engine. A row an
-/// earlier stage refuses must get the very same status, code and sentence from both — the
-/// store cannot change it; a row every stage passes is the only kind the store-less
-/// service answers 500 to, and the ordinary one answers from its record instead.
+/// Each row is served TWICE: over a service for which no store resolves
+/// ([`store_less_router`]) and over one carrying the ordinary shared engine. A row the
+/// request itself refuses must get the very same status, code and sentence from both — no
+/// store can change it; a row decided from state gets 500 from the store-less service and
+/// the state's own answer from the ordinary one.
 ///
 /// The rows differ along what the rule generalises over: the OPERATION asked for (the
-/// write, the read and the delete), the STAGE that owes the refusal (the framework's own
-/// boundary walk, this handler's re-check of a constraint the boundary cannot compile, and
-/// the account-level gate) and, for the shape stage, the form of the offending value.
+/// write, the read and the delete), the STAGE that decides it (the framework's own boundary
+/// walk, this handler's re-check of a constraint the boundary cannot compile, the
+/// account-level gate reading ANOTHER service's store, and this service's own store) and,
+/// for the shape stage, the form of the offending value.
 #[tokio::test]
 async fn an_unreachable_store_is_reported_only_to_a_call_no_earlier_stage_refuses() {
-    // (case, operation, request body, what an earlier stage owes it: status and code)
+    // (case, operation, request body, what the call is decided from)
     let rows: [StagedRow<'_>; 7] = [
         (
             "a bucket name carrying a label outside the pattern's character set",
@@ -870,7 +887,7 @@ async fn an_unreachable_store_is_reported_only_to_a_call_no_earlier_stage_refuse
                     preferences("123456789012", "Rdp-Recordings", KEY_ARN),
                 "ClientToken": "stageless-1",
             }),
-            Some((400, "ValidationException")),
+            Staged::RefusedFromTheRequest(400, "ValidationException"),
         ),
         (
             "an IPv4-shaped bucket name, which the pattern's negative lookahead refuses",
@@ -880,7 +897,7 @@ async fn an_unreachable_store_is_reported_only_to_a_call_no_earlier_stage_refuse
                     preferences("123456789012", "192.168.0.1", KEY_ARN),
                 "ClientToken": "stageless-2",
             }),
-            Some((400, "ValidationException")),
+            Staged::RefusedFromTheRequest(400, "ValidationException"),
         ),
         (
             "a bucket name one character under the length the pattern admits",
@@ -889,47 +906,55 @@ async fn an_unreachable_store_is_reported_only_to_a_call_no_earlier_stage_refuse
                 "ConnectionRecordingPreferences": preferences("123456789012", "ab", KEY_ARN),
                 "ClientToken": "stageless-3",
             }),
-            Some((400, "ValidationException")),
+            Staged::RefusedFromTheRequest(400, "ValidationException"),
         ),
         (
             "a required member absent, which the boundary walk refuses before any handler",
             UPDATE,
             serde_json::json!({ "ClientToken": "stageless-4" }),
-            Some((400, "ValidationException")),
+            Staged::RefusedFromTheRequest(400, "ValidationException"),
         ),
         (
-            "a well-formed write on an account the enrollment gate refuses",
+            // The enrollment is ANOTHER service's persisted state, so with no store to read
+            // it the gate answers nothing and the call gets the modelled server error; with
+            // the store in place it answers for a fresh account, which is not enrolled.
+            "a well-formed write, decided by the enrollment the account itself holds",
             UPDATE,
             serde_json::json!({
                 "ConnectionRecordingPreferences":
                     preferences("123456789012", "rdp-recordings", KEY_ARN),
                 "ClientToken": "stageless-5",
             }),
-            Some((403, "AccessDeniedException")),
+            Staged::AnsweredFromState(403, "AccessDeniedException"),
         ),
-        ("the read, which no earlier stage refuses", GET, serde_json::json!({}), None),
         (
-            "the delete, which no earlier stage refuses",
+            "the read, decided by this service's own record",
+            GET,
+            serde_json::json!({}),
+            Staged::AnsweredFromState(404, "ResourceNotFoundException"),
+        ),
+        (
+            "the delete, decided by this service's own record",
             DELETE,
             serde_json::json!({ "ClientToken": "stageless-6" }),
-            None,
+            Staged::AnsweredFromState(200, ""),
         ),
     ];
 
-    for (case, operation, body, owed) in rows {
+    for (case, operation, body, staged) in rows {
         let store_less = store_less_router();
         // The ordinary service, over its own fresh engine: the account starts as AWS
-        // leaves one, so the enrollment gate is the same for both services.
+        // leaves one, so the enrollment gate can read that it is not enrolled.
         let ordinary = router();
         let (store_less_status, store_less_body) =
             call(&store_less, operation, body.clone()).await;
         let (ordinary_status, ordinary_body) = call(&ordinary, operation, body).await;
-        match owed {
-            Some((status, code)) => {
+        match staged {
+            Staged::RefusedFromTheRequest(status, code) => {
                 assert_eq!(
                     (store_less_status, error_code(&store_less_body).as_str()),
                     (status, code),
-                    "case {case:?}: expected the earlier stage's {status} {code} even with no \
+                    "case {case:?}: expected the request's own {status} {code} even with no \
                      store to reach, got {store_less_status} with {store_less_body:?}"
                 );
                 assert_eq!(
@@ -947,32 +972,153 @@ async fn an_unreachable_store_is_reported_only_to_a_call_no_earlier_stage_refuse
                      got {store_less_body:?} against {ordinary_body:?}"
                 );
             }
-            None => {
+            Staged::AnsweredFromState(status, code) => {
                 assert_eq!(
                     (store_less_status, error_code(&store_less_body).as_str()),
                     (500, "InternalServerException"),
-                    "case {case:?}: expected the store branch to answer a call nothing earlier \
-                     refused, got {store_less_status} with {store_less_body:?}"
+                    "case {case:?}: expected a call decided from state to answer the modelled \
+                     server error with no store to read it from, got {store_less_status} with \
+                     {store_less_body:?}"
                 );
-                // The ordinary service answers the very same call from its own store:
-                // nothing is configured there, so the read reports the absent singleton
-                // and the `@idempotent` delete succeeds.
-                let expected = if operation == GET { 404 } else { 200 };
+                // The ordinary service answers the very same call from the stores: nothing
+                // is configured there and the account is not enrolled, so the write is
+                // denied, the read reports the absent singleton and the `@idempotent` delete
+                // succeeds.
                 assert_eq!(
-                    ordinary_status, expected,
-                    "case {case:?}: expected the ordinary service to answer {expected} from its \
-                     own store, got {ordinary_status} with {ordinary_body:?}"
+                    ordinary_status, status,
+                    "case {case:?}: expected the ordinary service to answer {status} from the \
+                     state it can read, got {ordinary_status} with {ordinary_body:?}"
                 );
-                if operation == GET {
+                if !code.is_empty() {
                     assert_eq!(
                         error_code(&ordinary_body),
-                        "ResourceNotFoundException",
-                        "case {case:?}: expected the absent singleton's own error, got \
+                        code,
+                        "case {case:?}: expected {code} from the state it can read, got \
                          {ordinary_body:?}"
                     );
                 }
             }
         }
+    }
+}
+
+/// RULE: a gate answered from state another component persists has THREE answers, not two
+/// — the state says the precondition holds, the state says it does not, and this emulator
+/// could not read that state at all — and the third is answered with the modelled server
+/// error (500) naming the store it could not read, never with the refusal the state would
+/// have carried had it said no, which would state as fact about the account something
+/// nothing established.
+///
+/// Every row is served against all three: an engine on which no store resolves
+/// ([`store_less_router`]), the ordinary engine with the account not enrolled, and the
+/// ordinary engine with the account enrolled in the Region the call is signed for. The rows
+/// differ along everything the gate does NOT look at — the bucket, its owner, the key,
+/// whether a `ClientToken` is sent — and along the Region the call is signed for, which it
+/// DOES: the enrollment is a per-Region document, so each Region's own enrollment answers
+/// its own calls.
+#[tokio::test]
+async fn an_unreadable_enrollment_is_the_modelled_server_error_and_not_a_denial() {
+    // (case, the Region the call is signed for, request body)
+    let rows: [(&str, &str, serde_json::Value); 4] = [
+        (
+            "a well-formed write",
+            REGION,
+            serde_json::json!({
+                "ConnectionRecordingPreferences":
+                    preferences("123456789012", "rdp-recordings", KEY_ARN),
+                "ClientToken": "unreadable-1",
+            }),
+        ),
+        (
+            "no ClientToken at all, so the service provides one",
+            REGION,
+            serde_json::json!({
+                "ConnectionRecordingPreferences":
+                    preferences("123456789012", "rdp-recordings", KEY_ARN),
+            }),
+        ),
+        (
+            "another Region, another bucket owner and a dotted bucket name",
+            "eu-west-3",
+            serde_json::json!({
+                "ConnectionRecordingPreferences":
+                    preferences("210987654321", "other.recordings", KEY_ARN),
+                "ClientToken": "unreadable-2",
+            }),
+        ),
+        (
+            "a third Region and the shortest KMSKeyArn the bound admits",
+            "ap-south-1",
+            serde_json::json!({
+                "ConnectionRecordingPreferences": preferences("123456789012", "rdp-recordings", "k"),
+                "ClientToken": "unreadable-3",
+            }),
+        ),
+    ];
+
+    for (case, region, body) in rows {
+        // 1. The enrollment cannot be read at all: the modelled server error, naming the
+        //    store that could not be read.
+        let store_less = store_less_router();
+        let (status, got) = call_in(&store_less, region, UPDATE, body.clone()).await;
+        assert_eq!(
+            (status, error_code(&got).as_str()),
+            (500, "InternalServerException"),
+            "case {case:?}: expected the modelled server error for an enrollment nothing could \
+             read, got {status} with {got:?}"
+        );
+        assert_eq!(
+            error_message(&got),
+            ENROLLMENT_STORE_UNAVAILABLE,
+            "case {case:?}: expected the sentence to name the store that could not be read, got \
+             {got:?}"
+        );
+        assert_ne!(
+            error_message(&got),
+            JUST_IN_TIME_NODE_ACCESS_DISABLED,
+            "case {case:?}: an unreadable enrollment must not be reported as the gate's denial"
+        );
+        // The two stores a call reads are different stores, so their failures are told
+        // apart: the read, which the gate never reaches, reports the OTHER one.
+        let (read_status, read_got) = call_in(&store_less, region, GET, serde_json::json!({})).await;
+        assert_eq!(
+            (read_status, error_code(&read_got).as_str()),
+            (500, "InternalServerException"),
+            "case {case:?}: expected the read to reach this service's own store branch, got \
+             {read_status} with {read_got:?}"
+        );
+        assert_ne!(
+            error_message(&read_got),
+            ENROLLMENT_STORE_UNAVAILABLE,
+            "case {case:?}: the two unreachable stores must be told apart by their sentences, got \
+             {read_got:?}"
+        );
+
+        // 2. The enrollment reads as absent: the gate's own denial.
+        let unenrolled = router();
+        let (status, got) = call_in(&unenrolled, region, UPDATE, body.clone()).await;
+        assert_eq!(
+            (status, error_code(&got).as_str()),
+            (403, "AccessDeniedException"),
+            "case {case:?}: expected the gate's denial for an account holding no enrollment, got \
+             {status} with {got:?}"
+        );
+        assert_eq!(
+            error_message(&got),
+            JUST_IN_TIME_NODE_ACCESS_DISABLED,
+            "case {case:?}: expected the gate's own sentence, got {got:?}"
+        );
+
+        // 3. The enrollment reads as present in the Region the call is signed for: the call
+        //    is served.
+        let enrolled = router();
+        crate::identity_authorization::enroll(&enrolled, region, true).await;
+        let (status, got) = call_in(&enrolled, region, UPDATE, body.clone()).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected the write to be served for an enrolled account, got {status} \
+             with {got:?}"
+        );
     }
 }
 

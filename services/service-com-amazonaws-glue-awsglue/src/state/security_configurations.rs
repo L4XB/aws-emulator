@@ -50,6 +50,98 @@ impl SecurityConfigurationEntry {
     }
 }
 
+/// Why the service refuses a `DataQualitySecurityConfiguration` this request names, as the
+/// `Message` of the refusal, or `None` when the name is one a data quality asset may be
+/// written under.
+///
+/// The member names "the security configuration created with the data quality encryption
+/// option" (`CreateDataQualityRulesetRequest$DataQualitySecurityConfiguration`,
+/// `StartDataQualityRuleRecommendationRunRequest$DataQualitySecurityConfiguration`), and the
+/// record itself says whether that option is on: `DataQualityEncryption` carries the mode the
+/// account's Data Quality assets — "data quality rulesets, results, statistics, anomaly
+/// detection models and observations" — are encrypted under, whose values are a
+/// customer-managed KMS key or [`DATA_QUALITY_ENCRYPTION_DISABLED`]. So a configuration this
+/// account HOLDS whose Data Quality encryption is not on encrypts no such asset, and a write
+/// naming it is refused rather than answering a caller with an asset it believes encrypted.
+///
+/// A name this account holds NO configuration under is not judged here: the refusal is about
+/// what a held record says, and whether a name resolves at all is answered by the operations
+/// whose own documentation resolves it
+/// (`PublishDataQualityResultV2$DataQualitySecurityConfiguration`).
+pub fn data_quality_encryption_defect(
+    configurations: &BTreeMap<String, SecurityConfigurationEntry>,
+    named: Option<&str>,
+) -> Option<String> {
+    let name = named?;
+    let stored = configurations.get(name)?;
+    let mode = stored
+        .encryption_configuration
+        .data_quality_encryption
+        .as_ref()
+        .and_then(|encryption| encryption.data_quality_encryption_mode.as_deref());
+    match mode {
+        Some(mode) if mode != DATA_QUALITY_ENCRYPTION_DISABLED => None,
+        _ => Some(messages::data_quality_encryption_not_enabled(name)),
+    }
+}
+
+/// Why the service refuses the `TaskRunSecurityConfigurationName` a machine learning
+/// transform's encryption settings name, as the `Message` of the refusal, or `None` when the
+/// name is one a transform's task runs may be encrypted under.
+///
+/// A transform's task runs read and write the user data the transform learns from, and
+/// "imported labels and trained transforms can now be encrypted using a customer provided KMS
+/// key" (`TransformEncryption`) — so a security configuration named for those task runs has to
+/// carry the KEY they would be encrypted with. A configuration this account HOLDS that names
+/// no KMS key in any of its encryption settings encrypts nothing of them, and a write naming it
+/// is refused rather than answering a caller with a transform it believes encrypted.
+///
+/// A name this account holds NO configuration under is not judged here, for the reason
+/// [`data_quality_encryption_defect`] gives of its own member.
+pub fn task_run_security_configuration_defect(
+    configurations: &BTreeMap<String, SecurityConfigurationEntry>,
+    encryption: Option<&TransformEncryption>,
+) -> Option<String> {
+    let name = encryption?.task_run_security_configuration_name.as_deref()?;
+    let stored = configurations.get(name)?;
+    (!names_a_kms_key(&stored.encryption_configuration))
+        .then(|| messages::task_run_security_configuration_without_a_key(name))
+}
+
+/// Whether an encryption configuration names a KMS key to encrypt with in ANY of its settings.
+///
+/// The set of settings is the modelled `EncryptionConfiguration` member list in full
+/// (`smithy_query shape=EncryptionConfiguration`), each of which carries the key its own assets
+/// are encrypted with, so a key stated for any of them is a key the configuration holds. A
+/// `KmsKeyArn` is "^$|arn:aws[a-z0-9-]*:kms:", so the EMPTY value that pattern also admits
+/// names no key.
+fn names_a_kms_key(configuration: &EncryptionConfiguration) -> bool {
+    let stated = |key: Option<&String>| key.is_some_and(|key| !key.is_empty());
+    configuration
+        .s3_encryption
+        .iter()
+        .flatten()
+        .any(|encryption| stated(encryption.kms_key_arn.as_ref()))
+        || configuration
+            .cloud_watch_encryption
+            .as_ref()
+            .is_some_and(|encryption| stated(encryption.kms_key_arn.as_ref()))
+        || configuration
+            .job_bookmarks_encryption
+            .as_ref()
+            .is_some_and(|encryption| stated(encryption.kms_key_arn.as_ref()))
+        || configuration
+            .data_quality_encryption
+            .as_ref()
+            .is_some_and(|encryption| stated(encryption.kms_key_arn.as_ref()))
+}
+
+/// The `DataQualityEncryptionMode` that leaves Glue Data Quality assets unencrypted: of the
+/// modelled values (`SSE-KMS | DISABLED`, `smithy_query shape=DataQualityEncryptionMode`), the
+/// one that names no key, which is also where a configuration stating no Data Quality
+/// encryption at all stands.
+pub const DATA_QUALITY_ENCRYPTION_DISABLED: &str = "DISABLED";
+
 /// One usage profile: the job and session parameter set `CreateUsageProfile` registered
 /// under a name, plus the two instants the SERVER stamps on it.
 ///

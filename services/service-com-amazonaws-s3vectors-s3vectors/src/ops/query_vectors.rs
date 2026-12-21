@@ -275,6 +275,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
         let index = store.index(&bucket_name, &index_name).map_err(refusal)?;
+        // "The mode to use to process the query... You can't specify CLASSIC for an
+        // ENHANCED index": whether the index can process the query the way the caller
+        // asked is settled against the index's own mode before anything is validated or
+        // scanned, so the refusal replaces the result rather than ranking one
+        // (`crate::state::index_mode::query_mode_refusal`).
+        if let Some(refused) = crate::state::index_mode::query_mode_refusal(
+            input.query_mode.as_deref(),
+            &index.index_mode,
+        ) {
+            return Err(refusal(refused));
+        }
         // The vector a query is run with is held to the same rules as a stored one, but
         // the READ path reports breaking them differently: one opaque sentence about the
         // query vector, whichever rule it broke, with the defect itself in the
@@ -329,10 +340,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // it is live, the distance to the query vector, and the searchable text of each
         // metadata key the query named — one corpus per key, in candidate order.
         //
-        // The search is exact over the vectors the index holds, so `queryMode` —
-        // whether metadata filters are applied before or during an APPROXIMATE
-        // search — cannot change which vectors are nearest: filtering first and
-        // ranking the survivors gives the same answer either way.
+        // The search is exact over the vectors the index holds, so the `queryMode` the
+        // query was admitted under — whether metadata filters are applied before or
+        // during an APPROXIMATE search — cannot change which vectors are nearest:
+        // filtering first and ranking the survivors gives the same answer either way.
+        // Whether the mode is admissible at all is settled above.
         //
         // `topK` bounds the CANDIDATES the graph is asked for, not the vectors that come
         // back: a vector a delete removed keeps its candidate slot until its tombstone is

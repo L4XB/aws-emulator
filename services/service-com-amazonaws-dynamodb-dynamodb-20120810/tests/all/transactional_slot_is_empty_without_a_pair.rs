@@ -6,11 +6,11 @@
 //! RULE under test: an `ItemResponse` carries one optional `Item` member and nothing else
 //! (`smithy_query(query="shape", shape="ItemResponse")`), holding the pairs that slot's read
 //! projected to, and which reads leave it out is each OPERATION's own rule. A `TransactGetItems`
-//! get leaves it out wherever its read came to NO name-value pair — a key that holds no item and an
-//! item that WAS retrieved whose projection named nothing of it alike ("If a
-//! requested item could not be retrieved, the corresponding ItemResponse object is Null, or if the
+//! get CARRIES it whatever its read came to, holding the map with nothing in it wherever that read
+//! came to NO name-value pair — a key that holds no item and an
+//! item that WAS retrieved whose projection named nothing of it alike ("if the
 //! requested item has no projected attributes, the corresponding ItemResponse object is an empty
-//! Map", `TransactGetItems$Responses`: two clauses, one wire shape). A statement of a PartiQL read
+//! Map", `TransactGetItems$Responses`). A statement of a PartiQL read
 //! transaction leaves it out only where its key matched NO row, and reports the map with nothing in
 //! it for a row it matched and selected nothing of — so for that reader the two reasons are two
 //! different wire values.
@@ -73,11 +73,11 @@ struct Row {
 }
 
 impl Row {
-    /// The whole `ItemResponse` this row's read earns from `TransactGetItems`: no member at all,
-    /// because the read came to no name-value pair — whether the key retrieved no item or the
-    /// projection named nothing of the item it did retrieve.
+    /// The whole `ItemResponse` this row's read earns from `TransactGetItems`: the member holding
+    /// the map with nothing in it, because the read came to no name-value pair — whether the key
+    /// retrieved no item or the projection named nothing of the item it did retrieve.
     fn envelope(&self) -> Value {
-        json!({})
+        json!({"Item": {}})
     }
 
     /// The whole `ItemResponse` this row's read earns from the PartiQL read transaction: the

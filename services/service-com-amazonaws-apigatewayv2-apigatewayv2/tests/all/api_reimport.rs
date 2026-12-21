@@ -31,8 +31,8 @@
 //! Either answer names the route that served the request — each route of these cases fronts
 //! its OWN upstream — which is how "which route answers" is observed at all.
 //!
-//! The rows span what the rules generalise over: the document's version (OpenAPI 3 and
-//! Swagger 2.0), what changes between the two documents (the path, the method, the
+//! The rows span what the rules generalise over: what changes between the two documents (the
+//! path, the method, the
 //! integration type, the payload format version, the number of routes, the CORS
 //! extension), the form of the route key that goes away (a literal path, a greedy
 //! catch-all) and the `Basepath` the reimport is read under. The recorded case that filed
@@ -217,10 +217,10 @@ fn rows() -> Vec<Row> {
             },
         },
         Row {
-            case: "a Swagger 2.0 catch-all with a CORS extension is replaced by one \
-                   literal OpenAPI 3 route and no CORS",
+            case: "a catch-all with a CORS extension is replaced by one \
+                   literal route and no CORS",
             first: json!({
-                "swagger": "2.0",
+                "openapi": "3.0.1",
                 "info": { "title": "catch-all", "version": "0.9" },
                 "x-amazon-apigateway-cors": {
                     "allowOrigins": ["https://example.com"],
@@ -282,9 +282,9 @@ fn rows() -> Vec<Row> {
             })
             .to_string(),
             second: json!({
-                "swagger": "2.0",
+                "openapi": "3.0.1",
                 "info": { "title": "prefixed", "version": "2.0" },
-                "basePath": "/live",
+                "servers": [{ "url": "https://api.example.com/live" }],
                 "paths": {
                     "/items": { "get": {
                         "x-amazon-apigateway-integration": http_proxy("https://live.example.com/items")

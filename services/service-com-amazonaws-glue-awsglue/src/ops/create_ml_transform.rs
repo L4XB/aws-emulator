@@ -21,6 +21,14 @@
 //! ([`crate::state::MIN_FIND_MATCHES_SCHEMA_COLUMNS`]) describes no transform at all and is
 //! refused with the operation's modelled `InvalidInputException`.
 //!
+//! Three more readings of the request earn that same refusal, each before anything is stored:
+//! a create asking for its capacity BOTH ways, since "MaxCapacity is a mutually exclusive
+//! option with NumberOfWorkers and WorkerType"; `Parameters` that name no column for a
+//! find-matches transform to identify its rows by
+//! ([`crate::state::transform_parameters_defect`]); and a `TaskRunSecurityConfigurationName`
+//! naming a security configuration this account holds that carries no KMS key
+//! ([`crate::state::task_run_security_configuration_defect`]).
+//!
 //! A transform's task runs are performed BY this service acting as its `Role`, so a role
 //! the account's own IAM answers that Glue cannot assume
 //! ([`crate::state::glue_role_is_unassumable`]) is refused with the operation's modelled
@@ -243,6 +251,42 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(crate::scaffolded::Scaffolded::validation(message));
         }
 
+        // "MaxCapacity is a mutually exclusive option with NumberOfWorkers and WorkerType. If
+        // either NumberOfWorkers or WorkerType is set, then MaxCapacity cannot be set"
+        // (`CreateMLTransform$MaxCapacity`): the two name the same capacity two ways, so a
+        // create carrying both is ambiguous rather than merely redundant. This surface words
+        // the refusal its own way
+        // ([`crate::state::messages::TRANSFORM_MAX_CAPACITY_EXCLUDES_WORKERS`]), and not as the
+        // job writes word the same rule.
+        if input.max_capacity.is_some()
+            && (input.worker_type.is_some() || input.number_of_workers.is_some())
+        {
+            return Err(CreateMLTransformErrorModeled::InvalidInputException(
+                InvalidInputException {
+                    message: Some(
+                        crate::state::messages::TRANSFORM_MAX_CAPACITY_EXCLUDES_WORKERS
+                            .to_string(),
+                    ),
+                    from_federation_source: None,
+                },
+            )
+            .into());
+        }
+
+        // The `Parameters` are "conditionally dependent on the transform type", so what they
+        // have to state is settled by the type they name: a find-matches transform is defined
+        // over the column that identifies its rows, and parameters naming none define no
+        // transform at all ([`crate::state::transform_parameters_defect`]).
+        if let Some(message) = crate::state::transform_parameters_defect(&input.parameters) {
+            return Err(CreateMLTransformErrorModeled::InvalidInputException(
+                InvalidInputException {
+                    message: Some(message),
+                    from_federation_source: None,
+                },
+            )
+            .into());
+        }
+
         let Some(state) = crate::state::service_state(&*self.engine) else {
             // This operation models a server fault, so an unreachable store is reported as
             // that rather than as a client error the caller could act on.
@@ -311,6 +355,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let now = ::std::time::SystemTime::now();
         let mut store = state.lock();
+
+        // The security configuration the create names for the transform's TASK RUNS is the one
+        // their user data would be encrypted under, so a configuration this account holds that
+        // names no KMS key encrypts none of it and the create is refused rather than
+        // registering a transform a client believes encrypted (see
+        // [`crate::state::task_run_security_configuration_defect`]).
+        if let Some(message) = crate::state::task_run_security_configuration_defect(
+            &store.security_configurations,
+            input.transform_encryption.as_ref(),
+        ) {
+            return Err(CreateMLTransformErrorModeled::InvalidInputException(
+                InvalidInputException {
+                    message: Some(message),
+                    from_federation_source: None,
+                },
+            )
+            .into());
+        }
+
         // The `Name` a create chooses has to be free: "A resource to be created or added
         // already exists" (`AlreadyExistsException`) is what a create naming a transform
         // this account already holds asks for. The name is checked only HERE, where the

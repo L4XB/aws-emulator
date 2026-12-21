@@ -290,7 +290,15 @@ pub fn published_list_attribute_names(resource_type: &str) -> &'static [&'static
 /// where it takes a zone id. (An `AWS::Route53::RecordSet` is NOT one of them: "Ref returns
 /// the record name", which is the `Name` its own declaration states.)
 pub fn identity_is_service_assigned(resource_type: &str) -> bool {
-    resource_type == APIGATEWAYV2_API
+    // Every `AWS::DataZone::*` type is one: that control plane MINTS the `DomainId` of a
+    // governance domain and the identifier of each resource a domain holds, every create
+    // taking the name the resource is CALLED by and no identifier of its own, and each
+    // type's `Ref` returns what it minted — a domain's identifier, or the domain and that
+    // identifier joined for a resource a domain holds. No naming rule could compute any of
+    // them, and every later call on the resource takes it
+    // ([`crate::state::provisioner::datazone_resources`]).
+    crate::state::provisioner::datazone_resources::resource_of(resource_type).is_some()
+        || resource_type == APIGATEWAYV2_API
         // A REST API, a resource of one and a deployment of it are three more, for the same
         // reason the API Gateway v2 types below are: `CreateRestApi`, `CreateResource` and
         // `CreateDeployment` each take no identifier for the resource they make and answer
@@ -2094,6 +2102,17 @@ pub fn composite_identity_properties(resource_type: &str) -> &'static [&'static 
         }
         resiliencehubv2::RESILIENCEHUBV2_USER_JOURNEY => {
             resiliencehubv2::RESILIENCEHUBV2_USER_JOURNEY_IDENTITY
+        }
+        // The three resources an Amazon DataZone domain HOLDS are in that same position: each
+        // is addressed by the domain its own `DomainIdentifier` names and the identifier that
+        // service minted for it, carrying no ARN of its own. The minted half is no part of any
+        // declaration, so [`composite_identity`] answers `None` for one and the identity is
+        // built from what the create answered instead
+        // ([`crate::state::provisioner::datazone_resources`]).
+        crate::state::provisioner::datazone_resources::DATAZONE_PROJECT
+        | crate::state::provisioner::datazone_resources::DATAZONE_ENVIRONMENT_PROFILE
+        | crate::state::provisioner::datazone_resources::DATAZONE_PROJECT_PROFILE => {
+            crate::state::provisioner::datazone_resources::DATAZONE_DOMAIN_CHILD_IDENTITY
         }
         // An `AWS::Bedrock::FlowVersion` is `<FlowArn>|<Version>`, for the same reason: a flow
         // version carries no ARN of its own — `CreateFlowVersion` answers the FLOW's `arn`

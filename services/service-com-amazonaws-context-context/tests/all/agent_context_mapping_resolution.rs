@@ -9,6 +9,12 @@
 //! stored connection is the modelled 404, a mapping naming one that has not reached
 //! ACTIVE is the modelled 409, and neither writes an agent context.
 //!
+//! A mapped connection is a resource the request REFERENCES rather than addresses, and
+//! `ConnectionMapping.connectionId`'s doc says "AWS Context resolves an ID to an ARN in
+//! your account and the current Region", so the 404 reports that ARN — not the bare id —
+//! and states both ways the reference can fail, the three requirements above being one
+//! check.
+//!
 //! The rows differ along the identifier form the mapping uses (bare id, full ARN),
 //! along the position of the offending entry in the list (only, first, last), and
 //! along the operation that resolves it (`CreateAgentContext`,
@@ -44,7 +50,7 @@ async fn an_empty_connection_mapping_list_is_refused() {
         (
             400,
             "ValidationException".to_string(),
-            "CreateAgentContext requires at least one connection mapping.".to_string()
+            "connectionMappings must contain at least 1 entry on CreateAgentContext.".to_string()
         ),
         "case {case:?}: the member's own @length(0..20) admits an empty list, so this operation \
          is where it is refused"
@@ -65,26 +71,27 @@ async fn a_mapping_naming_no_stored_connection_is_not_found() {
     let held = wire.create_connection("a held connection", "my-source").await;
 
     // The rows put the unknown entry in each position a list can have one, with each
-    // identifier form the member accepts.
-    let rows: &[(&str, &str, Vec<String>)] = &[
+    // identifier form the member accepts — both resolving to the same ARN, which is the
+    // reference the refusal reports.
+    let rows: &[(&str, String, Vec<String>)] = &[
         (
             "the only entry, by id",
-            ABSENT_CONNECTION,
+            expected_connection_arn(ABSENT_CONNECTION),
             vec![ABSENT_CONNECTION.to_string()],
         ),
         (
             "the only entry, by ARN",
-            &expected_connection_arn(ABSENT_CONNECTION),
+            expected_connection_arn(ABSENT_CONNECTION),
             vec![expected_connection_arn(ABSENT_CONNECTION)],
         ),
         (
             "the last of two entries",
-            ABSENT_CONNECTION,
+            expected_connection_arn(ABSENT_CONNECTION),
             vec![held.id.clone(), ABSENT_CONNECTION.to_string()],
         ),
         (
             "the first of two entries",
-            ABSENT_CONNECTION,
+            expected_connection_arn(ABSENT_CONNECTION),
             vec![ABSENT_CONNECTION.to_string(), held.id.clone()],
         ),
     ];
@@ -107,9 +114,9 @@ async fn a_mapping_naming_no_stored_connection_is_not_found() {
             (
                 404,
                 "ResourceNotFoundException".to_string(),
-                format!("Connection not found: {offending}")
+                format!("Connection does not exist or is not accessible: {offending}")
             ),
-            "case {case:?}: an unknown connection must be the modelled 404 naming it"
+            "case {case:?}: an unknown connection must be the modelled 404 naming its ARN"
         );
     }
 
@@ -144,7 +151,10 @@ async fn a_mapping_naming_no_stored_connection_is_not_found() {
         (
             404,
             "ResourceNotFoundException".to_string(),
-            format!("Connection not found: {ABSENT_CONNECTION}")
+            format!(
+                "Connection does not exist or is not accessible: {}",
+                expected_connection_arn(ABSENT_CONNECTION)
+            )
         ),
         "case {case:?}: an update resolves a newly mapped connection the same way a create does"
     );
@@ -249,8 +259,8 @@ async fn an_arn_that_names_another_account_or_shape_resolves_no_connection() {
         if *expected_status == 404 {
             assert_eq!(
                 message,
-                format!("Connection not found: {identifier}"),
-                "case {case:?}: the miss names the identifier the caller sent"
+                format!("Connection does not exist or is not accessible: {identifier}"),
+                "case {case:?}: an ARN the caller sent is itself the reference the miss reports"
             );
         }
     }

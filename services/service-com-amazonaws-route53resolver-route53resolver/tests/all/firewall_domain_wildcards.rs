@@ -90,10 +90,14 @@ fn domain_cases() -> Vec<DomainCase> {
         // this service's own domain-file suite also writes.
         row("an underscored label", "_dmarc.example.test", true),
         // The length bounds the model publishes (@length 1..255) and one past
-        // the upper one, which no specification may cross.
+        // the upper one, which no specification may cross — and, inside that
+        // length, the longest name a list can hold: every entry is stored
+        // ROOTED, so a 255-character specification names no domain once the root
+        // label is added to it.
         row("a name at the shortest length", "a", true),
         row("a label at 63 octets", label(63), true),
-        row("a name at the modelled length", name_of(255), true),
+        row("the longest name a rooted entry leaves room for", name_of(254), true),
+        row("a name at the modelled length", name_of(255), false),
         row(
             "a name one past the modelled length",
             format!("{}.{}", name_of(251), label(4)),

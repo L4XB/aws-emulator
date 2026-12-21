@@ -36,8 +36,14 @@ use service_com_amazonaws_opensearch_amazonopensearchservice::ops::types::OPEN_S
 use super::domain_lifecycle::{Answer, Emulator, PREFIX};
 use super::instance_type_catalog::list_type;
 
-/// The roles a general-purpose, compute-optimized or memory-optimized family serves.
+/// The roles a general-purpose or memory-optimized family whose data sits on an attached
+/// volume serves.
 const DATA_MASTER_COORDINATOR: &[&str] = &["data", "master", "coordinator"];
+
+/// The roles a master-eligible family the dedicated-coordinator role is not published for
+/// serves — the service publishes that role per family, and the compute-optimized line and
+/// the Graviton2 NVMe-backed memory family are published without it.
+const DATA_AND_MASTER: &[&str] = &["data", "master"];
 
 /// The role a family published for the DATA TIER alone serves — the OpenSearch-optimized
 /// families, and the storage-optimized generations that arrived after the engines forked:
@@ -54,13 +60,16 @@ const DATA_ONLY: &[&str] = &["data"];
 /// the service offers on every release it publishes has none and is tabled by its siblings.
 const CURRENT_GENERATION: [(&str, &str, &str, &[&str]); 5] = [
     // The Graviton2 families, offered from the Graviton prerequisite onwards — so from an
-    // Elasticsearch release and on every OpenSearch one.
-    ("c6g.xlarge.search", "Elasticsearch_7.9", "Elasticsearch_7.8", DATA_MASTER_COORDINATOR),
+    // Elasticsearch release and on every OpenSearch one. The compute-optimized family of
+    // the generation is published without the dedicated-coordinator role, so the two rows
+    // span both role sets of one generation.
+    ("c6g.xlarge.search", "Elasticsearch_7.9", "Elasticsearch_7.8", DATA_AND_MASTER),
     ("m6g.4xlarge.search", "Elasticsearch_7.9", "Elasticsearch_7.8", DATA_MASTER_COORDINATOR),
     // Both halves of the memory-optimized generation the service publishes as a pair: the
-    // EBS-backed family and the NVMe-backed one.
+    // EBS-backed family and the NVMe-backed one, which the service publishes without the
+    // coordinator role.
     ("r6g.12xlarge.search", "Elasticsearch_7.9", "Elasticsearch_7.8", DATA_MASTER_COORDINATOR),
-    ("r6gd.16xlarge.search", "Elasticsearch_7.9", "Elasticsearch_7.8", DATA_MASTER_COORDINATOR),
+    ("r6gd.16xlarge.search", "Elasticsearch_7.9", "Elasticsearch_7.8", DATA_AND_MASTER),
     // The OpenSearch-optimized family, offered for the OpenSearch engine alone — so the
     // release that offers none of it is one of the legacy Elasticsearch line.
     ("or1.2xlarge.search", "OpenSearch_2.11", "Elasticsearch_7.10", DATA_ONLY),

@@ -285,6 +285,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ctx,
             &crate::state::request_region(ctx.parts()),
         );
+        // And a cluster that is shutting down still OWES Amazon EC2 the placement groups Amazon
+        // EMR created for it, from the instant it left its active states: Amazon EC2 takes a
+        // group back only once the instances in it are gone, so the release is asked for again
+        // here ([`crate::state::settle_released_cluster_placement_groups`]) with the store
+        // released.
+        crate::state::settle_released_cluster_placement_groups(
+            ctx.callback(),
+            &*self.engine,
+            &crate::state::request_region(ctx.parts()),
+        )
+        .await;
 
         Ok(output)
     }

@@ -164,6 +164,13 @@ pub use data_source_runs::*;
 mod environment_blueprints;
 pub use environment_blueprints::*;
 
+/// Environment profiles: the record one blueprint-and-account template an environment is
+/// created from keeps, and the summary a listing renders it with. A concern of its own, so
+/// it lives in its own module beside this one; everything it declares is re-exported here,
+/// so a handler reaches it as `crate::state::…` like the rest of the store.
+mod environment_profiles;
+pub use environment_profiles::*;
+
 /// Notebooks: the record one collaborative document of a project keeps, and the create
 /// request a `clientToken` stands for. A concern of its own, so it lives in its own module
 /// beside this one; everything it declares is re-exported here, so a handler reaches it as
@@ -637,6 +644,12 @@ pub struct Domain {
     /// one stable order and a pagination token can resume from a key. Bounded by
     /// [`MAX_PROJECT_PROFILES_PER_DOMAIN`].
     pub project_profiles: BTreeMap<String, ProjectProfile>,
+    /// The environment profiles created in this domain, keyed by their
+    /// `EnvironmentProfileId` — the identifier `GetEnvironmentProfile` addresses one by and
+    /// an environment is created from — so they go with the domain when it is deleted. A
+    /// `BTreeMap` so every listing iterates in one stable order and a pagination token can
+    /// resume from a key. Bounded by [`MAX_ENVIRONMENT_PROFILES_PER_DOMAIN`].
+    pub environment_profiles: BTreeMap<String, EnvironmentProfile>,
 }
 
 impl Domain {
@@ -4379,6 +4392,7 @@ pub enum ResourceKind {
     Notebook,
     EnvironmentBlueprint,
     ProjectProfile,
+    EnvironmentProfile,
 }
 
 impl ResourceKind {
@@ -4410,6 +4424,7 @@ impl ResourceKind {
             // reported with the generic sentence is.
             Self::EnvironmentBlueprint => "Environment blueprint",
             Self::ProjectProfile => "Project profile",
+            Self::EnvironmentProfile => "Environment profile",
         }
     }
 
@@ -4543,20 +4558,23 @@ pub fn domain_not_found_message(domain_identifier: &str) -> String {
 /// the model binds, which is why the only argument is that name: nothing from the
 /// request's path, body or state appears in it, so the denial reveals nothing about
 /// what the caller addressed. Every domain-scoped operation that denies a request words
-/// it through this, so the wording cannot drift between them. (An operation whose own
-/// identifier IS the domain uses [`DOMAIN_SCOPE_DENIED_MESSAGE`] instead.)
+/// it through this, so the wording cannot drift between them. (The READ and the DELETE of
+/// a domain itself are recorded saying nothing at all and use
+/// [`DOMAIN_SCOPE_DENIED_MESSAGE`] instead.)
 pub fn not_permitted_message(operation: &str) -> String {
     format!("User is not permitted to perform operation: {operation}")
 }
 
 /// The `AccessDeniedException` message DataZone answers when the identifier the request
-/// carries IS the domain it is scoped to, rather than a resource inside one.
+/// carries IS the domain it is scoped to, and the service states nothing about it.
 ///
-/// Recorded behaviour: that denial's body carries no members at all, so the `message`
-/// the model marks required is EMPTY — the service says nothing about a domain the
-/// caller holds nothing on, not even which operation was refused. Deliberately distinct
-/// from [`not_permitted_message`], which is the recorded wording for a denial inside a
-/// domain, and shared so the domain-level operations cannot drift from one another.
+/// Recorded behaviour, and recorded PER OPERATION: the READ and the DELETE of a domain the
+/// caller holds nothing on are denied with a body carrying no members at all, so the
+/// `message` the model marks required is EMPTY — the service says nothing about that
+/// domain, not even which operation was refused — while the UPDATE of one is denied with
+/// the operation-scoped sentence every other operation of this service denies a request
+/// with ([`not_permitted_message`]). Shared by the two operations it is recorded for, so
+/// their wording cannot drift from one another.
 pub const DOMAIN_SCOPE_DENIED_MESSAGE: &str = "";
 
 /// The `AccessDeniedException` message DataZone answers a call addressing a domain unit

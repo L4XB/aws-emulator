@@ -13,9 +13,11 @@
 //!    is 100.") are facts about the REQUEST, so that bound is settled first — before
 //!    `campaignArn` is read as a reference to a campaign at all.
 //! 2. `campaignArn` is then read as a reference to a campaign. A request that supplies
-//!    no `campaignArn` at all is a member this HANDLER requires and the request left
-//!    out, so it earns this service's one constraint clause naming that member (see
-//!    [`crate::state::Denied::absent`]) and no value. A value that IS supplied is
+//!    no `campaignArn` at all references no campaign, so it is refused for the
+//!    REFERENCE it makes rather than for a requirement it broke: the same
+//!    kind-qualified invalid-ARN sentence a value that references no campaign earns,
+//!    with the value it did not send rendered as `null` (see [`absent_campaign_arn`]).
+//!    A value that IS supplied is
 //!    resolved against the registry: 400 "The given campaign ARN is invalid" for a value
 //!    that references no campaign (another resource type, no owning account, or no
 //!    resource named after the `campaign` type — see
@@ -99,13 +101,16 @@ use super::types::*;
 
 use std::time::SystemTime;
 
-use crate::state::{self as registry, scoring, Denied, Entity, InvalidArnWording, RecipeType};
+use crate::state::{
+    self as registry, scoring, Denied, Entity, InvalidArnWording, RecipeType, ResourceKind,
+};
 
 /// How THIS operation words its refusal of a value that names no resource of the kind its
-/// member references: with the member's own resource kind. It words what a value the
-/// request SENT is, so a request that sent no value at all is not refused through it (see
-/// [`absent_campaign_arn`]). The two sibling operations state the unqualified sentence
-/// instead ([`crate::state::InvalidArnWording`]).
+/// member references: with the member's own resource kind. A request that supplied no value
+/// at all references no campaign either, so its refusal is worded the same way, with the
+/// value it did not send reported as the absent reference (see [`absent_campaign_arn`]).
+/// The two sibling operations state the unqualified sentence instead
+/// ([`crate::state::InvalidArnWording`]).
 const INVALID_ARN_WORDING: InvalidArnWording = InvalidArnWording::KindQualified;
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
@@ -219,9 +224,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         //
         //    `campaignArn` carries no `@required` in the model, but it is "the campaign
         //    to use for getting action recommendations" — a request that gives no
-        //    campaign ARN gives this operation nothing to recommend from, so its presence
-        //    is a requirement this HANDLER measures the member against and its absence is
-        //    stated as such (see [`absent_campaign_arn`]). The value it WAS given, when
+        //    campaign ARN references no campaign at all, so it is refused as the
+        //    incomplete reference it is, with the value it did not send reported as the
+        //    absent reference (see [`absent_campaign_arn`]). The value it WAS given, when
         //    there is one, is what the resolution below reads and reports.
         //
         //    WHICH operation serves a campaign is the registry's rule, stated once in
@@ -351,31 +356,32 @@ fn referenced_resources(input: &GetActionRecommendationsInput) -> Vec<&str> {
     referenced
 }
 
-/// The path the request member carrying this operation's one inference target is named by
-/// — the member's own name, which is how the BOUNDARY spells a top-level member's path.
-const CAMPAIGN_ARN_PATH: &str = "campaignArn";
+/// How a value the request did NOT send is rendered inside that sentence: the literal
+/// `null`, which is what a reported reference the request left out reads as.
+const ABSENT_REFERENCE: &str = "null";
 
 /// The refusal for a request that supplies no `campaignArn` at all.
 ///
 /// `campaignArn` is the only resource this operation can recommend from and it carries no
 /// `@required` trait, so the boundary cannot refuse its absence and this handler is where
 /// it is refused — as `InvalidInputException` (HTTP 400), the invalid-input channel every
-/// refusal of this plane goes through. Being supplied is one more requirement a HANDLER
-/// measures a request member against, so the sentence is this crate's ONE clause for that
-/// class ([`Denied::absent`]), naming the member by the path above and stating no value:
-/// the same dialect the sibling handler answers its own handler-required absent members
-/// in, and the same one the boundary answers for a member the model marks `@required`.
+/// refusal of this plane goes through.
 ///
-/// Deliberately NOT the invalid-reference sentence ([`Denied::invalid_arn`]): that one
-/// reports the value the request sent, and a request that left the member out sent none —
-/// so a refusal of its absence has nothing to report, and the member whose absence is
-/// refused is what the clause names instead.
+/// A request that left the member out is one whose REFERENCE to a campaign is no complete
+/// reference to one, which is the condition this operation words with the member's resource
+/// kind and the value it was given ([`InvalidArnWording::refusal`]) — so its absence is
+/// refused through that same sentence, with the value it did not send reported as
+/// [`ABSENT_REFERENCE`], rather than through the handler-requirement clause
+/// ([`Denied::absent`]) a member of this request earns for a bound its VALUE broke. The
+/// unresolvable sentence stays distinct ([`Denied::unresolvable`]): a complete reference the
+/// registry cannot serve is a condition that changes by itself, which a reference the
+/// request never made is not.
 ///
 /// It is a refusal of the request's REFERENCE to a campaign, so it belongs to the
 /// resolution step and not in front of it: a request whose own members are out of the
 /// bounds they have to satisfy earns the clause naming the member and the bound first.
 fn absent_campaign_arn() -> GetActionRecommendationsError {
-    deny(Denied::absent(CAMPAIGN_ARN_PATH))
+    deny(INVALID_ARN_WORDING.refusal(ResourceKind::Campaign, ABSENT_REFERENCE))
 }
 
 /// The modelled `InvalidInputException` (HTTP 400): "Provide a valid value for the

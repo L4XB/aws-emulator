@@ -60,11 +60,17 @@ pub enum Selected {
 /// * a select clause naming the wildcard BESIDE other attributes hands over the message's own
 ///   members with those attributes added to them, which is what `SELECT *, <expression> AS
 ///   <alias>` adds a value to the payload with;
+/// * a select clause opening with `VALUE` hands over the BARE value of the one expression it
+///   names, rather than a document carrying it under a name ([`selected_value`]);
 /// * a `WHERE` condition decides selection with SQL's three-valued logic: a condition that is
 ///   unknown for the message selects nothing, as it does in SQL.
 ///
 /// `topic` is what the statement's `topic()` function reports
 /// ([`super::rule_expression`]), in the select clause and in the condition alike.
+///
+/// A select clause opening with `VALUE` is the AWS IoT SQL reference's `SELECT VALUE`
+/// clause, which selects the BARE value of the one expression it names rather than a document
+/// carrying it under a name ([`value_clause`]).
 pub fn selected_message(sql: &str, topic: &str, payload: &[u8]) -> Selected {
     let Some(parsed) = parsed_statement(sql) else {
         return Selected::Undecided;
@@ -87,6 +93,17 @@ pub fn selected_message(sql: &str, topic: &str, payload: &[u8]) -> Selected {
             Evaluated::Absent => return Selected::NotSelected,
             Evaluated::Known(_) | Evaluated::Undecided => return Selected::Undecided,
         }
+    }
+
+    // `SELECT VALUE <expression>` selects the value itself, not a document carrying it under a
+    // name — so what every action is handed is that value's own JSON text. It is read over the
+    // message document like any other projection, so a payload that is no document is not one
+    // this engine selects a value out of.
+    if parsed.value_clause {
+        let Some(document) = document.as_ref() else {
+            return Selected::Undecided;
+        };
+        return selected_value(&parsed.projection, Message { topic, document });
     }
 
     // `SELECT *` is the whole message, answered from the payload rather than from the
@@ -135,10 +152,39 @@ pub fn selected_message(sql: &str, topic: &str, payload: &[u8]) -> Selected {
     Selected::Message(Value::Object(selected).to_string().into_bytes())
 }
 
+/// What a `SELECT VALUE <expression>` statement selects out of one message: the value the
+/// single expression is worth, as its own JSON text — `SELECT VALUE a.b` over
+/// `{"a":{"b":"c"}}` selects `"c"`, and one naming an array selects that array, which is what
+/// an action consuming the elements one by one is written against.
+///
+/// A clause naming anything but one expression — several items, a wildcard, a relation's
+/// wildcard — is not a `SELECT VALUE` clause of the reference's grammar, so no action is
+/// performed for it. An expression the message carries NO value for selects nothing at all:
+/// there is no value to hand an action in its place, and a document with the member left out
+/// is not what this clause selects.
+fn selected_value(projection: &[SelectItem], message: Message<'_>) -> Selected {
+    let [item] = projection else {
+        return Selected::Undecided;
+    };
+    let expression = match item {
+        SelectItem::UnnamedExpr(expression) => expression,
+        SelectItem::ExprWithAlias { expr, .. } => expr,
+        SelectItem::Wildcard(_) | SelectItem::QualifiedWildcard(..) => return Selected::Undecided,
+    };
+    match evaluate(expression, message, 0) {
+        Evaluated::Known(value) => Selected::Message(value.to_string().into_bytes()),
+        Evaluated::Absent => Selected::NotSelected,
+        Evaluated::Undecided => Selected::Undecided,
+    }
+}
+
 /// The clauses of a rule's statement this engine reads.
 struct ParsedStatement {
     projection: Vec<SelectItem>,
     selection: Option<Expr>,
+    /// Whether the select clause opened with the `VALUE` keyword, which selects the bare value
+    /// of the one expression that follows it ([`selected_value`]).
+    value_clause: bool,
 }
 
 /// Read `sql` as a topic rule's statement, or `None` when it is not one this engine evaluates:
@@ -154,6 +200,14 @@ fn parsed_statement(sql: &str) -> Option<ParsedStatement> {
     }
     let topic = super::selected_topic(sql)?;
     let standard = standard_statement(&characters, &topic)?;
+    // The `SELECT VALUE` clause is AWS IoT's own, which no SQL grammar reads: the keyword is
+    // blanked out of the statement the parser reads, leaving the expression that follows it as
+    // the projection, and what the clause MEANS is applied to that projection afterwards.
+    let value_clause = value_clause(&standard);
+    let standard = match value_clause {
+        Some(span) => without_value_keyword(&standard, span),
+        None => standard,
+    };
 
     let statements = Parser::parse_sql(&GenericDialect {}, &standard).ok()?;
     let [Statement::Query(query)] = statements.as_slice() else {
@@ -186,7 +240,104 @@ fn parsed_statement(sql: &str) -> Option<ParsedStatement> {
     Some(ParsedStatement {
         projection: select.projection.clone(),
         selection: select.selection.clone(),
+        value_clause: value_clause.is_some(),
     })
+}
+
+/// The span of `statement` the `VALUE` keyword of a `SELECT VALUE` clause occupies, as a
+/// character offset and a length, and `None` for a statement whose select clause opens with
+/// anything else.
+///
+/// Decided on the statement's own TOKENS, the same tokenizer the parser reads with, so
+/// whitespace and comments between the keywords are passed over by the crate. `VALUE` is the
+/// clause's keyword only where the token after it BEGINS an expression of its own
+/// ([`begins_an_expression`]): a message's attribute may itself be named `value`, and
+/// `SELECT value FROM '<topic>'`, `SELECT value, temp …`, `SELECT value AS v …`,
+/// `SELECT value.inner …` and `SELECT value + 1 …` each project that attribute rather than
+/// opening this clause — as does a quoted `"value"`.
+fn value_clause(statement: &str) -> Option<(usize, usize)> {
+    let tokens = Tokenizer::new(&GenericDialect {}, statement)
+        .tokenize_with_location()
+        .ok()?;
+    let mut words = tokens
+        .iter()
+        .filter(|token| !matches!(token.token, Token::Whitespace(_)));
+    let select = words.next()?;
+    if !matches!(&select.token, Token::Word(word) if word.keyword == Keyword::SELECT) {
+        return None;
+    }
+    let value = words.next()?;
+    let Token::Word(word) = &value.token else {
+        return None;
+    };
+    if word.keyword != Keyword::VALUE || word.quote_style.is_some() {
+        return None;
+    }
+    if !begins_an_expression(&words.next()?.token) {
+        return None;
+    }
+    let start = character_offset(
+        statement,
+        value.span.start.line as usize,
+        value.span.start.column as usize,
+    )?;
+    Some((start, word.value.chars().count()))
+}
+
+/// Whether `token` can only BEGIN an expression, rather than continue the one before it.
+///
+/// What tells the `SELECT VALUE` clause from a projection of an attribute named `value`: an
+/// identifier, a function name, a literal and an opening parenthesis each start a value of
+/// their own, while a comma, a period, an operator, a closing parenthesis, an `AS` alias and
+/// the `FROM` clause continue or close the item already named — and a statement that ENDS
+/// after it names nothing further either.
+///
+/// Read conservatively, so a continuation this reading does not know stays a projection: the
+/// statement is then read exactly as it was before this clause existed, where mistaking a
+/// projection for the clause would refuse a statement the service accepts.
+fn begins_an_expression(token: &Token) -> bool {
+    match token {
+        // An identifier or a function name — including a quoted one — but not the keyword
+        // that aliases the item before it or the one that opens the `FROM` clause.
+        Token::Word(word) => !matches!(word.keyword, Keyword::AS | Keyword::FROM),
+        Token::Number(..) | Token::SingleQuotedString(..) | Token::LParen => true,
+        _ => false,
+    }
+}
+
+/// `statement` with the characters of `span` replaced by spaces.
+///
+/// Blanked rather than removed so the statement stays exactly as long as the one the caller
+/// sent: a line and a column the parser reports in the result is that same place in the
+/// caller's own statement.
+fn without_value_keyword(statement: &str, (start, length): (usize, usize)) -> String {
+    statement
+        .chars()
+        .enumerate()
+        .map(|(index, character)| {
+            if (start..start.saturating_add(length)).contains(&index) {
+                ' '
+            } else {
+                character
+            }
+        })
+        .collect()
+}
+
+/// The character offset in `statement` of the 1-based `line` and `column` a token's span
+/// names, and `None` for a place the statement does not reach.
+fn character_offset(statement: &str, line: usize, column: usize) -> Option<usize> {
+    let mut lines_to_pass = line.checked_sub(1)?;
+    let mut offset = 0;
+    let mut characters = statement.chars();
+    while lines_to_pass > 0 {
+        let character = characters.next()?;
+        offset += 1;
+        if character == '\n' {
+            lines_to_pass -= 1;
+        }
+    }
+    Some(offset + column.checked_sub(1)?)
 }
 
 /// `characters` with the topic filter's span rewritten so the whole statement is standard
@@ -361,6 +512,14 @@ pub fn sql_rejection(sql: &str) -> Option<SqlRejection> {
             None => return Some(SqlRejection::Unreadable),
         },
         None => characters.iter().collect(),
+    };
+    // The `SELECT VALUE` clause is read here exactly as the engine reads it in a stored
+    // statement ([`value_clause`]), so a statement the engine evaluates is one this writer
+    // accepts. The keyword is blanked rather than removed, so every place the parser reports
+    // after it is still the place in the statement the caller sent.
+    let standard = match value_clause(&standard) {
+        Some(span) => without_value_keyword(&standard, span),
+        None => standard,
     };
     match Parser::parse_sql(&GenericDialect {}, &standard) {
         Ok(_) => None,
@@ -695,6 +854,132 @@ mod tests {
                 MESSAGE,
                 Expected::Undecided,
             ),
+            (
+                "SELECT VALUE of an attribute, which is the value itself",
+                "SELECT VALUE temperature FROM 'sensors/room-1/temp'",
+                TOPIC,
+                MESSAGE,
+                Expected::Document(::serde_json::json!(20)),
+            ),
+            (
+                "SELECT VALUE of a nested path, which is the value at that path",
+                "SELECT VALUE state.reported.temp FROM 'sensors/room-1/temp'",
+                TOPIC,
+                r#"{"state":{"reported":{"temp":"warm"}}}"#,
+                Expected::Document(::serde_json::json!("warm")),
+            ),
+            (
+                "SELECT VALUE of an array, which is the array itself",
+                "SELECT VALUE readings FROM 'sensors/room-1/temp'",
+                TOPIC,
+                r#"{"readings":[{"seq":0},{"seq":1}]}"#,
+                Expected::Document(::serde_json::json!([{ "seq": 0 }, { "seq": 1 }])),
+            ),
+            (
+                "SELECT VALUE of an object, which is that object",
+                "SELECT VALUE state FROM 'sensors/room-1/temp'",
+                TOPIC,
+                r#"{"state":{"reported":{"ok":true}}}"#,
+                Expected::Document(::serde_json::json!({ "reported": { "ok": true } })),
+            ),
+            (
+                "SELECT VALUE of an expression, which is what it evaluates to",
+                "SELECT VALUE temperature * 2 FROM 'sensors/room-1/temp'",
+                TOPIC,
+                MESSAGE,
+                Expected::Document(::serde_json::json!(40)),
+            ),
+            (
+                "SELECT VALUE under a condition that holds",
+                "SELECT VALUE humidity FROM 'sensors/room-1/temp' WHERE temperature > 10",
+                TOPIC,
+                MESSAGE,
+                Expected::Document(::serde_json::json!(55)),
+            ),
+            (
+                "SELECT VALUE under a condition that does not hold",
+                "SELECT VALUE humidity FROM 'sensors/room-1/temp' WHERE temperature > 100",
+                TOPIC,
+                MESSAGE,
+                Expected::NotSelected,
+            ),
+            (
+                "SELECT VALUE of an attribute the message does not carry, which selects nothing",
+                "SELECT VALUE pressure FROM 'sensors/room-1/temp'",
+                TOPIC,
+                MESSAGE,
+                Expected::NotSelected,
+            ),
+            (
+                "an attribute NAMED value, which is a projection and not the VALUE clause",
+                "SELECT value FROM 'sensors/room-1/temp'",
+                TOPIC,
+                r#"{"value":7}"#,
+                Expected::Document(::serde_json::json!({ "value": 7 })),
+            ),
+            (
+                "that attribute as one of several projections",
+                "SELECT value, humidity FROM 'sensors/room-1/temp'",
+                TOPIC,
+                r#"{"value":7,"humidity":55}"#,
+                Expected::Document(::serde_json::json!({ "value": 7, "humidity": 55 })),
+            ),
+            (
+                "that attribute under an alias",
+                "SELECT value AS v FROM 'sensors/room-1/temp'",
+                TOPIC,
+                r#"{"value":7}"#,
+                Expected::Document(::serde_json::json!({ "v": 7 })),
+            ),
+            (
+                "that attribute as the root of a path",
+                "SELECT value.inner FROM 'sensors/room-1/temp'",
+                TOPIC,
+                r#"{"value":{"inner":7}}"#,
+                Expected::Document(::serde_json::json!({ "inner": 7 })),
+            ),
+            (
+                "that attribute under arithmetic",
+                "SELECT value + 1 AS next FROM 'sensors/room-1/temp'",
+                TOPIC,
+                r#"{"value":7}"#,
+                Expected::Document(::serde_json::json!({ "next": 8 })),
+            ),
+            (
+                "that attribute quoted, which names it too",
+                "SELECT \"value\" FROM 'sensors/room-1/temp'",
+                TOPIC,
+                r#"{"value":7}"#,
+                Expected::Document(::serde_json::json!({ "value": 7 })),
+            ),
+            (
+                "SELECT VALUE of a parenthesised expression",
+                "SELECT VALUE (temperature + 1) FROM 'sensors/room-1/temp'",
+                TOPIC,
+                MESSAGE,
+                Expected::Document(::serde_json::json!(21)),
+            ),
+            (
+                "SELECT VALUE of a literal",
+                "SELECT VALUE 'archived' FROM 'sensors/room-1/temp'",
+                TOPIC,
+                MESSAGE,
+                Expected::Document(::serde_json::json!("archived")),
+            ),
+            (
+                "SELECT VALUE of a function of the topic",
+                "SELECT VALUE topic(2) FROM 'sensors/room-1/temp'",
+                TOPIC,
+                MESSAGE,
+                Expected::Document(::serde_json::json!("room-1")),
+            ),
+            (
+                "SELECT VALUE of several items, which is no clause of the reference's grammar",
+                "SELECT VALUE temperature, humidity FROM 'sensors/room-1/temp'",
+                TOPIC,
+                MESSAGE,
+                Expected::Undecided,
+            ),
         ];
         for (case, sql, topic, payload, expected) in rows {
             let actual = selected(sql, topic, payload);
@@ -716,6 +1001,45 @@ mod tests {
                 | (Expected::Undecided, Selected::Undecided) => {}
                 _ => panic!("case {case:?}: expected {expected:?}, got {actual:?}"),
             }
+        }
+    }
+
+    /// RULE: a statement the engine reads is one the WRITER accepts — the `SELECT VALUE`
+    /// clause is read the same way on both sides, so neither a statement opening that clause
+    /// nor one projecting an attribute named `value` is refused where a rule is stored.
+    ///
+    /// The rows are the same forms the table above selects over, read from the writer's side.
+    #[test]
+    fn neither_the_value_clause_nor_an_attribute_named_value_is_refused_by_the_writer() {
+        let rows: &[(&str, &str)] = &[
+            ("the clause over an attribute", "SELECT VALUE readings FROM 'raw'"),
+            ("the clause over a path", "SELECT VALUE a.b FROM 'raw'"),
+            (
+                "the clause over a parenthesised expression",
+                "SELECT VALUE (a + 1) FROM 'raw'",
+            ),
+            ("the clause over a literal", "SELECT VALUE 'archived' FROM 'raw'"),
+            ("the clause over a function", "SELECT VALUE topic(2) FROM 'raw'"),
+            (
+                "the clause under a condition",
+                "SELECT VALUE readings FROM 'raw' WHERE route = 'archive'",
+            ),
+            ("the attribute alone", "SELECT value FROM 'raw'"),
+            (
+                "the attribute among several projections",
+                "SELECT value, humidity FROM 'raw'",
+            ),
+            ("the attribute under an alias", "SELECT value AS v FROM 'raw'"),
+            ("the attribute as the root of a path", "SELECT value.inner FROM 'raw'"),
+            ("the attribute under arithmetic", "SELECT value + 1 AS next FROM 'raw'"),
+            ("the attribute quoted", "SELECT \"value\" FROM 'raw'"),
+        ];
+        for (case, sql) in rows {
+            let rejection = sql_rejection(sql);
+            assert!(
+                rejection.is_none(),
+                "case {case:?}: {sql:?} must be accepted, got {rejection:?}"
+            );
         }
     }
 }

@@ -815,7 +815,7 @@ async fn an_address_a_termination_released_stays_with_its_new_holder() {
 /// sentence that names it, rather than with prose of this emulator's own.
 ///
 /// The rows are near-misses of documented names, a misspelling of each of the two address
-/// filters, the tag filter without a key, and an empty name.
+/// filters, the tag filter without a key, and a name carrying no characters.
 #[tokio::test]
 async fn an_undocumented_describe_instances_filter_is_refused_naming_it() {
     let (router, _engine) = super::ec2_query::emulator();

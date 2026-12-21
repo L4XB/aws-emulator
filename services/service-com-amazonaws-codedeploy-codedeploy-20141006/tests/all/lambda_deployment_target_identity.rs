@@ -35,7 +35,8 @@ use crate::codedeploy_lifecycle::{
     error_code, poll_deployment_until, terminal_deployment, Emulator, POLL_DEADLINE,
 };
 use crate::lambda_traffic_shifting::{
-    appspec_revision, function_with_alias, lambda_group, traffic_routing, SHIFT_WINDOW_DEADLINE,
+    appspec_revision, function_with_alias, lambda_group, traffic_routing,
+    HOLDING_INTERVAL_MINUTES, SHIFT_WINDOW_DEADLINE,
 };
 
 /// The lifecycle events a Lambda deployment runs, in the order CodeDeploy runs
@@ -384,11 +385,16 @@ async fn a_stop_mid_shift_fails_the_interrupted_target_and_reports_the_rollback_
         let application = format!("stopped-target-app-{index}");
         // A linear shift whose first increment is due the moment the deployment
         // starts and whose second is a configured interval away: the window is
-        // comfortably open while the stop is made.
+        // comfortably open while the read and the stop are made
+        // ([`HOLDING_INTERVAL_MINUTES`]).
         let group = lambda_group(
             &emulator,
             &application,
-            Some(traffic_routing("TimeBasedLinear", 10, 5)),
+            Some(traffic_routing(
+                "TimeBasedLinear",
+                10,
+                HOLDING_INTERVAL_MINUTES,
+            )),
             &json!({}),
         )
         .await;

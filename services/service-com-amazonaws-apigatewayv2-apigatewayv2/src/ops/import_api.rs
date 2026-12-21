@@ -544,10 +544,20 @@ const IGNORED_INTEGRATION_KEY_ORDER: &[&str] = &[
 
 /// How API Gateway refuses a `Body` it cannot build an importer from because the
 /// document's OpenAPI (OAS) version cannot be determined: a body that is not a document
-/// this reader can read at all, and a document that declares neither `openapi` nor
-/// `swagger`. Fixed text, carried by the operation's `BadRequestException`.
+/// this reader can read at all, and a document that does not declare the version member an
+/// OAS 3 document declares ([`OAS3_VERSION_MEMBER`]). Fixed text, carried by the operation's
+/// `BadRequestException`.
 const UNDETERMINABLE_OAS_VERSION: &str =
     "Unable to build importer with provided input. Unable to determine OAS version";
+
+/// The root member an OpenAPI 3 document declares its version in, and the only version
+/// declaration this operation's importer reads.
+///
+/// An HTTP api is defined by an OpenAPI 3.0 definition: `ImportApi` builds its importer for
+/// that version alone, so the version of a document declaring anything else — the `swagger`
+/// member an OAS 2 (Swagger 2.0) document declares, among them — is a version this importer
+/// cannot determine, and such a body earns [`UNDETERMINABLE_OAS_VERSION`] with no api created.
+const OAS3_VERSION_MEMBER: &str = "openapi";
 
 /// The document-level extension an OpenAPI definition carries an HTTP api's CORS
 /// configuration in — the `CorsConfiguration` member's counterpart in a definition.
@@ -1356,10 +1366,11 @@ fn read_definition(document: &Node, basepath: BasePathMode) -> Result<ImportedAp
     if document.entries().is_none() {
         return Err(UNDETERMINABLE_OAS_VERSION.to_string());
     }
-    // Every OpenAPI document declares its version — `openapi` from 3.0 on, `swagger`
-    // before it — so a document carrying neither is one whose version cannot be
-    // determined, which is the same refusal.
-    if document.member("openapi").is_none() && document.member("swagger").is_none() {
+    // An OpenAPI 3 document declares its version in `openapi`, and that version is the one
+    // this importer is built for — so a document declaring it under any other name (an OAS 2
+    // document's `swagger` among them) declares no version this operation can determine, and
+    // is refused for that reason with nothing created.
+    if document.member(OAS3_VERSION_MEMBER).is_none() {
         return Err(UNDETERMINABLE_OAS_VERSION.to_string());
     }
 
@@ -2066,6 +2077,9 @@ fn read_integration(extension: &Node) -> Result<ImportedIntegration, String> {
     // caller could not have created. A template selection expression is not read here:
     // an imported api speaks HTTP and that member is supported only for WebSocket APIs.
     crate::state::validate_integration(&crate::state::IntegrationConfiguration {
+        // An imported api is an HTTP api (`ImportApi$Body`: "Supported only for HTTP APIs"),
+        // which is the protocol every rule below is read for.
+        protocol_type: crate::state::HTTP_PROTOCOL_TYPE,
         integration_type: &integration_type,
         integration_subtype: integration_subtype.as_deref(),
         integration_uri: integration_uri.as_deref(),

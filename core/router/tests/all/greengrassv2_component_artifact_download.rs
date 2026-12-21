@@ -31,14 +31,14 @@ use serde_json::Value;
 use smithy_server_runtime::MultiServiceRouter;
 
 /// The account every emulated ARN carries (`engine::EMULATOR_ACCOUNT_ID`).
-const ACCOUNT: &str = "000000000000";
+pub(crate) const ACCOUNT: &str = "000000000000";
 /// The region every request here is signed for.
-const REGION: &str = "us-east-1";
+pub(crate) const REGION: &str = "us-east-1";
 
 /// The signing names this suite signs for, which is how the router picks the service that
 /// serves each request.
-const GREENGRASS: &str = "greengrass";
-const S3: &str = "s3";
+pub(crate) const GREENGRASS: &str = "greengrass";
+pub(crate) const S3: &str = "s3";
 
 /// The bucket most of the declared artifacts live in.
 const BUCKET: &str = "greengrass-artifact-store";
@@ -64,19 +64,19 @@ const SECOND_BYTES: &str = "the second artifact's bytes";
 
 /// One answer, reduced to what the rows assert on.
 #[derive(Debug)]
-struct Answer {
-    status: u16,
-    error_code: String,
-    body: Bytes,
+pub(crate) struct Answer {
+    pub(crate) status: u16,
+    pub(crate) error_code: String,
+    pub(crate) body: Bytes,
 }
 
 impl Answer {
-    fn json(&self) -> Value {
+    pub(crate) fn json(&self) -> Value {
         serde_json::from_slice(&self.body).unwrap_or(Value::Null)
     }
 
     /// A string member of a JSON answer, addressed by JSON pointer.
-    fn text(&self, pointer: &str) -> String {
+    pub(crate) fn text(&self, pointer: &str) -> String {
         self.json()
             .pointer(pointer)
             .and_then(Value::as_str)
@@ -84,14 +84,14 @@ impl Answer {
             .to_string()
     }
 
-    fn body_text(&self) -> String {
+    pub(crate) fn body_text(&self) -> String {
         String::from_utf8_lossy(&self.body).into_owned()
     }
 }
 
 /// The emulator as it is ASSEMBLED, on one engine: the URL Greengrass signs is followed
 /// back into this same router, so the object S3 holds is the one the download serves.
-fn emulator() -> MultiServiceRouter {
+pub(crate) fn emulator() -> MultiServiceRouter {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = aws_emulator_router::build_router(engine);
     // These rows exercise handler behaviour, not request signing: each call carries a
@@ -102,7 +102,7 @@ fn emulator() -> MultiServiceRouter {
 
 /// A SigV4 `Authorization` whose credential scope names `signing_name`, which is what
 /// routes the request.
-fn authorization(signing_name: &str) -> String {
+pub(crate) fn authorization(signing_name: &str) -> String {
     format!(
         "AWS4-HMAC-SHA256 Credential=AKIDTEST/20260101/{REGION}/{signing_name}/aws4_request, \
          SignedHeaders=host, Signature=not-verified"
@@ -110,7 +110,7 @@ fn authorization(signing_name: &str) -> String {
 }
 
 /// Dispatch one request as it arrives on the wire.
-async fn dispatch(
+pub(crate) async fn dispatch(
     router: &MultiServiceRouter,
     method: &str,
     host: &str,
@@ -154,7 +154,12 @@ async fn dispatch(
 }
 
 /// One call on Amazon S3's REST surface, path-style.
-async fn s3(router: &MultiServiceRouter, method: &str, path: &str, body: &str) -> Answer {
+pub(crate) async fn s3(
+    router: &MultiServiceRouter,
+    method: &str,
+    path: &str,
+    body: &str,
+) -> Answer {
     let host = format!("s3.{REGION}.amazonaws.com");
     dispatch(
         router,
@@ -171,7 +176,7 @@ async fn s3(router: &MultiServiceRouter, method: &str, path: &str, body: &str) -
 }
 
 /// One call on the Greengrass V2 `restJson1` surface.
-async fn greengrass(
+pub(crate) async fn greengrass(
     router: &MultiServiceRouter,
     method: &str,
     path: &str,
@@ -206,7 +211,7 @@ async fn followed(router: &MultiServiceRouter, url: &str) -> Answer {
 }
 
 /// `s3:CreateBucket`.
-async fn create_bucket(router: &MultiServiceRouter, bucket: &str) {
+pub(crate) async fn create_bucket(router: &MultiServiceRouter, bucket: &str) {
     let created = s3(router, "PUT", &format!("/{bucket}"), "").await;
     assert_eq!(
         created.status,
@@ -219,7 +224,7 @@ async fn create_bucket(router: &MultiServiceRouter, bucket: &str) {
 
 /// `s3:PutObject` — the write that puts an artifact's bytes where the announced URL finds
 /// them.
-async fn put_object(router: &MultiServiceRouter, bucket: &str, key: &str, body: &str) {
+pub(crate) async fn put_object(router: &MultiServiceRouter, bucket: &str, key: &str, body: &str) {
     let written = s3(router, "PUT", &format!("/{bucket}/{key}"), body).await;
     assert_eq!(
         written.status,
@@ -231,7 +236,7 @@ async fn put_object(router: &MultiServiceRouter, bucket: &str, key: &str, body: 
 }
 
 /// `greengrassv2:CreateComponentVersion` from an inline recipe.
-async fn publish(router: &MultiServiceRouter, document: &str) -> Answer {
+pub(crate) async fn publish(router: &MultiServiceRouter, document: &str) -> Answer {
     greengrass(
         router,
         "POST",
@@ -242,13 +247,13 @@ async fn publish(router: &MultiServiceRouter, document: &str) -> Answer {
 }
 
 /// The component-version ARN this emulator mints for `name`@`version`.
-fn version_arn(name: &str, version: &str) -> String {
+pub(crate) fn version_arn(name: &str, version: &str) -> String {
     format!("arn:aws:greengrass:{REGION}:{ACCOUNT}:components:{name}:versions:{version}")
 }
 
 /// An ARN as a client percent-encodes a non-greedy `@httpLabel`: both separators it
 /// carries are encoded, so a value holding either stays ONE path segment.
-fn label(arn: &str) -> String {
+pub(crate) fn label(arn: &str) -> String {
     arn.replace(':', "%3A").replace('/', "%2F")
 }
 

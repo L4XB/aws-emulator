@@ -35,6 +35,9 @@
 //! service whose resources that zone holds — one zone id per service is what the
 //! published ids are ([`published_target_zone_service`]) — and an address another
 //! service published for one of ITS resources names no resource of that zone.
+//! Declared under a hosted zone of the ACCOUNT instead, such an address is held
+//! against the names that zone holds like any other target of it: an endpoint of
+//! a service's own data plane is no record set of the account's zone.
 //!
 //! Read from `smithy_query(query="doc",shape="AliasTarget",member="HostedZoneId")`
 //! and the same query for `DNSName`.
@@ -237,9 +240,13 @@ pub fn alias_target_not_found(target: &str, rr_type: &str, zone_id: &str) -> Str
 /// the signing name of the service answering there
 /// ([`super::alias_target_planes`]), and the target lies within the named zone
 /// exactly when that service is the one whose resources the zone holds
-/// ([`published_target_zone_service`]). An ADDRESS no service of this emulator
-/// published, and one declared under a zone id that names no one service's zone,
-/// are both accepted: there is nothing to hold them against.
+/// ([`published_target_zone_service`]). Such a target declared under a hosted zone
+/// of this ACCOUNT is held against the names THAT zone holds, like every other
+/// target of a zone whose contents this store knows: a service's own endpoint is
+/// no record set of the account's zone. An ADDRESS no service of this emulator
+/// published, and one declared under a zone id that names neither one service's
+/// zone nor a zone of this account, are both accepted: there is nothing to hold
+/// them against.
 #[must_use]
 pub fn alias_target_zone_problem(
     target: &str,
@@ -249,16 +256,24 @@ pub fn alias_target_zone_problem(
     target_served_by: Option<&str>,
 ) -> Option<String> {
     let zone_id = normalize_zone_id(zone_id);
-    if let Some(served_by) = target_served_by {
-        let zone_service = published_target_zone_service(zone_id)?;
+    // A target this emulator ANSWERS AT is a resource of the service answering
+    // there, so against a zone AWS publishes the id of — one service's resources
+    // apiece — it is judged by that service and not by a domain.
+    if let (Some(served_by), Some(zone_service)) =
+        (target_served_by, published_target_zone_service(zone_id))
+    {
         return (!served_by.eq_ignore_ascii_case(zone_service))
             .then(|| target_not_in_zone(target, rr_type, zone_id));
     }
-    if dns_name_address(target).is_some() {
+    if target_served_by.is_none() && dns_name_address(target).is_some() {
         // An address this emulator published nothing at: no service to hold it
         // against, so it is accepted whatever zone it was declared under.
         return None;
     }
+    // Every other target is held against the names the declared zone holds — a
+    // hosted zone of this ACCOUNT holds exactly the names inside it, so an
+    // endpoint this emulator answers a service's own resource at is no target of
+    // such a zone.
     let domains = match zone_in_store {
         Some(zone_name) => vec![zone_name.to_string()],
         None => published_target_zone_domains(zone_id),

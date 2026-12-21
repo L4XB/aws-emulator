@@ -88,10 +88,6 @@ const RECIPE_SETENV_KEY: &str = "setenv";
 const HANDLER_VARIABLE: &str = "AWS_GREENGRASS_LAMBDA_FUNCTION_HANDLER";
 const RUNTIME_VARIABLE: &str = "AWS_GREENGRASS_LAMBDA_RUNTIME";
 
-/// The digest algorithm an artifact entry of a generated recipe names: the one the owning
-/// service computes over a deployment package (`CodeSha256`).
-const ARTIFACT_ALGORITHM: &str = "SHA-256";
-
 /// The recipe members a generated recipe declares, in the order the recipe reference
 /// publishes them.
 const RECIPE_FORMAT_VERSION_KEY: &str = "RecipeFormatVersion";
@@ -101,8 +97,6 @@ const RECIPE_PUBLISHER_KEY: &str = "ComponentPublisher";
 const RECIPE_SOURCE_KEY: &str = "ComponentSource";
 const RECIPE_DEPENDENCIES_KEY: &str = "ComponentDependencies";
 const RECIPE_PLATFORM_KEY: &str = "Platform";
-const RECIPE_ARTIFACT_ALGORITHM_KEY: &str = "Algorithm";
-const RECIPE_ARTIFACT_DIGEST_KEY: &str = "Digest";
 const RECIPE_DEPENDENCY_VERSION_KEY: &str = "VersionRequirement";
 const RECIPE_DEPENDENCY_TYPE_KEY: &str = "DependencyType";
 
@@ -317,7 +311,7 @@ async fn get_function_configuration(
 /// * `Manifests` — one per platform the request declared, else the single Linux platform that
 ///   is the only one a Lambda function component supports; each carries the deployment
 ///   package as its one artifact, identified by the digest the owning service computed over
-///   it ([`ARTIFACT_ALGORITHM`]);
+///   it ([`ARTIFACT_DIGEST_ALGORITHM`]);
 /// * `Lifecycle` — the environment the function runs under: its handler and its runtime.
 ///
 /// The document is rendered and then held to the same bounds an inline recipe is
@@ -478,7 +472,10 @@ fn package_artifacts(imported: &ImportedLambdaVersion) -> Vec<::yaml_rust2::Yaml
         return Vec::new();
     };
     let mut artifact = ::yaml_rust2::yaml::Hash::new();
-    artifact.insert(key(RECIPE_ARTIFACT_ALGORITHM_KEY), text(ARTIFACT_ALGORITHM));
+    artifact.insert(
+        key(RECIPE_ARTIFACT_ALGORITHM_KEY),
+        text(ARTIFACT_DIGEST_ALGORITHM),
+    );
     artifact.insert(key(RECIPE_ARTIFACT_DIGEST_KEY), text(digest));
     vec![::yaml_rust2::Yaml::Hash(artifact)]
 }
@@ -712,7 +709,7 @@ mod tests {
             (
                 "its artifact names the algorithm the digest was computed with",
                 "/Manifests/0/Artifacts/0/Algorithm",
-                ARTIFACT_ALGORITHM.to_string(),
+                ARTIFACT_DIGEST_ALGORITHM.to_string(),
             ),
             (
                 "and the digest the owning service computed over the package",

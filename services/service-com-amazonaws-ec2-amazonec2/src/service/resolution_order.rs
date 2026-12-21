@@ -14,6 +14,12 @@
 //! table BEFORE it answers for the absent `Filters` member, and both members being `@required`
 //! the divergence is one of ORDER rather than of which members a request must carry.
 //!
+//! The PAGE SIZE is the other member that order is recorded over: the read of an IPAM pool's
+//! allocations, sent for a pool the account does not hold AND with a `MaxResults` outside the
+//! range its member publishes, is refused with the pool's own `InvalidIpamPoolId.NotFound` — so
+//! that read resolves the pool it is OF before it answers for the page size it was asked for,
+//! and a caller that fixes the page size is not met by a second, different refusal.
+//!
 //! ## Where it falls in the sequence
 //!
 //! In front of dispatch, beside the gates that decide a fact of the REQUEST rather than of one
@@ -54,6 +60,22 @@ const ROUTE_TABLE_FIELD: &str = "TransitGatewayRouteTableId";
 /// The field carrying the `DryRun` flag, whose own verdict this gate never stands in front of.
 const DRY_RUN_FIELD: &str = "DryRun";
 
+/// The operation whose recorded refusal resolves the pool it reads the allocations of ahead of
+/// the page size it was asked for: `GetIpamPoolAllocations`, whose `MaxResults` publishes the
+/// range 1000..100000
+/// (`smithy_query(query="operation",operation="GetIpamPoolAllocations")`), so a request asking
+/// for a smaller page is one the framework's walk refuses before the handler runs.
+const GET_IPAM_POOL_ALLOCATIONS: &str = "GetIpamPoolAllocations";
+
+/// The field a client sends the pool that read is of under, as the ec2Query wire spells the
+/// member. Matched without regard to case, the way this front door reads every request key.
+const IPAM_POOL_FIELD: &str = "IpamPoolId";
+
+/// The field a client sends that read's page size under, matched the same way: the member whose
+/// published `@range` is what the framework's walk refuses ahead of the handler, and so the only
+/// refusal this gate stands in front of.
+const MAX_RESULTS_FIELD: &str = "MaxResults";
+
 /// The refusal the resolution this request's operation makes FIRST answers, or `None` when
 /// nothing about this request needs resolving ahead of the framework's own reader — which is
 /// every request but one naming [`SEARCH_TRANSIT_GATEWAY_ROUTES`] with no filter at all.
@@ -65,7 +87,7 @@ pub fn order_refusal<Eng: Send + Sync + 'static>(
     operation: &str,
     req: &RtRequest,
 ) -> Option<Refused> {
-    if operation != SEARCH_TRANSIT_GATEWAY_ROUTES {
+    if operation != SEARCH_TRANSIT_GATEWAY_ROUTES && operation != GET_IPAM_POOL_ALLOCATIONS {
         return None;
     }
     // The one reading of an ec2Query parameter list this front door's gates share, under the
@@ -82,6 +104,31 @@ pub fn order_refusal<Eng: Send + Sync + 'static>(
             .find(|(name, _)| name.eq_ignore_ascii_case(wanted))
             .map(|(_, value)| value.as_str())
     };
+    // "Checks whether you have the required permissions for the action, without actually making
+    // the request" (`DryRun`): the flag's verdict is about the CALLER, and each of these
+    // operations answers it from its own place in its own sequence, so a dry run is left to the
+    // handler whichever operation this is.
+    if field(DRY_RUN_FIELD).is_some_and(|value| value.eq_ignore_ascii_case("true")) {
+        return None;
+    }
+    if operation == GET_IPAM_POOL_ALLOCATIONS {
+        // ONLY the refusal the framework's walk would give ahead of the handler is pre-empted
+        // here: a request whose page size is one this read serves (or that names none at all) is
+        // read by the handler itself, which resolves every member of it in its own order, so
+        // this gate changes the order of nothing else the request may be wrong about.
+        let (smallest, largest) = crate::state::IPAM_POOL_ALLOCATION_PAGE_SIZE_RANGE;
+        let page_size = field(MAX_RESULTS_FIELD).and_then(|value| value.trim().parse::<i64>().ok());
+        if !page_size.is_some_and(|size| {
+            size < i64::from(smallest) || size > i64::from(largest)
+        }) {
+            return None;
+        }
+        // A pool the request did not really carry is the member IT is refused for — the
+        // absent-member sentence this operation's surface words — so there is nothing to
+        // resolve ahead of that refusal.
+        let ipam_pool_id = field(IPAM_POOL_FIELD).filter(|value| !value.is_empty())?;
+        return refused(unresolved_ipam_pool(engine, ipam_pool_id)?);
+    }
     // A request that carries a filter is one the framework's reader builds, so the operation
     // itself resolves everything in its own order and there is nothing to answer here. The name
     // is percent-decoded caller text of any shape, so the prefix is compared over BYTES: a
@@ -91,12 +138,6 @@ pub fn order_refusal<Eng: Send + Sync + 'static>(
             .get(..FILTER_FIELD_PREFIX.len())
             .is_some_and(|head| head.eq_ignore_ascii_case(FILTER_FIELD_PREFIX.as_bytes()))
     }) {
-        return None;
-    }
-    // "Checks whether you have the required permissions for the action, without actually making
-    // the request" (`DryRun`): the flag's verdict is about the CALLER, and the operation answers
-    // it before it reads any member of the request, so a dry run is left to it.
-    if field(DRY_RUN_FIELD).is_some_and(|value| value.eq_ignore_ascii_case("true")) {
         return None;
     }
     // A route table the request did not really carry is the member IT is refused for — the
@@ -122,6 +163,24 @@ fn unresolved_route_table<Eng: Send + Sync + 'static>(
     // applied before this read, exactly as the handler applies it.
     store.materialize_due_transitions();
     crate::state::require_known_transit_gateway_route_table(&store, route_table_id).err()
+}
+
+/// The refusal resolving `ipam_pool_id` gives, or `None` when it resolves.
+///
+/// The crate's ONE resolution of a request-named IPAM pool
+/// ([`crate::state::require_known_ipam_pool`]) — the FORM of the id and then whether the account
+/// holds a pool under it — which is the very resolution the operation's own handler makes, so
+/// the answer given here and the answer given there cannot drift apart.
+fn unresolved_ipam_pool<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    ipam_pool_id: &str,
+) -> Option<Scaffolded<()>> {
+    let handle = crate::state::service_state(engine)?;
+    let mut store = handle.lock();
+    // A move the clock already made due was owed whether or not anybody called, so it is
+    // applied before this read, exactly as the handler applies it.
+    store.materialize_due_transitions();
+    crate::state::require_known_ipam_pool(&store, ipam_pool_id).err()
 }
 
 /// `refusal` as the code and the sentence the caller is answered with.

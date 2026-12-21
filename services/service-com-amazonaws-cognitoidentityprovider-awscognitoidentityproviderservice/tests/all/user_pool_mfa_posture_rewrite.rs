@@ -91,12 +91,22 @@ async fn ok(router: &MultiServiceRouter, case: &str, operation: &str, body: &Val
 }
 
 /// A freshly created pool with no MFA and no SMS settings of its own, and its id.
+///
+/// It sends its email through the caller's own Amazon SES: email message MFA is delivered
+/// through the pool's own email sender, which Amazon Cognito's built-in sending account
+/// does not deliver, and this suite configures that factor.
 async fn pool(router: &MultiServiceRouter, case: &str) -> String {
     let created = ok(
         router,
         case,
         "CreateUserPool",
-        &json!({ "PoolName": "mfa-posture-pool" }),
+        &json!({
+            "PoolName": "mfa-posture-pool",
+            "EmailConfiguration": {
+                "EmailSendingAccount": "DEVELOPER",
+                "SourceArn": "arn:aws:ses:us-east-1:000000000000:identity/sender@example.com",
+            },
+        }),
     )
     .await;
     created["UserPool"]["Id"]

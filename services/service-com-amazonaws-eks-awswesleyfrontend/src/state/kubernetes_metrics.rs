@@ -430,6 +430,7 @@ mod tests {
             pull: None,
             run: None,
             work,
+            container_files: ::std::collections::BTreeMap::new(),
             ends_at: None,
             ended_at: None,
             address: None,

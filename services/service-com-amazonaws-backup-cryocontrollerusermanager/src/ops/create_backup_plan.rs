@@ -215,6 +215,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // The tags the create would assign are judged before the plan is
+        // minted, by the one reading of that rule this service shares
+        // (`crate::state::rejected_tag_keys`): a key in the namespace AWS
+        // assigns tags from is not one a caller may state, so a refused create
+        // stores no plan and no tag of AWS's own namespace.
+        if let Some(refusal) = crate::state::rejected_tag_keys(
+            crate::state::tag_key_origin(ctx),
+            input
+                .backup_plan_tags
+                .iter()
+                .flatten()
+                .map(|(key, _value)| key.as_str()),
+        ) {
+            return Err(
+                CreateBackupPlanErrorModeled::InvalidParameterValueException(refusal).into(),
+            );
+        }
+
         let mut store = state.lock();
 
         // A repeated `CreatorRequestId` replays the plan that token created: no

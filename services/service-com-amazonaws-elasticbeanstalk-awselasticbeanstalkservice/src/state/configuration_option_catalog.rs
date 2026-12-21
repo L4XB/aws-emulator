@@ -1498,6 +1498,17 @@ const _: () = assert!(DEFAULT_MAX_SIZE == 4, "MaxSize's published default is DEF
 /// `supported_tiers` so the two cannot disagree about which platforms run the
 /// daemon.
 pub const WORKER_TIER_CONFIGURATION_OPTIONS: &[ConfigurationOption] = &[
+    // "ConnectTimeout: the amount of time, in seconds, to wait for successful
+    // connections to an application. Valid values: 1 to 60" — the span the daemon
+    // gives one attempt to REACH the application, beside the `InactivityTimeout`
+    // bounding the answer it then waits for.
+    ConfigurationOption::new(
+        "aws:elasticbeanstalk:sqsd",
+        "ConnectTimeout",
+        CHANGE_SEVERITY_NO_INTERRUPTION,
+        "5",
+    )
+    .with_range(1, 60),
     ConfigurationOption::new(
         "aws:elasticbeanstalk:sqsd",
         "ErrorVisibilityTimeout",
@@ -1559,9 +1570,10 @@ pub const WORKER_TIER_CONFIGURATION_OPTIONS: &[ConfigurationOption] = &[
     )
     .with_range(0, 43200),
     // "WorkerQueueURL: the URL of the queue … If not specified, Elastic
-    // Beanstalk creates the queue" — which is what this service's own
-    // [`EnvironmentResources`] provisioning does, so the value is the
-    // service's rather than the caller's.
+    // Beanstalk creates the queue" — so a configuration that NAMES one is
+    // served by that queue ([`super::worker_queues::worker_tier_queues`]) and
+    // one that names none carries the queue this service provisioned, which is
+    // why the value is not the caller's to remove.
     ConfigurationOption::new(
         "aws:elasticbeanstalk:sqsd",
         "WorkerQueueURL",

@@ -184,6 +184,43 @@ impl Emulator {
         })
     }
 
+    /// A fresh emulator with object storage and the SNS and SQS services mounted
+    /// beside Elastic Beanstalk on the SAME engine — which is what the assembled
+    /// emulator does.
+    ///
+    /// A WORKER environment's queues are CREATED in Amazon SQS and its daemon
+    /// READS that queue and hands each task to the deployed application, so a
+    /// suite that drives the worker tier end to end needs Amazon SQS answering —
+    /// and object storage beside it, because the application the task is handed to
+    /// comes out of the version's source bundle.
+    pub(crate) fn with_object_storage_and_queues() -> Self {
+        Self::mounting(Mounts {
+            object_storage: true,
+            notifications: true,
+            ..Mounts::NONE
+        })
+    }
+
+    /// A fresh emulator with EVERY service this crate's suites mount, beside
+    /// Elastic Beanstalk on the SAME engine — the assembled emulator's own
+    /// arrangement.
+    ///
+    /// For a suite whose rule is about what a launch SETTLES in: a launch
+    /// provisions the environment's capacity in Amazon EC2 and Amazon EC2 Auto
+    /// Scaling, is authorized against the IAM store, creates its worker queues in
+    /// Amazon SQS, reads its source bundle out of object storage and streams its
+    /// instance logs into CloudWatch Logs, so an environment launched with every
+    /// one of those configured is one every mounted service answers for.
+    pub(crate) fn with_every_service() -> Self {
+        Self::mounting(Mounts {
+            object_storage: true,
+            notifications: true,
+            identity: true,
+            log_service: true,
+            compute: true,
+        })
+    }
+
     /// A fresh emulator with object storage and the IAM service mounted beside
     /// Elastic Beanstalk on the SAME engine — which is what the assembled
     /// emulator does.

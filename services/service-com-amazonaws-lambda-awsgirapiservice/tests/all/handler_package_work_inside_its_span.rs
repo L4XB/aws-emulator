@@ -36,12 +36,12 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::event_source_mapping_role_access::{given_role_with, BASIC_EXECUTION_POLICY};
-use crate::event_source_mappings::{await_function_active, call};
+use crate::event_source_mappings::{await_function_active, call, Answer};
 use crate::handler_workbook_pipeline::{
     assert_workbook_holds, csv_text, emulator, object_access, s3_ok, BUCKET, FUNCTIONS_URI,
     OUTPUT_PREFIX, PIPELINE_SOURCE,
 };
-use crate::invoke_request_id::one_invocation_stream_at_a_time;
+use crate::invoke_request_id::{is_host_bound, one_invocation_stream_at_a_time};
 use crate::synchronous_invoke_run::package;
 
 /// The default `Timeout` a create that states none takes: "the default is 3 seconds"
@@ -134,6 +134,35 @@ pub(crate) async fn given_function(
     arn
 }
 
+/// How many times a row's `Invoke` is made again while the answer reports one of this
+/// PROCESS's own host bounds rather than what the run came to ([`is_host_bound`]).
+const HOST_BOUND_ATTEMPTS: usize = 4;
+
+/// `Invoke` the conversion, re-driven while the answer reports one of this process's own host
+/// bounds instead of a run.
+///
+/// Those bounds belong to the test binary as a whole and say nothing about the rule under test
+/// ([`is_host_bound`]): the run slots, the inflated packages and the resident size every suite
+/// of this binary competes for, and the host time this emulator gives one run up after. The
+/// span the handler is JUDGED against is its function's own and is spent by the handler's own
+/// doing, so a row answered by a bound of this process is made again rather than read as a
+/// conversion that did not fit.
+async fn invoke_the_conversion(
+    router: &MultiServiceRouter,
+    function: &str,
+    event: &Value,
+) -> Answer {
+    let uri = format!("{FUNCTIONS_URI}/{function}/invocations");
+    let mut answered = call(router, "POST", &uri, event).await;
+    for _ in 1..HOST_BOUND_ATTEMPTS {
+        if !is_host_bound(answered.status, &answered.text()) {
+            break;
+        }
+        answered = call(router, "POST", &uri, event).await;
+    }
+    answered
+}
+
 /// RULE: the whole conversion is work every span a create may state has room for — the create
 /// that states no `Timeout` at all included.
 #[tokio::test]
@@ -167,10 +196,9 @@ async fn the_whole_conversion_fits_every_span_a_create_may_state() {
         let function = format!("default-span-pipeline-{index}");
         given_function(&router, case, &function, &role, *timeout).await;
 
-        let answered = call(
+        let answered = invoke_the_conversion(
             &router,
-            "POST",
-            &format!("{FUNCTIONS_URI}/{function}/invocations"),
+            &function,
             &json!({
                 "bucket": BUCKET,
                 "key": source_key,

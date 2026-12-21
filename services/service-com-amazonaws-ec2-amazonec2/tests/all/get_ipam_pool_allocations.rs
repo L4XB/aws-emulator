@@ -64,6 +64,12 @@ fn page_size_sentence() -> String {
     )
 }
 
+/// The filter names this read does not resolve: the one name EC2's filtering convention would
+/// give for a member of the reported shape that this read does not resolve, a name that
+/// resembles no member at all, a name a client fed back from text output, a tag filter naming no
+/// key, and a name carrying no characters.
+const UNRESOLVED_FILTER_NAMES: [&str; 5] = ["resource-type", "not-a-filter", "null", "tag:", ""];
+
 /// One `action` call carrying `params`, as its HTTP status and XML body.
 async fn call(router: &MultiServiceRouter, action: &str, params: &[Param]) -> (u16, String) {
     super::ec2_query::call(router, REGION, action, params).await
@@ -199,7 +205,7 @@ async fn a_filter_name_is_answered_against_the_allocations_the_pool_holds() {
 
     // Nothing is allocated out of the pool yet, so there is no allocation to compare a filter
     // against: the read answers the empty set rather than reporting anything about the name.
-    for name in ["resource-type", "not-a-filter", "null", "tag:", ""] {
+    for name in UNRESOLVED_FILTER_NAMES {
         let body = ok(
             name,
             &router,
@@ -220,7 +226,7 @@ async fn a_filter_name_is_answered_against_the_allocations_the_pool_holds() {
 
     // Once the pool holds one, the same entry is refused as the unusable filter it is.
     let allocation_id = allocate(case, &router, &pool_id).await;
-    for name in ["resource-type", "not-a-filter", "null", "tag:", ""] {
+    for name in UNRESOLVED_FILTER_NAMES {
         refused(
             name,
             &router,

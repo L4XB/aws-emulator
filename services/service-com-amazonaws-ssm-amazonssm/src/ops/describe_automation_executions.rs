@@ -188,11 +188,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // A value outside what the key may carry is not a value of the property that
             // key filters, so the filter cannot be served: "The filter value isn't valid.
             // Verify the value and try again" (`InvalidFilterValue`).
-            if let Some(why) = filter
-                .values
-                .iter()
-                .find_map(|value| automation_execution_filter_value_rejection(&filter.key, value))
-            {
+            if let Some(why) = crate::state::automation::duplicate_filter_values_rejection(
+                &filter.key,
+                &filter.values,
+            )
+            .or_else(|| {
+                filter
+                    .values
+                    .iter()
+                    .find_map(|value| {
+                        automation_execution_filter_value_rejection(&filter.key, value)
+                    })
+            }) {
                 return Err(DescribeAutomationExecutionsErrorModeled::InvalidFilterValue(
                     InvalidFilterValue { message: Some(why) },
                 )
@@ -222,18 +229,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Systems Manager is regional: an automation runs at the endpoint its start was
         // sent to, which is the Region this request was signed for.
         let region = request_region(ctx.parts());
-        // Every step the walk has parked at was owed a run from the instant it reached it,
-        // whoever called next, so what is owed is performed before this report reads
-        // anything — with no store guard held. This report is about the REGION's
-        // executions, so what it performs is theirs
-        // (`crate::state::automation::actions`).
-        crate::state::automation::actions::advance_automation_actions(
-            &*self.engine,
-            ctx,
-            &region,
-            None,
-        )
-        .await;
+        // A step the walk has parked at is the CLOCK's to run, not this report's: it would
+        // otherwise be this report — about EVERY execution of the Region — that is held open
+        // for the API calls and the scripts every one of them has parked at. So this report
+        // only makes sure a clock is running for them
+        // (`crate::state::automation_bus_events::drive_automation_event_clock`) and reports
+        // what the clock has already materialised.
+        crate::state::automation_bus_events::drive_automation_event_clock(&self.engine, ctx);
         // What a step whose work is Amazon EC2's has reached in that service is owed at the
         // same instant whether or not anybody called, and only a CALL can learn it — so it
         // is driven here too, off the store lock

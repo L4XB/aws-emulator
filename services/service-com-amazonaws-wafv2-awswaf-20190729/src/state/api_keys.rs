@@ -33,7 +33,7 @@
 //! would instead hand every holder of a key a value WAF never publishes, which no decoder
 //! expecting a WAF key reads back.
 //!
-//! Three consequences this module keeps:
+//! Four consequences this module keeps:
 //!
 //! * a key's WIDTH is a function of the definition it encodes and of nothing else. The
 //!   record is sealed as the record's OWN BYTES ([`api_key_record`]), so a key is as wide
@@ -52,11 +52,17 @@
 //!   own fresh identifier, so two mints over one definition are two different values,
 //!   and the authentication tag over the whole record is what says a value handed
 //!   back is one this service sealed rather than one a client wrote itself;
+//! * a key carries only as much DATA as one key's sealing carries
+//!   ([`MAX_API_KEY_DATA_BYTES`], the quota [`API_KEY_DATA_BYTES_QUOTA`] names), so a
+//!   definition wider than that is not a key at all: the mint answers the modelled limits
+//!   exception for it ([`api_key_data_bytes`] is what measures one), and the widths a key
+//!   is rendered at follow from the same bound ([`MAX_API_KEY_ENVELOPE_LEN`]);
 //! * the rendering is both the WRITER and the READER of a key, so the form a key is
 //!   accepted in ([`is_api_key_shaped`], [`api_key_envelope`]) and the widths it is
 //!   measured at ([`api_key_rendered_len`]) are the ones this coder renders — a key
 //!   handed back to `DeleteAPIKey` or `GetDecryptedAPIKey` is read exactly as it was
-//!   minted, and no key renders past `APIKey`'s own `@length` ceiling.
+//!   minted, a value of a width no key is rendered at is no envelope this service reads,
+//!   and no key renders past `APIKey`'s own `@length` ceiling.
 //!
 //! The key's record beside it ([`ApiKeyEntry`]) holds the same definition as stored
 //! state, which is what `ListAPIKeys` enumerates and what says which scope HOLDS a
@@ -170,25 +176,69 @@ const fn api_key_rendered_len(bytes: usize) -> usize {
 /// (`smithy_query(query="shape",shape="APIKey")` → `@length(1..2048)`).
 const MAX_API_KEY_LENGTH: usize = 2048;
 
-/// The WIDEST envelope a key can be: the widest one the model's own ceiling on an
-/// `APIKey` can RENDER — base64 carries three bytes per four characters, so that
-/// ceiling in characters is a ceiling in bytes, whole groups of which is the most an
-/// unpadded rendering fits inside it.
+/// The most bytes of KEY DATA one API key carries: the record a key value seals
+/// ([`api_key_record`]) — the record's own fixed fields, the token domains the key is
+/// defined over, and one separator between each pair of them.
 ///
-/// The bound is read off the member rather than off the definition a key encodes,
-/// because what a key may not exceed is what the model says a key may be. Every
-/// definition `CreateAPIKey` accepts is far inside it — the documented maximum of
-/// [`MAX_TOKEN_DOMAINS_PER_API_KEY`] token domains, each as long as `TokenDomain`
-/// allows, seals well under this width (asserted end to end by the crate's
-/// `api_key_token_form` suite) — and a definition that would NOT render inside it is
-/// no key this service can hand back, which is what [`new_api_key`] reports.
+/// A key is its definition ENCRYPTED, so how much a single key can be defined over is
+/// bounded by how much data its encryption carries, and WAF holds that bound as a quota
+/// of its own ([`API_KEY_DATA_BYTES_QUOTA`]): a definition whose key data is wider is no
+/// key WAF issues, so `CreateAPIKey` answers the modelled limits exception naming that
+/// quota rather than a key ([`api_key_data_bytes`] measures a definition against it).
 ///
-/// A key is minted only inside this bound, so it is also the ceiling a value is
-/// checked against before the store is read for it.
-pub const MAX_API_KEY_ENVELOPE_LEN: usize = MAX_API_KEY_LENGTH / 4 * 3;
+/// No published figure states the byte count, so the figure itself is this service's
+/// own — like [`MAX_API_KEYS_PER_SCOPE`] — but what it has to be is bounded on both sides
+/// by what IS known. The recorded refusal of this quota is for a definition WELL INSIDE
+/// what the members' own constraints admit (`APIKeyTokenDomains` is `@length(min 1)` over
+/// a `TokenDomain` of up to 253 characters, and one key may be used for
+/// [`MAX_TOKEN_DOMAINS_PER_API_KEY`] of them), so the bound sits below that ceiling rather
+/// than at it; and it is well above every definition a client application's CAPTCHA
+/// integration is registered for — the documented five domains of an ordinary host name
+/// each — so what the quota bounds is a definition no client writes. The round byte count
+/// between the two is this one.
+pub const MAX_API_KEY_DATA_BYTES: usize = 256;
 
-/// The widest envelope renders exactly at the model's ceiling, and a key has room for
-/// a definition above the floor.
+/// The token WAF names [`MAX_API_KEY_DATA_BYTES`] by in its resource-limit sentence, as
+/// the recorded refusal of that quota carries it.
+///
+/// WAF names the quota a request hit rather than describing it (see
+/// [`NUM_TOKEN_DOMAINS_IN_API_KEY_QUOTA`]), so a client reads WHICH limit to split the
+/// definition under from the message.
+pub const API_KEY_DATA_BYTES_QUOTA: &str = "API_KEY_KMS_DATA_BYTES_LENGTH";
+
+/// How many bytes of key data a definition over `token_domains` seals: the record
+/// [`api_key_record`] writes for it — its fixed fields
+/// ([`API_KEY_RECORD_OVERHEAD_LEN`]), the domains' own bytes, and one separator between
+/// each pair of them.
+///
+/// Measured over the domain SET a key is minted with ([`normalized_token_domains`]),
+/// because that set is what the record carries: a domain a request names twice is one
+/// domain of the definition and costs the key's data once.
+pub fn api_key_data_bytes(token_domains: &[String]) -> usize {
+    let domains = normalized_token_domains(token_domains);
+    let defined: usize = domains.iter().map(String::len).sum();
+    API_KEY_RECORD_OVERHEAD_LEN + defined + domains.len().saturating_sub(1)
+}
+
+/// The WIDEST envelope a key can be: the most key data one key carries
+/// ([`MAX_API_KEY_DATA_BYTES`]) plus the sealing's own overhead over it.
+///
+/// The bound is read off what a key is MINTED at rather than off `APIKey`'s own ceiling,
+/// because this module is both the WRITER and the READER of a key: a value is measured
+/// against the widths this coder renders a key at, so a value of a width no key is
+/// rendered at is not an envelope this service reads at all. That is what tells a value
+/// which is no key apart from an envelope whose sealed bytes were altered
+/// ([`is_api_key_shaped`]), and the two are refused with different reasons
+/// ([`invalid_api_key_exception`]).
+///
+/// Every key still renders well inside `APIKey`'s own `@length` ceiling, which the
+/// assertion below states, and a definition that would not render inside this width is
+/// no key this service can hand back, which is what [`new_api_key`] reports.
+pub const MAX_API_KEY_ENVELOPE_LEN: usize =
+    API_KEY_ENVELOPE_OVERHEAD_LEN + MAX_API_KEY_DATA_BYTES;
+
+/// The widest envelope renders inside the model's ceiling, and a key has room for a
+/// definition above the floor.
 const _: () = assert!(
     api_key_rendered_len(MAX_API_KEY_ENVELOPE_LEN) <= MAX_API_KEY_LENGTH
         && MIN_API_KEY_ENVELOPE_LEN < MAX_API_KEY_ENVELOPE_LEN

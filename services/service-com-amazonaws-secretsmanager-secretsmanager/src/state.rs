@@ -278,6 +278,17 @@ pub fn names_no_partner(stated: &str) -> bool {
 pub const BOTH_SECRET_VALUES_MESSAGE: &str =
     "You can't specify both a binary secret value and a string secret value in the same secret.";
 
+/// The message `CreateSecret` refuses a `Name` it cannot create a secret under with.
+///
+/// The create reads the name it is asked to create a secret UNDER, where every other
+/// operation reads an identifier that has to name one already ([`INVALID_SECRET_NAME_MESSAGE`]):
+/// the create's refusal states that the name it was handed is not one, and it interpolates no
+/// part of the request, so a rejected name is never echoed back.
+///
+/// The CLASS, the status and the SENTENCE are AWS's (`InvalidParameterException`, HTTP 400),
+/// as a recorded refusal of such a create shows.
+pub const INVALID_CREATE_SECRET_NAME_MESSAGE: &str = "You provided an invalid name for the secret.";
+
 /// The message a request naming a `Name` this service cannot use is refused
 /// with.
 ///
@@ -372,6 +383,17 @@ pub const STATED_SORT_BY_VALUE_SET: [&str; 4] = [
     "last-changed-date",
 ];
 
+/// The order this service states `ReplicaRestrictionType`'s admitted values in when it
+/// refuses a value outside them.
+///
+/// The VALUES are the model's own ([`crate::ops::types::REPLICA_RESTRICTION_TYPE_VALUES`]);
+/// the ORDER is the one Secrets Manager's own refusal of an unmodelled replica restriction
+/// states them in, which is not the order the model declares them in (the model lists
+/// `SameOrg` then `NoRestriction`). A value set is a SET, so the order a message states it
+/// in belongs to the service rather than to the model, and it is fixed text — nothing of the
+/// request varies it.
+pub const STATED_REPLICA_RESTRICTION_VALUE_SET: [&str; 2] = ["NoRestriction", "SameOrg"];
+
 /// Every enum value set this service states an order of its own for: one row per
 /// enumerated type, the MODEL's values (the generated catalogue, matched as a set) beside
 /// the service's ordering of them. A type absent from this table is stated as the violation
@@ -382,6 +404,10 @@ pub const STATED_VALUE_SETS: &service_common::validation_message::StatedEnumValu
         (
             crate::ops::types::FILTER_NAME_STRING_TYPE_VALUES,
             &STATED_FILTER_NAME_VALUE_SET,
+        ),
+        (
+            crate::ops::types::REPLICA_RESTRICTION_TYPE_VALUES,
+            &STATED_REPLICA_RESTRICTION_VALUE_SET,
         ),
         (
             crate::ops::types::SORT_ORDER_TYPE_VALUES,
@@ -581,6 +607,55 @@ const SECONDS_PER_HOUR: u64 = 3_600;
 /// (`RotationRulesType$ScheduleExpression`, this service's Smithy model).
 pub const MIN_ROTATION_INTERVAL_HOURS: u64 = 4;
 
+/// The interval a `rate()` stated in HOURS stops short of, the point from which the same
+/// interval is stated in days instead: a rate counts "the interval in hours or days"
+/// (`RotationRulesType$ScheduleExpression`, this service's Smithy model), and a whole day is
+/// the one span both units name, so the hours run up to but not as far as it.
+pub const ROTATION_INTERVAL_HOURS_CEILING: u64 = 24;
+
+/// The count a `rate()` stated in DAYS has to be past: a rate names an interval between two
+/// rotations, and no span separates a rotation from itself, so the count starts above this.
+pub const ROTATION_INTERVAL_DAYS_FLOOR: u64 = 0;
+
+/// The count a `rate()` stated in DAYS stops short of, stated by the recorded refusal of a
+/// rate outside the bounds ([`rate_in_days_out_of_bounds_message`]). The same count is the
+/// ceiling of the range the OTHER way of naming one interval declares
+/// (`AutomaticallyRotateAfterDaysType`, `@range` 1..1000, this service's Smithy model), which
+/// admits it where a rate stops short of it.
+pub const ROTATION_INTERVAL_DAYS_CEILING: u64 = 1_000;
+
+/// What a `rate()` interval stated in HOURS outside [`MIN_ROTATION_INTERVAL_HOURS`]
+/// ..[`ROTATION_INTERVAL_HOURS_CEILING`] is refused with.
+///
+/// The CLASS, the status and the SENTENCE are AWS's (`InvalidParameterException`, HTTP 400),
+/// as a recorded refusal of such a rate shows. It is one fixed sentence apart from the two
+/// bounds it states, which are the ones the rate is checked against, so the refusal and the
+/// rule cannot drift apart: it names neither the member nor any part of the expression, so
+/// every rate in hours outside those bounds — too frequent or too far apart — is refused
+/// with it.
+#[must_use]
+pub fn rate_in_hours_out_of_bounds_message() -> String {
+    format!(
+        "Rate in hour should be least {MIN_ROTATION_INTERVAL_HOURS} and less than \
+         {ROTATION_INTERVAL_HOURS_CEILING}."
+    )
+}
+
+/// What a `rate()` interval stated in DAYS outside [`ROTATION_INTERVAL_DAYS_FLOOR`]
+/// ..[`ROTATION_INTERVAL_DAYS_CEILING`] is refused with.
+///
+/// The counterpart of [`rate_in_hours_out_of_bounds_message`] for the other unit a rate
+/// counts in, and the same kind of sentence: the CLASS, the status and the SENTENCE are
+/// AWS's (`InvalidParameterException`, HTTP 400), as a recorded refusal of such a rate
+/// shows, and the two bounds it states are the ones the rate is checked against.
+#[must_use]
+pub fn rate_in_days_out_of_bounds_message() -> String {
+    format!(
+        "Rate in day should be greater than {ROTATION_INTERVAL_DAYS_FLOOR} and less than \
+         {ROTATION_INTERVAL_DAYS_CEILING}."
+    )
+}
+
 /// The longest rotation interval a schedule may ask for, in days.
 ///
 /// The EMULATOR's own bound, not a documented AWS one: an interval has to be
@@ -602,17 +677,72 @@ pub const MAX_ROTATION_INTERVAL_DAYS: u64 = 1_000;
 /// shortest frequency it can carry rather than as a zero no rotation happens at.
 pub const MIN_ROTATION_FREQUENCY_DAYS: i64 = 1;
 
+/// One unit a `rate()` rotation interval is counted in: the word the expression states it
+/// with, how many seconds one of them is, the counts a rate of that unit falls between, and
+/// the sentence a count outside them is refused with.
+///
+/// The bounds live beside the unit rather than beside the reading of an expression, so a
+/// unit added here cannot inherit another unit's bounds.
+struct RateUnit {
+    /// The word a `rate()` body states the unit with.
+    word: &'static str,
+    /// Seconds in one of them.
+    seconds: u64,
+    /// The smallest count a rate of this unit may state.
+    least: u64,
+    /// The count a rate of this unit stops short of.
+    below: u64,
+    /// The sentence a count outside `least..below` is refused with, which states both of
+    /// those bounds.
+    message: fn() -> String,
+}
+
+impl RateUnit {
+    /// The interval `count` of this unit states, or the `InvalidParameterException` message
+    /// a count outside this unit's bounds is refused with.
+    fn interval_of(&self, count: u64) -> Result<Duration, String> {
+        if !(self.least..self.below).contains(&count) {
+            return Err((self.message)());
+        }
+        Ok(Duration::from_secs(count.saturating_mul(self.seconds)))
+    }
+}
+
 /// The units a `rate()` rotation interval is expressed in, and the seconds each
 /// one counts: "Secrets Manager rate() expressions represent the interval in
 /// hours or days that you want to rotate your secret, for example rate(12
 /// hours) or rate(10 days)" (`RotationRulesType$ScheduleExpression`, this
 /// service's Smithy model). Both the singular and the plural are accepted, as
 /// the documented examples use the plural and a rate of one is singular.
-const RATE_UNITS: &[(&str, u64)] = &[
-    ("hour", SECONDS_PER_HOUR),
-    ("hours", SECONDS_PER_HOUR),
-    ("day", SECONDS_PER_DAY),
-    ("days", SECONDS_PER_DAY),
+const RATE_UNITS: &[RateUnit] = &[
+    RateUnit {
+        word: "hour",
+        seconds: SECONDS_PER_HOUR,
+        least: MIN_ROTATION_INTERVAL_HOURS,
+        below: ROTATION_INTERVAL_HOURS_CEILING,
+        message: rate_in_hours_out_of_bounds_message,
+    },
+    RateUnit {
+        word: "hours",
+        seconds: SECONDS_PER_HOUR,
+        least: MIN_ROTATION_INTERVAL_HOURS,
+        below: ROTATION_INTERVAL_HOURS_CEILING,
+        message: rate_in_hours_out_of_bounds_message,
+    },
+    RateUnit {
+        word: "day",
+        seconds: SECONDS_PER_DAY,
+        least: ROTATION_INTERVAL_DAYS_FLOOR + 1,
+        below: ROTATION_INTERVAL_DAYS_CEILING,
+        message: rate_in_days_out_of_bounds_message,
+    },
+    RateUnit {
+        word: "days",
+        seconds: SECONDS_PER_DAY,
+        least: ROTATION_INTERVAL_DAYS_FLOOR + 1,
+        below: ROTATION_INTERVAL_DAYS_CEILING,
+        message: rate_in_days_out_of_bounds_message,
+    },
 ];
 
 /// What a `ScheduleExpression` that is not a legal schedule expression is refused with.
@@ -956,16 +1086,13 @@ fn parse_schedule_expression(
         let value: u64 = value
             .parse()
             .map_err(|_| INVALID_SCHEDULE_EXPRESSION_MESSAGE.to_string())?;
-        let seconds = RATE_UNITS
+        let counted = RATE_UNITS
             .iter()
-            .find(|(name, _)| *name == unit)
-            .map(|(_, seconds)| *seconds)
+            .find(|counted| counted.word == unit)
             .ok_or_else(|| INVALID_SCHEDULE_EXPRESSION_MESSAGE.to_string())?;
-        return Ok(Some(RotationSchedule::Every(interval_of(
-            value,
-            seconds,
-            "ScheduleExpression",
-        )?)));
+        // A rate is held to the bounds of the unit it states, and refused with that unit's
+        // own sentence ([`RateUnit`]).
+        return Ok(Some(RotationSchedule::Every(counted.interval_of(value)?)));
     }
     if let Some(body) = body("cron") {
         let fields: Vec<&str> = body.split_whitespace().collect();
@@ -997,6 +1124,9 @@ fn parse_schedule_expression(
 /// `value` units of `seconds` as a rotation interval, refused when it falls
 /// outside the interval the service's own rules allow: no more often than every
 /// four hours, and no longer than the maximum `AutomaticallyAfterDays` names.
+///
+/// What a rotation FREQUENCY states, where a `rate()` expression is held to the bounds of
+/// the unit it was stated in ([`RateUnit`]).
 ///
 /// `member` is the member the refusal names, so the caller is told which half of
 /// `RotationRules` it has to fix.
@@ -1174,9 +1304,13 @@ pub const REPLICA_SYNC_DELAY: Duration = Duration::from_millis(750);
 /// The characters a secret name may carry besides ASCII letters and digits:
 /// "The secret name can contain ASCII letters, numbers, and the following
 /// characters: /_+=.@-" (`CreateSecretRequest$Name`, this service's Smithy
-/// model). The model declares no pattern for `NameType`, so the documented
-/// charset is enforced in the handler.
-pub const SECRET_NAME_EXTRA_CHARS: &str = "/_+=.@-";
+/// model), and the `!` that joins the reserved `<service>!<name>` form
+/// ([`service_owned::SERVICE_OWNED_NAME_MARK`]) — the set the service's own refusal of a
+/// name states ([`INVALID_SECRET_NAME_MESSAGE`]), which lists it because a secret of that
+/// form carries a name like every other. The model declares no pattern for `NameType`, so
+/// the stated set is enforced in the handler, and WHO may name a secret in the reserved form
+/// is a separate reading ([`unusable_secret_name`]).
+pub const SECRET_NAME_EXTRA_CHARS: &str = "/_+=.@-!";
 
 /// How many characters the identifier of one rotation is: `RotationTokenType`'s own minimum
 /// (`@length` 36..256, this service's Smithy model), which is the width of the identifier
@@ -1237,6 +1371,46 @@ pub fn is_valid_secret_name(name: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || SECRET_NAME_EXTRA_CHARS.contains(c))
 }
 
+/// Why a `Name` is one this service will not create a secret under — the two readings a
+/// name gets, which are two different refusals.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnusableSecretName {
+    /// The name is not built from the characters a name is stated to be built from
+    /// ([`SECRET_NAME_EXTRA_CHARS`]), so it is a value that failed the rules for that
+    /// member: the constraint refusal stating that set
+    /// ([`INVALID_SECRET_NAME_MESSAGE`]), the same one the request boundary answers a name
+    /// outside `NameType`'s own bounds with.
+    OutsideTheStatedCharacters,
+    /// The name IS built from those characters, and carries the `!` that reserves the
+    /// `<service>!<name>` namespace for the service that owns such a secret
+    /// ([`service_owned::SERVICE_OWNED_NAME_MARK`]), which the caller is not: a name this
+    /// create may not have rather than a value outside the stated set, so it is the
+    /// operation's own modelled parameter refusal
+    /// ([`INVALID_CREATE_SECRET_NAME_MESSAGE`]).
+    InTheReservedNamespace,
+}
+
+/// Why `name` is a `Name` `CreateSecret` refuses, or `None` for one it may create a secret
+/// under.
+///
+/// `owner` is the service making this call as its OWN service principal, where it is one: a
+/// service may name the secret it manages under its own reserved prefix, and a caller may
+/// name one in that form at all.
+#[must_use]
+pub fn unusable_secret_name(
+    name: &str,
+    owner: Option<&service_owned::OwningService>,
+) -> Option<UnusableSecretName> {
+    if !is_valid_secret_name(name) {
+        return Some(UnusableSecretName::OutsideTheStatedCharacters);
+    }
+    let reserved = match owner {
+        Some(owner) => !owner.may_name(name),
+        None => name.contains(service_owned::SERVICE_OWNED_NAME_MARK),
+    };
+    reserved.then_some(UnusableSecretName::InTheReservedNamespace)
+}
+
 /// The longest name a secret is created under: `NameType`'s own maximum (`@length` 1..512,
 /// this service's Smithy model), which is what a `SecretId` carrying a NAME may be.
 pub const SECRET_NAME_CHARS: usize = 512;
@@ -1247,18 +1421,21 @@ pub const SECRET_NAME_CHARS: usize = 512;
 /// `SecretIdType` is modelled `@length` 1..2048 (this service's Smithy model), and the
 /// service's own size check bites BELOW that ceiling: recorded refusals carry
 /// [`SECRET_ID_TOO_LONG_MESSAGE`] rather than a constraint clause or a lookup miss for an
-/// identifier of 2047 characters (the resource-policy length-edge recording), and for one of
+/// identifier of 2047 characters (the resource-policy length-edge recording), for one of
 /// 2048 and 2049 (`issues/things-that-now-work/\
 /// 20261127T233456Z-secretsmanager-9-net-new-causes-batchgetsecretvalue-refusals-take.md`,
-/// cause 9), while a 513-character identifier CLEARS the size check and is refused as a name
-/// instead (the same recording).
+/// cause 9), and for one just PAST 1024 characters at every operation addressed to a secret
+/// (`issues/things-that-now-work/\
+/// 20261217T030607Z-secretsmanager-input-validation-modeled-refusals-replaced-by-generic.md`,
+/// causes 1 and 2), while a 513-character identifier CLEARS the size check and is refused as
+/// a name instead (the first of those recordings).
 ///
 /// So the length is stated from those refusals rather than from the model's bound, and it is
-/// the LOWEST length one shows the check biting at: they bound it to 514..=2047 and no
-/// recording of this service pins it finer, so a shorter identifier is judged by what it IS
-/// ([`names_a_secret`]) rather than by how long it is. A recording that refuses a shorter one
-/// for its size moves this constant down.
-pub const SECRET_ID_SIZE_LIMIT: usize = 2047;
+/// the LOWEST length one shows the check biting at: an identifier LONGER than 1024
+/// characters is past the size limit — which is this constant, the first length that is —
+/// and a shorter one is judged by what it IS ([`names_a_secret`]) rather than by how long it
+/// is. A recording that refuses a shorter one for its size moves this constant down.
+pub const SECRET_ID_SIZE_LIMIT: usize = 1_025;
 
 /// The `InvalidParameterException` message a `SecretId` at or past
 /// [`SECRET_ID_SIZE_LIMIT`] is refused with: one fixed sentence naming the member, which

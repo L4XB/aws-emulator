@@ -177,3 +177,99 @@ pub async fn resolve_requested_subnets(
     }
     Ok(resolved)
 }
+
+// For single-AZ ONTAP, EC2 is the authority for both the subnet and its groups.
+// Keep this limited to explicit group placement. Other deployment types have
+// different topologies, and are not represented by these ENIs.
+pub(crate) async fn ontap_interfaces(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    input: &crate::ops::types::CreateFileSystemInput,
+) -> Result<Vec<String>, ()> {
+    let Some(ontap) = input.ontap_configuration.as_ref() else {
+        return Ok(Vec::new());
+    };
+    let groups = input.security_group_ids.as_deref().unwrap_or_default();
+    if input.file_system_type != "ONTAP"
+        || groups.is_empty()
+        || !matches!(
+            ontap.deployment_type.as_str(),
+            "SINGLE_AZ_1" | "SINGLE_AZ_2"
+        )
+    {
+        return Ok(Vec::new());
+    }
+    let [subnet] = input.subnet_ids.as_slice() else {
+        return Err(());
+    };
+    let pairs = ontap.ha_pairs.unwrap_or(1);
+    let limit = if ontap.deployment_type == "SINGLE_AZ_1" {
+        1
+    } else {
+        12
+    };
+    if !(1..=limit).contains(&pairs)
+        || ontap
+            .preferred_subnet_id
+            .as_ref()
+            .is_some_and(|id| id != subnet)
+    {
+        return Err(());
+    }
+    let client = ec2(ctx, region).ok_or(())?;
+    let mut ids = Vec::new();
+    for _ in 0..2 * pairs {
+        let reply = client
+            .create_network_interface()
+            .subnet_id(subnet)
+            .description("Amazon FSx for NetApp ONTAP")
+            .set_groups(Some(groups.to_vec()))
+            .send()
+            .await;
+        let Some(id) = reply
+            .as_ref()
+            .ok()
+            .and_then(|v| v.network_interface())
+            .and_then(|eni| eni.network_interface_id())
+            .filter(|id| !id.is_empty())
+        else {
+            if !release_interfaces(ctx, region, &ids).await {
+                ::tracing::warn!("EC2 could not release all partially allocated FSx interfaces");
+            }
+            return Err(());
+        };
+        ids.push(id.to_owned());
+    }
+    Ok(ids)
+}
+
+/// Only remove interfaces allocated by this service. A repeated cleanup is safe.
+pub(crate) async fn release_interfaces(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    ids: &[String],
+) -> bool {
+    use ::aws_sdk_ec2::error::ProvideErrorMetadata;
+    if ids.is_empty() {
+        return true;
+    }
+    let Some(client) = ec2(ctx, region) else {
+        return false;
+    };
+    let mut done = true;
+    for id in ids {
+        if let Err(error) = client
+            .delete_network_interface()
+            .network_interface_id(id)
+            .send()
+            .await
+        {
+            if error.as_service_error().and_then(|e| e.code())
+                != Some("InvalidNetworkInterfaceID.NotFound")
+            {
+                done = false;
+            }
+        }
+    }
+    done
+}

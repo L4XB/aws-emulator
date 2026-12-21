@@ -199,13 +199,48 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         // The engine is reachable from `&self` (constructor-injected); `ctx` carries
         // request metadata.
-        let _ = ctx;
+        let region = crate::state::request_region(&ctx.parts().headers);
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(DeleteFileSystemErrorModeled::InternalServerError(InternalServerError {
                 message: Some("the FSx file-system store is unavailable".to_string()),
             })
             .into());
         };
+
+        // Only a live ONTAP allocation owns these ENIs. Never submit the
+        // identifiers to a different region or wait for EC2 under a store lock.
+        let interfaces = {
+            let mut store = state.lock();
+            store.settle_due_transitions();
+            match store.file_systems.get(&input.file_system_id) {
+                Some(fs) if !fs.network_interface_ids.is_empty() => {
+                    if fs.resource_arn.split(':').nth(3) != Some(region.as_str()) {
+                        return Err(DeleteFileSystemErrorModeled::FileSystemNotFound(
+                            FileSystemNotFound {
+                                message: Some(deleted_file_system_not_found_message(
+                                    &input.file_system_id,
+                                )),
+                            },
+                        )
+                        .into());
+                    }
+                    if fs.lifecycle == LIFECYCLE_DELETING {
+                        Vec::new()
+                    } else {
+                        fs.network_interface_ids.clone()
+                    }
+                }
+                _ => Vec::new(),
+            }
+        };
+        if !crate::state::release_interfaces(ctx, &region, &interfaces).await {
+            return Err(
+                DeleteFileSystemErrorModeled::InternalServerError(InternalServerError {
+                    message: Some("Could not release the ONTAP network interfaces.".to_owned()),
+                })
+                .into(),
+            );
+        }
 
         let mut store = state.lock();
         store.settle_due_transitions();
@@ -217,14 +252,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .is_some();
 
         let Some(record) = store.file_systems.get_mut(&input.file_system_id) else {
-            return Err(DeleteFileSystemErrorModeled::FileSystemNotFound(FileSystemNotFound {
-                // Built from the id the request named: on this operation FSx's `Message` is
-                // that id alone.
-                message: Some(deleted_file_system_not_found_message(
-                    &input.file_system_id,
-                )),
-            })
-            .into());
+            return Err(
+                DeleteFileSystemErrorModeled::FileSystemNotFound(FileSystemNotFound {
+                    // Built from the id the request named: on this operation FSx's `Message` is
+                    // that id alone.
+                    message: Some(deleted_file_system_not_found_message(&input.file_system_id)),
+                })
+                .into(),
+            );
         };
 
         // The ONE refusal this operation documents, and it is not about the file system's own

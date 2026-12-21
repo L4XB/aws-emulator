@@ -325,171 +325,180 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let fingerprint = create_parameter_fingerprint(&input);
 
-        let mut store = state.lock();
-        store.settle_due_transitions();
-
-        // `@idempotencyToken`, as AWS documents it for this operation: "If a file system
-        // with the specified client request token exists and the parameters match,
-        // CreateFileSystem returns the description of the existing file system. If a file
-        // system with the specified client request token exists and the parameters don't
-        // match, this call returns IncompatibleParameterError."
-        if let Some(previous) = store
-            .idempotency_tokens
-            .get(&client_request_token)
-            .cloned()
-        {
-            match store.file_systems.get(&previous.file_system_id) {
-                Some(_) if previous.fingerprint != fingerprint => {
-                    return Err(CreateFileSystemErrorModeled::IncompatibleParameterError(
-                        IncompatibleParameterError {
-                            parameter: "ClientRequestToken".to_string(),
-                            message: Some(format!(
-                                "the client request token {client_request_token} was already used to create {} with different parameters",
-                                previous.file_system_id
-                            )),
-                        },
-                    )
-                    .into());
+        // Never hold the FSx state lock while dispatching to EC2. A competing
+        // create can complete in the meantime, so recheck the token and capacity
+        // under the lock before publishing and release any losing allocation.
+        let check = |store: &mut crate::state::ComAmazonawsFsxAwssimbaapiserviceV20180301State|
+                -> Result<Option<CreateFileSystemOutput>, CreateFileSystemError> {
+            store.settle_due_transitions();
+            if let Some(previous) = store.idempotency_tokens.get(&client_request_token).cloned() {
+                if let Some(record) = store.file_systems.get(&previous.file_system_id) {
+                    if previous.fingerprint != fingerprint {
+                        return Err(CreateFileSystemErrorModeled::IncompatibleParameterError(
+                            IncompatibleParameterError {
+                                parameter: "ClientRequestToken".to_string(),
+                                message: Some(format!(
+                                    "the client request token {client_request_token} was already used to create {} with different parameters",
+                                    previous.file_system_id
+                                )),
+                            },
+                        ).into());
+                    }
+                    return Ok(Some(CreateFileSystemOutput {file_system: Some(record.to_file_system())}));
                 }
-                Some(record) => {
-                    return Ok(CreateFileSystemOutput {
-                        file_system: Some(record.to_file_system()),
-                    });
-                }
-                // The file system that token created is gone, so the token replays
-                // nothing: drop it and create a new file system below.
-                None => {
-                    store.forget_idempotency_token(&client_request_token);
-                }
+                store.forget_idempotency_token(&client_request_token);
             }
-        }
-
-        // The record store is bounded by the service's own published limit on file systems
-        // per account per Region, so a create past it is refused with the modelled error
-        // instead of growing the store without end. Checked here, before an id is minted,
-        // and enforced again by `insert_file_system` below, which is the one write path.
-        if store.file_systems.len() >= MAX_FILE_SYSTEMS {
-            return Err(file_system_count_limit_exceeded());
-        }
-
-        let file_system_id = store.mint_file_system_id();
-        let mut record = FileSystemRecord {
-            file_system_id: file_system_id.clone(),
-            owner_id: ::emulator_server::emulator_account_id().to_string(),
-            creation_time: SystemTime::now(),
-            file_system_type: input.file_system_type.clone(),
-            lifecycle: LIFECYCLE_CREATING.to_string(),
-            storage_capacity: input.storage_capacity,
-            storage_type: input
-                .storage_type
-                .clone()
-                .unwrap_or_else(|| DEFAULT_STORAGE_TYPE.to_string()),
-            // The VPC the resolved subnets sit in, so `FileSystem$VpcId` reports the
-            // network the file system was actually placed in. A resolved subnet whose owner
-            // reports no VPC of its own places the file system in none that can be named.
-            vpc_id: resolved_subnets
-                .first()
-                .map(|subnet| subnet.vpc_id.clone())
-                .filter(|vpc_id| !vpc_id.is_empty()),
-            subnet_ids: input.subnet_ids.clone(),
-            security_group_ids: input.security_group_ids.clone().unwrap_or_default(),
-            network_interface_ids: Vec::new(),
-            dns_name: file_system_dns_name(&file_system_id, &region),
-            kms_key_id: input.kms_key_id.clone(),
-            resource_arn: fsx_arn(&region, FILE_SYSTEM_RESOURCE_TYPE, &file_system_id),
-            file_system_type_version: file_system_type_version(
-                input.file_system_type_version.as_deref(),
-                &input.file_system_type,
-                input.lustre_configuration.as_ref(),
-            ),
-            network_type: input
-                .network_type
-                .clone()
-                .unwrap_or_else(|| DEFAULT_NETWORK_TYPE.to_string()),
-            windows_configuration: input
-                .windows_configuration
-                .as_ref()
-                .map(|config| stored_windows_configuration(config, &input.subnet_ids)),
-            lustre_configuration: input
-                .lustre_configuration
-                .as_ref()
-                .map(stored_lustre_configuration),
-            ontap_configuration: input
-                .ontap_configuration
-                .as_ref()
-                .map(|config| stored_ontap_configuration(config, &input.subnet_ids)),
-            open_zfs_configuration: input
-                .open_zfs_configuration
-                .as_ref()
-                .map(|config| stored_open_zfs_configuration(config, &input.subnet_ids)),
-            tags: input
-                .tags
-                .iter()
-                .flatten()
-                .map(|tag| (tag.key.clone(), tag.value.clone()))
-                .collect::<BTreeMap<String, String>>(),
-            // Nothing has been asked of a file system that is only now being created, so
-            // there is no administrative action to report for it.
-            administrative_actions: Vec::new(),
-            pending: Some(PendingTransition::due_now_plus_span(
-                TransitionTarget::Available,
-            )),
+            if store.file_systems.len() >= MAX_FILE_SYSTEMS {
+                return Err(file_system_count_limit_exceeded());
+            }
+            Ok(None)
         };
-
-        // The documented disk-IOPS default: a file system of a type that models
-        // `DiskIopsConfiguration` HAS one once it exists, computed from the capacity just
-        // stored, whether or not the request stated it. Applied to the record, so the
-        // response below and every later read of the record report the same value.
-        record.materialize_provisioned_disk_iops();
-        if let Err(message) = store.prepare_lustre(&mut record, false) {
-            return Err(CreateFileSystemErrorModeled::BadRequest(BadRequest {
-                message: Some(message.to_owned()),
-            })
-            .into());
+        if let Some(existing) = check(&mut state.lock())? {
+            return Ok(existing);
         }
-        record.materialize_lustre_iops();
-
-        // An FSx for OpenZFS file system is created WITH a volume: its root volume, whose
-        // id the configuration reports and whose configuration this create states. It is a
-        // resource of its own, so it is MINTED and STORED here — the id the file system
-        // reports resolves to that stored record, which `DescribeVolumes` reads back.
-        if record.open_zfs_configuration.is_some() {
-            let volume_id = store.mint_volume_id();
-            let volume = open_zfs_root_volume(
-                volume_id.clone(),
-                &file_system_id,
-                &region,
-                input
+        let interfaces = crate::state::ontap_interfaces(ctx, &region, &input).await.map_err(|_| {
+            CreateFileSystemErrorModeled::InvalidNetworkSettings(InvalidNetworkSettings {
+                message: Some("Could not place the ONTAP network interfaces in the requested subnet and security groups.".to_string()),
+                ..Default::default()
+            })
+        })?;
+        let mut published = false;
+        let result = (|| -> Result<CreateFileSystemOutput, CreateFileSystemError> {
+            let mut store = state.lock();
+            if let Some(existing) = check(&mut store)? {
+                return Ok(existing);
+            }
+            let file_system_id = store.mint_file_system_id();
+            let mut record = FileSystemRecord {
+                file_system_id: file_system_id.clone(),
+                owner_id: ::emulator_server::emulator_account_id().to_string(),
+                creation_time: SystemTime::now(),
+                file_system_type: input.file_system_type.clone(),
+                lifecycle: LIFECYCLE_CREATING.to_string(),
+                storage_capacity: input.storage_capacity,
+                storage_type: input
+                    .storage_type
+                    .clone()
+                    .unwrap_or_else(|| DEFAULT_STORAGE_TYPE.to_string()),
+                // The VPC the resolved subnets sit in, so `FileSystem$VpcId` reports the
+                // network the file system was actually placed in. A resolved subnet whose owner
+                // reports no VPC of its own places the file system in none that can be named.
+                vpc_id: resolved_subnets
+                    .first()
+                    .map(|subnet| subnet.vpc_id.clone())
+                    .filter(|vpc_id| !vpc_id.is_empty()),
+                subnet_ids: input.subnet_ids.clone(),
+                security_group_ids: input.security_group_ids.clone().unwrap_or_default(),
+                network_interface_ids: interfaces.clone(),
+                dns_name: file_system_dns_name(&file_system_id, &region),
+                kms_key_id: input.kms_key_id.clone(),
+                resource_arn: fsx_arn(&region, FILE_SYSTEM_RESOURCE_TYPE, &file_system_id),
+                file_system_type_version: file_system_type_version(
+                    input.file_system_type_version.as_deref(),
+                    &input.file_system_type,
+                    input.lustre_configuration.as_ref(),
+                ),
+                network_type: input
+                    .network_type
+                    .clone()
+                    .unwrap_or_else(|| DEFAULT_NETWORK_TYPE.to_string()),
+                windows_configuration: input
+                    .windows_configuration
+                    .as_ref()
+                    .map(|config| stored_windows_configuration(config, &input.subnet_ids)),
+                lustre_configuration: input
+                    .lustre_configuration
+                    .as_ref()
+                    .map(stored_lustre_configuration),
+                ontap_configuration: input
+                    .ontap_configuration
+                    .as_ref()
+                    .map(|config| stored_ontap_configuration(config, &input.subnet_ids)),
+                open_zfs_configuration: input
                     .open_zfs_configuration
                     .as_ref()
-                    .and_then(|configuration| configuration.root_volume_configuration.as_ref()),
-                root_volume_tags(&record),
+                    .map(|config| stored_open_zfs_configuration(config, &input.subnet_ids)),
+                tags: input
+                    .tags
+                    .iter()
+                    .flatten()
+                    .map(|tag| (tag.key.clone(), tag.value.clone()))
+                    .collect::<BTreeMap<String, String>>(),
+                // Nothing has been asked of a file system that is only now being created, so
+                // there is no administrative action to report for it.
+                administrative_actions: Vec::new(),
+                pending: Some(PendingTransition::due_now_plus_span(
+                    TransitionTarget::Available,
+                )),
+            };
+
+            // The documented disk-IOPS default: a file system of a type that models
+            // `DiskIopsConfiguration` HAS one once it exists, computed from the capacity just
+            // stored, whether or not the request stated it. Applied to the record, so the
+            // response below and every later read of the record report the same value.
+            record.materialize_provisioned_disk_iops();
+            if let Err(message) = store.prepare_lustre(&mut record, false) {
+                return Err(CreateFileSystemErrorModeled::BadRequest(BadRequest {
+                    message: Some(message.to_owned()),
+                })
+                .into());
+            }
+            record.materialize_lustre_iops();
+
+            // An FSx for OpenZFS file system is created WITH a volume: its root volume, whose
+            // id the configuration reports and whose configuration this create states. It is a
+            // resource of its own, so it is MINTED and STORED here — the id the file system
+            // reports resolves to that stored record, which `DescribeVolumes` reads back.
+            if record.open_zfs_configuration.is_some() {
+                let volume_id = store.mint_volume_id();
+                let volume = open_zfs_root_volume(
+                    volume_id.clone(),
+                    &file_system_id,
+                    &region,
+                    input
+                        .open_zfs_configuration
+                        .as_ref()
+                        .and_then(|configuration| configuration.root_volume_configuration.as_ref()),
+                    root_volume_tags(&record),
+                );
+                if let Err(limit) = store.insert_volume(volume) {
+                    return Err(volume_count_limit_exceeded(limit));
+                }
+                if let Some(configuration) = record.open_zfs_configuration.as_mut() {
+                    configuration.root_volume_id = Some(volume_id);
+                }
+            }
+
+            // The response is the STORED record, so it can never disagree with what the next
+            // `DescribeFileSystems` returns.
+            let file_system = record.to_file_system();
+            if store.insert_file_system(record).is_err() {
+                return Err(file_system_count_limit_exceeded());
+            }
+            store.remember_idempotent_create(
+                client_request_token.clone(),
+                IdempotentCreate {
+                    file_system_id,
+                    fingerprint: fingerprint.clone(),
+                },
             );
-            if let Err(limit) = store.insert_volume(volume) {
-                return Err(volume_count_limit_exceeded(limit));
-            }
-            if let Some(configuration) = record.open_zfs_configuration.as_mut() {
-                configuration.root_volume_id = Some(volume_id);
-            }
-        }
 
-        // The response is the STORED record, so it can never disagree with what the next
-        // `DescribeFileSystems` returns.
-        let file_system = record.to_file_system();
-        if store.insert_file_system(record).is_err() {
-            return Err(file_system_count_limit_exceeded());
+            published = true;
+            Ok(CreateFileSystemOutput {
+                file_system: Some(file_system),
+            })
+        })();
+        if !published && !crate::state::release_interfaces(ctx, &region, &interfaces).await {
+            return Err(
+                CreateFileSystemErrorModeled::InternalServerError(InternalServerError {
+                    message: Some(
+                        "Could not release the uncommitted ONTAP network interfaces.".to_owned(),
+                    ),
+                })
+                .into(),
+            );
         }
-        store.remember_idempotent_create(
-            client_request_token,
-            IdempotentCreate {
-                file_system_id,
-                fingerprint,
-            },
-        );
-
-        Ok(CreateFileSystemOutput {
-            file_system: Some(file_system),
-        })
+        result
     }
 }
 
@@ -604,4 +613,3 @@ fn create_parameter_fingerprint(input: &CreateFileSystemInput) -> String {
     );
     hex::encode(Sha256::digest(rendered.as_bytes()))
 }
-

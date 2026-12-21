@@ -574,3 +574,84 @@ async fn a_create_is_refused_for_a_subnet_ec2_does_not_hold() {
         );
     }
 }
+
+#[tokio::test]
+async fn ontap_explicit_groups_have_real_ec2_interfaces_per_pair() {
+    let account = emulator().await;
+    let case = "ontap-network";
+    let vpc = create_vpc(&account, case, "10.77.0.0/16").await;
+    let other = create_vpc(&account, case, "10.78.0.0/16").await;
+    let subnet = create_subnet(&account, case, &vpc, "10.77.1.0/24", ZONES[0]).await;
+    let group = account
+        .ec2
+        .create_security_group()
+        .group_name("frames")
+        .description("cache")
+        .vpc_id(&vpc)
+        .send()
+        .await
+        .unwrap()
+        .group_id
+        .unwrap();
+    let wrong = account
+        .ec2
+        .create_security_group()
+        .group_name("foreign")
+        .description("elsewhere")
+        .vpc_id(other)
+        .send()
+        .await
+        .unwrap()
+        .group_id
+        .unwrap();
+    let request = with_client_request_token(&json!({
+        "FileSystemType": "ONTAP", "StorageCapacity": 2048, "SubnetIds": [subnet],
+        "SecurityGroupIds": [group],
+        "OntapConfiguration": {"DeploymentType":"SINGLE_AZ_2", "HAPairs":2,
+                                "ThroughputCapacityPerHAPair":384,"PreferredSubnetId":subnet}
+    }));
+    let mut invalid = request.clone();
+    invalid["SecurityGroupIds"] = json!([wrong]);
+    let (status, err) = call(&account.router, "CreateFileSystem", &invalid).await;
+    assert_eq!(status, 400, "{err}");
+    assert_eq!(error_code(&err), "InvalidNetworkSettings");
+    assert_eq!(stored_count(&account.router).await, 0);
+    let list = || {
+        account
+            .ec2
+            .describe_network_interfaces()
+            .filters(
+                aws_sdk_ec2::types::Filter::builder()
+                    .name("subnet-id")
+                    .values(&subnet)
+                    .build(),
+            )
+            .send()
+    };
+    assert!(list().await.unwrap().network_interfaces().is_empty());
+    let (left, right) = tokio::join!(
+        ok(&account.router, "CreateFileSystem", &request),
+        ok(&account.router, "CreateFileSystem", &request)
+    );
+    let fs = &left["FileSystem"];
+    let ids = &fs["NetworkInterfaceIds"];
+    assert_eq!(ids.as_array().unwrap().len(), 4);
+    assert_eq!(&right["FileSystem"]["NetworkInterfaceIds"], ids);
+    let describe = json!({"FileSystemIds":[fs["FileSystemId"]]});
+    let read = ok(&account.router, "DescribeFileSystems", &describe).await;
+    assert_eq!(&read["FileSystems"][0]["NetworkInterfaceIds"], ids);
+    let rows = list().await.unwrap();
+    assert_eq!(rows.network_interfaces().len(), 4);
+    for row in rows.network_interfaces() {
+        assert!(ids
+            .as_array()
+            .unwrap()
+            .contains(&json!(row.network_interface_id().unwrap())));
+        assert_eq!(row.vpc_id(), Some(vpc.as_str()));
+        assert_eq!(row.groups().len(), 1);
+        assert_eq!(row.groups()[0].group_id(), Some(group.as_str()));
+    }
+    let delete = json!({"FileSystemId":fs["FileSystemId"]});
+    ok(&account.router, "DeleteFileSystem", &delete).await;
+    assert!(list().await.unwrap().network_interfaces().is_empty());
+}

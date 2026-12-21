@@ -6,13 +6,14 @@
 //! The rule pinned here: the operation reports one entry per Config rule of every source
 //! the named aggregator takes in whose recorded evaluation results place it in a
 //! compliance type an aggregate read holds — `COMPLIANT` or `NON_COMPLIANT`, the only
-//! two a `ConfigRuleComplianceFilters` may name — carrying the rule's name, the
+//! two such a read carries — carrying the rule's name, the
 //! `Compliance` its results roll up to with the number of resources causing a
 //! noncompliant result, and the source account and source Region the data came from; a
 //! rule its results place nowhere has no compliance result and is not reported at all.
-//! The entries are narrowed by the request's `Filters`, paged at the `Limit` it asks
+//! The entries are narrowed by the request's `Filters` — a `ComplianceType` no
+//! aggregated rule rolls up to selects none of them — paged at the `Limit` it asks
 //! for, and the request is refused for an aggregator that does not exist, for a
-//! `ComplianceType` no filter may name, for a `NextToken` this operation did not issue
+//! `NextToken` this operation did not issue
 //! and for a `Limit` outside the published range.
 //!
 //! Every case drives the emulator the way a client does — an `awsJson1_1` `POST /`
@@ -361,45 +362,31 @@ async fn narrows_the_results_to_the_source_rule_and_compliance_the_filters_name(
 }
 
 #[tokio::test]
-async fn refuses_a_compliance_type_no_filter_may_name() {
-    // (case, the ComplianceType filtered on, whether a filter may name it)
-    let cases: [(&str, &str, bool); 4] = [
-        ("compliant", COMPLIANT, true),
-        ("noncompliant", NON_COMPLIANT, true),
-        ("not applicable", NOT_APPLICABLE, false),
-        ("insufficient data", INSUFFICIENT_DATA, false),
+async fn every_published_compliance_type_selects_rather_than_refuses() {
+    // (case, the ComplianceType filtered on, the rules it selects) — the rule holds one
+    // COMPLIANT result, so only that status selects it; the two statuses an aggregate
+    // read never holds select nothing, which is an empty page rather than a refusal.
+    let cases: [(&str, &str, &[&str]); 4] = [
+        ("compliant", COMPLIANT, &[RULE]),
+        ("noncompliant", NON_COMPLIANT, &[]),
+        ("not applicable", NOT_APPLICABLE, &[]),
+        ("insufficient data", INSUFFICIENT_DATA, &[]),
     ];
 
-    for (case, compliance_type, filterable) in cases {
+    for (case, compliance_type, selected) in cases {
         let emulator = emulator_with_one_rule(&[COMPLIANT]).await;
         let mut request = describe_request();
         request["Filters"] = json!({ "ComplianceType": compliance_type });
 
-        if filterable {
-            let body = emulator
-                .ok("DescribeAggregateComplianceByConfigRules", &request)
-                .await;
-            let names = reported_names(case, &body);
-            let expected: Vec<String> = if compliance_type == COMPLIANT {
-                vec![RULE.to_string()]
-            } else {
-                Vec::new()
-            };
-            assert_eq!(
-                names, expected,
-                "case {case:?}: expected the rules {expected:?}, got {names:?}"
-            );
-        } else {
-            let (status, code) = emulator
-                .refused("DescribeAggregateComplianceByConfigRules", &request)
-                .await;
-            assert_eq!(
-                (status, code.as_str()),
-                (400, "ValidationException"),
-                "case {case:?}: expected HTTP 400 ValidationException for a ComplianceType \
-                 no filter may name, got {status} {code}"
-            );
-        }
+        let body = emulator
+            .ok("DescribeAggregateComplianceByConfigRules", &request)
+            .await;
+        let names = reported_names(case, &body);
+        let expected: Vec<String> = selected.iter().map(|name| (*name).to_string()).collect();
+        assert_eq!(
+            names, expected,
+            "case {case:?}: expected the rules {expected:?}, got {names:?}"
+        );
     }
 }
 

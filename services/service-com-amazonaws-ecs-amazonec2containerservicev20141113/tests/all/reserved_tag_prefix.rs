@@ -1,15 +1,17 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! The tag namespace Amazon Web Services keeps for ITSELF, across every ECS operation
-//! that takes a caller-supplied `tags` list.
+//! that takes a caller-supplied tag key — the `tags` list a write carries, and the `tagKeys`
+//! list a DELETE names.
 //!
 //! The rule under test, from the `Tag` shape's own doc (`smithy_query(query="doc",
 //! shape="Tag")`): "Do not use `aws:`, `AWS:`, or any upper or lowercase combination of
 //! such as a prefix for either keys or values as it is reserved for Amazon Web Services
 //! use. You cannot edit or delete tag keys or values with this prefix." The `TagKey`
 //! pattern admits ':', so this is the SERVICE's restriction and not the model's: a request
-//! whose `tags` carry that prefix on a key or a value is refused with HTTP 400 and
-//! `InvalidParameterException`, and nothing it asked for is created or written. A value
+//! whose `tags` carry that prefix on a key or a value, and one whose `tagKeys` name a key
+//! with it, are refused with HTTP 400 and `InvalidParameterException`, and nothing they asked
+//! for is created, written or removed. A value
 //! that merely contains those letters — without the colon, or not at the start — is the
 //! caller's own to write and is stored as given.
 //!
@@ -381,6 +383,110 @@ async fn tags_that_only_resemble_the_reserved_prefix_are_the_callers_own() {
             actual, want,
             "case {case:?}: expected {written} to carry {want:?} after TagResource, got \
              {actual:?}"
+        );
+    }
+}
+
+/// The `tagKeys` lists an `UntagResource` may not name, each with the case it names.
+///
+/// They differ along the CASE of the prefix, what follows it, where the offending key sits
+/// in the list and how long the list is — the same things the write side's rows differ
+/// along, over the list that carries keys ALONE.
+fn reserved_key_rows() -> Vec<(&'static str, Value)> {
+    vec![
+        ("the reserved prefix as the whole key", json!(["aws:"])),
+        ("a lowercase reserved key", json!(["aws:reserved"])),
+        (
+            "an uppercase reserved key",
+            json!(["AWS:cloudformation:stack-name"]),
+        ),
+        ("a capitalised reserved key", json!(["Aws:billing"])),
+        (
+            "a reserved key in a case no one would type",
+            json!(["aWs:team"]),
+        ),
+        (
+            "a reserved key Amazon ECS writes itself",
+            json!(["aws:ecs:clusterName"]),
+        ),
+        (
+            "a reserved key as the second entry of two",
+            json!(["env", "aws:second"]),
+        ),
+        (
+            "a reserved key in the middle of a longer list",
+            json!(["env", "aws:middle", "owner", "tier"]),
+        ),
+        (
+            "a reserved key as the last entry of three",
+            json!(["env", "owner", "AWS:managed"]),
+        ),
+    ]
+}
+
+#[tokio::test]
+async fn an_untag_naming_a_reserved_tag_key_is_refused_and_removes_nothing() {
+    let router = service_with_setup().await;
+
+    // Every kind of resource whose tag set this API deletes from, so the rule is the
+    // operation's and not one resource kind's. Each carries the same two caller-owned tags,
+    // which a refused delete has to leave exactly where they were.
+    let written = json!([
+        { "key": "env", "value": "prod" },
+        { "key": "owner", "value": "team-a" },
+    ]);
+    let want = pairs(
+        written.as_array().expect("the literal is a list"),
+        "setup",
+    );
+    let resources = [
+        ("a cluster", Kind::Cluster, "untagreserved"),
+        ("a task definition", Kind::TaskDefinition, "untagreserved"),
+        ("a capacity provider", Kind::CapacityProvider, "untagreserved"),
+    ];
+
+    for (resource, kind, name) in resources {
+        let arn = create(&router, kind, name, &written, "setup").await;
+        for (row, tag_keys) in reserved_key_rows() {
+            let case = format!("{resource}: {row}");
+            let (code, message) = refusal(
+                &router,
+                "UntagResource",
+                json!({ "resourceArn": arn.clone(), "tagKeys": tag_keys }),
+                &case,
+            )
+            .await;
+            assert_eq!(
+                (code.as_str(), message.as_str()),
+                ("InvalidParameterException", "Tag key must not start with aws:"),
+                "case {case:?}: expected the reserved key refused, got {code:?} with \
+                 {message:?}"
+            );
+
+            // A refused delete removes nothing: the resource still carries both tags,
+            // including the ordinary keys the same list named beside the reserved one.
+            let actual = listed(&router, &arn, &case).await;
+            assert_eq!(
+                actual, want,
+                "case {case:?}: a refused UntagResource must remove nothing, expected \
+                 {want:?}, got {actual:?}"
+            );
+        }
+
+        // And the keys that are the caller's own are removed, so the refusals above are
+        // earned by the prefix rather than by the operation refusing every delete.
+        let case = format!("{resource}: the caller's own keys");
+        ok(
+            &router,
+            "UntagResource",
+            json!({ "resourceArn": arn.clone(), "tagKeys": ["env", "owner"] }),
+            &case,
+        )
+        .await;
+        let actual = listed(&router, &arn, &case).await;
+        assert!(
+            actual.is_empty(),
+            "case {case:?}: expected the named keys removed, got {actual:?}"
         );
     }
 }

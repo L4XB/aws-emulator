@@ -110,6 +110,30 @@ pub const OPERATING_ROLE_VERIFICATION_SESSION: &str = "assumableRoleVerification
 /// written.
 pub const VALIDATION_STATUS_VALID: &str = "valid";
 
+/// The `ValidationStatus` value a validation that has FAILED carries: "The association has
+/// failed validation and requires attention", from the same enum's value set.
+///
+/// What `ValidateAwsAssociations` sets on an association whose configuration names a role this
+/// service can no longer assume — a trust policy rewritten after the association was written.
+pub const VALIDATION_STATUS_INVALID: &str = "invalid";
+
+/// Whether `configuration` configures an AWS ACCOUNT source — the configurations
+/// `ValidateAwsAssociations` is about.
+///
+/// The three are the union members that configure Amazon Web Services accounts rather than a
+/// third-party service: the monitor account (`aws`), the single source account (`sourceAws`)
+/// and the Organization source (`sourceAwsOrg`), named by the member each carries
+/// ([`configuration_service_type`]).
+#[must_use]
+pub fn is_aws_configuration(configuration: &ServiceConfiguration) -> bool {
+    matches!(
+        configuration,
+        ServiceConfiguration::Aws(_)
+            | ServiceConfiguration::sourceAws(_)
+            | ServiceConfiguration::sourceAwsOrg(_)
+    )
+}
+
 /// What the digest of an association identifier is taken over, so a draw for an
 /// association cannot coincide with a draw of the same namespace and number for any other
 /// kind of resource.

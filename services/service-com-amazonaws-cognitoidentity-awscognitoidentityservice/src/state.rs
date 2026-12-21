@@ -174,10 +174,13 @@ impl IdentityPool {
     /// the issuer's host and path for any other OpenID Connect provider — `GetId.Logins`).
     /// Two stored members state a trust for such an issuer, and this collects both:
     ///
-    /// * a `CognitoIdentityProviders` entry, which names an Amazon Cognito user pool. The
-    ///   trust is the issuer; what the user pool's own token says it was issued for is part
-    ///   of validating that token against the user pool that minted it, which this does not
-    ///   do, so the entry states no audience constraint here.
+    /// * a `CognitoIdentityProviders` entry, which names "an Amazon Cognito user pool and its
+    ///   client ID" (`smithy_query(query="shape",shape="CognitoIdentityProvider")`). The
+    ///   trust is the issuer, and the entry's `ClientId` — "the client ID for the Amazon
+    ///   Cognito user pool" — is the audience it accepts: the app client whose tokens the
+    ///   pool asked for, which an identity token names in its `aud` claim. An entry that
+    ///   stores no client id names no app client, so it states no audience constraint and
+    ///   accepts a token of any client of that user pool.
     /// * an `OpenIdConnectProviderARNs` entry, whose ARN names the issuer
     ///   ([`oidc_provider_arn_issuer`]) and whose IAM registration holds the client ids —
     ///   "a list of client IDs (also known as audiences)" — that trust accepts. The
@@ -202,10 +205,17 @@ impl IdentityPool {
             if issuer.is_empty() {
                 continue;
             }
+            // The APP CLIENT the entry names is the audience that trust accepts; an entry
+            // naming none accepts any client of that user pool.
+            let client_id = provider
+                .client_id
+                .as_deref()
+                .filter(|client_id| !client_id.is_empty())
+                .map(ToString::to_string);
             issuers
                 .entry(issuer.to_string())
                 .or_default()
-                .accept(false, Vec::new());
+                .accept_app_client(client_id);
         }
         for arn in self.open_id_connect_provider_arns.iter().flatten() {
             // The ARN itself names the issuer, so the pool states the trust whether or not
@@ -987,13 +997,42 @@ struct TrustedAudiences {
     any: bool,
     /// The client ids the audience-constrained trusts for this issuer accept.
     recorded: Vec<String>,
+    /// Whether some audience-constrained trust for this issuer is a REGISTRATION of the
+    /// issuer itself — an `OpenIdConnectProviderARNs` entry, whose IAM registration holds
+    /// "a list of client IDs (also known as audiences)" the pool admits that issuer's tokens
+    /// for. Such a trust names the issuer as the provider and the client ids as the audiences
+    /// it accepts of it, so a token of another client is one of a provider the pool DOES name,
+    /// issued for the wrong audience ([`INCORRECT_TOKEN_AUDIENCE_MESSAGE`]) — where a
+    /// `CognitoIdentityProviders` entry names "an Amazon Cognito user pool and its client ID"
+    /// together, so the app client is part of WHICH provider the pool is configured with and
+    /// another client's token is of no provider of this pool at all
+    /// ([`UNSUPPORTED_LOGIN_PROVIDER_MESSAGE`]).
+    registered_audiences: bool,
 }
 
 impl TrustedAudiences {
-    /// Add one more trust for this issuer: `constrains` says whether it states an audience
-    /// constraint at all, and `client_ids` are the audiences it accepts — which an
-    /// audience-constrained trust may hold none of, in which case it accepts none.
+    /// Add one more trust for this issuer stated by a REGISTRATION of that issuer:
+    /// `constrains` says whether it states an audience constraint at all, and `client_ids`
+    /// are the audiences it accepts — which an audience-constrained trust may hold none of,
+    /// in which case it accepts none.
     fn accept<I: IntoIterator<Item = String>>(&mut self, constrains: bool, client_ids: I) {
+        self.record(client_ids);
+        self.any |= !constrains;
+        self.registered_audiences |= constrains;
+    }
+
+    /// Add one more trust for this issuer stated by a `CognitoIdentityProviders` entry, whose
+    /// `ClientId` — the APP CLIENT it names — is the one audience it accepts. An entry naming
+    /// no app client states no audience constraint, so it accepts a token of any client of
+    /// that user pool.
+    fn accept_app_client(&mut self, client_id: Option<String>) {
+        let constrains = client_id.is_some();
+        self.record(client_id);
+        self.any |= !constrains;
+    }
+
+    /// Record `client_ids` among the audiences the trusts for this issuer accept, once each.
+    fn record<I: IntoIterator<Item = String>>(&mut self, client_ids: I) {
         for client_id in client_ids {
             if client_id.is_empty() {
                 continue;
@@ -1002,7 +1041,6 @@ impl TrustedAudiences {
                 self.recorded.push(client_id);
             }
         }
-        self.any |= !constrains;
     }
 }
 
@@ -1082,9 +1120,16 @@ impl PoolLoginTrust {
     /// token names the client it was issued for, and a client id the trust does not hold is
     /// one the pool never asked for tokens of — so a trust that accepts no client id at all
     /// (an `OpenIdConnectProviderARNs` entry whose provider the account no longer holds,
-    /// or one registered with no client id) admits no audience either. A token carrying no
-    /// readable audience is not refused here — its audience is decided by the provider that
-    /// issued it, which this emulator does not reach.
+    /// or one registered with no client id) admits no audience either. An app client of a
+    /// user pool the pool's `CognitoIdentityProviders` does not name is such a client, and is
+    /// refused as a PROVIDER rather than as an audience: the entries name the user pool AND
+    /// the client whose tokens the pool asked for, so another client's token of the very same
+    /// user pool is from no provider this pool is configured with
+    /// ([`UNSUPPORTED_LOGIN_PROVIDER_MESSAGE`]), while an issuer trusted through a
+    /// registration of that issuer is a provider the pool does name, whose token is refused
+    /// for the audience it was issued for ([`INCORRECT_TOKEN_AUDIENCE_MESSAGE`]).
+    /// A token carrying no readable audience is not refused here — its audience is decided by
+    /// the provider that issued it, which this emulator does not reach.
     ///
     /// An issuer the pool states NO trust for is refused wherever the entry is an OpenID
     /// Connect federation at all ([`federates_its_own_issuer`]): whether such a login is
@@ -1128,7 +1173,18 @@ impl PoolLoginTrust {
         let accepted = presented
             .iter()
             .any(|audience| trusted.recorded.contains(audience));
-        (!accepted).then_some(LoginProviderRefusal::IncorrectAudience)
+        if accepted {
+            return None;
+        }
+        // WHY the audience is not accepted decides the wording: an issuer the pool trusts
+        // through a registration of that issuer is a provider it names, presented with a
+        // token issued for an audience that registration does not accept, while an app client
+        // no `CognitoIdentityProviders` entry names is no provider of this pool at all.
+        Some(if trusted.registered_audiences {
+            LoginProviderRefusal::IncorrectAudience
+        } else {
+            LoginProviderRefusal::UnsupportedProvider
+        })
     }
 }
 
@@ -1140,8 +1196,13 @@ pub enum LoginProviderRefusal {
     /// The value presented for a provider whose logins are OpenID Connect identity tokens is
     /// not such a token: a value that is no readable token at all, and one stating itself to
     /// be a token of ANOTHER CLASS of the same sign-in — an access or a refresh token
-    /// ([`IdentityPool::refuse_wrong_token_class`]).
+    /// ([`IdentityPool::refuse_wrong_token_class`]) — that lacks none of the claims an
+    /// identity token carries.
     NotAnIdentityToken,
+    /// It is a readable token of another class, and the claim an identity token is REQUIRED to
+    /// carry that it lacks is the one named here
+    /// ([`presented_token_class::missing_required_claim_message`]).
+    MissingRequiredClaim(&'static str),
     /// It is one, and it was issued by another issuer than the provider name it is
     /// presented under.
     IssuerMismatch,
@@ -1172,10 +1233,15 @@ impl LoginProviderRefusal {
     ///
     /// Only the refusal that is about the POOL's own configuration states that pool
     /// ([`no_identity_providers_message`]); every other one is about the TOKEN, and is the
-    /// fixed sentence its own constant records.
+    /// fixed sentence its own constant records — bar the one that names the CLAIM the token
+    /// lacks, which is the caller's own input
+    /// ([`presented_token_class::missing_required_claim_message`]).
     pub fn message(self, identity_pool_id: &str) -> Cow<'static, str> {
         match self {
             Self::NotAnIdentityToken => Cow::Borrowed(INVALID_OPEN_ID_CONNECT_TOKEN_MESSAGE),
+            Self::MissingRequiredClaim(claim) => Cow::Owned(
+                presented_token_class::missing_required_claim_message(claim),
+            ),
             Self::IssuerMismatch => Cow::Borrowed(MISMATCHED_TOKEN_ISSUER_MESSAGE),
             Self::UnverifiedSignature => Cow::Borrowed(INVALID_TOKEN_SIGNATURE_MESSAGE),
             Self::UnsupportedProvider => Cow::Borrowed(UNSUPPORTED_LOGIN_PROVIDER_MESSAGE),

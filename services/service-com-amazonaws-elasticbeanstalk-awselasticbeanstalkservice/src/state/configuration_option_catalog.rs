@@ -2120,6 +2120,36 @@ pub fn named_platform_version(
         .or_else(|| platform_arn.and_then(|arn| managed_platform_version(region, arn)))
 }
 
+/// The platform version a resource RUNS, reported BOTH ways: the solution stack
+/// name and the `PlatformArn`, with the form the source did not carry resolved
+/// from the catalog this service publishes, so a client can pass the returned
+/// ARN to a later call.
+///
+/// A name or an ARN the catalog does not publish resolves to nothing and the
+/// member stays absent rather than carrying a made-up value — a CUSTOM platform
+/// version, in particular, has no solution stack name this service can derive.
+/// Written ONCE here beside [`named_platform_version`], so no operation that
+/// reports a platform version both ways derives one of the two differently:
+/// `CreateEnvironment`, `UpdateEnvironment` and `ComposeEnvironments` each hand
+/// over whichever form their own source carried and report the pair this
+/// answers.
+pub fn resolved_platform_version(
+    region: &str,
+    requested_stack: Option<String>,
+    requested_platform_arn: Option<String>,
+) -> (Option<String>, Option<String>) {
+    let resolved = named_platform_version(
+        region,
+        requested_stack.as_deref(),
+        requested_platform_arn.as_deref(),
+    );
+    let platform_arn = requested_platform_arn
+        .or_else(|| resolved.as_ref().map(|stack| stack.platform_arn(region)));
+    let solution_stack_name =
+        requested_stack.or_else(|| resolved.as_ref().map(|stack| stack.name()));
+    (solution_stack_name, platform_arn)
+}
+
 /// The option settings a configuration SET holds, RESOLVED: the options
 /// `supplied` by the platform version, then every option the option catalog
 /// `catalog` publishes, with the settings `written` on the configuration itself

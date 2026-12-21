@@ -577,6 +577,15 @@ pub fn apps_sequence() -> String {
     "apps".to_string()
 }
 
+/// The sequence `ListEnvironments` pages over: the environments of ONE app.
+///
+/// The app's name is part of the sequence, so a token one app's listing issued names no
+/// position in another app's listing and is refused there rather than resuming a walk
+/// over a different collection.
+pub fn environments_sequence(app_name: &str) -> String {
+    format!("apps/{app_name}/environments")
+}
+
 /// The page size a listing serves: what the request asked for, or [`MAX_PAGE_SIZE`]
 /// when it asked for nothing. `MaxResults` is modelled `@range(min: 1, max: 50)`, which
 /// the boundary validator already enforces.

@@ -675,7 +675,7 @@ async fn the_aggregate_details_read_answers_only_for_the_source_it_holds() {
         .await;
 
     // (case, the source and rule the request asks about, how many results it holds)
-    let cases: [(&str, Value, usize); 5] = [
+    let cases: [(&str, Value, usize); 7] = [
         (
             "this account in this Region",
             json!({ "AccountId": account(), "AwsRegion": emulator.region, "ConfigRuleName": name }),
@@ -714,6 +714,28 @@ async fn the_aggregate_details_read_answers_only_for_the_source_it_holds() {
             }),
             1,
         ),
+        // A published `ComplianceType` no result of the rule carries selects none of
+        // them: an empty page rather than a refusal.
+        (
+            "filtered to a compliance no result of the rule carries",
+            json!({
+                "AccountId": account(),
+                "AwsRegion": emulator.region,
+                "ConfigRuleName": name,
+                "ComplianceType": NOT_APPLICABLE,
+            }),
+            0,
+        ),
+        (
+            "filtered to the compliance Config derives rather than records",
+            json!({
+                "AccountId": account(),
+                "AwsRegion": emulator.region,
+                "ConfigRuleName": name,
+                "ComplianceType": INSUFFICIENT_DATA,
+            }),
+            0,
+        ),
     ];
 
     for (case, mut request, expected) in cases {
@@ -734,7 +756,7 @@ async fn the_aggregate_details_read_answers_only_for_the_source_it_holds() {
     }
 
     // (case, the request, the expected error code) — the refusals this read models.
-    let refusals: [(&str, Value, &str); 3] = [
+    let refusals: [(&str, Value, &str); 2] = [
         (
             "an aggregator that does not exist",
             json!({
@@ -744,17 +766,6 @@ async fn the_aggregate_details_read_answers_only_for_the_source_it_holds() {
                 "AwsRegion": emulator.region,
             }),
             "NoSuchConfigurationAggregatorException",
-        ),
-        (
-            "a compliance this read does not support",
-            json!({
-                "ConfigurationAggregatorName": AGGREGATOR,
-                "ConfigRuleName": name,
-                "AccountId": account(),
-                "AwsRegion": emulator.region,
-                "ComplianceType": NOT_APPLICABLE,
-            }),
-            "ValidationException",
         ),
         (
             "a token this operation did not issue",

@@ -134,6 +134,59 @@ pub fn touches_reserved_tag_keys<'keys>(keys: impl IntoIterator<Item = &'keys st
     keys.into_iter().any(is_reserved_tag_key)
 }
 
+/// Who named the tag keys one request carries, which is what decides whether a key
+/// in the namespace [`RESERVED_TAG_KEY_PREFIX`] reserves may be stored
+/// ([`reserved_tag_keys_are_refused_from`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TagKeyOrigin {
+    /// A request a CLIENT made. "Customers cannot set tag keys starting with aws:",
+    /// which binds exactly this request, so a key in that namespace is refused.
+    Caller,
+    /// A request another emulated service made in-process while provisioning a
+    /// resource on a caller's behalf — the path the tags AWS applies from inside
+    /// itself arrive on. A key in the reserved namespace travels on it, which is how
+    /// the records a provisioning service keeps about a resource it created reach
+    /// that resource's tag set.
+    Service,
+}
+
+/// Where the tag keys this request names came from.
+///
+/// The two are told apart by where the request CAME FROM and by nothing in it: the
+/// framework stamps a request a handler sent through its in-process callback with
+/// that chain's depth ([`::smithy_server_runtime::CallbackRecursionDepth`]), and a
+/// request that arrived from a client carries none. The stamp is a typed request
+/// extension of this process, so nothing a client can send — on any socket, signed
+/// with any credential — sets it.
+///
+/// The allowance is on the PATH, not on which key is named: this service cannot tell
+/// which service is calling, so a service that takes tags from its own caller and
+/// forwards them has to drop the reserved ones itself.
+#[must_use]
+pub fn tag_key_origin(ctx: &::smithy_server_runtime::OperationContext<'_>) -> TagKeyOrigin {
+    let stamped = ctx
+        .parts()
+        .extensions
+        .get::<::smithy_server_runtime::CallbackRecursionDepth>()
+        .is_some_and(|depth| depth.0 > 0);
+    if stamped {
+        TagKeyOrigin::Service
+    } else {
+        TagKeyOrigin::Caller
+    }
+}
+
+/// Whether a request from `origin` naming `keys` must be refused for writing into
+/// the reserved namespace: [`touches_reserved_tag_keys`] for a request a CLIENT
+/// made, and never for one another emulated service made in-process.
+#[must_use]
+pub fn reserved_tag_keys_are_refused_from<'keys>(
+    keys: impl IntoIterator<Item = &'keys str>,
+    origin: TagKeyOrigin,
+) -> bool {
+    origin == TagKeyOrigin::Caller && touches_reserved_tag_keys(keys)
+}
+
 /// The most tags one resource of this service carries.
 ///
 /// Cited: AWS's own tagging limit — "maximum of 50 tags per resource" (AWS tagging
@@ -155,15 +208,19 @@ impl ComAmazonawsDevopsagentDevopsagentState {
     /// The stored tag set of `resource`, or `None` when this store holds no such
     /// resource.
     ///
-    /// A registered Service and a Private Connection are resources no operation of
-    /// this emulator creates yet, so this store holds none of either and an ARN
-    /// naming one resolves to nothing — the same answer as an identifier that never
-    /// existed. The moment those resources are stored, their tag set is reached
-    /// here beside an AgentSpace's.
+    /// A registered Service is a resource no operation of this emulator creates
+    /// yet, so this store holds none and an ARN naming one resolves to nothing —
+    /// the same answer as an identifier that never existed. The moment those
+    /// resources are stored, their tag set is reached here beside an AgentSpace's
+    /// and a Private Connection's.
     pub fn tags_of(&self, resource: &TaggedResource) -> Option<&HashMap<String, String>> {
         match resource {
             TaggedResource::AgentSpace(id) => self.agent_spaces.get(id).map(|space| &space.tags),
-            TaggedResource::Service(_) | TaggedResource::PrivateConnection(_) => None,
+            TaggedResource::PrivateConnection(name) => self
+                .private_connections
+                .get(name)
+                .map(|connection| &connection.tags),
+            TaggedResource::Service(_) => None,
         }
     }
 
@@ -176,7 +233,11 @@ impl ComAmazonawsDevopsagentDevopsagentState {
             TaggedResource::AgentSpace(id) => {
                 self.agent_spaces.get_mut(id).map(|space| &mut space.tags)
             }
-            TaggedResource::Service(_) | TaggedResource::PrivateConnection(_) => None,
+            TaggedResource::PrivateConnection(name) => self
+                .private_connections
+                .get_mut(name)
+                .map(|connection| &mut connection.tags),
+            TaggedResource::Service(_) => None,
         }
     }
 }

@@ -2661,6 +2661,66 @@ pub fn unresolved_task_set_failure(region: &str, reference: &str) -> Failure {
     ))
 }
 
+/// `InvalidParameterException$message` for a request that manages the TASK SETS of a service
+/// whose own scheduler places its tasks — a service left on, or set to, the `ECS` deployment
+/// controller.
+///
+/// RECORDED behaviour: the whole sentence is fixed text. It states the RULE — task sets are
+/// managed only on a service configured to use an external deployment controller — and
+/// enumerates neither the controllers that do support them nor the one the service holds.
+/// Spelled once for every operation of the task-set surface, so a service that holds no task
+/// set by construction earns the same sentence whichever of them is called on it.
+pub const TASK_SET_MANAGEMENT_UNSUPPORTED_MESSAGE: &str =
+    "Amazon ECS only supports task set management on services configured to use external \
+     deployment controllers.";
+
+/// `ServiceNotFoundException$message` for a task-set READ whose `service` names no service the
+/// cluster holds.
+///
+/// RECORDED: this read NAMES the service it was asked about rather than stating the one fixed
+/// sentence the other service refusals of this API carry
+/// ([`SERVICE_NOT_FOUND_MESSAGE`](crate::state::SERVICE_NOT_FOUND_MESSAGE)) — the fixed text
+/// "Requested Service: " and then the service, by the name both forms of that member carry
+/// ("the short name or full Amazon Resource Name (ARN)"), which is what a client matches back
+/// to what it asked about. Which sentence a refusal carries is a property of the OPERATION, so
+/// the sibling task-set calls keep the sentence each of them publishes.
+pub fn requested_service_not_found_message(service_name: &str) -> String {
+    format!("Requested Service: {service_name}")
+}
+
+/// `InvalidParameterException$message` for a task-set batch read that would describe NO task
+/// set at all.
+///
+/// `DescribeTaskSets$taskSets` is "the ID or full Amazon Resource Name (ARN) of task sets to
+/// describe" and is optional, so what the read describes is the list the request names, or —
+/// when it names none — the task sets the service itself holds. Either way a read with nothing
+/// to describe is refused rather than answered with an empty report: a list that is there and
+/// names nothing ([`names_nothing`]), and a request that names no list beside a service
+/// holding no task set. Fixed text naming neither the service the read was scoped to nor how
+/// the request spelled it — the rule is that there is nothing to describe.
+pub const TASK_SETS_EMPTY_MESSAGE: &str = "TaskSets cannot be empty.";
+
+/// `InvalidParameterException$message` for a tag delete whose `tagKeys` names no key.
+///
+/// `UntagResource$tagKeys` is required and carries "the keys of the tags to be removed", so a
+/// list with nothing in it asks for no removal at all rather than for every tag: Amazon ECS
+/// refuses it rather than answering a delete that deletes nothing. Fixed text naming neither
+/// the resource nor how many keys the list held.
+pub const TAG_KEYS_EMPTY_MESSAGE: &str = "Tag keys cannot be empty.";
+
+/// Whether a list of identifiers a request names its subjects in NAMES NOTHING: it holds no
+/// entry at all, or every entry it holds is blank and so names no resource in any account.
+///
+/// The one reading of "the list is there and names nothing" in this crate, so the batch reads
+/// and writes that publish a sentence for that condition cannot come to disagree about which
+/// lists earn it. Trailing and leading space is not part of an identifier, so an entry of
+/// space alone names exactly what an empty entry does.
+pub fn names_nothing(references: &[String]) -> bool {
+    references
+        .iter()
+        .all(|reference| reference.trim().is_empty())
+}
+
 /// The ARN resource type a SERVICE is named under, as the resource segment of
 /// [`service_arn`] and the one [`cluster_and_service_from_reference`] reads back.
 pub const SERVICE_RESOURCE_TYPE: &str = "service";
@@ -3111,11 +3171,45 @@ pub fn reserved_tag_prefix_violation(tags: &[Tag]) -> Option<String> {
         [("key", tag.key.as_deref()), ("value", tag.value.as_deref())]
             .into_iter()
             .find_map(|(member, value)| {
-                starts_with_reserved_tag_prefix(value.unwrap_or_default()).then(|| {
-                    format!("Tag {member} must not start with {RESERVED_TAG_PREFIX}")
-                })
+                starts_with_reserved_tag_prefix(value.unwrap_or_default())
+                    .then(|| reserved_tag_member_message(member))
             })
     })
+}
+
+/// The refusal a request's `tagKeys` list earns when one of its entries names a tag of the
+/// reserved namespace above, or `None` when every entry names a tag the caller owns.
+///
+/// The same rule [`reserved_tag_prefix_violation`] holds a `tags` list to, over the list that
+/// carries KEYS ALONE: the reserved namespace is Amazon Web Services' own — "You cannot edit
+/// or delete tag keys or values with this prefix" — so a request to DELETE a reserved key is
+/// refused for the same reason a request to write one is, and with the same sentence about the
+/// same member ([`reserved_tag_member_message`]). The prefix compares without regard to case,
+/// as it does for a `tags` entry.
+pub fn reserved_tag_key_violation(tag_keys: &[String]) -> Option<String> {
+    tag_keys
+        .iter()
+        .any(|key| starts_with_reserved_tag_prefix(key))
+        .then(|| reserved_tag_member_message("key"))
+}
+
+/// The sentence a tag `member` carrying the reserved prefix earns: the member of the tag that
+/// failed and the prefix it may not carry, and nothing of the request's values — the condition
+/// is about the prefix, not about what follows it.
+///
+/// Spelled once so the refusal a reserved tag earns cannot drift between the writes that take
+/// a whole `tags` entry and the delete that takes its key alone.
+fn reserved_tag_member_message(member: &str) -> String {
+    format!("Tag {member} must not start with {RESERVED_TAG_PREFIX}")
+}
+
+/// `InvalidParameterException$message` for a tag KEY longer than the `limit` a tag key may be.
+///
+/// The bound is the modelled one the request broke, stated as a sentence about a tag key
+/// rather than as a clause about an element of the list that carried it: a `tagKeys` entry is
+/// one tag key, and that is what the caller has to shorten.
+pub fn tag_key_length_message(limit: i64) -> String {
+    format!("Tag key must have length less than or equal to {limit}")
 }
 
 /// Whether `value` carries [`RESERVED_TAG_PREFIX`], in any combination of cases.

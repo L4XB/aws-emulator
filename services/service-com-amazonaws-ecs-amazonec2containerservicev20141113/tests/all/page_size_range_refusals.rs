@@ -31,10 +31,11 @@
 //!   (`ListServiceDeployments` documents that range and states it in its own sentence.)
 //! * `ListAccountSettings` — "This value can be between 1 and 10."
 //!
-//! `DescribeCapacityProviders` documents the same 1..=10 at its own `maxResults`, but that
-//! range names the page it SERVES rather than the page a request may ask for: a bigger ask
-//! is served that page instead of refused ([`crate::capacity_providers`] pins both ends of
-//! it), so only the end below the range is a refusal here.
+//! `DescribeCapacityProviders` documents 1..=10 at its own `maxResults`, which names the page
+//! it SERVES; the page a REQUEST may ask for it bounds at 1..=100 and refuses either end of
+//! with a `ClientException` stating that whole range, so its rows live beside the other
+//! parameter combinations that read refuses
+//! ([`crate::parameter_combination_refusals`]).
 //!
 //! Every case goes through the same front door a client uses, so nothing reaches into the
 //! state struct and a refusal or a page that is not computed from persisted state cannot
@@ -332,12 +333,6 @@ async fn a_long_standing_page_size_names_the_bound_it_crossed_at_either_end() {
                 json!({ "maxResults": 11 }),
                 above_maximum_sentence(10),
             ),
-            (
-                "a capacity-provider page one below its narrower range",
-                "DescribeCapacityProviders",
-                json!({ "maxResults": 0 }),
-                below_minimum_sentence(1),
-            ),
             // The end ABOVE the range, on every other long-standing listing: one step past
             // the bound, far past it, and at the ceiling of the member's own type.
             (
@@ -422,7 +417,7 @@ async fn a_long_standing_page_size_names_the_bound_it_crossed_at_either_end() {
         (
             "a capacity-provider page above the page this read serves",
             "DescribeCapacityProviders",
-            json!({ "maxResults": 1_000 }),
+            json!({ "maxResults": 100 }),
             1,
             10,
         ),

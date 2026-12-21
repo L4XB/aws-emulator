@@ -32,7 +32,11 @@
 //! policy, both, neither), and the behaviour each policy carries for it (`none`, `whitelist`,
 //! `allExcept`, and `all` / `allViewer` — the values
 //! `smithy_query(query="shape",shape="OriginRequestPolicyCookieBehavior")`,
-//! `...="OriginRequestPolicyHeaderBehavior"` and their cache-policy twins admit).
+//! `...="OriginRequestPolicyHeaderBehavior"` and their cache-policy twins admit). One header is
+//! not one of the three parts under test: the viewer's own `Host`, which this origin is LOCATED
+//! by — an API Gateway stage reached under a host that names no api of the account matches no
+//! API ([`super::cloudfront_forwarded_host_reaches_the_origin`] owns that rule) — so a row whose
+//! policy forwards it reads the origin's refusal rather than a reflected request.
 
 use bytes::Bytes;
 use serde_json::{json, Value};
@@ -74,6 +78,10 @@ const ALL_VIEWER: &str = "allViewer";
 const KEYED_HEADER: &str = "X-Sim-Keyed";
 const FORWARDED_HEADER: &str = "X-Sim-Forwarded";
 const UNLISTED_HEADER: &str = "X-Sim-Unlisted";
+
+/// The viewer's own `Host`, which a policy names like any other header — and which decides
+/// whether this origin serves the request at all ([`ForwardingRow::reaches_the_origin`]).
+const HOST_HEADER: &str = "host";
 
 /// The field line a viewer carries its cookies in (RFC 9110 / RFC 6265), and the three COOKIE
 /// names it carries there.
@@ -506,6 +514,12 @@ struct ForwardingRow {
     case: &'static str,
     cache: PolicyShape,
     origin: PolicyShape,
+    /// Whether the origin ANSWERS the request at all: a policy that forwards the viewer's own
+    /// `Host` addresses this origin — an API Gateway stage, located by the host of the request
+    /// it receives — under a host that names no api of the account, which matches no API at
+    /// all ([`super::cloudfront_forwarded_host_reaches_the_origin`] owns that rule), so there
+    /// is nothing reflected to read.
+    reaches_the_origin: bool,
     /// Indexed by [`Role::at`].
     arrives: [bool; 3],
 }
@@ -564,7 +578,11 @@ async fn the_origin_sees_the_union_of_what_the_two_policies_name_and_nothing_els
     let forwards_all_except = PolicyShape {
         headers: Names {
             behavior: ALL_EXCEPT,
-            listed: &[UNLISTED_HEADER],
+            // The viewer's own `Host` is excluded beside the row's unlisted name: this origin
+            // is an API Gateway stage, which is located by the host of the request it
+            // receives, so a policy that forwarded the viewer's `Host` would reach no api at
+            // all and could report nothing about the three roles.
+            listed: &[UNLISTED_HEADER, HOST_HEADER],
         },
         cookies: Names {
             behavior: ALL_EXCEPT,
@@ -597,12 +615,14 @@ async fn the_origin_sees_the_union_of_what_the_two_policies_name_and_nothing_els
             case: "each policy whitelists one name: both travel, the third does not",
             cache: keyed,
             origin: forwards,
+            reaches_the_origin: true,
             arrives: [true, true, false],
         },
         ForwardingRow {
             case: "neither policy names anything: the origin sees none of the three",
             cache: SHAPE_NONE,
             origin: SHAPE_NONE,
+            reaches_the_origin: true,
             arrives: [false, false, false],
         },
         ForwardingRow {
@@ -610,6 +630,7 @@ async fn the_origin_sees_the_union_of_what_the_two_policies_name_and_nothing_els
                    cache key does",
             cache: keyed,
             origin: SHAPE_NONE,
+            reaches_the_origin: true,
             arrives: [true, false, false],
         },
         ForwardingRow {
@@ -617,19 +638,23 @@ async fn the_origin_sees_the_union_of_what_the_two_policies_name_and_nothing_els
                    although the cache key excludes it",
             cache: SHAPE_NONE,
             origin: forwards,
+            reaches_the_origin: true,
             arrives: [false, true, false],
         },
         ForwardingRow {
-            case: "the origin request policy forwards everything the viewer sent",
+            case: "the origin request policy forwards everything the viewer sent, its Host \
+                   included, which this origin is located by",
             cache: SHAPE_NONE,
             origin: forwards_everything,
+            reaches_the_origin: false,
             arrives: [true, true, true],
         },
         ForwardingRow {
-            case: "the origin request policy forwards everything but the name its allExcept \
+            case: "the origin request policy forwards everything but the names its allExcept \
                    lists",
             cache: SHAPE_NONE,
             origin: forwards_all_except,
+            reaches_the_origin: true,
             arrives: [true, true, false],
         },
         ForwardingRow {
@@ -637,6 +662,7 @@ async fn the_origin_sees_the_union_of_what_the_two_policies_name_and_nothing_els
                    allExcept lists",
             cache: keys_all_except,
             origin: SHAPE_NONE,
+            reaches_the_origin: true,
             arrives: [true, true, false],
         },
     ];
@@ -668,6 +694,23 @@ async fn the_origin_sees_the_union_of_what_the_two_policies_name_and_nothing_els
         )
         .await;
         wait_until_deployed(&router, case, &id).await;
+
+        if !row.reaches_the_origin {
+            // This policy forwards the viewer's own `Host`, so the origin — an API Gateway
+            // stage, located by the host of the request it receives — is addressed under a host
+            // that names no api of the account, and answers the refusal a request matching no
+            // API earns rather than reporting any of the three parts.
+            let answer = view(&router, "https", &domain, VIEWER_PATH, &[]).await;
+            assert_eq!(
+                answer.status,
+                403,
+                "case {case:?}: expected the origin to refuse a request carrying the viewer's \
+                 own Host, got {} with {:?}",
+                answer.status,
+                answer.text()
+            );
+            continue;
+        }
 
         let reported = reflected(
             &router,

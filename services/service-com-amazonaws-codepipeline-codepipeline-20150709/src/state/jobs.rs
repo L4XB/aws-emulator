@@ -85,9 +85,13 @@ use super::{
 ///
 /// Two limits of what this emulator can mint, stated rather than hidden: the credential
 /// store holds no policies, so the session carries no scope of its own — it is not
-/// confined to the artifact bucket the way the STS session AWS issues is — and nothing
-/// revokes it at the instant a job finishes. Its life is bounded instead:
-/// [`super::ARTIFACT_CREDENTIAL_LIFETIME`] after the dispatch the store releases it
+/// confined to the artifact objects the way the STS session AWS issues is, because the
+/// permissions such a session CAPS are the pipeline role's own and this emulator's IAM
+/// store holds no document for a role a declaration merely names, so a session scoped to
+/// the artifacts would be a credential that may read nothing at all rather than exactly
+/// its artifacts — and nothing revokes it at the instant a job finishes. Its life is
+/// bounded instead: [`super::ARTIFACT_CREDENTIAL_LIFETIME`] after it was vended the store
+/// releases it
 /// ([`super::ComAmazonawsCodepipelineCodepipeline20150709State::due_artifact_credentials`]),
 /// and a job's credentials are minted once, so a worker polling in a loop leaves nothing
 /// behind.
@@ -373,7 +377,10 @@ pub fn record_success(
         output_variables.as_ref(),
     );
     let mut still_running = false;
-    let (execution_id, stage, action, pipeline_name, stage_name, action_name) = {
+    // The token a result carried for a job CodePipeline DISPATCHED itself: nothing polls
+    // for such a job, so the action's next step is a fresh dispatch carrying it.
+    let mut continue_with: Option<String> = None;
+    let (execution_id, stage, action, pipeline_name, stage_name, action_name, by_worker) = {
         let job = held_job_mut(state, job_id, super::job_result_not_found_message)?;
         // The work this job was issued for is no longer wanted: the action it belonged
         // to was abandoned by a stop, or reached an outcome nobody reported through this
@@ -392,6 +399,7 @@ pub fn record_success(
                 JOB_STATUS_SUCCEEDED,
             )));
         }
+        let by_worker = worker_owns_external_id(job);
         let target = (
             job.pipeline_execution_id.clone(),
             job.stage,
@@ -399,15 +407,28 @@ pub fn record_success(
             job.pipeline_name.clone(),
             job.stage_name.clone(),
             job.action_name.clone(),
+            by_worker,
         );
         if let Some(token) = continuation_token {
-            // The action continues on the SAME job: it goes back to waiting, carrying the
-            // token, so the worker's next poll is handed the continuing work rather than
-            // a second record accumulating for one action.
-            job.status = JOB_STATUS_QUEUED.to_string();
-            job.release();
-            job.continuation_token = Some(token);
-            job.last_status_change = now;
+            if by_worker {
+                // A job a WORKER polls for continues on the SAME job: it goes back to
+                // waiting, carrying the token, so the worker's next poll is handed the
+                // continuing work rather than a second record accumulating for one action.
+                job.status = JOB_STATUS_QUEUED.to_string();
+                job.release();
+                job.continuation_token = Some(token);
+                job.last_status_change = now;
+            } else {
+                // A job CodePipeline handed to the run it performs the action with is
+                // finished the moment that run reports: nothing polls for it, so the
+                // action continues by CodePipeline DISPATCHING it again — "future jobs
+                // use this token to identify the running instance of the action" — and
+                // the token travels to that next job rather than back onto this one.
+                job.status = JOB_STATUS_SUCCEEDED.to_string();
+                job.reported_result = Some(reported);
+                job.last_status_change = now;
+                continue_with = Some(token);
+            }
             still_running = true;
         } else {
             job.status = JOB_STATUS_SUCCEEDED.to_string();
@@ -443,17 +464,28 @@ pub fn record_success(
     // output variables are not recorded for it: they are what the action PUBLISHED, and
     // the action has not finished publishing.
     if still_running {
-        if let Some(details) = &execution_details {
-            if let Some(record) = state.executions.get_mut(&execution_id) {
-                if let Some(run) = record
-                    .stages
-                    .get_mut(stage)
-                    .and_then(|stage| stage.actions.get_mut(action))
-                {
-                    record_reported_details(run, details);
+        if let Some(record) = state.executions.get_mut(&execution_id) {
+            if let Some(run) = record
+                .stages
+                .get_mut(stage)
+                .and_then(|stage| stage.actions.get_mut(action))
+            {
+                if let Some(details) = &execution_details {
+                    record_reported_details(run, details, by_worker);
                 }
-                record.last_update_time = now;
+                // The action CodePipeline runs itself continues by being dispatched
+                // again, carrying the token the result published: the step falls due a
+                // span from now like every other step of this engine
+                // ([`super::driver`] performs it), so the action stays `InProgress` and
+                // nothing sleeps for it.
+                if let Some(token) = continue_with {
+                    run.continuation_token = Some(token);
+                    run.redispatch = true;
+                    run.claimed = None;
+                    run.due = Some(now + super::execution::ACTION_STEP);
+                }
             }
+            record.last_update_time = now;
         }
         return Ok(());
     }
@@ -487,8 +519,12 @@ pub fn record_success(
     };
     run.status = Some(ACTION_SUCCEEDED.to_string());
     if let Some(details) = &execution_details {
-        record_reported_details(run, details);
+        record_reported_details(run, details, by_worker);
     }
+    // The action is settled, so nothing is dispatched for it again: a token published by
+    // an earlier report of the same run is spent.
+    run.continuation_token = None;
+    run.redispatch = false;
     run.claimed = None;
     run.last_status_change = now;
     record.last_update_time = now;
@@ -531,7 +567,7 @@ pub fn record_failure(
 ) -> Result<(), JobProblem> {
     state.retire_finished_jobs();
     let reported = super::ReportedJobResult::failure(failure);
-    let (execution_id, stage, action) = {
+    let (execution_id, stage, action, worker_names_the_run) = {
         let job = held_job_mut(state, job_id, super::job_result_not_found_message)?;
         // See [`record_success`]: a report for work that was withdrawn is accepted and
         // moves nothing.
@@ -551,7 +587,12 @@ pub fn record_failure(
         job.status = JOB_STATUS_FAILED.to_string();
         job.reported_result = Some(reported);
         job.last_status_change = now;
-        (job.pipeline_execution_id.clone(), job.stage, job.action)
+        (
+            job.pipeline_execution_id.clone(),
+            job.stage,
+            job.action,
+            worker_owns_external_id(job),
+        )
     };
 
     let Some(record) = state.executions.get_mut(&execution_id) else {
@@ -581,16 +622,34 @@ pub fn record_failure(
         provider_summary: false,
     });
     // `FailureDetails$externalExecutionId` is "the external ID of the run of the action
-    // that failed", which is exactly what the action execution reports as its provider's
-    // external id: a worker that named the run it failed in is reported with THAT id
-    // rather than with the one the dispatch recorded.
-    if let Some(external_id) = &failure.external_execution_id {
+    // that failed", which is what the action execution reports as its provider's external
+    // id — for an action whose work a WORKER performed. An action CodePipeline itself ran
+    // (an `AWS`-owned one: it invoked the function the declaration names) already names
+    // the run that performed it, and that run is the service's own fact about the action
+    // rather than the worker's, so a reported id does not replace it
+    // ([`worker_owns_external_id`]).
+    if let (true, Some(external_id)) = (worker_names_the_run, &failure.external_execution_id) {
         run.external_execution_id = Some(external_id.clone());
     }
     run.claimed = None;
     run.last_status_change = now;
     record.last_update_time = now;
     Ok(())
+}
+
+/// Whether the external id of the run that performed this job's action is the WORKER's to
+/// name.
+///
+/// A `Custom` or `ThirdParty` action is performed by a worker outside this service, so
+/// the only party that can name the run that did the work is that worker — which is what
+/// `ExecutionDetails$externalExecutionId` and `FailureDetails$externalExecutionId` carry.
+/// An action CodePipeline runs itself (an `AWS`-owned one, such as an `Invoke` action's
+/// function) was dispatched BY this service onto a run it named at the dispatch
+/// (`super::driver`), and that is the run the action execution reports: what the worker
+/// reports about its own process is not the action's provider run, so it does not replace
+/// it.
+fn worker_owns_external_id(job: &super::JobRecord) -> bool {
+    job.action_type.owner != super::ACTION_OWNER_AWS
 }
 
 /// Record on the action execution `run` what a worker's result STATED about the work it
@@ -610,11 +669,17 @@ pub fn record_failure(
 /// change, so what the run already carries about the work — the summary and the external
 /// id whatever started that work recorded, and the figure an earlier progress report gave
 /// — stands rather than being erased by a result that said nothing about it.
-fn record_reported_details(run: &mut super::ActionRun, details: &ExecutionDetails) {
+fn record_reported_details(
+    run: &mut super::ActionRun,
+    details: &ExecutionDetails,
+    by_worker: bool,
+) {
     if let Some(summary) = &details.summary {
         run.summary = Some(summary.clone());
     }
-    if let Some(external_id) = &details.external_execution_id {
+    // The external id of the run that performed the action is the worker's to name only
+    // where a worker performed it ([`worker_owns_external_id`]).
+    if let (true, Some(external_id)) = (by_worker, &details.external_execution_id) {
         run.external_execution_id = Some(external_id.clone());
     }
     if let Some(percent) = details.percent_complete {

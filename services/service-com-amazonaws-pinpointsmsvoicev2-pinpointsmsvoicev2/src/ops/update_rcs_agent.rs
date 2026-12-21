@@ -1,15 +1,17 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op UpdateRcsAgent
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `UpdateRcsAgent`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`UpdateRcsAgent::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: writes every setting the request carries onto the stored RCS agent in
+//! [`crate::state`] and answers from the record it wrote, leaving every setting the request
+//! omits as it was.
+//!
+//! The two-way configuration is resolved against the services that OWN the resources it
+//! names before anything is written: a `TwoWayChannelArn` has to name an Amazon SNS topic
+//! this account holds, and a role bound beside it — the channel's own
+//! `TwoWayChannelRole`, and the `TwoWayMediaS3Role` that writes inbound media — has to be
+//! one whose trust policy lets this service assume it. Turning two-way messaging OFF
+//! releases the channel the agent was receiving into.
 //!
 //! ## Shape of an operation
 //!
@@ -142,6 +144,52 @@
 #[allow(unused_imports)]
 use super::types::*;
 
+/// The `ResourceType` this service names an RCS agent by, which is also the resource type
+/// its ARN carries and the prefix of a minted `RcsAgentId`.
+const RCS_AGENT_RESOURCE_TYPE: &str = "rcs-agent";
+
+/// The `ResourceType` this service names an opt-out list by.
+const OPT_OUT_LIST_RESOURCE_TYPE: &str = "opt-out-list";
+
+/// The `ValidationExceptionField` names this operation reports a refused member under, as
+/// this service names a request member in `Fields`: the member's name with a leading
+/// lower-case letter.
+const TWO_WAY_CHANNEL_ARN_FIELD: &str = "twoWayChannelArn";
+/// See [`TWO_WAY_CHANNEL_ARN_FIELD`].
+const TWO_WAY_CHANNEL_ROLE_FIELD: &str = "twoWayChannelRole";
+/// See [`TWO_WAY_CHANNEL_ARN_FIELD`].
+const TWO_WAY_MEDIA_S3_BUCKET_NAME_FIELD: &str = "twoWayMediaS3BucketName";
+/// See [`TWO_WAY_CHANNEL_ARN_FIELD`].
+const TWO_WAY_MEDIA_S3_ROLE_FIELD: &str = "twoWayMediaS3Role";
+/// See [`TWO_WAY_CHANNEL_ARN_FIELD`].
+const TWO_WAY_RCS_EVENTS_ENABLED_FIELD: &str = "twoWayRcsEventsEnabled";
+
+/// The `ValidationExceptionReason` a request that would leave an agent receiving incoming
+/// messages with no two-way channel to deliver them to carries — the same reason, on the
+/// same precondition, that `UpdatePool` answers for a pool.
+const TWO_WAY_NOT_ENABLED_REASON: &str = "TWO_WAY_NOT_ENABLED";
+
+/// The `ValidationExceptionReason` a request naming a role this service could not act as
+/// carries: the role is there, and it is not accessible to this service.
+const RESOURCE_NOT_ACCESSIBLE_REASON: &str = "RESOURCE_NOT_ACCESSIBLE";
+
+/// The `ValidationExceptionReason` a member whose value this service read and could not use
+/// carries, for a value no narrower reason covers: a two-way channel that is not an Amazon
+/// SNS topic this account holds, or an event list that misuses the catch-all event type.
+const INVALID_PARAMETER_REASON: &str = "INVALID_PARAMETER";
+
+/// The `ValidationExceptionReason` a request that has to name two members together and
+/// names one of them carries.
+const PARAMETERS_CANNOT_BE_USED_TOGETHER_REASON: &str = "PARAMETERS_CANNOT_BE_USED_TOGETHER";
+
+/// The `RcsEventType` that "enables all current and future event types and must be the sole
+/// element if used" (`UpdateRcsAgentRequest$TwoWayRcsEventsEnabled`).
+const ALL_RCS_EVENT_TYPES: &str = "ALL";
+
+/// The ARN vendor field an Amazon SNS topic ARN carries, which is what makes a two-way
+/// channel a TOPIC rather than some other service's resource.
+const SNS_ARN_VENDOR: &str = "sns";
+
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
 // expansion fails with `cannot find macro 'smithy' in this scope` and the
@@ -215,18 +263,360 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `UpdateRcsAgent` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(UpdateRcsAgentErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("UpdateRcsAgent"))
+        let region = crate::state::request_region(ctx);
+        let Some(store) = crate::state::service_state(&*self.engine) else {
+            return Err(UpdateRcsAgentErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: Some("the RCS-agent store is unavailable".to_string()),
+                    request_id: None,
+                },
+            )
+            .into());
+        };
+
+        // `RcsAgentId` is an `RcsAgentIdOrArn`, so the caller may address the agent by ARN;
+        // the store is keyed by the id this service minted.
+        let id = crate::state::name_from_name_or_arn(&input.rcs_agent_id).to_string();
+
+        // What the STORE answers, read under the guard and released before any other
+        // service is asked — the resolutions below are in-process calls, and the guard is
+        // held across none of them.
+        let (stored, named_opt_out_list) = {
+            let state = store.lock();
+            let Some(record) = state.rcs_agents.get(&id) else {
+                return Err(agent_not_found(&id));
+            };
+            // The agent's opt-out list, when the request names one: the member is an
+            // `OptOutListNameOrArn`, so it may name the list by ARN, and it has to name a
+            // list this account holds — an agent pointing at a list nobody created would
+            // honour no opt-out at all.
+            let named_opt_out_list = match input.opt_out_list_name.as_deref() {
+                Some(named) => {
+                    let name = crate::state::name_from_name_or_arn(named).to_string();
+                    if !state.opt_out_lists.contains_key(&name) {
+                        return Err(opt_out_list_not_found(name));
+                    }
+                    Some(name)
+                }
+                None => None,
+            };
+            (record.clone(), named_opt_out_list)
+        };
+
+        // The settings this request would leave in force: the value it carries, or the one
+        // the record already holds for every member it omits.
+        let two_way_enabled = input.two_way_enabled.unwrap_or(stored.two_way_enabled);
+        let self_managed_opt_outs_enabled = input
+            .self_managed_opt_outs_enabled
+            .unwrap_or(stored.self_managed_opt_outs_enabled);
+
+        // Turning two-way messaging OFF releases the channel the agent was receiving into,
+        // and the role that posted into it: an agent that receives no incoming message has
+        // nothing left to deliver one to. A request that names a channel of its own binds
+        // that one instead, whatever it does to the flag.
+        let released = input.two_way_enabled == Some(false) && input.two_way_channel_arn.is_none();
+        let (two_way_channel_arn, two_way_channel_role) = if released {
+            (None, None)
+        } else {
+            (
+                input
+                    .two_way_channel_arn
+                    .clone()
+                    .or_else(|| stored.two_way_channel_arn.clone()),
+                input
+                    .two_way_channel_role
+                    .clone()
+                    .or_else(|| stored.two_way_channel_role.clone()),
+            )
+        };
+
+        // Two-way messaging is what carries an incoming message back to the caller, and
+        // self-managed opt-outs make the ACCOUNT responsible for answering the HELP and STOP
+        // messages its recipients send — so both need a two-way CHANNEL for an incoming
+        // message to be delivered to. A request that would leave either of them on while
+        // neither it nor the stored record names a channel is refused with the modelled
+        // reason, naming the member that is missing, and nothing is written.
+        if (two_way_enabled || self_managed_opt_outs_enabled) && two_way_channel_arn.is_none() {
+            return Err(refused(
+                TWO_WAY_NOT_ENABLED_REASON,
+                &[TWO_WAY_CHANNEL_ARN_FIELD],
+            ));
+        }
+
+        // The inbound-media destination, which the request may set, leave alone or remove.
+        let media = media_destination(&input, &stored, two_way_enabled)?;
+
+        // "Pass an empty list to disable all event types. The special value ALL enables all
+        // current and future event types and must be the sole element if used."
+        let two_way_rcs_events_enabled = match input.two_way_rcs_events_enabled.clone() {
+            Some(events) => {
+                if events.len() > 1
+                    && events
+                        .iter()
+                        .any(|event| event.eq_ignore_ascii_case(ALL_RCS_EVENT_TYPES))
+                {
+                    return Err(refused(
+                        INVALID_PARAMETER_REASON,
+                        &[TWO_WAY_RCS_EVENTS_ENABLED_FIELD],
+                    ));
+                }
+                events
+            }
+            None => stored.two_way_rcs_events_enabled.clone(),
+        };
+
+        // What the services that OWN the named resources answer about them. Asked only
+        // about the values THIS request carries: a setting the agent already holds was
+        // resolved when it was bound, and re-resolving it would make an unrelated update
+        // fail over a topic deleted since.
+        if let Some(channel_arn) = input.two_way_channel_arn.as_deref() {
+            if two_way_topic_is_absent(ctx, channel_arn).await {
+                return Err(refused(
+                    INVALID_PARAMETER_REASON,
+                    &[TWO_WAY_CHANNEL_ARN_FIELD],
+                ));
+            }
+        }
+        let bound_roles = [
+            (
+                TWO_WAY_CHANNEL_ROLE_FIELD,
+                input.two_way_channel_role.as_deref(),
+            ),
+            (
+                TWO_WAY_MEDIA_S3_ROLE_FIELD,
+                // The sentinel that REMOVES the media configuration names no role, so there
+                // is nothing to resolve for it.
+                input
+                    .two_way_media_s3_role
+                    .as_deref()
+                    .filter(|named| *named != crate::state::UNSET_RCS_MEDIA_CONFIGURATION),
+            ),
+        ];
+        for (member, role_arn) in bound_roles {
+            let Some(role_arn) = role_arn else {
+                continue;
+            };
+            if ::service_common::iam_role::held_role_is_unassumable(
+                ctx,
+                &region,
+                role_arn,
+                crate::state::TWO_WAY_SERVICE_PRINCIPAL,
+            )
+            .await
+            {
+                return Err(refused(RESOURCE_NOT_ACCESSIBLE_REASON, &[member]));
+            }
+        }
+
+        // The write: every setting resolved above is written onto the stored record, and
+        // every setting the request omits keeps the value the record already held — so an
+        // agent's configuration is whatever the last request naming each setting left. The
+        // status and the creation time are not among them: neither is a caller's to set.
+        let mut state = store.lock();
+        let Some(record) = state.rcs_agents.get_mut(&id) else {
+            return Err(agent_not_found(&id));
+        };
+        if let Some(deletion_protection_enabled) = input.deletion_protection_enabled {
+            record.deletion_protection_enabled = deletion_protection_enabled;
+        }
+        if let Some(name) = named_opt_out_list {
+            record.opt_out_list_name = Some(name);
+        }
+        record.self_managed_opt_outs_enabled = self_managed_opt_outs_enabled;
+        record.two_way_enabled = two_way_enabled;
+        record.two_way_channel_arn = two_way_channel_arn;
+        record.two_way_channel_role = two_way_channel_role;
+        record.two_way_media_s3_bucket_name = media.bucket_name;
+        record.two_way_media_s3_key_prefix = media.key_prefix;
+        record.two_way_media_s3_role = media.role;
+        record.two_way_rcs_events_enabled = two_way_rcs_events_enabled;
+
+        // The response is read back off the stored record, so what the caller sees is what
+        // was persisted rather than what was passed in.
+        Ok(UpdateRcsAgentOutput {
+            rcs_agent_arn: record.arn.clone(),
+            rcs_agent_id: record.id.clone(),
+            status: record.status.clone(),
+            created_timestamp: crate::state::to_timestamp(record.created_timestamp),
+            deletion_protection_enabled: record.deletion_protection_enabled,
+            opt_out_list_name: record.opt_out_list_name.clone(),
+            self_managed_opt_outs_enabled: record.self_managed_opt_outs_enabled,
+            two_way_channel_arn: record.two_way_channel_arn.clone(),
+            two_way_channel_role: record.two_way_channel_role.clone(),
+            two_way_enabled: record.two_way_enabled,
+            two_way_media_s3_bucket_name: record.two_way_media_s3_bucket_name.clone(),
+            two_way_media_s3_key_prefix: record.two_way_media_s3_key_prefix.clone(),
+            two_way_media_s3_role: record.two_way_media_s3_role.clone(),
+            // `TwoWayRcsEventsEnabled` is optional and AWS omits it for an agent that has
+            // no event type enabled.
+            two_way_rcs_events_enabled: (!record.two_way_rcs_events_enabled.is_empty())
+                .then(|| record.two_way_rcs_events_enabled.clone()),
+        })
     }
+}
+
+/// Where inbound RCS media files are written once this request is applied.
+struct MediaDestination {
+    bucket_name: Option<String>,
+    key_prefix: Option<String>,
+    role: Option<String>,
+}
+
+/// The inbound-media destination `input` leaves on the agent, or the refusal the members
+/// naming it earn.
+///
+/// The bucket and the role are set and removed as a PAIR: "To remove the media
+/// configuration, pass the sentinel value UNSET_RCS_MEDIA_CONFIGURATION for both this field
+/// and TwoWayMediaS3Role" (`UpdateRcsAgentRequest$TwoWayMediaS3BucketName`), so the sentinel
+/// on one of them and a value on the other names no destination at all. A destination is
+/// somewhere INBOUND media is delivered, so it needs the two-way messaging that delivers it:
+/// "Two-way messaging must be enabled on the agent."
+fn media_destination(
+    input: &UpdateRcsAgentInput,
+    stored: &crate::state::RcsAgent,
+    two_way_enabled: bool,
+) -> Result<MediaDestination, UpdateRcsAgentError> {
+    let sentinel = |value: &Option<String>| {
+        value.as_deref() == Some(crate::state::UNSET_RCS_MEDIA_CONFIGURATION)
+    };
+    let unset_bucket = sentinel(&input.two_way_media_s3_bucket_name);
+    let unset_role = sentinel(&input.two_way_media_s3_role);
+    if unset_bucket != unset_role
+        && (input.two_way_media_s3_bucket_name.is_some() || input.two_way_media_s3_role.is_some())
+    {
+        return Err(refused(
+            PARAMETERS_CANNOT_BE_USED_TOGETHER_REASON,
+            &[
+                TWO_WAY_MEDIA_S3_BUCKET_NAME_FIELD,
+                TWO_WAY_MEDIA_S3_ROLE_FIELD,
+            ],
+        ));
+    }
+    if unset_bucket && unset_role {
+        return Ok(MediaDestination {
+            bucket_name: None,
+            key_prefix: None,
+            role: None,
+        });
+    }
+    if input.two_way_media_s3_bucket_name.is_some() && !two_way_enabled {
+        return Err(refused(
+            TWO_WAY_NOT_ENABLED_REASON,
+            &[TWO_WAY_MEDIA_S3_BUCKET_NAME_FIELD],
+        ));
+    }
+    Ok(MediaDestination {
+        bucket_name: input
+            .two_way_media_s3_bucket_name
+            .clone()
+            .or_else(|| stored.two_way_media_s3_bucket_name.clone()),
+        key_prefix: input
+            .two_way_media_s3_key_prefix
+            .clone()
+            .or_else(|| stored.two_way_media_s3_key_prefix.clone()),
+        role: input
+            .two_way_media_s3_role
+            .clone()
+            .or_else(|| stored.two_way_media_s3_role.clone()),
+    })
+}
+
+/// Whether the two-way channel `channel_arn` is NOT an Amazon SNS topic this account holds.
+///
+/// A two-way channel is where an incoming message is delivered, and what receives one is an
+/// Amazon SNS topic — so a value naming some other service's resource, or a topic Amazon SNS
+/// holds nothing under, is a channel no incoming message could reach. The question is put to
+/// the service that OWNS topics, over the in-process callback
+/// ([`::service_common::sns_client`]), at the endpoint of the Region the ARN itself names: a
+/// topic lives in the Region its ARN carries, and that endpoint serves no topic of another.
+///
+/// `false` — do not refuse — for everything that is not such an answer: an emulator with no
+/// Amazon SNS mounted to ask establishes nothing about the topic, so nothing is refused over
+/// an answer nobody gave.
+async fn two_way_topic_is_absent(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    channel_arn: &str,
+) -> bool {
+    // The Region is read off the ARN as a Region LABEL (`service_common::arn::region_of`,
+    // this tree's one statement of that grammar), because it ends up in the endpoint URL's
+    // authority. A value that is no Amazon SNS ARN at all names no topic, and that is
+    // settled here without asking anybody.
+    let Some(region) = ::service_common::arn::region_of(channel_arn, SNS_ARN_VENDOR) else {
+        return true;
+    };
+    // A topic's resource field is the topic NAME alone; a value carrying a further segment
+    // addresses something within a topic (a subscription) rather than a topic.
+    let names_a_topic = ::service_common::arn::resource(channel_arn)
+        .is_some_and(|resource| !resource.contains(':') && !resource.contains('/'));
+    if !names_a_topic {
+        return true;
+    }
+    let answer = ::service_common::sns_client::sns_client(ctx.callback(), region)
+        .get_topic_attributes()
+        .topic_arn(channel_arn)
+        .send()
+        .await;
+    match answer {
+        Ok(_) => false,
+        // Amazon SNS itself says no topic exists under that ARN: the refusal is grounded in
+        // its answer.
+        Err(error) => {
+            let absent = error.as_service_error().is_some_and(
+                ::aws_sdk_sns::operation::get_topic_attributes::GetTopicAttributesError::is_not_found_exception,
+            );
+            if !absent {
+                // Not Amazon SNS reporting an unresolvable topic but this emulator failing
+                // to ask it, which refuses nothing — and is worth a warning, because an
+                // emulator with no Amazon SNS to ask is one where this resolution does not
+                // happen. The caller's own value is rendered in its escaped `Debug` form,
+                // so an ARN carrying a newline cannot forge a log line.
+                ::tracing::warn!(
+                    two_way_channel_arn = ?channel_arn,
+                    error = %::aws_smithy_types::error::display::DisplayErrorContext(&error),
+                    "a two-way channel could not be resolved against the emulator's Amazon SNS"
+                );
+            }
+            absent
+        }
+    }
+}
+
+/// The refusal a member whose value this service read and could not use earns: the modelled
+/// `reason`, the members `fields` names, and the message this service states both in.
+fn refused(reason: &str, fields: &[&str]) -> UpdateRcsAgentError {
+    UpdateRcsAgentErrorModeled::ValidationException(ValidationException {
+        message: Some(crate::state::validation_error_message(
+            reason,
+            &fields.join(", "),
+        )),
+        reason: Some(reason.to_string()),
+        fields: Some(crate::state::invalid_member_fields(fields)),
+    })
+    .into()
+}
+
+/// The not-found an `RcsAgentId` naming no agent of this account earns.
+fn agent_not_found(id: &str) -> UpdateRcsAgentError {
+    UpdateRcsAgentErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+        message: Some(crate::state::resource_not_found_message(
+            RCS_AGENT_RESOURCE_TYPE,
+            id,
+        )),
+        resource_type: Some(RCS_AGENT_RESOURCE_TYPE.to_string()),
+        resource_id: Some(id.to_string()),
+    })
+    .into()
+}
+
+/// The not-found an `OptOutListName` naming no list of this account earns.
+fn opt_out_list_not_found(name: String) -> UpdateRcsAgentError {
+    UpdateRcsAgentErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+        message: Some(crate::state::resource_not_found_message(
+            OPT_OUT_LIST_RESOURCE_TYPE,
+            &name,
+        )),
+        resource_type: Some(OPT_OUT_LIST_RESOURCE_TYPE.to_string()),
+        resource_id: Some(name),
+    })
+    .into()
 }

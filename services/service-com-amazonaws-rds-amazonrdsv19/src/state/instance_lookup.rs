@@ -30,6 +30,40 @@ use super::*;
 /// way.
 const ARN_PREFIX: &str = "arn:";
 
+/// The member every door of this service names a DB instance by, spelled once for this crate.
+pub const DB_INSTANCE_IDENTIFIER_MEMBER: &str = "DBInstanceIdentifier";
+
+/// The longest a DB instance identifier may be: `DBInstanceIdentifier` is "1 to 63 letters,
+/// numbers, or hyphens", so a value past 63 characters is no identifier of that member at all.
+pub const MAX_DB_INSTANCE_IDENTIFIER_LEN: usize = 63;
+
+/// Refuse a `DBInstanceIdentifier` longer than [`MAX_DB_INSTANCE_IDENTIFIER_LEN`], for the
+/// members that take "the customer-assigned NAME of the DB instance" alone.
+///
+/// Those members publish no ARN form — the log-access operations'
+/// (`smithy_query(query="doc",shape="DownloadDBLogFilePortionMessage",member="DBInstanceIdentifier")`
+/// and the same sentence on `DescribeDBLogFilesMessage`) say "the customer-assigned name", where
+/// the members that DO take one say "the user-supplied instance identifier or the Amazon Resource
+/// Name (ARN)" — so the identifier LENGTH is a rule of the request, decided before any instance is
+/// looked for: a value past the bound names no instance of any account and is a malformed
+/// parameter rather than an instance that does not exist.
+///
+/// The sentence names the MEMBER and the bound, in the form Amazon RDS states a value outside an
+/// identifier's published length with, and echoes nothing of the request: a client is told the
+/// parameter is malformed rather than handed the value it already sent.
+///
+/// The CALLER answers this with `InvalidParameterValue` at HTTP 400, the Query API common error
+/// for a value its member does not accept.
+pub fn check_db_instance_identifier_length(member: &str, value: &str) -> Result<(), String> {
+    if value.chars().count() <= MAX_DB_INSTANCE_IDENTIFIER_LEN {
+        return Ok(());
+    }
+    Err(format!(
+        "The parameter {member} is not a valid identifier because it is longer than \
+         {MAX_DB_INSTANCE_IDENTIFIER_LEN} characters."
+    ))
+}
+
 /// The identifier the reference `named` names in `region` — folded the way the store keys one
 /// ("stored as a lowercase string") — or `None` when the value names no DB instance addressable
 /// in that Region at all.

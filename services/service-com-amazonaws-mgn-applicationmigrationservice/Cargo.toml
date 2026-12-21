@@ -38,6 +38,10 @@ aws-sdk-iam = { version = "1", default-features = false }
 aws-sdk-s3 = { version = "1", default-features = false, features = ["rt-tokio", "behavior-version-latest"] }
 # The tree's shared in-process IAM client and Region-label reading.
 service-common = { path = "../common" }
+# Hashes the segment artifacts a mapping run stores, so the checksum a mapper segment
+# reports is a digest of the bytes the object store took rather than a value of this
+# service's own (`src/state/network_migration_mapper_segments.rs`).
+sha2 = { workspace = true }
 # IAM's OWN spelling of a service-linked role's path and of the policy language version,
 # so the role this service asks IAM to file and the role IAM files are one record rather
 # than two spellings of one.
@@ -53,7 +57,6 @@ emulator-core-build-support = { workspace = true }
 [dev-dependencies]
 # Declares one module per `tests/all/<name>.rs`, so a new suite needs no `mod` line.
 automod = { workspace = true }
-sha2 = { workspace = true }
 hex = { workspace = true }
 # `proptest`: the generator behind the drawn sequences of the wave-membership invariant
 # suite (`tests/all/wave_membership_invariants.rs`). Only the standard strategies are

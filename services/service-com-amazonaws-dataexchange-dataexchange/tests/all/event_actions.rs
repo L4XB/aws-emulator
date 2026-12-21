@@ -454,6 +454,136 @@ async fn a_create_is_refused_unless_its_data_set_is_entitled() {
     );
 }
 
+/// RULE: an auto-export's `Encryption` is admitted only where its `Type` and its
+/// `KmsKeyArn` agree — the key is required for the type that encrypts with a caller's
+/// AWS KMS key and is not admitted for any other type — so the create and the update
+/// both refuse one that does not agree with a 400 `ValidationException`, persisting
+/// nothing and leaving the stored action as it was.
+#[tokio::test]
+async fn an_auto_export_encryption_is_refused_unless_its_type_and_key_agree() {
+    let (router, engine) = harness();
+    let data_set_id = entitled_data_set(&router, &engine, "auto-export-encryption").await;
+    let key_arn =
+        format!("arn:aws:kms:{REGION}:{ACCOUNT}:key/12345678-1234-1234-1234-123456789012");
+
+    /// The action carrying `encryption`, or carrying none when it is absent.
+    fn action_with(encryption: Option<Value>) -> Value {
+        let mut export = json!({ "RevisionDestination": { "Bucket": "export-bucket" } });
+        if let Some(encryption) = encryption {
+            export["Encryption"] = encryption;
+        }
+        json!({ "ExportRevisionToS3": export })
+    }
+
+    // Rows: both values the model's `ServerSideEncryptionTypes` admits
+    // ([`ENCRYPTION_TYPES`]) against the presence of the key `KmsKeyArn` names, which
+    // the model documents as required for `aws:kms`, plus an action carrying no
+    // encryption at all. The refusal sentences are stated here rather than read off the
+    // crate, so a change to the wording fails this suite.
+    let rows: Vec<(&str, Option<Value>, Option<&str>)> = vec![
+        ("no Encryption at all", None, None),
+        (
+            "aws:kms with the key it requires",
+            Some(json!({ "Type": "aws:kms", "KmsKeyArn": key_arn })),
+            None,
+        ),
+        (
+            "aws:kms with no key",
+            Some(json!({ "Type": "aws:kms" })),
+            Some("The following parameter(s) are not valid: \"KmsKeyArn\" is required."),
+        ),
+        ("AES256 with no key", Some(json!({ "Type": "AES256" })), None),
+        (
+            "AES256 with a key it does not take",
+            Some(json!({ "Type": "AES256", "KmsKeyArn": key_arn })),
+            Some(
+                "The following parameter(s) are not valid: Unsupported request parameter(s) \
+                 were found.",
+            ),
+        ),
+    ];
+
+    // One stored event action the updates below replace the action of, created with an
+    // encryption every row agrees is admitted.
+    let stored_action = action_with(Some(json!({ "Type": "AES256" })));
+    let event_action_id = create_event_action(
+        &router,
+        revision_published(&data_set_id),
+        stored_action.clone(),
+        None,
+    )
+    .await
+    .string("Id");
+
+    for (case, encryption, refused_with) in rows {
+        let action = action_with(encryption.clone());
+        let before = stored_count(&engine);
+        let created =
+            create_event_action(&router, revision_published(&data_set_id), action.clone(), None)
+                .await;
+        let updated = update_event_action(&router, &event_action_id, json!({ "Action": action })).await;
+        match refused_with {
+            Some(expected) => {
+                for (operation, answer) in [("create", &created), ("update", &updated)] {
+                    assert_eq!(
+                        answer.status, 400,
+                        "case {operation} with {case}: expected 400, got {} body {:?}",
+                        answer.status, answer.body
+                    );
+                    assert_eq!(
+                        answer.error.as_deref(),
+                        Some("ValidationException"),
+                        "case {operation} with {case}: expected ValidationException, got {:?}",
+                        answer.error
+                    );
+                    assert_eq!(
+                        message(answer),
+                        expected,
+                        "case {operation} with {case}: expected {expected:?}, got {:?}",
+                        message(answer)
+                    );
+                }
+                assert_eq!(
+                    stored_count(&engine),
+                    before,
+                    "case {case}: expected a refused create to persist nothing"
+                );
+                assert_eq!(
+                    get_event_action(&router, &event_action_id).await.member("Action"),
+                    &stored_action,
+                    "case {case}: expected a refused update to leave the stored action alone"
+                );
+            }
+            None => {
+                assert_eq!(
+                    created.status, 201,
+                    "case create with {case}: expected 201, got {} body {:?}",
+                    created.status, created.body
+                );
+                assert_eq!(
+                    updated.status, 200,
+                    "case update with {case}: expected 200, got {} body {:?}",
+                    updated.status, updated.body
+                );
+                assert_eq!(
+                    updated.member("Action"),
+                    &action,
+                    "case update with {case}: expected the replacement action, got {:?}",
+                    updated.member("Action")
+                );
+                // The update that was admitted is now what a refused one must survive.
+                let restored =
+                    update_event_action(&router, &event_action_id, json!({ "Action": stored_action.clone() })).await;
+                assert_eq!(
+                    restored.status, 200,
+                    "case {case}: expected the stored action to be restorable, got {} body {:?}",
+                    restored.status, restored.body
+                );
+            }
+        }
+    }
+}
+
 /// RULE: an `Action` that names no action to perform describes nothing to do, so the
 /// create and the update both refuse it as a 400 `ValidationException`.
 #[tokio::test]

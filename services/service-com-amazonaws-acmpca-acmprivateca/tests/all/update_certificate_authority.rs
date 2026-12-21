@@ -140,9 +140,11 @@ fn statuses_outside_the_gate() -> Vec<&'static str> {
 
 /// "Your private CA must be in the ACTIVE or DISABLED state before you can update it."
 ///
-/// The rows cross every status outside that pair with each kind of change a request can
-/// ask for — a status, a revocation configuration, and both at once — so the gate is shown
-/// to cover the whole call rather than the status member alone.
+/// The rows cross every status outside that pair with each kind of change a request that
+/// asks for a STATUS can make — a status alone, and a status beside a revocation
+/// configuration — because the precondition is on the status change this call performs. A
+/// request carrying only a `RevocationConfiguration` asks for no such change and is not
+/// gated by it (`crate::private_ca_bucket_permissions` holds that rule).
 #[tokio::test]
 async fn an_update_is_refused_from_every_status_outside_active_or_disabled() {
     let emulator = Emulator::new();
@@ -156,14 +158,9 @@ async fn an_update_is_refused_from_every_status_outside_active_or_disabled() {
     );
 
     // (what the request asks to change)
-    let changes: [(&str, Option<&str>, Option<Value>); 4] = [
+    let changes: [(&str, Option<&str>, Option<Value>); 3] = [
         ("a status of DISABLED", Some(STATUS_DISABLED), None),
         ("a status of ACTIVE", Some(STATUS_ACTIVE), None),
-        (
-            "a revocation configuration alone",
-            None,
-            Some(disabled_revocation()),
-        ),
         (
             "both a status and a revocation configuration",
             Some(STATUS_DISABLED),

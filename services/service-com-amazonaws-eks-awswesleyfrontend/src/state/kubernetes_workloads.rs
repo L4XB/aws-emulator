@@ -355,13 +355,23 @@ impl WorkloadObject {
         if resource.runs_on_every_node() {
             return nodes;
         }
-        let asked = self
-            .spec
+        usize::try_from(self.stated_replicas()).unwrap_or(MAX_REPLICAS_PER_WORKLOAD_COUNT)
+    }
+
+    /// The replica count this workload's own SPEC asks for — what a write of that count
+    /// changes ([`Self::set_replicas`]) — bounded by the most one workload runs, as
+    /// [`Self::desired_replicas`] states.
+    ///
+    /// It is the count a workload that runs a NUMBER of replicas is to run; for one that
+    /// runs a copy per node it is the member the spec does not state, which is why the
+    /// reading above answers that resource from the cluster's nodes instead.
+    #[must_use]
+    pub(super) fn stated_replicas(&self) -> u64 {
+        self.spec
             .get("replicas")
             .and_then(::serde_json::Value::as_u64)
             .unwrap_or(DEFAULT_REPLICAS)
-            .min(MAX_REPLICAS_PER_WORKLOAD);
-        usize::try_from(asked).unwrap_or(MAX_REPLICAS_PER_WORKLOAD_COUNT)
+            .min(MAX_REPLICAS_PER_WORKLOAD)
     }
 
     /// Write the replica count `replicas` onto this workload's spec — the ONE writer
@@ -753,6 +763,51 @@ impl ClusterObjects {
             .get(&(resource, name.to_string()))
             .map(|workload| workload.pods.iter().cloned().collect())
             .unwrap_or_default()
+    }
+
+    /// How many replicas one workload is OBSERVED to run: the pods it holds that the
+    /// namespace still holds an object for ([`Self::workload_pod_names`]).
+    ///
+    /// It is what `Scale$status.replicas` reports — "the actual number of observed
+    /// instances of the scaled object" — rather than the count its spec asks for, and
+    /// the two differ for a workload whose replicas the namespace could not all take
+    /// (a quota that is full, a service account that is gone): such a workload runs
+    /// the pods it was able to create and reports that count.
+    ///
+    /// The ONE reading of that count, so the scale subresource and the autoscaler
+    /// that acts on it ([`super::kubernetes_autoscaling`]) cannot disagree about what
+    /// a workload is running.
+    #[must_use]
+    pub(super) fn running_replica_count(
+        &self,
+        namespace: &str,
+        resource: WorkloadResource,
+        name: &str,
+    ) -> usize {
+        let Some(held) = self.namespaces.get(namespace) else {
+            return 0;
+        };
+        self.workload_pod_names(namespace, resource, name)
+            .into_iter()
+            .filter(|pod| held.pods.contains_key(pod))
+            .count()
+    }
+
+    /// The replica count one workload's own SPEC asks for
+    /// ([`WorkloadObject::stated_replicas`]) — what a write of that count would change —
+    /// and `None` for a workload this cluster does not hold.
+    #[must_use]
+    pub(super) fn stated_replica_count(
+        &self,
+        namespace: &str,
+        resource: WorkloadResource,
+        name: &str,
+    ) -> Option<u64> {
+        self.namespaces
+            .get(namespace)?
+            .workloads
+            .get(&(resource, name.to_string()))
+            .map(WorkloadObject::stated_replicas)
     }
 
     /// The pods ONE ReplicaSet of `namespace` runs, by name — empty for a ReplicaSet
@@ -1526,11 +1581,7 @@ impl ClusterObjects {
             .workloads
             .get(&(resource, name.to_string()))
             .ok_or_else(|| ApiRefusal::not_found(resource.resource(), name))?;
-        let running = self
-            .workload_pod_names(namespace, resource, name)
-            .into_iter()
-            .filter(|pod| held.pods.contains_key(pod))
-            .count();
+        let running = self.running_replica_count(namespace, resource, name);
         let desired = workload.desired_replicas(resource, capacity.shared_node_count());
         Ok(::serde_json::json!({
             "kind": SCALE_KIND,

@@ -16,9 +16,10 @@
 //! * A start mints a `jobID` in the modelled shape and the job's ARN, records ONE
 //!   participating server per source server the request named, and carries the `type` and
 //!   `initiatedBy` of the API that started it.
-//! * Every `sourceServerID` a start names must be a source server the account holds: one
-//!   that resolves to nothing is the modelled `ValidationException` and NOTHING is
-//!   recorded for the request.
+//! * Every `sourceServerID` a start names must be a source server the account holds: a
+//!   request naming ids that resolve to nothing is the modelled `ConflictException`,
+//!   carrying one `errors` entry per unresolved id, and NOTHING is recorded for the
+//!   request.
 //! * `StartTest` and `StartCutover` put every participating server into the life cycle
 //!   state they document, beside the job that caused it, and
 //!   `TerminateTargetInstances` refuses a server in one of the states it documents itself
@@ -296,16 +297,24 @@ async fn every_start_records_a_job_a_later_describe_reports() {
     }
 }
 
-/// RULE: a `sourceServerID` the account holds no source server under is refused — in the
-/// shape these starts model, worded the one way this service words a missing source
-/// server — and NOTHING is recorded for the request, so a start that names one unknown
-/// server among known ones records no partial job either.
+/// RULE: a bulk source-server job operation resolves every `sourceServerIDs` element
+/// against the account's source servers before it starts anything, and a request naming
+/// ids that resolve to nothing is refused with the modelled `ConflictException` (HTTP
+/// 409) whose `errors` list carries ONE entry per unresolved id — the id in `resourceId`,
+/// the source-server kind in `resourceType`, the not-found condition's own error shape in
+/// `code` and this service's missing-source-server sentence in `message` — with NOTHING
+/// recorded for the request, so a start that names one unknown server among known ones
+/// records no partial job either.
+///
+/// The rows vary what the rule generalises over: how many ids the request carries, how
+/// many of them resolve to nothing, where in the list they sit, and whether an id names
+/// no server at all or one another account holds.
 #[tokio::test]
-async fn a_start_naming_an_unowned_source_server_records_nothing() {
-    let unowned = server_id(900);
+async fn a_start_naming_unresolved_source_servers_records_nothing() {
     for operation in ["StartTest", "StartCutover", "TerminateTargetInstances"] {
         let (mgn, server_ids) = prepared(2).await;
-        // Another account's server is as unowned as one nothing registered at all.
+        // Another account's server is as unresolvable here as one nothing registered at
+        // all.
         let other_account_server = {
             let store = mgn.store();
             let mut state = store.lock();
@@ -318,21 +327,48 @@ async fn a_start_naming_an_unowned_source_server_records_nothing() {
             });
             source_server_id
         };
-        let rows: Vec<(&str, Vec<String>, String)> = vec![
+        let unowned = server_id(900);
+        let also_unowned = server_id(901);
+        // (row, the request's sourceServerIDs, the unresolved ids the refusal must report
+        // in order)
+        let rows: Vec<(&str, Vec<String>, Vec<String>)> = vec![
             (
                 "only an unregistered server",
                 vec![unowned.clone()],
-                unowned.clone(),
+                vec![unowned.clone()],
             ),
             (
-                "an unregistered server among known ones",
+                "an unregistered server after a known one",
                 vec![server_ids[0].clone(), unowned.clone()],
-                unowned.clone(),
+                vec![unowned.clone()],
+            ),
+            (
+                "an unregistered server before a known one",
+                vec![unowned.clone(), server_ids[0].clone()],
+                vec![unowned.clone()],
             ),
             (
                 "a server of another account",
                 vec![other_account_server.clone()],
-                other_account_server.clone(),
+                vec![other_account_server.clone()],
+            ),
+            (
+                "two unregistered servers around a known one",
+                vec![
+                    also_unowned.clone(),
+                    server_ids[1].clone(),
+                    unowned.clone(),
+                ],
+                vec![also_unowned.clone(), unowned.clone()],
+            ),
+            (
+                "an unregistered server and another account's, named twice",
+                vec![
+                    unowned.clone(),
+                    other_account_server.clone(),
+                    unowned.clone(),
+                ],
+                vec![unowned.clone(), other_account_server.clone()],
             ),
         ];
         for (row, source_server_ids, missing) in rows {
@@ -341,25 +377,49 @@ async fn a_start_naming_an_unowned_source_server_records_nothing() {
                 .call(operation, &json!({"sourceServerIDs": source_server_ids}))
                 .await;
             assert_eq!(
-                status, 400,
-                "case {case:?}: expected 400, got {status} with {body:?}"
+                status, 409,
+                "case {case:?}: expected 409, got {status} with {body:?}"
             );
             assert_eq!(
                 error_code(&body),
-                "ValidationException",
-                "case {case:?}: expected ValidationException, got {body:?}"
+                "ConflictException",
+                "case {case:?}: expected ConflictException, got {body:?}"
             );
             assert_eq!(
                 body["message"].as_str(),
-                Some(format!("Source server with Id: '{missing}' was not found").as_str()),
+                Some(not_found_sentence(&missing[0]).as_str()),
                 "case {case:?}: the refusal is worded as this service words a missing source \
                  server, got {body:?}"
             );
+            let reported = body["errors"].as_array().cloned().unwrap_or_default();
             assert_eq!(
-                body["fieldList"][0]["name"].as_str(),
-                Some("sourceServerIDs"),
-                "case {case:?}: the refusal names the member it is about, got {body:?}"
+                reported.len(),
+                missing.len(),
+                "case {case:?}: expected one errors entry per unresolved id, got {body:?}"
             );
+            for (entry, unresolved) in reported.iter().zip(&missing) {
+                assert_eq!(
+                    entry["resourceId"].as_str(),
+                    Some(unresolved.as_str()),
+                    "case {case:?}: the entry names the id it is about, got {entry:?}"
+                );
+                assert_eq!(
+                    entry["resourceType"].as_str(),
+                    Some("Source server"),
+                    "case {case:?}: the entry names the resource kind, got {entry:?}"
+                );
+                assert_eq!(
+                    entry["code"].as_str(),
+                    Some("ResourceNotFoundException"),
+                    "case {case:?}: the entry names the condition, got {entry:?}"
+                );
+                assert_eq!(
+                    entry["message"].as_str(),
+                    Some(not_found_sentence(unresolved).as_str()),
+                    "case {case:?}: the entry is worded as this service words a missing \
+                     source server, got {entry:?}"
+                );
+            }
             let listed = describe(&mgn, &case, &json!({})).await;
             assert_eq!(
                 reported_job_ids(&listed),
@@ -368,6 +428,11 @@ async fn a_start_naming_an_unowned_source_server_records_nothing() {
             );
         }
     }
+}
+
+/// The sentence this service words a missing source server with, for `source_server_id`.
+fn not_found_sentence(source_server_id: &str) -> String {
+    format!("Source server with Id: '{source_server_id}' was not found")
 }
 
 /// RULE: `StartTest` and `StartCutover` put every participating server into the life

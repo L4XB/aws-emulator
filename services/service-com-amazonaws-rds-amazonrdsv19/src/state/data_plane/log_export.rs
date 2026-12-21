@@ -55,7 +55,13 @@ pub const MYSQL_ERROR_LOG_TYPE: &str = "error";
 /// How many lines ONE statement delivers. A statement produces a line per message the
 /// server wrote about it, which a code block's `RAISE` statements can drive, so the delivery
 /// is bounded here rather than by what the client sent.
-pub const MAX_LINES_PER_DELIVERY: usize = 32;
+///
+/// The bound is the one the instance's own log keeps
+/// ([`crate::state::engine_log::MAX_LOG_ENTRIES`]): a statement whose messages the log has room
+/// for has to reach it WHOLE, or a client reading the newest lines back is served a log the
+/// server never wrote. Past it the oldest lines of the file give way to the newest, which is
+/// what a log file does, rather than the newest being dropped before they are written.
+pub const MAX_LINES_PER_DELIVERY: usize = crate::state::engine_log::MAX_LOG_ENTRIES;
 
 /// The longest log line delivered, in characters. A line carries a message the client
 /// supplied (a `RAISE` format, a refused statement's own sentence), so it is bounded.

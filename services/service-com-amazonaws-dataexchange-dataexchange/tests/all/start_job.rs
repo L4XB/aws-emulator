@@ -37,7 +37,7 @@ use service_com_amazonaws_dataexchange_dataexchange as dataexchange;
 
 use crate::data_sets::{emulator, harness, is_modelled_id, seconds, Answer};
 use crate::job_lifecycle::{get_job, job_of_type, start_job};
-use crate::jobs::{data_set_with_revision, job_cases, ABSENT_ID};
+use crate::jobs::{align_data_set_origin, data_set_with_revision, job_cases, ABSENT_ID};
 
 /// The `State` values a job cannot leave on its own.
 ///
@@ -101,13 +101,14 @@ fn job_id_cases() -> Vec<(&'static str, String)> {
 /// already been started — and answers the modelled 202 with no response members.
 #[tokio::test]
 async fn starting_one_job_touches_only_the_job_it_names() {
-    let router = emulator();
+    let (router, engine) = harness();
     let (data_set_id, revision_id) = data_set_with_revision(&router, "start-one-of-many").await;
 
     // One waiting job per `Type` a request can carry, so every start below has every
     // other kind of job standing beside the one it names.
     let mut jobs: Vec<(&'static str, String, f64)> = Vec::new();
     for case in job_cases(&data_set_id, &revision_id) {
+        align_data_set_origin(&engine, &data_set_id, case.job_type);
         let (id, created_at) = job_of_type(&router, case.job_type, case.member, case.detail).await;
         jobs.push((case.job_type, id, created_at));
     }

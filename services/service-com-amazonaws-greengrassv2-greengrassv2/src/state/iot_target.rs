@@ -79,6 +79,24 @@ impl IotTarget {
         }
     }
 
+    /// The name of the thing or thing group this target names.
+    #[must_use]
+    pub fn name(&self) -> &str {
+        match self {
+            Self::Thing(name) | Self::ThingGroup(name) => name,
+        }
+    }
+
+    /// The resource field this target carries in an ARN of a Greengrass configuration:
+    /// the target's kind and its name, as the `TargetARN` pattern spells them.
+    #[must_use]
+    pub fn resource(&self) -> String {
+        match self {
+            Self::Thing(name) => format!("{THING}/{name}"),
+            Self::ThingGroup(name) => format!("{THING_GROUP}/{name}"),
+        }
+    }
+
     /// The path of the reader that answers for this target, or `None` when the name is
     /// not one the IoT family's `ThingName` admits
     /// (`service_common::iot_job_executions::is_modeled_thing_name`, the family's one
@@ -98,6 +116,21 @@ impl IotTarget {
         ::service_common::iot_job_executions::is_modeled_thing_name(name)
             .then(|| format!("{space}/{name}"))
     }
+}
+
+/// Whether the thing or thing group `target_arn` names carries a `:` in its NAME.
+///
+/// The IoT control plane itself admits `:` in a thing or thing-group name (its
+/// `ThingName` grammar is `^[a-zA-Z0-9:_-]+$`), so such a record exists and is readable
+/// there; whether GREENGRASS will deploy to one is this service's own rule over a name
+/// that plane accepts, and the refusal it carries is this service's
+/// ([`crate::state::unsupported_target_name`]).
+///
+/// A value that names no IoT thing or thing group at all answers `false`: such a target is
+/// refused for naming none, which the model's own `TargetARN` pattern decides.
+#[must_use]
+pub fn name_carries_colon(target_arn: &str) -> bool {
+    IotTarget::from_arn(target_arn).is_some_and(|target| target.name().contains(':'))
 }
 
 /// Whether the IoT control plane ANSWERED that it holds no thing or thing group under the
@@ -209,6 +242,42 @@ mod tests {
             assert_eq!(
                 resolved, expected,
                 "case {target_arn:?}: expected the reader path {expected:?}, got {resolved:?}"
+            );
+        }
+    }
+
+    /// RULE: a `:` in the NAME of the thing or thing group a target names is a name
+    /// Greengrass does not deploy to, whichever of the two forms the target is.
+    ///
+    /// The rows differ along what the rule generalises over: both target forms, a colon
+    /// at each position a name can carry one (leading, inner, trailing, more than one),
+    /// the colon-free names of both forms, and values that name no IoT target at all —
+    /// including an ARN whose own field separators are the only colons in it.
+    #[test]
+    fn a_colon_in_the_targets_name_is_a_name_greengrass_does_not_deploy_to() {
+        let cases: [(&str, bool); 11] = [
+            ("arn:aws:iot:us-east-1:000000000000:thing/MyCore", false),
+            ("arn:aws:iot:us-east-1:000000000000:thinggroup/Fleet", false),
+            ("arn:aws:iot:us-east-1:000000000000:thing/My:Core", true),
+            ("arn:aws:iot:us-east-1:000000000000:thing/:MyCore", true),
+            ("arn:aws:iot:us-east-1:000000000000:thing/MyCore:", true),
+            ("arn:aws:iot:us-east-1:000000000000:thing/My:Core:2", true),
+            ("arn:aws:iot:us-east-1:000000000000:thinggroup/My:Fleet", true),
+            (
+                "arn:aws-us-gov:iot:us-gov-west-1:000000000000:thinggroup/Fleet-1_a",
+                false,
+            ),
+            // No IoT target at all: refused for naming none, not for its punctuation.
+            ("arn:aws:iot:us-east-1:000000000000:certificate/a:b", false),
+            ("arn:aws:iam:us-east-1:000000000000:role/My:Role", false),
+            ("not-an-arn", false),
+        ];
+        for (target_arn, expected) in cases {
+            let carries = name_carries_colon(target_arn);
+            assert_eq!(
+                carries, expected,
+                "case {target_arn:?}: expected a colon-bearing name to be {expected:?}, got \
+                 {carries:?}"
             );
         }
     }

@@ -10,23 +10,25 @@
 //! `src/service/validation.rs` (rules 1 and 7) and both are properties of this ENDPOINT
 //! rather than of any one operation, so the rows span several families and several types:
 //!
-//! 1. A MEMBER'S BROKEN RULES are stated `@length` FLOOR first, then the `@pattern` the
-//!    value had to match, then every other requirement — whatever order the validating walk
-//!    ran the checks in. The floor is the one requirement a value can fail by carrying too
-//!    little for the expression to measure, and the expression is the shape of the value
-//!    that every remaining requirement only bounds, so a value past its `@length` CEILING
-//!    that the expression also rejects is stated as outside the expression FIRST and over
-//!    the ceiling second. The families of `LENGTH_BOUNDS_FIRST_FAMILIES` state both BOUNDS
-//!    ahead of the expression instead, which is why the rows span the two orders and both
-//!    halves of the window: what decides is the backend serving the operation, not the
-//!    member, the shape it targets or the classes the value broke.
+//! 1. A MEMBER'S BROKEN RULES are stated `@length` BOUNDS first — the floor, then the
+//!    ceiling — then the `@pattern` the value had to match, then every other requirement,
+//!    whatever order the validating walk ran the checks in. A `@length` bound is a measure
+//!    OF the value that the expression is then read over, so a value past its ceiling is
+//!    stated as too long and then as outside the expression, exactly as a value under its
+//!    floor is stated as too short and then as outside it. The rows span four families, both
+//!    halves of the window, a member bound to a path label, to a query string and to the
+//!    body, a value whose characters the expression admits and one whose characters it does
+//!    not, and a member broken by one rule alone: the order is the ENDPOINT's, not a
+//!    property of the operation, the member, the shape it targets or the classes the value
+//!    broke.
 //! 2. AN ENUM CLAUSE ENUMERATES a type's values in the order this endpoint's own table of
 //!    them is walked, which is not the order the shipped snapshot declares them in — and it
 //!    is derived from the values themselves, so a type whose declaration order the table
 //!    happens to agree with is enumerated exactly as declared.
 //!
 //! Sources: `smithy_query(query="operation", operation="GetGatewayRateLimit,\
-//! DeleteGatewayRateLimit,UpdateGatewayRateLimit,GetConfigurationBundle,CreateDataset,\
+//! DeleteGatewayRateLimit,UpdateGatewayRateLimit,GetGatewayRule,DeleteGatewayRule,\
+//! UpdateGatewayRule,GetAgentRuntime,GetConfigurationBundle,CreateDataset,\
 //! CreatePaymentManager,CreateGateway,UpdateAgentInsightStore")` for every route, member and
 //! constraint asserted, and `smithy_query(query="shape", shape="DatasetSchemaType,\
 //! PaymentsAuthorizerType,AuthorizerType,AgentInsightStoreEnablementStatus")` for the values
@@ -74,6 +76,34 @@ const BRANCH_NAME_PATTERN: &str = "^[a-zA-Z][a-zA-Z0-9_/-]{0,127}$";
 const MANAGER_NAME_MIN: usize = 1;
 const MANAGER_NAME_MAX: usize = 48;
 const MANAGER_NAME_PATTERN: &str = "^[a-zA-Z][a-zA-Z0-9]{0,47}$";
+
+/// `GatewayRuleId`'s modelled `@length` window — a single length, its floor and its ceiling
+/// alike — and its `@pattern`
+/// (`smithy_query(query="operation", operation="GetGatewayRule")`).
+const RULE_ID_LENGTH: usize = 36;
+const RULE_ID_PATTERN: &str =
+    "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$";
+
+/// `AgentRuntimeVersion`'s modelled `@length` bounds and `@pattern`
+/// (`smithy_query(query="operation", operation="GetAgentRuntime")`), carried by a member
+/// bound to the QUERY STRING rather than to a path label or the body.
+const RUNTIME_VERSION_MAX: usize = 5;
+const RUNTIME_VERSION_PATTERN: &str = "^([1-9][0-9]{0,4})$";
+
+/// An `agentRuntimeId` inside `AgentRuntimeId`'s `@pattern`
+/// `^[a-zA-Z][a-zA-Z0-9_]{0,99}-[a-zA-Z0-9]{10}$`, for the rows whose offending member is
+/// the runtime's version. No runtime is created under it: the centralized constraint walk
+/// answers ahead of every handler, so what a row reads is the clause and not a lookup.
+const VALID_RUNTIME_ID: &str = "probeRuntime-abcdefghij";
+
+/// A `ruleId` ONE character past `GatewayRuleId`'s single modelled length: every character
+/// is one the expression admits and the groups are its own, so the expression rejects it
+/// only because the value carries one character too many — which is why the two clauses are
+/// about one value.
+const OVER_LONG_RULE_ID: &str = "00000000-0000-4000-8000-0000000000000";
+
+/// A `ruleId` one character SHORT of that length, the other half of the window.
+const TOO_SHORT_RULE_ID: &str = "0000000-0000-4000-8000-000000000000";
 
 /// One answer: the status, the `x-amzn-errortype` header and the `message` the body carries.
 struct Answer {
@@ -179,7 +209,7 @@ fn pattern(modelled: &str) -> String {
 /// Whether the family serving a row quotes the value the member held.
 #[derive(Debug, Clone, Copy)]
 enum Echo {
-    /// `/gateways`: the clause quotes the submitted value.
+    /// `/gateways`, `/runtimes` and `/payments`: the clause quotes the submitted value.
     Submitted,
     /// `/configuration-bundles` and `/datasets`: the clause states the member and the
     /// requirement alone.
@@ -245,13 +275,13 @@ fn rate_limit_update_body() -> Value {
     })
 }
 
-/// RULE 1: the clauses about ONE member are stated in the order the backend serving the
-/// operation states them — floor, expression, then everything else for every family but the
-/// listed ones, and both bounds ahead of the expression for those — across a family that
-/// quotes the submitted value and one that does not, both halves of the `@length` window,
-/// and a member broken by one rule alone.
+/// RULE 1: the clauses about ONE member are stated with that member's `@length` bounds —
+/// floor, then ceiling — ahead of the `@pattern` the same value broke and every other
+/// requirement behind it, across four resource families, a family that quotes the submitted
+/// value and one that does not, a member bound to a path label, to the query string and to
+/// the body, both halves of the `@length` window, and a member broken by one rule alone.
 #[tokio::test]
-async fn a_members_broken_rules_are_stated_floor_then_expression_then_the_rest() {
+async fn a_members_broken_rules_are_stated_length_bounds_then_expression_then_the_rest() {
     // One id past `GatewayRateLimitId`'s ceiling: every character is one the expression
     // admits, so the expression rejects it only because its own quantifier bounds the value
     // to the same ceiling — which is why the two clauses are about one value.
@@ -263,9 +293,13 @@ async fn a_members_broken_rules_are_stated_floor_then_expression_then_the_rest()
     let short_id = "-".to_string();
     let over_long_branch = "b".repeat(BRANCH_NAME_MAX + 1);
     let digit_led_branch = format!("9{}", "b".repeat(BRANCH_NAME_MAX));
-    // The same situation in the family that states both bounds ahead of the expression: one
-    // character past `PaymentManagerName`'s ceiling, every character admitted.
+    // The same situation in a family that answers off another backend: one character past
+    // `PaymentManagerName`'s ceiling, every character admitted.
     let over_long_manager_name = format!("p{}", "x".repeat(MANAGER_NAME_MAX));
+    // A version past `AgentRuntimeVersion`'s ceiling whose characters the expression admits,
+    // and one whose characters it does not admit at all.
+    let over_long_version = "1".repeat(RUNTIME_VERSION_MAX + 1);
+    let unnumbered_version = "DEFAULT";
 
     let rows: Vec<OrderRow> = vec![
         OrderRow {
@@ -277,8 +311,8 @@ async fn a_members_broken_rules_are_stated_floor_then_expression_then_the_rest()
             submitted: over_long_id.clone(),
             echo: Echo::Submitted,
             requirements: vec![
-                pattern(RATE_LIMIT_ID_PATTERN),
                 max_length(RATE_LIMIT_ID_MAX),
+                pattern(RATE_LIMIT_ID_PATTERN),
             ],
         },
         OrderRow {
@@ -290,8 +324,8 @@ async fn a_members_broken_rules_are_stated_floor_then_expression_then_the_rest()
             submitted: over_long_id.clone(),
             echo: Echo::Submitted,
             requirements: vec![
-                pattern(RATE_LIMIT_ID_PATTERN),
                 max_length(RATE_LIMIT_ID_MAX),
+                pattern(RATE_LIMIT_ID_PATTERN),
             ],
         },
         OrderRow {
@@ -303,8 +337,8 @@ async fn a_members_broken_rules_are_stated_floor_then_expression_then_the_rest()
             submitted: over_long_id.clone(),
             echo: Echo::Submitted,
             requirements: vec![
-                pattern(RATE_LIMIT_ID_PATTERN),
                 max_length(RATE_LIMIT_ID_MAX),
+                pattern(RATE_LIMIT_ID_PATTERN),
             ],
         },
         OrderRow {
@@ -316,8 +350,8 @@ async fn a_members_broken_rules_are_stated_floor_then_expression_then_the_rest()
             submitted: far_past_id.clone(),
             echo: Echo::Submitted,
             requirements: vec![
-                pattern(RATE_LIMIT_ID_PATTERN),
                 max_length(RATE_LIMIT_ID_MAX),
+                pattern(RATE_LIMIT_ID_PATTERN),
             ],
         },
         OrderRow {
@@ -355,7 +389,7 @@ async fn a_members_broken_rules_are_stated_floor_then_expression_then_the_rest()
             member: "branchName",
             submitted: over_long_branch.clone(),
             echo: Echo::Suppressed,
-            requirements: vec![pattern(BRANCH_NAME_PATTERN), max_length(BRANCH_NAME_MAX)],
+            requirements: vec![max_length(BRANCH_NAME_MAX), pattern(BRANCH_NAME_PATTERN)],
         },
         OrderRow {
             case: "GetConfigurationBundle, a branch past its ceiling that also starts wrong",
@@ -367,7 +401,7 @@ async fn a_members_broken_rules_are_stated_floor_then_expression_then_the_rest()
             member: "branchName",
             submitted: digit_led_branch.clone(),
             echo: Echo::Suppressed,
-            requirements: vec![pattern(BRANCH_NAME_PATTERN), max_length(BRANCH_NAME_MAX)],
+            requirements: vec![max_length(BRANCH_NAME_MAX), pattern(BRANCH_NAME_PATTERN)],
         },
         OrderRow {
             case: "GetConfigurationBundle, an empty branch, below its floor and outside it",
@@ -380,8 +414,79 @@ async fn a_members_broken_rules_are_stated_floor_then_expression_then_the_rest()
             requirements: vec![min_length(BRANCH_NAME_MIN), pattern(BRANCH_NAME_PATTERN)],
         },
         OrderRow {
-            // The family that states both bounds ahead of the expression: the SAME situation
-            // as the two rows above, stated the other way round.
+            // Another backend of the same `/gateways` family, and a member whose `@length`
+            // declares ONE admissible length: one character past it.
+            case: "GetGatewayRule, a rule id one character past its single modelled length",
+            method: "GET",
+            uri: format!("/gateways/{VALID_GATEWAY_ID}/rules/{OVER_LONG_RULE_ID}"),
+            body: None,
+            member: "ruleId",
+            submitted: OVER_LONG_RULE_ID.to_string(),
+            echo: Echo::Submitted,
+            requirements: vec![max_length(RULE_ID_LENGTH), pattern(RULE_ID_PATTERN)],
+        },
+        OrderRow {
+            case: "DeleteGatewayRule, the same rule id on the delete route",
+            method: "DELETE",
+            uri: format!("/gateways/{VALID_GATEWAY_ID}/rules/{OVER_LONG_RULE_ID}"),
+            body: None,
+            member: "ruleId",
+            submitted: OVER_LONG_RULE_ID.to_string(),
+            echo: Echo::Submitted,
+            requirements: vec![max_length(RULE_ID_LENGTH), pattern(RULE_ID_PATTERN)],
+        },
+        OrderRow {
+            case: "UpdateGatewayRule, the same rule id with a body the model accepts",
+            method: "PATCH",
+            uri: format!("/gateways/{VALID_GATEWAY_ID}/rules/{OVER_LONG_RULE_ID}"),
+            body: Some(json!({"priority": 10})),
+            member: "ruleId",
+            submitted: OVER_LONG_RULE_ID.to_string(),
+            echo: Echo::Submitted,
+            requirements: vec![max_length(RULE_ID_LENGTH), pattern(RULE_ID_PATTERN)],
+        },
+        OrderRow {
+            // The floor of that same single-length window, one character short.
+            case: "GetGatewayRule, a rule id one character short of that length",
+            method: "GET",
+            uri: format!("/gateways/{VALID_GATEWAY_ID}/rules/{TOO_SHORT_RULE_ID}"),
+            body: None,
+            member: "ruleId",
+            submitted: TOO_SHORT_RULE_ID.to_string(),
+            echo: Echo::Submitted,
+            requirements: vec![min_length(RULE_ID_LENGTH), pattern(RULE_ID_PATTERN)],
+        },
+        OrderRow {
+            // A member bound to the QUERY STRING, whose value the expression excludes on its
+            // characters and not only on its length.
+            case: "GetAgentRuntime, a version past its ceiling the expression never admits",
+            method: "GET",
+            uri: format!("/runtimes/{VALID_RUNTIME_ID}/?version={unnumbered_version}"),
+            body: None,
+            member: "agentRuntimeVersion",
+            submitted: unnumbered_version.to_string(),
+            echo: Echo::Submitted,
+            requirements: vec![
+                max_length(RUNTIME_VERSION_MAX),
+                pattern(RUNTIME_VERSION_PATTERN),
+            ],
+        },
+        OrderRow {
+            // The same member, a value the expression admits every character of.
+            case: "GetAgentRuntime, a numeric version one digit past its ceiling",
+            method: "GET",
+            uri: format!("/runtimes/{VALID_RUNTIME_ID}/?version={over_long_version}"),
+            body: None,
+            member: "agentRuntimeVersion",
+            submitted: over_long_version.clone(),
+            echo: Echo::Submitted,
+            requirements: vec![
+                max_length(RUNTIME_VERSION_MAX),
+                pattern(RUNTIME_VERSION_PATTERN),
+            ],
+        },
+        OrderRow {
+            // A family that answers off another backend: the SAME situation, stated alike.
             case: "CreatePaymentManager, a name past its ceiling the expression also rejects",
             method: "POST",
             uri: "/payments/managers".to_string(),

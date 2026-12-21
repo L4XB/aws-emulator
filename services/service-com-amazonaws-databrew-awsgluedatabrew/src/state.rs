@@ -2549,32 +2549,57 @@ const CRON_FIELDS: [CronField; 6] = [
 ];
 
 /// The message DataBrew answers a `ValidationException` with when a schedule's
-/// `CronExpression` is not a cron expression it can read.
+/// `CronExpression` is not written as a cron expression at all.
 ///
-/// One constant sentence for the whole class: the service names no part of the
-/// request in it and reports the expected FORM rather than which field is wrong, so
-/// it is the message for every way an expression can fail that form.
-pub const INVALID_CRON_EXPRESSION_MESSAGE: &str =
+/// This sentence reports the expected FORM and names no part of the request, so it is
+/// reserved for input that is not a `cron(...)` expression — a bare field list, another
+/// expression language, free text. An input that IS written as one, but whose fields
+/// DataBrew cannot read, is answered by [`invalid_cron_expression_message`] instead.
+pub const INVALID_CRON_EXPRESSION_FORMAT_MESSAGE: &str =
     "Invalid schedule cron expression. Expected format: Cron(CRON_EXPRESSION)";
 
-/// Whether `CronExpression` is a cron expression DataBrew accepts.
+/// The message DataBrew answers a `ValidationException` with when a `CronExpression` is
+/// written as a cron expression but is not one it can read — a field outside its
+/// published range, a malformed term, the wrong field count.
+///
+/// The fixed text is followed by the expression the request carried, verbatim, which is
+/// what tells a caller submitting several schedules WHICH expression was refused.
+pub fn invalid_cron_expression_message(expression: &str) -> String {
+    format!("Invalid schedule cron expression: {expression}")
+}
+
+/// Refuse a `CronExpression` that is not a cron expression DataBrew accepts.
 ///
 /// A schedule runs its jobs on the dates and times its cron expression names, so the
 /// expression must be one: `cron(` + the six documented fields + `)`, each field a
 /// comma-separated list of values, ranges, steps and the wildcards that field accepts,
 /// with `?` in exactly one of day-of-month and day-of-week. The modelled `len 1..512`
-/// bound is already enforced before a handler runs; the FORM is not, so anything else
-/// — a bare field list with no `cron(..)` around it, a rate expression, free text, a
-/// value outside a field's published range — is not one, and the operation refuses it
-/// with [`INVALID_CRON_EXPRESSION_MESSAGE`].
-pub fn cron_expression_is_valid(value: &str) -> bool {
+/// bound is already enforced before a handler runs; the rest is not.
+///
+/// The two refusals are distinct classes: input that is not written as a `cron(...)`
+/// expression is told the expected form, and input written as one whose fields do not
+/// read is told so with the expression echoed back.
+///
+/// `Err` carries the message of the `ValidationException` to answer with.
+pub fn validate_cron_expression(value: &str) -> Result<(), String> {
     let Some(body) = value
         .strip_prefix("cron(")
         .and_then(|body| body.strip_suffix(')'))
     else {
-        return false;
+        return Err(INVALID_CRON_EXPRESSION_FORMAT_MESSAGE.to_string());
     };
 
+    if cron_body_is_valid(body) {
+        Ok(())
+    } else {
+        Err(invalid_cron_expression_message(value))
+    }
+}
+
+/// Whether the body between a cron expression's parentheses is one DataBrew reads: the
+/// six documented fields, each a value of its own field, and `?` in exactly one of
+/// day-of-month and day-of-week.
+fn cron_body_is_valid(body: &str) -> bool {
     let fields: Vec<&str> = body.split_whitespace().collect();
     if fields.len() != CRON_FIELDS.len() {
         return false;

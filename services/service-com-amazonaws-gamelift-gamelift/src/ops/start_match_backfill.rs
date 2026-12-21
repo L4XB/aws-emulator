@@ -199,7 +199,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        _ctx: &smithy_server_runtime::OperationContext<'_>,
+        ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         use crate::state::{
             FLEX_MATCH_MODE_STANDALONE, GAME_SESSION_ARN_NOT_ALLOWED_MESSAGE,
@@ -256,7 +256,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
-        let Some(state) = crate::state::service_state(&*self.engine) else {
+        let Some(store) = crate::state::service_state(&*self.engine) else {
             return Err(StartMatchBackfillErrorModeled::InternalServiceException(
                 InternalServiceException {
                     message: Some("the GameLift emulator state is unavailable".to_string()),
@@ -264,7 +264,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         };
-        let mut state = state.lock();
+        let mut state = store.lock();
         let now = ::std::time::SystemTime::now();
         state.tick(now);
 
@@ -393,6 +393,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         };
+        // A backfill request is tracked by the same kind of ticket and moves through the same
+        // progression, so the statuses it reaches are published to the matchmaker's
+        // `NotificationTarget` the same way (see `crate::state::matchmaking_events`). No store
+        // lock is held across that, and this call does not wait for it.
+        drop(state);
+        crate::state::publish_matchmaking_events_while_in_process(
+            store,
+            ctx.callback().clone(),
+            ticket_id,
+        );
         Ok(StartMatchBackfillOutput {
             matchmaking_ticket: Some(ticket),
         })

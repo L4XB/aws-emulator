@@ -1630,15 +1630,12 @@ pub(super) static AMD_EPYC_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = 
     // legacy BIOS alone: UEFI reaches every x86 size built on the Nitro System EXCEPT a bare
     // metal one, which has no hypervisor to present it.
     //
-    // The core counts a size can be configured with are published per size rather than along one
-    // ladder: the `8xlarge` publishes the even counts from four up to its own sixteen, as the
-    // general purpose family's size of that width does; the `16xlarge` and the `32xlarge`
-    // publish a list no step describes — a quarter of ONE of their two processors' cores up to
-    // all of them, in eighths of that processor's own count, and then every core of both — so
-    // each of those rows carries its list whole; and the `12xlarge`, the `24xlarge` and the
-    // `48xlarge` take their cores ALL at once, so the one count each of them publishes is its
-    // default, which is what the general purpose family publishes from that width up too. The
-    // four narrowest sizes and the bare metal one take any count, which the derivation gives.
+    // The core counts a size can be configured with are the host's published column at that
+    // width, which is the same column every family on this processor publishes there: the
+    // `8xlarge` publishes the even counts from four up to its own sixteen, and each size from the
+    // `12xlarge` up publishes the list of its width ([`MILAN_24_CORE_VALID_CORES`] and the lists
+    // after it) — no step describes one, which is why each of those rows carries its list whole.
+    // The four narrowest sizes and the bare metal one take any count, which the derivation gives.
     PublishedInstanceTypeFacts::of("c6a.large")
         .ebs(650, 3_600, 10_000, 40_000)
         .network("Up to 12.5 Gigabit")
@@ -1671,7 +1668,7 @@ pub(super) static AMD_EPYC_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = 
         .processor("AMD", MILAN_SUSTAINED_GHZ)
         .ena_srd(false),
     PublishedInstanceTypeFacts::of("c6a.12xlarge")
-        .cores_all_at_once()
+        .valid_cores(MILAN_24_CORE_VALID_CORES)
         // The one width of the family the hibernation prerequisites leave out, although its
         // memory is well under the ceiling they set.
         .hibernation(false)
@@ -1684,7 +1681,7 @@ pub(super) static AMD_EPYC_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = 
         .network("25 Gigabit")
         .processor("AMD", MILAN_SUSTAINED_GHZ),
     PublishedInstanceTypeFacts::of("c6a.24xlarge")
-        .cores_all_at_once()
+        .valid_cores(MILAN_48_CORE_VALID_CORES)
         .ebs(30_000, 120_000, 30_000, 120_000)
         .network("37.5 Gigabit")
         .processor("AMD", MILAN_SUSTAINED_GHZ),
@@ -1694,7 +1691,7 @@ pub(super) static AMD_EPYC_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = 
         .network("50 Gigabit")
         .processor("AMD", MILAN_SUSTAINED_GHZ),
     PublishedInstanceTypeFacts::of("c6a.48xlarge")
-        .cores_all_at_once()
+        .valid_cores(MILAN_96_CORE_VALID_CORES)
         .ebs(40_000, 240_000, 40_000, 240_000)
         .network("50 Gigabit")
         .efa(1)

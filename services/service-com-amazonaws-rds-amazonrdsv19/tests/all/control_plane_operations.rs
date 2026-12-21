@@ -2441,8 +2441,11 @@ async fn log_file_access_narrows_pages_and_refuses_what_it_cannot_serve() {
         "InvalidParameterValue",
     );
 
-    // The download pages by LINE: the first portion carries `NumberOfLines` of them and
-    // hands back the token the next one resumes from.
+    // The download pages by LINE: a walk forwards names the position it starts at — "by
+    // specifying a value of '0' for the Marker parameter in your first request"
+    // (`NumberOfLines`) — and each portion carries `NumberOfLines` of them and hands back the
+    // token the next one resumes from. A request naming NO `Marker` is served the newest lines
+    // from the end of the file instead, which `code_block_integer_for_loop` pins.
     let first = expect_ok(
         "the first line",
         call(
@@ -2452,6 +2455,7 @@ async fn log_file_access_narrows_pages_and_refuses_what_it_cannot_serve() {
                 ("DBInstanceIdentifier", "emu-log-paging"),
                 ("LogFileName", log_file_name),
                 ("NumberOfLines", "1"),
+                ("Marker", "0"),
             ],
         )
         .await,

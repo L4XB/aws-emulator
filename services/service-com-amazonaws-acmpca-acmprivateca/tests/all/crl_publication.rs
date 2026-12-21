@@ -141,7 +141,10 @@ pub(crate) async fn active_ca(
 }
 
 /// The CA's id: the last segment of its ARN, which is what names its CRL object.
-fn certificate_authority_id(arn: &str, case: &str) -> String {
+///
+/// `pub(crate)` so a sibling suite over the same two-service emulator reads it out of one
+/// place.
+pub(crate) fn certificate_authority_id(arn: &str, case: &str) -> String {
     arn.rsplit_once('/')
         .map(|(_, id)| id.to_string())
         .unwrap_or_else(|| panic!("case {case:?}: no id in {arn:?}"))
@@ -155,7 +158,9 @@ async fn object(emulator: &Emulator, bucket: &str, key: &str) -> (u16, Vec<u8>) 
 }
 
 /// The CRL object at `key`, decoded, or a panic naming the case.
-async fn published_crl(
+///
+/// `pub(crate)` for the same reason [`certificate_authority_id`] is.
+pub(crate) async fn published_crl(
     emulator: &Emulator,
     case: &str,
     bucket: &str,
@@ -757,7 +762,9 @@ fn uri_of(name: &GeneralName) -> Option<String> {
 }
 
 /// Every URI the `cRLDistributionPoints` extension of `certificate` names.
-fn crl_distribution_uris(certificate: &Certificate, case: &str) -> Vec<String> {
+///
+/// `pub(crate)` for the same reason [`certificate_authority_id`] is.
+pub(crate) fn crl_distribution_uris(certificate: &Certificate, case: &str) -> Vec<String> {
     let Some(encoded) = certificate_extension(certificate, CRL_DISTRIBUTION_POINTS_OID) else {
         return Vec::new();
     };
@@ -848,6 +855,7 @@ async fn an_issued_certificate_names_the_revocation_endpoints_its_ca_publishes()
                     "S3BucketName": bucket,
                     "ExpirationInDays": 30,
                     "CustomCname": "crl.pca.example.test",
+                    "S3ObjectAcl": "BUCKET_OWNER_FULL_CONTROL",
                 }
             })),
             crl: Some(("crl.pca.example.test".to_string(), "crl")),
@@ -873,6 +881,7 @@ async fn an_issued_certificate_names_the_revocation_endpoints_its_ca_publishes()
                     "Enabled": true,
                     "S3BucketName": bucket,
                     "ExpirationInDays": 7,
+                    "S3ObjectAcl": "BUCKET_OWNER_FULL_CONTROL",
                     "CrlDistributionPointExtensionConfiguration": {"OmitExtension": true},
                 }
             })),
@@ -923,6 +932,7 @@ async fn an_issued_certificate_names_the_revocation_endpoints_its_ca_publishes()
                     "Enabled": true,
                     "S3BucketName": bucket,
                     "ExpirationInDays": 7,
+                    "S3ObjectAcl": "BUCKET_OWNER_FULL_CONTROL",
                 },
                 "OcspConfiguration": {"Enabled": true},
             })),

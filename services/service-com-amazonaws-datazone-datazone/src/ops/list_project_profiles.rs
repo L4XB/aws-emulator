@@ -1,15 +1,6 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListProjectProfiles
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListProjectProfiles`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListProjectProfiles::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
 //!
 //! ## Shape of an operation
 //!
@@ -149,6 +140,13 @@ impl<Eng> ListProjectProfiles<Eng> {
     }
 }
 
+/// The `maxResults` range the model declares for this operation (`@range` min 1, max 50
+/// on `MaxResults`). A request naming no `maxResults` gets the top of the range, and a
+/// value is clamped into it rather than trusted: a 0 would otherwise answer an empty page
+/// while the domain holds project profiles.
+const MIN_MAX_RESULTS: usize = 1;
+const MAX_MAX_RESULTS: usize = 50;
+
 impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_runtime::Operation
     for ListProjectProfiles<Eng>
 {
@@ -166,18 +164,138 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListProjectProfiles` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListProjectProfilesErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListProjectProfiles"))
+        let _ = ctx;
+        use crate::state::{
+            decode_page_token, encode_page_token, name_sort_key, now_ms, ProjectProfile,
+            SORT_FIELD_NAME, SORT_ORDER_DESCENDING,
+        };
+        use std::collections::BTreeMap;
+
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            ListProjectProfilesErrorModeled::InternalServerException(InternalServerException {
+                message: "the DataZone store is unavailable".to_string(),
+            })
+        })?;
+        let mut store = state.lock();
+        // The only write a reporting operation makes: materialise the domain lifecycle
+        // steps the clock already owed at this instant.
+        store.settle_clock(now_ms());
+
+        // Authorization comes FIRST, before this handler inspects anything else the
+        // request carries: a DataZone permission is held on a domain, so a caller holds
+        // none on an identifier this store serves no domain for, and the listing is
+        // denied before any pagination token is decoded or any resource looked up,
+        // rather than reported as a miss or as invalid input.
+        if !store.authorizes_domain(&input.domain_identifier) {
+            return Err(ListProjectProfilesErrorModeled::AccessDeniedException(
+                AccessDeniedException {
+                    message: crate::state::not_permitted_message(Self::NAME),
+                },
+            )
+            .into());
+        }
+
+        // A token this service never issued satisfies `PaginationToken`'s modelled
+        // length, so it is refused HERE — by the handler, after authorization — and not
+        // by the validation stage.
+        let resume_after = match input.next_token.as_deref() {
+            Some(token) => Some(decode_page_token(token).ok_or_else(|| {
+                ListProjectProfilesErrorModeled::ValidationException(ValidationException {
+                    message: crate::state::MALFORMED_PAGINATION_TOKEN_MESSAGE.to_string(),
+                })
+            })?),
+            None => None,
+        };
+        let page_size = input
+            .max_results
+            .and_then(|n| usize::try_from(n).ok())
+            .unwrap_or(MAX_MAX_RESULTS)
+            .clamp(MIN_MAX_RESULTS, MAX_MAX_RESULTS);
+        let descending = input.sort_order.as_deref() == Some(SORT_ORDER_DESCENDING);
+        // `NAME` is the only field `sortBy` offers; a request naming none is answered in
+        // the order the store keys the profiles under, their id.
+        let by_name = input.sort_by.as_deref() == Some(SORT_FIELD_NAME);
+
+        // What is left for the lookup is a domain on its way out, which no longer holds
+        // its contents. This operation models no `ResourceNotFoundException`, so that one
+        // is refused as invalid input naming the member to fix, rather than answered as a
+        // domain with no profiles. The liveness notion is `GetProjectProfile`'s, so the
+        // listing and the reader agree on which domains still hold profiles.
+        let domain = store.live_domain(&input.domain_identifier).ok_or_else(|| {
+            ListProjectProfilesErrorModeled::ValidationException(ValidationException {
+                message: format!(
+                    "domainIdentifier {} does not identify a domain",
+                    input.domain_identifier
+                ),
+            })
+        })?;
+
+        // One total order over the profiles the `name` filter keeps: by name when the
+        // caller sorts on NAME (two profiles sharing a name ordered by id after it), else
+        // by the profile's own id. Collecting into a `BTreeMap` is what sorts it, and the
+        // key is what a page's token carries, so the next page resumes exactly after the
+        // profile this one ended on however the stored map has changed.
+        let ordered: BTreeMap<String, &ProjectProfile> = domain
+            .project_profiles
+            .values()
+            .filter(|profile| input.name.as_deref().is_none_or(|name| profile.name == name))
+            .map(|profile| {
+                let key = if by_name {
+                    name_sort_key(&profile.name, &profile.id)
+                } else {
+                    profile.id.clone()
+                };
+                (key, profile)
+            })
+            .collect();
+        let mut ordered: Vec<(String, &ProjectProfile)> = ordered.into_iter().collect();
+        // `DESCENDING` walks the same sequence backwards.
+        if descending {
+            ordered.reverse();
+        }
+        // Resume AFTER the key the previous page ended on, in whichever direction this
+        // page runs — located by comparison, so a profile created or deleted between two
+        // pages cannot make the next page skip or repeat a different profile.
+        let start = match resume_after.as_deref() {
+            Some(after) => ordered.partition_point(|(key, _)| {
+                if descending {
+                    key.as_str() >= after
+                } else {
+                    key.as_str() <= after
+                }
+            }),
+            None => 0,
+        };
+        let remaining = &ordered[start..];
+
+        // `ProjectProfileSummary` is the stored profile projected onto the members the
+        // summary declares — the detail members (`projectResourceTags`,
+        // `environmentConfigurations`, and the rest) belong to the reader, not here.
+        let items: Vec<ProjectProfileSummary> = remaining
+            .iter()
+            .take(page_size)
+            .map(|(_, profile)| ProjectProfileSummary {
+                domain_id: profile.domain_id.clone(),
+                id: profile.id.clone(),
+                name: profile.name.clone(),
+                description: profile.description.clone(),
+                status: Some(profile.status.clone()),
+                created_by: profile.created_by.clone(),
+                created_at: Some(profile.created_at()),
+                last_updated_at: Some(profile.last_updated_at()),
+                domain_unit_id: Some(profile.domain_unit_id.clone()),
+            })
+            .collect();
+        // A token only when a profile is left over, and it names the key this page ended
+        // on.
+        let next_token = remaining
+            .get(page_size)
+            .and(remaining.get(page_size - 1))
+            .map(|(key, _)| encode_page_token(key));
+
+        Ok(ListProjectProfilesOutput {
+            items: Some(items),
+            next_token,
+        })
     }
 }

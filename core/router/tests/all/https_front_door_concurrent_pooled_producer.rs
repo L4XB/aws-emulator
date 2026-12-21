@@ -32,24 +32,22 @@
 //!
 //! This drives the emulator a customer runs: the BINARY this build produces, over its own
 //! HTTPS data port, with requests signed by the keys that start publishes — which is where
-//! the shared front door, its TLS terminator and its per-connection accept loop live. The
-//! process harness and the signer below are this target's own: the equivalent harness under
-//! `tests/emulator_core/` belongs to the core-shipped security suite, and a `#[path]` include
-//! of it would pull that suite's other helpers into this target and couple this suite to a
-//! file the core re-renders, so this one keeps the few lines it needs. That start gets a home
-//! folder THIS suite creates, owner-only and named so no other run shares it, and it is
-//! removed however the test ends; the client trusts only the certificate that start published
-//! and no built-in root.
+//! the shared front door, its TLS terminator and its per-connection accept loop live. Starting
+//! that binary, reading the files it publishes and signing a call with the credentials it
+//! published are [`crate::started_emulator::Started`], the ONE harness of this target for
+//! every suite that drives the started emulator, so this suite carries only the connection
+//! pool and the assertions that are its own: a copy of that harness per suite is the same
+//! code compiled into this crate's one test binary once per suite, which is what the
+//! binary's size budget is spent on. The client below trusts only the certificate that start
+//! published and no built-in root.
 
-use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::path::Path;
 use std::sync::Barrier;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
 
-use aws_credential_types::Credentials;
-use aws_sigv4::http_request::{sign, SignableBody, SignableRequest, SigningSettings};
-use aws_sigv4::sign::v4::SigningParams;
 use serde_json::{json, Value};
+
+use crate::started_emulator::Started;
 
 /// The Region every call is signed for; the Region the start's published `config` names.
 const REGION: &str = "us-east-1";
@@ -84,20 +82,12 @@ const STREAM: &str = "https-front-door-concurrent-pooled-producer";
 /// what came back, and a row deliberately keeps the emulator busy on many connections.
 const ANSWER_DEADLINE: Duration = Duration::from_secs(120);
 
-/// How long a start may take to publish its files, and how long a stream may take to reach
-/// `ACTIVE`. Both generous for the same reason.
-const STARTUP_DEADLINE: Duration = Duration::from_secs(120);
+/// How long a stream may take to reach `ACTIVE`. Generous for the same reason.
 const ACTIVE_DEADLINE: Duration = Duration::from_secs(60);
 
 /// One look inside a deadline. Every wait below polls for its CONDITION; none waits a fixed
 /// time for something to have happened.
 const POLL_INTERVAL: Duration = Duration::from_millis(25);
-
-/// Ends an emulator a crashed run left behind, without bounding anything this suite waits
-/// for: it counts from the last API call, and every row makes one.
-const ORPHAN_IDLE_TIMEOUT_SECS: &str = "60";
-
-const LOG_FILE: &str = "emulator.log";
 
 /// One mebibyte, the unit the published per-shard write-byte rate is expressed in.
 const MI_B: usize = 1024 * 1024;
@@ -174,115 +164,6 @@ fn rows() -> [Row; 4] {
     ]
 }
 
-/// A running emulator — the binary this build produced, started as a customer starts it, on
-/// a free port and in a home folder of its own; killed and the folder removed on drop,
-/// however the test ends.
-struct Emulator {
-    child: Child,
-    home: PathBuf,
-    /// The folder, named after the port, holding the files this start published.
-    folder: PathBuf,
-    port: u16,
-}
-
-impl Emulator {
-    fn start() -> Self {
-        let home = new_home();
-        let log = std::fs::File::create(home.join(LOG_FILE)).expect("a log file in the home");
-        let mut command = Command::new(env!("CARGO_BIN_EXE_aws-emulator"));
-        // Only HOME and PATH come from this test's environment, so nothing set for the test
-        // changes the run.
-        command.env_clear().env("HOME", &home);
-        command.envs(std::env::var_os("PATH").map(|path| ("PATH", path)));
-        command.env("EMULATOR_TELEMETRY", "off");
-        command.args(["-p", "0", "--idle-timeout", ORPHAN_IDLE_TIMEOUT_SECS]);
-        command.stdin(Stdio::null()).stderr(log.try_clone().expect("the log clones"));
-        let child = command.stdout(log).spawn().expect("the built emulator starts");
-        let mut started = Self {
-            child,
-            home,
-            folder: PathBuf::new(),
-            port: 0,
-        };
-        let folder = wait_until(STARTUP_DEADLINE, || {
-            if let Some(status) = started.child.try_wait().expect("the child is waitable") {
-                panic!("the emulator exited with {status}:\n{}", started.log());
-            }
-            folder_publishing_config(&started.home, 4)
-        });
-        started.folder =
-            folder.unwrap_or_else(|| panic!("the emulator published no files:\n{}", started.log()));
-        let name = started.folder.file_name().and_then(|name| name.to_str());
-        started.port = name
-            .and_then(|name| name.parse().ok())
-            .unwrap_or_else(|| panic!("{:?} names no port", started.folder));
-        started
-    }
-
-    fn file(&self, name: &str) -> PathBuf {
-        self.folder.join(name)
-    }
-
-    fn log(&self) -> String {
-        std::fs::read_to_string(self.home.join(LOG_FILE)).unwrap_or_default()
-    }
-
-    /// The key id and secret in this start's published `emulator_credentials`: what a signed
-    /// call must carry, since the emulator requires signatures unless started with `-a off`.
-    fn published_key(&self) -> (String, String) {
-        let path = self.file("emulator_credentials");
-        let text = std::fs::read_to_string(&path)
-            .unwrap_or_else(|error| panic!("expected {path:?} published, got {error}"));
-        let value = |name: &str| {
-            let mut pairs = text.lines().filter_map(|line| line.split_once('='));
-            let found = pairs.find(|(key, _)| key.trim() == name);
-            found
-                .map(|(_, value)| value.trim().to_string())
-                .unwrap_or_else(|| panic!("expected {name} in {path:?}"))
-        };
-        (value("aws_access_key_id"), value("aws_secret_access_key"))
-    }
-}
-
-impl Drop for Emulator {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-        let _ = std::fs::remove_dir_all(&self.home);
-    }
-}
-
-/// A new folder to serve as an emulator's home: owner-only, and one this suite CREATED — the
-/// create fails rather than adopting an entry that is already there, so nothing another user
-/// pre-placed is written into or followed.
-fn new_home() -> PathBuf {
-    let since_epoch = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH);
-    let unique = since_epoch.map(|since| since.as_nanos()).unwrap_or_default();
-    let name = format!("emulator-front-door-{}-{unique}", std::process::id());
-    let home = std::env::temp_dir().join(name);
-    let mut owner_only = std::fs::DirBuilder::new();
-    #[cfg(unix)]
-    std::os::unix::fs::DirBuilderExt::mode(&mut owner_only, 0o700);
-    owner_only
-        .create(&home)
-        .map(|()| home)
-        .expect("a home folder for the emulator that nothing else created")
-}
-
-/// The folder under `folder` holding a fully written `config`, published last, and not a
-/// link — the folder named after the port this start bound.
-fn folder_publishing_config(folder: &Path, depth_left: usize) -> Option<PathBuf> {
-    let config = folder.join("config");
-    let is_file = std::fs::symlink_metadata(&config).is_ok_and(|file| file.is_file());
-    if is_file && std::fs::read_to_string(config).is_ok_and(|text| text.ends_with('\n')) {
-        return Some(folder.to_path_buf());
-    }
-    let entries = std::fs::read_dir(folder).ok().filter(|_| depth_left > 0)?;
-    let is_folder = |entry: &std::fs::DirEntry| entry.file_type().is_ok_and(|kind| kind.is_dir());
-    let mut folders = entries.flatten().filter(is_folder);
-    folders.find_map(|entry| folder_publishing_config(&entry.path(), depth_left - 1))
-}
-
 /// Looks for `ready` until it answers, or `deadline` passes.
 fn wait_until<T>(deadline: Duration, mut ready: impl FnMut() -> Option<T>) -> Option<T> {
     let give_up = Instant::now() + deadline;
@@ -291,54 +172,6 @@ fn wait_until<T>(deadline: Duration, mut ready: impl FnMut() -> Option<T>) -> Op
             None if Instant::now() < give_up => std::thread::sleep(POLL_INTERVAL),
             outcome => return outcome,
         }
-    }
-}
-
-/// The credential every call below signs with: the pair this start published.
-struct Signer {
-    key_id: String,
-    secret: String,
-}
-
-impl Signer {
-    /// Sign `request` for [`SIGNING_NAME`] in [`REGION`], in the `Authorization` header an
-    /// SDK request carries.
-    fn sign(&self, mut request: http::Request<Vec<u8>>) -> http::Request<Vec<u8>> {
-        let identity = Credentials::new(&self.key_id, &self.secret, None, None, "test").into();
-        let params = SigningParams::builder()
-            .identity(&identity)
-            .region(REGION)
-            .name(SIGNING_NAME)
-            .time(SystemTime::now())
-            .settings(SigningSettings::default())
-            .build()
-            .expect("the signing parameters are complete")
-            .into();
-        let (method, uri) = (request.method().to_string(), request.uri().to_string());
-        let headers: Vec<(String, String)> = request
-            .headers()
-            .iter()
-            .map(|(name, value)| {
-                (
-                    name.as_str().to_string(),
-                    value.to_str().expect("a text header").to_string(),
-                )
-            })
-            .collect();
-        let signable = SignableRequest::new(
-            &method,
-            &uri,
-            headers
-                .iter()
-                .map(|(name, value)| (name.as_str(), value.as_str())),
-            SignableBody::Bytes(request.body()),
-        )
-        .expect("the request is signable");
-        let (instructions, _) = sign(signable, &params)
-            .expect("the request signs")
-            .into_parts();
-        instructions.apply_to_request_http1x(&mut request);
-        request
     }
 }
 
@@ -362,7 +195,7 @@ fn pooled_client(ca_pem: &Path, pool: usize) -> reqwest::blocking::Client {
 fn call(
     client: &reqwest::blocking::Client,
     port: u16,
-    signer: &Signer,
+    started: &Started,
     operation: &str,
     body: &Value,
 ) -> Result<(u16, Value), String> {
@@ -375,7 +208,7 @@ fn call(
         .header("x-amz-target", format!("{TARGET_PREFIX}.{operation}"))
         .body(body.to_string().into_bytes())
         .expect("the test request is well formed");
-    let request = signer.sign(request);
+    let request = started.signed(request, SIGNING_NAME, REGION);
     let request: reqwest::blocking::Request =
         request.try_into().expect("the request converts to a client request");
     let response = client.execute(request).map_err(|error| error.to_string())?;
@@ -389,12 +222,12 @@ fn call(
 fn ok(
     client: &reqwest::blocking::Client,
     port: u16,
-    signer: &Signer,
+    started: &Started,
     case: &str,
     operation: &str,
     body: &Value,
 ) -> Value {
-    match call(client, port, signer, operation, body) {
+    match call(client, port, started, operation, body) {
         Ok((200, parsed)) => parsed,
         Ok((status, parsed)) => {
             panic!("case {case:?}: expected HTTP 200 from {operation}, got {status} with {parsed}")
@@ -500,13 +333,13 @@ fn batch(row: &Row) -> Value {
 fn the_only_shard(
     client: &reqwest::blocking::Client,
     port: u16,
-    signer: &Signer,
+    started: &Started,
     case: &str,
 ) -> String {
     let listed = ok(
         client,
         port,
-        signer,
+        started,
         case,
         "ListShards",
         &json!({"StreamName": STREAM}),
@@ -527,20 +360,18 @@ fn the_only_shard(
 
 #[test]
 fn every_call_of_a_concurrent_pooled_producer_is_answered_over_the_https_front_door() {
-    let emulator = Emulator::start();
-    let port = emulator.port;
-    let (key_id, secret) = emulator.published_key();
-    let signer = &Signer { key_id, secret };
+    let started = &Started::start("emulator-front-door");
+    let port = started.port();
     // One pool, wide enough for the busiest row, shared by every connection of every row —
     // the client a producer builds once.
     let widest = rows().iter().map(|row| row.connections).max().unwrap_or(1);
-    let client = &pooled_client(&emulator.file("ca.pem"), widest);
+    let client = &pooled_client(&started.file("ca.pem"), widest);
 
     let setup = "the one-shard stream every row writes to";
     ok(
         client,
         port,
-        signer,
+        started,
         setup,
         "CreateStream",
         &json!({
@@ -554,7 +385,7 @@ fn every_call_of_a_concurrent_pooled_producer_is_answered_over_the_https_front_d
         let summary = ok(
             client,
             port,
-            signer,
+            started,
             setup,
             "DescribeStreamSummary",
             &json!({"StreamName": STREAM}),
@@ -567,7 +398,7 @@ fn every_call_of_a_concurrent_pooled_producer_is_answered_over_the_https_front_d
         Some(ACTIVE),
         "case {setup:?}: expected the stream to reach {ACTIVE} before any producer writes"
     );
-    let shard = &the_only_shard(client, port, signer, setup);
+    let shard = &the_only_shard(client, port, started, setup);
 
     for row in rows() {
         let body = &batch(&row);
@@ -581,7 +412,7 @@ fn every_call_of_a_concurrent_pooled_producer_is_answered_over_the_https_front_d
                     scope.spawn(move || {
                         start_together.wait();
                         for index in 0..row.calls {
-                            let outcome = call(client, port, signer, "PutRecords", body);
+                            let outcome = call(client, port, started, "PutRecords", body);
                             let refused = assert_put_records_answer(
                                 row.case,
                                 connection,
@@ -614,7 +445,7 @@ fn every_call_of_a_concurrent_pooled_producer_is_answered_over_the_https_front_d
     // The front door survived every row: it still handshakes a BRAND NEW pool and answers
     // both the readiness probe and another batch on it.
     let after = "after the concurrent rows";
-    let fresh = &pooled_client(&emulator.file("ca.pem"), 1);
+    let fresh = &pooled_client(&started.file("ca.pem"), 1);
     let health = fresh
         .get(format!("https://127.0.0.1:{port}/__admin/health"))
         .send()
@@ -634,6 +465,6 @@ fn every_call_of_a_concurrent_pooled_producer_is_answered_over_the_https_front_d
         entry_bytes: 16,
         partially_refused: false,
     };
-    let outcome = call(fresh, port, signer, "PutRecords", &batch(&row));
+    let outcome = call(fresh, port, started, "PutRecords", &batch(&row));
     assert_put_records_answer(after, 0, 0, 1, STREAM, shard, outcome);
 }

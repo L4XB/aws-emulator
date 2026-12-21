@@ -229,29 +229,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             },
         };
 
-        // A filter may name only a compliance type an aggregate read holds, so one that
-        // names another is a bad request rather than a filter that matches nothing.
+        // The compliance status the filter SELECTS rules by. "Config supports only
+        // COMPLIANT and NON_COMPLIANT. Config does not support the NOT_APPLICABLE and the
+        // INSUFFICIENT_DATA values" (`ConfigRuleComplianceFilters$ComplianceType`) states
+        // which statuses an aggregate read holds, not which values the member admits, so
+        // any value the published enum declares selects rules — and one no aggregated
+        // rule rolls up to selects none of them
+        // ([`crate::state::AGGREGATE_RULE_COMPLIANCE_TYPES`], applied to each rule below).
         let filtered_compliance = input
             .filters
             .as_ref()
             .and_then(|filters| filters.compliance_type.as_deref())
             .filter(|compliance_type| !compliance_type.is_empty());
-        if let Some(rejected) = filtered_compliance.filter(|compliance_type| {
-            !crate::state::AGGREGATE_RULE_COMPLIANCE_TYPES.contains(compliance_type)
-        }) {
-            return Err(
-                DescribeAggregateComplianceByConfigRulesErrorModeled::ValidationException(
-                    ValidationException {
-                        message: Some(crate::state::unaccepted_value_message(
-                            "ComplianceType",
-                            rejected,
-                            &crate::state::AGGREGATE_RULE_COMPLIANCE_TYPES,
-                        )),
-                    },
-                )
-                .into(),
-            );
-        }
 
         // This store stands for ONE account in ONE Region, so the Config data it holds
         // is this account's, in the Region the request is signed for — which is what

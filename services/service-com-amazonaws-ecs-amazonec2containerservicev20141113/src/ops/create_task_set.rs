@@ -185,17 +185,6 @@ impl From<CreateTaskSetErrorModeled> for CreateTaskSetError {
     }
 }
 
-/// `InvalidParameterException$message` when the service a task set is to be created in is
-/// one whose own scheduler places its tasks — a service left on the default (`ECS`)
-/// deployment controller.
-///
-/// RECORDED behaviour: the whole sentence is fixed text. It states the RULE — task sets are
-/// managed only on a service configured to use an external deployment controller — and
-/// enumerates neither the controllers that do support them nor the one the service holds.
-const TASK_SET_MANAGEMENT_UNSUPPORTED_MESSAGE: &str =
-    "Amazon ECS only supports task set management on services configured to use external \
-     deployment controllers.";
-
 /// The `CreateTaskSet` operation.
 ///
 /// Owns the shared engine (the constructor seam) and implements
@@ -502,11 +491,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // service whose own scheduler places its tasks (`ECS`) owns no task set at all,
         // so there is nothing for this call to create in it. Amazon ECS states that as the
         // one sentence this operation publishes for the condition
-        // ([`TASK_SET_MANAGEMENT_UNSUPPORTED_MESSAGE`]).
+        // ([`crate::state::TASK_SET_MANAGEMENT_UNSUPPORTED_MESSAGE`]).
         if service.places_tasks() {
             return Err(CreateTaskSetErrorModeled::InvalidParameterException(
                 InvalidParameterException {
-                    message: Some(TASK_SET_MANAGEMENT_UNSUPPORTED_MESSAGE.to_string()),
+                    message: Some(
+                        crate::state::TASK_SET_MANAGEMENT_UNSUPPORTED_MESSAGE.to_string(),
+                    ),
                 },
             )
             .into());

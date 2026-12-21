@@ -6,9 +6,11 @@
 //! thing that tells a caller which refusal it got. Four production rules are pinned
 //! here, each over a table rather than one instance:
 //!
-//! 1. `NoSuchConfigurationAggregatorException` carries ONE fixed sentence, whatever
-//!    operation raises it and whatever name the request carried, and that sentence
-//!    carries no part of the request: the aggregator name is not echoed back;
+//! 1. `NoSuchConfigurationAggregatorException` carries ONE fixed sentence per NUMBER of
+//!    aggregators the request named — the singular one wherever a request names one
+//!    aggregator and the plural one where it names several — whatever operation raises it
+//!    and whatever name the request carried, and neither sentence carries any part of the
+//!    request: the aggregator name is not echoed back;
 //! 2. `InvalidNextTokenException` carries ONE fixed sentence on each paged operation
 //!    listed below, whatever the rejected token looked like, and it does not echo the
 //!    token (`DescribeRemediationExecutionStatus`, which is not one of them, answers the
@@ -32,11 +34,17 @@ use service_com_amazonaws_configservice_starlingdoveservice::state;
 use crate::config_connectors::refusal;
 use crate::config_setup_and_rule_loop::Emulator;
 
-/// The one sentence every operation answers for an aggregator this account does not
-/// hold, written out here rather than read from the service's own constant so this
-/// suite PINS it instead of restating it.
+/// The one sentence an operation that names ONE aggregator answers for an aggregator this
+/// account does not hold, written out here rather than read from the service's own
+/// constant so this suite PINS it instead of restating it.
 const NO_SUCH_AGGREGATOR_TEXT: &str = "The configuration aggregator does not exist. \
      Check the configuration aggregator name and try again.";
+
+/// [`NO_SUCH_AGGREGATOR_TEXT`] for a request that named SEVERAL aggregators: it echoes
+/// none of the names, so it can only state that at least one of them does not resolve, and
+/// it says so in the plural.
+const NO_SUCH_AGGREGATORS_TEXT: &str = "At least one of the configuration aggregators does \
+     not exist. Check the configuration aggregator names and try again.";
 
 /// The one sentence each paged read listed in [`paged_requests`] answers for a
 /// `NextToken` it did not issue. Pinned here for the same reason as
@@ -72,31 +80,38 @@ fn resource_identifier() -> Value {
 }
 
 /// Every operation that models `NoSuchConfigurationAggregatorException`, with a
-/// well-formed request that names `name` as the aggregator to act on — the member it
-/// names it with differs per operation (a single name, a list of names, or a name beside
-/// the resource or rule the read is about), which is part of what the one sentence has
-/// to survive.
-fn aggregator_requests(name: &str) -> Vec<(&'static str, Value)> {
+/// well-formed request that names `name` as the aggregator to act on and the sentence that
+/// request is refused with — the member it names it with differs per operation (a single
+/// name, a list of names, or a name beside the resource or rule the read is about), and
+/// every one of them names exactly ONE aggregator here, so every one answers the singular
+/// sentence; the plural one is the same read's answer to a request that names several
+/// (`aggregator_names_resolved_before_the_count_bound`).
+fn aggregator_requests(name: &str) -> Vec<(&'static str, Value, &'static str)> {
     vec![
         (
             "DescribeConfigurationAggregatorSourcesStatus",
             json!({ "ConfigurationAggregatorName": name }),
+            NO_SUCH_AGGREGATOR_TEXT,
         ),
         (
             "DescribeConfigurationAggregators",
             json!({ "ConfigurationAggregatorNames": [name] }),
+            NO_SUCH_AGGREGATOR_TEXT,
         ),
         (
             "DeleteConfigurationAggregator",
             json!({ "ConfigurationAggregatorName": name }),
+            NO_SUCH_AGGREGATOR_TEXT,
         ),
         (
             "DescribeAggregateComplianceByConfigRules",
             json!({ "ConfigurationAggregatorName": name }),
+            NO_SUCH_AGGREGATOR_TEXT,
         ),
         (
             "GetAggregateConfigRuleComplianceSummary",
             json!({ "ConfigurationAggregatorName": name }),
+            NO_SUCH_AGGREGATOR_TEXT,
         ),
         (
             "GetAggregateComplianceDetailsByConfigRule",
@@ -106,6 +121,7 @@ fn aggregator_requests(name: &str) -> Vec<(&'static str, Value)> {
                 "AccountId": SOURCE_ACCOUNT,
                 "AwsRegion": SOURCE_REGION,
             }),
+            NO_SUCH_AGGREGATOR_TEXT,
         ),
         (
             "GetAggregateResourceConfig",
@@ -113,6 +129,7 @@ fn aggregator_requests(name: &str) -> Vec<(&'static str, Value)> {
                 "ConfigurationAggregatorName": name,
                 "ResourceIdentifier": resource_identifier(),
             }),
+            NO_SUCH_AGGREGATOR_TEXT,
         ),
         (
             "BatchGetAggregateResourceConfig",
@@ -120,6 +137,7 @@ fn aggregator_requests(name: &str) -> Vec<(&'static str, Value)> {
                 "ConfigurationAggregatorName": name,
                 "ResourceIdentifiers": [resource_identifier()],
             }),
+            NO_SUCH_AGGREGATOR_TEXT,
         ),
     ]
 }
@@ -144,7 +162,7 @@ async fn an_absent_aggregator_is_refused_with_one_sentence_that_withholds_the_na
     ];
 
     for (case, name) in &absent_names {
-        for (operation, body) in aggregator_requests(name) {
+        for (operation, body, expected) in aggregator_requests(name) {
             let (status, code, message) = refusal(&emulator, operation, &body).await;
             assert_eq!(
                 (status, code.as_str()),
@@ -154,8 +172,9 @@ async fn an_absent_aggregator_is_refused_with_one_sentence_that_withholds_the_na
                  {message:?}"
             );
             assert_eq!(
-                message, NO_SUCH_AGGREGATOR_TEXT,
-                "case {case:?} at {operation}: expected the one fixed sentence, got {message:?}"
+                message, expected,
+                "case {case:?} at {operation}: expected the fixed sentence {expected:?}, got \
+                 {message:?}"
             );
             assert!(
                 !message.contains(name.as_str()),
@@ -163,6 +182,29 @@ async fn an_absent_aggregator_is_refused_with_one_sentence_that_withholds_the_na
                  request carried, got {message:?}"
             );
         }
+    }
+
+    // The read that names SEVERAL aggregators is told, of those names, that at least one
+    // of them does not exist: the sentence agrees in number with what the request named.
+    for (case, named) in [("two names", 2), ("eleven names", 11)] {
+        let absent: Vec<String> = (0..named)
+            .map(|index| format!("absent-aggregator-{index:03}"))
+            .collect();
+        let (status, code, message) = refusal(
+            &emulator,
+            "DescribeConfigurationAggregators",
+            &json!({ "ConfigurationAggregatorNames": absent }),
+        )
+        .await;
+        assert_eq!(
+            (status, code.as_str(), message.as_str()),
+            (
+                400,
+                "NoSuchConfigurationAggregatorException",
+                NO_SUCH_AGGREGATORS_TEXT
+            ),
+            "case {case:?}: expected the plural sentence, got {status} {code} {message:?}"
+        );
     }
 
     // The control: the refusal is about the aggregator being ABSENT, not about every

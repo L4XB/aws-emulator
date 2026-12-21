@@ -1208,7 +1208,11 @@ async fn effective_deployments_are_the_deployments_that_reach_the_device() {
 
     for deployment in &effective {
         let id = text(deployment, "deploymentId");
-        let (expected_name, expected_target) = if id == named {
+        // The deployment to the DEVICE itself is delivered through that device's managed
+        // named shadow and has no IoT job; its group's deployment is rolled out by one,
+        // which is the job identity this reader reports.
+        let to_the_device_itself = id == named;
+        let (expected_name, expected_target) = if to_the_device_itself {
             ("edge rollout".to_string(), thing_arn("edge-core"))
         } else {
             // A deployment created without a name is named for the target it reaches.
@@ -1224,11 +1228,12 @@ async fn effective_deployments_are_the_deployments_that_reach_the_device() {
             "case the deployment {id}: expected its name, target and queued status, got \
              {deployment}"
         );
-        assert!(
+        assert_eq!(
             !text(deployment, "iotJobId").is_empty()
                 && text(deployment, "iotJobArn").contains(":job/"),
-            "case the deployment {id}: it must report the IoT job that applies it, got \
-             {deployment}"
+            !to_the_device_itself,
+            "case the deployment {id}: the IoT job that rolls it out is reported exactly \
+             for a deployment to a thing group, got {deployment}"
         );
         let created = timestamp(deployment, "creationTimestamp");
         let modified = timestamp(deployment, "modifiedTimestamp");

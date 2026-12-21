@@ -355,8 +355,10 @@ async fn a_task_set_the_service_does_not_hold_is_refused_and_promotes_nothing() 
             cluster,
             service: Some("scheduled"),
             task_set: Some("ecs-svc/0000000000000000001"),
-            code: "TaskSetNotFoundException",
-            message: task_set_not_found("ecs-svc/0000000000000000001", "scheduled"),
+            code: "InvalidParameterException",
+            message: "Amazon ECS only supports task set management on services configured to \
+                      use external deployment controllers."
+                .to_string(),
         },
         Refusal {
             case: "a service the caller deleted",

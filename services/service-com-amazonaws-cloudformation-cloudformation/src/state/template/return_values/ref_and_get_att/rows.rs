@@ -16,6 +16,13 @@ use appintegrations::*;
 /// their own for the same reason.
 mod agent_registry;
 use agent_registry::*;
+/// The Amazon Web Services DevOps Agent family's stand-in return values, carried in a file of
+/// their own for the same reason.
+mod devops_agent;
+use devops_agent::*;
+// The three DevOps Agent type names, under the module they live in beside the arms that
+// provision each resource.
+use crate::state::provisioner::devops_agent_resources;
 /// The AWS CodeBuild and AWS CodePipeline rows, carried in a file of their own for the same
 /// reason.
 mod developer_tools;
@@ -2685,6 +2692,18 @@ pub(crate) fn return_values(
         agent_registry_resources::AGENT_REGISTRY_REGISTRY
         | agent_registry_resources::AGENT_REGISTRY_REGISTRY_RECORD => {
             agent_registry_stand_in(resource_type, name, region, attributes)
+        }
+        // The Amazon Web Services DevOps Agent control plane: the agent space an
+        // `AWS::DevOpsAgent::AgentSpace` declares, the association inside one an
+        // `AWS::DevOpsAgent::Association` declares and the private connection an
+        // `AWS::DevOpsAgent::PrivateConnection` declares. The first two have their identity
+        // MINTED by that service and the third is named by its own declaration; the stand-ins of
+        // all three and of the attributes beside them are computed off this match's own frame
+        // ([`devops_agent_stand_in`] says what each type publishes).
+        devops_agent_resources::DEVOPSAGENT_AGENT_SPACE
+        | devops_agent_resources::DEVOPSAGENT_ASSOCIATION
+        | devops_agent_resources::DEVOPSAGENT_PRIVATE_CONNECTION => {
+            devops_agent_stand_in(resource_type, name, region, properties, attributes)
         }
         // Amazon Polly's own control plane: the pronunciation lexicon an
         // `AWS::Polly::Lexicon` declares. "Ref returns the lexicon ARN" (the type's primary

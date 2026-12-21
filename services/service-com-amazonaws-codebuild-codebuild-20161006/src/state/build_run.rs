@@ -597,9 +597,40 @@ async fn perform<Eng: Send + Sync + 'static>(
             .extend(build_cache::restore(callback, region, &cache, project_name).await);
     }
 
+    // The specification's OWN references: a buildspec declares variables that name a value
+    // another service holds (`env/parameter-store`, `env/secrets-manager`) beside the ones it
+    // carries in the clear, and the build's commands read each under the name the buildspec
+    // gave it. They are resolved here rather than beside the environment's own variables
+    // because the specification is read from the source tree, which is in hand only now — and
+    // a reference the role may not read, or that names nothing, leaves the build a
+    // specification it cannot be prepared from, which is what the phase that reads it reports.
+    let declared_references = super::buildspec::declared_references(
+        super::buildspec::declared_buildspec(&claimed.build),
+        &seed.files,
+    );
+    if !declared_references.is_empty() {
+        match build_secrets::resolve_buildspec_references(
+            callback,
+            engine,
+            region,
+            &claimed.build,
+            &declared_references,
+        )
+        .await
+        {
+            build_secrets::ResolvedEnvironment::Resolved(resolved) => {
+                seed.resolved_spec_variables = resolved;
+            }
+            build_secrets::ResolvedEnvironment::Refused(context) => {
+                seed.source_failure = seed.source_failure.or(Some(context));
+            }
+        }
+    }
+
     // What the environment resolved, kept for the delivery below: a value another service
     // holds is withheld from the build's log, whatever a command of the build wrote.
     let resolved_variables = seed.resolved_variables.clone();
+    let resolved_spec_variables = seed.resolved_spec_variables.clone();
     let run = match performed_commands(callback, region, claimed, seed).await {
         Some(run) => run,
         None => {
@@ -628,7 +659,10 @@ async fn perform<Eng: Send + Sync + 'static>(
     // ([`build_secrets::masked_records`]).
     let mut records = run.written.clone();
     records.extend(agent_lines(&run.phases));
-    let records = build_secrets::masked_records(&resolved_variables, &records);
+    let records = build_secrets::masked_records(
+        &[&resolved_variables, &resolved_spec_variables],
+        &records,
+    );
     deliver_log(callback, region, &claimed.build, &records).await;
     // The id the store keys this build by, which is the id it reports: the destination's
     // namespace is composed from it, so it is never an empty segment.

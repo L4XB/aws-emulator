@@ -1,15 +1,6 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListDataQualityEvaluationConfigs
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListDataQualityEvaluationConfigs`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListDataQualityEvaluationConfigs::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
 //!
 //! ## Shape of an operation
 //!
@@ -112,6 +103,11 @@ impl From<ListDataQualityEvaluationConfigsErrorModeled> for ListDataQualityEvalu
     }
 }
 
+/// The largest page this listing serves, and the page a request naming no `MaxResults` is
+/// answered with: "range 1..50" on `DataQualityEvaluationConfigPageSize`
+/// (`smithy_query operation=ListDataQualityEvaluationConfigs`).
+const MAX_PAGE_SIZE: i32 = 50;
+
 /// The `ListDataQualityEvaluationConfigs` operation.
 ///
 /// Owns the shared engine (the constructor seam) and implements
@@ -148,18 +144,112 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListDataQualityEvaluationConfigs` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListDataQualityEvaluationConfigsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListDataQualityEvaluationConfigs"))
+        // Configurations live in one per-account namespace, so nothing here depends on the
+        // request's Region.
+        let _ = ctx;
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            // This operation models a server fault, so an unreachable store is reported as
+            // that rather than as a client error the caller could act on.
+            return Err(
+                ListDataQualityEvaluationConfigsErrorModeled::InternalServiceException(
+                    InternalServiceException {
+                        message: Some(
+                            "the Glue data quality evaluation configuration store is unavailable"
+                                .into(),
+                        ),
+                    },
+                )
+                .into(),
+            );
+        };
+
+        // "The maximum number of results to return" (`MaxResults`, range 1..50). Absent, the
+        // page is the largest the model accepts for it; the clamp re-states that range here
+        // so the page size is never 0 even if the boundary validator ever stops enforcing it.
+        let page_size = usize::try_from(input.max_results.unwrap_or(MAX_PAGE_SIZE))
+            .unwrap_or(MAX_PAGE_SIZE as usize)
+            .clamp(1, MAX_PAGE_SIZE as usize);
+
+        // Reporting only: the stored configurations are projected out and nothing is written.
+        let store = state.lock();
+        // Taken off the store before the records it is about to report are borrowed; a clone
+        // shares the positions this store issued (`crate::state::PageTokens`).
+        let token_key = store.page_tokens.clone();
+        // "Lists only the configurations that apply to this level": a level narrows the
+        // listing to the configurations registered at it, and a request naming none narrows
+        // nothing. The namespace is keyed by name and iterated in key order, so one page
+        // follows another deterministically.
+        let matching: Vec<&crate::state::DataQualityEvaluationConfigEntry> = store
+            .data_quality_evaluation_configs
+            .values()
+            .filter(|entry| {
+                input
+                    .level
+                    .as_deref()
+                    .is_none_or(|level| entry.level == level)
+            })
+            .collect();
+
+        // "A paginated token to offset the results": the token is opaque and bound to THIS
+        // listing and the level it was started at (`crate::state::pagination`), so a value
+        // this store did not issue for it names no position and is refused rather than
+        // resolved against a name that happens to sort somewhere. The position it names is
+        // the configuration the next page resumes AFTER, so a page resumes at the first name
+        // sorting strictly after it — which stays correct across configurations created or
+        // deleted between two calls.
+        let token_scope = crate::state::listing_scope(
+            Self::NAME,
+            &[input.level.as_deref().unwrap_or_default()],
+        );
+        let start = match input.next_token.as_deref() {
+            Some(token) => {
+                let Some(cursor) = crate::state::decode_page_token(&token_key, &token_scope, token)
+                else {
+                    return Err(
+                        ListDataQualityEvaluationConfigsErrorModeled::InvalidInputException(
+                            InvalidInputException {
+                                message: Some(
+                                    crate::state::messages::pagination_token_not_valid(token),
+                                ),
+                                from_federation_source: None,
+                            },
+                        )
+                        .into(),
+                    );
+                };
+                matching.partition_point(|entry| entry.name.as_str() <= cursor.as_str())
+            }
+            None => 0,
+        };
+        // Taken with `skip`/`take` rather than by slicing, so a cursor the request chose can
+        // never index outside the set.
+        let page: Vec<&crate::state::DataQualityEvaluationConfigEntry> = matching
+            .iter()
+            .skip(start)
+            .take(page_size)
+            .copied()
+            .collect();
+        let end = start.saturating_add(page.len());
+        // "A pagination token, if more results are available": the handle this store names
+        // the position of the page's last entry by, taken from the page itself so there is no
+        // index arithmetic to underflow on an empty page.
+        let next_token = if end < matching.len() {
+            page.last().map(|entry| {
+                crate::state::encode_page_token(&token_key, &token_scope, &entry.name)
+            })
+        } else {
+            None
+        };
+
+        Ok(ListDataQualityEvaluationConfigsOutput {
+            // "A list of DataQualityEvaluationConfigListDetails objects": element for element
+            // what the store holds, projected off the very records the single-configuration
+            // read answers from, so a listing and a read cannot disagree about one
+            // configuration.
+            data_quality_evaluation_configs: Some(
+                page.iter().map(|entry| entry.to_list_details()).collect(),
+            ),
+            next_token,
+        })
     }
 }

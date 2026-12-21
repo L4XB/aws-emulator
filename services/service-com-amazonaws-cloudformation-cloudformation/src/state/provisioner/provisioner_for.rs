@@ -388,6 +388,11 @@ pub(in crate::state) fn provisioner_for(resource_type: &str) -> Option<Provision
         agent_registry_resources::AGENT_REGISTRY_REGISTRY_RECORD => {
             Some(Provisioner::AgentRegistryRegistryRecord)
         }
+        devops_agent_resources::DEVOPSAGENT_AGENT_SPACE => Some(Provisioner::DevOpsAgentAgentSpace),
+        devops_agent_resources::DEVOPSAGENT_ASSOCIATION => Some(Provisioner::DevOpsAgentAssociation),
+        devops_agent_resources::DEVOPSAGENT_PRIVATE_CONNECTION => {
+            Some(Provisioner::DevOpsAgentPrivateConnection)
+        }
         template::APS_WORKSPACE => Some(Provisioner::ApsWorkspace),
         template::APS_ANOMALY_DETECTOR => Some(Provisioner::ApsAnomalyDetector),
         template::APS_RESOURCE_POLICY => Some(Provisioner::ApsResourcePolicy),

@@ -24,14 +24,25 @@ emulator-server = { workspace = true }
 emulator-telemetry = { workspace = true }
 aws-smithy-runtime-api = { workspace = true }
 aws-smithy-types = { workspace = true }
-tokio = { workspace = true }
+# `sync` for the semaphore that caps the matchmaking-event publications in flight, `time` for
+# the timer one of them looks again at a ticket's progression on.
+tokio = { workspace = true, features = ["sync", "time"] }
 bytes = { workspace = true }
 http = { workspace = true }
 serde_json = { workspace = true }
 # The one reading of how a client ADDRESSES an emulated plane: the authority this emulator
 # is served at, which the endpoints a registered compute reports are built on
-# (`state::compute_endpoint`).
+# (`state::compute_endpoint`); `sns_client` and `arn`: the one construction of the in-process
+# Amazon SNS client a matchmaking event is published through, and the ARN reader the topic's
+# Region is taken with (`state::matchmaking_events`).
 service-common = { path = "../common" }
+# The Amazon SNS client a matchmaker publishes its matchmaking events to its
+# `NotificationTarget` with, over the in-process callback into this same emulator (no network
+# client feature: the transport is the emulator's own).
+aws-sdk-sns = { version = "1", default-features = false, features = [
+    "rt-tokio",
+    "behavior-version-latest",
+] }
 tracing = { workspace = true }
 # Reads the `WHERE`-clause expression a game session search filters on, so the operators,
 # the quoting and the precedence its member documents are the SQL parser's and not
@@ -48,6 +59,16 @@ emulator-core-build-support = { workspace = true }
 [dev-dependencies]
 # Declares one module per `tests/all/<name>.rs`, so a suite is picked up by being added.
 automod = { workspace = true }
+# Amazon SNS and Amazon SQS, mounted beside GameLift on one engine so a matchmaking event is
+# published to a real topic and read off the queue really subscribed to it.
+service-com-amazonaws-sns-amazonsimplenotificationservice = { workspace = true }
+service-com-amazonaws-sqs-amazonsqs = { workspace = true }
+# The Amazon SQS client a suite reads the delivered events off that queue with, over the same
+# in-process callback.
+aws-sdk-sqs = { version = "1", default-features = false, features = [
+    "rt-tokio",
+    "behavior-version-latest",
+] }
 
 [lints]
 workspace = true

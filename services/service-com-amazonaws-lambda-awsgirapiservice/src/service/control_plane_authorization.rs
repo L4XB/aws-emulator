@@ -28,6 +28,12 @@
 //! module adds is only WHICH action and WHICH resource each request is judged against, and the
 //! condition keys it publishes about itself.
 //!
+//! One kind of request is judged on MORE than its own action, because it performs more than
+//! one: a call that attaches LAYER VERSIONS to a function reads each of them, so it is decided
+//! on the caller's grant to read every version it names as well as on the operation's own
+//! action ([`crate::state::attached_layers`], which holds that rule and the condition key the
+//! same list publishes). Both decisions are taken here, before the operation runs.
+//!
 //! ## The action
 //!
 //! The action is the one the IAM Service Authorization Reference publishes for the operation
@@ -125,6 +131,14 @@ const CODE_SIGNING_CONFIG_OPERATIONS: &[&str] = &["CreateFunction", "PutFunction
 /// so each of them publishes the condition keys that placement carries (see
 /// [`crate::state::vpc_conditions`]).
 const VPC_CONFIG_OPERATIONS: &[&str] = &["CreateFunction", "UpdateFunctionConfiguration"];
+
+/// The operations whose input binds the LAYER VERSIONS a function mounts
+/// (`smithy_query(query="operation", operation="CreateFunction,UpdateFunctionConfiguration")`,
+/// whose `Layers` is "a list of function layers to add to the function's execution
+/// environment"), so each of them publishes the condition key that list carries AND is decided
+/// on the caller's grant to READ every version it names (see
+/// [`crate::state::attached_layers`]).
+const LAYER_OPERATIONS: &[&str] = &["CreateFunction", "UpdateFunctionConfiguration"];
 
 /// The built input as the document the reading below takes: the members named as the tree's
 /// one rendering of a shape names them, with the payload members left out.
@@ -251,7 +265,32 @@ fn published_conditions<Eng: Send + Sync + 'static>(
         ));
         published.extend(crate::state::VPC_CONFIG_CONDITION_KEYS);
     }
+    if LAYER_OPERATIONS.contains(&operation) {
+        context.extend(crate::state::attached_layer_conditions(&requested_layers(
+            document,
+        )));
+        published.extend(crate::state::LAYER_CONDITION_KEYS);
+    }
     (context, published)
+}
+
+/// The layer versions the request `document` asks to mount, as its own `Layers` member spells
+/// them, and nothing at all for a request that names no layer.
+///
+/// The entries are taken as the request wrote them: what they name is the decision's to read
+/// ([`crate::state::attached_layers`]), so nothing is resolved here.
+fn requested_layers(document: &Value) -> Vec<String> {
+    document
+        .get(recorded_member_name("Layers"))
+        .and_then(Value::as_array)
+        .map(|values| {
+            values
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// The VPC configuration the request `document` asks for, or `None` for a request that asks
@@ -339,6 +378,51 @@ fn runs_its_own_durable_execution<Eng: Send + Sync + 'static>(
         .is_some_and(|qualifier| qualifier.starts_with(':'))
 }
 
+/// The WHOLE decision one control-plane request is served behind: what IAM says about the
+/// action the operation is performed under on the resource the request addresses, and — for a
+/// call that mounts layer versions — the caller's grant to read each of them.
+///
+/// Written over the operation's NAME and its built input rather than over the operation type, so
+/// one copy of it decides every operation of this service instead of one copy per operation.
+///
+/// `Ok(())` for a call IAM permits; the refusal otherwise, which the wrapper below returns
+/// through [`crate::scaffolded::Scaffolded::AccessDenied`]. Nothing of this service's own store
+/// is locked and nothing is resolved, so a refused call changes nothing and reads nothing back.
+///
+/// The durable-execution RUNTIME calls a function's own run makes about its own execution are not
+/// decided here at all: the checkpoint token they carry is what authorizes them (see the module
+/// docs).
+fn decide<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    ctx: &OperationContext<'_>,
+    operation: &str,
+    input: &dyn ::aws_smithy_schema::serde::SerializableStruct,
+    schema: &::aws_smithy_schema::Schema,
+) -> Result<(), crate::scaffolded::AccessDeniedException> {
+    let region = crate::state::request_region(ctx);
+    let document = input_document(input, schema);
+    let resource = addressed_in(&document, &region);
+    if runs_its_own_durable_execution(engine, ctx, operation, &resource) {
+        return Ok(());
+    }
+    let (context, published) = published_conditions(engine, operation, &document);
+    crate::state::caller_authorization::authorize_caller(
+        engine,
+        ctx,
+        &crate::state::published_action(operation),
+        &resource,
+        &context,
+        &published,
+    )?;
+    // A call that MOUNTS layer versions reads each of them, so it is decided on the caller's
+    // grant to read every version it names as well as on the operation's own action
+    // ([`crate::state::attached_layers`]).
+    if LAYER_OPERATIONS.contains(&operation) {
+        crate::state::authorize_attached_layers(engine, ctx, &requested_layers(&document))?;
+    }
+    Ok(())
+}
+
 /// One modelled control-plane operation served behind this service's authorization gate.
 ///
 /// It wraps the operation at the TYPED seam ([`Operation`]), so the gate is handed the
@@ -379,25 +463,16 @@ where
         input: Self::Input,
         ctx: &OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        let region = crate::state::request_region(ctx);
-        let document = input_document(&input, O::INPUT_SCHEMA);
-        let resource = addressed_in(&document, &region);
-        let (context, published) = published_conditions(&*self.engine, O::NAME, &document);
         // Taken BEFORE the operation runs and before this service's store is locked, which is
         // the lock order the gate documents: a refused call changes nothing and reads nothing
-        // back. The durable-execution RUNTIME calls a function's own run makes about its own
-        // execution are not decided here at all: the checkpoint token they carry is what
-        // authorizes them (see the module docs).
-        if !runs_its_own_durable_execution(&*self.engine, ctx, O::NAME, &resource) {
-            crate::state::caller_authorization::authorize_caller(
-                &*self.engine,
-                ctx,
-                &crate::state::published_action(O::NAME),
-                &resource,
-                &context,
-                &published,
-            )?;
-        }
+        // back.
+        decide(
+            &*self.engine,
+            ctx,
+            O::NAME,
+            &input as &dyn ::aws_smithy_schema::serde::SerializableStruct,
+            O::INPUT_SCHEMA,
+        )?;
         self.operation.handle(input, ctx).await
     }
 }
@@ -662,19 +737,22 @@ mod tests {
     fn the_keys_published_are_the_ones_the_operations_own_input_binds() {
         let configuration = "arn:aws:lambda:us-west-2:000000000000:code-signing-config:\
                              csc-0123456789abcdef0";
+        let layer = "arn:aws:lambda:us-west-2:000000000000:layer:shared:1";
         let engine = ::engine::InMemoryEngine::new();
         // (case, the operation, the request's members, the keys it models)
         let rows: Vec<(&str, &str, Value, Vec<&str>)> = vec![
             (
-                "a create, which binds both",
+                "a create, which binds all three",
                 "CreateFunction",
                 ::serde_json::json!({
                     "functionName": "ledger",
                     "codeSigningConfigArn": configuration,
+                    "layers": [layer],
                 }),
                 crate::state::CODE_SIGNING_CONFIG_CONDITION_KEYS
                     .iter()
                     .chain(crate::state::VPC_CONFIG_CONDITION_KEYS)
+                    .chain(crate::state::LAYER_CONDITION_KEYS)
                     .copied()
                     .collect(),
             ),
@@ -688,13 +766,17 @@ mod tests {
                 crate::state::CODE_SIGNING_CONFIG_CONDITION_KEYS.to_vec(),
             ),
             (
-                "a configuration update, which binds the placement alone",
+                "a configuration update, which binds the placement and the layers",
                 "UpdateFunctionConfiguration",
-                ::serde_json::json!({ "functionName": "ledger" }),
-                crate::state::VPC_CONFIG_CONDITION_KEYS.to_vec(),
+                ::serde_json::json!({ "functionName": "ledger", "layers": [layer] }),
+                crate::state::VPC_CONFIG_CONDITION_KEYS
+                    .iter()
+                    .chain(crate::state::LAYER_CONDITION_KEYS)
+                    .copied()
+                    .collect(),
             ),
             (
-                "a read, which binds neither",
+                "a read, which binds none of them",
                 "GetFunction",
                 ::serde_json::json!({ "functionName": "ledger" }),
                 Vec::new(),
@@ -752,5 +834,51 @@ mod tests {
             none.is_none(),
             "case \"no attachment at all\": expected no placement, got {none:?}"
         );
+    }
+
+    /// RULE: the layer versions a request asks to mount are read off its own `Layers` member,
+    /// as the request spelled each entry, and a request that mounts none names none.
+    ///
+    /// The rows differ along what the rule generalises over: how many entries the list carries
+    /// (several, one, none), whether the member is absent altogether, and whether an entry is a
+    /// layer Lambda itself provides rather than one of an account.
+    #[test]
+    fn the_layers_read_are_the_ones_the_request_asks_to_mount() {
+        let held = "arn:aws:lambda:us-west-2:000000000000:layer:shared:1";
+        let other = "arn:aws:lambda:us-west-2:000000000000:layer:other:4";
+        let provided = "arn:aws:lambda:::awslayer:AWSLambdaInsightsExtension";
+        // (case, the request's members, the entries the gate reads)
+        let rows: Vec<(&str, Value, Vec<&str>)> = vec![
+            (
+                "two versions of this account",
+                ::serde_json::json!({ "functionName": "ledger", "layers": [held, other] }),
+                vec![held, other],
+            ),
+            (
+                "one version beside a layer Lambda provides",
+                ::serde_json::json!({ "functionName": "ledger", "layers": [held, provided] }),
+                vec![held, provided],
+            ),
+            (
+                "an empty list",
+                ::serde_json::json!({ "functionName": "ledger", "layers": [] }),
+                Vec::new(),
+            ),
+            (
+                "no Layers member at all",
+                ::serde_json::json!({ "functionName": "ledger" }),
+                Vec::new(),
+            ),
+        ];
+
+        for (case, document, expected) in rows {
+            let requested = requested_layers(&document);
+            let expected: Vec<String> =
+                expected.into_iter().map(str::to_string).collect();
+            assert_eq!(
+                requested, expected,
+                "case {case:?}: expected the entries {expected:?}, got {requested:?}"
+            );
+        }
     }
 }

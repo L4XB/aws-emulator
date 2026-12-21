@@ -425,12 +425,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // governed table's data is unreachable until a grant exists. Asked with no store
         // guard held: Lake Formation reads this same Data Catalog to resolve the resources
         // its grants name.
-        let permissions = crate::state::lake_formation::catalog_permissions(
+        // Boxed: the decision's own state machine is large, and holding it inside this
+        // handler's would put another copy of it in every binary that links this crate.
+        let permissions = Box::pin(crate::state::lake_formation::catalog_permissions(
             &*self.engine,
             ctx,
             &region,
             &catalog_id,
-        )
+        ))
         .await;
         // The definition is answered PROJECTED to the columns those grants cover: a reader
         // whose only grant on the table names some of its columns is told about those and

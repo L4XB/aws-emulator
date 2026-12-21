@@ -157,6 +157,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         let state = crate::state::require_state(&*self.engine)?;
 
+        // Authorization comes before every lookup and before anything is materialised, as
+        // AWS decides it. `PutJobFailureResult` supports no resource-level permission, so
+        // the decision is taken on no resource of its own: an identity policy allowing the
+        // action only on some pipeline's ARN does not allow this call, and a refused
+        // report moves nothing — the job stays as it was.
+        if let Some(message) =
+            crate::state::identity_authorization::unscoped_refusal(&*self.engine, ctx, Self::NAME)
+        {
+            return Err(crate::scaffolded::Scaffolded::access_denied(message));
+        }
+
         let now = ::std::time::SystemTime::now();
         // Every step the clock had already made due, for each pipeline that could be
         // waiting on a worker: the job this result names exists from the moment the step

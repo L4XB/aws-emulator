@@ -739,6 +739,31 @@ impl Provisioner {
                 ))
                 .await
             }
+            // A DevOps Agent PRIVATE CONNECTION's creation is asynchronous: "The creation is
+            // asynchronous and returns CREATE_IN_PROGRESS status", so the resource is held open
+            // until that service reports the connection `ACTIVE`. An ASSOCIATION is a different
+            // case: its create resolves every role the configuration names before storing it and
+            // the validation that follows sets its status, so what is asked here is whether that
+            // service reports it VALIDATED ([`devops_agent_resources`]). An AGENT SPACE is
+            // reported in no transient status at all and answers ready through the fallback
+            // below. Boxed, as the arms that reach a service through another of this emulator's
+            // own are.
+            Self::DevOpsAgentPrivateConnection => {
+                Box::pin(devops_agent_private_connection_readiness(
+                    ctx,
+                    region,
+                    physical_resource_id,
+                ))
+                .await
+            }
+            Self::DevOpsAgentAssociation => {
+                Box::pin(devops_agent_association_readiness(
+                    ctx,
+                    region,
+                    physical_resource_id,
+                ))
+                .await
+            }
             // `CreateWorkflow` and `CreateWorkflowVersion` each answer the resource `CREATING`,
             // in which no run can be started from it, so a workflow's and a version's creation
             // is finished once AWS HealthOmics reports it `ACTIVE`; the two STORES and the run
@@ -1127,6 +1152,31 @@ impl Provisioner {
             }
             Self::AgentRegistryRegistryRecord => {
                 Box::pin(agent_registry_record_ready_attributes(
+                    ctx,
+                    region,
+                    physical_resource_id,
+                ))
+                .await
+            }
+            // A DevOps Agent private connection's `Status` is not the one its create answered
+            // once that service has brought it up, and an association's status is set by the
+            // validation that follows its create, so each type's attributes are read off that
+            // service's own report of the resource once it reports it settled. An agent space's
+            // are read off its own report too, the two instants of that service's clock being
+            // values the resource carries rather than ones computed here.
+            Self::DevOpsAgentAgentSpace => {
+                Box::pin(devops_agent_space_attributes(ctx, region, physical_resource_id)).await
+            }
+            Self::DevOpsAgentAssociation => {
+                Box::pin(devops_agent_association_attributes(
+                    ctx,
+                    region,
+                    physical_resource_id,
+                ))
+                .await
+            }
+            Self::DevOpsAgentPrivateConnection => {
+                Box::pin(devops_agent_private_connection_attributes(
                     ctx,
                     region,
                     physical_resource_id,
@@ -1568,6 +1618,18 @@ impl Provisioner {
             // the fallback below.)
             Self::AgentRegistryRegistry => {
                 Box::pin(agent_registry_removal(ctx, region, physical_resource_id)).await
+            }
+            // `DeletePrivateConnection` answers the connection `DELETE_IN_PROGRESS` and that
+            // service removes it after, so the deletion is finished once it no longer holds the
+            // connection. (An agent space's and an association's deletes take the resource away
+            // when they answer, so both answer `Gone` through the fallback below.)
+            Self::DevOpsAgentPrivateConnection => {
+                Box::pin(devops_agent_private_connection_removal(
+                    ctx,
+                    region,
+                    physical_resource_id,
+                ))
+                .await
             }
             _ => Ok(Removal::Gone),
         }

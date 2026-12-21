@@ -692,15 +692,11 @@ async fn a_service_create_is_held_to_the_same_platform_capability_rule() {
         (PLATFORM_INCOMPATIBILITY, CAPABILITIES_UNSUPPORTED),
         "case {case:?}: expected the platform incompatibility, got {code:?} with {message:?}"
     );
-    let task_sets = ok(
+    crate::task_sets::assert_holds_no_task_set(
         &router,
-        "DescribeTaskSets",
-        json!({ "cluster": CLUSTER, "service": external }),
-        case,
+        CLUSTER,
+        external,
+        "a refused create must leave no task set",
     )
     .await;
-    assert!(
-        list(&task_sets, "taskSets", case).is_empty(),
-        "case {case:?}: a refused create must leave no task set, got {task_sets}"
-    );
 }

@@ -57,8 +57,14 @@
 //! The WORDS of a constraint refusal are [`validation`]'s, this service's one home
 //! for them — stated in the dialect of the ENDPOINT hosting the operation the
 //! request named, which is [`endpoints`]'s reading of the model.
+//!
+//! WHETHER the principal that signed a data-plane request may perform the action it asks
+//! for on the data stream it addressed is [`identity_authorization`]'s, this service's one
+//! home for that decision, so the readers and the writer of one data stream cannot judge
+//! one policy document two ways.
 
 pub mod endpoints;
+pub mod identity_authorization;
 mod input_shape;
 pub mod unserved_operations;
 mod unapplied_patterns;

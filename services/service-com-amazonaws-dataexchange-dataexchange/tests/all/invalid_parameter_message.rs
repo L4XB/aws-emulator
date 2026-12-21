@@ -46,7 +46,10 @@ use crate::data_grants::{
 };
 use crate::data_sets::{call, create_data_set, harness, seconds, Answer};
 use crate::event_actions::entitle_data_set;
-use crate::jobs::{create_job, data_set_with_revision, job_cases, stored_jobs, LAKE_FORMATION_TYPE};
+use crate::jobs::{
+    align_data_set_origin, create_job, data_set_with_revision, job_cases, stored_jobs,
+    LAKE_FORMATION_TYPE,
+};
 
 /// What AWS opens a refusal about the request's own parameters with. Stated here
 /// independently of the constant the crate composes it from, so a change to that
@@ -455,10 +458,11 @@ async fn a_value_outside_a_parameters_modelled_set_opens_the_same_way() {
 /// the sentence above belongs to the fault and not to the operation.
 #[tokio::test]
 async fn a_request_whose_parameters_are_admitted_is_not_refused_for_them() {
-    let (router, _engine) = harness();
+    let (router, engine) = harness();
     let (data_set_id, revision_id) = data_set_with_revision(&router, "admitted-parameters").await;
 
     for case in job_cases(&data_set_id, &revision_id) {
+        align_data_set_origin(&engine, &data_set_id, case.job_type);
         let created = create_job(
             &router,
             case.job_type,

@@ -43,6 +43,9 @@ pub(crate) const S3_AUTHORIZATION: &str =
 /// growing a second copy of it.
 pub(crate) struct Emulator {
     router: MultiServiceRouter,
+    /// The ONE engine both mounted services read and write, so a suite can drive the entry
+    /// point another service calls this one through.
+    engine: Arc<engine::InMemoryEngine>,
 }
 
 impl Emulator {
@@ -54,7 +57,13 @@ impl Emulator {
         router.register_service(service_com_amazonaws_s3_amazons3::EmulatedService::new(
             Arc::clone(&engine),
         ));
-        Self { router }
+        Self { router, engine }
+    }
+
+    /// The engine both services are mounted on, for a suite that drives the managed entry
+    /// point a certificate manager calls this service through.
+    pub(crate) fn engine(&self) -> &engine::InMemoryEngine {
+        &self.engine
     }
 
     /// Call one private-CA operation over its awsJson1_1 wire.
@@ -148,6 +157,12 @@ impl Emulator {
     /// `PUT /<bucket>` against the emulator's S3 front door — `CreateBucket`, with the
     /// location constraint a bucket outside `us-east-1` is created under, and the Object
     /// Ownership setting the bucket comes into being with when one is named.
+    ///
+    /// The bucket comes into being carrying the policy that opens it to Amazon Web Services
+    /// Private CA ([`Self::grant_private_ca`]): "Your S3 bucket policy must give write
+    /// permission to Amazon Web Services Private CA" (`CrlConfiguration`), so a bucket this
+    /// service is pointed at is a bucket whose own policy says so. A suite that needs a
+    /// bucket WITHOUT that grant writes `CreateBucket` through [`Self::s3`] itself.
     pub(crate) async fn create_bucket_owned(
         &self,
         bucket: &str,
@@ -161,7 +176,102 @@ impl Emulator {
         if let Some(ownership) = object_ownership {
             headers.push(("x-amz-object-ownership", ownership));
         }
-        self.s3("PUT", bucket, &headers, body.into_bytes()).await.0
+        let created = self.s3("PUT", bucket, &headers, body.into_bytes()).await.0;
+        if created == 200 {
+            let granted = self.grant_private_ca(bucket).await;
+            assert_eq!(
+                granted, 204,
+                "bucket {bucket}: expected PutBucketPolicy to answer 204, got {granted}"
+            );
+        }
+        created
+    }
+
+    /// `CreateBucket` for a bucket that is left carrying NO policy at all, so it opens
+    /// itself to nobody — what a suite needs to show a call refused on the bucket's own
+    /// permissions.
+    pub(crate) async fn create_bucket_without_grant(&self, bucket: &str) -> u16 {
+        let body = format!(
+            "<CreateBucketConfiguration><LocationConstraint>{REGION}</LocationConstraint>\
+             </CreateBucketConfiguration>"
+        );
+        self.s3(
+            "PUT",
+            bucket,
+            &[("content-type", "application/xml")],
+            body.into_bytes(),
+        )
+        .await
+        .0
+    }
+
+    /// `PUT /<bucket>?policy` — `PutBucketPolicy` with `document` as the bucket's whole
+    /// policy.
+    pub(crate) async fn put_bucket_policy(&self, bucket: &str, document: &Value) -> u16 {
+        self.s3(
+            "PUT",
+            &format!("{bucket}?policy"),
+            &[("content-type", "application/json")],
+            serde_json::to_vec(document).expect("the bucket policy serializes"),
+        )
+        .await
+        .0
+    }
+
+    /// `PUT /<bucket>?publicAccessBlock` — every switch of the bucket's Block Public Access
+    /// configuration set to `blocked`.
+    pub(crate) async fn put_public_access_block(&self, bucket: &str, blocked: bool) -> u16 {
+        let body = format!(
+            "<PublicAccessBlockConfiguration>\
+             <BlockPublicAcls>{blocked}</BlockPublicAcls>\
+             <IgnorePublicAcls>{blocked}</IgnorePublicAcls>\
+             <BlockPublicPolicy>{blocked}</BlockPublicPolicy>\
+             <RestrictPublicBuckets>{blocked}</RestrictPublicBuckets>\
+             </PublicAccessBlockConfiguration>"
+        );
+        self.s3(
+            "PUT",
+            &format!("{bucket}?publicAccessBlock"),
+            &[("content-type", "application/xml")],
+            body.into_bytes(),
+        )
+        .await
+        .0
+    }
+
+    /// `PUT /<bucket>?policy` — the bucket policy AWS documents for a bucket Amazon Web
+    /// Services Private CA writes into: the service principal granted the object write and
+    /// the bucket reads it makes, scoped by the two confused-deputy keys such a grant carries
+    /// (`aws:SourceAccount`, and `aws:SourceArn` over the certificate authorities of this
+    /// account and Region).
+    pub(crate) async fn grant_private_ca(&self, bucket: &str) -> u16 {
+        let account = engine::emulator_account_id();
+        let document = json!({
+            "Version": "2012-10-17",
+            "Statement": [{
+                "Sid": "AWSPrivateCAWrite",
+                "Effect": "Allow",
+                "Principal": {"Service": "acm-pca.amazonaws.com"},
+                "Action": [
+                    "s3:PutObject",
+                    "s3:PutObjectAcl",
+                    "s3:GetBucketAcl",
+                    "s3:GetBucketLocation",
+                ],
+                "Resource": [
+                    format!("arn:aws:s3:::{bucket}/*"),
+                    format!("arn:aws:s3:::{bucket}"),
+                ],
+                "Condition": {
+                    "StringEquals": {"aws:SourceAccount": account},
+                    "ArnLike": {
+                        "aws:SourceArn":
+                            format!("arn:aws:acm-pca:{REGION}:{account}:certificate-authority/*"),
+                    },
+                },
+            }],
+        });
+        self.put_bucket_policy(bucket, &document).await
     }
 
     /// `CreateBucket` for a bucket with the settings S3 gives a new one.
@@ -171,13 +281,17 @@ impl Emulator {
 }
 
 /// The revocation configuration a row submits: CRLs enabled for `bucket`, expiring after
-/// `days`.
+/// `days`, with the CRLs privately held — "If you have have enabled the Block Public Access
+/// (BPA) feature in your S3 account, then you must specify the value of this parameter as
+/// `BUCKET_OWNER_FULL_CONTROL`" (`CrlConfiguration$S3ObjectAcl`), and a bucket S3 creates
+/// carries that feature on.
 fn crl_configuration(bucket: &str, days: i32) -> Value {
     json!({
         "CrlConfiguration": {
             "Enabled": true,
             "S3BucketName": bucket,
             "ExpirationInDays": days,
+            "S3ObjectAcl": "BUCKET_OWNER_FULL_CONTROL",
         }
     })
 }

@@ -301,8 +301,15 @@ impl JobRecord {
                 pipeline_arn: Some(self.pipeline_arn.clone()),
                 pipeline_execution_id: Some(self.pipeline_execution_id.clone()),
             }),
-            input_artifacts: optional_list(self.input_artifacts.clone()),
-            output_artifacts: optional_list(self.output_artifacts.clone()),
+            // The artifacts the job reads and writes are always STATED, as the empty
+            // list when the action carries none: `JobData$inputArtifacts` is "the
+            // artifact supplied to the job" and `$outputArtifacts` "the output of the
+            // job", which a worker reads to learn the bucket and key of each — so a job
+            // with nothing to read reports that it has nothing to read rather than
+            // leaving the worker to guess, and the event a dispatched job's function is
+            // handed carries the same two members ([`job_event_data`]).
+            input_artifacts: Some(self.input_artifacts.clone()),
+            output_artifacts: Some(self.output_artifacts.clone()),
             // The credentials the DISPATCH minted for this job (see
             // [`Self::artifact_credentials`]): absent until a worker was handed the job,
             // and for a job whose action reads and writes no artifact.
@@ -396,6 +403,105 @@ impl JobRecord {
         query.is_none_or(|(name, value)| {
             self.configuration.get(name).map(String::as_str) == Some(value)
         })
+    }
+}
+
+/// What a request carrying both a `continuationToken` and `outputVariables` is refused
+/// with: entirely fixed text, with no part taken from the request.
+///
+/// `PutJobSuccessResult$outputVariables` documents the condition —
+/// "outputVariables can be included only when there is no continuation token on the
+/// request" — and this is the sentence the service answers it with, stated once so the
+/// operations that judge the pair cannot word it differently.
+pub const CONTINUATION_TOKEN_WITH_OUTPUT_VARIABLES: &str =
+    "A job can not contain both a continuation token and output variables.";
+
+/// The `data` of the event CodePipeline publishes to the function an `Invoke` action
+/// names, rendered from the SAME [`JobData`] `GetJobDetails` reports.
+///
+/// The event "contains the job's data", which is that job's `JobData` minus the two
+/// members naming what CodePipeline itself knows about the action — `actionTypeId` and
+/// `pipelineContext` — so the function reads its configuration, the artifacts it is
+/// handed and is to write, the credentials for them and the continuation token of a run
+/// it is continuing from exactly the members a worker reads them from. Rendering it from
+/// the one projection is what keeps the two from drifting: a member added to the job is
+/// in both, or in neither.
+pub fn job_event_data(data: &JobData) -> ::serde_json::Value {
+    let artifacts = |list: &Option<Vec<Artifact>>| -> ::serde_json::Value {
+        ::serde_json::Value::Array(
+            list.iter()
+                .flatten()
+                .map(|artifact| {
+                    let mut rendered = ::serde_json::Map::new();
+                    insert_string(&mut rendered, "name", artifact.name.clone());
+                    insert_string(&mut rendered, "revision", artifact.revision.clone());
+                    if let Some(location) = &artifact.location {
+                        let s3 = location.s3_location.as_ref().map(|at| {
+                            ::serde_json::json!({
+                                "bucketName": at.bucket_name,
+                                "objectKey": at.object_key,
+                            })
+                        });
+                        let mut placed = ::serde_json::Map::new();
+                        insert_string(&mut placed, "type", location.r#type.clone());
+                        if let Some(s3) = s3 {
+                            placed.insert("s3Location".to_string(), s3);
+                        }
+                        rendered.insert("location".to_string(), ::serde_json::Value::Object(placed));
+                    }
+                    ::serde_json::Value::Object(rendered)
+                })
+                .collect(),
+        )
+    };
+    let mut rendered = ::serde_json::Map::new();
+    if let Some(configuration) = &data.action_configuration {
+        rendered.insert(
+            "actionConfiguration".to_string(),
+            ::serde_json::json!({
+                "configuration": configuration
+                    .configuration
+                    .clone()
+                    .unwrap_or_default()
+                    .into_iter()
+                    .collect::<BTreeMap<String, String>>(),
+            }),
+        );
+    }
+    rendered.insert("inputArtifacts".to_string(), artifacts(&data.input_artifacts));
+    rendered.insert(
+        "outputArtifacts".to_string(),
+        artifacts(&data.output_artifacts),
+    );
+    if let Some(credentials) = &data.artifact_credentials {
+        rendered.insert(
+            "artifactCredentials".to_string(),
+            ::serde_json::json!({
+                "accessKeyId": credentials.access_key_id,
+                "secretAccessKey": credentials.secret_access_key,
+                "sessionToken": credentials.session_token,
+            }),
+        );
+    }
+    insert_string(
+        &mut rendered,
+        "continuationToken",
+        data.continuation_token.clone(),
+    );
+    if let Some(key) = &data.encryption_key {
+        rendered.insert(
+            "encryptionKey".to_string(),
+            ::serde_json::json!({"id": key.id, "type": key.r#type}),
+        );
+    }
+    ::serde_json::Value::Object(rendered)
+}
+
+/// Write `value` under `name` when the member carries one: a member the job does not
+/// carry is absent from the event, exactly as it is absent from `JobData`.
+fn insert_string(into: &mut ::serde_json::Map<String, ::serde_json::Value>, name: &str, value: Option<String>) {
+    if let Some(value) = value {
+        into.insert(name.to_string(), ::serde_json::Value::String(value));
     }
 }
 

@@ -14,8 +14,10 @@
 //! absent — rather than the one recorded example.
 
 use std::collections::HashSet;
+use std::sync::Arc;
 
 use serde_json::{json, Value};
+use service_com_amazonaws_dataexchange_dataexchange as dataexchange;
 use service_com_amazonaws_dataexchange_dataexchange::state::ComAmazonawsDataexchangeDataexchangeState;
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -251,6 +253,44 @@ pub(crate) async fn create_job(
     call(router, "POST", "/v1/jobs", Some(body)).await
 }
 
+/// Put the data set `data_set_id` into the `Origin` a job of `job_type` needs of it.
+///
+/// A `Type` whose work only one side of a data set can do is admitted only for a data
+/// set carrying the matching `Origin`: taking whole revisions out to Amazon S3 is what
+/// a subscriber does with a data set shared with it, so it needs an entitled one, while
+/// every other type in these tables works on a data set this account owns. No operation
+/// this emulator implements mints an entitled data set (AWS does it by accepting a data
+/// grant or an AWS Marketplace subscription), so the test writes that `Origin` through
+/// the shared engine, the way `event_actions.rs` does. A data set the store does not
+/// hold is left alone: a job naming one is refused for naming it.
+pub(crate) fn align_data_set_origin(
+    engine: &Arc<engine::InMemoryEngine>,
+    data_set_id: &str,
+    job_type: &str,
+) {
+    let origin = match job_type {
+        "EXPORT_REVISIONS_TO_S3" => dataexchange::state::ORIGIN_ENTITLED,
+        _ => dataexchange::state::ORIGIN_OWNED,
+    };
+    set_data_set_origin(engine, data_set_id, origin);
+}
+
+/// Put the data set `data_set_id` into `origin`, whatever it was created as — the one
+/// write behind [`align_data_set_origin`], and what lets a table drive a job type
+/// against BOTH values the model's `Origin` admits. A data set the store does not hold
+/// is left alone.
+pub(crate) fn set_data_set_origin(
+    engine: &Arc<engine::InMemoryEngine>,
+    data_set_id: &str,
+    origin: &str,
+) {
+    let state = dataexchange::state::service_state(&**engine).expect("the dataexchange store");
+    let mut store = state.lock();
+    if let Some(data_set) = store.data_sets.get_mut(data_set_id) {
+        data_set.origin = origin.to_string();
+    }
+}
+
 /// How many jobs the store holds, so a refusal can be shown to have persisted
 /// nothing.
 pub(crate) fn stored_jobs(engine: &engine::InMemoryEngine) -> usize {
@@ -269,12 +309,13 @@ pub(crate) fn stored_jobs(engine: &engine::InMemoryEngine) -> usize {
 /// model admits.
 #[tokio::test]
 async fn create_then_get_round_trips_every_job_type() {
-    let router = emulator();
+    let (router, engine) = harness();
     let (data_set_id, revision_id) = data_set_with_revision(&router, "every-job-type").await;
     let mut minted: HashSet<String> = HashSet::new();
 
     for (index, case) in job_cases(&data_set_id, &revision_id).into_iter().enumerate() {
         let label = case.job_type;
+        align_data_set_origin(&engine, &data_set_id, case.job_type);
         // Rows differ along the job type, the details member and — so the echo is
         // exercised both ways — whether an asset configuration was asked for.
         let configuration = match index % 2 {
@@ -573,6 +614,7 @@ async fn a_job_naming_an_absent_resource_is_not_found() {
     ));
 
     for (label, job_type, details, resource_type) in rows {
+        align_data_set_origin(&engine, &data_set_id, job_type);
         let before = stored_jobs(&engine);
         let refused = create_job(&router, job_type, details, None).await;
         assert_eq!(
@@ -633,6 +675,7 @@ async fn a_job_adding_assets_to_a_finalized_revision_conflicts() {
 
     for case in job_cases(&data_set_id, &revision_id) {
         let label = case.job_type;
+        align_data_set_origin(&engine, &data_set_id, case.job_type);
         let answer = create_job(
             &router,
             case.job_type,
@@ -683,7 +726,7 @@ async fn a_job_adding_assets_to_a_finalized_revision_conflicts() {
 async fn caller_sized_detail_lists_are_bounded() {
     use service_com_amazonaws_dataexchange_dataexchange::state::MAX_JOB_DETAIL_ENTRIES;
 
-    let router = emulator();
+    let (router, engine) = harness();
     let (data_set_id, revision_id) = data_set_with_revision(&router, "bounded-details").await;
 
     /// A `Details` body for one job type as a function of its list's entry count.
@@ -762,6 +805,7 @@ async fn caller_sized_detail_lists_are_bounded() {
     ];
 
     for (job_type, member, details) in rows {
+        align_data_set_origin(&engine, &data_set_id, job_type);
         let accepted = create_job(
             &router,
             job_type,
@@ -960,6 +1004,7 @@ async fn reading_a_job_changes_nothing() {
 
     for case in job_cases(&data_set_id, &revision_id) {
         let label = case.job_type;
+        align_data_set_origin(&engine, &data_set_id, case.job_type);
         let created = create_job(
             &router,
             case.job_type,
@@ -1027,7 +1072,7 @@ async fn list_jobs(router: &MultiServiceRouter, query: &str) -> (Vec<(String, St
 /// ended.
 #[tokio::test]
 async fn list_jobs_pages_the_stored_jobs_newest_first() {
-    let router = emulator();
+    let (router, engine) = harness();
     let (data_set_id, revision_id) = data_set_with_revision(&router, "listed-jobs").await;
     let (other_data_set, other_revision) = data_set_with_revision(&router, "other-jobs").await;
 
@@ -1044,6 +1089,7 @@ async fn list_jobs_pages_the_stored_jobs_newest_first() {
     let mut here: Vec<String> = Vec::new();
     let mut elsewhere: Vec<String> = Vec::new();
     for case in job_cases(&data_set_id, &revision_id) {
+        align_data_set_origin(&engine, &data_set_id, case.job_type);
         let created = create_job(
             &router,
             case.job_type,
@@ -1059,6 +1105,7 @@ async fn list_jobs_pages_the_stored_jobs_newest_first() {
         here.push(created.string("Id"));
     }
     for case in job_cases(&other_data_set, &other_revision) {
+        align_data_set_origin(&engine, &other_data_set, case.job_type);
         let created = create_job(
             &router,
             case.job_type,
@@ -1166,6 +1213,7 @@ async fn listing_jobs_changes_nothing() {
     let (router, engine) = harness();
     let (data_set_id, revision_id) = data_set_with_revision(&router, "stable-listings").await;
     for case in job_cases(&data_set_id, &revision_id) {
+        align_data_set_origin(&engine, &data_set_id, case.job_type);
         let created = create_job(
             &router,
             case.job_type,
@@ -1202,5 +1250,402 @@ async fn listing_jobs_changes_nothing() {
             "case job {id}: expected ListJobs and GetJob to report one State, got {:?}",
             read.member("State")
         );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The semantics of an S3 export's own details: the encryption it writes under, the
+// objects its destinations name, and the data set a job type can work on at all. Each
+// is refused before anything is recorded.
+// ---------------------------------------------------------------------------
+
+/// The whole refusal sentence for an export encryption that names `aws:kms` and no key.
+/// Stated here independently of the crate's own constants, so a change to the wording
+/// shows up as a failure of this suite.
+const KMS_KEY_ARN_REQUIRED: &str =
+    "The following parameter(s) are not valid: \"KmsKeyArn\" is required.";
+
+/// The whole refusal sentence for a request carrying a parameter it may not carry here
+/// — an export encryption that names a key its type does not take.
+const UNSUPPORTED_PARAMETERS: &str =
+    "The following parameter(s) are not valid: Unsupported request parameter(s) were found.";
+
+/// The whole refusal sentence for an export whose destinations name one Amazon S3
+/// object for two different assets.
+const COLLIDING_DESTINATIONS: &str =
+    "The request was rejected because it attempted to export distinct assets to the same \
+     target Amazon S3 object. When no key is specified in the request, Asset name is used \
+     as the default target key.";
+
+/// A well-formed AWS KMS key ARN, as an export's `KmsKeyArn` carries one.
+fn kms_key_arn() -> String {
+    format!("arn:aws:kms:{REGION}:{ACCOUNT}:key/12345678-1234-1234-1234-123456789012")
+}
+
+/// One `Encryption` an export's details may carry, and what the service answers it
+/// with.
+struct EncryptionCase {
+    case: &'static str,
+    /// The `Encryption` member as sent, or `None` for a request that carries none.
+    encryption: Option<Value>,
+    /// The whole refusal `Message`, or `None` when the configuration is admitted.
+    refused_with: Option<&'static str>,
+}
+
+/// Every combination of the model's `ServerSideEncryptionTypes` values with the
+/// presence of the key `KmsKeyArn` names, plus the request that carries no encryption
+/// at all.
+///
+/// Source: `smithy_query(query="shape", shape="ServerSideEncryptionTypes")` ->
+/// `["aws:kms", "AES256"]`, with `KmsKeyArn` documented "required if you choose aws:kms
+/// as an encryption type" (`smithy_query(query="doc",
+/// shape="ExportServerSideEncryption", member="KmsKeyArn")`).
+fn encryption_cases() -> Vec<EncryptionCase> {
+    vec![
+        EncryptionCase {
+            case: "no Encryption at all",
+            encryption: None,
+            refused_with: None,
+        },
+        EncryptionCase {
+            case: "aws:kms with the key it requires",
+            encryption: Some(json!({ "Type": "aws:kms", "KmsKeyArn": kms_key_arn() })),
+            refused_with: None,
+        },
+        EncryptionCase {
+            case: "aws:kms with no key",
+            encryption: Some(json!({ "Type": "aws:kms" })),
+            refused_with: Some(KMS_KEY_ARN_REQUIRED),
+        },
+        EncryptionCase {
+            case: "AES256 with no key",
+            encryption: Some(json!({ "Type": "AES256" })),
+            refused_with: None,
+        },
+        EncryptionCase {
+            case: "AES256 with a key it does not take",
+            encryption: Some(json!({ "Type": "AES256", "KmsKeyArn": kms_key_arn() })),
+            refused_with: Some(UNSUPPORTED_PARAMETERS),
+        },
+    ]
+}
+
+/// RULE: an export's `Encryption` is admitted only where its `Type` and its `KmsKeyArn`
+/// agree — the key is required for the type that encrypts with a caller's AWS KMS key
+/// and is not admitted for any other type — and an encryption that does not agree is
+/// refused with the modelled 400 `ValidationException`, recording no job. Holds for
+/// every detail member that carries that shape.
+#[tokio::test]
+async fn export_encryption_is_refused_unless_its_type_and_key_agree() {
+    let (router, engine) = harness();
+    let (data_set_id, revision_id) = data_set_with_revision(&router, "export-encryption").await;
+
+    // Rows differ along the encryption itself and along WHICH export carries it: the
+    // one whose details name assets, and the one whose details name whole revisions.
+    for job_type in ["EXPORT_ASSETS_TO_S3", "EXPORT_REVISIONS_TO_S3"] {
+        align_data_set_origin(&engine, &data_set_id, job_type);
+        for row in encryption_cases() {
+            let case = format!("{job_type} with {}", row.case);
+            let mut detail = match job_type {
+                "EXPORT_ASSETS_TO_S3" => json!({
+                    "AssetDestinations": [
+                        { "AssetId": ASSET_ID, "Bucket": "destination-bucket", "Key": "out.csv" },
+                    ],
+                    "DataSetId": data_set_id,
+                    "RevisionId": revision_id,
+                }),
+                _ => json!({
+                    "DataSetId": data_set_id,
+                    "RevisionDestinations": [
+                        { "Bucket": "destination-bucket", "RevisionId": revision_id },
+                    ],
+                }),
+            };
+            if let Some(encryption) = row.encryption.clone() {
+                detail["Encryption"] = encryption;
+            }
+            let member = match job_type {
+                "EXPORT_ASSETS_TO_S3" => "ExportAssetsToS3",
+                _ => "ExportRevisionsToS3",
+            };
+
+            let before = stored_jobs(&engine);
+            let answer = create_job(&router, job_type, json!({ member: detail }), None).await;
+            match row.refused_with {
+                Some(expected) => {
+                    assert_eq!(
+                        answer.status, 400,
+                        "case {case}: expected 400, got {} body {:?}",
+                        answer.status, answer.body
+                    );
+                    assert_eq!(
+                        answer.error.as_deref(),
+                        Some("ValidationException"),
+                        "case {case}: expected ValidationException, got {:?}",
+                        answer.error
+                    );
+                    assert_eq!(
+                        answer.string("Message"),
+                        expected,
+                        "case {case}: expected the refusal sentence {expected:?}, got {:?}",
+                        answer.member("Message")
+                    );
+                    assert_eq!(
+                        stored_jobs(&engine),
+                        before,
+                        "case {case}: expected a refused CreateJob to record no job"
+                    );
+                }
+                None => {
+                    assert_eq!(
+                        answer.status, 201,
+                        "case {case}: expected 201, got {} body {:?}",
+                        answer.status, answer.body
+                    );
+                    assert_eq!(
+                        answer.member("Details")[member].get("Encryption"),
+                        row.encryption.as_ref(),
+                        "case {case}: expected the admitted Encryption reported back"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// Put one asset per entry of `names` into the revision, as the import that created it
+/// would have, and hand back their freshly minted identifiers in that order.
+///
+/// An asset is only ever created by a job that runs, so a test about what an export's
+/// destinations RESOLVE to writes the assets it exports through the shared engine, the
+/// way `revision_finalization.rs` does.
+fn place_assets(
+    engine: &Arc<engine::InMemoryEngine>,
+    data_set_id: &str,
+    revision_id: &str,
+    names: &[&str],
+) -> Vec<String> {
+    let state = dataexchange::state::service_state(&**engine).expect("the dataexchange store");
+    let mut store = state.lock();
+    let data_set = store
+        .data_sets
+        .get_mut(data_set_id)
+        .expect("the data set the test just created");
+    let asset_type = data_set.asset_type.clone();
+    let imported_at = dataexchange::state::now();
+    let revision = data_set
+        .revisions
+        .get_mut(revision_id)
+        .expect("the revision the test just created");
+    names
+        .iter()
+        .map(|name| {
+            let asset_id = dataexchange::state::mint_id();
+            revision.assets.push(dataexchange::state::Asset {
+                arn: dataexchange::state::asset_arn(REGION, data_set_id, revision_id, &asset_id),
+                id: asset_id.clone(),
+                name: (*name).to_string(),
+                asset_type: asset_type.clone(),
+                content: Vec::new(),
+                content_type: None,
+                api: None,
+                s3_data_access: None,
+                created_at: imported_at,
+                updated_at: imported_at,
+            });
+            asset_id
+        })
+        .collect()
+}
+
+/// RULE: an export writes one Amazon S3 object per asset it names — the object its
+/// destination's `Bucket` and `Key` name, and, where it names no key, the one its
+/// asset's own `Name` names — so an export whose destinations resolve two DIFFERENT
+/// assets to one object is refused with the modelled 400 `ValidationException` and
+/// records no job.
+#[tokio::test]
+async fn an_export_of_distinct_assets_to_one_object_is_refused() {
+    let (router, engine) = harness();
+    let (data_set_id, revision_id) = data_set_with_revision(&router, "colliding-exports").await;
+    let assets = place_assets(
+        &engine,
+        &data_set_id,
+        &revision_id,
+        &["stores.csv", "orders.csv"],
+    );
+    let (first, second) = (assets[0].as_str(), assets[1].as_str());
+
+    // Rows span what the rule generalises over: which part of the target two
+    // destinations share, whether the key is written out or defaulted from the asset's
+    // name, whether the assets are distinct at all, and how many destinations there are.
+    let rows: Vec<(&str, Value, bool)> = vec![
+        (
+            "two assets under one written key",
+            json!([
+                { "AssetId": first, "Bucket": "b", "Key": "combined/out.csv" },
+                { "AssetId": second, "Bucket": "b", "Key": "combined/out.csv" },
+            ]),
+            true,
+        ),
+        (
+            "two assets under one key, in different buckets",
+            json!([
+                { "AssetId": first, "Bucket": "b", "Key": "combined/out.csv" },
+                { "AssetId": second, "Bucket": "other", "Key": "combined/out.csv" },
+            ]),
+            false,
+        ),
+        (
+            "two assets under no key, so each under its own name",
+            json!([
+                { "AssetId": first, "Bucket": "b" },
+                { "AssetId": second, "Bucket": "b" },
+            ]),
+            false,
+        ),
+        (
+            "one asset's written key is the other's default",
+            json!([
+                { "AssetId": first, "Bucket": "b", "Key": "orders.csv" },
+                { "AssetId": second, "Bucket": "b" },
+            ]),
+            true,
+        ),
+        (
+            "one asset named twice for one object",
+            json!([
+                { "AssetId": first, "Bucket": "b", "Key": "combined/out.csv" },
+                { "AssetId": first, "Bucket": "b", "Key": "combined/out.csv" },
+            ]),
+            false,
+        ),
+        (
+            "three destinations of which two collide",
+            json!([
+                { "AssetId": first, "Bucket": "b", "Key": "one.csv" },
+                { "AssetId": second, "Bucket": "b", "Key": "two.csv" },
+                { "AssetId": first, "Bucket": "b", "Key": "two.csv" },
+            ]),
+            true,
+        ),
+    ];
+
+    for (case, destinations, refused) in rows {
+        let before = stored_jobs(&engine);
+        let answer = create_job(
+            &router,
+            "EXPORT_ASSETS_TO_S3",
+            json!({ "ExportAssetsToS3": {
+                "AssetDestinations": destinations,
+                "DataSetId": data_set_id,
+                "RevisionId": revision_id,
+            }}),
+            None,
+        )
+        .await;
+        if refused {
+            assert_eq!(
+                answer.status, 400,
+                "case {case}: expected 400, got {} body {:?}",
+                answer.status, answer.body
+            );
+            assert_eq!(
+                answer.error.as_deref(),
+                Some("ValidationException"),
+                "case {case}: expected ValidationException, got {:?}",
+                answer.error
+            );
+            assert_eq!(
+                answer.string("Message"),
+                COLLIDING_DESTINATIONS,
+                "case {case}: expected the colliding-destination sentence, got {:?}",
+                answer.member("Message")
+            );
+            assert_eq!(
+                stored_jobs(&engine),
+                before,
+                "case {case}: expected a refused CreateJob to record no job"
+            );
+        } else {
+            assert_eq!(
+                answer.status, 201,
+                "case {case}: expected 201, got {} body {:?}",
+                answer.status, answer.body
+            );
+            assert_eq!(
+                stored_jobs(&engine),
+                before + 1,
+                "case {case}: expected the admitted export to be recorded"
+            );
+        }
+    }
+}
+
+/// RULE: a job whose `Type` can only do its work on one side of a data set is admitted
+/// only for a data set whose `Origin` is that side — taking whole revisions out to
+/// Amazon S3 is what a subscriber does with a data set shared with it — and a job the
+/// stored `Origin` cannot support is refused with the modelled 400
+/// `ValidationException` naming that `Type` and that `Origin`, recording no job.
+#[tokio::test]
+async fn a_revision_export_is_admitted_only_for_an_entitled_data_set() {
+    let (router, engine) = harness();
+    let (data_set_id, revision_id) = data_set_with_revision(&router, "origin-compatibility").await;
+
+    // Rows: every `Type` a request can carry against BOTH values the model's `Origin`
+    // admits (`smithy_query(query="shape", shape="Origin")`), so the refusal is shown
+    // to be keyed to the pair rather than to the job type or the origin alone.
+    for origin in ["OWNED", "ENTITLED"] {
+        for case in job_cases(&data_set_id, &revision_id) {
+            let label = format!("{} against an {origin} data set", case.job_type);
+            set_data_set_origin(&engine, &data_set_id, origin);
+            let before = stored_jobs(&engine);
+            let answer = create_job(
+                &router,
+                case.job_type,
+                json!({ case.member: case.detail }),
+                None,
+            )
+            .await;
+            let incompatible = case.job_type == "EXPORT_REVISIONS_TO_S3" && origin == "OWNED";
+            if incompatible {
+                assert_eq!(
+                    answer.status, 400,
+                    "case {label}: expected 400, got {} body {:?}",
+                    answer.status, answer.body
+                );
+                assert_eq!(
+                    answer.error.as_deref(),
+                    Some("ValidationException"),
+                    "case {label}: expected ValidationException, got {:?}",
+                    answer.error
+                );
+                assert_eq!(
+                    answer.string("Message"),
+                    format!(
+                        "Cannot start the requested Job. Jobs with Type {} are not compatible \
+                         with Data Sets where the value for Origin is {origin}.",
+                        case.job_type
+                    ),
+                    "case {label}: expected the incompatibility sentence, got {:?}",
+                    answer.member("Message")
+                );
+                assert_eq!(
+                    stored_jobs(&engine),
+                    before,
+                    "case {label}: expected a refused CreateJob to record no job"
+                );
+            } else {
+                assert_eq!(
+                    answer.status, 201,
+                    "case {label}: expected 201, got {} body {:?}",
+                    answer.status, answer.body
+                );
+                assert_eq!(
+                    stored_jobs(&engine),
+                    before + 1,
+                    "case {label}: expected the admitted job to be recorded"
+                );
+            }
+        }
     }
 }

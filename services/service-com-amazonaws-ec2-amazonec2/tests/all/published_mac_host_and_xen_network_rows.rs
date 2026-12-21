@@ -425,7 +425,11 @@ async fn the_fractional_graphics_size_serves_its_published_row() {
         (vec!["ebsInfo", "maximumEbsAttachments"], 32.0),
         (vec!["instanceStorageInfo", "disks", "item", "count"], 1.0),
         (vec!["instanceStorageInfo", "disks", "item", "sizeInGB"], 450.0),
-        (vec!["gpuInfo", "gpus", "item", "count"], 1.0),
+        // A size that holds a FRACTION of a device holds no whole one, and is presented one
+        // logical device of that fraction.
+        (vec!["gpuInfo", "gpus", "item", "count"], 0.0),
+        (vec!["gpuInfo", "gpus", "item", "logicalGpuCount"], 1.0),
+        (vec!["gpuInfo", "gpus", "item", "gpuPartitionSize"], 0.5),
         (
             vec!["networkInfo", "ipv4AddressesPerSecondaryInterface"],
             0.0,

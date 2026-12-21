@@ -911,7 +911,11 @@ fn component_object(entry: &Value) -> Result<&Map<String, Value>, ScanSbomError>
 /// it, rather than on the total afterwards: the refusal then costs what the
 /// limit allows instead of what the caller submitted, so a document declaring
 /// far more components than a scan accepts is not walked (and its refs not
-/// retained) before it is refused.
+/// retained) before it is refused. That guarantee is about the WHOLE operation,
+/// not just this pass, so [`parse_sbom`] runs this pass ahead of every other
+/// walk over the submitted component tree: a pass running earlier would walk
+/// and retain what the ceiling is there to refuse, and would answer its own
+/// defect for a document the ceiling has already settled.
 fn collect_component_refs(
     entries: &[Value],
     depth: usize,
@@ -1712,6 +1716,11 @@ fn claim_carried_ref(carried: &str, into: &mut BTreeSet<String>) -> Result<(), S
 /// re-identifies the whole tree; a `components` member that is not an array is
 /// no component list at all (refused by [`submitted_components`]) and is read as
 /// an ordinary carried-over value.
+///
+/// The tree reaching this walk has already passed the component ceiling
+/// ([`collect_component_refs`], which [`parse_sbom`] runs first), so what it
+/// walks and retains is bounded by [`MAX_COMPONENTS`] rather than by the number
+/// of entries the caller declared.
 fn collect_carried_tree_refs(
     entries: &Value,
     depth: usize,
@@ -1902,6 +1911,35 @@ fn parse_sbom(sbom: &Value) -> Result<ParsedSbom, ScanSbomError> {
     // rather than rewritten when the report is rendered.
     validate_report_members(object)?;
 
+    // The same accessor every assembly level reads this member through, so the
+    // document level cannot drift from them about what `components` may hold:
+    // `None` is the absent-or-`null` document that carries no component list.
+    let components = submitted_components(object)?;
+
+    // Count the WHOLE tree against the documented limit, not just the top
+    // level: a nested assembly's components are scanned, so they count. The
+    // limit is enforced inside the walk, as the count passes it.
+    //
+    // This runs FIRST, ahead of every other walk over the submitted component
+    // tree, because that is the guarantee the pass documents
+    // ([`collect_component_refs`]): a document declaring far more components
+    // than a scan accepts is refused having walked only what the limit allows,
+    // and nothing of the tree past the ceiling is retained — which holds only
+    // while no earlier pass has already walked it. Every later walk over the
+    // tree (the carried-over refs below, the resolution after them) therefore
+    // runs on a tree the ceiling has already bounded, and an over-ceiling
+    // document is answered the limit clause rather than whatever defect a
+    // later pass would have found in the part of the tree the limit refuses.
+    //
+    // The refs collected HERE are the submitted tree's own, and decide only
+    // whether the submitted document repeats one: they are the refs the report
+    // REPLACES, so they reserve nothing in it.
+    let mut total = 0usize;
+    if let Some(entries) = components {
+        let mut submitted_refs = BTreeSet::new();
+        collect_component_refs(entries, 0, &mut submitted_refs, &mut total)?;
+    }
+
     // What the report will already name an element by, read off the submitted
     // document BEFORE anything is identified: the refs the scan assigns are
     // minted past these, so the answered document holds the same uniqueness
@@ -1910,27 +1948,13 @@ fn parse_sbom(sbom: &Value) -> Result<ParsedSbom, ScanSbomError> {
     // both of them over as submitted and could not name either differently.
     let mut refs = ReportRefs::carried_over(object)?;
 
-    // The same accessor every assembly level reads this member through, so the
-    // document level cannot drift from them about what `components` may hold:
-    // `None` is the absent-or-`null` document that carries no component list.
-    let Some(components) = submitted_components(object)? else {
+    let Some(components) = components else {
         return Ok(ParsedSbom {
             components_value: None,
             components: Vec::new(),
             refs,
         });
     };
-
-    // Count the WHOLE tree against the documented limit, not just the top
-    // level: a nested assembly's components are scanned, so they count. The
-    // limit is enforced inside the walk, as the count passes it.
-    //
-    // The refs collected HERE are the submitted tree's own, and decide only
-    // whether the submitted document repeats one: they are the refs the report
-    // REPLACES, so they reserve nothing in it.
-    let mut submitted_refs = BTreeSet::new();
-    let mut total = 0usize;
-    collect_component_refs(components, 0, &mut submitted_refs, &mut total)?;
 
     let mut resolved = Vec::with_capacity(total);
     let normalized = resolve_component_tree(components, 0, &mut refs, &mut resolved)?;

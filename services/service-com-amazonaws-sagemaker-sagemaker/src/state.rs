@@ -293,6 +293,11 @@ pub mod cluster_policy;
 pub mod cluster;
 pub use cluster::*;
 
+/// The CLUSTER EXTENSION CATALOGUE slice: which extensions SageMaker HyperPod offers for
+/// installation on a cluster and the versions each is offered under, the catalogue
+/// `ListClusterExtensionVersions` reports a page of.
+pub mod cluster_extension_catalog;
+
 /// The TRAINING CAPACITY slice: what a `ResourceConfig`'s ML compute has to be for
 /// SageMaker to launch it, and the account quota it is measured against. Re-exported
 /// below, so a handler names them as `crate::state::…` like every other slice.
@@ -966,30 +971,12 @@ pub const ORDER_DESCENDING: &str = "Descending";
 /// [`DEFAULT_SORT_ORDER`].
 pub const ORDER_ASCENDING: &str = "Ascending";
 
-/// A page boundary as an opaque `NextToken`: the hex of the resource name the page
-/// stopped at.
-///
-/// The token names the item the page stopped at rather than an offset, so resuming lands
-/// exactly after it even though the token is opaque to the caller. Stated once here so
-/// every paginated listing in this service mints and reads one token format.
-pub fn encode_page_token(resource_name: &str) -> String {
-    hex::encode(resource_name.as_bytes())
-}
-
-/// The resource name a `NextToken` names, or `None` when the token was not minted by
-/// [`encode_page_token`].
-pub fn decode_page_token(token: &str) -> Option<String> {
-    String::from_utf8(hex::decode(token).ok()?).ok()
-}
-
-/// What a listing refuses a pagination token it cannot resolve against the current
-/// result set with — one this service never issued, and one it issued for a boundary the
-/// set no longer holds, are the same refusal and carry the same wording.
-///
-/// Stated once, beside the token vocabulary above, so every paginated listing of this
-/// service refuses in the words SageMaker itself refuses an unusable `NextToken` with,
-/// rather than each one describing the token in its own terms.
-pub const STALE_PAGE_TOKEN: &str = "Invalid or expired next token";
+/// The PAGINATION slice: the one `NextToken` format every paginated listing of this
+/// service mints and reads, the sentence an unusable one is refused with, and the one walk
+/// that cuts a page out of an ordered result set. Re-exported below, so a handler names
+/// them as `crate::state::…` like every other slice.
+pub mod pagination;
+pub use pagination::*;
 
 /// `MlflowAppStatus`'s members this emulator moves an MLflow app through (the modelled
 /// enum also carries the update, delete and failure states, which creating one does not

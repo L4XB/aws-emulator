@@ -547,6 +547,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into(),
             );
         }
+        // "To reference a parameter you created in Parameter Store, you can reference the
+        // parameter using `{{ssm:parameter-name}}`": Systems Manager resolves such a reference
+        // to the parameter's own value BEFORE the command is dispatched, so what reaches a
+        // node is the VALUE and not the reference. Resolved through the one reading of that
+        // form this crate has
+        // (`crate::state::ComAmazonawsSsmAmazonssmState::resolve_parameter_store_references`,
+        // which an Automation start resolves its own parameters through), and resolved HERE —
+        // onto the command record itself — so every delivery of this command runs the same
+        // resolved value: the ones this send performs, and the ones a node whose guest comes
+        // up later is owed (`crate::state::command_deliveries`), which read the script off
+        // that record.
+        //
+        // A reference this store cannot answer is left standing exactly as the caller wrote
+        // it, so nothing is substituted for a value the account does not hold.
+        let supplied = store.resolve_parameter_store_references(&region, supplied);
 
         // The nodes the request NAMES, each resolved against the node inventory: "the IDs
         // of the managed nodes where the command should run" is an identity, so one that

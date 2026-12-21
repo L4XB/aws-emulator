@@ -182,7 +182,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        _ctx: &smithy_server_runtime::OperationContext<'_>,
+        ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         use crate::state::MAX_MATCHMAKING_TICKETS_PER_ACCOUNT;
 
@@ -219,7 +219,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
-        let Some(state) = crate::state::service_state(&*self.engine) else {
+        let Some(store) = crate::state::service_state(&*self.engine) else {
             return Err(StartMatchmakingErrorModeled::InternalServiceException(
                 InternalServiceException {
                     message: Some("the GameLift emulator state is unavailable".to_string()),
@@ -227,7 +227,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         };
-        let mut state = state.lock();
+        let mut state = store.lock();
         let now = ::std::time::SystemTime::now();
         state.tick(now);
 
@@ -329,6 +329,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         };
+        // "Ticket status updates are tracked using event notification through Amazon Simple
+        // Notification Service, which is defined in the matchmaking configuration": the
+        // statuses this request goes on to reach are published to the matchmaker's
+        // `NotificationTarget` as the clock makes each of them due. No store lock is held
+        // across that, and this call does not wait for it — the request is QUEUED when this
+        // answers, and everything the events report falls due later.
+        drop(state);
+        crate::state::publish_matchmaking_events_while_in_process(
+            store,
+            ctx.callback().clone(),
+            ticket_id,
+        );
         Ok(StartMatchmakingOutput {
             matchmaking_ticket: Some(ticket),
         })

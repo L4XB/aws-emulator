@@ -14,7 +14,8 @@
 //! ([`imported_certificate`]), what makes it chain up to the chain presented with it
 //! ([`certificate_chain`]) and the further requirements the import documents for it
 //! ([`import_requirements`]), the audit reports a CA produces over the certificates it
-//! has issued ([`audit_reports`]), the CloudWatch series a CA publishes about the
+//! has issued ([`audit_reports`]), what an Amazon S3 bucket has to let this service do before
+//! it writes into it ([`bucket_permissions`]), the CloudWatch series a CA publishes about the
 //! certificates it issues ([`issuance_metrics`]), the replicas a multi-Region CA has in
 //! other Regions ([`multi_region`]) and the Amazon Web Services resources a
 //! service-affiliated CA is associated with ([`service_affiliation`]), the issuance a
@@ -23,6 +24,7 @@
 
 mod audit_reports;
 pub mod authorization;
+mod bucket_permissions;
 mod certificate_chain;
 mod certificate_templates;
 mod csr_extensions;
@@ -39,6 +41,7 @@ mod paging;
 pub use paging::*;
 
 pub use audit_reports::*;
+pub use bucket_permissions::*;
 pub use certificate_chain::*;
 pub use certificate_templates::*;
 pub use csr_extensions::*;
@@ -581,6 +584,11 @@ pub struct IssuedCertificate {
     pub signing_algorithm: String,
     /// The `TemplateArn` the request named, when it named one.
     pub template_arn: Option<String>,
+    /// The Amazon Web Services service that asked the CA for this certificate, when another
+    /// service asked for it on a client's behalf
+    /// ([`issue_through_certificate_authority`]) rather than a client asking this service's
+    /// own API for it. It is what an audit-report row's `requestedByServicePrincipal` states.
+    pub requested_by_service_principal: Option<String>,
     /// Start of the certificate's validity window (`ValidityNotBefore`, else issuance).
     pub not_before: SystemTime,
     /// End of the certificate's validity window (`Validity`).
@@ -1973,13 +1981,61 @@ pub struct CrlPublication {
     pub body: Vec<u8>,
 }
 
-/// The key a CA's CRL object is written at: the CA's id under the configuration's path.
+/// The `CrlType` member naming the single list a CA maintains for every certificate it has
+/// revoked: "`COMPLETE` - The default setting. Amazon Web Services Private CA maintains a
+/// single CRL file for all unexpired certificates issued by a CA that have been revoked"
+/// (`CrlConfiguration$CrlType`), which is what a configuration naming no type takes.
+pub const CRL_TYPE_COMPLETE: &str = "COMPLETE";
+
+/// The `CrlType` member splitting that list across partitions, each published at a key of its
+/// own and fetched through the distribution point of the certificates bound to it.
+pub const CRL_TYPE_PARTITIONED: &str = "PARTITIONED";
+
+/// Whether `crl` publishes PARTITIONED rather than complete lists, which is what decides the
+/// key its CRL object is written at and the extension that object carries.
+pub fn crl_is_partitioned(crl: &CrlConfiguration) -> bool {
+    crl.crl_type.as_deref().unwrap_or(CRL_TYPE_COMPLETE) == CRL_TYPE_PARTITIONED
+}
+
+/// The id of the CRL partition the certificates of the CA `certificate_authority_id` are bound
+/// to: the `<CrlPartition_GUID>` a partitioned CRL's object key ends in
+/// (`CrlConfiguration$CustomPath`).
 ///
-/// `<CustomPath>/<ca-id>.crl` when the configuration names a custom path, else
-/// `crl/<ca-id>.crl` ([`DEFAULT_CRL_PATH`]). A `CrlType` of `PARTITIONED` splits a CA's
-/// revocation information across partitions, each with a partition id of its own; this
-/// service keeps ONE partition per CA, so the object's name is the CA's id whichever type
-/// the configuration names, and the type stays readable on the configuration.
+/// A partitioned CA splits its revocation information across partitions, each identified by a
+/// GUID of its own; this service keeps ONE partition per CA, so that GUID is DERIVED from the
+/// authority's own id rather than minted per call. Derived, not minted, because the partition a
+/// certificate was bound to is read back off that certificate's own distribution point long
+/// after the call that issued it: a value minted again on each publication would leave an
+/// already-issued certificate pointing at a key no CRL is ever written to.
+pub fn crl_partition_id(certificate_authority_id: &str) -> String {
+    let digest = Sha256::digest(format!("crl-partition|{certificate_authority_id}").as_bytes());
+    let hex = ::hex::encode(&digest[..16]);
+    // Version nibble 4 and a variant nibble from `8..=b`, so the partition reads as the GUID
+    // AWS names one by, exactly as a minted resource id does ([`mint_resource_id`]).
+    let variant = match digest[8] & 0x03 {
+        0 => '8',
+        1 => '9',
+        2 => 'a',
+        _ => 'b',
+    };
+    format!(
+        "{}-{}-4{}-{variant}{}-{}",
+        &hex[0..8],
+        &hex[8..12],
+        &hex[13..16],
+        &hex[17..20],
+        &hex[20..32]
+    )
+}
+
+/// The key a CA's CRL object is written at, under the configuration's path.
+///
+/// A COMPLETE configuration maintains one list for the whole CA, so that list is named after
+/// the CA: `<CustomPath>/<ca-id>.crl` when the configuration names a custom path, else
+/// `crl/<ca-id>.crl` ([`DEFAULT_CRL_PATH`]). A PARTITIONED one publishes a list per partition,
+/// each named after the partition under the authority it belongs to —
+/// `<path>/<ca-id>/<partition>.crl` ([`crl_partition_id`]) — which is the
+/// `<CustomPath>/<CrlPartition_GUID>.crl` layout `CrlConfiguration$CustomPath` documents.
 ///
 /// The key is assembled from the custom path's SEGMENTS, keeping only the ones that name a
 /// step down into it: an empty segment, and a `.` or `..` segment that would resolve
@@ -1994,6 +2050,12 @@ pub fn crl_object_key(certificate_authority_id: &str, crl: &CrlConfiguration) ->
         .map(|path| descending_segments(path).join("/"))
         .filter(|path| !path.is_empty());
     let path = custom.as_deref().unwrap_or(DEFAULT_CRL_PATH);
+    if crl_is_partitioned(crl) {
+        return format!(
+            "{path}/{certificate_authority_id}/{}.crl",
+            crl_partition_id(certificate_authority_id)
+        );
+    }
     format!("{path}/{certificate_authority_id}.crl")
 }
 
@@ -2176,7 +2238,7 @@ fn encode_crl(
         next_update: Some(certificate_time(crl_next_update(crl, now)?)?),
         // RFC 5280 section 5.1.2.6: the field is absent when no certificate is revoked.
         revoked_certificates: (!revoked.is_empty()).then_some(revoked),
-        crl_extensions: Some(crl_extensions(ca, number)?),
+        crl_extensions: Some(crl_extensions(ca, crl, number)?),
     };
     let signature = object_signature(
         ca.key_pair.as_ref(),
@@ -2244,18 +2306,62 @@ fn listed_in_crl(
         || previous_publication.is_some_and(|previous| certificate.not_after > previous)
 }
 
-/// The CRL's own extensions: its number, and the key identifier of the CA that signed it
-/// when the CA's certificate publishes one.
+/// The CRL's own extensions: its number, the key identifier of the CA that signed it when the
+/// CA's certificate publishes one, and — for a PARTITIONED configuration — the issuing
+/// distribution point that says WHICH of the CA's lists this one is.
 ///
 /// "CRL Extensions: X509v3 Authority Key Identifier: Identifies the public key associated
 /// with the private key used to sign the certificate. X509v3 CRL Number: Decimal sequence
 /// number for the CRL." (`CrlConfiguration` docs.)
-fn crl_extensions(ca: &CertificateAuthorityRecord, number: u64) -> Option<Extensions> {
+fn crl_extensions(
+    ca: &CertificateAuthorityRecord,
+    crl: &CrlConfiguration,
+    number: u64,
+) -> Option<Extensions> {
     let mut extensions: Extensions = vec![crl_number_extension(number)?];
     if let Some(identifier) = authority_key_identifier_extension(ca) {
         extensions.push(identifier);
     }
+    if crl_is_partitioned(crl) {
+        extensions.push(issuing_distribution_point_extension(ca, crl)?);
+    }
     Some(extensions)
+}
+
+/// The `issuingDistributionPoint` extension (RFC 5280 section 5.2.5) of a PARTITIONED CRL: the
+/// very URI the certificates bound to this partition name as their distribution point
+/// ([`default_crl_url`]), marked CRITICAL.
+///
+/// "When using partitioned CRLs, you must validate that the CRL's associated issuing
+/// distribution point (IDP) URI matches the certificate's CDP URI to ensure the right CRL has
+/// been fetched. Amazon Web Services Private CA marks the IDP extension as critical, which your
+/// client must be able to process." (`CrlConfiguration$CrlType`.) So the extension carries the
+/// same name the distribution point of the certificates does, and no complete CRL carries one:
+/// a single list for the whole CA names no partition to distinguish.
+fn issuing_distribution_point_extension(
+    ca: &CertificateAuthorityRecord,
+    crl: &CrlConfiguration,
+) -> Option<Extension> {
+    let url = default_crl_url(ca, crl)?;
+    let point = ::x509_cert::ext::pkix::IssuingDistributionPoint {
+        distribution_point: Some(::x509_cert::ext::pkix::name::DistributionPointName::FullName(
+            vec![::x509_cert::ext::pkix::name::GeneralName::UniformResourceIdentifier(
+                ::x509_cert::der::asn1::Ia5String::new(&url).ok()?,
+            )],
+        )),
+        // The partition lists whatever the CA revoked, for every reason and every kind of
+        // certificate it issues, so none of the narrowing flags is set.
+        only_contains_user_certs: false,
+        only_contains_ca_certs: false,
+        only_some_reasons: None,
+        indirect_crl: false,
+        only_contains_attribute_certs: false,
+    };
+    Some(Extension {
+        extn_id: oid::ISSUING_DISTRIBUTION_POINT,
+        critical: true,
+        extn_value: OctetString::new(point.to_der().ok()?).ok()?,
+    })
 }
 
 /// The `cRLNumber` extension (RFC 5280 section 5.2.3): a non-critical INTEGER that
@@ -3292,6 +3398,8 @@ mod oid {
     pub const BASIC_CONSTRAINTS: ObjectIdentifier = ObjectIdentifier::new_unwrap("2.5.29.19");
     pub const CRL_NUMBER: ObjectIdentifier = ObjectIdentifier::new_unwrap("2.5.29.20");
     pub const CRL_REASON: ObjectIdentifier = ObjectIdentifier::new_unwrap("2.5.29.21");
+    pub const ISSUING_DISTRIBUTION_POINT: ObjectIdentifier =
+        ObjectIdentifier::new_unwrap("2.5.29.28");
     pub const NAME_CONSTRAINTS: ObjectIdentifier = ObjectIdentifier::new_unwrap("2.5.29.30");
     pub const CERTIFICATE_POLICIES: ObjectIdentifier = ObjectIdentifier::new_unwrap("2.5.29.32");
     pub const POLICY_MAPPINGS: ObjectIdentifier = ObjectIdentifier::new_unwrap("2.5.29.33");

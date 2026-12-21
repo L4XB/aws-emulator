@@ -125,7 +125,22 @@ impl Emulator {
 
     /// Send one request through the router, exactly as the server front door does.
     pub(crate) async fn send(&self, method: &str, path: &str) -> Reply {
-        let request = ::http::Request::builder()
+        self.send_with(method, path, None).await
+    }
+
+    /// Send one request carrying `body` as its JSON payload — the same front door walk as
+    /// [`Self::send`], for the operations that take one. Written once here so every suite of
+    /// this crate drives the wire the same way.
+    pub(crate) async fn send_with(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<&Value>,
+    ) -> Reply {
+        let payload = body.map_or_else(Bytes::new, |value| {
+            Bytes::from(serde_json::to_vec(value).expect("the request body serializes"))
+        });
+        let mut request = ::http::Request::builder()
             .method(method)
             .uri(format!("https://amplifygen3.{REGION}.amazonaws.com{path}"))
             .header("host", format!("amplifygen3.{REGION}.amazonaws.com"))
@@ -136,9 +151,12 @@ impl Emulator {
                      aws4_request, SignedHeaders=host, Signature=00"
                 ),
             );
+        if body.is_some() {
+            request = request.header("content-type", "application/json");
+        }
         let response = self
             .router
-            .dispatch(request.body(Bytes::new()).expect("a well-formed request"))
+            .dispatch(request.body(payload).expect("a well-formed request"))
             .await;
         let status = response.status().as_u16();
         let error_code = response

@@ -11,7 +11,13 @@
 //! same record `GetWebACLForResource`, `ListResourcesForWebACL` and
 //! `DisassociateWebACL` read, so no two of them can disagree.
 //!
-//! Both ARNs the call names are judged before anything is bound:
+//! Both ARNs the call names are judged before anything is bound, and the PERMISSION is
+//! judged before either of them: putting a web ACL in front of a resource acts on that
+//! resource, so what authorizes it is the action the service that OWNS it publishes for
+//! setting a web ACL in front of it, on the resource's own ARN
+//! ([`crate::service::association_authorization`]) — "this call requires permissions that
+//! are specific to the protected resource type" (below). A caller whose identity-based
+//! policies do not allow it is refused with `AccessDeniedException` and nothing is bound.
 //!
 //! * `ResourceArn` must name a resource kind a web ACL can be put in front of —
 //!   [`crate::state::PROTECTED_RESOURCE_FORMS`], the catalogue of the ARN formats
@@ -217,6 +223,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // A mutation: it writes the binding the association reads report. `ctx` carries
         // the request's own metadata and the in-process channel the protected resource
         // is resolved over.
+
+        // Putting a web ACL in front of a resource acts on the PROTECTED resource, so
+        // the permission it needs is that resource's owner's — "this call requires
+        // permissions that are specific to the protected resource type" (this
+        // operation's own doc) — asked for on the resource's own ARN
+        // ([`crate::service::association_authorization`]). IAM decides ahead of the
+        // service, so this is taken before either ARN is judged and before anything is
+        // resolved: a refused call reads nothing and writes nothing.
+        if let Some(refusal) = crate::service::association_authorization::denial(
+            &*self.engine,
+            ctx,
+            &input.resource_arn,
+        ) {
+            crate::state::audit(
+                "AssociateWebACL",
+                "",
+                "",
+                "",
+                crate::scaffolded::ACCESS_DENIED_CODE,
+            );
+            return Err(crate::scaffolded::Scaffolded::access_denied(refusal));
+        }
 
         // "Your request references an ARN that is malformed, or corresponds to a
         // resource with which a web ACL can't be associated"

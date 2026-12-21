@@ -57,10 +57,15 @@ impl NetworkMigrationJobStep {
 /// off the mapping progress its wire carries: the model declares no shape for this member
 /// at all (see `crate::ops::types::network_migration_mapping_job_details_types`), so there
 /// is nothing to derive them from — a run's steps are what the stage does, not a function
-/// of the request. The stage prepares the source network and saves what it translated, and
-/// reports the segment counters on neither.
-pub const MAPPING_JOB_STEPS: [NetworkMigrationJobStep; 2] = [
+/// of the request. The stage prepares the source network, TRANSLATES its constructs into
+/// the run's segments — the one step of this stage that works on them, so the only one the
+/// segment counters belong to — links those segments to one another, validates what it
+/// linked and saves it.
+pub const MAPPING_JOB_STEPS: [NetworkMigrationJobStep; 5] = [
     NetworkMigrationJobStep::fixed("Preparing", false),
+    NetworkMigrationJobStep::fixed("Translating", true),
+    NetworkMigrationJobStep::fixed("Linking Segments", false),
+    NetworkMigrationJobStep::fixed("Validating", false),
     NetworkMigrationJobStep::fixed("Saving", false),
 ];
 
@@ -264,7 +269,7 @@ mod tests {
         // The rows span the pipelines a job of this service runs, with the step count each
         // is known to have independently of what the progress says.
         for (case, steps, count) in [
-            ("a mapping run", MAPPING_JOB_STEPS.to_vec(), 2),
+            ("a mapping run", MAPPING_JOB_STEPS.to_vec(), 5),
             (
                 "a code-generation run of one format",
                 code_generation_job_steps(&["LZA".to_string()]),

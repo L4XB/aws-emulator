@@ -60,6 +60,9 @@ pub(crate) struct Blueprint<'a> {
     /// The Extended Key Usage purposes to assert, which replace the pair
     /// [`Blueprint::key_usages`] asserts; empty leaves that pair in force.
     pub(crate) extended_key_usages: &'a [rcgen::ExtendedKeyUsagePurpose],
+    /// The Key Usage purposes to assert, which replace the pair [`Blueprint::key_usages`]
+    /// asserts; empty leaves that pair in force.
+    pub(crate) key_usage_purposes: &'a [rcgen::KeyUsagePurpose],
 }
 
 impl Default for Blueprint<'_> {
@@ -74,6 +77,7 @@ impl Default for Blueprint<'_> {
             validity: (2020, 2100),
             serial: None,
             extended_key_usages: &[],
+            key_usage_purposes: &[],
         }
     }
 }
@@ -82,6 +86,14 @@ impl Default for Blueprint<'_> {
 pub(crate) fn generate(blueprint: &Blueprint<'_>) -> Generated {
     let key = rcgen::KeyPair::generate_for(blueprint.algorithm).expect("a key pair");
     generate_signed_by(blueprint, &key, None)
+}
+
+/// Generate a real self-signed certificate from `blueprint` carrying the key pair `key`,
+/// so a suite that needs a certificate of a chosen key FAMILY — one `rcgen`'s own backend
+/// does not generate — brings its own pair. `Blueprint::algorithm` is then unused: the
+/// certificate is signed with the key it carries.
+pub(crate) fn generate_with_key(blueprint: &Blueprint<'_>, key: &rcgen::KeyPair) -> Generated {
+    generate_signed_by(blueprint, key, None)
 }
 
 /// A certificate authority a suite can have ISSUE a leaf, so a test can present the real
@@ -181,6 +193,9 @@ fn generate_signed_by(
     }
     if !blueprint.extended_key_usages.is_empty() {
         params.extended_key_usages = blueprint.extended_key_usages.to_vec();
+    }
+    if !blueprint.key_usage_purposes.is_empty() {
+        params.key_usages = blueprint.key_usage_purposes.to_vec();
     }
     if let Some(serial) = blueprint.serial {
         params.serial_number = Some(rcgen::SerialNumber::from(serial.to_vec()));
@@ -635,6 +650,11 @@ async fn a_reimport_replaces_the_certificate_under_the_same_arn() {
     let router = router();
     let first = generate(&Blueprint {
         common_name: Some("first.example.com"),
+        // The usages the replacement below asserts too: a reimport may not NARROW what the
+        // stored certificate asserts, so the row that is about the facts FOLLOWING the new
+        // certificate keeps them (the retention rule has its own suite,
+        // [`crate::reimport_usage_retention`]).
+        key_usages: true,
         ..Blueprint::default()
     });
     let case = "reimport";

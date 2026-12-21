@@ -3473,6 +3473,14 @@ pub const IMPLEMENTED_RESOURCE_TYPES: &[&str] = &[
     // ARN, the status it reports the resource in and the two instants of its clock.
     crate::state::provisioner::agent_registry_resources::AGENT_REGISTRY_REGISTRY,
     crate::state::provisioner::agent_registry_resources::AGENT_REGISTRY_REGISTRY_RECORD,
+    // The three DevOps Agent types: the agent space publishing the `agentSpaceId` that control
+    // plane mints — the value its `Ref` resolves to — beside the ARN built around it and the two
+    // instants of its clock, the association publishing the `associationId` it mints beside the
+    // space holding it and the validation status it reports, and the private connection
+    // publishing the ARN built around its declared name beside that type and status.
+    crate::state::provisioner::devops_agent_resources::DEVOPSAGENT_AGENT_SPACE,
+    crate::state::provisioner::devops_agent_resources::DEVOPSAGENT_ASSOCIATION,
+    crate::state::provisioner::devops_agent_resources::DEVOPSAGENT_PRIVATE_CONNECTION,
     // The Amazon Polly PRONUNCIATION LEXICON, publishing the one read-only value its type
     // carries: the `Id` a client reads the lexicon back by, which is the lexicon's ARN — the
     // value its `Ref` returns too.

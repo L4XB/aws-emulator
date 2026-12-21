@@ -1,15 +1,10 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListEnvironments
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListEnvironments`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListEnvironments::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: enumerates the environments the app the request names holds
+//! ([`crate::state::App::environments`]), one page at a time, resuming after the
+//! environment the previous page's `NextToken` named.
 //!
 //! ## Shape of an operation
 //!
@@ -151,18 +146,113 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListEnvironments` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListEnvironmentsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListEnvironments"))
+        let _ = ctx;
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(internal_failure());
+        };
+
+        // A READ: it reports the app's environments as they stand and writes nothing.
+        let store = state.lock();
+        let Some(app) = store.app(&input.app_name) else {
+            return Err(not_found(crate::state::app_not_found_message(
+                &input.app_name,
+            )));
+        };
+
+        // The sequence carries the app, so a token one app's listing issued names no
+        // position in another app's listing; a token this listing did not issue is
+        // refused rather than silently restarting the walk from the first environment.
+        let sequence = crate::state::environments_sequence(&input.app_name);
+        let key = store.page_token_key();
+        let resume_after = match input.next_token.as_deref() {
+            None => None,
+            Some(token) => Some(
+                crate::state::decode_next_token(&key, &sequence, token).ok_or_else(|| {
+                    invalid(crate::state::invalid_next_token_message(Self::NAME))
+                })?,
+            ),
+        };
+
+        // `environments` is ordered by the name each environment is addressed by, so
+        // resuming is taking the names strictly after the one the token carries — which
+        // also skips an environment deleted since the previous page without disturbing
+        // the rest of the walk.
+        let page_size = crate::state::page_size(input.max_results);
+        let mut remaining = match resume_after.as_deref() {
+            None => app.environments.range::<str, _>(..),
+            Some(cursor) => app.environments.range::<str, _>((
+                ::std::ops::Bound::Excluded(cursor),
+                ::std::ops::Bound::Unbounded,
+            )),
+        };
+
+        let mut environments: Vec<EnvironmentSummary> = Vec::new();
+        for (_, environment) in remaining.by_ref().take(page_size) {
+            environments.push(summarise(environment));
+        }
+        // A `NextToken` only when an environment is left past this page; the last page
+        // carries none.
+        let next_token = remaining.next().and_then(|_| {
+            environments.last().map(|last| {
+                crate::state::encode_next_token(&key, &sequence, &last.environment_name)
+            })
+        });
+
+        Ok(ListEnvironmentsOutput {
+            environments,
+            next_token,
+        })
     }
+}
+
+/// A stored environment as the listing's summary view reports it.
+///
+/// The summary carries each side's log-delivery settings and none of the rest of the web
+/// and backend configuration the full read reports: `EnvironmentWebConfigSummary` models
+/// only `AccessLogConfig`, and `EnvironmentBackendSummary` only `DatabaseLogConfig`
+/// (`smithy_query shape=EnvironmentSummary`).
+fn summarise(environment: &crate::state::Environment) -> EnvironmentSummary {
+    EnvironmentSummary {
+        app_name: environment.app_name.clone(),
+        environment_name: environment.environment_name.clone(),
+        environment_arn: environment.environment_arn.clone(),
+        r#type: environment.environment_type.clone(),
+        source_config: environment.source_config.clone(),
+        // "Omitted when the environment has no WAF log configuration", the rule the full
+        // read reports them under too.
+        waf_log_configs: environment.reported_waf_log_configs(),
+        web: Some(EnvironmentWebConfigSummary {
+            access_log_config: environment.web.access_log_config.clone(),
+        }),
+        // "Present only when the app has a backend", which is exactly when the stored
+        // environment carries backend settings.
+        backend: environment
+            .backend
+            .as_ref()
+            .map(|backend| EnvironmentBackendSummary {
+                database_log_config: backend.database_log_config.clone(),
+            }),
+        created_at: crate::state::wire_timestamp(environment.created_at),
+        updated_at: Some(crate::state::wire_timestamp(environment.updated_at)),
+    }
+}
+
+/// The 404 for an app name this service holds no app under.
+fn not_found(message: String) -> ListEnvironmentsError {
+    ListEnvironmentsErrorModeled::ResourceNotFoundException(ResourceNotFoundException { message })
+        .into()
+}
+
+/// A 400 `ValidationException` carrying `message`.
+fn invalid(message: String) -> ListEnvironmentsError {
+    ListEnvironmentsErrorModeled::ValidationException(ValidationException { message }).into()
+}
+
+/// The 500 for a service mounted on an engine that holds no state for it.
+fn internal_failure() -> ListEnvironmentsError {
+    ListEnvironmentsErrorModeled::InternalServerException(InternalServerException {
+        message: crate::state::state_unavailable_message(),
+        retry_after_seconds: None,
+    })
+    .into()
 }

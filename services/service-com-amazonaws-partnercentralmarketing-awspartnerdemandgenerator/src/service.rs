@@ -49,6 +49,12 @@ use std::sync::Arc;
 /// How this service words a request a modelled constraint refused before any handler ran.
 pub mod validation;
 
+/// Serves the ZIP archive `GetCampaignAssetExportTask` hands out a presigned address for,
+/// at the path that address leads back to. The model binds no operation to that path
+/// space, so the route is claimed in [`Service::can_handle`] and
+/// [`Service::override_operation`] below rather than through the generated routing table.
+pub(crate) mod campaign_asset_export_archive;
+
 /// The `com-amazonaws-partnercentralmarketing-awspartnerdemandgenerator` emulated service: the generated [`ServiceDefinition`] plus
 /// the behavioral seams this file owns.
 ///
@@ -60,6 +66,10 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     /// by the routing key the model names the operation by, so a refused input is answered
     /// in the modelled `ValidationException` whichever operation it was sent to.
     validation_front: HashMap<&'static str, Box<dyn ErasedOperation>>,
+    /// The download plane of a campaign asset export's archive, held as a field because
+    /// [`Service::override_operation`] hands back a borrow of it (see
+    /// [`campaign_asset_export_archive`]).
+    export_archive: campaign_asset_export_archive::CampaignAssetExportArchiveRoute<Eng>,
 }
 
 /// Put one [`validation::ModelledValidation`] per operation into the front, keyed by that
@@ -89,7 +99,9 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     /// operation's behaviour lives in that operation's own `impl Operation`.
     pub fn new(engine: Arc<Eng>) -> Self {
         Self {
-            entry: crate::ServiceDefinition::new(engine),
+            entry: crate::ServiceDefinition::new(Arc::clone(&engine)),
+            export_archive:
+                campaign_asset_export_archive::CampaignAssetExportArchiveRoute::new(engine),
             // EVERY operation the model binds: an input constraint is a shape fact, so
             // the operation a refused request happened to name changes nothing about how
             // the refusal is stated.
@@ -134,16 +146,29 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // Claim a request whose resolved route key is this service's signing
         // name. Edit this for anything the model does not express — a signing
         // name shared by several services, or access-key-id-based routing.
-        match smithy_server_runtime::resolve_route_key(parts) {
+        let claims_api = match smithy_server_runtime::resolve_route_key(parts) {
             Some(key) => key == self.entry.identity().signing_name(),
             None => false,
-        }
+        };
+        // Or a request addressed to the path space the archive of a campaign asset export
+        // is served from, which no modelled operation of this service binds: without this a
+        // URL `GetCampaignAssetExportTask` handed out could be answered as a request naming
+        // no operation.
+        claims_api || self.export_archive.claims_path(parts)
     }
 
     fn override_operation(
         &self,
         req: &aws_smithy_runtime_api::http::Request,
     ) -> Option<&dyn ErasedOperation> {
+        // The download of an export task's archive, which is not an API call at all: it is
+        // the artifact `GetCampaignAssetExportTask` hands out a presigned URL for, served by
+        // the route that owns it (see [`campaign_asset_export_archive`]). Claimed first,
+        // because such a request names no modelled operation for the routing table below to
+        // resolve.
+        if self.export_archive.claims(req).is_some() {
+            return Some(&self.export_archive as &dyn ErasedOperation);
+        }
         // Every modelled operation is served through its `ModelledValidation` front, so a
         // request whose input violates a modelled constraint is refused in this service's
         // own `ValidationException` — with the `Reason` and `FieldList` that shape carries

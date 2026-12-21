@@ -166,8 +166,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The reserved namespace is refused FIRST: it is a statement about the keys the
         // request carries, which holds whether or not the ARN resolves, and nothing of
-        // the request is applied when it does.
-        if crate::state::touches_reserved_tag_keys(input.tags.keys().map(String::as_str)) {
+        // the request is applied when it does. It is a statement about a CLIENT's request,
+        // so the tags another emulated service writes in-process while provisioning a
+        // resource for a caller travel on that path ([`crate::state::tag_key_origin`]).
+        if crate::state::reserved_tag_keys_are_refused_from(
+            input.tags.keys().map(String::as_str),
+            crate::state::tag_key_origin(ctx),
+        ) {
             return Err(crate::scaffolded::Scaffolded::bad_request(
                 crate::state::RESERVED_TAG_KEY_MESSAGE,
             ));
@@ -175,6 +180,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let resource = crate::state::parse_tagged_resource_arn(&input.resource_arn);
         let mut store = state.lock();
+        // A Private Connection whose asynchronous deletion the clock has already made due
+        // is gone, so the transitions it owes are materialised before this write rather
+        // than tagging a connection a later caller no longer sees.
+        store.settle_private_connections(::service_common::clock::now(&*self.engine));
         let tags = resource
             .as_ref()
             .and_then(|resource| store.tags_of_mut(resource))

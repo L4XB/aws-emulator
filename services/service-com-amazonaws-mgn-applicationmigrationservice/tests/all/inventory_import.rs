@@ -39,7 +39,12 @@ use smithy_server_runtime::MultiServiceRouter;
 use crate::application_lifecycle::{error_code, withdraw_initialization, EMULATOR_ACCOUNT, OTHER_ACCOUNT};
 
 /// The region every request signs for; it is the region every ARN must carry.
-const REGION: &str = "us-west-2";
+///
+/// `pub(crate)` with the harness: a suite that reads an object out of a bucket a SERVICE of
+/// this emulator holds its own artifacts in
+/// (`network_migration_mapper_segment_artifacts.rs`) names that bucket by account and
+/// Region, so the Region is stated once.
+pub(crate) const REGION: &str = "us-west-2";
 
 /// The bucket the inventory sheets are staged in.
 pub(crate) const BUCKET: &str = "migration-inventory";
@@ -155,10 +160,16 @@ impl Imports {
     /// `GetObject` through the object store's own front door: the status the store answered
     /// and the bytes it served, as text.
     pub(crate) async fn object(&self, key: &str) -> (u16, String) {
+        self.object_in(BUCKET, key).await
+    }
+
+    /// The same read, of an object in `bucket` — the bucket a SERVICE of this emulator holds
+    /// its own artifacts in, say, rather than the one the sheets are staged in.
+    pub(crate) async fn object_in(&self, bucket: &str, key: &str) -> (u16, String) {
         let host = format!("s3.{REGION}.amazonaws.com");
         let request = http::Request::builder()
             .method("GET")
-            .uri(format!("https://{host}/{BUCKET}/{key}"))
+            .uri(format!("https://{host}/{bucket}/{key}"))
             .header("host", host)
             .header(
                 "authorization",

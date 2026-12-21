@@ -43,6 +43,17 @@ const EXPIRED_STATUS: u16 = 403;
 /// The signing window itself, as the documented five minutes.
 const SIGNING_WINDOW: Duration = Duration::from_secs(5 * 60);
 
+/// How far inside the window's end the oldest stamp a row presents sits.
+///
+/// A stamp is whole-second truncated and the service reads its OWN clock after the request
+/// has been built and dispatched, so a stamp made exactly `SIGNING_WINDOW` ago is already
+/// past the window by the time that read happens whenever the clock crosses a second in
+/// between: asserting it is served asserts how fast the host runs, not what the service
+/// does. This margin is the room the clock needs to move while a row runs, and the stamp is
+/// still the oldest one any row presents and far older than the window's other bound, which
+/// the refusal rows pin one second past.
+const INSIDE_THE_EDGE: Duration = Duration::from_secs(30);
+
 /// The header a header-signed request states its signing instant in.
 const X_AMZ_DATE: &str = "x-amz-date";
 
@@ -170,12 +181,16 @@ async fn a_request_signed_inside_the_window_is_served() {
     let emulator = Emulator::new();
     let knowledge_base = emulator.knowledge_base("kb-inside", "CUSTOM").await;
 
-    // Every published bound of the window and one inside it, plus a request that states no
-    // signing instant at all, which this window does not judge.
+    // Stamps spanning the inside of the window — this instant, a minute ago, and the oldest
+    // one a row can present without racing the service's own clock ([`INSIDE_THE_EDGE`]) —
+    // plus a request that states no signing instant at all, which this window does not judge.
     let rows: Vec<(&str, Option<Duration>)> = vec![
         ("signed at this instant", Some(Duration::ZERO)),
         ("signed a minute ago", Some(Duration::from_secs(60))),
-        ("signed at the window's edge", Some(SIGNING_WINDOW)),
+        (
+            "signed just inside the window's end",
+            Some(SIGNING_WINDOW - INSIDE_THE_EDGE),
+        ),
         ("stating no signing instant", None),
     ];
 

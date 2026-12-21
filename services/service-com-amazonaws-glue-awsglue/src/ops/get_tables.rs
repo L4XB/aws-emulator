@@ -622,12 +622,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // name. A table the caller holds no permission on is left OUT of the listing, just
         // as a database it may not describe is left out of `GetDatabases`; `None` is Lake
         // Formation saying nothing, under which every table is listed.
-        let permissions = crate::state::lake_formation::catalog_permissions(
+        // Boxed: the decision's own state machine is large, and holding it inside this
+        // handler's would put another copy of it in every binary that links this crate.
+        let permissions = Box::pin(crate::state::lake_formation::catalog_permissions(
             &*self.engine,
             ctx,
             &region,
             &catalog_id,
-        )
+        ))
         .await;
 
         // The page is built under the store's guard and the guard released before KMS is

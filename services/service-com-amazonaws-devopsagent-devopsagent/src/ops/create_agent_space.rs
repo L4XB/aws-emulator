@@ -193,11 +193,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The tags a create carries are caller-supplied, so the same two rules the
         // tagging surface holds a write to apply here: a key in the namespace AWS
-        // reserves for its own system tags is refused, and so is a set larger than the
-        // tags one resource carries. Refused before anything is minted, so a refused
-        // create leaves no space behind.
+        // reserves for its own system tags is refused OF A CLIENT, and so is a set
+        // larger than the tags one resource carries. Refused before anything is minted,
+        // so a refused create leaves no space behind. A create another emulated service
+        // made in-process while provisioning this space for a caller is the path the
+        // tags AWS applies from inside itself arrive on, so a reserved key travels on it
+        // ([`crate::state::tag_key_origin`]).
         let tags = input.tags.unwrap_or_default();
-        if crate::state::touches_reserved_tag_keys(tags.keys().map(String::as_str)) {
+        if crate::state::reserved_tag_keys_are_refused_from(
+            tags.keys().map(String::as_str),
+            crate::state::tag_key_origin(ctx),
+        ) {
             return Err(crate::scaffolded::Scaffolded::bad_request(
                 crate::state::RESERVED_TAG_KEY_MESSAGE,
             ));

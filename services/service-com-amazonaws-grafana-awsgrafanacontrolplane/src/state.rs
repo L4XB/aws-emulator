@@ -525,6 +525,22 @@ pub struct Workspace {
     pub modified: SystemTime,
 }
 
+/// Which live bearer credential of a workspace a presented digest names, as
+/// [`Workspace::live_bearer_credential`] resolved it.
+///
+/// A service-account token is located on the record it is held on, so the USE of it
+/// ([`Workspace::authorize_bearer_digest`]) is stamped on the very token the one reading
+/// of the rule found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LiveBearerCredential {
+    /// One of the workspace's API keys. Nothing is recorded on a key when it
+    /// authorizes: `ApiKeySummary` reports no use of one.
+    ApiKey,
+    /// The token at `token` of the service account at `account` in
+    /// [`Workspace::service_accounts`].
+    ServiceAccountToken { account: usize, token: usize },
+}
+
 impl Workspace {
     /// Materialise everything the clock owes this workspace by `now`: the status
     /// change that has fallen due, and the expiry of any API key whose
@@ -891,7 +907,9 @@ impl Workspace {
     /// and it changes nothing: authorizing with the credential is
     /// [`Workspace::authorize_bearer_digest`].
     ///
-    /// Every expiry is read HERE rather than trusted to have been pruned: an API key past
+    /// Which credentials those are is decided in one place,
+    /// [`Workspace::live_bearer_credential`]; this is that reading taken as a yes or no.
+    /// Every expiry is read THERE rather than trusted to have been pruned: an API key past
     /// its `secondsToLive` is dropped from the record by [`Workspace::settle`] as well, and
     /// a service-account token is KEPT past its expiry — `ServiceAccountTokenSummary$expiresAt`
     /// is what a report says about it — so the one thing both readings depend on is the
@@ -903,15 +921,7 @@ impl Workspace {
     /// and a credential of such a workspace still names it — that is what makes the 503
     /// observable instead of a refusal that says nothing.
     pub fn holds_live_bearer_digest(&self, digest: &str, now: SystemTime) -> bool {
-        self.api_keys
-            .values()
-            .any(|key| now < key.expires && same_token_digest(&key.token_digest, digest))
-            || self.service_accounts.iter().any(|account| {
-                !account.disabled
-                    && account.tokens.iter().any(|token| {
-                        now < token.expires && same_token_digest(&token.token_digest, digest)
-                    })
-            })
+        self.live_bearer_credential(digest, now).is_some()
     }
 
     /// Authorize the bearer credential `digest` against this workspace: whether it is a
@@ -922,28 +932,62 @@ impl Workspace {
     /// `ServiceAccountTokenSummary$lastUsedAt` is "[t]he last time the token was used to
     /// authorize a Grafana HTTP API", and this is that use.
     ///
-    /// Both expiries are read against `now` here, exactly as in the reading above, so
-    /// neither decision depends on the record having been settled first.
+    /// Which credential the digest names is the one reading above
+    /// ([`Workspace::live_bearer_credential`]), so a caller cannot be admitted here and
+    /// refused there, or the other way round; the only thing this adds is the stamp on
+    /// what that reading found.
     pub fn authorize_bearer_digest(&mut self, digest: &str, now: SystemTime) -> bool {
+        match self.live_bearer_credential(digest, now) {
+            None => false,
+            Some(LiveBearerCredential::ApiKey) => true,
+            Some(LiveBearerCredential::ServiceAccountToken { account, token }) => {
+                if let Some(token) = self
+                    .service_accounts
+                    .get_mut(account)
+                    .and_then(|account| account.tokens.get_mut(token))
+                {
+                    token.last_used = Some(now);
+                }
+                true
+            }
+        }
+    }
+
+    /// The LIVE bearer credential of this workspace that `digest` is the
+    /// [`bearer_token_digest`] of, or `None` when the workspace holds none: the one place
+    /// that question is decided, for the reading
+    /// ([`Workspace::holds_live_bearer_digest`]) and for the use
+    /// ([`Workspace::authorize_bearer_digest`]) alike.
+    ///
+    /// Every expiry is read HERE rather than trusted to have been pruned, for the reason
+    /// the reading gives, so neither decision depends on the record having been settled
+    /// first. An API key is live while `now` is before its expiry; a service-account token
+    /// is live while `now` is before its expiry and the account holding it is not disabled,
+    /// because a disabled account's keys authorize nothing.
+    fn live_bearer_credential(
+        &self,
+        digest: &str,
+        now: SystemTime,
+    ) -> Option<LiveBearerCredential> {
         if self
             .api_keys
             .values()
             .any(|key| now < key.expires && same_token_digest(&key.token_digest, digest))
         {
-            return true;
+            return Some(LiveBearerCredential::ApiKey);
         }
-        for account in &mut self.service_accounts {
-            if account.disabled {
-                continue;
-            }
-            for token in &mut account.tokens {
-                if now < token.expires && same_token_digest(&token.token_digest, digest) {
-                    token.last_used = Some(now);
-                    return true;
-                }
-            }
-        }
-        false
+        self.service_accounts
+            .iter()
+            .enumerate()
+            .filter(|(_, account)| !account.disabled)
+            .find_map(|(account, held)| {
+                held.tokens
+                    .iter()
+                    .position(|token| {
+                        now < token.expires && same_token_digest(&token.token_digest, digest)
+                    })
+                    .map(|token| LiveBearerCredential::ServiceAccountToken { account, token })
+            })
     }
 
     /// This workspace's tags, as the `TagMap` every operation that reports them

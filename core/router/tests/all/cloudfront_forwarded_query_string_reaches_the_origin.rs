@@ -19,8 +19,14 @@
 //! same thing with POLICIES is the other spelling of one reading — "the headers, cookies, and
 //! query strings that are included in the cache key are also included in requests that
 //! CloudFront sends to the origin", beside what an origin request policy forwards — so a
-//! distribution carrying `Managed-CachingDisabled` with `Managed-AllViewer` has to hand the
-//! origin the same parameters as the legacy member that forwards them.
+//! distribution carrying `Managed-CachingDisabled` with `Managed-AllViewerExceptHostHeader`
+//! has to hand the origin the same parameters as the legacy member that forwards them. That
+//! managed policy is the one the policy rows name because it forwards "all parameters in viewer
+//! requests except for the Host header": the origin here is an API GATEWAY stage, which is
+//! located by the host of the request it receives, so a behaviour forwarding the VIEWER's own
+//! `Host` to it reaches no api at all
+//! ([`super::cloudfront_forwarded_host_reaches_the_origin`] owns that rule) and could report no
+//! query string.
 //!
 //! Only a cross-service suite can pin it: the behaviour and the origin are CloudFront's
 //! records, and the thing that REPORTS what reached the origin is an origin another service
@@ -71,10 +77,11 @@ const MISS: &str = "Miss from cloudfront";
 const HIT: &str = "Hit from cloudfront";
 
 /// The AWS-managed cache policy that caches nothing (`Managed-CachingDisabled`) and the
-/// managed origin request policy that forwards "all parameters in viewer requests"
-/// (`Managed-AllViewer`), by the ids Amazon publishes for them.
+/// managed origin request policy that forwards "all parameters in viewer requests except for
+/// the Host header" (`Managed-AllViewerExceptHostHeader`), by the ids Amazon publishes for
+/// them.
 const CACHING_DISABLED: &str = "4135ea2d-6df8-44a3-9df3-4b5a84be39ad";
-const ALL_VIEWER_POLICY: &str = "216adef6-5c7f-47e4-b989-5492eafa07d3";
+const ALL_VIEWER_EXCEPT_HOST_POLICY: &str = "b689b0a8-53d0-40ab-baf2-68738e2966ac";
 
 /// How long an answer the edge MAY hold stays resident in the second test: long enough that no
 /// row can outlive it, and nothing waits for it to pass.
@@ -91,7 +98,7 @@ enum Forwarding {
         ttl_seconds: u32,
     },
     /// The managed policy pair: a cache policy that caches nothing beside an origin request
-    /// policy that forwards every parameter of a viewer request.
+    /// policy that forwards every parameter of a viewer request but its `Host`.
     Policies,
 }
 
@@ -102,7 +109,7 @@ fn behavior_members(forwarding: &Forwarding) -> String {
     match forwarding {
         Forwarding::Policies => format!(
             "<CachePolicyId>{CACHING_DISABLED}</CachePolicyId>\
-             <OriginRequestPolicyId>{ALL_VIEWER_POLICY}</OriginRequestPolicyId>"
+             <OriginRequestPolicyId>{ALL_VIEWER_EXCEPT_HOST_POLICY}</OriginRequestPolicyId>"
         ),
         Forwarding::Legacy {
             query_string,
@@ -417,7 +424,8 @@ async fn the_origin_is_asked_for_the_query_string_the_behaviour_forwards() {
             false,
         ),
         (
-            "a cache policy that caches nothing beside the AllViewer origin request policy",
+            "a cache policy that caches nothing beside the AllViewerExceptHostHeader origin \
+             request policy",
             Forwarding::Policies,
             true,
         ),

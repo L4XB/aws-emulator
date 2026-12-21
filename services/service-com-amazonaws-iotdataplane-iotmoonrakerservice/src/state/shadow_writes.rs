@@ -21,6 +21,13 @@
 //! The ANNOUNCEMENT is a caller's too, for one reason: it publishes with no store held, so
 //! the guard this module is handed has to be released first (see
 //! [`super::shadow_topics::announce_update`]).
+//!
+//! A write the SERVICE performs for itself — one no client asked for and none is answered
+//! — has no guard of its own to hand in and no response a refusal could travel in, so
+//! [`write_as_service`] takes the whole sequence from the engine: it locks this store,
+//! applies the write above, releases the store and announces the accepted update, and
+//! LOGS a write a ceiling refused. Every such write goes through it, so the service's own
+//! writes are held to the same ceilings and announced on the same topics as a client's.
 
 use ::serde_json::Value;
 
@@ -130,4 +137,74 @@ pub fn apply_shadow_write(
         version,
         timestamp_secs,
     })
+}
+
+/// Merge `desired` / `reported` into `thing_name`'s `shadow_name` shadow as the SERVICE,
+/// and announce the accepted update on that shadow's reserved topics.
+///
+/// The ONE sequence every write the service performs for itself takes — the package
+/// version reporting a finished job performs
+/// ([`super::package_version_reporting`]) and the deployment a Greengrass core device is
+/// handed ([`super::managed_deployment_shadow`]) alike — so a shadow the service wrote is
+/// indistinguishable from one a device reported: the same record, held to the same
+/// ceilings ([`apply_shadow_write`]), read back by the same `GetThingShadow` and announced
+/// by the same publication a client's accepted update makes.
+///
+/// `subject` names the write in the log a refusal leaves: this call answers no client, so
+/// a refusal has no response to travel in, and a write a store ceiling dropped would
+/// otherwise leave no trace at all. Answers whether the write was stored.
+///
+/// LOCK ORDER: this service's store is released before the broker's is taken — the
+/// announcement is a publication, and no store is held across the fan-out.
+pub fn write_as_service<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    thing_name: &str,
+    shadow_name: &str,
+    desired: Option<&Value>,
+    reported: Option<&Value>,
+    subject: &str,
+) -> bool {
+    let Some(state) = super::service_state(engine) else {
+        return false;
+    };
+    let key = super::shadow_key(thing_name, Some(shadow_name));
+    let mut guard = state.lock();
+    let written = match apply_shadow_write(
+        &mut guard,
+        &key,
+        desired,
+        reported,
+        super::now_secs(),
+    ) {
+        Ok(written) => written,
+        Err(refusal) => {
+            ::tracing::warn!(
+                thing_name,
+                shadow_name,
+                subject,
+                ?refusal,
+                "a shadow write the service performed was not stored"
+            );
+            return false;
+        }
+    };
+    drop(guard);
+
+    super::shadow_topics::announce_update(
+        engine,
+        thing_name,
+        Some(shadow_name),
+        &super::shadow_topics::AcceptedUpdate {
+            accepted: &written.acknowledgement,
+            previous: written.previous.as_ref(),
+            previous_version: written.previous_version,
+            current: &written.current,
+            version: written.version,
+            timestamp_secs: written.timestamp_secs,
+            // The service's own write answers no caller, so there is no correlation
+            // token to echo on it.
+            client_token: None,
+        },
+    );
+    true
 }

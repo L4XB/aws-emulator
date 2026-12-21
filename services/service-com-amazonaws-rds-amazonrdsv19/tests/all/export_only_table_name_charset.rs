@@ -60,7 +60,12 @@ struct Fixture {
 async fn fixture() -> Fixture {
     let (router, _engine) = emulator();
     let instance = "emu-exponly-instance";
-    available_instance(&router, instance, "mysql").await;
+    // A `postgres` source, whose engine family serves every path depth `ExportOnly` publishes
+    // (the `database.schema.table` form is "valid only for RDS for PostgreSQL and Aurora
+    // PostgreSQL"): this suite's subject is the CHARACTER SET a selector's names are written
+    // out of, which is the same rule whatever the family, so the source is one every row's form
+    // can be served from.
+    available_instance(&router, instance, "postgres").await;
     let snapshot = "emu-exponly-snapshot";
     expect_ok(
         "snapshot the source",
@@ -217,7 +222,10 @@ async fn an_export_only_entry_inside_the_admitted_characters_is_served() {
         ("a database and a table", &["appdb.orders"]),
         ("a database, a schema and a table", &["appdb.public.orders"]),
         ("digits and an underscore", &["app_db2.order_lines_2024"]),
-        ("a dollar symbol, as MySQL admits in a name", &["app$db.order$lines"]),
+        (
+            "a dollar symbol, as both families admit in a name",
+            &["app$db.order$lines"],
+        ),
         ("upper-case Latin letters", &["APPDB.ORDERS"]),
         ("two well-formed entries", &["appdb", "otherdb.public.ledger"]),
     ];

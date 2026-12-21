@@ -7,10 +7,12 @@
 //! violations ALONE — no request and no operation (`Refusal::Invalid` carries neither) — and
 //! each is a fact of one of them:
 //!
-//! 1. WHICH of this service's two validation layers words the clause, which is a fact of the
-//!    OPERATION: ACM's ACME surface quotes the submitted value and its certificate and tag
-//!    operations state the position alone ([`super::StatedBy`], [`super::acme_refusals`],
-//!    which files that membership).
+//! 1. WHICH of this service's validation layers words the clause, which is a fact of the
+//!    OPERATION: ACM's ACME surface quotes the submitted value, its Certificate inventory
+//!    surface states the position alone in its own shorter phrase, and its certificate and tag
+//!    operations state the position in theirs ([`super::StatedBy`], [`super::acme_refusals`]).
+//!    The inventory surface needs no walk of its own, and is served through
+//!    [`super::inventory_refusals`] instead of this wrapper.
 //! 2. The modelled `@pattern`s the framework's boundary DECLARES and cannot APPLY, which is a
 //!    fact of the REQUEST: the expression has to be evaluated against the values that
 //!    arrived. Which positions of this model carry one, and why the boundary skips them, is
@@ -115,24 +117,26 @@ where
 /// value, and the two certificate operations whose inputs declare an expression the boundary
 /// cannot apply — every member of `RequestCertificate` and `ResendValidationEmail` that
 /// carries a domain name. The second group keeps the certificate surface's wording; what the
-/// wrapper adds for them is the requirement itself.
+/// wrapper adds for them is the requirement itself. (The Certificate inventory surface needs
+/// neither, so it is served without a walk of its own — [`super::inventory_refusals`].)
 pub(super) fn stated_operations<Eng: Send + Sync + 'static>(
     engine: &Arc<Eng>,
 ) -> OperationRoutingTable {
     let mut table = OperationRoutingTable::new();
     super::acme_refusals::add_acme_operations(&mut table, engine);
+    super::inventory_refusals::add_inventory_operations(&mut table, engine);
     table.add_operation(
         "RequestCertificate",
         wrap(
             crate::ops::request_certificate::RequestCertificate::new(Arc::clone(engine)),
-            StatedBy::CertificateSurface,
+            StatedBy::Certificates,
         ),
     );
     table.add_operation(
         "ResendValidationEmail",
         wrap(
             crate::ops::resend_validation_email::ResendValidationEmail::new(Arc::clone(engine)),
-            StatedBy::CertificateSurface,
+            StatedBy::Certificates,
         ),
     );
     table

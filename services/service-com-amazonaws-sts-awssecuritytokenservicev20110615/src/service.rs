@@ -553,6 +553,16 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     /// generated [`ServiceDefinition`], which constructs each operation from it; the
     /// operation's behaviour lives in that operation's own `impl Operation`.
     pub fn new(engine: Arc<Eng>) -> Self {
+        // The store the AUTHORIZATION DETAILS of this service's own refusals are filed in
+        // belongs to IAM Toolbox and lives in this same engine; the handle to it is taken ONCE
+        // here, where the engine is in reach, and held beside the identity service's store for
+        // a refused assume to file its detail through
+        // (`crate::state::authorization_details`). The attach is the identity service's own,
+        // and idempotent, so mounting the two services in either order leaves the same handle
+        // on the same engine.
+        ::service_com_amazonaws_iam_awsidentitymanagementv20100508::state::attach_authorization_details(
+            &*engine,
+        );
         let stated = management_events::audited_table(&engine);
         Self {
             entry: negotiated_json::NegotiatedJsonDefinition::new(

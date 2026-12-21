@@ -18,18 +18,17 @@
 //! 1. the envelope is AWS's `N validation error(s) detected: ` over one clause per failing
 //!    (member, requirement), joined with `; ` ([`envelope`]). The MEMBERS are stated in the
 //!    order the validating walk found them, and the clauses about ONE member in the order
-//!    the backend serving the operation states a member's broken rules ([`stated_order`]):
-//!    its `@length` FLOOR, then the `@pattern` the value had to match, then every other
-//!    requirement — the floor being the one requirement a value can fail by carrying too
-//!    little for the expression to measure, and the expression being the shape of the value
-//!    every remaining requirement is only a bound on, which is why a value past its
-//!    `@length` CEILING that the expression also rejects is stated as outside the expression
-//!    first. The backends of [`LENGTH_BOUNDS_FIRST_FAMILIES`] state BOTH bounds ahead of the
-//!    expression instead, so a value past a ceiling is stated as too long and then as
-//!    outside the expression. Both orders are the tree's shared ones
-//!    (`service_common::validation_message::in_length_floor_first_order` and
-//!    `in_length_bounds_first_order`), and only the ORDER is read off the family: every
-//!    clause is the same sentence either way;
+//!    this endpoint states a member's broken rules ([`stated_order`]): its `@length` BOUNDS,
+//!    the floor then the ceiling, then the `@pattern` the value had to match, then every
+//!    other requirement — a `@length` bound being a measure OF the value that the expression
+//!    is then read over, so a value past its ceiling is stated as too long and then as
+//!    outside the expression, exactly as a value under its floor is stated as too short and
+//!    then as outside it. It is the order this endpoint states a member's WHOLE constraint
+//!    set in wherever one clause carries all of it — rule 4's nested set, whose recorded
+//!    form runs `@length` ceiling, `@length` floor, then `@pattern`
+//!    ([`element_requirements`]). The order is the tree's shared one
+//!    (`service_common::validation_message::in_length_bounds_first_order`), and only the
+//!    ORDER is this rule: every clause is the same sentence wherever it is stated;
 //! 2. a clause names the member's dotted path and the requirement it failed. Whether it
 //!    also quotes the VALUE the member held depends on which of this endpoint's backends
 //!    serves the operation — rule 5;
@@ -291,40 +290,22 @@ pub(super) fn echo_of(input_schema: &Schema) -> Echo {
     }
 }
 
-/// The first URI segment of every resource family whose backend states BOTH of a member's
-/// `@length` bounds ahead of the `@pattern` the same value broke (rule 1).
+/// The violations of one refusal in the order this endpoint states them (rule 1), through
+/// the tree's shared derivation of that order.
 ///
-/// WHY A FAMILY AND NOT A MEMBER OR A CLASS: the order a member's broken rules are stated in
-/// is read off the serving backend the way rule 5's echo policy and rule 6's form are,
-/// because that is what differs. The recorded refusals show ONE situation — a value whose
-/// characters the expression admits and whose LENGTH its quantifier therefore also bounds, so
-/// the same value breaks the ceiling and the expression together — stated two ways: a
-/// `rateLimitId` one character past `GatewayRateLimitId`'s ceiling (`/gateways`) and a
-/// `branchName` one character past `BranchName`'s (`/configuration-bundles`) are both stated
-/// as outside the EXPRESSION first and over the ceiling second, while a `name` one character
-/// past `PaymentManagerName`'s (`/payments`, `CreatePaymentManager`) is stated as over the
-/// CEILING first. No rule over the member, its target shape, where it travelled or the
-/// classes it broke produces both, so what differs is which backend answered — and a member
-/// below its `@length` FLOOR is stated floor-first under either order, which the recorded
-/// refusal of an empty `/identities` name shows.
-const LENGTH_BOUNDS_FIRST_FAMILIES: &[&str] = &["payments"];
-
-/// The violations of one refusal in the order the backend serving the operation whose input
-/// is `input_schema` states them (rule 1), through the tree's shared derivations of the two
-/// orders.
-///
-/// A refusal that reached no operation (`None`) is ordered the way every family but the
-/// listed ones is, which is the conservative choice where the backend is unknown.
-fn stated_order<'v>(
-    violations: &'v [Violation],
-    input_schema: Option<&Schema>,
-) -> Vec<&'v Violation> {
-    match input_schema.and_then(family_of) {
-        Some(family) if LENGTH_BOUNDS_FIRST_FAMILIES.contains(&family) => {
-            service_common::validation_message::in_length_bounds_first_order(violations)
-        }
-        _ => service_common::validation_message::in_length_floor_first_order(violations),
-    }
+/// WHY ONE ORDER AND NOT ONE PER FAMILY: the order is a property of the ENDPOINT, not of the
+/// resource family rule 5's echo policy and rule 6's form are read off. The recorded
+/// refusals state the SAME situation — a value whose length breaks a `@length` ceiling and
+/// whose shape the `@pattern` therefore rejects as well — ceiling first under `/runtimes`
+/// (`GetAgentRuntime`'s `agentRuntimeVersion`), under `/gateways` (`GetGatewayRule`,
+/// `DeleteGatewayRule` and `UpdateGatewayRule`'s `ruleId`), under `/configuration-bundles`
+/// (`GetConfigurationBundle`'s `branchName`) and under `/payments`
+/// (`CreatePaymentManager`'s `name`), and a member below its `@length` FLOOR floor-first,
+/// which the recorded refusal of an empty `/identities` name shows. Both halves of the
+/// window are therefore stated ahead of the expression, which is also how the one clause
+/// that carries a member's whole set states it ([`element_requirements`]).
+fn stated_order(violations: &[Violation]) -> Vec<&Violation> {
+    service_common::validation_message::in_length_bounds_first_order(violations)
 }
 
 /// This service's wording for the violations the framework found, or `None` when there is
@@ -507,8 +488,8 @@ fn stated(
         .collect();
     // Rule 1's ORDER, taken before the clauses are built so the element sets, the clauses
     // and the per-field entries are all stated in it: the members where the walk found them,
-    // and one member's broken rules in the order the serving backend states them.
-    let violations: Vec<Violation> = stated_order(&violations, input_schema)
+    // and one member's broken rules with its `@length` bounds ahead of its `@pattern`.
+    let violations: Vec<Violation> = stated_order(&violations)
         .into_iter()
         .cloned()
         .collect();

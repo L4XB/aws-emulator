@@ -21,7 +21,8 @@
 //! source identity of its own, and WHICH operator the clause is written under.
 
 use super::sts_sessions::{
-    call, denial_sentence_alone, element, emulator, emulator_account, member, seed_role,
+    call, denial_pointing_at_its_detail, denial_sentence_alone, element, emulator,
+    emulator_account, member, seed_role,
 };
 
 /// The source identity the FIRST session of every chain here carries.
@@ -60,15 +61,25 @@ fn policy(statements: &[String]) -> String {
 }
 
 /// The refusal STS words for a caller that may not perform `action` on `resource`: the
-/// sentence, closed by the pointer at the detail of the decision that refused it, whose
-/// per-request id is read back out of `message` ([`denial_sentence_alone`]).
-fn not_authorized(principal: &str, action: &str, resource: &str, message: &str) -> String {
-    denial_sentence_alone(
-        &format!(
-            "User: {principal} is not authorized to perform: {action} on resource: {resource}"
-        ),
-        message,
-    )
+/// sentence, closed by the pointer at the detail of the decision that refused it where that
+/// decision turned on a `Condition` of a grant of this very call (`withheld_by_a_condition`),
+/// and the sentence alone where no grant of it was read at all. The per-request id of such a
+/// pointer is read back out of `message`.
+fn not_authorized(
+    case: &str,
+    principal: &str,
+    action: &str,
+    resource: &str,
+    message: &str,
+    withheld_by_a_condition: bool,
+) -> String {
+    let head =
+        format!("User: {principal} is not authorized to perform: {action} on resource: {resource}");
+    if withheld_by_a_condition {
+        denial_pointing_at_its_detail(case, &head, message)
+    } else {
+        denial_sentence_alone(&head, message)
+    }
 }
 
 /// RULE: see the module docs — the action a chained assume's refusal names is the
@@ -85,8 +96,20 @@ async fn a_source_identity_condition_names_the_set_source_identity_action() {
     enum Expect {
         /// The target admits it, so a session is minted.
         Minted,
-        /// Refused, naming this action.
-        Refused(&'static str),
+        /// Refused, naming this action — and CLOSING with the pointer at the detail of its
+        /// decision where a grant of that call was withheld by the clause under test, as
+        /// against no grant of it being in the document at all.
+        Refused(&'static str, Detail),
+    }
+
+    /// Whether a refused row's message closes with the pointer at the detail of its decision.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Detail {
+        /// A statement of the trust policy grants the refused call and the clause under test
+        /// withheld it.
+        WithheldByTheCondition,
+        /// No statement of the trust policy grants the refused call at all.
+        NoGrantAtAll,
     }
 
     // (case, the TARGET role's trust-policy statements, the source identity the chained
@@ -106,7 +129,7 @@ async fn a_source_identity_condition_names_the_set_source_identity_action() {
                 )),
             )],
             None,
-            Expect::Refused(SET_SOURCE_IDENTITY),
+            Expect::Refused(SET_SOURCE_IDENTITY, Detail::WithheldByTheCondition),
         ),
         (
             // The same shape with the clause written under another operator, over a value
@@ -118,7 +141,7 @@ async fn a_source_identity_condition_names_the_set_source_identity_action() {
                 Some("{\"StringLike\":{\"sts:SourceIdentity\":\"sim2real-a*\"}}"),
             )],
             None,
-            Expect::Refused(SET_SOURCE_IDENTITY),
+            Expect::Refused(SET_SOURCE_IDENTITY, Detail::WithheldByTheCondition),
         ),
         (
             // The clause narrows a SEPARATE statement, the one admitting the set: the
@@ -135,7 +158,7 @@ async fn a_source_identity_condition_names_the_set_source_identity_action() {
                 ),
             ],
             None,
-            Expect::Refused(SET_SOURCE_IDENTITY),
+            Expect::Refused(SET_SOURCE_IDENTITY, Detail::WithheldByTheCondition),
         ),
         (
             // No clause over the value anywhere: the target simply does not grant the set,
@@ -143,7 +166,7 @@ async fn a_source_identity_condition_names_the_set_source_identity_action() {
             "no source-identity condition and no grant of the set",
             vec![statement(&first_role_arn, &[ASSUME], None)],
             None,
-            Expect::Refused(ASSUME),
+            Expect::Refused(ASSUME, Detail::NoGrantAtAll),
         ),
         (
             // The same target, asked to set a value by the REQUEST: that caller asked for
@@ -151,7 +174,7 @@ async fn a_source_identity_condition_names_the_set_source_identity_action() {
             "the chained request names a source identity without the grant",
             vec![statement(&first_role_arn, &[ASSUME], None)],
             Some(CARRIED),
-            Expect::Refused(SET_SOURCE_IDENTITY),
+            Expect::Refused(SET_SOURCE_IDENTITY, Detail::NoGrantAtAll),
         ),
         (
             // The condition holds for the value the chain carries, so the mint is served:
@@ -239,7 +262,7 @@ async fn a_source_identity_condition_names_the_set_source_identity_action() {
                     "case {case:?}: the carried source identity must travel the chain: {body}"
                 );
             }
-            Expect::Refused(action) => {
+            Expect::Refused(action, detail) => {
                 assert_eq!(
                     status, 403,
                     "case {case:?}: expected HTTP 403, got {status}: {body}"
@@ -252,7 +275,14 @@ async fn a_source_identity_condition_names_the_set_source_identity_action() {
                 let message = element(&body, "Message").unwrap_or_default();
                 assert_eq!(
                     message,
-                    not_authorized(&first_session_arn, action, &second_arn, &message),
+                    not_authorized(
+                        case,
+                        &first_session_arn,
+                        action,
+                        &second_arn,
+                        &message,
+                        detail == Detail::WithheldByTheCondition,
+                    ),
                     "case {case:?}: expected the refusal to name {action}, got {message:?}"
                 );
             }

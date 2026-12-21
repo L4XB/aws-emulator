@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! An IAM OIDC provider reports the issuer it was REGISTERED with, and a provider registered
-//! from the address this emulator publishes a user pool's documents on therefore reports an
-//! address this emulator answers OIDC discovery on — driven through the whole assembled
-//! router.
+//! An IAM OIDC provider reports the issuer it was REGISTERED with, and this emulator answers
+//! OIDC discovery under that announced issuer for every spelling of a user pool's locator a
+//! registration can carry — driven through the whole assembled router.
 //!
 //! Two services and one engine, so this is a router suite: the identity provider is a user
 //! pool of the Amazon Cognito user pools service (signing name `cognito-idp`), which serves
@@ -18,14 +17,19 @@
 //! > does not carry and its path are the registered issuer's, whichever host that is and
 //! > whatever address of this emulator served the call. A relying party DEREFERENCES the
 //! > value — it fetches `<Url>/.well-known/openid-configuration` and then the key set that
-//! > document locates — so a provider registered from the address this emulator publishes a
-//! > pool's documents on reports a value those documents are served at here.
+//! > document locates — so for a provider registered on an issuer of a resource this emulator
+//! > HOLDS, those two documents are served by this emulator AT THE VERY AUTHORITY AND PATH the
+//! > read announced, whichever of the issuer's spellings was registered, and the document
+//! > states that announced issuer as its own (RFC 8414 §3.3).
 //!
 //! The rows span what the rule generalises over: whether the registered issuer's host is one
 //! AWS publishes an endpoint at, and which form of a user pool's locator was registered (the
 //! documented regional host, which is the pool's own issuer and what a client configured from
 //! AWS's documentation submits, and the address this emulator serves the same pool's
 //! documents on, which is what a client reading the pool's own published locator submits).
+//! Both of those spellings are DEREFERENCED here, against the authority each one names, so the
+//! announced issuer is one this emulator itself answers for every request that reaches it —
+//! and neither read acquires the address that served it.
 //!
 //! Assembling the router costs stack, so it runs on an explicitly sized thread for the same
 //! reason `boot_serve.rs` does.
@@ -295,13 +299,15 @@ fn an_iam_oidc_provider_publishes_an_issuer_this_emulator_serves() {
                     );
                 }
 
-                // 3. The address this emulator publishes the pool's documents on is one it
-                //    SERVES, so a provider registered from it reports a value a relying party
-                //    dereferences here: the discovery document fetched under it states that
-                //    very base as its own issuer (RFC 8414 §3.3) — which is also the issuer
-                //    the pool's tokens lead a verifier to — and locates a key set that is
-                //    served too.
-                for (case, _issuer, expected) in rows.iter().skip(1).take(1) {
+                // 3. EITHER spelling of the pool's issuer is an address this emulator
+                //    answers at, so a provider registered on one reports a value a relying
+                //    party dereferences here: the discovery document fetched under the
+                //    announced value states that very base as its own issuer (RFC 8414 §3.3)
+                //    — which is also the issuer the pool's tokens lead a verifier to — and
+                //    locates a key set that is served too. The third row's issuer is a
+                //    provider nothing here hosts, so nothing here publishes documents for it,
+                //    which is why only the two pool spellings are dereferenced.
+                for (case, _issuer, expected) in rows.iter().take(2) {
                     let announced = format!("https://{expected}");
                     let discovered =
                         fetch(&router, case, &format!("{announced}{OPENID_CONFIGURATION}")).await;

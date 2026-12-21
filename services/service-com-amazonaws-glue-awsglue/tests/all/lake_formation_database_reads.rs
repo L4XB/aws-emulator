@@ -40,10 +40,10 @@ use crate::wire::{call, error_code, error_message, ACCOUNT_ID, AKID, REGION};
 const IAM_ALLOWED_PRINCIPALS: &str = "IAM_ALLOWED_PRINCIPALS";
 
 /// The database every row reads.
-const DATABASE: &str = "lake";
+pub(crate) const DATABASE: &str = "lake";
 
 /// The table that database holds.
-const TABLE: &str = "usage_events";
+pub(crate) const TABLE: &str = "usage_events";
 
 /// A second database, so a row can show that a decision about one says nothing about
 /// another.
@@ -64,7 +64,7 @@ const READER_ROLE: &str = "reader";
 const ANOTHER_ROLE: &str = "someone-else";
 
 /// That role's ARN, the identity a Lake Formation grant to the reader names.
-fn reader_arn() -> String {
+pub(crate) fn reader_arn() -> String {
     format!("arn:aws:iam::{ACCOUNT_ID}:role/{READER_ROLE}")
 }
 
@@ -77,7 +77,7 @@ fn another_principal() -> String {
 /// An emulator with Glue, Lake Formation, IAM and STS over ONE shared engine, with request
 /// authentication off (these tests send no real signature), driven through the same router
 /// the emulator boots.
-fn emulator_with_lake_formation() -> MultiServiceRouter {
+pub(crate) fn emulator_with_lake_formation() -> MultiServiceRouter {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
     router.set_request_authentication(false);
@@ -134,7 +134,7 @@ async fn lake_formation(
 }
 
 /// One Lake Formation call that must succeed.
-async fn lake_formation_ok(
+pub(crate) async fn lake_formation_ok(
     router: &MultiServiceRouter,
     case: &str,
     operation: &str,
@@ -150,7 +150,7 @@ async fn lake_formation_ok(
 
 /// One Glue call signed with `access_key_id` in the credential scope, so a row speaks as the
 /// session STS minted rather than as the account's own credential.
-async fn glue_as(
+pub(crate) async fn glue_as(
     router: &MultiServiceRouter,
     access_key_id: &str,
     operation: &str,
@@ -182,7 +182,7 @@ async fn glue_as(
 
 /// One awsQuery call to IAM or STS, signed with the account's own credential, asserting it
 /// succeeded and answering the XML body.
-async fn query(
+pub(crate) async fn query(
     router: &MultiServiceRouter,
     signing_name: &str,
     version: &str,
@@ -245,10 +245,10 @@ fn xml_element(body: &str, name: &str) -> Option<String> {
 
 /// The emulator each row runs against: a governed catalog, and the access key id of the
 /// reader's role session.
-struct Governed {
-    router: MultiServiceRouter,
+pub(crate) struct Governed {
+    pub(crate) router: MultiServiceRouter,
     /// The access key id `sts:AssumeRole` minted for the reader's session.
-    session_key: String,
+    pub(crate) session_key: String,
 }
 
 /// A catalog holding [`DATABASE`] with [`TABLE`] in it and an [`OTHER_DATABASE`] holding one
@@ -260,7 +260,7 @@ struct Governed {
 /// table's creator holds on the tables it created is a grant of its own
 /// (Lake Formation reports it), so a suite about what a grant confers has to read as someone
 /// else.
-async fn governed_catalog() -> Governed {
+pub(crate) async fn governed_catalog() -> Governed {
     let router = emulator_with_lake_formation();
     for name in [DATABASE, OTHER_DATABASE] {
         create_governed_database(&router, &format!("the catalog's {name} database"), name).await;
@@ -336,7 +336,7 @@ async fn governed_catalog() -> Governed {
 /// Revoke the grant `database` was created carrying: `ALL` to `IAM_ALLOWED_PRINCIPALS`, the
 /// account's "use only IAM access control" default, which is the first step of locking a
 /// database down.
-async fn revoke_default_grant(router: &MultiServiceRouter, case: &str, database: &str) {
+pub(crate) async fn revoke_default_grant(router: &MultiServiceRouter, case: &str, database: &str) {
     lake_formation_ok(
         router,
         case,
@@ -351,7 +351,7 @@ async fn revoke_default_grant(router: &MultiServiceRouter, case: &str, database:
 }
 
 /// Grant `permissions` on `resource` to `principal`.
-async fn grant(
+pub(crate) async fn grant(
     router: &MultiServiceRouter,
     case: &str,
     principal: &str,
@@ -372,12 +372,12 @@ async fn grant(
 }
 
 /// `Resource` naming [`DATABASE`] itself.
-fn on_database() -> Value {
+pub(crate) fn on_database() -> Value {
     json!({ "Database": { "Name": DATABASE } })
 }
 
 /// `Resource` naming the table inside [`DATABASE`].
-fn on_table() -> Value {
+pub(crate) fn on_table() -> Value {
     json!({ "Table": { "DatabaseName": DATABASE, "Name": TABLE } })
 }
 

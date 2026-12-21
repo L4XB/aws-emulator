@@ -129,6 +129,13 @@ emulator-core-build-support = { workspace = true }
 # (`agent_registry_provisioning`), which reads both resources back through that service's own
 # wire — deliberately NOT by the shared harness, which no other suite needs it in.
 service-com-amazonaws-agentregistrycontrol-agentregistrycontrol = { workspace = true }
+# The Amazon Web Services DevOps Agent control plane, which OWNS the
+# `AWS::DevOpsAgent::AgentSpace`, `AWS::DevOpsAgent::Association` and
+# `AWS::DevOpsAgent::PrivateConnection` a stack really creates there
+# (`state::provisioner::devops_agent_resources`). It is mounted by ONE suite's own router
+# (`devops_agent_provisioning`), which reads all three resources back through that service's own
+# wire — deliberately NOT by the shared harness, which no other suite needs it in.
+service-com-amazonaws-devopsagent-devopsagent = { workspace = true }
 # Declares one module per `tests/all/<name>.rs` from the single `all` test target's root
 # (`tests/all/main.rs`), so a new suite is a new file and nothing lists it.
 automod = { workspace = true }

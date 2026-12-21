@@ -359,9 +359,9 @@ async fn an_accelerator_serves_the_workloads_published_for_its_type() {
             &["graphics", "ml-ai"],
         ),
         (
-            "the graphics family's own size carrying the same device",
+            "the graphics family's own size, whose list names machine learning FIRST",
             "g6.4xlarge",
-            &["ml-ai"],
+            &["ml-ai", "graphics"],
         ),
     ];
 

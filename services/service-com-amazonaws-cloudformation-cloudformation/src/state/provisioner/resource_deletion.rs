@@ -1229,6 +1229,28 @@ impl Provisioner {
                 ))
                 .await
             }
+            // Each DevOps Agent delete addresses the resource by what this resource's physical
+            // id carries: the space's own id, the space and the association beneath it, or the
+            // connection's name ([`devops_agent_resources`]).
+            Self::DevOpsAgentAgentSpace => {
+                Box::pin(delete_devops_agent_space(ctx, region, physical_resource_id)).await
+            }
+            Self::DevOpsAgentAssociation => {
+                Box::pin(delete_devops_agent_association(
+                    ctx,
+                    region,
+                    physical_resource_id,
+                ))
+                .await
+            }
+            Self::DevOpsAgentPrivateConnection => {
+                Box::pin(delete_devops_agent_private_connection(
+                    ctx,
+                    region,
+                    physical_resource_id,
+                ))
+                .await
+            }
             // Each delete addresses the resource by what this resource's physical id carries: the
             // workspace's own id, the workspace and the detector or the namespace beneath it, or —
             // for the policy — the workspace it is attached to ([`aps_resources`]). Boxed, as the

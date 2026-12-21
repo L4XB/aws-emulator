@@ -1,15 +1,13 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DescribePrivateConnection
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DescribePrivateConnection`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! The stored Private Connection this call reports, by the NAME every call on one is
+//! addressed by.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DescribePrivateConnection::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! `@readonly`: it reports the stored connection and writes nothing of its own. The one thing
+//! it materialises is a transition the CLOCK already made due — a creation that has settled is
+//! `ACTIVE` and a deletion that has settled leaves no connection — which was owed at the
+//! instant it was asked even if nobody had called.
 //!
 //! ## Shape of an operation
 //!
@@ -169,18 +167,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DescribePrivateConnection` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DescribePrivateConnectionErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DescribePrivateConnection"))
+        let _ = ctx;
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            DescribePrivateConnectionErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: "the DevOps Agent state store is unavailable".to_string(),
+                },
+            )
+        })?;
+
+        let mut store = state.lock();
+        store.settle_private_connections(::service_common::clock::now(&*self.engine));
+        let connection = store.private_connections.get(&input.name).ok_or_else(|| {
+            DescribePrivateConnectionErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: crate::state::private_connection_not_found_message(&input.name),
+                },
+            )
+        })?;
+        Ok(connection.to_describe_output())
     }
 }

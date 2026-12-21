@@ -32,7 +32,7 @@ use crate::data_sets::{harness, Answer};
 use crate::job_lifecycle::{
     cancel_job, get_job, job_of_type, settle_past_the_execution_span, start_job,
 };
-use crate::jobs::{data_set_with_revision, job_cases};
+use crate::jobs::{align_data_set_origin, data_set_with_revision, job_cases};
 
 /// The whole `Message` AWS answers a cancel of a job that is not waiting with —
 /// stated here independently of the crate's own constants, so a change to them is a
@@ -170,6 +170,7 @@ async fn a_job_operation_the_state_does_not_admit_carries_the_fixed_conflict_mes
     for state in REFUSING_STATES {
         for job in job_cases(&data_set_id, &revision_id) {
             let case = format!("{} in State {state}", job.job_type);
+            align_data_set_origin(&engine, &data_set_id, job.job_type);
             let (id, _) = job_of_type(&router, job.job_type, job.member, job.detail.clone()).await;
             move_job_to(&router, &engine, &case, &id, state).await;
 
@@ -231,11 +232,12 @@ async fn a_job_operation_the_state_does_not_admit_carries_the_fixed_conflict_mes
 /// cancel moves the job to the terminal `CANCELLED` a following read reports.
 #[tokio::test]
 async fn a_waiting_job_admits_both_operations() {
-    let (router, _engine) = harness();
+    let (router, engine) = harness();
     let (data_set_id, revision_id) = data_set_with_revision(&router, "state-admits").await;
 
     for job in job_cases(&data_set_id, &revision_id) {
         let case = job.job_type;
+        align_data_set_origin(&engine, &data_set_id, job.job_type);
         let (id, _) = job_of_type(&router, job.job_type, job.member, job.detail.clone()).await;
         let cancelled = cancel_job(&router, &id).await;
         assert_eq!(

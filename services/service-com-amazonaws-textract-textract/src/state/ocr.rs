@@ -107,6 +107,19 @@
 //! is held to the same per-page ceilings ([`MAX_RASTER_PIXELS`], [`MAX_GLYPHS_PER_PAGE`]). The
 //! work and the memory one request can cause therefore stay a fixed multiple of one page's,
 //! which no request can choose.
+//!
+//! That bounded work is also done SIDE BY SIDE ([`named_together`]): naming a mark reads the
+//! submitted pixels and the template bank and writes neither, so the lines of a page, the
+//! marks of a line, the pieces a run is cut into and the pairs a join weighs are named on a
+//! few threads of a pool this process keeps ([`naming_pool`]) rather than one after another.
+//! What that is for is the
+//! SYNCHRONOUS answer — a page of small text, whose letters' halos run together so that every
+//! run of its ink is looked into for the characters it holds, costs thousands of those
+//! comparisons, and a caller waiting on one request would otherwise wait for all of them in
+//! turn. It costs nothing in fidelity: the answers are taken in the order the page sets them
+//! and each of them is what a reading one mark at a time gives, since no mark's naming depends
+//! on another's and the one thing the readings share — the request's naming budget
+//! ([`Budget`]) — counts the same namings either way.
 
 use std::io::Cursor;
 
@@ -898,7 +911,7 @@ pub fn read_pixels(gray: &GrayImage) -> Result<Recognised, Unreadable> {
     // What this request may spend on NAMING marks, over every reading of the page below:
     // one budget for the whole of it, so the readings cannot multiply the work (see
     // [`MAX_NAMINGS_PER_PAGE`]).
-    let mut budget = Budget::new();
+    let budget = Budget::new();
     // A document can be scanned or photographed turned, and a page's characters are only
     // recognisable at the angle they were drawn at, so the page is read as submitted AND at
     // each of its quarter turns. The reading of the page AS SUBMITTED stands unless a turn
@@ -906,7 +919,7 @@ pub fn read_pixels(gray: &GrayImage) -> Result<Recognised, Unreadable> {
     // page with little ink, or a page of marks that are no characters at all, is never
     // reported sideways on a coincidence — and the strongest of the turns that do stand in
     // its place is the one reported.
-    let upright = read_every_way(&ink, Orientation::upright(&ink), &mut budget)?;
+    let upright = read_every_way(&ink, Orientation::upright(&ink), &budget)?;
     let mut turned: Option<PageRead> = None;
     for turns in 1..4u8 {
         let gain = turn_gain(turns);
@@ -919,7 +932,7 @@ pub fn read_pixels(gray: &GrayImage) -> Result<Recognised, Unreadable> {
             continue;
         }
         let orientation = Orientation::turned(&ink, turns);
-        let read = read_every_way(&ink.turned(turns), orientation, &mut budget)?;
+        let read = read_every_way(&ink.turned(turns), orientation, &budget)?;
         if !read.describes_better(&upright, gain) {
             continue;
         }
@@ -966,7 +979,7 @@ fn turn_gain(turns: u8) -> f32 {
 fn read_every_way(
     ink: &Ink,
     orientation: Orientation,
-    budget: &mut Budget,
+    budget: &Budget,
 ) -> Result<PageRead, Unreadable> {
     let mut best = recognise_page(ink, orientation, budget)?;
     // A page whose ink is already accounted for carries nothing to take out of it.
@@ -994,29 +1007,130 @@ fn read_every_way(
 ///
 /// A count rather than a clock: the same document then reads the same way on a fast machine
 /// and a slow one, which a wall-clock deadline would not give.
+///
+/// The count is held in an ATOMIC, because the marks of one page are named on as many threads
+/// as the host has ([`named_together`]): one budget still serves the whole request, and a page
+/// is admitted or refused on exactly the namings it costs however they were shared out.
 #[derive(Debug)]
 struct Budget {
-    left: usize,
+    left: ::std::sync::atomic::AtomicUsize,
 }
 
 impl Budget {
     fn new() -> Self {
         Self {
-            left: MAX_NAMINGS_PER_PAGE,
+            left: ::std::sync::atomic::AtomicUsize::new(MAX_NAMINGS_PER_PAGE),
         }
     }
 
     /// Charge one naming, or say the page is too large to read.
-    fn spend(&mut self) -> Result<(), Unreadable> {
-        self.left = self.left.checked_sub(1).ok_or_else(|| {
-            Unreadable::TooLarge(format!(
-                "reading the document's marks would take more than \
-                 {MAX_NAMINGS_PER_PAGE} comparisons; this emulator makes at most that many \
-                 for one page"
-            ))
-        })?;
+    fn spend(&self) -> Result<(), Unreadable> {
+        self.spend_all(1)
+    }
+
+    /// Charge `namings` of them at once — what a step that names a line's marks TOGETHER
+    /// charges before it names any of them, so the page costs the same count whether its marks
+    /// were named one after another or side by side.
+    fn spend_all(&self, namings: usize) -> Result<(), Unreadable> {
+        self.left
+            .try_update(
+                ::std::sync::atomic::Ordering::AcqRel,
+                ::std::sync::atomic::Ordering::Acquire,
+                |left| left.checked_sub(namings),
+            )
+            .map_err(|_left| {
+                Unreadable::TooLarge(format!(
+                    "reading the document's marks would take more than \
+                     {MAX_NAMINGS_PER_PAGE} comparisons; this emulator makes at most that many \
+                     for one page"
+                ))
+            })?;
         Ok(())
     }
+}
+
+/// Recognise `items` SIDE BY SIDE, one answer per item in the items' own order.
+///
+/// Naming a mark is a pure comparison against a bank of templates: it reads the submitted
+/// pixels and the bank and writes nothing either of them, so the marks of a page can be named
+/// on as many threads as the host has. What that buys is the SYNCHRONOUS answer — a page of
+/// text costs thousands of those comparisons, and a client waiting on one request should not
+/// wait for them one after another — and it costs nothing in fidelity: the answers are
+/// collected in the order the items stand in and every one of them is the answer a reading
+/// one at a time gives, since no item's reading depends on another's. The one shared thing is
+/// the request's naming budget ([`Budget`]), which counts the same namings either way.
+///
+/// It spends no more of the host than the reading one at a time does, and it is no new place
+/// for a request to grow the work it causes: the namings are the same namings, held to the
+/// same per-request ceiling ([`MAX_NAMINGS_PER_PAGE`]) before any of them is made, and they
+/// are spread over ONE bounded pool ([`naming_pool`]) that the whole process shares, however
+/// many requests are being read at once — never over threads a request can ask for. The pool's
+/// workers are not the async workers either: this runs on the blocking pool (see the module
+/// docs), so a reading in flight still leaves the runtime free to answer a health check, a
+/// timeout or a shutdown.
+///
+/// The first failure in item order is the one reported, which is the failure a reading one at
+/// a time reaches first.
+fn named_together<Item, Answer>(
+    items: &[Item],
+    name: impl Fn(&Item) -> Result<Answer, Unreadable> + Sync + Send,
+) -> Result<Vec<Answer>, Unreadable>
+where
+    Item: Sync,
+    Answer: Send,
+{
+    use ::rayon::iter::{IntoParallelRefIterator, ParallelIterator};
+
+    // A single item costs a thread hand-off more than it costs to name, and most lines of a
+    // page hold one run of ink to begin with.
+    let Some(pool) = naming_pool().filter(|_| items.len() > 1) else {
+        return items.iter().map(name).collect();
+    };
+    pool.install(|| {
+        items
+            .par_iter()
+            .map(name)
+            .collect::<Vec<Result<Answer, Unreadable>>>()
+    })
+    .into_iter()
+    .collect()
+}
+
+/// The most threads this process names marks on, over every reading in flight.
+///
+/// NOT an AWS limit: it is what keeps the recognition from taking the host. The emulator shares
+/// the machine with everything else the developer is running — their own test suite most of
+/// all — so the naming is given a few threads rather than every core: a few is already most of
+/// the answer, since what one reading of a page has to hand out is thousands of namings, while
+/// a pool the width of the host would leave nothing else running during one read.
+const MOST_NAMING_THREADS: usize = 8;
+
+/// The pool the marks of a page are named on: ONE for the whole process, of at most
+/// [`MOST_NAMING_THREADS`] workers, built when the first page is read.
+///
+/// `None` where the pool could not be built, which is this process having no threads to spare:
+/// the naming then happens on the thread that asked for it, one mark after another, which is
+/// slower and answers exactly the same.
+fn naming_pool() -> Option<&'static ::rayon::ThreadPool> {
+    static POOL: ::std::sync::OnceLock<Option<::rayon::ThreadPool>> =
+        ::std::sync::OnceLock::new();
+    POOL.get_or_init(|| {
+        let threads = ::std::thread::available_parallelism()
+            .map_or(1, ::std::num::NonZeroUsize::get)
+            .min(MOST_NAMING_THREADS);
+        ::rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .thread_name(|at| format!("textract-naming-{at}"))
+            .build()
+            .map_err(|error| {
+                ::tracing::warn!(
+                    error = %error,
+                    "the marks of a page will be named one at a time: no pool could be built"
+                );
+            })
+            .ok()
+    })
+    .as_ref()
 }
 
 /// One page read at ONE orientation: its text, what it was recognised with, and where its
@@ -1106,22 +1220,29 @@ impl PageRead {
 fn recognise_page(
     ink: &Ink,
     orientation: Orientation,
-    budget: &mut Budget,
+    budget: &Budget,
 ) -> Result<PageRead, Unreadable> {
     let ruled = ink.rules();
     let struck = ink.without(&ruled);
     let ink = struck.as_ref().unwrap_or(ink);
     let lines = ink.text_lines()?;
 
+    // The lines of a page are read SIDE BY SIDE: what each line is read as depends on that
+    // line's own ink and on nothing any other line yields, so the one request's reading of a
+    // page of many lines costs the lines' work spread over the host's threads rather than
+    // their sum one after another. The answers are still taken in the page's own line order,
+    // so the text, the scores and the measurements are exactly the ones a line-by-line
+    // reading reports.
+    let rendered: Vec<Option<RenderedLine>> = named_together(&lines, |line| {
+        line.render(ink, &ruled, budget)
+    })?;
+
     let mut text = String::new();
     let mut measured: Vec<MeasuredLine> = Vec::new();
     let mut score_total = 0.0f32;
     let mut score_count = 0usize;
     let mut named_ink = 0.0f32;
-    for line in &lines {
-        let Some(rendered) = line.render(ink, &ruled, budget)? else {
-            continue;
-        };
+    for rendered in rendered.into_iter().flatten() {
         text.push_str(&rendered.text);
         text.push('\n');
         score_total += rendered.score_total;
@@ -2556,7 +2677,7 @@ fn settle(
     ink: &Ink,
     band: &InkLine,
     line: glyphs::Line,
-    budget: &mut Budget,
+    budget: &Budget,
 ) -> Result<Vec<Settled>, Unreadable> {
     // How wide one mark of THIS line is: a run several times that holds more than one
     // character, whatever the line's capitals measure.
@@ -2582,11 +2703,7 @@ fn settle(
     let typical = widths(true).or_else(|| widths(false)).unwrap_or(1.0);
     let too_wide = (MAX_MARK_WIDTH * line.cap).max(MAX_MARK_PITCH * typical);
     // Every run named as it stands, which is what the pieces of a cut are weighed against.
-    let whole: Vec<Settled> = band
-        .glyphs
-        .iter()
-        .map(|run| name(ink, *run, line, budget))
-        .collect::<Result<_, _>>()?;
+    let whole: Vec<Settled> = named_together(&band.glyphs, |run| name(ink, *run, line, budget))?;
     // What the marks of THIS line match their characters at: the runs that fall a clear
     // margin short of it are the ones whose ink is not one character of the face the rest
     // of the line is set in.
@@ -2815,7 +2932,7 @@ fn name(
     ink: &Ink,
     glyph: GlyphBox,
     line: glyphs::Line,
-    budget: &mut Budget,
+    budget: &Budget,
 ) -> Result<Settled, Unreadable> {
     budget.spend()?;
     Ok(Settled {
@@ -2832,7 +2949,7 @@ fn name_region(
     ink: &Ink,
     region: &Region,
     line: glyphs::Line,
-    budget: &mut Budget,
+    budget: &Budget,
 ) -> Result<Settled, Unreadable> {
     budget.spend()?;
     Ok(Settled {
@@ -2864,15 +2981,18 @@ fn name_region(
 /// [`Piece::instead`]. Neither of them names a character the ink it was named over is too narrow
 /// to be ([`narrower_than_its_name`]): a piece named as a character a face draws half again as
 /// wide is a part of one character reported as another.
+///
+/// The naming itself, with this request's budget already charged for it: the pieces of a run
+/// are named TOGETHER ([`named_together`]), so the whole set is charged against the budget
+/// before any of it is named ([`Budget::spend_all`]) and one page costs the same count of
+/// namings however they were shared out.
 fn name_piece(
     ink: &Ink,
     glyph: GlyphBox,
     within: &GlyphBox,
     band: &InkLine,
     line: glyphs::Line,
-    budget: &mut Budget,
-) -> Result<Piece, Unreadable> {
-    budget.spend()?;
+) -> Piece {
     let own = glyphs::recognise(ink, &glyph, line)
         .filter(|found| !narrower_than_its_name(&glyph, *found, line));
     let crossing = ink
@@ -2907,7 +3027,7 @@ fn name_piece(
         (Some(own), crossing) => (Some(own), crossing),
         (None, crossing) => (crossing, None),
     };
-    Ok(Piece {
+    Piece {
         settled: Settled {
             named,
             ink: ink.ink_in(&glyph),
@@ -2915,7 +3035,7 @@ fn name_piece(
             piece: None,
         },
         instead,
-    })
+    }
 }
 
 /// One PIECE of a cut run, named over both the ink that may be its own.
@@ -2975,7 +3095,7 @@ fn cut_apart(
     whole: Settled,
     line: glyphs::Line,
     look: LookInside,
-    budget: &mut Budget,
+    budget: &Budget,
     out: &mut Vec<Settled>,
 ) -> Result<(), Unreadable> {
     let run = whole.glyph;
@@ -3014,9 +3134,7 @@ fn cut_apart(
                 .iter()
                 .all(|region| (region.glyph.height() as f32) >= MIN_PIECE_HEIGHT * line.cap));
     if (look.regions || beside) && apart {
-        for region in &found {
-            regions.push(name_region(ink, region, line, budget)?);
-        }
+        regions = named_together(&found, |region| name_region(ink, region, line, budget))?;
         // A run the recogniser names as a letter or a figure is a character of the line's
         // own text, and such a character does not divide into the marks of PUNCTUATION its
         // own strokes are shaped like — whether it divides at a narrowing of its ink or at a
@@ -3082,52 +3200,73 @@ fn cut_apart(
     // A run with no place to be cut inside it leaves `best[0]` where it started, so the cut
     // reading of such a run is worth nothing and the other two settle it.
     if starts.len() >= 3 {
-        for from in (0..last).rev() {
-            for to in from + 1..=last {
-                let width = (starts[to] - starts[from]) as f32;
-                // Too wide to be one character: and, since the pieces only grow from here,
-                // so is every piece after it — unless nothing narrower was found at all, in
-                // which case this one piece carries the rest of the run.
-                if width > widest && to > from + 1 {
-                    break;
-                }
-                let Some(piece) = ink.mark_in(starts[from], starts[to] - 1, band) else {
-                    continue;
-                };
-                // A cut separates two characters of the line's own text, and both of them
-                // stand as tall as such a character: a piece shorter than that is part of
-                // ONE character — the bar of a T, the arm of an L — and cutting there would
-                // read a letter as two marks of punctuation.
-                if (piece.height() as f32) < MIN_PIECE_HEIGHT * line.cap {
-                    continue;
-                }
-                let found = name_piece(ink, piece, &run, band, line, budget)?;
-                // A cut separates two characters of this line, and a character of this line
-                // is named as well as the line's own marks are, and is a character a word is
-                // set with where the cut is taken on the naming alone: a piece that is
-                // neither is no character of a word, so the cut that would leave it is not
-                // taken (see [`LookInside::floor`] and [`LookInside::punctuation`]).
-                let a_character = |named: Option<glyphs::Named>| {
-                    named.is_some_and(|found| found.score >= look.floor)
-                        && divides_into_named(named, look.punctuation)
-                };
-                let mut piece = found.settled;
-                if !a_character(piece.named) {
-                    // The ink beyond a piece's own columns is the stroke the cut severed from
-                    // it as readily as it is the character BESIDE it ([`Piece::instead`]), and
-                    // no agreement measured over one piece says which. Where one of the two
-                    // readings is a character of THIS LINE and the other is not, that is the
-                    // piece's character: the line's own marks are the evidence. Without it the
-                    // bars an `E` leaves standing in the columns of the letter after it name
-                    // that letter after the two of them together, the piece falls short of what
-                    // the line's marks match at, and the division that would have separated
-                    // them is never taken — so the two letters are reported as the one
-                    // character their joined ink is shaped like.
-                    match found.instead.filter(|instead| a_character(Some(*instead))) {
-                        Some(instead) => piece.named = Some(instead),
-                        None => continue,
+        // WHICH pieces of the run the segmentation weighs, settled before any of them is
+        // named: a piece is considered for where it stands and how wide it is — facts about
+        // the run's own ink and about how wide a character of this line can be — so the whole
+        // set is known in advance and its pieces are named SIDE BY SIDE ([`named_together`]).
+        // The sequence is then chosen over those names in the same order a reading one piece
+        // at a time takes them in, so the division it settles on is the same one.
+        let considered: Vec<(usize, usize, GlyphBox)> = (0..last)
+            .rev()
+            .flat_map(|from| {
+                let mut pieces: Vec<(usize, usize, GlyphBox)> = Vec::new();
+                for to in from + 1..=last {
+                    let width = (starts[to] - starts[from]) as f32;
+                    // Too wide to be one character: and, since the pieces only grow from
+                    // here, so is every piece after it — unless nothing narrower was found at
+                    // all, in which case this one piece carries the rest of the run.
+                    if width > widest && to > from + 1 {
+                        break;
                     }
+                    let Some(piece) = ink.mark_in(starts[from], starts[to] - 1, band) else {
+                        continue;
+                    };
+                    // A cut separates two characters of the line's own text, and both of them
+                    // stand as tall as such a character: a piece shorter than that is part of
+                    // ONE character — the bar of a T, the arm of an L — and cutting there
+                    // would read a letter as two marks of punctuation.
+                    if (piece.height() as f32) < MIN_PIECE_HEIGHT * line.cap {
+                        continue;
+                    }
+                    pieces.push((from, to, piece));
                 }
+                pieces
+            })
+            .collect();
+        // One naming per piece, charged for the whole set before the set is named, which is
+        // the count a reading one piece at a time charges.
+        budget.spend_all(considered.len())?;
+        let found_in = named_together(&considered, |(_from, _to, piece)| {
+            Ok(name_piece(ink, *piece, &run, band, line))
+        })?;
+        for ((from, to, _piece), found) in considered.iter().zip(found_in) {
+            let (from, to) = (*from, *to);
+            // A cut separates two characters of this line, and a character of this line
+            // is named as well as the line's own marks are, and is a character a word is
+            // set with where the cut is taken on the naming alone: a piece that is
+            // neither is no character of a word, so the cut that would leave it is not
+            // taken (see [`LookInside::floor`] and [`LookInside::punctuation`]).
+            let a_character = |named: Option<glyphs::Named>| {
+                named.is_some_and(|found| found.score >= look.floor)
+                    && divides_into_named(named, look.punctuation)
+            };
+            let mut piece = found.settled;
+            if !a_character(piece.named) {
+                // The ink beyond a piece's own columns is the stroke the cut severed from
+                // it as readily as it is the character BESIDE it ([`Piece::instead`]), and
+                // no agreement measured over one piece says which. Where one of the two
+                // readings is a character of THIS LINE and the other is not, that is the
+                // piece's character: the line's own marks are the evidence. Without it the
+                // bars an `E` leaves standing in the columns of the letter after it name
+                // that letter after the two of them together, the piece falls short of what
+                // the line's marks match at, and the division that would have separated
+                // them is never taken — so the two letters are reported as the one
+                // character their joined ink is shaped like.
+                match found.instead.filter(|instead| a_character(Some(*instead))) {
+                    Some(instead) => piece.named = Some(instead),
+                    None => continue,
+                }
+            }
                 // What the cut at the END of this piece costs: the STROKE it crosses. Two
                 // characters whose ink runs together are bridged by the halo anti-aliasing
                 // leaves around their strokes, which is little ink past the floor that tells
@@ -3177,7 +3316,6 @@ fn cut_apart(
                     then[from] = to;
                     named[from] = Some(piece);
                 }
-            }
         }
     }
     let cuts_value = best[0];
@@ -3273,15 +3411,18 @@ fn join(
     band: &InkLine,
     marks: Vec<Settled>,
     line: glyphs::Line,
-    budget: &mut Budget,
+    budget: &Budget,
 ) -> Result<Vec<Settled>, Unreadable> {
     let mut marks = marks;
     // What each neighbouring pair is worth joined, `pairs[at]` being the pair of `marks[at]`
-    // and the mark after it: `None` where that pair is not one character's ink.
-    let mut pairs: Vec<Option<Joined>> = Vec::with_capacity(marks.len());
-    for at in 0..marks.len().saturating_sub(1) {
-        pairs.push(joined(ink, band, &marks[at], &marks[at + 1], line, budget)?);
-    }
+    // and the mark after it: `None` where that pair is not one character's ink. The line's
+    // pairs do not depend on one another, so they are named side by side
+    // ([`named_together`]); the joins themselves are then taken one at a time, since each one
+    // changes the pairs around it.
+    let at_first: Vec<usize> = (0..marks.len().saturating_sub(1)).collect();
+    let mut pairs: Vec<Option<Joined>> = named_together(&at_first, |at| {
+        joined(ink, band, &marks[*at], &marks[*at + 1], line, budget)
+    })?;
     while let Some(at) = best_join(&pairs) {
         // The pair stands as one mark, and the pairs either side of it are pairs of that
         // mark now, so they are weighed again.
@@ -3332,7 +3473,7 @@ fn joined(
     before: &Settled,
     after: &Settled,
     line: glyphs::Line,
-    budget: &mut Budget,
+    budget: &Budget,
 ) -> Result<Option<Joined>, Unreadable> {
     // Only PIECES are joined: two marks each as wide as a character of this line are two
     // characters, and two marks a letter's own side bearing apart are two marks. Which of
@@ -4126,7 +4267,7 @@ impl InkLine {
         &self,
         ink: &Ink,
         ruled: &[Rule],
-        budget: &mut Budget,
+        budget: &Budget,
     ) -> Result<Option<RenderedLine>, Unreadable> {
         // The rules that cross THIS line, in column order: taken once for the line rather
         // than once per mark of it.
@@ -4696,230 +4837,4 @@ mod dropped_strokes;
 mod crossbarred_stems;
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// One reading of a page, credited with `named_ink` of the `page_ink` the page carries
-    /// and agreeing with the characters it named at `agreement`.
-    fn reading(named_ink: f32, page_ink: f32, agreement: f32) -> PageRead {
-        PageRead {
-            text: String::new(),
-            score_total: agreement,
-            score_count: 1,
-            named_ink,
-            page_ink,
-            lines: Vec::new(),
-            rotation: 0.0,
-        }
-    }
-
-    /// A reading is credited with at most the share of a page's ink that naming every mark of
-    /// it perfectly accounts for, and a turn goes unread exactly where no reading of it could
-    /// have stood in place of the reading taken as submitted.
-    ///
-    /// Both directions, because the saving rests on the equivalence: where the reading as
-    /// submitted stands high enough that the turn is skipped, even the strongest reading
-    /// there can be does NOT describe the page better, and where it does not stand that high
-    /// the turn is read — and a reading that really is better does stand in its place.
-    ///
-    /// The rows span what the rule turns on: how much of the page's ink the reading taken as
-    /// submitted accounted for, and which turn is weighed against it.
-    #[test]
-    fn a_turn_goes_unread_exactly_where_no_reading_of_it_could_stand_in_its_place() {
-        // The ink the page carries, and a reading credited with far more of it than any
-        // reading can be: the same ink is the page's once however many marks were read from
-        // it, so the share reported is the ceiling rather than what the sum came to. It is
-        // therefore the strongest reading of this page there can be.
-        let page_ink = 400.0f32;
-        let strongest = reading(3.0 * page_ink, page_ink, 1.0);
-        assert!(
-            (strongest.strength() - MOST_PAGE_INK_A_READING_NAMES).abs() < f32::EPSILON,
-            "case a reading credited three times over: the share reported is the most a \
-             reading can account for ({MOST_PAGE_INK_A_READING_NAMES}), got {}",
-            strongest.strength()
-        );
-        for (case, share) in [
-            ("read as well as a reading can be", 1.0f32),
-            ("read a hair under that", 0.98),
-            ("read poorly", 0.2),
-        ] {
-            let upright = reading(share * MOST_PAGE_INK_A_READING_NAMES * page_ink, page_ink, 1.0);
-            for turns in 1..4u8 {
-                let gain = turn_gain(turns);
-                let unread =
-                    upright.strength() * (1.0 + gain) >= MOST_PAGE_INK_A_READING_NAMES;
-                assert_eq!(
-                    !unread,
-                    strongest.describes_better(&upright, gain),
-                    "case {case:?}, turn {turns}: a turn goes unread exactly where no \
-                     reading of it could stand in place of the upright reading, which \
-                     stands at {} of the {MOST_PAGE_INK_A_READING_NAMES} a reading can \
-                     account for",
-                    upright.strength()
-                );
-            }
-        }
-    }
-
-    /// The naming one request may do is bounded whatever the page: the budget admits exactly
-    /// [`MAX_NAMINGS_PER_PAGE`] namings, wherever in the reading they happen, and then says
-    /// the page is too large rather than letting the readings, the runs and the pieces of a
-    /// run multiply the work between them.
-    #[test]
-    fn the_naming_one_request_may_do_is_bounded() {
-        let mut budget = Budget::new();
-        for spent in 0..MAX_NAMINGS_PER_PAGE {
-            assert!(
-                budget.spend().is_ok(),
-                "case naming {spent}: a request may name {MAX_NAMINGS_PER_PAGE} marks"
-            );
-        }
-        let refused = budget.spend().expect_err("the budget must run out");
-        let Unreadable::TooLarge(message) = &refused else {
-            panic!("case the budget is spent: the page must be refused as too large, got {refused:?}");
-        };
-        assert!(
-            message.contains(&MAX_NAMINGS_PER_PAGE.to_string()),
-            "case the budget is spent: the refusal must name the ceiling it is, got {message:?}"
-        );
-        assert!(
-            budget.spend().is_err(),
-            "case past the budget: it stays spent"
-        );
-    }
-
-    /// The side of one glyph cell of the 8x8 font these tests draw with.
-    const CELL: usize = glyphs::FONT_CELL;
-
-    /// The columns of the font's cell that `ch` puts ink in.
-    fn glyph_extent(ch: char) -> (usize, usize) {
-        let rows = font8x8::legacy::BASIC_LEGACY[ch as usize];
-        let mut first = CELL;
-        let mut last = 0usize;
-        for bits in &rows {
-            for bit in 0..CELL {
-                if bits & (1 << bit) != 0 {
-                    first = first.min(bit);
-                    last = last.max(bit);
-                }
-            }
-        }
-        (first, last)
-    }
-
-    /// The marks of a line drawn PROPORTIONALLY: each letter takes the width of its own
-    /// ink, and the space between two words is narrower than a letter.
-    fn proportional(line: &str, scale: usize, letter_gap: usize, word_gap: usize) -> Vec<GlyphBox> {
-        let mut out = Vec::new();
-        let mut x = 0usize;
-        for (index, word) in line.split(' ').enumerate() {
-            if index > 0 {
-                x += word_gap;
-            }
-            for (letter, ch) in word.chars().enumerate() {
-                if letter > 0 {
-                    x += letter_gap;
-                }
-                let (first, last) = glyph_extent(ch);
-                let width = (last + 1 - first) * scale;
-                out.push(GlyphBox {
-                    x0: x,
-                    x1: x + width - 1,
-                    y0: 0,
-                    y1: CELL * scale,
-                });
-                x += width;
-            }
-        }
-        out
-    }
-
-    /// The marks of a line drawn MONOSPACED: every character in a cell of one width, where
-    /// the gaps a letter's own ink leaves inside its cell are as wide as a space's.
-    fn monospaced(line: &str, scale: usize) -> Vec<GlyphBox> {
-        line.chars()
-            .enumerate()
-            .filter(|(_, ch)| *ch != ' ')
-            .map(|(column, ch)| {
-                let (first, last) = glyph_extent(ch);
-                GlyphBox {
-                    x0: (column * CELL + first) * scale,
-                    x1: (column * CELL + last) * scale + scale - 1,
-                    y0: 0,
-                    y1: CELL * scale,
-                }
-            })
-            .collect()
-    }
-
-    /// How the separators read one line's marks: one entry per pair of neighbours.
-    fn separations(glyphs: &[GlyphBox]) -> Vec<Separation> {
-        let median_width = median(glyphs.iter().map(GlyphBox::width)).unwrap_or(1.0);
-        let gaps: Vec<usize> = glyphs
-            .windows(2)
-            .map(|pair| pair[1].x0.saturating_sub(pair[0].x1 + 1))
-            .collect();
-        let steps: Vec<usize> = glyphs
-            .windows(2)
-            .map(|pair| pair[1].x0.saturating_sub(pair[0].x0))
-            .collect();
-        let separators = Separators::of(glyphs, &gaps, &steps, median_width);
-        glyphs
-            .windows(2)
-            .map(|pair| separators.between(&pair[0], &pair[1]))
-            .collect()
-    }
-
-    /// What `line`'s own spaces separate its marks into.
-    fn drawn(line: &str) -> Vec<Separation> {
-        let mut out = Vec::new();
-        for (index, word) in line.split(' ').enumerate() {
-            if index > 0 {
-                out.push(Separation::Word);
-            }
-            out.extend((1..word.chars().count()).map(|_| Separation::None));
-        }
-        out
-    }
-
-    /// The marks of a line are separated into the words the line was drawn from, whether it
-    /// sets its letters in cells of one width or advances each letter by its own width, and
-    /// at every size it is drawn at.
-    #[test]
-    fn a_lines_marks_are_separated_into_the_words_it_was_drawn_from() {
-        let labelled = "Account Number: 48213";
-        let capitals = "SIMPARITY LEDGER";
-        let cases: Vec<(&str, &str, Vec<GlyphBox>)> = vec![
-            (
-                "proportional, drawn small",
-                labelled,
-                proportional(labelled, 1, 1, 4),
-            ),
-            ("proportional", labelled, proportional(labelled, 2, 1, 7)),
-            (
-                "proportional, drawn large with wide letter spacing",
-                labelled,
-                proportional(labelled, 4, 4, 22),
-            ),
-            (
-                "proportional capitals, whose widths hardly differ",
-                capitals,
-                proportional(capitals, 2, 1, 7),
-            ),
-            (
-                "monospaced, drawn small",
-                labelled,
-                monospaced(labelled, 1),
-            ),
-            ("monospaced", labelled, monospaced(labelled, 3)),
-            ("monospaced capitals", capitals, monospaced(capitals, 2)),
-        ];
-        for (case, line, glyphs) in cases {
-            assert_eq!(
-                separations(&glyphs),
-                drawn(line),
-                "case {case:?}: the marks of {line:?} must be separated into its own words"
-            );
-        }
-    }
-}
+mod tests;

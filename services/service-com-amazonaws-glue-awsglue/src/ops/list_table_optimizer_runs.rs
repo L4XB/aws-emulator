@@ -258,12 +258,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // reported to a principal that may describe the table and to no other — which is also
         // why a principal holding no grant is told it was denied rather than whether an
         // optimizer of that type is registered. Asked with no store guard held.
-        let permissions = crate::state::lake_formation::catalog_permissions(
+        // Boxed: the decision's own state machine is large, and holding it inside this
+        // handler's would put another copy of it in every binary that links this crate.
+        let permissions = Box::pin(crate::state::lake_formation::catalog_permissions(
             &*self.engine,
             ctx,
             &region,
             &catalog_id,
-        )
+        ))
         .await;
         if permissions
             .as_ref()

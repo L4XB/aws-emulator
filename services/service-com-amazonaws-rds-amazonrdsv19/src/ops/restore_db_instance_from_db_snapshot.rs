@@ -471,6 +471,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
+        // The tag list a RESTORE carries is a caller's own, so it is held to everything a
+        // stored tag list has to satisfy AND to the reserved-prefix rule `Tag$Key` and
+        // `Tag$Value` publish ([`crate::state::check_restored_tags`]) — before anything is
+        // resolved or stored, so a request naming a reserved key restores nothing.
+        crate::state::check_restored_tags(input.tags.as_deref().unwrap_or_default())
+            .map_err(RestoreDBInstanceFromDBSnapshotError::invalid_parameter_value)?;
+
         // `TagSpecifications` tags "resources associated with the DB instance". This service
         // holds none of those as state of a DB instance — no read of it answers for them — so
         // claiming otherwise would report a configuration nothing stands behind, exactly as

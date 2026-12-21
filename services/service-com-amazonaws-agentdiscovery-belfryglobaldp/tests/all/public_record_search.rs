@@ -716,75 +716,136 @@ async fn a_malformed_filter_is_refused_as_an_invalid_argument() {
     let too_many_conditions: Vec<Value> = (0..11)
         .map(|_| json!({ "recordType": { "$eq": "AGENT" } }))
         .collect();
-    let cases: Vec<(&str, Value)> = vec![
-        ("an empty filter", json!({})),
-        ("a filter that is not an object", json!("recordType")),
-        ("a filter that is a list", json!([{ "recordType": { "$eq": "AGENT" } }])),
+    // Eleven conditions spread over fields the grammar names, none of them a branch: the
+    // expression-wide condition count is what this one breaks.
+    let too_many_spread = json!({
+        "identifier": { "$eq": "a.example", "$ne": "b.example", "$prefix": "c" },
+        "domain": { "$eq": "a.example", "$ne": "b.example" },
+        "recordType": { "$eq": "AGENT", "$ne": "TOOL" },
+        "descriptorType": { "$eq": "mcpServer", "$ne": "agentSkills" },
+        "provenance": { "$eq": "publishedFrom", "$ne": "discoveredFrom" },
+    });
+    // The fields and the operators a refusal lists, as the `filters` member documents
+    // them: "Fields are `identifier`, `domain`, `recordType`, `descriptorType`,
+    // `provenance` and `recordVersion`" and "`$eq`, `$ne` and `$in` on a field".
+    let fields = "identifier, domain, recordType, descriptorType, provenance, recordVersion";
+    let operators = "$eq, $ne, $in";
+    // Each case with the WHOLE sentence its refusal carries: the message is part of the
+    // contract for the error class, so a re-wording of any of these rules is a change a
+    // client sees.
+    let cases: Vec<(&str, Value, String)> = vec![
+        (
+            "an empty filter",
+            json!({}),
+            "a filter names between 1 and 10 conditions; this one names none.".to_string(),
+        ),
+        (
+            "a filter that is not an object",
+            json!("recordType"),
+            "a filter must be an object naming conditions.".to_string(),
+        ),
+        (
+            "a filter that is a list",
+            json!([{ "recordType": { "$eq": "AGENT" } }]),
+            "a filter must be an object naming conditions.".to_string(),
+        ),
         (
             "a field the grammar does not name",
             json!({ "displayName": { "$eq": "Payments Agent" } }),
+            format!("'displayName' is not a filterable field; name one of {fields}."),
         ),
         (
             "an operator the grammar does not name",
             json!({ "recordType": { "$like": "AGENT" } }),
+            format!("'$like' is not a supported operator; use one of {operators}."),
         ),
         (
             "$prefix on a field other than identifier",
             json!({ "domain": { "$prefix": "acme" } }),
+            format!("$prefix applies only to 'identifier'; 'domain' takes one of {operators}."),
         ),
         (
             "a condition that is not an operator object",
             json!({ "recordType": "AGENT" }),
+            format!("'recordType' takes an object naming one of {operators}."),
         ),
-        ("a condition naming no operator", json!({ "recordType": {} })),
+        (
+            "a condition naming no operator",
+            json!({ "recordType": {} }),
+            format!("'recordType' takes an object naming one of {operators}, got one naming 0."),
+        ),
         (
             "a value that is not a string",
             json!({ "recordType": { "$eq": 7 } }),
+            "$eq takes a string value.".to_string(),
         ),
         (
             "an empty value",
             json!({ "recordType": { "$eq": "" } }),
+            "$eq takes a value of 1 to 512 characters, got 0.".to_string(),
         ),
         (
             "a value past the documented length",
             json!({ "recordType": { "$eq": too_long } }),
+            "$eq takes a value of 1 to 512 characters, got 513.".to_string(),
         ),
         (
             "$in that is not a list",
             json!({ "recordType": { "$in": "AGENT" } }),
+            "$in on 'recordType' takes an array of 1-25 values.".to_string(),
         ),
-        ("an empty $in", json!({ "recordType": { "$in": [] } })),
+        (
+            "an empty $in",
+            json!({ "recordType": { "$in": [] } }),
+            "$in on 'recordType' takes an array of 1-25 values.".to_string(),
+        ),
         (
             "$in past the documented count",
             json!({ "recordType": { "$in": too_many } }),
+            "$in on 'recordType' takes an array of 1-25 values.".to_string(),
         ),
         (
             "$in carrying a value that is not a string",
             json!({ "recordType": { "$in": ["AGENT", 7] } }),
+            "$in takes a string value.".to_string(),
         ),
         (
             "$and nested inside $or",
             json!({ "$or": [{ "$and": [{ "recordType": { "$eq": "AGENT" } }] }] }),
+            "$and cannot be nested inside $and or $or.".to_string(),
         ),
         (
             "a branch naming more than one condition",
             json!({ "$or": [{ "recordType": { "$eq": "AGENT" }, "domain": { "$eq": "a.example" } }] }),
+            "$and and $or take single-condition objects, got one naming 2 fields.".to_string(),
         ),
         (
             "a branch that is not an object",
             json!({ "$or": ["recordType"] }),
+            "a filter must be an object naming conditions.".to_string(),
         ),
-        ("$or over no branch", json!({ "$or": [] })),
+        (
+            "$or over no branch",
+            json!({ "$or": [] }),
+            "$or takes an array of 1-10 objects.".to_string(),
+        ),
         (
             "$and that is not a list",
             json!({ "$and": { "recordType": { "$eq": "AGENT" } } }),
+            "$and takes an array of 1-10 objects.".to_string(),
+        ),
+        (
+            "more branches than the documented maximum",
+            json!({ "$and": too_many_conditions }),
+            "$and takes an array of 1-10 objects.".to_string(),
         ),
         (
             "more conditions than the documented maximum",
-            json!({ "$and": too_many_conditions }),
+            too_many_spread,
+            "a filter names at most 10 conditions.".to_string(),
         ),
     ];
-    for (case, filters) in cases {
+    for (case, filters, expected) in cases {
         let (status, response) = search(&router, &json!({ "filters": filters })).await;
         assert_eq!(
             status, 400,
@@ -801,11 +862,12 @@ async fn a_malformed_filter_is_refused_as_an_invalid_argument() {
             Some(ERROR_CODE_INVALID_ARGUMENT),
             "case {case:?}: expected the errorCode {ERROR_CODE_INVALID_ARGUMENT}, got {response}"
         );
-        assert!(
-            response["message"]
-                .as_str()
-                .is_some_and(|message| message.contains("filters")),
-            "case {case:?}: the refusal must name the member it refused, got {response}"
+        // The refusal carries the rule the expression broke as its own sentence: this
+        // surface does not prefix the member the expression arrived in.
+        assert_eq!(
+            response["message"].as_str(),
+            Some(expected.as_str()),
+            "case {case:?}: expected the message {expected:?}, got {response}"
         );
     }
 

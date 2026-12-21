@@ -235,7 +235,7 @@ struct StoreRow {
 const STORE_ROWS: [StoreRow; 12] = [
     StoreRow {
         instance_type: "g7.8xlarge",
-        devices: (1, 1_900),
+        devices: (1, 930),
         disk_type: "ssd",
         nvme_and_encryption: ("required", "required"),
     },

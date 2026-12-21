@@ -261,7 +261,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // refused, so an emulator with no IAM to ask refuses nothing. Awaited with no store
         // guard held.
         if let Some(role) = input.role.as_deref() {
-            if crate::state::glue_role_is_unassumable(ctx, &region, role).await {
+            // Boxed: the IAM question's own state machine is large, and holding it inside
+            // this handler's would put another copy of it in every binary that links this
+            // crate.
+            if Box::pin(crate::state::glue_role_is_unassumable(ctx, &region, role)).await {
                 return Err(invalid_input(
                     crate::state::messages::ROLE_NOT_ASSUMABLE.to_string(),
                 ));

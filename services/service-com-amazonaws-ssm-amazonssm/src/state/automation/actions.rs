@@ -91,6 +91,12 @@ const AUTOMATION_SESSION_NAME_PREFIX: &str = "Automation-";
 /// The API call an `aws:executeAwsApi` step makes.
 pub mod aws_api_step;
 
+/// The resources an `aws:createTags` step tags, in the service that owns each of them.
+pub mod create_tags_step;
+
+/// The command an `aws:runCommand` step sends to the managed nodes it names.
+pub mod run_command_step;
+
 /// The property an `aws:assertAwsResourceProperty` step asserts and an
 /// `aws:waitForAwsResourceProperty` step waits for.
 pub mod property_step;
@@ -414,6 +420,12 @@ async fn run_action<Eng: Send + Sync + 'static>(
     match claimed.action.as_str() {
         super::ACTION_EXECUTE_AWS_API => aws_api_step::run(claimed, access.as_ref()).await,
         super::ACTION_EXECUTE_SCRIPT => script_step::run(claimed, access).await,
+        create_tags_step::ACTION_CREATE_TAGS => {
+            create_tags_step::run(claimed, access.as_ref()).await
+        }
+        run_command_step::ACTION_RUN_COMMAND => {
+            run_command_step::run(claimed, access.as_ref()).await
+        }
         super::ACTION_ASSERT_PROPERTY => {
             property_step::run(claimed, access.as_ref(), false).await
         }

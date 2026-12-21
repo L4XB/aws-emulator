@@ -856,13 +856,13 @@ async fn describe_capacity_providers_filters_pages_and_reports_failures() {
 
     // "This value can be between 1 and 10. If this parameter is not used, then
     // DescribeCapacityProviders returns up to 10 results": a page size below the range asks
-    // for no page at all and is refused, while one above it is served the page this read
-    // serves.
+    // for no page at all and is refused, while one inside the range a REQUEST may name
+    // (1..=100) is served the page this read serves.
     refused(
         &router,
         "DescribeCapacityProviders",
         json!({ "maxResults": 0 }),
-        "InvalidParameterException",
+        "ClientException",
         "zero",
     )
     .await;

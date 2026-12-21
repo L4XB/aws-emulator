@@ -231,7 +231,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // is refused, so an emulator with no IAM to ask refuses nothing. Awaited before
         // the store is locked.
         let region = crate::state::request_region(ctx.parts());
-        if crate::state::glue_role_is_unassumable(ctx, &region, &input.role).await {
+        // Boxed: the IAM question's own state machine is large, and holding it inside this
+        // handler's would put another copy of it in every binary that links this crate.
+        if Box::pin(crate::state::glue_role_is_unassumable(ctx, &region, &input.role)).await {
             return Err(CreateCrawlerErrorModeled::InvalidInputException(
                 InvalidInputException {
                     message: Some(crate::state::messages::ROLE_NOT_ASSUMABLE.to_string()),

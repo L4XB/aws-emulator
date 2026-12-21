@@ -650,6 +650,29 @@ pub fn replacement_properties(resource_type: &str) -> &'static [&'static str] {
         crate::state::provisioner::agent_registry_resources::AGENT_REGISTRY_REGISTRY_RECORD => {
             &["RegistryId"]
         }
+        // A DevOps Agent AGENT SPACE keeps the key its content is encrypted with: `kmsKeyArn` is
+        // a member of `CreateAgentSpace` and of no member of `UpdateAgentSpace` — which takes the
+        // space's name, description, locale, preferences and source mode and nothing else
+        // (`smithy_query(query="operation",operation="UpdateAgentSpace")`) — so a declaration
+        // restating it asks for a DIFFERENT space.
+        crate::state::provisioner::devops_agent_resources::DEVOPSAGENT_AGENT_SPACE => {
+            &["KmsKeyArn"]
+        }
+        // A PRIVATE CONNECTION keeps the whole MODE it was created in: `mode` is a member of
+        // `CreatePrivateConnection` and of no call that changes one — that service's only update
+        // of a connection replaces its certificate
+        // (`smithy_query(query="operation",operation="UpdatePrivateConnectionCertificate")`) —
+        // so a declaration restating the configuration asks for a different connection.
+        crate::state::provisioner::devops_agent_resources::DEVOPSAGENT_PRIVATE_CONNECTION => {
+            &["ConnectionConfiguration"]
+        }
+        // An ASSOCIATION keeps the SPACE it is in: every call on one binds the space beside the
+        // association's own id, so a declaration naming another space asks for a different
+        // association. Every other property of the type is a member of `UpdateAssociation`,
+        // which takes the association's configuration, capabilities and notification policy.
+        crate::state::provisioner::devops_agent_resources::DEVOPSAGENT_ASSOCIATION => {
+            &["AgentSpaceId"]
+        }
         // A custom game build keeps what its create made it with: the operating system its
         // binaries run on, the server SDK version they were integrated with and the Amazon S3
         // location the files were read from are members of `CreateBuild` and of no member of

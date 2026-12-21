@@ -3538,6 +3538,74 @@ pub fn data_quality_ruleset_already_exists(name: &str) -> String {
     format!("Another ruleset with the same name already exists: {name}")
 }
 
+/// A data quality evaluation configuration lookup for a name this account holds no
+/// configuration under — the miss of every operation that addresses one by `Name`
+/// (`GetDataQualityEvaluationConfig`, and the update and delete that address a configuration
+/// the same way).
+///
+/// NOT recorded: what is pinned is the behaviour — `EntityNotFoundException`, the class of "a
+/// specified entity does not exist" — and the sentence is the one this service's DATA QUALITY
+/// family gives a record a name resolved to nothing for ([`data_quality_ruleset_not_found`]),
+/// naming the account whose namespace was searched and then the configuration the request
+/// addressed, because "the name must be unique within your account"
+/// (`CreateDataQualityEvaluationConfigRequest$Name`) makes the account part of the address.
+/// The name is read off the request, exactly as sent; the account is the one this emulator
+/// serves.
+pub fn data_quality_evaluation_config_not_found(name: &str) -> String {
+    format!(
+        "Cannot find Data Quality Evaluation Config in account {} with name {name}",
+        ::engine::emulator_account_id()
+    )
+}
+
+/// `CreateDataQualityEvaluationConfig` for a name this account already holds a configuration
+/// under.
+///
+/// NOT recorded: what is pinned is the behaviour — `AlreadyExistsException`, "a resource to be
+/// created or added already exists" — and the sentence is the FIXED one this service gives a
+/// resource kind whose create ran into a taken name ([`CRAWLER_ALREADY_EXISTS`],
+/// [`DATABASE_ALREADY_EXISTS`], [`TABLE_ALREADY_EXISTS`]), naming the kind and nothing the
+/// request sent.
+pub const DATA_QUALITY_EVALUATION_CONFIG_ALREADY_EXISTS: &str =
+    "Data quality evaluation configuration already exists.";
+
+/// `CreateDataQualityEvaluationConfig` for a `ClientToken` a stored configuration was created
+/// with, while this request describes a different configuration.
+///
+/// NOT recorded: what is pinned is the behaviour — `IdempotentParameterMismatchException`,
+/// "the same unique identifier was associated with two different records" — and the sentence
+/// is the one this service words that very condition in
+/// ([`already_submitted_with_different_configuration`], which `CreateJob` and `CreateTrigger`
+/// answer their own identifier mismatch with), over this resource kind.
+pub fn data_quality_evaluation_config_token_reused() -> String {
+    already_submitted_with_different_configuration(DATA_QUALITY_EVALUATION_CONFIG_KIND)
+}
+
+/// The resource kind every sentence about a data quality evaluation configuration names it
+/// by, in one place so the refusals of the family cannot disagree about it.
+pub const DATA_QUALITY_EVALUATION_CONFIG_KIND: &str = "Data quality evaluation configuration";
+
+/// `CreateDataQualityEvaluationConfig` naming BOTH a DQDL ruleset and a built-in one.
+///
+/// NOT recorded: what is pinned is the behaviour — `InvalidInputException` — and the sentence
+/// states the rule the request broke, in the words the member documents it ("specify either
+/// RulesetName or ManagedRulesetName, not both" —
+/// `CreateDataQualityEvaluationConfigRequest$RulesetName`). Whole fixed text: it names the
+/// two members rather than the values the request sent.
+pub const EVALUATION_CONFIG_RULESET_EXCLUSIVE: &str =
+    "Specify either RulesetName or ManagedRulesetName, not both.";
+
+/// A configuration whose `Triggers` carry `SCHEDULE` while the request states no
+/// `ScheduleExpression` for it to run on.
+///
+/// NOT recorded: what is pinned is the behaviour — `InvalidInputException` — and the sentence
+/// names the member that has to carry something, in the words the trigger documents its
+/// requirement in ("evaluates each table on the cron or rate expression in
+/// ScheduleExpression" — `CreateDataQualityEvaluationConfigRequest$Triggers`). Whole fixed
+/// text, disclosing nothing the request sent.
+pub const EVALUATION_CONFIG_SCHEDULE_EXPRESSION_REQUIRED: &str =
+    "ScheduleExpression is required for the SCHEDULE trigger.";
+
 /// A partition create whose `PartitionInput` carries no `Values`. NOT recorded: what
 /// is pinned is the behaviour — `InvalidInputException`, as a per-item error for a
 /// batch create — and the sentence names the member the input has to carry, which is

@@ -265,7 +265,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let tags = input.tags;
         if let Some(submitted) = tags.as_ref() {
             if submitted.len() > crate::state::MAX_STORAGE_LENS_TAGS {
-                return Err(crate::state::too_many_storage_lens_tags(submitted.len()));
+                return Err(crate::state::too_many_storage_lens_tags());
             }
         }
 

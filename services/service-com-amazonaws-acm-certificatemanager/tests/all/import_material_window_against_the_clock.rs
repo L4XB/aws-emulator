@@ -113,7 +113,10 @@ impl Key {
     }
 
     /// A real key pair of this kind, in the form `rcgen` signs certificates with.
-    fn pair(self) -> rcgen::KeyPair {
+    ///
+    /// `pub(crate)` so a sibling suite that mints material of a chosen key FAMILY reads the
+    /// pair from here rather than growing a second copy of the RSA path below.
+    pub(crate) fn pair(self) -> rcgen::KeyPair {
         match self {
             Self::Rsa2048 => {
                 // `rcgen`'s backend generates no RSA key, so the key pair comes from

@@ -74,6 +74,10 @@ smithy-model-embed = { path = "../smithy-model-embed" }
 [dev-dependencies]
 # Declares tests/all/main.rs's suite modules, one per tests/all/<name>.rs.
 automod = { workspace = true }
+# The service that OWNS the authorization details of a refused request: one suite mounts it
+# beside this service to read back, over that service's own wire, the record the pointer in a
+# refusal of this service points at.
+service-com-amazonaws-iamtoolbox-authrequestservice = { workspace = true }
 hex = { workspace = true }
 # The SAML suite signs its own authentication responses, so it needs a real key pair and a
 # real certificate to publish in the provider's metadata: `rcgen` mints both, as it does for

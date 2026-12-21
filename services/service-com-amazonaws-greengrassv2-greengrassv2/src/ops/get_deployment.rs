@@ -206,8 +206,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             deployment_id: Some(entry.deployment_id.clone()),
             deployment_name: entry.deployment_name.clone(),
             deployment_status: Some(entry.deployment_status.clone()),
-            iot_job_id: Some(entry.iot_job_id.clone()),
-            iot_job_arn: Some(entry.iot_job_arn.clone()),
+            // A deployment to a thing GROUP is rolled out by an IoT job, whose identity
+            // this reports; one to a single core device has none, so the two members are
+            // absent exactly as they were absent from the create's own answer.
+            iot_job_id: entry.iot_job_id.clone(),
+            iot_job_arn: entry.iot_job_arn.clone(),
             // Greengrass reports a deployment's component specifications as a map,
             // EMPTY when the deployment specifies none, rather than omitting the
             // member — the same as the `tags` map beside it — so a client

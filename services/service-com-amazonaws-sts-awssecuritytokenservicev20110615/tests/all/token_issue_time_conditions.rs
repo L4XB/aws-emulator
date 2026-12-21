@@ -14,7 +14,11 @@
 //! So an `Allow` of `iam:GetRole` narrowed by `DateLessThan` over the key grants to a session
 //! issued before the cut-off and to every layer scoped from it, and grants nothing to a
 //! session of the same role issued after it — which is what makes the documented idiom for
-//! revoking the credentials issued before a point in time revoke those and only those.
+//! revoking the credentials issued before a point in time revoke those and only those. A `Deny`
+//! narrowed by the same clause is the other half of that idiom and is decided from the same
+//! value: it refuses the session issued before the cut-off and every layer scoped from it, and
+//! refuses nothing a session issued after it asks, so re-authenticating restores the access a
+//! revoke took away.
 //!
 //! The rows differ along what the rule generalises over: which side of the cut-off the
 //! session was issued on, and how many scope-down layers stand between the session and the
@@ -134,6 +138,17 @@ fn conditioned_document(role_arn: &str, cutoff: i64) -> String {
 /// decided by is the role's own document and the issue time the layer answers with.
 const OPEN_SCOPE: &str =
     r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"*","Resource":"*"}]}"#;
+
+/// The role document the REVOKE rows are decided by: the scope-down this suite mints layers
+/// with, an unconditioned grant of `iam:GetRole` on the role itself, and a `Deny` of that same
+/// call narrowed to the sessions issued before `cutoff` — the documented shape of a policy that
+/// revokes the credentials issued before a point in time.
+fn revoking_document(role_arn: &str, cutoff: i64) -> String {
+    format!(
+        r#"{{"Version":"2012-10-17","Statement":[{{"Effect":"Allow","Action":"sts:GetScopedCredentials","Resource":"*"}},{{"Effect":"Allow","Action":"iam:GetRole","Resource":"{role_arn}"}},{{"Effect":"Deny","Action":"iam:GetRole","Resource":"{role_arn}","Condition":{{"DateLessThan":{{"aws:TokenIssueTime":"{}"}}}}}}]}}"#,
+        stated(cutoff)
+    )
+}
 
 /// Mint `layers` scope-down layers from the credential `access_key_id`, answering the access
 /// key id of the last one.
@@ -430,6 +445,130 @@ async fn a_long_term_key_carries_no_issue_time_and_the_absence_decides() {
                 element(&body, "Code").as_deref(),
                 Some("AccessDenied"),
                 "case {case:?}: expected the AccessDenied code, got {body}"
+            );
+        }
+    }
+}
+
+/// RULE: a `Deny` narrowed by `DateLessThan` over the key is decided from the issue instant of
+/// the session the calling credential belongs to — so it refuses the session issued before the
+/// cut-off and every layer scoped down from it, and refuses nothing a session of the same role
+/// issued at or after the cut-off asks: re-authenticating restores the access such a revoke
+/// took away.
+///
+/// The rows differ along what the rule generalises over: which side of the cut-off the session
+/// was issued on, and how many scope-down layers stand between it and the credential the call
+/// is signed with. No row depends on how fast the host runs — the cut-off is read off the clock
+/// BETWEEN the two mints, so which side of it each session was issued on is settled before the
+/// revoking document is written.
+#[tokio::test]
+async fn a_token_issue_time_deny_refuses_the_sessions_issued_before_its_cutoff_and_no_others() {
+    let (router, _engine) = emulator_with_iam();
+    let case = "a role whose document revokes the credentials issued before a cut-off";
+    let role_name = "IssueTimeRevoked";
+
+    let (status, body) = iam_call(
+        &router,
+        "CreateRole",
+        &[
+            ("RoleName", role_name.to_string()),
+            ("AssumeRolePolicyDocument", trust()),
+        ],
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: CreateRole must succeed, got {status}: {body}"
+    );
+    let role_arn = member(case, &body, "Arn");
+
+    // The session the revoke is meant to take away, then the cut-off read off the clock once
+    // the second that mint happened in has passed, then a FRESH session of the same role issued
+    // at or after it.
+    let minted_in = now_secs();
+    let early_key = assumed(&router, case, &role_arn, "revoked").await;
+    let cutoff = after_the_second_of(minted_in.max(now_secs())).await;
+    let fresh_key = assumed(&router, case, &role_arn, "re-authenticated").await;
+
+    let (status, body) = iam_call(
+        &router,
+        "PutRolePolicy",
+        &[
+            ("RoleName", role_name.to_string()),
+            ("PolicyName", "revoke-older-sessions".to_string()),
+            ("PolicyDocument", revoking_document(&role_arn, cutoff)),
+        ],
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: PutRolePolicy must succeed, got {status}: {body}"
+    );
+
+    let rows = [
+        Row {
+            case: "the revoked session itself",
+            early: true,
+            layers: 0,
+            served: false,
+        },
+        Row {
+            case: "two layers scoped down from the revoked session, after the cut-off",
+            early: true,
+            layers: 2,
+            served: false,
+        },
+        Row {
+            case: "a fresh session of the same role, issued at or after the cut-off",
+            early: false,
+            layers: 0,
+            served: true,
+        },
+        Row {
+            case: "a layer scoped down from that fresh session",
+            early: false,
+            layers: 1,
+            served: true,
+        },
+    ];
+
+    for Row {
+        case,
+        early,
+        layers,
+        served,
+    } in rows
+    {
+        let session_key = if early { &early_key } else { &fresh_key };
+        let signing_key = scoped_down(&router, case, session_key, layers).await;
+        let (status, body) = get_role(&router, &signing_key, role_name).await;
+        if served {
+            assert_eq!(
+                status, 200,
+                "case {case:?}: a session issued at or after the cut-off must be served, got \
+                 {status}: {body}"
+            );
+            assert_eq!(
+                element(&body, "Arn").as_deref(),
+                Some(role_arn.as_str()),
+                "case {case:?}: expected the role {role_arn:?} to be reported, got {body}"
+            );
+        } else {
+            assert_eq!(
+                status, 403,
+                "case {case:?}: the revoke must refuse this credential, got {status}: {body}"
+            );
+            assert_eq!(
+                element(&body, "Code").as_deref(),
+                Some("AccessDenied"),
+                "case {case:?}: expected the AccessDenied code, got {body}"
+            );
+            let message = member(case, &body, "Message");
+            assert!(
+                message.contains("is not authorized to perform: iam:GetRole")
+                    && message.contains("with an explicit deny in an identity-based policy"),
+                "case {case:?}: expected the refusal to name the explicit deny that decided it, \
+                 got {message:?}"
             );
         }
     }

@@ -305,8 +305,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let mut failed = Vec::new();
             let mut failure_message = None;
             let mut actions: Vec<crate::state::RemediationAction> = Vec::new();
+            // A resource key identifies ONE resource (`ResourceKey`: "the details that
+            // identify a resource within Config, including the resource type and resource
+            // ID"), so a request that names the same resource more than once asks for ONE
+            // remediation of it: it is started once and reported once, under the first key
+            // that named it.
+            let mut named: ::std::collections::BTreeSet<(String, String)> =
+                ::std::collections::BTreeSet::new();
             for key in input.resource_keys {
                 let identity = (key.resource_type.clone(), key.resource_id.clone());
+                if !named.insert(identity.clone()) {
+                    continue;
+                }
                 // An execution that has not finished yet is the precondition this
                 // operation states for a repeat call, so the resource is reported back
                 // rather than started a second time.

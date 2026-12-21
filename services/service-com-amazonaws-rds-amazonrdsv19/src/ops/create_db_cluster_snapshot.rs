@@ -315,6 +315,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // storage the snapshot holds and the port it was taken on; see
             // `DbClusterSnapshotRecord::from_cluster`.
             !store.cluster_members(cluster).is_empty(),
+            // The VPC the SOURCE CLUSTER sits in: the one its DB subnet group's subnets
+            // belong to, as the owner of subnets named it. Read here, under the guard that
+            // holds the cluster, so the snapshot records the network the cluster really has.
+            store.vpc_of_db_subnet_group(&region, cluster.db_subnet_group_name.as_deref()),
             &snapshot_key,
             storage,
             data_api_storage,

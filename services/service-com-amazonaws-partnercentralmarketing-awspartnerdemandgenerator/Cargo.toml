@@ -29,6 +29,9 @@ tracing = { workspace = true }
 # through. `s3_uri`: the reading of the `s3://` reference an attached recipient list is
 # staged under.
 service-common = { path = "../common" }
+# `zip`: the single downloadable ZIP archive a campaign asset export task packages, which
+# `GetCampaignAssetExportTask` hands out a presigned address for.
+zip = { version = "9", default-features = false, features = ["deflate"] }
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }
@@ -37,6 +40,9 @@ emulator-core-build-support = { workspace = true }
 automod = { workspace = true }
 sha2 = { workspace = true }
 hex = { workspace = true }
+# `tokio`'s timer is enabled for the tests only: they poll a read until an export task's
+# packaging has fallen due.
+tokio = { workspace = true, features = ["time"] }
 # `ciborium`: reads an ANSWERED `rpcv2Cbor` error body back as a CBOR map, so a test can
 # assert the members of a modelled error shape the generated codec writes no reader for.
 ciborium = "0.2"

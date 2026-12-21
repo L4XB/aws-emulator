@@ -95,6 +95,9 @@
 /// What WAF's API SECURITY analysis makes of the traffic a web ACL inspected: the
 /// events and the event actors its own reports answer with.
 pub mod api_security;
+/// Whether IAM lets the caller put a web ACL in front of a protected resource or take one
+/// away: the permission for that is the OWNING service's, on the protected resource itself.
+pub mod association_authorization;
 /// The ROUTE that answers at the account's published CAPTCHA application integration URL:
 /// the address `ApplicationIntegrationURL` tells a client to load the integration from is
 /// served here, so following it loads the integration.

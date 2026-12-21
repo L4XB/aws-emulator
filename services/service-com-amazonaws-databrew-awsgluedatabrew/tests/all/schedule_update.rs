@@ -16,10 +16,17 @@ use serde_json::{json, Value};
 
 use crate::databrew_harness::{job_outputs, label, Emulator, Reply, CALLER_PRINCIPAL};
 
-/// The one sentence DataBrew answers every invalid schedule cron expression with
-/// (`INVALID_CRON_EXPRESSION_MESSAGE` in `src/state.rs`).
-const INVALID_CRON_MESSAGE: &str =
+/// The sentence DataBrew answers input that is not written as a cron expression at all
+/// with (`INVALID_CRON_EXPRESSION_FORMAT_MESSAGE` in `src/state.rs`).
+const INVALID_CRON_FORMAT_MESSAGE: &str =
     "Invalid schedule cron expression. Expected format: Cron(CRON_EXPRESSION)";
+
+/// The sentence DataBrew answers an expression written as a cron expression whose
+/// fields it cannot read with: the fixed text followed by the expression the request
+/// carried, verbatim (`invalid_cron_expression_message` in `src/state.rs`).
+fn invalid_cron_message(expression: &str) -> String {
+    format!("Invalid schedule cron expression: {expression}")
+}
 
 /// The cron expression a schedule is created with, so every case can tell the stored
 /// expression from the one its update wrote.
@@ -243,37 +250,42 @@ async fn an_update_replaces_the_definition_and_stamps_the_audit() {
     }
 }
 
-/// An expression that is not a cron expression of the documented form is refused with
-/// the modelled `ValidationException` (HTTP 400) carrying the service's one invalid-cron
-/// sentence, and the refused update leaves the stored schedule exactly as it was.
+/// An expression an update cannot run on is refused with the modelled
+/// `ValidationException` (HTTP 400), and the refused update leaves the stored schedule
+/// exactly as it was — with the same two refusals the create path uses: input that is
+/// not written as a cron expression is told the expected form, and input written as one
+/// whose fields do not read is refused with the expression echoed back.
 ///
-/// The rows span the ways an expression can fail the form: no `cron(..)` around the
-/// fields, another expression language, free text, the wrong field count, a field
-/// outside its published range, a malformed wildcard, and the guide's limit that `?`
-/// stands in exactly one of day-of-month and day-of-week.
+/// The rows span both classes: no `cron(..)` around the fields, another expression
+/// language, free text and an unclosed wrapper on one side; the wrong field count, a
+/// field outside its published range, a malformed wildcard and the guide's limit that
+/// `?` stands in exactly one of day-of-month and day-of-week on the other.
 #[tokio::test]
 async fn an_update_outside_the_documented_cron_form_is_refused() {
+    // `true` where the expression is written as a `cron(...)` expression, so the
+    // refusal echoes it rather than reporting the expected form.
     let cases = [
-        ("a bare cron body", "0 12 * * ? *"),
-        ("a rate expression", "rate(1 hour)"),
-        ("free text", "every day at noon"),
-        ("a cron( with no closing paren", "cron(0 12 * * ? *"),
-        ("five fields", "cron(0 12 * * ?)"),
-        ("seven fields", "cron(0 12 * * ? * *)"),
-        ("no fields", "cron()"),
-        ("both day fields specified", "cron(0 12 1 * MON *)"),
-        ("neither day field specified", "cron(0 12 ? * ? *)"),
-        ("minutes past 59", "cron(60 12 * * ? *)"),
-        ("hours past 23", "cron(0 24 * * ? *)"),
-        ("a year before 1970", "cron(0 12 * * ? 1969)"),
-        ("a reversed range", "cron(30-5 12 * * ? *)"),
-        ("a zero step", "cron(0/0 12 * * ? *)"),
-        ("an unknown month alias", "cron(0 12 * MOO ? *)"),
-        ("a nth-day past the fifth", "cron(0 12 ? * 6#6 *)"),
+        ("a bare cron body", "0 12 * * ? *", false),
+        ("a rate expression", "rate(1 hour)", false),
+        ("free text", "every day at noon", false),
+        ("a cron( with no closing paren", "cron(0 12 * * ? *", false),
+        ("a closing paren with no cron(", "0 12 * * ? *)", false),
+        ("five fields", "cron(0 12 * * ?)", true),
+        ("seven fields", "cron(0 12 * * ? * *)", true),
+        ("no fields", "cron()", true),
+        ("both day fields specified", "cron(0 12 1 * MON *)", true),
+        ("neither day field specified", "cron(0 12 ? * ? *)", true),
+        ("minutes past 59", "cron(60 12 * * ? *)", true),
+        ("hours past 23", "cron(0 24 * * ? *)", true),
+        ("a year before 1970", "cron(0 12 * * ? 1969)", true),
+        ("a reversed range", "cron(30-5 12 * * ? *)", true),
+        ("a zero step", "cron(0/0 12 * * ? *)", true),
+        ("an unknown month alias", "cron(0 12 * MOO ? *)", true),
+        ("a nth-day past the fifth", "cron(0 12 ? * 6#6 *)", true),
     ];
 
     let emulator = seeded("nightly", &["job-a"]).await;
-    for (case, cron_expression) in cases {
+    for (case, cron_expression, echoes_expression) in cases {
         let refused = update_schedule(
             &emulator,
             "nightly",
@@ -291,10 +303,15 @@ async fn an_update_outside_the_documented_cron_form_is_refused() {
             "case {case:?} ({cron_expression}): expected ValidationException, got {:?}",
             refused.error_type
         );
+        let expected_message = if echoes_expression {
+            invalid_cron_message(cron_expression)
+        } else {
+            INVALID_CRON_FORMAT_MESSAGE.to_string()
+        };
         assert_eq!(
             refused.error_message(),
-            INVALID_CRON_MESSAGE,
-            "case {case:?} ({cron_expression}): expected the service's invalid-cron message, got {:?}",
+            expected_message,
+            "case {case:?} ({cron_expression}): expected {expected_message:?}, got {:?}",
             refused.body
         );
 

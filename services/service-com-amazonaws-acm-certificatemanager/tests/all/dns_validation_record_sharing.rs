@@ -6,20 +6,25 @@
 //!
 //! RULE under test: the challenge ACM mints for a covered name is derived from the name
 //! it PROVES control of — the covered name with a leading wildcard label removed, read
-//! as DNS reads a name, since labels are case-insensitive — so two names of one
-//! certificate that prove control of the same name are handed the IDENTICAL evidence
+//! as DNS reads a name, since labels are case-insensitive — and from NOTHING ELSE, not from
+//! the certificate it hangs off. So any two covered names that prove control of the same
+//! name are handed the IDENTICAL evidence, within one certificate and ACROSS certificates
 //! (for DNS validation the same `ResourceRecord` `Name` and `Value`, so publishing that
-//! single CNAME validates both), while names that prove control of different names share
-//! neither half of it. ACM documents the wildcard half of this for DNS validation
+//! single CNAME validates every one of them), while names that prove control of different
+//! names share neither half of it. ACM documents the wildcard half of this for DNS
+//! validation
 //! (<https://docs.aws.amazon.com/acm/latest/userguide/dns-validation.html>); the Smithy
 //! model states nothing about it
 //! (`smithy_query(query="shape", shape="com.amazonaws.acm#DomainValidation")`).
 //!
-//! The table spans what the rule generalises over: whether the wildcard or the name it
+//! The tables span what the rule generalises over: whether the wildcard or the name it
 //! covers is the certificate's `DomainName`, how deep that name sits, how the two are
 //! spelled (letter case), how many names the certificate covers, whether the covered
 //! name is in the certificate at all, a name the wildcard does NOT cover, two wildcards
-//! over different names, and the validation method the challenge belongs to (DNS, HTTP).
+//! over different names, the validation method the challenge belongs to (DNS, HTTP), and —
+//! across certificates — the same name requested twice, as another certificate's subject
+//! alternative name, as the name a wildcard covers, in another letter case, and the sibling
+//! and deeper names that prove something else.
 //!
 //! Beside the projection, the consequence is driven end to end: the ONE shared CNAME
 //! published in the account's public DNS is what issues a certificate covering both
@@ -306,6 +311,161 @@ async fn covered_names_share_evidence_exactly_when_they_prove_one_name() {
             "case {case}: expected one piece of evidence per name being proven, got {minted:?}"
         );
     }
+}
+
+/// One row of the cross-certificate table: what it exercises, the two `RequestCertificate`
+/// bodies, the covered name each record is read for, and whether the two must be handed the
+/// SAME record.
+struct AcrossCertificates<'a> {
+    case: &'a str,
+    first: Value,
+    first_name: &'a str,
+    second: Value,
+    second_name: &'a str,
+    shared: bool,
+}
+
+/// RULE across certificates: the challenge belongs to the NAME, so two certificates that
+/// prove control of one name are handed the identical record — publishing that single CNAME
+/// validates both, and deleting one of them leaves the other's record exactly as it was —
+/// while certificates proving different names share neither half of it.
+#[tokio::test]
+async fn certificates_proving_one_name_are_handed_one_record() {
+    let rows = [
+        AcrossCertificates {
+            case: "two requests for the same name",
+            first: json!({ "DomainName": "twin.probe-domain.com", "ValidationMethod": "DNS" }),
+            first_name: "twin.probe-domain.com",
+            second: json!({
+                "DomainName": "twin.probe-domain.com",
+                "ValidationMethod": "DNS",
+                "IdempotencyToken": "secondtwin",
+            }),
+            second_name: "twin.probe-domain.com",
+            shared: true,
+        },
+        AcrossCertificates {
+            case: "the name as one certificate's DomainName and the other's SAN",
+            first: json!({ "DomainName": "apex.probe-domain.net", "ValidationMethod": "DNS" }),
+            first_name: "apex.probe-domain.net",
+            second: json!({
+                "DomainName": "front.probe-domain.net",
+                "SubjectAlternativeNames": ["apex.probe-domain.net"],
+                "ValidationMethod": "DNS",
+            }),
+            second_name: "apex.probe-domain.net",
+            shared: true,
+        },
+        AcrossCertificates {
+            case: "a wildcard on one certificate and the name it covers on the other",
+            first: json!({ "DomainName": "*.wild.probe-domain.io", "ValidationMethod": "DNS" }),
+            first_name: "*.wild.probe-domain.io",
+            second: json!({ "DomainName": "wild.probe-domain.io", "ValidationMethod": "DNS" }),
+            second_name: "wild.probe-domain.io",
+            shared: true,
+        },
+        AcrossCertificates {
+            case: "the same name spelled in another letter case",
+            first: json!({ "DomainName": "CaSe.probe-domain.ORG", "ValidationMethod": "DNS" }),
+            first_name: "CaSe.probe-domain.ORG",
+            second: json!({ "DomainName": "case.probe-domain.org", "ValidationMethod": "DNS" }),
+            second_name: "case.probe-domain.org",
+            shared: true,
+        },
+        AcrossCertificates {
+            case: "two certificates for sibling names",
+            first: json!({ "DomainName": "one.probe-domain.com", "ValidationMethod": "DNS" }),
+            first_name: "one.probe-domain.com",
+            second: json!({ "DomainName": "two.probe-domain.com", "ValidationMethod": "DNS" }),
+            second_name: "two.probe-domain.com",
+            shared: false,
+        },
+        AcrossCertificates {
+            case: "a name one label deeper",
+            first: json!({ "DomainName": "deep.probe-domain.net", "ValidationMethod": "DNS" }),
+            first_name: "deep.probe-domain.net",
+            second: json!({ "DomainName": "a.deep.probe-domain.net", "ValidationMethod": "DNS" }),
+            second_name: "a.deep.probe-domain.net",
+            shared: false,
+        },
+    ];
+
+    for row in rows {
+        // A fresh store per row, so one row's certificates cannot explain another's.
+        let (router, engine) = router_with_engine();
+        let first = request_certificate(&router, &row.first).await;
+        let second = request_certificate(&router, &row.second).await;
+        assert_ne!(
+            first, second,
+            "case {}: the row must create two certificates",
+            row.case
+        );
+        // The row is about what the requests minted, so every transition the clock owes is
+        // held out rather than raced.
+        hold_pending_validations(&engine);
+
+        let first_record = record_for(&router, row.case, &first, row.first_name).await;
+        let second_record = record_for(&router, row.case, &second, row.second_name).await;
+        assert_eq!(
+            same_evidence(&first_record, &second_record),
+            row.shared,
+            "case {}: {} and {} prove {} and {}, so their records must {}; got {first_record} \
+             and {second_record}",
+            row.case,
+            row.first_name,
+            row.second_name,
+            proven_name(row.first_name),
+            proven_name(row.second_name),
+            if row.shared {
+                "be identical"
+            } else {
+                "share nothing"
+            }
+        );
+
+        // Deleting one of them leaves the other's record untouched: no part of it was the
+        // deleted certificate's.
+        let (status, deleted) = crate::certificate_lifecycle::call(
+            &router,
+            "DeleteCertificate",
+            &json!({ "CertificateArn": first }),
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {}: deleting one certificate must succeed, got {status} {deleted}",
+            row.case
+        );
+        let survivor = record_for(&router, row.case, &second, row.second_name).await;
+        assert_eq!(
+            survivor, second_record,
+            "case {}: the survivor keeps the record it was handed, got {survivor}",
+            row.case
+        );
+    }
+}
+
+/// The `ResourceRecord` `DescribeCertificate` reports for the covered name `domain` of the
+/// certificate `arn`.
+async fn record_for(
+    router: &smithy_server_runtime::MultiServiceRouter,
+    case: &str,
+    arn: &str,
+    domain: &str,
+) -> Value {
+    let detail = describe(router, arn).await;
+    let validation = detail["DomainValidationOptions"]
+        .as_array()
+        .unwrap_or_else(|| panic!("case {case}: no DomainValidationOptions in {detail}"))
+        .iter()
+        .find(|validation| validation["DomainName"].as_str() == Some(domain))
+        .unwrap_or_else(|| panic!("case {case}: no validation for {domain} in {detail}"));
+    let record = validation["ResourceRecord"].clone();
+    assert!(
+        record.is_object(),
+        "case {case}: expected the CNAME a DNS validation publishes, got {validation}"
+    );
+    record
 }
 
 /// One row of the issuance table: what it exercises, the zone apex, the certificate's

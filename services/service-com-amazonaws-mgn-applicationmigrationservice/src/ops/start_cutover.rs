@@ -212,11 +212,8 @@ fn refused(
     refusal: crate::state::MigrationJobRefusal,
 ) -> StartCutoverError {
     let (outcome, error) = match refusal {
-        crate::state::MigrationJobRefusal::UnknownSourceServer(validation) => (
-            "refused: ValidationException",
-            StartCutoverErrorModeled::ValidationException(validation),
-        ),
-        crate::state::MigrationJobRefusal::LifeCycleStateConflict(conflict) => (
+        crate::state::MigrationJobRefusal::UnresolvedSourceServers(conflict)
+        | crate::state::MigrationJobRefusal::LifeCycleStateConflict(conflict) => (
             "refused: ConflictException",
             StartCutoverErrorModeled::ConflictException(conflict),
         ),

@@ -243,7 +243,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // store is locked.
         if let Some(role) = input.role.as_deref() {
             let region = crate::state::request_region(ctx.parts());
-            if crate::state::glue_role_is_unassumable(ctx, &region, role).await {
+            // Boxed: the IAM question's own state machine is large, and holding it inside
+            // this handler's would put another copy of it in every binary that links this
+            // crate.
+            if Box::pin(crate::state::glue_role_is_unassumable(ctx, &region, role)).await {
                 return Err(UpdateMLTransformErrorModeled::InvalidInputException(
                     InvalidInputException {
                         message: Some(crate::state::messages::ml_transform_role_not_assumable(

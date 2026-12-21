@@ -9,8 +9,9 @@
 //! resources: the configurations in the hardware catalog are described BY the
 //! instance-type specifications (which instance types a configuration runs is those
 //! specifications narrowed to the configuration's form factor and generation), and
-//! what can be ORDERED is one entry per rack family of the same specifications, so a
-//! single file is what keeps the three from drifting apart.
+//! what can be ORDERED is one entry per rack family of the same specifications that
+//! capacity is still ordered in, so a single file is what keeps the three from
+//! drifting apart.
 
 use crate::ops::types::{CatalogItem, DetailedInstanceTypeItem, EC2Capacity, FormFactorConfig};
 
@@ -331,6 +332,20 @@ pub const OUTPOST_GENERATION_1: &str = "GENERATION_1";
 /// The second-generation `OutpostGeneration`. See [`OUTPOST_GENERATION_1`].
 pub const OUTPOST_GENERATION_2: &str = "GENERATION_2";
 
+/// The generation of rack hardware EC2 capacity is still ORDERED in.
+///
+/// An Outpost generation is a generation of hardware AWS builds racks out of, and a
+/// new order is placed for the hardware on offer at the time it is placed: once a
+/// generation supersedes the one before it, capacity is ordered in the newer
+/// generation's hosts, while the hosts of every superseded generation keep running on
+/// the racks already installed. So the instance types that CAN BE ORDERED are the
+/// whole hosts of this generation ([`orderable_instance_type_catalog`]), and the
+/// superseded generations' sizes stay in this service's specifications
+/// ([`instance_type_specifications`]), where every report about hardware an Outpost
+/// already runs is answered from. The current one is the second generation of rack
+/// deployments ([`OUTPOST_GENERATION_2`]).
+const ORDERED_OUTPOST_GENERATION: &str = OUTPOST_GENERATION_2;
+
 /// One catalog entry: the modelled [`DetailedInstanceTypeItem`] plus its position in
 /// the catalog's stable order.
 ///
@@ -479,7 +494,8 @@ pub fn instance_type_specifications() -> Vec<OrderableInstanceTypeRecord> {
 }
 
 /// The orderable-instance-type catalog this service publishes: one entry per RACK
-/// family it offers, naming that family's WHOLE HOST ([`whole_host`]).
+/// family capacity is still ordered in, naming that family's WHOLE HOST
+/// ([`whole_host`]).
 ///
 /// EC2 capacity is ordered for an Outpost in whole hosts — a line item of an order
 /// adds hosts of a family to the hardware, and the capacity a configuration carries
@@ -489,15 +505,21 @@ pub fn instance_type_specifications() -> Vec<OrderableInstanceTypeRecord> {
 /// Those smaller sizes are therefore specifications this service holds
 /// ([`instance_type_specifications`]) rather than entries it publishes as orderable.
 ///
-/// What capacity is ordered BY the instance type is rack capacity, which is the
-/// question this read answers: its own `OutpostGenerationFilter` selects "the
-/// generation of hardware", documented per value as a generation of "rack
-/// deployments" ([`OUTPOST_GENERATION_1`]). An Outposts SERVER is one host of its own
-/// — it is ordered as a whole unit from the hardware catalog
-/// ([`catalog_item_catalog`]), carrying the instance type its hardware comes with —
-/// so a SERVER-only family is hardware this service holds specifications for and
-/// publishes capacity of ([`ec2_capacities`]) without publishing it as a type
-/// capacity can be ordered in.
+/// What capacity is ordered BY the instance type is rack capacity of the generation
+/// still being ordered ([`ORDERED_OUTPOST_GENERATION`]), which is the question this
+/// read answers: it lists "the instance types that can be ordered for an Outpost", so
+/// an entry is published here because capacity can be ordered in it NOW and not
+/// because some Outpost runs it — the hosts of a superseded generation keep running
+/// on the racks already installed, and this service keeps their specifications, but
+/// no new capacity is ordered in them. A caller that narrows the read by
+/// `OutpostGenerationFilter` therefore gets the entries of that generation that are
+/// still ordered, which for a superseded generation is none.
+///
+/// An Outposts SERVER is one host of its own — it is ordered as a whole unit from the
+/// hardware catalog ([`catalog_item_catalog`]), carrying the instance type its
+/// hardware comes with — so a SERVER-only family is hardware this service holds
+/// specifications for and publishes capacity of ([`ec2_capacities`]) without
+/// publishing it as a type capacity can be ordered in.
 pub fn orderable_instance_type_catalog() -> Vec<OrderableInstanceTypeRecord> {
     sequenced(
         ORDERABLE_FAMILIES
@@ -506,7 +528,10 @@ pub fn orderable_instance_type_catalog() -> Vec<OrderableInstanceTypeRecord> {
                 family
                     .form_factors
                     .iter()
-                    .any(|(form_factor, _)| *form_factor == FORM_FACTOR_RACK)
+                    .any(|(form_factor, generation)| {
+                        *form_factor == FORM_FACTOR_RACK
+                            && *generation == ORDERED_OUTPOST_GENERATION
+                    })
             })
             .filter_map(|family| {
                 whole_host(family).map(|(size, vcpus, network_performance)| {
@@ -722,16 +747,19 @@ struct CatalogConfiguration {
 /// in the ascending order a read of the catalog serves them in.
 ///
 /// Written out so the invariant [`CATALOG_ITEMS`] keeps is CHECKED rather than only
-/// described ([`catalog_item_catalog`]): every one of these codes is published, and
-/// every code this service chose for a configuration whose published code is not known
-/// sorts after all of them, so a row renamed or added into their range cannot quietly
-/// take a position the catalog publishes known hardware at.
+/// described ([`catalog_item_catalog`]): every one of these codes is published by the
+/// catalog, under the figures published with it, so a configuration cannot lose a
+/// published identity by being re-measured, re-written or dropped — the code a client
+/// holds keeps resolving to the same hardware. Where in the served order each one
+/// lands follows from the ascending order of the published codes alone, so the list
+/// fixes WHICH codes are published and never a position.
 const KNOWN_PUBLISHED_SKU_CODES: &[&str] = &[
     "OR-FWTFFXJ",
     "OR-G4Q39QN",
     "OR-H2X6KJ3",
     "OR-HSZHMMF",
     "OR-HUZEI16",
+    "OR-O5R8AD6",
 ];
 
 /// The catalog of orderable hardware configurations this service publishes: one row
@@ -772,10 +800,9 @@ const KNOWN_PUBLISHED_SKU_CODES: &[&str] = &[
 /// Where the published code of a configuration is KNOWN, both it and the figures
 /// published under it are that configuration's published facts and are written out as
 /// such — a client holds the code, reads the configuration back by it and finds the
-/// same figures. Those codes are [`KNOWN_PUBLISHED_SKU_CODES`]; because a read serves
-/// the catalog in ascending code order, a code chosen for a configuration whose own
-/// published code is not known is chosen clear of them — it sorts after every one — so
-/// such a row fills only a position no known code claims and can never take one.
+/// same figures. Those codes are [`KNOWN_PUBLISHED_SKU_CODES`]; a configuration whose
+/// own published code is not known is published under a code this service chose, which
+/// is a code no published configuration is known to carry.
 const CATALOG_ITEMS: &[CatalogConfiguration] = &[
     // Rack configurations built on first-generation hardware: the compute-,
     // general-purpose-, memory- and storage-optimized families those racks are
@@ -1200,6 +1227,8 @@ const CATALOG_ITEMS: &[CatalogConfiguration] = &[
         capacities: &[("c8i", 1)],
         sku_code: "OR-L2M7RK4",
     },
+    // The configuration published as OR-O5R8AD6: three whole c8i hosts, the figures
+    // published under that code.
     CatalogConfiguration {
         item_class: CATALOG_ITEM_CLASS_RACK,
         generation: OUTPOST_GENERATION_2,
@@ -1207,14 +1236,14 @@ const CATALOG_ITEMS: &[CatalogConfiguration] = &[
         current_type: CURRENT_TYPE_AC,
         dimensions: DIMENSIONS_OUTPOST_RACK,
         rack_units: RACK_UNITS_RACK,
-        power_kva: 9.4,
-        weight_lbs: 1376,
-        supported_uplink_gbps: &[40, 100],
+        power_kva: 13.16,
+        weight_lbs: 1382,
+        supported_uplink_gbps: &[10, 40, 100],
         supported_storage: &[SUPPORTED_STORAGE_EBS],
         s3_capacity_bytes: 0,
         rack_scaling_type: Some(RACK_SCALING_TYPE_MULTI_RACK),
-        capacities: &[("c8i", 2)],
-        sku_code: "OR-L5T3WQ8",
+        capacities: &[("c8i", 3)],
+        sku_code: "OR-O5R8AD6",
     },
     CatalogConfiguration {
         item_class: CATALOG_ITEM_CLASS_RACK,
@@ -1728,20 +1757,18 @@ pub fn catalog_item_catalog() -> Vec<CatalogItemRecord> {
             .all(|pair| pair[0].item.catalog_item_id != pair[1].item.catalog_item_id),
         "no two catalog configurations are published under one SkuCode"
     );
-    // The configurations whose published code is known are served at the positions
-    // those codes put them at, which holds only while every code this service chose
-    // itself sorts after all of them: a row renamed or added into their range would
-    // take a published position, so the table is checked against the known codes
-    // rather than trusted to stay clear of them.
+    // Every configuration whose published code is known keeps being published under
+    // exactly that code: a row re-measured, re-written or dropped would take a
+    // published identity away from a client holding it, so the table is checked
+    // against the known codes rather than trusted to keep carrying them.
     debug_assert!(
-        records
-            .iter()
-            .take(KNOWN_PUBLISHED_SKU_CODES.len())
-            .map(|record| record.item.catalog_item_id.as_deref())
-            .eq(KNOWN_PUBLISHED_SKU_CODES.iter().map(|code| Some(*code))),
-        "the configurations whose published SkuCode is known are published under those \
-         codes and served ahead of every configuration published under a code this \
-         service chose"
+        KNOWN_PUBLISHED_SKU_CODES.iter().all(|code| {
+            records
+                .iter()
+                .any(|record| record.item.catalog_item_id.as_deref() == Some(*code))
+        }),
+        "every configuration whose published SkuCode is known is published under that \
+         code"
     );
     for (index, record) in records.iter_mut().enumerate() {
         record.sequence = u64::try_from(index).unwrap_or_default() + 1;

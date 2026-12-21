@@ -136,7 +136,7 @@ fn stated_rows(case: &str, format: &str, text: &str) -> usize {
         let mut lines = text.lines();
         let header = lines.next().unwrap_or_default();
         assert!(
-            header.starts_with("awsAccountId,certificateArn,serial,"),
+            header.starts_with("awsAccountId,requestedByServicePrincipal,certificateArn,serial,"),
             "case {case:?}: a CSV report opens with its columns, got {text:?}"
         );
         return lines.filter(|line| !line.is_empty()).count();

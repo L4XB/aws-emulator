@@ -213,19 +213,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         drop(store);
 
         // The status of the deployment on the device, and the instant it last moved, are
-        // the status of the IoT job that applies it — read from the plane that OWNS jobs,
-        // where `CreateDeployment` registered it and a cancel moved it. LOCK ORDER: this
+        // the status of the IoT job that rolls it out — read from the plane that OWNS
+        // jobs, where `CreateDeployment` registered it and a cancel moved it. A deployment
+        // to one core device is delivered through that device's managed named shadow and
+        // has no job, so its own recorded status answers for it instead. LOCK ORDER: this
         // service's store first (released above), the shared jobs store second.
         let jobs = st::iot_job_store(&*self.engine);
         let effective_deployments: Vec<EffectiveDeployment> = page
             .iter()
             .map(|deployment| {
-                let job = jobs.as_ref().and_then(|jobs| {
-                    let store = jobs.lock();
-                    store
-                        .job(&deployment.iot_job_id)
-                        .map(|job| (job.status.clone(), job.last_updated_at))
-                });
+                let job = jobs.as_ref().zip(deployment.iot_job_id.as_deref()).and_then(
+                    |(jobs, iot_job_id)| {
+                        let store = jobs.lock();
+                        store
+                            .job(iot_job_id)
+                            .map(|job| (job.status.clone(), job.last_updated_at))
+                    },
+                );
                 let (job_status, modified_at) = match job {
                     Some((status, updated_at)) => (Some(status), Some(updated_at)),
                     None => (None, None),
@@ -233,8 +237,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 EffectiveDeployment {
                     deployment_id: deployment.deployment_id.clone(),
                     deployment_name: st::effective_deployment_name(deployment),
-                    iot_job_id: Some(deployment.iot_job_id.clone()),
-                    iot_job_arn: Some(deployment.iot_job_arn.clone()),
+                    iot_job_id: deployment.iot_job_id.clone(),
+                    iot_job_arn: deployment.iot_job_arn.clone(),
                     description: None,
                     target_arn: deployment.target_arn.clone(),
                     core_device_execution_status: st::effective_execution_status(

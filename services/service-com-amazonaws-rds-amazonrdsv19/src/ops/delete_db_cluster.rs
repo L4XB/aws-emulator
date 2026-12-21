@@ -516,6 +516,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     // Whether the cluster has any DB instance in it, which decides the
                     // storage the snapshot holds and the port it was taken on.
                     !live_members.is_empty(),
+                    // The VPC the source cluster sits in: its DB subnet group's own, as the
+                    // owner of subnets named it.
+                    store.vpc_of_db_subnet_group(&key.0, source.db_subnet_group_name.as_deref()),
                     &snapshot_identifier,
                     final_snapshot_storage,
                     final_snapshot_data_api_storage,

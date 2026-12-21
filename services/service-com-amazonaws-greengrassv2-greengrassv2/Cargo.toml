@@ -18,6 +18,17 @@ service-common = { path = "../common" }
 service-com-amazonaws-sts-awssecuritytokenservicev20110615 = { workspace = true }
 # The IAM store, for the identity-based policy documents in force on that principal.
 service-com-amazonaws-iam-awsidentitymanagementv20100508 = { workspace = true }
+# The IoT CONTROL plane's store, for the DEVICES a thing group holds and the shared job
+# executions that plane's `DescribeJobExecution` answers from: a deployment to a thing
+# group is rolled out by an IoT job, and targeting a device with a job is creating that
+# device's execution (`src/state/deployment_delivery.rs`). Read for the membership,
+# written only through that service's own queueing.
+service-com-amazonaws-iot-awsiotservice = { workspace = true }
+# The IoT DATA plane's shadow store, for the `AWSManagedGreengrassV2Deployment` named
+# shadow a deployment to ONE core device is published to — the delivery path of a
+# deployment with no IoT job — written through that service's own shadow write, so the
+# document a device reads back is the record `GetThingShadow` serves.
+service-com-amazonaws-iotdataplane-iotmoonrakerservice = { workspace = true }
 engine = { workspace = true }
 smithy-macros = { workspace = true }
 aws-smithy-schema = { workspace = true }

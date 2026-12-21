@@ -57,6 +57,12 @@ pub mod update_acknowledgement;
 // `state/package_version_reporting.rs`, beside the shadow store it writes.
 pub mod package_version_reporting;
 
+// The write the SERVICE performs into a core device's reserved
+// `AWSManagedGreengrassV2Deployment` named shadow when the Greengrass V2 control plane
+// deploys to that one device — the path a deployment with no IoT job is delivered by —
+// lives in `state/managed_deployment_shadow.rs`, beside the shadow store it writes.
+pub mod managed_deployment_shadow;
+
 /// How many `traceId`s this process has minted. Part of what makes the next one
 /// unique: two calls in the same clock tick still differ.
 static TRACE_IDS_MINTED: AtomicU64 = AtomicU64::new(0);

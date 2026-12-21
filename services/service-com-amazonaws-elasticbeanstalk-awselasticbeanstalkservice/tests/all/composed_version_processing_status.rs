@@ -12,10 +12,10 @@
 //! `ConfigurationValidationException`, with the label the REQUEST carried and the
 //! status the STORED version is in quoted back
 //! (`eb::state::unprocessed_version_refusal`). Only a successfully pre-processed
-//! version is accepted at all — and what the accepted call then composes is
-//! nothing (`crate::composed_environments`): the composition is withdrawn, so the
-//! difference the status makes is between a `400` refusal and a served `200` that
-//! writes no environment.
+//! version is accepted at all — and what the accepted call then composes is the
+//! environment its manifest names (`crate::composed_environments`), so the
+//! difference the status makes is between a `400` refusal that writes nothing and
+//! a served `200` that creates that environment.
 //!
 //! The table spans the statuses an application version can be in, taken from the
 //! service's own `ApplicationVersionStatus` constants rather than written out
@@ -243,10 +243,10 @@ async fn a_version_that_is_not_successfully_processed_is_refused() {
 
 /// The CONTROL the rows above are measured against: the one status that says the
 /// manifest and the configuration files in the bundle were read and passed is
-/// SERVED rather than refused — and, the composition being withdrawn, it composes
-/// no environment either, so the account holds none afterwards.
+/// SERVED rather than refused — and it composes the environment that manifest
+/// names, which the account then holds.
 #[tokio::test]
-async fn a_successfully_processed_version_is_served_and_composes_nothing() {
+async fn a_successfully_processed_version_is_served_and_composes_its_environment() {
     let case = "a successfully pre-processed version";
     let emulator = Emulator::with_object_storage();
     given_application(&emulator, case).await;
@@ -280,17 +280,18 @@ async fn a_successfully_processed_version_is_served_and_composes_nothing() {
     );
     assert_eq!(
         composed.value("Environments/member/EnvironmentName"),
-        None,
-        "case {case:?}: expected no composed environment, got body {}",
+        Some(environment_name),
+        "case {case:?}: expected the environment the manifest names, got body {}",
         composed.body
     );
     let (environments, described) = held_environments(&emulator, case).await;
-    assert!(
-        environments.is_empty(),
-        "case {case:?}: expected the account to hold no environment, got body {}",
+    assert_eq!(
+        environments.len(),
+        1,
+        "case {case:?}: expected the account to hold the composed environment, got body {}",
         described.body
     );
-    // The environment the manifest named is not there under its own name either.
+    // The environment the manifest named is there under its own name.
     let named = emulator
         .call(
             "DescribeEnvironments",
@@ -300,11 +301,10 @@ async fn a_successfully_processed_version_is_served_and_composes_nothing() {
             ],
         )
         .await;
-    assert!(
-        named
-            .values_at("Environments/member/EnvironmentName")
-            .is_empty(),
-        "case {case:?}: expected no environment under {environment_name:?}, got body {}",
+    assert_eq!(
+        named.values_at("Environments/member/EnvironmentName"),
+        vec![environment_name],
+        "case {case:?}: expected an environment under {environment_name:?}, got body {}",
         named.body
     );
 }

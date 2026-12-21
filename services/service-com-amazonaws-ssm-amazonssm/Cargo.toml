@@ -182,6 +182,11 @@ tokio-tungstenite = { version = "0.30", default-features = false, features = ["h
 # The `Stream`/`Sink` halves of that socket, so a frame arriving and a frame written back are
 # awaited on the one connection.
 futures-util = { version = "0.3", default-features = false }
+# Which Regions this account has turned on: an account reaches a Region only once that Region
+# is enabled for it, and the Account API owns that status (`EnableRegion`, `GetRegionOptStatus`)
+# — so the front door's Region gate reads it through that service's own state accessors rather
+# than from a second copy of it here (`state::region_opt_in`).
+service-com-amazonaws-account-account = { workspace = true }
 # The object store a session's LOG is written into: "you can log session data … to an Amazon S3
 # bucket", and which bucket is stated in the session's own preferences document — so the object
 # is recorded in that service's own store, under that bucket's own default encryption

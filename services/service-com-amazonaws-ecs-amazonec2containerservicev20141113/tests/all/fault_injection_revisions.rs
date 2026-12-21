@@ -90,28 +90,28 @@ const ROWS: &[Row] = &[
         case: "the documented default network mode",
         network_mode: None,
         serves_fault_injection: false,
-        required: &[DOCKER_1_21],
+        required: &[],
         compatibilities: &["EXTERNAL", "EC2"],
     },
     Row {
         case: "bridge",
         network_mode: Some("bridge"),
         serves_fault_injection: false,
-        required: &[DOCKER_1_21],
+        required: &[],
         compatibilities: &["EXTERNAL", "EC2"],
     },
     Row {
         case: "none",
         network_mode: Some("none"),
         serves_fault_injection: false,
-        required: &[DOCKER_1_21],
+        required: &[],
         compatibilities: &["EXTERNAL", "EC2"],
     },
     Row {
         case: "host",
         network_mode: Some("host"),
         serves_fault_injection: true,
-        required: &[DOCKER_1_21, DOCKER_1_18],
+        required: &[DOCKER_1_18],
         compatibilities: &["EXTERNAL", "EC2", MANAGED_INSTANCES],
     },
     Row {
@@ -222,8 +222,9 @@ async fn the_fault_injection_capability_follows_the_member_the_registration_set(
                 expected.push(FAULT_INJECTION);
             }
             // One attribute per capability, at the position the first feature that needed it
-            // put it: the API version fault injection is served through is the one a task
-            // without its own interface already needs for its network mode.
+            // put it: the API version fault injection is served through is required by that
+            // feature alone, since the mode a task's containers are created with asks for
+            // none.
             for name in row.required {
                 if !expected.contains(name) {
                     expected.push(name);

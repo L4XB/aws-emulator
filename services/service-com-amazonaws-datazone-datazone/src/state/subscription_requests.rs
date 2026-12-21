@@ -175,6 +175,79 @@ impl SubscriptionRequest {
         self.updated_by = Some(updated_by);
         self.updated_at_ms = now;
     }
+
+    /// This request's position in the one total order a listing of subscription requests
+    /// pages over: the instant it was last changed, then its own id.
+    ///
+    /// `updatedAt` is the ordering the model states — `ListSubscriptionRequests`'s `sortBy`
+    /// is `@deprecated` with "Results are always sorted by updatedAt" (smithy_query
+    /// operation="ListSubscriptionRequests") — so the field is not the caller's to pick;
+    /// only `sortOrder` is. Two requests changed in the same millisecond are ordered by id
+    /// after it, which is what makes the key TOTAL, so a page's token (which carries this
+    /// key) resumes after exactly one of them.
+    ///
+    /// Formed by [`super::instant_order_key`], the same key [`super::Subscription`] takes
+    /// its position from, so the two listings of this service page over one notion of order.
+    pub fn order_key(&self) -> String {
+        super::instant_order_key(self.updated_at_ms, &self.id)
+    }
+}
+
+/// The principal arms the four `owning*` members of a listing name, as ONE filter.
+///
+/// Each member addresses ONE arm of the `SubscribedPrincipal` union (smithy_query
+/// operation="ListSubscriptions,ListSubscriptionRequests"), so a request naming an owning
+/// project keeps only records a PROJECT holds, and only the one that project is — a record
+/// held by a user is not kept for a project filter, and vice versa. A member the listing
+/// omits keeps every record.
+///
+/// One filter rather than one copy per listing, so `ListSubscriptions` and
+/// `ListSubscriptionRequests` cannot read the same four members differently.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct OwningPrincipalFilter<'a> {
+    pub project: Option<&'a str>,
+    pub user: Option<&'a str>,
+    pub group: Option<&'a str>,
+    pub iam: Option<&'a str>,
+}
+
+impl OwningPrincipalFilter<'_> {
+    /// Whether `principal` is the principal this filter names.
+    #[must_use]
+    pub fn keeps(&self, principal: &SubscribedPrincipalRef) -> bool {
+        let (project, user, group, iam) = match principal {
+            SubscribedPrincipalRef::Project(id) => (Some(id.as_str()), None, None, None),
+            SubscribedPrincipalRef::User(id) => (None, Some(id.as_str()), None, None),
+            SubscribedPrincipalRef::Group(id) => (None, None, Some(id.as_str()), None),
+            SubscribedPrincipalRef::Iam(arn) => (None, None, None, Some(arn.as_str())),
+        };
+        let names = |asked: Option<&str>, held: Option<&str>| asked.is_none_or(|asked| held == Some(asked));
+        names(self.project, project)
+            && names(self.user, user)
+            && names(self.group, group)
+            && names(self.iam, iam)
+    }
+}
+
+/// The project that PUBLISHED the listing revision `reference` pins: the project that owns
+/// that revision, i.e. the one that published the entity and whose owners an ask for access
+/// to it is reviewed by.
+///
+/// `None` when the catalog no longer holds that listing revision, so a caller asking about
+/// the publishing project of such a reference is answered that this store cannot resolve one
+/// rather than with a guess.
+///
+/// One resolution of that reference, shared by everything that asks it of a subscription
+/// ([`super::publishing_project_id`]) or of a subscription request, so no two of them can
+/// name different projects for one listing revision.
+#[must_use]
+pub fn listing_revision_publisher<'a>(
+    domain: &'a Domain,
+    reference: &SubscribedListingRef,
+) -> Option<&'a str> {
+    let listing = domain.listings.get(&reference.listing_id)?;
+    let revision = listing.revisions.get(&reference.revision)?;
+    Some(revision.owning_project_id.as_str())
 }
 
 /// The published ASSETS the stored listings of `request` record — what an `assetScopes`

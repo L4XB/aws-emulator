@@ -206,6 +206,16 @@ pub struct VpcAttachment {
     /// Every IPv4 range of the VPC those interfaces sit in — the address space a route
     /// through them reaches.
     ranges: Vec<Ipv4Net>,
+    /// Every IPv4 destination the ROUTE TABLES of those interfaces' subnets carry traffic
+    /// toward, as the destinations those routes name.
+    ///
+    /// "When determining how to route traffic, we use the route with the most specific match"
+    /// (`CreateRoute`): what this holds is which destinations have a route at all — the VPC's
+    /// own local route among them, and a default route to a gateway that carries everything
+    /// else — because that is what tells a packet the network CARRIES from one it has nowhere
+    /// to send ([`VpcAttachment::carries_toward`]). A route whose target cannot carry anything
+    /// is not one (`Route$State` `blackhole`), so it is not here.
+    routed: Vec<Ipv4Net>,
     /// Whether the VPC's `enableDnsSupport` attribute is on, which decides whether its DNS
     /// server answers at all.
     dns_support: bool,
@@ -264,6 +274,9 @@ pub fn attachment_of<Eng: Send + Sync + 'static>(
     // ([`VpcAttachment::private_address`]): the resource inside the VPC a query of this run came
     // from.
     let mut source_interface_id: Option<String> = None;
+    // The subnets those interfaces sit in, whose own route tables decide where a packet of
+    // this attachment goes ([`VpcAttachment::routed`]).
+    let mut subnet_ids: Vec<String> = Vec::new();
     for interface_id in interface_ids {
         let Some(interface) = store.network_interfaces.get(interface_id.as_str()) else {
             continue;
@@ -280,6 +293,11 @@ pub fn attachment_of<Eng: Send + Sync + 'static>(
             .and_then(|cidr| cidr.parse::<Ipv4Net>().ok());
         if let (Some(address), Some(subnet)) = (address, subnet) {
             interfaces.push(AttachedInterface { address, subnet });
+            if let Some(subnet_id) = interface.subnet_id.clone() {
+                if !subnet_ids.contains(&subnet_id) {
+                    subnet_ids.push(subnet_id);
+                }
+            }
             if source_interface_id.is_none() {
                 source_interface_id = Some(interface_id.clone());
             }
@@ -326,11 +344,40 @@ pub fn attachment_of<Eng: Send + Sync + 'static>(
         .vpc_attributes
         .get(vpc_id.as_str())
         .is_some_and(|attributes| attributes.enable_dns_support);
+    // WHERE a packet of this attachment can go at all: the destinations the route tables of
+    // those subnets carry traffic toward, read through the EC2 store's own route lookup — the
+    // table a subnet is explicitly associated with, or its VPC's main table, and only the
+    // routes whose target can carry anything.
+    let mut routed: Vec<Ipv4Net> = Vec::new();
+    for subnet_id in &subnet_ids {
+        let Some(route_table_id) = store.subnet_route_table(subnet_id, &vpc_id) else {
+            continue;
+        };
+        let Some(route_table) = store.route_tables.get(&route_table_id) else {
+            continue;
+        };
+        for route in route_table.routes.iter().flatten() {
+            if !store.route_carries_traffic(route_table.vpc_id.as_deref(), route) {
+                continue;
+            }
+            let Some(destination) = route
+                .destination_cidr_block
+                .as_deref()
+                .and_then(|cidr| cidr.parse::<Ipv4Net>().ok())
+            else {
+                continue;
+            };
+            if !routed.contains(&destination) {
+                routed.push(destination);
+            }
+        }
+    }
     // The EC2 inventory is done with: nothing below reads it.
     drop(store);
     Some(VpcAttachment {
         interfaces,
         ranges,
+        routed,
         dns_support,
         region: region.to_string(),
         filters: VpcQueryFilters::of(engine),
@@ -377,6 +424,24 @@ impl VpcAttachment {
     #[must_use]
     pub fn holds(&self, destination: Ipv4Addr) -> bool {
         self.ranges.iter().any(|range| range.contains(&destination))
+    }
+
+    /// Whether the network CARRIES a packet toward `destination` at all: a route of the
+    /// subnets this attachment sits in matches that address.
+    ///
+    /// The question a host's own stack asks before it sends anything, and the one that tells a
+    /// packet the network carried and nothing answered — which gets no reply at all, so the
+    /// sender's own wait is what ends the attempt — from one the stack had nowhere to send,
+    /// which it answers itself. The VPC's own ranges are reached through the local route every
+    /// route table carries, and an address outside them is carried wherever a route of the
+    /// table sends it, a default route to a gateway included.
+    #[must_use]
+    pub fn carries_toward(&self, destination: Ipv4Addr) -> bool {
+        self.holds(destination)
+            || self
+                .routed
+                .iter()
+                .any(|range| range.contains(&destination))
     }
 
     /// The address of the VPC's own DNS server: the second address of its first IPv4 range.

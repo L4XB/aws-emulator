@@ -36,9 +36,15 @@
 //!   `…CriticalBasicConstraints…` variants, whose name says the single extension they do
 //!   define — which is why the plain blank kinds cannot be defining it too.
 //!
-//! `basicConstraints` and `keyUsage` are critical, as the published definitions state and as
-//! RFC 5280 has a conforming authority mark them; `extendedKeyUsage` is not, so a relying
-//! party that does not know a purpose may still accept the certificate. A name's
+//! `keyUsage` is critical, as the published definitions state and as RFC 5280 has a
+//! conforming authority mark it, and so is the `basicConstraints` of a CA certificate — RFC
+//! 5280 section 4.2.1.9 requires it of "all CA certificates". An END-ENTITY certificate's
+//! `basicConstraints` is NOT, which is what the `…CriticalBasicConstraints…` kinds exist to
+//! say of themselves: a name has to announce that criticality because the ordinary
+//! end-entity kinds do not carry it, and the issued leaf asserting `cA` FALSE non-critically
+//! is what the recorded certificates of this service show. `extendedKeyUsage` is not
+//! critical either, so a relying party that does not know a purpose may still accept the
+//! certificate. A name's
 //! `_APIPassthrough` / `_APICSRPassthrough` suffix selects where the REST of the
 //! certificate's content is taken from rather than what the template defines, so it changes
 //! none of the above; a template name outside these kinds defines nothing this service
@@ -69,7 +75,8 @@ pub struct CertificateTemplate {
 }
 
 /// A template's `basicConstraints` definition: whether the certificate issued under it is a
-/// CA certificate, and how deep a hierarchy may sit below that CA.
+/// CA certificate, how deep a hierarchy may sit below that CA, and whether the extension is
+/// marked critical.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BasicConstraintsDefinition {
     /// The `cA` flag: TRUE for the CA-certificate templates.
@@ -77,6 +84,11 @@ pub struct BasicConstraintsDefinition {
     /// The `pathLenConstraint` the template's `PathLenN` portion publishes, when it
     /// publishes one.
     pub path_length: Option<u8>,
+    /// Whether the extension is marked critical: TRUE for a CA certificate's, which RFC
+    /// 5280 section 4.2.1.9 has a conforming authority mark critical, and for the template
+    /// kinds whose own name says so ([`CRITICAL_BASIC_CONSTRAINTS_SEGMENT`]); FALSE for an
+    /// end-entity certificate's.
+    pub critical: bool,
 }
 
 /// A template's `keyUsage` definition: what the certified key may be used for (the module
@@ -290,6 +302,10 @@ fn definition_of(name: &str) -> CertificateTemplate {
             basic_constraints: Some(BasicConstraintsDefinition {
                 ca: true,
                 path_length: path_length_in(name),
+                // A CA certificate's basic constraints are critical whatever the kind:
+                // "conforming CAs MUST include this extension in all CA certificates …
+                // and MUST mark the extension as critical" (RFC 5280 section 4.2.1.9).
+                critical: true,
             }),
             key_usage: (!basic_constraints_only)
                 .then_some(KeyUsageDefinition::CertificateAndCrlSigning),
@@ -306,6 +322,11 @@ fn definition_of(name: &str) -> CertificateTemplate {
         basic_constraints: Some(BasicConstraintsDefinition {
             ca: false,
             path_length: None,
+            // An end-entity certificate's basic constraints are critical only for the kinds
+            // whose own name says they are: RFC 5280 requires the criticality of a CA
+            // certificate's extension alone, and a leaf this service issues asserts `cA`
+            // FALSE without it.
+            critical: basic_constraints_only,
         }),
         key_usage: (!basic_constraints_only).then_some(*key_usage),
         extended_key_usage: if basic_constraints_only {
@@ -391,7 +412,7 @@ fn requested_extensions(request: &CertificationRequestInfo) -> Vec<Extension> {
 }
 
 /// The `basicConstraints` extension (RFC 5280 section 4.2.1.9) a template defines, marked
-/// critical.
+/// critical where that template's definition marks it so (the module docs).
 fn basic_constraints_extension(constraints: BasicConstraintsDefinition) -> Option<Extension> {
     let value = BasicConstraints {
         ca: constraints.ca,
@@ -399,7 +420,7 @@ fn basic_constraints_extension(constraints: BasicConstraintsDefinition) -> Optio
     };
     Some(Extension {
         extn_id: BasicConstraints::OID,
-        critical: true,
+        critical: constraints.critical,
         extn_value: OctetString::new(value.to_der().ok()?).ok()?,
     })
 }

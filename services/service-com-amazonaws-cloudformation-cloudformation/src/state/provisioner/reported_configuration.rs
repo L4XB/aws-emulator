@@ -1194,6 +1194,28 @@ impl Provisioner {
                 ))
                 .await
             }
+            // The DevOps Agent control plane's own reads of the three resources a stack
+            // declares in it: the space by the id it minted, the association by that id beside
+            // its own, and the connection by the name it was created under.
+            Self::DevOpsAgentAgentSpace => {
+                Box::pin(describe_devops_agent_space(ctx, region, physical_resource_id)).await
+            }
+            Self::DevOpsAgentAssociation => {
+                Box::pin(describe_devops_agent_association(
+                    ctx,
+                    region,
+                    physical_resource_id,
+                ))
+                .await
+            }
+            Self::DevOpsAgentPrivateConnection => {
+                Box::pin(describe_devops_agent_private_connection(
+                    ctx,
+                    region,
+                    physical_resource_id,
+                ))
+                .await
+            }
             // That service's own read of the resource this physical id names: the workspace, the
             // detector or the namespace beneath one, or the policy attached to one
             // ([`aps_resources`]). Boxed, as the arms that reach a service through another of this

@@ -19,6 +19,7 @@ pub mod fleet_events;
 pub mod instance_limits;
 pub mod managed_locations;
 pub mod matchmaking;
+pub mod matchmaking_events;
 pub mod selector_refusal;
 pub mod session_search;
 pub mod upload_session;
@@ -27,6 +28,7 @@ pub use fleet_events::*;
 pub use instance_limits::*;
 pub use managed_locations::*;
 pub use matchmaking::*;
+pub use matchmaking_events::*;
 pub use selector_refusal::*;
 
 use crate::ops::types::{
@@ -2751,6 +2753,17 @@ pub struct MatchmakingTicketRecord {
     pub acceptance_deadline: Option<SystemTime>,
     /// When the next step of placing this ticket's match is due.
     pub placing_at: Option<SystemTime>,
+    /// The match FlexMatch built this ticket into, kept past the proposal itself
+    /// ([`Self::proposed_match_id`], which the match's own progression clears) so the events
+    /// the match owes its matchmaker's notification target name the match they are about.
+    /// `None` for a ticket in no match: one still being searched for, and one whose proposed
+    /// match was dropped.
+    pub match_id: Option<String>,
+    /// The matchmaking event this ticket's current status has already been published under
+    /// (see [`matchmaking_events`] for the key's form), which is what makes one status one
+    /// event however often the store is looked at. `None` for a ticket no status of which has
+    /// been reported yet.
+    pub reported_event: Option<String>,
 }
 
 impl MatchmakingTicketRecord {

@@ -987,6 +987,8 @@ fn managed_issuance(
         &ManagedIssuanceRequest {
             certification_request_pem,
             validity,
+            // The principal a certificate manager asks a private CA for a certificate as.
+            requested_by_service_principal: "acm.amazonaws.com",
         },
         SystemTime::now(),
     )

@@ -24,8 +24,8 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::ecs_wire::{
-    count, create_cluster, list, ok, refusal, register_capacity, register_definition, service,
-    string, ACCOUNT, SIGNED_REGION,
+    answered, count, create_cluster, list, ok, refusal, register_capacity, register_definition,
+    service, string, ACCOUNT, SIGNED_REGION,
 };
 use crate::task_sets::{create_external_service, describe_task_sets};
 
@@ -104,15 +104,31 @@ async fn delete_task_set(
     deleted["taskSet"].clone()
 }
 
-/// The ids of the task sets `DescribeTaskSets` reports for one service, oldest first.
+/// The ids of the task sets `DescribeTaskSets` reports for one service, oldest first — and
+/// none at all for a service that holds none, which this read is refused for rather than
+/// answered with an empty report (`crate::task_sets::assert_holds_no_task_set`).
 async fn reported_ids(
     router: &MultiServiceRouter,
     cluster: &str,
     service_name: &str,
     case: &str,
 ) -> Vec<String> {
-    let read = describe_task_sets(router, cluster, service_name, None, false, case).await;
-    list(&read, "taskSets", case)
+    let (status, body) = answered(
+        router,
+        "DescribeTaskSets",
+        json!({ "cluster": cluster, "service": service_name }),
+    )
+    .await;
+    if status == 400 {
+        assert_eq!(
+            body["message"].as_str(),
+            Some(crate::task_sets::NO_TASK_SET_TO_DESCRIBE),
+            "case {case:?}: a read of a service that holds task sets must be answered, got \
+             {body}"
+        );
+        return Vec::new();
+    }
+    list(&body, "taskSets", case)
         .iter()
         .map(|task_set| string(task_set, "id", case))
         .collect()

@@ -16,10 +16,12 @@
 //! bucket's name at both ends of `ListAccessPointsRequest$Bucket`'s modelled
 //! 3..255 bounds and one past each, whether an absent name is a prefix, an
 //! extension or another case of a bucket that IS held, and the page size the
-//! scoped listing asks for. One suite beside them pins the ORDER the two
-//! decisions are made in: the account a request names is authorized before the
-//! bucket the scope names is resolved, so every scope earns one refusal in
-//! another account's control plane.
+//! scoped listing asks for. A name outside those bounds is one no bucket can
+//! carry, so it resolves to no bucket and is answered as the bucket not being
+//! there rather than as a report of the bound it broke. One suite beside them
+//! pins the ORDER the two decisions are made in: the account a request names is
+//! authorized before the bucket the scope names is resolved, so every scope
+//! earns one refusal in another account's control plane.
 //!
 //! The harness is the lifecycle suite's: the same router, request builder and
 //! XML readers a client's request meets.
@@ -380,23 +382,33 @@ async fn the_account_is_authorized_ahead_of_the_bucket_the_scope_names() {
 }
 
 #[tokio::test]
-async fn a_bucket_name_outside_the_modelled_length_is_not_answered_as_a_listing() {
+async fn a_bucket_name_outside_the_modelled_length_is_answered_as_the_bucket_not_being_there() {
     let emulator = Emulator::start();
     create(&emulator, "reports-ap", "reports").await;
 
-    // One character short of the modelled minimum and one past the maximum: a
-    // value the member does not admit is refused as the shape violation it is —
-    // the boundary's own refusal, under the code it carries — never served as a
-    // page, and never as the scope refusal above, which is about a bucket name
-    // the member DOES admit.
+    // One character short of the modelled minimum and one past the maximum: the
+    // scope is RESOLVED rather than held to the shape of a name, and a name no
+    // bucket can carry resolves to no bucket — so the answer is the one this
+    // family gives for a bucket that is not there, naming the bucket the request
+    // named, never a report of the bound the value broke.
     for length in [*BUCKET_NAME_LEN.start() - 1, *BUCKET_NAME_LEN.end() + 1] {
         let bucket = bucket_named("ab", length);
         let refused = scoped(&emulator, &bucket, "").await;
         assert_eq!(
-            (refused.status, refused.code().as_str()),
-            (400, "ValidationException"),
-            "case length {length}: expected a bucket name outside the modelled bounds to be \
-             refused as a shape violation, got {} with body {}",
+            (
+                refused.status,
+                refused.code().as_str(),
+                refused.text("Message").as_deref().unwrap_or_default(),
+                refused.text("BucketName").as_deref().unwrap_or_default(),
+            ),
+            (
+                404,
+                "NoSuchBucket",
+                "The specified bucket does not exist",
+                bucket.as_str()
+            ),
+            "case length {length}: expected the missing-bucket refusal naming that bucket, got \
+             {} with body {}",
             refused.status,
             refused.body
         );

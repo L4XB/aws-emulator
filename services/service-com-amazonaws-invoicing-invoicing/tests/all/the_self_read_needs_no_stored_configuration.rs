@@ -6,14 +6,14 @@
 //! `X-Amz-Target: Invoicing.BatchGetInvoiceProfile` and an awsJson1_0 body, through the same
 //! `MultiServiceRouter` the production router uses).
 //!
-//! RULE: **the accounts this operation may be asked about are those a stored configuration
-//! links into the requester's organization. The documented sentence "The accounts must be
-//! linked accounts under the requester management account organization"
-//! (`smithy_query(query="doc", shape="BatchGetInvoiceProfile")`) governs EVERY account id,
-//! the one the request is signed for included: that is the requester's own management account
-//! rather than a linked account of itself, so the self read needs a configuration linking it
-//! exactly as any other id does, and is answered HTTP 200 with a profile whose `AccountId` is
-//! that id only while one does. Naming an account outside that set
+//! RULE: **the account the request is SIGNED FOR is one the requester may be answered about
+//! whatever this service holds. The documented sentence "The accounts must be linked accounts
+//! under the requester management account organization"
+//! (`smithy_query(query="doc", shape="BatchGetInvoiceProfile")`) scopes the read to the
+//! requester's own organization, and the requester is inside it, so the self read is answered
+//! HTTP 200 with a profile whose `AccountId` is that id with no stored configuration naming it
+//! first, while every OTHER account id needs a configuration linking it. Naming an account
+//! outside that union
 //! refuses the request WHOLE with the modelled 403 `AccessDeniedException`, naming the
 //! requester and the first such id in request order.**
 //!
@@ -116,8 +116,8 @@ async fn create_unit(
         .to_string()
 }
 
-/// The state this service is in when the self read runs. The rows differ along whether the
-/// state LINKS the caller's own id, which is what decides every OTHER account id's answer and
+/// The state this service is in when the self read runs. The rows differ along what state
+/// holds around the caller's own id, which is what decides every OTHER account id's answer and
 /// what the self read is answered regardless of.
 #[derive(Debug, Clone, Copy)]
 enum Stored {
@@ -145,19 +145,10 @@ const STORED: [Stored; 5] = [
     Stored::OwnAccountAsBillSourceOnly,
 ];
 
-impl Stored {
-    /// Whether this row leaves a stored configuration LINKING the caller's own account, which
-    /// is the whole of what admits the self read. A deleted unit takes its accounts with it,
-    /// and a `BillSourceAccounts` entry is not a link: the model documents those as accounts
-    /// that "can be payer accounts from other organizations".
-    fn links_the_own_account(self) -> bool {
-        matches!(self, Stored::AUnitLinkingTheOwnAccount)
-    }
-}
-
-
 /// Put this service into `stored`, returning the accounts OTHER than the caller's own that it
-/// leaves linked into the organization.
+/// leaves linked into the organization. A deleted unit takes its accounts with it, and a
+/// `BillSourceAccounts` entry is not a link: the model documents those as accounts that "can be
+/// payer accounts from other organizations".
 async fn arrange(router: &MultiServiceRouter, stored: Stored) -> Vec<String> {
     let own = own_account();
     match stored {
@@ -271,10 +262,10 @@ async fn assert_refused(
 }
 
 /// RULE, the self-read half: the account the request is signed for is answered with its invoice
-/// profile exactly where a stored configuration links it — a configuration naming it is a
-/// precondition, as it is for every other account id — in every batch shape the model admits.
+/// profile under every state this service can be in — no configuration naming it is a
+/// precondition, unlike every other account id — in every batch shape the model admits.
 #[tokio::test]
-async fn the_callers_own_account_is_answered_where_a_configuration_links_it() {
+async fn the_callers_own_account_is_answered_without_a_configuration_naming_it() {
     let own = own_account();
 
     for stored in STORED {
@@ -313,15 +304,11 @@ async fn the_callers_own_account_is_answered_where_a_configuration_links_it() {
         }
 
         for (shape, requested) in shapes {
-            // Every other id of these shapes is one the arrangement really linked, so the
-            // caller's own id decides the whole batch: answered where a configuration links
-            // it, and refused by name where none does.
+            // Every other id of these shapes is one the arrangement really linked, and the
+            // caller's own id is readable in every row, so each of these batches is answered
+            // whatever this row stored.
             let case = format!("{stored:?}, {shape}");
-            if stored.links_the_own_account() {
-                assert_reported(&router, &case, &requested).await;
-            } else {
-                assert_refused(&router, &case, &requested, &own).await;
-            }
+            assert_reported(&router, &case, &requested).await;
         }
 
         // The accounts this arrangement links are answered whatever the self read answers, so
@@ -357,21 +344,14 @@ async fn an_account_outside_the_organization_refuses_the_batch_whatever_else_it_
     for stored in STORED {
         let router = emulator();
         let linked = arrange(&router, stored).await;
-        // The readable set at this moment: exactly the accounts the arrangement links, the
-        // caller's own id among them only where a configuration names it.
+        // The readable set at this moment: the accounts the arrangement links, plus the
+        // caller's own id, which the identity admits whether or not a configuration names it.
         let mut readable = linked.clone();
-        if stored.links_the_own_account() {
-            readable.push(own.clone());
-        }
+        readable.push(own.clone());
 
-        // The self read, answered where this row's configuration links the caller's own id and
-        // refused by name where it does not.
+        // The self read, answered in every row.
         let own_case = format!("{stored:?}, the caller's own account alone");
-        if stored.links_the_own_account() {
-            assert_reported(&router, &own_case, std::slice::from_ref(&own)).await;
-        } else {
-            assert_refused(&router, &own_case, std::slice::from_ref(&own), &own).await;
-        }
+        assert_reported(&router, &own_case, std::slice::from_ref(&own)).await;
 
         for (outsider_label, outsider) in &outsiders {
             assert!(
@@ -431,11 +411,7 @@ async fn an_account_outside_the_organization_refuses_the_batch_whatever_else_it_
         // answers exactly as it did before the refusals.
         let units = ok(&router, "ListInvoiceUnits", &json!({})).await;
         let own_again = format!("{stored:?}, the caller's own account after the refusals");
-        if stored.links_the_own_account() {
-            assert_reported(&router, &own_again, std::slice::from_ref(&own)).await;
-        } else {
-            assert_refused(&router, &own_again, std::slice::from_ref(&own), &own).await;
-        }
+        assert_reported(&router, &own_again, std::slice::from_ref(&own)).await;
         assert_eq!(
             units,
             ok(&router, "ListInvoiceUnits", &json!({})).await,

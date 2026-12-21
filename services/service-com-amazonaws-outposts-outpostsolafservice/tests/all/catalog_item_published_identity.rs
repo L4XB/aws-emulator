@@ -91,9 +91,10 @@ const PUBLISHED_CONFIGURATIONS: usize = 37;
 /// span the published catalog rather than one corner of it: the configurations served
 /// at its head, single-family and two-family hardware, one host and twelve, both
 /// generations, both `RackScalingType`s, EBS-only and EBS+S3 storage, each published
-/// `CatalogItemStatus`, and a row from the middle of the served order (OR-J5QK9WN,
+/// `CatalogItemStatus`, a row from the middle of the served order (OR-J5QK9WN,
 /// one of the configurations the service publishes under a code of its own choosing,
-/// read here so the rule is pinned past the catalog's head as well).
+/// read here so the rule is pinned past the catalog's head as well), and a published
+/// code served well past it (OR-O5R8AD6).
 const PUBLISHED_HARDWARE: &[PublishedHardware] = &[
     PublishedHardware {
         sku: "OR-FWTFFXJ",
@@ -166,6 +167,18 @@ const PUBLISHED_HARDWARE: &[PublishedHardware] = &[
         storage: &["EBS", "S3"],
         rack_scaling_type: "MULTI_RACK",
         capacities: &[("r5d", "24xlarge", "8")],
+    },
+    PublishedHardware {
+        sku: "OR-O5R8AD6",
+        position: 34,
+        class: "RACK",
+        item_status: "AVAILABLE",
+        power_kva: 13.16,
+        weight_lbs: 1382,
+        uplink_gbps: &[10, 40, 100],
+        storage: &["EBS"],
+        rack_scaling_type: "MULTI_RACK",
+        capacities: &[("c8i", "96xlarge", "3")],
     },
 ];
 

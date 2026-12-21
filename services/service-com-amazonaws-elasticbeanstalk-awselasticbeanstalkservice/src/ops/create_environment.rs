@@ -738,17 +738,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CreateEnvironment
                     (solution_stack_name.clone(), platform_arn.clone())
                 }
             };
-        let resolved_stack = crate::state::named_platform_version(
+        let (solution_stack_name, platform_arn) = crate::state::resolved_platform_version(
             &region,
-            requested_stack.as_deref(),
-            requested_platform_arn.as_deref(),
+            requested_stack,
+            requested_platform_arn,
         );
-        let platform_arn = requested_platform_arn
-            .clone()
-            .or_else(|| resolved_stack.as_ref().map(|stack| stack.platform_arn(&region)));
-        let solution_stack_name = requested_stack
-            .clone()
-            .or_else(|| resolved_stack.as_ref().map(|stack| stack.name()));
         // The configuration this launch deploys: the template's settings when
         // the request names one ("Elastic Beanstalk sets the configuration
         // values to the ones the template holds"), with the request's own

@@ -351,18 +351,26 @@ fn expected_for(route: Route, id: &str) -> &'static str {
     }
 }
 
-/// `value` with every other character lower-cased — an alphabet no identifier of this mint is
+/// `value` with every other LETTER lower-cased — an alphabet no identifier of this mint is
 /// written in, built from one this account really issued.
+///
+/// The count runs over the letters rather than over every character: an identifier whose
+/// letters all happen to sit at even positions would come back unchanged from a per-character
+/// count, and the row would then submit the LIVE control's own identifier and assert a refusal
+/// the service rightly does not give. Every identifier of this mint carries a letter, so
+/// lower-casing the first of them always leaves the alphabet.
 fn mixed_case(value: &str) -> String {
+    let mut letters = 0_usize;
     value
         .chars()
-        .enumerate()
-        .map(|(index, character)| {
-            if index % 2 == 0 {
-                character
-            } else {
-                character.to_ascii_lowercase()
+        .map(|character| {
+            if character.is_ascii_alphabetic() {
+                letters += 1;
+                if letters % 2 == 1 {
+                    return character.to_ascii_lowercase();
+                }
             }
+            character
         })
         .collect()
 }

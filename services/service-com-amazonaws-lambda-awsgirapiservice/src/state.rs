@@ -480,6 +480,17 @@ pub use vpc_conditions::{
 pub mod layer_authorization;
 pub use layer_authorization::{authorize_layer_access, GET_LAYER_VERSION_ACTION};
 
+/// The LAYER VERSIONS a request attaches to a function — the read grant the caller has to hold
+/// on each of them, and the condition key the attachment publishes — live in
+/// [`attached_layers`], beside the gates above whose reading of the request's principal they
+/// share. They are re-exported here for the same reason as [`capacity_provider`]: a handler
+/// names them as `crate::state::…`.
+pub mod attached_layers;
+pub use attached_layers::{
+    attached_layer_conditions, attached_layer_versions, authorize_attached_layers,
+    unreadable_layer_message, LAYER_CONDITION_KEY, LAYER_CONDITION_KEYS,
+};
+
 /// The ASYNCHRONOUS-INVOCATION CONFIGURATION of a function, version or alias — the record
 /// the `…FunctionEventInvokeConfig` operations read and write, and whether the function's
 /// execution role lets Lambda deliver a record to the destinations one names — lives in

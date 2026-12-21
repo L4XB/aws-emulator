@@ -27,10 +27,11 @@
 //!   (`raise_exception`) or the SQLSTATE the statement named, which is what makes an
 //!   exception observably different from a logged message.
 //!
-//! PL/pgSQL's procedural half is NOT served and says so: a block that declares variables or
-//! carries control flow (`IF`, `LOOP`, `FOR`, `WHILE`, `CASE`, an assignment, an exception
-//! handler) is refused as a capability this endpoint's engine does not have, with the
-//! statement that was not served named — never run as something else and never silently
+//! PL/pgSQL's procedural half is served only where this module says so: the integer `FOR` loop
+//! runs ([`loops`]), and a block that declares variables or carries any other control flow
+//! (`IF`, a bare `LOOP`, `WHILE`, a `FOR` over a query, `CASE`, an assignment, an exception
+//! handler) is refused as a capability this endpoint's engine does not have, with the statement
+//! that was not served named — never run as something else and never silently
 //! skipped. The same holds for a `RAISE` that names one of PostgreSQL's CONDITION NAMES,
 //! whose catalog this endpoint does not carry.
 //!
@@ -47,6 +48,8 @@ use super::wire_session::{
     self, SessionFacts, StatementAnswer, WireNotice,
 };
 use super::EngineWire;
+
+mod loops;
 
 /// The SQLSTATE a `RAISE EXCEPTION` that names none raises under: `P0001`
 /// (`raise_exception`), the code PostgreSQL defines for a user-raised exception.
@@ -277,32 +280,12 @@ fn block_frame(tokens: &[Token]) -> Result<BlockFrame, EngineError> {
 /// The statements a block's body carries, in order, with the `BEGIN`/`END` that frames them
 /// taken off.
 ///
-/// Split on the body's own TOKENS at the top level, so a semicolon inside a string literal
-/// or a parenthesised list does not end a statement, and each statement is handed on as the
-/// client wrote it (whitespace included), which is what the engine is given.
+/// Split on the body's own TOKENS at the top level ([`split_statements`]), so a semicolon
+/// inside a string literal, a parenthesised list or a LOOP's body does not end a statement, and
+/// each statement is handed on as the client wrote it (whitespace included), which is what the
+/// engine is given.
 fn body_statements(body: &str) -> Result<Vec<String>, EngineError> {
-    let tokens = wire_session::statement_tokens(EngineWire::Postgres, body)?;
-    let mut statements: Vec<String> = Vec::new();
-    let mut current = String::new();
-    let mut depth = 0usize;
-    for token in tokens {
-        match token {
-            Token::LParen => depth += 1,
-            Token::RParen => depth = depth.saturating_sub(1),
-            Token::SemiColon if depth == 0 => {
-                if !current.trim().is_empty() {
-                    statements.push(current.trim().to_string());
-                }
-                current = String::new();
-                continue;
-            }
-            _ => {}
-        }
-        current.push_str(&token.to_string());
-    }
-    if !current.trim().is_empty() {
-        statements.push(current.trim().to_string());
-    }
+    let mut statements = split_statements(body)?;
     // The block's frame: `BEGIN` opens the body's statement list and `END` closes it, and
     // the first statement carries the `BEGIN` because no semicolon follows that keyword.
     if let Some(first) = statements.first_mut() {
@@ -322,6 +305,53 @@ fn body_statements(body: &str) -> Result<Vec<String>, EngineError> {
             EngineErrorKind::LimitExceeded,
             format!("one code block may carry at most {MAX_BLOCK_STATEMENTS} statements in this emulator"),
         ));
+    }
+    Ok(statements)
+}
+
+/// `body` split into the statements it carries, on its own TOKENS.
+///
+/// A semicolon ends a statement only at the TOP level: one inside a parenthesised list belongs
+/// to that list, and one inside a `LOOP … END LOOP` belongs to the loop's own body, which is
+/// run as one statement ([`loops`]). Each statement is handed on as the client wrote it.
+///
+/// Shared by the block's own body and by a loop's, so the two cannot split a body differently.
+fn split_statements(body: &str) -> Result<Vec<String>, EngineError> {
+    let tokens = wire_session::statement_tokens(EngineWire::Postgres, body)?;
+    let mut statements: Vec<String> = Vec::new();
+    let mut current = String::new();
+    let mut depth = 0usize;
+    let mut loops_open = 0usize;
+    let mut previous: Option<String> = None;
+    for token in tokens {
+        match &token {
+            Token::LParen => depth += 1,
+            Token::RParen => depth = depth.saturating_sub(1),
+            Token::Word(word) if word.quote_style.is_none() => {
+                if word.value.eq_ignore_ascii_case("LOOP") {
+                    // `END LOOP` closes one; every other `LOOP` opens one.
+                    match previous.as_deref() {
+                        Some(before) if before.eq_ignore_ascii_case("END") => {
+                            loops_open = loops_open.saturating_sub(1);
+                        }
+                        _ => loops_open += 1,
+                    }
+                }
+                previous = Some(word.value.clone());
+            }
+            Token::SemiColon if depth == 0 && loops_open == 0 => {
+                if !current.trim().is_empty() {
+                    statements.push(current.trim().to_string());
+                }
+                current = String::new();
+                continue;
+            }
+            _ => {}
+        }
+        current.push_str(&token.to_string());
+    }
+    if !current.trim().is_empty() {
+        statements.push(current.trim().to_string());
     }
     Ok(statements)
 }
@@ -360,6 +390,12 @@ fn run_body_statement(
     if leading == "RAISE" {
         return raise(database, facts, &tokens, block, answer);
     }
+    // A `FOR` over a range of integers IS served: the loop runs its body once per value, with
+    // the loop variable bound to it, through this same path ([`loops`]). Every other `FOR`
+    // form is refused there, naming the form that was not served.
+    if leading == "FOR" {
+        return loops::integer_for_loop(database, facts, statement, block, answer);
+    }
     if let Some(refusal) = procedural_refusal(&leading, &tokens) {
         return Err(refusal);
     }
@@ -381,8 +417,8 @@ fn run_body_statement(
 /// procedural: these are the keywords PL/pgSQL's own statement list defines, plus an
 /// assignment to a variable, which is the one form that is not introduced by a keyword.
 fn procedural_refusal(leading: &str, tokens: &[Token]) -> Option<EngineError> {
-    const PROCEDURAL: [&str; 17] = [
-        "DECLARE", "IF", "CASE", "LOOP", "WHILE", "FOR", "FOREACH", "EXIT", "CONTINUE",
+    const PROCEDURAL: [&str; 16] = [
+        "DECLARE", "IF", "CASE", "LOOP", "WHILE", "FOREACH", "EXIT", "CONTINUE",
         "RETURN", "PERFORM", "EXECUTE", "GET", "OPEN", "FETCH", "ASSERT", "EXCEPTION",
     ];
     let assignment = matches!(tokens.get(1), Some(Token::Assignment))

@@ -55,6 +55,10 @@ rand = "0.9"
 # `time` is for the integration tests' wait past a clock-owed transition; the workspace
 # tokio feature set covers only `#[tokio::test]` itself.
 tokio = { workspace = true, features = ["time"] }
+# `percent-encoding`: a registry or record identifier travels as a URI label on this plane's
+# routes, so the suites that address one encode it with the shared encoder rather than by
+# hand. Test-only: nothing in `src/` builds a URI.
+percent-encoding = "2.3"
 
 [lints]
 workspace = true

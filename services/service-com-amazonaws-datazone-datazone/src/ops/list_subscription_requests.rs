@@ -1,15 +1,10 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListSubscriptionRequests
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListSubscriptionRequests`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListSubscriptionRequests::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! A subscription request is a principal's ask for access to a catalog listing: this
+//! operation reports the asks one domain holds, narrowed by the status, the subscribed
+//! listing, the principal the access was asked FOR, the project whose owners review it and
+//! the user that submitted it, in one order and one page at a time.
 //!
 //! ## Shape of an operation
 //!
@@ -169,6 +164,85 @@ impl<Eng> ListSubscriptionRequests<Eng> {
     }
 }
 
+/// The `maxResults` range the model declares for this operation (`@range` min 1, max 50
+/// on `MaxResults`). A request naming no `maxResults` gets the top of the range.
+///
+/// A value OUTSIDE the range never reaches this handler — the generated boundary
+/// validator refuses it against the modelled `@range` first — so the clamp below is not a
+/// live defence against `maxResults=0`; it is what lets the page token be computed from
+/// `page_size - 1` without that subtraction ever underflowing.
+const MIN_MAX_RESULTS: usize = 1;
+/// The top of that same range, which is also the page size a request naming none gets.
+const MAX_MAX_RESULTS: usize = 50;
+
+/// Whether the access `request` asks for was asked FOR the principal the listing's
+/// `owning*` members name.
+///
+/// The four members are one filter ([`crate::state::OwningPrincipalFilter`], which states
+/// the rule), shared with `ListSubscriptions` so the two listings cannot read them
+/// differently. `subscribedPrincipals` is 1..1 (smithy_query
+/// operation="CreateSubscriptionRequest"), so a stored ask names exactly one principal and
+/// this asks the filter of it.
+fn asked_for_the_named_principal(
+    input: &ListSubscriptionRequestsInput,
+    request: &crate::state::SubscriptionRequest,
+) -> bool {
+    let filter = crate::state::OwningPrincipalFilter {
+        project: input.owning_project_id.as_deref(),
+        user: input.owning_user_id.as_deref(),
+        group: input.owning_group_id.as_deref(),
+        iam: input.owning_iam_principal_arn.as_deref(),
+    };
+    request
+        .principals
+        .iter()
+        .any(|principal| filter.keeps(principal))
+}
+
+/// Whether the project `project` reviews `request`: the project that published a listing
+/// the ask is against, i.e. the one whose owners take the decision on it.
+///
+/// Resolved through the one state helper that answers that reference
+/// ([`crate::state::listing_revision_publisher`]), the same one `ListSubscriptions` asks of
+/// a granted access. An ask whose listing revision the catalog no longer holds resolves to
+/// no reviewing project, so such a filter drops it rather than keeping it under an approver
+/// this store cannot stand behind.
+fn reviewed_by_the_named_project(
+    domain: &crate::state::Domain,
+    request: &crate::state::SubscriptionRequest,
+    project: &str,
+) -> bool {
+    request
+        .listings
+        .iter()
+        .any(|reference| {
+            crate::state::listing_revision_publisher(domain, reference) == Some(project)
+        })
+}
+
+/// The `metadataFormsSummary` a reported ask carries: one row per metadata form it carries
+/// that is BOUND to a form type.
+///
+/// A summary row IS that binding — `typeName` and `typeRevision` are both required members
+/// of `MetadataFormSummary` (smithy_query shape="MetadataFormSummary") — so a form that
+/// named no type ([`crate::state::stored_forms`]) has no row to report, and a form's
+/// `content` is not summarised at all. The member is optional, so an ask with no row left
+/// reports none rather than an empty list.
+fn metadata_forms_summary(forms: Option<&[FormOutput]>) -> Option<Vec<MetadataFormSummary>> {
+    let rows: Vec<MetadataFormSummary> = forms
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|form| {
+            Some(MetadataFormSummary {
+                form_name: Some(form.form_name.clone()),
+                type_name: form.type_name.clone()?,
+                type_revision: form.type_revision.clone()?,
+            })
+        })
+        .collect();
+    (!rows.is_empty()).then_some(rows)
+}
+
 impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_runtime::Operation
     for ListSubscriptionRequests<Eng>
 {
@@ -186,18 +260,175 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListSubscriptionRequests` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListSubscriptionRequestsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListSubscriptionRequests"))
+        let _ = ctx;
+        use crate::state::{
+            decode_page_token, encode_page_token, now_ms, subscription_request_view, ResourceKind,
+            SubscriptionRequest, SORT_ORDER_DESCENDING, SUBSCRIPTION_REQUEST_STATUS_PENDING,
+        };
+        use std::collections::BTreeMap;
+
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            ListSubscriptionRequestsErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: "the DataZone store is unavailable".to_string(),
+                },
+            )
+        })?;
+        let mut store = state.lock();
+        // The only write a reporting operation makes: materialise the domain lifecycle
+        // steps the clock already owed at this instant.
+        store.settle_clock(now_ms());
+
+        // Authorization comes FIRST, before this handler inspects anything else the
+        // request carries: a DataZone permission is held on a domain, so a caller holds
+        // none on an identifier this store serves no domain for, and the listing is
+        // denied before any pagination token is decoded or any resource looked up,
+        // rather than reported as a miss.
+        if !store.authorizes_domain(&input.domain_identifier) {
+            return Err(ListSubscriptionRequestsErrorModeled::AccessDeniedException(
+                AccessDeniedException {
+                    message: crate::state::not_permitted_message(Self::NAME),
+                },
+            )
+            .into());
+        }
+
+        // A token this service never issued satisfies `PaginationToken`'s modelled
+        // length, so it is refused HERE — by the handler, after authorization — and not
+        // by the validation stage.
+        let resume_after = match input.next_token.as_deref() {
+            Some(token) => Some(decode_page_token(token).ok_or_else(|| {
+                ListSubscriptionRequestsErrorModeled::ValidationException(ValidationException {
+                    message: crate::state::MALFORMED_PAGINATION_TOKEN_MESSAGE.to_string(),
+                })
+            })?),
+            None => None,
+        };
+        let page_size = input
+            .max_results
+            .and_then(|n| usize::try_from(n).ok())
+            .unwrap_or(MAX_MAX_RESULTS)
+            .clamp(MIN_MAX_RESULTS, MAX_MAX_RESULTS);
+        let descending = input.sort_order.as_deref() == Some(SORT_ORDER_DESCENDING);
+        // The status a request naming none asks for: "This is not a required parameter,
+        // but if not specified, by default, Amazon DataZone returns only PENDING
+        // subscription requests" (smithy_query query="doc"
+        // shape="ListSubscriptionRequestsInput" member="status"), so a listing is never a
+        // listing of every status.
+        let status = input
+            .status
+            .as_deref()
+            .unwrap_or(SUBSCRIPTION_REQUEST_STATUS_PENDING);
+
+        let domain = store.live_domain(&input.domain_identifier).ok_or_else(|| {
+            ListSubscriptionRequestsErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: ResourceKind::Domain.not_found_message(),
+                },
+            )
+        })?;
+
+        // One total order over the asks every filter keeps: by the key
+        // [`SubscriptionRequest::order_key`] states, which is the ordering the model
+        // declares for this listing. Collecting into a `BTreeMap` is what sorts it, and
+        // the key is what a page's token carries, so the next page resumes exactly after
+        // the ask this one ended on however the stored map has changed.
+        let ordered: BTreeMap<String, &SubscriptionRequest> = domain
+            .subscription_requests
+            .values()
+            .filter(|request| request.status == status)
+            .filter(|request| {
+                input.subscribed_listing_id.as_deref().is_none_or(|listing| {
+                    request
+                        .listings
+                        .iter()
+                        .any(|reference| reference.listing_id == listing)
+                })
+            })
+            .filter(|request| asked_for_the_named_principal(&input, request))
+            .filter(|request| {
+                input
+                    .approver_project_id
+                    .as_deref()
+                    .is_none_or(|project| reviewed_by_the_named_project(domain, request, project))
+            })
+            // The user that SUBMITTED the ask, which is the DataZone user the record is
+            // attributed to: "The identifier of the user who submitted the originating
+            // subscription request" (smithy_query query="doc"
+            // shape="ListSubscriptionRequestsInput" member="requesterId").
+            .filter(|request| {
+                input
+                    .requester_id
+                    .as_deref()
+                    .is_none_or(|requester| request.created_by == requester)
+            })
+            .map(|request| (request.order_key(), request))
+            .collect();
+        let mut ordered: Vec<(String, &SubscriptionRequest)> = ordered.into_iter().collect();
+        // `DESCENDING` walks the same sequence backwards.
+        if descending {
+            ordered.reverse();
+        }
+        // Resume AFTER the key the previous page ended on, in whichever direction this
+        // page runs — located by comparison, so an ask recorded or decided between two
+        // pages cannot make the next page skip or repeat a different one.
+        let start = match resume_after.as_deref() {
+            Some(after) => ordered.partition_point(|(key, _)| {
+                if descending {
+                    key.as_str() >= after
+                } else {
+                    key.as_str() <= after
+                }
+            }),
+            None => 0,
+        };
+        let remaining = &ordered[start..];
+
+        let mut items = Vec::with_capacity(remaining.len().min(page_size));
+        for (_, request) in remaining.iter().take(page_size) {
+            // Rendered through the one view every operation that reports a subscription
+            // request uses, so this listing, the create and
+            // `GetSubscriptionRequestDetails` cannot describe one stored ask differently.
+            let rendered = subscription_request_view(domain, request).ok_or_else(|| {
+                ListSubscriptionRequestsErrorModeled::InternalServerException(
+                    InternalServerException {
+                        message: "the DataZone store lost a listing a subscription request \
+                                  records"
+                            .to_string(),
+                    },
+                )
+            })?;
+            items.push(SubscriptionRequestSummary {
+                id: rendered.id,
+                created_by: rendered.created_by,
+                updated_by: rendered.updated_by,
+                domain_id: rendered.domain_id,
+                status: rendered.status,
+                created_at: rendered.created_at,
+                updated_at: rendered.updated_at,
+                request_reason: rendered.request_reason,
+                subscribed_principals: rendered.subscribed_principals,
+                subscribed_listings: rendered.subscribed_listings,
+                reviewer_id: rendered.reviewer_id,
+                decision_comment: rendered.decision_comment,
+                existing_subscription_id: rendered.existing_subscription_id,
+                // A summary reports the forms' TYPE BINDINGS rather than the forms
+                // themselves: `SubscriptionRequestSummary` declares
+                // `metadataFormsSummary` where the create and the detail reader declare
+                // `metadataForms` (smithy_query shape="SubscriptionRequestSummary").
+                metadata_forms_summary: metadata_forms_summary(
+                    rendered.metadata_forms.as_deref(),
+                ),
+                default_subscribed_location: rendered.default_subscribed_location,
+            });
+        }
+        // A token only when an ask is left over, and it names the key this page ended on,
+        // so the next call resumes exactly after it.
+        let next_token = remaining
+            .get(page_size)
+            .and(remaining.get(page_size - 1))
+            .map(|(key, _)| encode_page_token(key));
+
+        Ok(ListSubscriptionRequestsOutput { items, next_token })
     }
 }

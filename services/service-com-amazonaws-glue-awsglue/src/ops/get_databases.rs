@@ -458,12 +458,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Lake Formation reads this same Data Catalog to resolve the resources its grants
         // name. A database the caller holds no permission on is left OUT of the listing;
         // `None` is Lake Formation saying nothing, under which the whole catalog is listed.
-        let permissions = crate::state::lake_formation::catalog_permissions(
+        // Boxed: the decision's own state machine is large, and holding it inside this
+        // handler's would put another copy of it in every binary that links this crate.
+        let permissions = Box::pin(crate::state::lake_formation::catalog_permissions(
             &*self.engine,
             ctx,
             &region,
             &catalog_id,
-        )
+        ))
         .await;
 
         // The page is built under the store's guard and the guard released before KMS is

@@ -66,6 +66,12 @@
 //!   the error code and sentence that service stated ([`dependency_failure`]).
 //! * `ping` — the JSON-RPC liveness call, an empty result.
 //!
+//! Where the gateway names a POLICY ENGINE whose mode enforces its decision, that engine's
+//! policies decide every `tools/call` before any target is reached, and decide again over the
+//! output of a tool that ran ([`policy_engine`]): a call they deny runs nothing and is
+//! answered with the JSON-RPC error a denied tool call carries, and an output they withhold is
+//! not handed back at all.
+//!
 //! A JSON-RPC notification is answered `202` with no body, as a request that expects no
 //! response must be.
 //!
@@ -129,6 +135,14 @@ pub(crate) mod role_signed_call;
 /// interceptor is handed and what the gateway does with what it answers; in a file of its
 /// own.
 mod interceptors;
+
+/// The POLICY ENGINE a gateway carries: the authorization decision a `tools/call` is taken
+/// under, and what a call its policies deny is answered with; in a file of its own.
+mod policy_engine;
+
+/// What the built-in guardrail provider answers when a policy's guardrails block calls one of
+/// its checks on the content a call carries; in a file of its own.
+mod guardrail_assessment;
 
 /// The media type JSON-RPC travels as on this wire when the client did not negotiate the
 /// event stream, and the one every endpoint-level answer carries.
@@ -302,11 +316,15 @@ impl<Eng: Send + Sync + 'static> GatewayMcpSurface<Eng> {
         let serving = {
             let mut store = store.lock();
             store.expire_deleted_gateways_and_targets(now);
-            match addressed.region {
+            store.expire_deleted_policy_engines_and_policies(now);
+            let record = match addressed.region {
                 Some(region) => store.gateway_on_endpoint_host(region, addressed.gateway_id),
                 None => store.gateway_by_id(addressed.gateway_id),
-            }
-            .map(|gateway| ServingGateway::of(gateway, now))
+            };
+            record.map(|gateway| {
+                let attached = policy_engine::attached(&store, gateway, now);
+                ServingGateway::of(gateway, now, attached)
+            })
         };
         let Some(gateway) = serving.filter(ServingGateway::serves) else {
             return aws_error(404, RESOURCE_NOT_FOUND, NO_GATEWAY_HERE);
@@ -390,6 +408,7 @@ impl<Eng: Send + Sync + 'static> GatewayMcpSurface<Eng> {
             return accepted();
         };
 
+        let mut served_status = ANSWERED_STATUS;
         let served = match request.method {
             METHOD_INITIALIZE => jsonrpc_result_body(id, gateway.initialize_result()),
             METHOD_PING => jsonrpc_result_body(id, json!({})),
@@ -399,55 +418,81 @@ impl<Eng: Send + Sync + 'static> GatewayMcpSurface<Eng> {
             }
             METHOD_TOOLS_CALL => {
                 let projected = gateway.projected_tools(ctx).await;
-                match gateway.tool_call(request.params, &projected, &id) {
-                    Ok(ResolvedCall::Lambda(call)) => {
-                        let outcome = state::invoke_lambda_tool(
-                            ctx,
-                            &call.lambda_arn,
-                            call.payload,
-                            Some(call.client_context),
-                        )
-                        .await;
-                        jsonrpc_result_body(id, tool_call_result(outcome))
-                    }
-                    Ok(ResolvedCall::RestStage(call)) => {
-                        let answer = rest_api_stage::invoke(
-                            &*self.engine,
-                            ctx,
-                            &gateway.region,
-                            &gateway.role_arn,
-                            &call,
-                        )
-                        .await;
-                        jsonrpc_result_body(id, stage_call_result(answer))
-                    }
-                    Ok(ResolvedCall::Connector(call)) => {
-                        let answer = connector::invoke(
-                            &*self.engine,
-                            ctx,
-                            &gateway.region,
-                            &gateway.role_arn,
-                            &call,
-                        )
-                        .await;
-                        jsonrpc_result_body(
-                            id,
-                            connector_call_result(
-                                answer,
-                                call.service(),
-                                call.operation(),
-                                call.names_error_type_in_body(),
-                            ),
-                        )
-                    }
+                // The call the gateway's policy engine decides, and its decision: taken
+                // BEFORE any target is reached, because it is the authorization boundary
+                // the call passes through, not a reading of what the target answered.
+                let called = policy_engine::CalledTool::of(request.params);
+                let denial = gateway.denied_by_policy(&called);
+                match (gateway.tool_call(request.params, &projected, &id), denial) {
                     // A call the TOOL's own contract refuses is a tool failure, which MCP
                     // reports inside the result; one the JSON-RPC exchange cannot read at
                     // all is a protocol failure.
-                    Err(ToolCallRefusal::Tool(message)) => {
+                    (Err(ToolCallRefusal::Tool(message)), _) => {
                         jsonrpc_result_body(id, tool_error_result(message))
                     }
-                    Err(ToolCallRefusal::Protocol(message)) => {
+                    (Err(ToolCallRefusal::Protocol(message)), _) => {
                         jsonrpc_error_body(id, INVALID_PARAMS, &message)
+                    }
+                    // A call the policies deny runs nothing: it is answered with the
+                    // refusal that decision calls for and the target is never reached.
+                    (Ok(_), Some(reason)) => jsonrpc_error_body(
+                        id,
+                        policy_engine::TOOL_EXECUTION_DENIED,
+                        &policy_engine::tool_execution_denied(&reason),
+                    ),
+                    (Ok(resolved), None) => {
+                        let result = match resolved {
+                            ResolvedCall::Lambda(call) => {
+                                let outcome = state::invoke_lambda_tool(
+                                    ctx,
+                                    &call.lambda_arn,
+                                    call.payload,
+                                    Some(call.client_context),
+                                )
+                                .await;
+                                tool_call_result(outcome)
+                            }
+                            ResolvedCall::RestStage(call) => {
+                                let answer = rest_api_stage::invoke(
+                                    &*self.engine,
+                                    ctx,
+                                    &gateway.region,
+                                    &gateway.role_arn,
+                                    &call,
+                                )
+                                .await;
+                                stage_call_result(answer)
+                            }
+                            ResolvedCall::Connector(call) => {
+                                let answer = connector::invoke(
+                                    &*self.engine,
+                                    ctx,
+                                    &gateway.region,
+                                    &gateway.role_arn,
+                                    &call,
+                                )
+                                .await;
+                                connector_call_result(
+                                    answer,
+                                    call.service(),
+                                    call.operation(),
+                                    call.names_error_type_in_body(),
+                                )
+                            }
+                        };
+                        // The tool RAN; what the caller is handed back is the other half of
+                        // the decision, taken over the output it produced.
+                        match gateway.withheld_by_policy(&called, &result) {
+                            Some(message) => {
+                                served_status = policy_engine::OUTPUT_WITHHELD_STATUS;
+                                jsonrpc_error_body(
+                                    id,
+                                    policy_engine::TOOL_EXECUTION_DENIED,
+                                    &message,
+                                )
+                            }
+                            None => jsonrpc_result_body(id, result),
+                        }
                     }
                 }
             }
@@ -464,7 +509,7 @@ impl<Eng: Send + Sync + 'static> GatewayMcpSurface<Eng> {
         // gateway has buffered for the caller, in the same order, and the answer each one
         // transforms is what the next one — and the caller — reads.
         let mut answer = interceptors::InterceptedResponse {
-            status: ANSWERED_STATUS,
+            status: served_status,
             body: served,
             streaming: transport == Transport::EventStream,
         };
@@ -644,6 +689,12 @@ struct ServingGateway {
     /// The interceptors configured on the gateway, in the order it holds them
     /// ([`interceptors::ConfiguredInterceptor`]).
     interceptors: Vec<interceptors::ConfiguredInterceptor>,
+    /// The gateway's own ARN, which is the resource a policy of its policy engine decides
+    /// about ([`policy_engine`]).
+    gateway_arn: String,
+    /// The policy engine the gateway names, where it names one this account holds: the
+    /// authorization decision every `tools/call` on this surface is taken under.
+    policy_engine: Option<policy_engine::AttachedPolicyEngine>,
 }
 
 /// One tool of one target, as the gateway aggregates it.
@@ -674,8 +725,12 @@ struct ToolCall {
 }
 
 impl ServingGateway {
-    /// Snapshot `gateway` as it stands at `now`.
-    fn of(gateway: &state::GatewayRecord, now: SystemTime) -> Self {
+    /// Snapshot `gateway` as it stands at `now`, with the policy engine `attached` to it.
+    fn of(
+        gateway: &state::GatewayRecord,
+        now: SystemTime,
+        attached: Option<policy_engine::AttachedPolicyEngine>,
+    ) -> Self {
         let mut tools = Vec::new();
         let mut rest_api_stage_targets = Vec::new();
         let mut connector_tools = Vec::new();
@@ -737,6 +792,8 @@ impl ServingGateway {
             interceptors: interceptors::ConfiguredInterceptor::of(
                 gateway.interceptor_configurations.as_ref(),
             ),
+            gateway_arn: gateway.gateway_arn.clone(),
+            policy_engine: attached,
         }
     }
 
@@ -955,6 +1012,31 @@ impl ServingGateway {
             payload: arguments.to_string().into_bytes(),
             client_context: tool_client_context(self, tool, message_id),
         }))
+    }
+
+    /// Why this gateway's policy engine denies `called`, or `None` where the call is
+    /// allowed to reach its target — which is every call of a gateway that names no policy
+    /// engine, since a gateway without one authorizes a call by its inbound authorizer
+    /// alone.
+    fn denied_by_policy(&self, called: &policy_engine::CalledTool<'_>) -> Option<String> {
+        self.policy_engine
+            .as_ref()?
+            .refuses_call(&self.gateway_arn, called)
+    }
+
+    /// Why this gateway's policy engine withholds the `result` the tool `called` produced,
+    /// or `None` where the caller is served it.
+    fn withheld_by_policy(
+        &self,
+        called: &policy_engine::CalledTool<'_>,
+        result: &Value,
+    ) -> Option<String> {
+        let engine = self.policy_engine.as_ref()?;
+        engine.withholds_output(
+            &self.gateway_arn,
+            called,
+            &policy_engine::produced_document(result),
+        )
     }
 }
 

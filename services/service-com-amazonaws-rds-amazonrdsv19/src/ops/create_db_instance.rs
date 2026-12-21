@@ -699,6 +699,47 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(crate::scaffolded::Scaffolded::not_implemented(Self::NAME));
         };
+        // `PubliclyAccessible`: "when the DB instance is publicly accessible, its Domain Name
+        // System (DNS) endpoint resolves to the public IP address from outside of the DB
+        // instance's virtual private cloud" — which a VPC with NO INTERNET GATEWAY attached
+        // cannot route at all, so Amazon RDS refuses such a create with the modelled
+        // `InvalidVPCNetworkStateFault` rather than answering an instance a client is told is
+        // reachable from the internet while nothing can reach it.
+        //
+        // The VPC is the one the owner of SUBNETS named for the DB subnet group this instance
+        // is placed in — the request's own group, or the group of the DB cluster it joins —
+        // and the gateway question is the owner of GATEWAYS' ([`crate::state::
+        // vpc_has_no_internet_gateway`]). Both hops are made here, before the store's guard is
+        // taken, because neither can be asked under it; a VPC that service never named, and a
+        // hop that could not be made, refuse nothing.
+        if input.publicly_accessible == Some(true) {
+            let placed_in_vpc = {
+                let store = state.lock();
+                let named = input
+                    .db_subnet_group_name
+                    .as_deref()
+                    .map(str::to_ascii_lowercase)
+                    .or_else(|| {
+                        input
+                            .db_cluster_identifier
+                            .as_deref()
+                            .and_then(|cluster| store.resolve_db_cluster(&region, cluster))
+                            .and_then(|cluster| cluster.db_subnet_group_name.clone())
+                    });
+                store.vpc_named_for_db_subnet_group(&region, named.as_deref())
+            };
+            if let Some(vpc_id) = placed_in_vpc {
+                if crate::state::vpc_has_no_internet_gateway(ctx, &region, &vpc_id).await {
+                    return Err(CreateDBInstanceErrorModeled::InvalidVPCNetworkStateFault(
+                        InvalidVPCNetworkStateFault {
+                            message: Some(crate::state::no_internet_gateway_message()),
+                        },
+                    )
+                    .into());
+                }
+            }
+        }
+
         // The key the instance is stored under, in both the record map and the engine
         // endpoint map, so the two always name the same instance.
         let key = (region.clone(), identifier.clone());

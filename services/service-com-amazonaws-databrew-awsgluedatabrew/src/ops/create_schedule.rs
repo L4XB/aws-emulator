@@ -162,11 +162,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // A schedule runs its jobs on the dates and times its cron expression names,
-        // so the expression has to be one DataBrew can read. The service answers one
-        // constant sentence for every way an expression can fail that form.
-        if !crate::state::cron_expression_is_valid(&input.cron_expression) {
+        // so the expression has to be one DataBrew can read. Input that is not written
+        // as a cron expression is told the expected form; input written as one whose
+        // fields do not read is refused with the expression echoed back.
+        if let Err(message) = crate::state::validate_cron_expression(&input.cron_expression) {
             return Err(CreateScheduleErrorModeled::ValidationException(ValidationException {
-                message: Some(crate::state::INVALID_CRON_EXPRESSION_MESSAGE.to_string()),
+                message: Some(message),
             })
             .into());
         }

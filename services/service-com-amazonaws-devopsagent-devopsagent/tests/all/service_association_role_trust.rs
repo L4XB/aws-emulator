@@ -1227,3 +1227,245 @@ async fn the_associations_of_a_space_are_listed_paged_and_filtered() {
         "expected a listing of a space that resolves to none to fail closed, got {status} {body}"
     );
 }
+
+/// Replace the trust document of `role_name` through IAM itself.
+async fn set_trust(iam: &::aws_sdk_iam::Client, role_name: &str, trust_document: &str) {
+    iam.update_assume_role_policy()
+        .role_name(role_name)
+        .policy_document(trust_document)
+        .send()
+        .await
+        .unwrap_or_else(|error| {
+            panic!("setup: IAM must replace the trust policy of {role_name}: {error:?}")
+        });
+}
+
+/// Ask this service to validate the AWS associations of `agent_space_id`.
+async fn validate_aws_associations(
+    router: &MultiServiceRouter,
+    agent_space_id: &str,
+) -> (u16, Value) {
+    call(
+        router,
+        "POST",
+        &format!("/v1/agentspaces/{agent_space_id}/associations/validate"),
+        None,
+    )
+    .await
+}
+
+/// RULE: `ValidateAwsAssociations` resolves the roles of the space's AWS associations AGAIN
+/// against the account's IAM records and SETS each association's status from what it found —
+/// `valid` while this service can still assume them, `invalid` once the stored trust document
+/// withholds the assume — and answers 204 either way.
+///
+/// The rows differ along what the rule generalises over: the trust document in force at the
+/// moment the validation runs (the one the association was written under, one narrowed to
+/// another account, one naming another principal, one denying the assume outright, and the
+/// permissive one again), so a validation is read off the document rather than off the write
+/// that created the association.
+#[tokio::test]
+async fn validating_the_aws_associations_of_a_space_sets_each_status_from_the_trust_in_force() {
+    let (router, iam) = emulator();
+    let agent_space_id = create_space(&router, "validated-space").await;
+    let role_name = "validated-operating-role";
+    let permissive = trust(json!([statement(
+        "Allow",
+        SERVICE_PRINCIPAL,
+        json!("sts:AssumeRole"),
+        Value::Null,
+    )]));
+    let role_arn = create_role(&iam, role_name, &permissive).await;
+
+    let (status, body) = associate(
+        &router,
+        &agent_space_id,
+        "aws",
+        aws_configuration(&role_arn, None),
+    )
+    .await;
+    assert_eq!(
+        status, 201,
+        "setup: expected the association to be written, got {status} {body}"
+    );
+    let association_id = body["association"]["associationId"]
+        .as_str()
+        .unwrap_or_else(|| panic!("setup: no associationId in {body}"))
+        .to_string();
+
+    /// The status this service must report once the validation has run against `trust_document`.
+    struct Row {
+        case: &'static str,
+        trust_document: String,
+        wanted: &'static str,
+    }
+    let rows = [
+        Row {
+            case: "the document the association was written under",
+            trust_document: permissive.clone(),
+            wanted: STATUS_VALID,
+        },
+        Row {
+            case: "a condition narrowed to another account",
+            trust_document: trust(json!([statement(
+                "Allow",
+                SERVICE_PRINCIPAL,
+                json!("sts:AssumeRole"),
+                json!({"StringEquals": {"aws:SourceAccount": OTHER_ACCOUNT}}),
+            )])),
+            wanted: "invalid",
+        },
+        Row {
+            case: "a grant to another service principal",
+            trust_document: trust(json!([statement(
+                "Allow",
+                OTHER_PRINCIPAL,
+                json!("sts:AssumeRole"),
+                Value::Null,
+            )])),
+            wanted: "invalid",
+        },
+        Row {
+            case: "an explicit deny of the assume",
+            trust_document: trust(json!([
+                statement(
+                    "Allow",
+                    SERVICE_PRINCIPAL,
+                    json!("sts:AssumeRole"),
+                    Value::Null,
+                ),
+                statement(
+                    "Deny",
+                    SERVICE_PRINCIPAL,
+                    json!("sts:AssumeRole"),
+                    Value::Null,
+                ),
+            ])),
+            wanted: "invalid",
+        },
+        Row {
+            case: "the permissive document restored",
+            trust_document: permissive.clone(),
+            wanted: STATUS_VALID,
+        },
+    ];
+
+    for row in &rows {
+        let case = row.case;
+        set_trust(&iam, role_name, &row.trust_document).await;
+        let (status, body) = validate_aws_associations(&router, &agent_space_id).await;
+        assert_eq!(
+            status, 204,
+            "case {case:?}: expected ValidateAwsAssociations to answer 204, got {status} {body}"
+        );
+        for (reader, (status, body)) in [
+            (
+                "GetAssociation",
+                get_association(&router, &agent_space_id, &association_id).await,
+            ),
+            (
+                "ListAssociations",
+                list_associations(&router, &agent_space_id, "").await,
+            ),
+        ] {
+            assert_eq!(
+                status, 200,
+                "case {case:?}: expected {reader} to be served, got {status} {body}"
+            );
+            let reported = body["association"]["status"]
+                .as_str()
+                .or_else(|| body["associations"][0]["status"].as_str());
+            assert_eq!(
+                reported,
+                Some(row.wanted),
+                "case {case:?}: expected {reader} to report status {:?}, got {reported:?} {body}",
+                row.wanted
+            );
+        }
+    }
+
+    // A space that resolves to none is this operation's own not-found rather than a silent
+    // success.
+    let (status, body) = validate_aws_associations(&router, "no-such-space").await;
+    assert_eq!(
+        status, 404,
+        "expected a validation of a space that resolves to none to be refused, got {status} \
+         {body}"
+    );
+}
+
+/// RULE: `DisassociateService` removes the association the pair it is addressed by names, and
+/// nothing else: the space keeps its other associations, a second call on the same pair is the
+/// not-found of an association that is no longer there, and a space the caller cannot reach
+/// discloses nothing.
+#[tokio::test]
+async fn disassociating_a_service_removes_that_association_and_leaves_the_others() {
+    let (router, iam) = emulator();
+    let agent_space_id = create_space(&router, "disassociated-space").await;
+    let operating = create_role(
+        &iam,
+        "disassociated-operating-role",
+        &trust(json!([statement(
+            "Allow",
+            SERVICE_PRINCIPAL,
+            json!("sts:AssumeRole"),
+            Value::Null,
+        )])),
+    )
+    .await;
+
+    let mut written: Vec<String> = Vec::new();
+    for service_id in ["aws", "aws-two"] {
+        let (status, body) = associate(
+            &router,
+            &agent_space_id,
+            service_id,
+            aws_configuration(&operating, None),
+        )
+        .await;
+        assert_eq!(
+            status, 201,
+            "setup: expected {service_id:?} to be associated, got {status} {body}"
+        );
+        written.push(
+            body["association"]["associationId"]
+                .as_str()
+                .unwrap_or_else(|| panic!("setup: no associationId in {body}"))
+                .to_string(),
+        );
+    }
+    let (removed, kept) = (&written[0], &written[1]);
+
+    let uri = format!("/v1/agentspaces/{agent_space_id}/associations/{removed}");
+    let (status, body) = call(&router, "DELETE", &uri, None).await;
+    assert_eq!(
+        status, 204,
+        "case the first disassociate: expected 204, got {status} {body}"
+    );
+
+    let (status, body) = get_association(&router, &agent_space_id, removed).await;
+    assert_eq!(
+        status, 404,
+        "case reading the removed association: expected 404, got {status} {body}"
+    );
+    let (status, body) = get_association(&router, &agent_space_id, kept).await;
+    assert_eq!(
+        status, 200,
+        "case reading the association that was not named: expected it to be untouched, got \
+         {status} {body}"
+    );
+
+    let (status, body) = call(&router, "DELETE", &uri, None).await;
+    assert_eq!(
+        status, 404,
+        "case a second disassociate of the same pair: expected 404, got {status} {body}"
+    );
+
+    let absent_space = format!("/v1/agentspaces/no-such-space/associations/{kept}");
+    let (status, body) = call(&router, "DELETE", &absent_space, None).await;
+    assert_eq!(
+        status, 403,
+        "case a disassociate in a space that resolves to none: expected it to fail closed, got \
+         {status} {body}"
+    );
+}

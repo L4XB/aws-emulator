@@ -543,9 +543,10 @@ async fn an_execution_reports_what_the_start_supplied_and_what_it_resolved() {
 /// The actions this emulator DOES perform are the subject of their own suites
 /// (`tests/all/automation_step_actions.rs` for the two it dispatches and the script it runs,
 /// `tests/all/automation_property_steps.rs` for the property assertion and the wait,
-/// `tests/all/automation_loop_steps.rs` for the loop), so the rows here are the actions that
-/// still run nowhere: a managed node's agent, a function invocation, another orchestration
-/// service and a stack deployment.
+/// `tests/all/automation_loop_steps.rs` for the loop,
+/// `tests/all/automation_tagging_and_command_steps.rs` for the tagging step and the command it
+/// sends to a managed node), so the rows here are the actions that still run nowhere: a
+/// function invocation, another orchestration service and a stack deployment.
 #[tokio::test]
 async fn a_step_whose_action_this_emulator_does_not_run_fails_the_execution() {
     let (router, engine) = service();
@@ -553,11 +554,6 @@ async fn a_step_whose_action_this_emulator_does_not_run_fails_the_execution() {
     // One row per action of a different kind, each one whose work happens outside anything
     // this emulator holds.
     let rows = [
-        (
-            "a managed node's agent",
-            "aws:runCommand",
-            json!({"DocumentName": "AWS-RunShellScript", "InstanceIds": ["i-0abc1234"]}),
-        ),
         (
             "a function invocation",
             "aws:invokeLambdaFunction",

@@ -18,7 +18,10 @@
 //! generalises over: whether a project profile is named at all, how many environment
 //! configurations the profile carries (0, 1 and 3), whether a configuration brought an id of
 //! its own, and whether the environment blueprint a configuration names is one the domain
-//! really holds.
+//! really holds. One case drives the whole of what a WAITING client does: it polls
+//! `GetProject` from the instant the create answered and asserts the member is reported on
+//! EVERY read, with a status that only moves forwards, while a sibling project created
+//! without a profile reports none on any of them.
 
 use crate::harness::Emulator;
 use serde_json::{json, Value};
@@ -205,6 +208,26 @@ fn deployment_cases(blueprint: &str) -> Vec<DeploymentCase> {
 /// An `EnvironmentBlueprintId` that satisfies the modelled `^[a-zA-Z0-9_-]{1,36}$` pattern
 /// and names no blueprint any domain of this store holds.
 const UNHELD_BLUEPRINT: &str = "no-such-blueprint";
+
+/// The order a deployment that is not failing reaches the modelled statuses in: recorded and
+/// documented behaviour, not a modelled ordering — the enum itself
+/// (`smithy_query(query="shape", shape="OverallDeploymentStatus")`) states only the members.
+/// A poll that reads a status EARLIER in this order than one it has already read has seen a
+/// deployment go backwards.
+const DEPLOYMENT_PROGRESSION: &[&str] = &[
+    OVERALL_DEPLOYMENT_STATUS_PENDING_DEPLOYMENT,
+    OVERALL_DEPLOYMENT_STATUS_IN_PROGRESS,
+    OVERALL_DEPLOYMENT_STATUS_SUCCESSFUL,
+];
+
+/// Where `status` sits in [`DEPLOYMENT_PROGRESSION`], or `None` for a member that order says
+/// nothing about (the two failed members, which a deployment of deployable configurations
+/// never reaches).
+fn progression_index(status: &str) -> Option<usize> {
+    DEPLOYMENT_PROGRESSION
+        .iter()
+        .position(|member| *member == status)
+}
 
 /// The `overallDeploymentStatus` an answer reports, or `None` when it carries no
 /// `environmentDeploymentDetails` at all.
@@ -441,6 +464,141 @@ async fn an_update_reports_the_project_deployment_the_create_started() {
         Some(OVERALL_DEPLOYMENT_STATUS_SUCCESSFUL),
         "expected the deployed project to report {OVERALL_DEPLOYMENT_STATUS_SUCCESSFUL:?}, got {:?}",
         updated.body.get("environmentDeploymentDetails")
+    );
+}
+
+#[tokio::test]
+async fn every_read_of_a_profile_backed_project_reports_its_deployment_status() {
+    // The version a project is created from a project profile at, which is where a client
+    // waits for the project's environments to finish deploying.
+    let dz = Emulator::new();
+    let domain = dz.available_v2_domain("project-deployment-poll").await;
+    let blueprint = a_blueprint_id(&dz, &domain).await;
+    let profile = create_profile(
+        &dz,
+        &domain,
+        "a polled deployment",
+        json!({
+            "name": "polled profile",
+            "environmentConfigurations": [
+                { "name": "lake", "environmentBlueprintId": blueprint },
+                { "name": "warehouse", "environmentBlueprintId": blueprint },
+            ],
+        }),
+    )
+    .await;
+    let profile_id = profile["id"].as_str().unwrap_or_default().to_string();
+
+    // Two projects in one domain: one created FROM the profile, whose deployment every
+    // answer reports, and one created without a profile, which configures no environments
+    // and so carries no such member at any point.
+    let deploying = dz
+        .call(
+            "POST",
+            &format!("/v2/domains/{domain}/projects"),
+            Some(json!({ "name": "polled project", "projectProfileId": profile_id })),
+        )
+        .await;
+    assert_eq!(
+        deploying.status, 201,
+        "creating the profile-backed project: expected 201, got {} {:?}",
+        deploying.status, deploying.body
+    );
+    let deploying = {
+        assert_eq!(
+            reported_status(&deploying.body).as_deref(),
+            Some(OVERALL_DEPLOYMENT_STATUS_PENDING_DEPLOYMENT),
+            "the create of a profile-backed project reports the deployment it started, got {:?}",
+            deploying.body.get("environmentDeploymentDetails")
+        );
+        deploying.s("id")
+    };
+    let profileless = dz.project(&domain, "unprofiled project").await;
+
+    // What a client waiting for the project's environments polls: GetProject, from the
+    // instant the create answered. EVERY read has to carry the member — a client reads the
+    // status out of it and cannot tell "still deploying" from "no such project state" when
+    // it is absent — and the status it carries may only move forwards.
+    let started = Instant::now();
+    let mut seen: Vec<String> = Vec::new();
+    let settled = loop {
+        let answer = dz
+            .call("GET", &format!("/v2/domains/{domain}/projects/{deploying}"), None)
+            .await;
+        assert_eq!(
+            answer.status, 200,
+            "read {} of the profile-backed project: expected 200, got {} {:?}",
+            seen.len(),
+            answer.status,
+            answer.body
+        );
+        let Some(status) = reported_status(&answer.body) else {
+            panic!(
+                "read {} of the profile-backed project: every answer reports \
+                 environmentDeploymentDetails with an overallDeploymentStatus, got {:?}",
+                seen.len(),
+                answer.body
+            );
+        };
+        assert!(
+            OVERALL_DEPLOYMENT_STATUSES.contains(&status.as_str()),
+            "read {} of the profile-backed project: expected an OverallDeploymentStatus \
+             member, got {status:?}",
+            seen.len()
+        );
+        if let (Some(previous), Some(now)) = (
+            seen.last().and_then(|last| progression_index(last)),
+            progression_index(&status),
+        ) {
+            assert!(
+                now >= previous,
+                "read {} of the profile-backed project: a deployment only moves forwards \
+                 through {DEPLOYMENT_PROGRESSION:?}, got {status:?} after {:?}",
+                seen.len(),
+                seen.last()
+            );
+        }
+
+        // The project created WITHOUT a profile is deploying nothing, whatever the other
+        // project's deployment is doing, so its answer carries no such member at all.
+        let unprofiled = dz
+            .call("GET", &format!("/v2/domains/{domain}/projects/{profileless}"), None)
+            .await;
+        assert_eq!(
+            reported_status(&unprofiled.body),
+            None,
+            "read {} of the project created without a profile: expected no \
+             environmentDeploymentDetails, got {:?}",
+            seen.len(),
+            unprofiled.body.get("environmentDeploymentDetails")
+        );
+
+        seen.push(status.clone());
+        if TERMINAL_STATUSES.contains(&status.as_str()) {
+            break answer.body;
+        }
+        assert!(
+            started.elapsed() < DEPLOYMENT_DEADLINE,
+            "the deployment never settled: statuses read so far {seen:?}, last answer {:?}",
+            answer.body
+        );
+        tokio::time::sleep(POLL_INTERVAL).await;
+    };
+
+    // Every configuration named a blueprint the domain holds, so the deployment succeeded
+    // and nothing is reported as having failed.
+    assert_eq!(
+        reported_status(&settled).as_deref(),
+        Some(OVERALL_DEPLOYMENT_STATUS_SUCCESSFUL),
+        "expected the deployment to settle on {OVERALL_DEPLOYMENT_STATUS_SUCCESSFUL:?}, \
+         statuses read {seen:?}, got {:?}",
+        settled.get("environmentDeploymentDetails")
+    );
+    assert_eq!(
+        reported_failure_keys(&settled),
+        Vec::<String>::new(),
+        "expected no environmentFailureReasons for a deployment that succeeded, got {:?}",
+        settled.get("environmentDeploymentDetails")
     );
 }
 

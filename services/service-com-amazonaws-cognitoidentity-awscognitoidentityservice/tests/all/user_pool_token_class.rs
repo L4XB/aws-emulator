@@ -10,9 +10,15 @@
 //! sign-in of it hands back "your user's ID token" beside "your user's access token" and the
 //! refresh token (`smithy_query(query="shape",shape="AuthenticationResultType")`, the Amazon
 //! Cognito user pools model) — so a token of ANOTHER class that the very same sign-in minted
-//! is refused with the modelled `NotAuthorizedException` ("Invalid login token. Not a valid
-//! OpenId Connect identity token."), resolves, links and mints no identity, and buys no
-//! credential, while the identity token of that session federates normally.
+//! is refused with the modelled `NotAuthorizedException`, resolves, links and mints no
+//! identity, and buys no credential, while the identity token of that session federates
+//! normally.
+//!
+//! WHICH sentence that refusal carries is read off the value: an access token is a
+//! well-formed JWT naming its app client in `client_id` rather than in the `aud` an identity
+//! token is required to carry, so the refusal names the claim it lacks ("Invalid login token.
+//! Missing a required claim: aud"), while the opaque refresh credential is no identity token
+//! at all ("Invalid login token. Not a valid OpenId Connect identity token.").
 //!
 //! The rows differ along what the rule generalises over: WHICH token of a sign-in is
 //! presented (the identity token, the access token, the refresh token), WHICH sign-in and
@@ -37,11 +43,12 @@ const NOT_AUTHORIZED: &str = "NotAuthorizedException";
 /// `smithy_query(query="doc",shape="CognitoIdentityProvider",member="ServerSideTokenCheck")`).
 const REFUSED_STATUS: u16 = 400;
 
-/// The sentence the refusal carries, spelled out here so the wire-visible text is pinned by
-/// the test rather than read back out of the crate. Fixed text: nothing in it is taken from
-/// the request or from stored state.
+/// The sentences the refusals carry, spelled out here so the wire-visible text is pinned by
+/// the test rather than read back out of the crate. The first is fixed text; the second's one
+/// variable part is the name of the claim the presented value lacks, read from that value.
 const NOT_AN_IDENTITY_TOKEN_MESSAGE: &str =
     "Invalid login token. Not a valid OpenId Connect identity token.";
+const MISSING_AUDIENCE_MESSAGE: &str = "Invalid login token. Missing a required claim: aud";
 
 /// The largest page `ListIdentities` serves (`smithy_query(query="shape",shape="QueryLimit")`,
 /// `range 1..60`): the pools below hold far fewer identities than that, so one page is the
@@ -113,7 +120,7 @@ async fn described_logins(emulator: &Emulator, case: &str, identity_id: &str) ->
 
 /// Assert that a call presenting a token of the wrong class was refused for what that value
 /// is, with no identity and no credential in the answer.
-fn assert_refused(case: &str, what: &str, status: u16, body: &Value) {
+fn assert_refused(case: &str, what: &str, status: u16, body: &Value, message: &str) {
     assert_eq!(
         status, REFUSED_STATUS,
         "case {case:?}: {what} must be refused HTTP {REFUSED_STATUS}, got {status} with {body}"
@@ -123,11 +130,10 @@ fn assert_refused(case: &str, what: &str, status: u16, body: &Value) {
         code.ends_with(NOT_AUTHORIZED),
         "case {case:?}: {what} must be refused {NOT_AUTHORIZED}, got {code:?} in {body}"
     );
-    let message = body["message"].as_str().unwrap_or_default();
+    let answered = body["message"].as_str().unwrap_or_default();
     assert_eq!(
-        message, NOT_AN_IDENTITY_TOKEN_MESSAGE,
-        "case {case:?}: {what} must carry the message {NOT_AN_IDENTITY_TOKEN_MESSAGE:?}, got \
-         {message:?} in {body}"
+        answered, message,
+        "case {case:?}: {what} must carry the message {message:?}, got {answered:?} in {body}"
     );
     for member in ["IdentityId", "Credentials", "Token"] {
         assert!(
@@ -154,34 +160,42 @@ async fn only_the_sessions_identity_token_mints_an_identity() {
     let again = signed_in(&emulator, &pool, "token-class-user").await;
     let other = session(&emulator, &pool, "token-class-other-user").await;
 
-    // (case, the token presented, whether the pool federates it)
-    let rows: Vec<(&str, &str, bool)> = vec![
-        ("the session's identity token", &first.id_token, true),
-        ("the session's access token", &first.access_token, false),
-        ("the session's refresh token", &first.refresh_token, false),
+    // (case, the token presented, the refusal the pool answers — `None` where it federates)
+    let rows: Vec<(&str, &str, Option<&str>)> = vec![
+        ("the session's identity token", &first.id_token, None),
+        (
+            "the session's access token",
+            &first.access_token,
+            Some(MISSING_AUDIENCE_MESSAGE),
+        ),
+        (
+            "the session's refresh token",
+            &first.refresh_token,
+            Some(NOT_AN_IDENTITY_TOKEN_MESSAGE),
+        ),
         (
             "a second sign-in's identity token",
             &again.id_token,
-            true,
+            None,
         ),
         (
             "a second sign-in's access token",
             &again.access_token,
-            false,
+            Some(MISSING_AUDIENCE_MESSAGE),
         ),
         (
             "another user's identity token",
             &other.id_token,
-            true,
+            None,
         ),
         (
             "another user's access token",
             &other.access_token,
-            false,
+            Some(MISSING_AUDIENCE_MESSAGE),
         ),
     ];
 
-    for (case, token, federated) in rows {
+    for (case, token, refusal) in rows {
         let before = identity_count(&emulator, case, &identity_pool_id).await;
         let presented = logins(&pool, token);
         let (status, body) = emulator
@@ -190,7 +204,7 @@ async fn only_the_sessions_identity_token_mints_an_identity() {
                 &json!({"IdentityPoolId": &identity_pool_id, "Logins": &presented}),
             )
             .await;
-        if federated {
+        let Some(message) = refusal else {
             assert_eq!(
                 status, 200,
                 "case {case:?}: the pool's identity token must federate, got {status} with {body}"
@@ -210,8 +224,8 @@ async fn only_the_sessions_identity_token_mints_an_identity() {
                  got {linked:?}"
             );
             continue;
-        }
-        assert_refused(case, "GetId", status, &body);
+        };
+        assert_refused(case, "GetId", status, &body, message);
         let after = identity_count(&emulator, case, &identity_pool_id).await;
         assert_eq!(
             after, before,
@@ -286,7 +300,13 @@ async fn every_operation_taking_a_login_refuses_a_token_of_another_class() {
 
     for (operation, body) in rows {
         let (status, answered) = emulator.identity(operation, &body).await;
-        assert_refused(operation, operation, status, &answered);
+        assert_refused(
+            operation,
+            operation,
+            status,
+            &answered,
+            MISSING_AUDIENCE_MESSAGE,
+        );
     }
 
     // Nothing the refusals touched: the identity keeps the login it was federated by, and the

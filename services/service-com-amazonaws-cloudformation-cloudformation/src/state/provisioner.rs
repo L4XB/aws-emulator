@@ -1910,6 +1910,26 @@ pub(super) enum Provisioner {
     /// the type publishes, which nests the record's own id under its registry's path, and its
     /// creation is asynchronous the same way.
     AgentRegistryRegistryRecord,
+    /// `AWS::DevOpsAgent::AgentSpace`: the control-plane resource of the Amazon Web Services
+    /// DevOps Agent service that every resource of it lives inside, which `CreateAgentSpace`
+    /// makes and `DeleteAgentSpace` removes. That service MINTS the `agentSpaceId` the type
+    /// publishes — the handle every agent-space API takes — so it is read off the create's own
+    /// answer and is the identity a `Ref` resolves to ([`devops_agent_resources`]).
+    DevOpsAgentAgentSpace,
+    /// `AWS::DevOpsAgent::Association`: the association inside one such space that "defin[es]
+    /// how the agent interacts with external services", which `AssociateService` makes and
+    /// `DisassociateService` removes. The association is a BINDING, so its identity is the pair
+    /// every call of that service on one takes — the space and the `associationId` that service
+    /// minted — and a configuration naming a role that service will not assume is its own
+    /// refusal, which fails the resource.
+    DevOpsAgentAssociation,
+    /// `AWS::DevOpsAgent::PrivateConnection`: the connection to a target resource that
+    /// `CreatePrivateConnection` makes under the NAME the declaration states and
+    /// `DeletePrivateConnection` removes. That service mints no identifier for one — every call
+    /// addresses a connection by that name — and both its creation and its deletion are
+    /// asynchronous, so the resource is held open until that service reports the connection
+    /// `ACTIVE` and its removal until that service no longer holds it.
+    DevOpsAgentPrivateConnection,
     /// `AWS::APS::Workspace`: the Amazon Managed Service for Prometheus workspace metrics are
     /// ingested into and queried from, which `CreateWorkspace` makes, `UpdateWorkspaceAlias`
     /// renames and `DeleteWorkspace` removes. That service MINTS the `workspaceId` the ARN this
@@ -2783,6 +2803,17 @@ mod braket_spending_limits;
 /// by.
 pub(in crate::state) mod agent_registry_resources;
 pub(in crate::state) use agent_registry_resources::*;
+/// The Amazon Web Services DevOps Agent CONTROL-plane arms: the agent space an
+/// `AWS::DevOpsAgent::AgentSpace` declares, the service association an
+/// `AWS::DevOpsAgent::Association` declares inside one, and the private connection an
+/// `AWS::DevOpsAgent::PrivateConnection` declares — each created in the service that owns it so
+/// a client's own `GetAgentSpace`, `ListAgentSpaces`, `GetAssociation`, `ListAssociations`,
+/// `DescribePrivateConnection` and `ListPrivateConnections` resolve the identities the stack
+/// publishes. Visible to the rest of this service's state because the type NAMES, the ARN forms
+/// and the attributes it owns are what the naming rules, the return-value catalogue and the
+/// recognised-type catalogue key their entries for those types by.
+pub(in crate::state) mod devops_agent_resources;
+pub(in crate::state) use devops_agent_resources::*;
 /// The Amazon Managed Service for Prometheus arms: the workspace an `AWS::APS::Workspace`
 /// declares and the anomaly detector, the resource policy and the rule groups namespace that
 /// live on one, each created in the service that owns it so a client's own `DescribeWorkspace`,

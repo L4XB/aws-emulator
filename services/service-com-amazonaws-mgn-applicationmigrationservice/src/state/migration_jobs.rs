@@ -301,9 +301,10 @@ impl MigrationJob {
 /// the shape its own model declares for it.
 #[derive(Debug)]
 pub enum MigrationJobRefusal {
-    /// The request named a `sourceServerID` the account holds no source server under:
-    /// `ValidationException` (HTTP 400) — see [`unowned_source_server`].
-    UnknownSourceServer(ValidationException),
+    /// The request named `sourceServerID`s the account holds no source server under:
+    /// `ConflictException` (HTTP 409) carrying one entry per unresolved id — see
+    /// [`unresolved_source_servers`].
+    UnresolvedSourceServers(ConflictException),
     /// The request asked to terminate the target instances of a source server whose
     /// life cycle state the operation does not act on.
     LifeCycleStateConflict(ConflictException),
@@ -392,19 +393,29 @@ impl ComAmazonawsMgnApplicationmigrationserviceState {
         tags: Option<&std::collections::HashMap<String, String>>,
         now: SystemTime,
     ) -> Result<MigrationJob, MigrationJobRefusal> {
+        // The WHOLE batch is resolved before anything acts on it: every id must address a
+        // source server this account holds, and a request naming ids that address none is
+        // refused with one entry per unresolved id, so a client batching over many servers
+        // learns every id that was rejected rather than only the first.
+        let mut unresolved: Vec<String> = Vec::new();
+        for source_server_id in source_server_ids {
+            if self.source_server_of(account_id, source_server_id).is_none()
+                && !unresolved.contains(source_server_id)
+            {
+                unresolved.push(source_server_id.clone());
+            }
+        }
+        if !unresolved.is_empty() {
+            return Err(MigrationJobRefusal::UnresolvedSourceServers(
+                unresolved_source_servers(&unresolved),
+            ));
+        }
+
         let mut participating_server_ids: Vec<String> = Vec::new();
         for source_server_id in source_server_ids {
-            // Every id must address a source server this account holds, and an id that
-            // addresses none is refused with the sentence this service words a missing
-            // source server with, so a client sees one wording for one condition
-            // whichever operation it called.
-            let server = self
-                .source_server_of(account_id, source_server_id)
-                .ok_or_else(|| {
-                    MigrationJobRefusal::UnknownSourceServer(unowned_source_server(
-                        source_server_id,
-                    ))
-                })?;
+            let Some(server) = self.source_server_of(account_id, source_server_id) else {
+                continue;
+            };
             // A terminate acts on the instances a launch produced, and the API documents
             // the life cycle states it does not act on
             // (`smithy_query(query="doc",shape="TerminateTargetInstances")`).
@@ -506,38 +517,55 @@ pub fn migration_job_arn(region: &str, job_id: &str) -> String {
     ::engine::emulator_arn(ARN_NAMESPACE, region, &format!("job/{job_id}"))
 }
 
-/// The member every refusal about the source servers a start named is about, as all
-/// three starts spell it.
-const SOURCE_SERVER_IDS_MEMBER: &str = "sourceServerIDs";
-
-/// The modelled refusal for a start that named a `sourceServerID` the account holds no
-/// source server under.
+/// The modelled refusal for a start whose `sourceServerIDs` named ids the account holds
+/// no source server under — one `ErrorDetails` entry per unresolved id, in the order the
+/// request named them.
 ///
-/// The SENTENCE is the one this service words a missing source server with — the one
-/// [`source_server_not_found`] builds for every operation that addresses ONE server — so
-/// one condition reads the same whichever operation met it. The SHAPE is the one these
-/// three starts model: they take a `sourceServerIDs` list and bind no 404 at all
-/// (`smithy_query(query="operation",operation="StartTest")`), while every operation that
-/// addresses one source server binds it, so what is refused here is the member carrying
-/// the id, which `fieldList` names.
-pub fn unowned_source_server(source_server_id: &str) -> ValidationException {
-    ValidationException {
-        message: Some(resource_not_found_message(
-            super::remote_source_action_jobs::SOURCE_SERVER_RESOURCE_TYPE,
-            source_server_id,
-        )),
+/// The SHAPE is the one these three starts model: they take a `sourceServerIDs` list and
+/// bind no 404 at all (`smithy_query(query="operation",operation="StartTest")`), so the
+/// batch refusal is the `ConflictException` (HTTP 409) they do bind, whose `errors`
+/// member — the list the model documents as "Conflict Exception specific errors." — is
+/// the only place a per-server reason can be carried. Each entry reports WHICH id failed
+/// (`resourceId`), of WHICH kind (`resourceType`) and WHY, naming the condition's own
+/// error shape (`com.amazonaws.mgn#ResourceNotFoundException`) in `code`.
+///
+/// The SENTENCE each entry carries, and the top-level one, is the one this service words
+/// a missing source server with — the one [`source_server_not_found`] builds for every
+/// operation that addresses ONE server — so one condition reads the same whichever
+/// operation met it.
+///
+/// `source_server_ids` is never empty: a caller builds this only for ids that resolved to
+/// nothing.
+pub fn unresolved_source_servers(source_server_ids: &[String]) -> ConflictException {
+    let errors: Vec<ErrorDetails> = source_server_ids
+        .iter()
+        .map(|source_server_id| ErrorDetails {
+            message: Some(resource_not_found_message(
+                super::remote_source_action_jobs::SOURCE_SERVER_RESOURCE_TYPE,
+                source_server_id,
+            )),
+            code: Some(RESOURCE_NOT_FOUND_ERROR_CODE.to_string()),
+            resource_id: Some(source_server_id.to_string()),
+            resource_type: Some(
+                super::remote_source_action_jobs::SOURCE_SERVER_RESOURCE_TYPE.to_string(),
+            ),
+        })
+        .collect();
+    ConflictException {
+        message: errors.first().and_then(|first| first.message.clone()),
         code: None,
-        reason: Some(VALIDATION_FIELD_FAILED.to_string()),
-        field_list: Some(vec![ValidationExceptionField {
-            name: Some(SOURCE_SERVER_IDS_MEMBER.to_string()),
-            message: Some(UNOWNED_SOURCE_SERVER_FIELD_MESSAGE.to_string()),
-        }]),
+        resource_id: None,
+        resource_type: None,
+        errors: Some(errors),
     }
 }
 
-/// What the `fieldList` entry of such a refusal says about that member: why the value is
-/// not acceptable, in fixed text that quotes nothing the request carried.
-const UNOWNED_SOURCE_SERVER_FIELD_MESSAGE: &str = "not a source server of this account";
+/// The `code` an [`ErrorDetails`] entry carries for an id that resolved to nothing: this
+/// service's own `com.amazonaws.mgn#ResourceNotFoundException` error shape, the condition
+/// the entry reports, spelled as the model names it — so a client branching on the entry
+/// compares it against the same name it would have seen had the operation bound that
+/// error itself.
+const RESOURCE_NOT_FOUND_ERROR_CODE: &str = "ResourceNotFoundException";
 
 /// The modelled refusal for a date member that names no instant: a value the modelled
 /// `ISO8601DatetimeString` pattern would have refused at the boundary. Worded like every

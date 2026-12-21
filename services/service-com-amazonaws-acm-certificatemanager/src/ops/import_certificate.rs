@@ -35,7 +35,10 @@
 //! A request that names `CertificateArn` replaces the certificate stored under it
 //! ("include this argument only when you want to replace a previously imported
 //! certificate") instead of minting a second ARN, keeping the ACM resource's own
-//! facts — its tags and the resources using it.
+//! facts — its tags and the resources using it. Such a replacement may not NARROW what the
+//! certificate asserts: a new certificate missing a Key Usage or an Extended Key Usage the
+//! stored one carries is refused ([`narrowed_usages`]), client authentication being the one
+//! purpose it may drop, and nothing is written for a refused reimport.
 //!
 //! ## Shape of an operation
 //!
@@ -307,6 +310,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     "the certificate {target} is revoked, and a revocation is permanent"
                 )));
             }
+            // The replacement may not take a purpose away from what is already deployed
+            // ([`narrowed_usages`]): the stored certificate's consumers were configured
+            // against the usages it asserts, so a reimport that drops one is refused and
+            // the stored certificate is left exactly as it was.
+            if let Some(refusal) = narrowed_usages(existing, &imported) {
+                return Err(refusal);
+            }
             // A reimport replaces the CERTIFICATE, not the ACM resource it is stored
             // as: the tags it carries, the options it was created with and the instant it
             // first entered the store stay as they are, and everything the new
@@ -453,6 +463,117 @@ fn invalid_parameter(message: impl Into<String>) -> ImportCertificateError {
     })
     .into()
 }
+
+/// The refusal a REIMPORT owes when the certificate it carries no longer SUPPORTS a
+/// purpose the stored certificate supports, or `None` when it keeps every one of them.
+///
+/// A reimport replaces the material a live certificate is served from, and everything
+/// configured against it — a listener, a mail sender, a mutual-TLS truststore — was
+/// configured against the purposes that certificate asserts. So ACM holds a replacement to
+/// supporting at least the X.509 usages the stored one supports: a new certificate missing a
+/// Key Usage, or missing an Extended Key Usage, is refused and the stored certificate's own
+/// facts are left untouched (ACM documents the rule for reimport in the ACM user guide,
+/// "Reimport a certificate"; the model states only that the operation answers
+/// `ValidationException`).
+///
+/// ONE purpose may be dropped, the documented exception: client authentication
+/// ([`DROPPABLE_EXTENDED_KEY_USAGE_OIDS`]), which an ACM-served TLS server certificate
+/// does not need.
+///
+/// What a certificate SUPPORTS is read off the sets every reader of the record sees — the
+/// `KeyUsageName` values and the `ExtendedKeyUsage` pairs its extensions assert — under the
+/// X.509 reading of those extensions: a certificate carrying no Key Usage extension
+/// restricts its key to no purpose and so supports every one of them, which is the sentinel
+/// the record reports ([`crate::state::no_key_usage`]), and the same holds of an absent
+/// Extended Key Usage extension ([`crate::state::no_extended_key_usage`]) and of one
+/// asserting `anyExtendedKeyUsage`. So a replacement that restricts an unrestricted
+/// certificate is the narrowing it looks like to a consumer, while one that lifts a
+/// restriction keeps everything; nothing about the comparison depends on the order an
+/// extension lists its purposes in. A purpose the certificate's own KEY cannot perform is
+/// supported by nobody whatever the extension says, and dropping it takes nothing away
+/// ([`key_cannot_perform`]).
+fn narrowed_usages(
+    existing: &crate::state::Certificate,
+    imported: &ImportedCertificate,
+) -> Option<ImportCertificateError> {
+    // A new certificate that restricts its key to no purpose supports every purpose, so
+    // nothing the stored one asserts can be missing from it.
+    let unrestricted_key = imported
+        .key_usages
+        .iter()
+        .any(|usage| usage == crate::state::KEY_USAGE_ANY);
+    if !unrestricted_key
+        && existing.key_usages.iter().any(|usage| {
+            !imported.key_usages.contains(usage)
+                && !key_cannot_perform(&existing.key_algorithm, usage)
+        })
+    {
+        return Some(validation_exception(MISSING_KEY_USAGES));
+    }
+    // The same of the key purposes: no extension at all, or the purpose that names every
+    // one of them.
+    let unrestricted_purposes = imported.extended_key_usages.iter().any(|usage| {
+        usage.name == crate::state::EXTENDED_KEY_USAGE_NONE
+            || usage.oid == crate::state::EXTENDED_KEY_USAGE_OID_ANY
+    });
+    let dropped_purpose = |usage: &crate::state::ExtendedKeyUsageRecord| {
+        DROPPABLE_EXTENDED_KEY_USAGE_OIDS.contains(&usage.oid.as_str())
+    };
+    if !unrestricted_purposes
+        && existing
+            .extended_key_usages
+            .iter()
+            .any(|usage| !imported.extended_key_usages.contains(usage) && !dropped_purpose(usage))
+    {
+        return Some(validation_exception(MISSING_EXTENDED_KEY_USAGES));
+    }
+    None
+}
+
+/// The key purposes a reimport MAY drop: client authentication, the one documented
+/// exception to the retention rule ([`narrowed_usages`]), by the object identifier RFC
+/// 5280 section 4.2.1.12 assigns it.
+const DROPPABLE_EXTENDED_KEY_USAGE_OIDS: &[&str] =
+    &[crate::state::EXTENDED_KEY_USAGE_OID_CLIENT_AUTH];
+
+/// The `KeyUsageName` values that describe ENCRYPTING with the certified key — the key
+/// transport and bulk encryption an RSA key performs (RFC 5280 section 4.2.1.3), and
+/// nothing an elliptic-curve key can do: an EC public key establishes a shared secret
+/// (`keyAgreement`) and verifies signatures, and encrypts nothing.
+const ENCIPHERMENT_KEY_USAGES: &[&str] = &["KEY_ENCIPHERMENT", "DATA_ENCIPHERMENT"];
+
+/// The key family of a `KeyAlgorithm` value whose keys DO encrypt: the RSA sizes, whose
+/// values are spelled `RSA_<bits>`.
+const RSA_KEY_FAMILY: &str = "RSA";
+
+/// Whether the key of a certificate whose `KeyAlgorithm` is `key_algorithm` cannot perform
+/// `usage` AT ALL, so that usage is none of what the certificate supports however its Key
+/// Usage extension is written.
+///
+/// An extension a certificate carries states what its key MAY be used for, but a key that
+/// cannot perform a purpose supports nothing by asserting it: an elliptic-curve key
+/// encrypts nothing ([`ENCIPHERMENT_KEY_USAGES`]), so a consumer could never have used one
+/// of those purposes and a replacement that leaves it out takes nothing away. For an RSA
+/// key the very same purpose IS a capability, and dropping it narrows the certificate.
+fn key_cannot_perform(key_algorithm: &str, usage: &str) -> bool {
+    let family = key_algorithm
+        .split_once('_')
+        .map_or(key_algorithm, |(family, _parameter)| family);
+    family != RSA_KEY_FAMILY && ENCIPHERMENT_KEY_USAGES.contains(&usage)
+}
+
+/// The sentence a reimport dropping a Key Usage is refused with: entirely FIXED text, as
+/// ACM words this refusal — it names neither the usage that went missing nor the
+/// certificate, so nothing of the request or of the stored record appears in it.
+const MISSING_KEY_USAGES: &str =
+    "New certificate is missing one or more Key Usages supported by the currently imported \
+     certificate";
+
+/// The sentence a reimport dropping an Extended Key Usage is refused with, fixed text for
+/// the same reason as [`MISSING_KEY_USAGES`].
+const MISSING_EXTENDED_KEY_USAGES: &str =
+    "New certificate is missing one or more Extended Key Usages supported by the currently \
+     imported certificate";
 
 /// What one import reads out of the bodies the request carries. Every member is a fact
 /// of the certificate itself, so the stored record reports the certificate the client

@@ -371,11 +371,13 @@ async fn the_directory_listing_pages_through_its_half_at_every_page_size() {
     }
 
     // A token this service did not issue names no position in the scan, and is
-    // refused as the bad request it is rather than served as a first page.
+    // refused as the request this service will not carry out rather than served
+    // as a first page — under this service's own code, not the request
+    // boundary's.
     let refused = directory_listing(&store, "nextToken=not-a-token").await;
     assert_eq!(
         (refused.status, refused.code().as_str()),
-        (400, "ValidationException"),
+        (INVALID_REQUEST.0, INVALID_REQUEST.1),
         "expected a token this service did not issue to be refused, got {} with body {}",
         refused.status,
         refused.body

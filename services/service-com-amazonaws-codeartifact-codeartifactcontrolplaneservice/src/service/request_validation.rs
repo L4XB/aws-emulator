@@ -8,21 +8,23 @@
 //! leaves the words to the service. The envelope, the clauses, the member paths and every
 //! requirement are the shared renderer's
 //! ([`::service_common::validation_message::aws_validation_refusal`]), so nothing about them
-//! can drift per crate. Four things about a message are this service's own, each a property
+//! can drift per crate. Five things about a message are this service's own, each a property
 //! of the whole builder rather than of one operation or one member:
 //!
-//! 1. ORDER. Where one member broke its `@pattern` AND a `@length` bound, the expression is
-//!    stated first and the bound second: the expression is the shape the value has to have
-//!    and every other requirement is a bound on it
-//!    ([`::service_common::validation_message::in_pattern_first_order`]). The MEMBERS stay
-//!    where the validating walk found them.
+//! 1. ORDER. Where one member broke a `@length` bound AND its `@pattern`, the bound is stated
+//!    first and the expression second: a bound is a measure of the value the expression is
+//!    then read over, so a value outside its bound is reported as the wrong size before it is
+//!    reported as the wrong shape
+//!    ([`::service_common::validation_message::in_length_bounds_first_order`]). The MEMBERS
+//!    stay where the validating walk found them.
 //! 2. MEMBER NAME. A clause names the offending input as this service PUBLISHES it, which
 //!    for the package-name input is not the name the model gives that member
 //!    ([`PUBLISHED_MEMBER_NAMES`]).
 //! 3. COMPLETENESS. A requirement THIS SERVICE enforces on a member's value — one the model
 //!    cannot express, so the validating walk never reported it — is stated as a clause of the
-//!    same counted envelope, ahead of that member's modelled clauses, which is rule 1's order
-//!    again: the shape of the value before the bounds on it.
+//!    same counted envelope, ahead of that member's modelled clauses: the requirement the
+//!    service judges the value against itself opens that member's clauses, and the modelled
+//!    ones follow behind it in rule 1's order.
 //! 4. VALUE. A clause quotes the value the caller SUBMITTED, whole. The framework's walk
 //!    stores a byte-bounded prefix of it followed by a count marker, which is wire text no
 //!    AWS service emits, so a refusal worded from those violations alone echoes a value the
@@ -34,6 +36,12 @@
 //!    this module. Nothing is re-checked and no constraint is enforced twice — the same walk
 //!    decides — so that layer can neither refuse a request the framework would accept nor
 //!    accept one it would refuse.
+//! 5. VALUE SET. A clause refusing a value outside an enumerated type lists that type's
+//!    admissible values in the order the set's own hash table is walked, not the order the
+//!    model declares them in
+//!    ([`::service_common::validation_message::in_hashed_enum_order`]). Derived from the
+//!    declared values themselves, so it holds for EVERY enum of this model rather than for a
+//!    table of them.
 //!
 //! [`stated`] is the one place those choices meet, for the pre-handler layer and for a
 //! refusal that does not reach it alike, so one refusal cannot be worded two ways.
@@ -108,12 +116,14 @@ fn own_requirement_clause(violation: &Violation) -> Option<String> {
 /// This service's own requirements are then stated into that same envelope, each ahead of its
 /// member's first modelled clause.
 pub(super) fn stated_refusal(violations: &[Violation]) -> Option<Refused> {
-    let stated: Vec<Violation> = ::service_common::validation_message::in_pattern_first_order(
-        violations,
-    )
-    .into_iter()
-    .map(published)
-    .collect();
+    let stated: Vec<Violation> =
+        ::service_common::validation_message::in_length_bounds_first_order(violations)
+            .into_iter()
+            .map(published)
+            .map(|violation| {
+                ::service_common::validation_message::in_hashed_enum_order(&violation)
+            })
+            .collect();
     let refusal = Refusal::Invalid(stated.clone());
     // The code travels with the message from the shared renderer, so the two are never
     // chosen apart; only the clause list is this service's to extend.
@@ -179,20 +189,52 @@ mod tests {
     }
 
     #[test]
-    fn a_members_pattern_is_stated_before_its_length_bound() {
-        let refused = stated_refusal(&[
-            violation("domain", ViolationKind::MaxLength(50), "D"),
-            violation("domain", ViolationKind::Pattern("^[a-z]+$".to_string()), "D"),
-        ])
-        .expect("two violations are stated");
-        assert_eq!(
-            refused.message,
-            "2 validation errors detected: Value 'D' at 'domain' failed to satisfy constraint: \
-             Member must satisfy regular expression pattern: [a-z]+; Value 'D' at 'domain' \
-             failed to satisfy constraint: Member must have length less than or equal to 50",
-            "the pattern clause is stated first, got {:?}",
-            refused.message
-        );
+    fn a_members_length_bound_is_stated_before_its_pattern() {
+        // Whichever bound the value broke, and whichever order the walk reported the two
+        // violations in, the bound is stated first.
+        let rows: &[(&str, ViolationKind, &str, &str)] = &[
+            (
+                "domain",
+                ViolationKind::MaxLength(50),
+                "Member must have length less than or equal to 50",
+                "the ceiling, reported before the expression",
+            ),
+            (
+                "domain",
+                ViolationKind::MinLength(2),
+                "Member must have length greater than or equal to 2",
+                "the floor, reported before the expression",
+            ),
+        ];
+        for (member, bound, requirement, case) in rows {
+            for walked in [false, true] {
+                let pattern = violation(
+                    member,
+                    ViolationKind::Pattern("^[a-z]+$".to_string()),
+                    "D",
+                );
+                let bound = violation(member, bound.clone(), "D");
+                let violations = if walked {
+                    vec![pattern, bound]
+                } else {
+                    vec![bound, pattern]
+                };
+                let refused =
+                    stated_refusal(&violations).expect("two violations are stated");
+                assert_eq!(
+                    refused.message,
+                    format!(
+                        "2 validation errors detected: Value 'D' at '{member}' failed to \
+                         satisfy constraint: {requirement}; Value 'D' at '{member}' failed to \
+                         satisfy constraint: Member must satisfy regular expression pattern: \
+                         [a-z]+"
+                    ),
+                    "case {case:?} (walked pattern first: {walked}): the bound clause is \
+                     stated first, got {:?}",
+                    refused.message
+                );
+            }
+        }
     }
 
     #[test]

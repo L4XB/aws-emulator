@@ -543,6 +543,21 @@ pub fn published_attribute_names(resource_type: &str) -> &'static [&'static str]
         crate::state::provisioner::agent_registry_resources::AGENT_REGISTRY_REGISTRY_RECORD => {
             crate::state::provisioner::agent_registry_resources::AGENT_REGISTRY_RECORD_ATTRIBUTES
         }
+        // The three DevOps Agent types, each publishing the values that control plane reports
+        // for it: the space's own id and the ARN built around it beside the two instants of its
+        // clock, the association's id and the space holding it beside the validation status that
+        // service reports, and the connection's ARN beside the type the mode put it in and the
+        // status its asynchronous creation settles at
+        // ([`crate::state::provisioner::devops_agent_resources`]).
+        crate::state::provisioner::devops_agent_resources::DEVOPSAGENT_AGENT_SPACE => {
+            crate::state::provisioner::devops_agent_resources::DEVOPSAGENT_AGENT_SPACE_ATTRIBUTES
+        }
+        crate::state::provisioner::devops_agent_resources::DEVOPSAGENT_ASSOCIATION => {
+            crate::state::provisioner::devops_agent_resources::DEVOPSAGENT_ASSOCIATION_ATTRIBUTES
+        }
+        crate::state::provisioner::devops_agent_resources::DEVOPSAGENT_PRIVATE_CONNECTION => {
+            crate::state::provisioner::devops_agent_resources::DEVOPSAGENT_PRIVATE_CONNECTION_ATTRIBUTES
+        }
         BRAKET_SPENDING_LIMIT => &["SpendingLimitArn"],
         // An Amazon Polly lexicon publishes the one read-only value its type carries, which
         // is the handle the lexicon is read back by — its ARN, which that service reports for

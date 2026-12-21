@@ -13,10 +13,10 @@
 //!
 //! The rules under test, each stated once and then exercised over a SET of inputs:
 //!
-//! 1. The catalog publishes one entry per RACK instance family this service offers,
-//!    naming that family's WHOLE HOST — the largest size it is offered in, which is
-//!    the size one physical host of the family is, and the size the published capacity
-//!    of a hardware configuration counts in (`EC2Capacity$MaxSize` with its
+//! 1. The catalog publishes one entry per RACK instance family capacity is still
+//!    ORDERED in, naming that family's WHOLE HOST — the largest size it is offered in,
+//!    which is the size one physical host of the family is, and the size the published
+//!    capacity of a hardware configuration counts in (`EC2Capacity$MaxSize` with its
 //!    `Quantity`).
 //! 2. A size SMALLER than a family's whole host is not published as orderable — it is
 //!    a slice of a host already installed rather than capacity to order — and this
@@ -25,8 +25,12 @@
 //! 3. A family offered only on SERVER hardware is not published as orderable either: a
 //!    server is one host, ordered as a whole unit from the hardware catalog, so its
 //!    capacity is published on the SERVER configurations of that catalog instead.
-//! 4. Every published entry is offered in the RACK form factor, and both modelled
-//!    Outpost generations are published.
+//! 4. Every published entry is offered in the RACK form factor, in the generation
+//!    capacity is ordered in; a read narrowed to a superseded generation is an empty
+//!    page.
+//! 5. The whole host of a SUPERSEDED generation is held as a specification of the
+//!    hardware already installed — an Outpost running it still supports it — without
+//!    being published as capacity that can be ordered.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -126,6 +130,34 @@ const SLICES: &[&str] = &[
 /// specifications size those families.
 const SERVER_HOSTS: &[(&str, &str)] = &[("c6gd", "16xlarge"), ("c6id", "32xlarge")];
 
+/// The Outpost generation EC2 capacity is still ORDERED in: the second generation of
+/// rack deployments, the hardware AWS builds the racks it takes orders for out of. A
+/// generation before it is superseded — the hosts of it keep running on the racks
+/// already installed, so this service keeps their specifications, but no new capacity
+/// is ordered in them.
+const ORDERED_GENERATION: &str = "GENERATION_2";
+
+/// The whole host of every rack family capacity is still ordered in, which is exactly
+/// what the catalog publishes.
+fn ordered_whole_hosts() -> Vec<(String, i64, i64)> {
+    WHOLE_HOSTS
+        .iter()
+        .filter(|(_, _, _, generation)| *generation == ORDERED_GENERATION)
+        .map(|(instance_type, vcpus, memory_in_mib, _)| {
+            ((*instance_type).to_string(), *vcpus, *memory_in_mib)
+        })
+        .collect()
+}
+
+/// The generation of the rack hardware a family is built on, as [`WHOLE_HOSTS`]
+/// records it, or `None` for a family it holds no row for.
+fn generation_of(family_name: &str) -> Option<&'static str> {
+    WHOLE_HOSTS
+        .iter()
+        .find(|(instance_type, _, _, _)| family(instance_type) == family_name)
+        .map(|(_, _, _, generation)| *generation)
+}
+
 /// The modelled `OutpostGeneration` values (`GENERATION_1` | `GENERATION_2`), as
 /// `smithy_query(query="shape", shape="OutpostGeneration")` reports them.
 const GENERATIONS: &[&str] = &["GENERATION_1", "GENERATION_2"];
@@ -200,16 +232,11 @@ async fn the_catalog_publishes_one_whole_host_per_rack_family() {
             )
         })
         .collect();
-    let expected: Vec<(String, i64, i64)> = WHOLE_HOSTS
-        .iter()
-        .map(|(instance_type, vcpus, memory_in_mib, _)| {
-            ((*instance_type).to_string(), *vcpus, *memory_in_mib)
-        })
-        .collect();
     assert_eq!(
-        reported, expected,
-        "the catalog must publish the whole host of every rack family, with its \
-         published hardware, in one stable order"
+        reported,
+        ordered_whole_hosts(),
+        "the catalog must publish the whole host of every rack family capacity is \
+         ordered in, with its published hardware, in one stable order"
     );
 
     // One entry per family, and the size it names is that family's largest — asked of
@@ -286,11 +313,16 @@ async fn a_size_below_the_whole_host_is_not_orderable_but_is_still_specified() {
             "case {case:?}: a size below its family's whole host is not published as \
              orderable, got {orderable:?}"
         );
-        assert!(
-            orderable
-                .iter()
-                .any(|published| family(published) == family(case)),
-            "case {case:?}: its family is published in its whole host, got {orderable:?}"
+        // A family capacity is still ordered in is published in its whole host; one of
+        // a superseded generation is published in no size at all.
+        let published_of_family = orderable
+            .iter()
+            .any(|published| family(published) == family(case));
+        assert_eq!(
+            published_of_family,
+            generation_of(family(case)) == Some(ORDERED_GENERATION),
+            "case {case:?}: its family is published in its whole host exactly when \
+             capacity is still ordered in it, got {orderable:?}"
         );
         // A size that fits the installed hosts is one the Outpost supports, which is
         // what makes the specification reachable rather than merely held.
@@ -390,8 +422,47 @@ async fn a_server_only_family_is_published_as_hardware_rather_than_as_orderable(
     }
 }
 
+/// Rule 5: a superseded generation's whole host is specified but not orderable — the
+/// hardware already installed still runs it, so an Outpost whose assets carry the
+/// family supports it, while no new capacity is ordered in it.
+#[tokio::test]
+async fn a_superseded_generation_whole_host_is_specified_but_not_ordered() {
+    let outposts = Outposts::new();
+    let orderable: BTreeSet<String> = published(&outposts, "?MaxResults=1000")
+        .await
+        .iter()
+        .map(|entry| text(entry, "InstanceType"))
+        .collect();
+    let specified: BTreeSet<String> = specifications()
+        .iter()
+        .map(|entry| text(entry, "InstanceType"))
+        .collect();
+
+    let superseded: Vec<&(&str, i64, i64, &str)> = WHOLE_HOSTS
+        .iter()
+        .filter(|(_, _, _, generation)| *generation != ORDERED_GENERATION)
+        .collect();
+    assert!(
+        !superseded.is_empty(),
+        "the rule needs a generation the current one supersedes, got {WHOLE_HOSTS:?}"
+    );
+    for (instance_type, _, _, generation) in superseded {
+        let case = *instance_type;
+        assert!(
+            specified.contains(case),
+            "case {case:?}: a {generation} host stays a specification of the hardware \
+             already installed, got {specified:?}"
+        );
+        assert!(
+            !orderable.contains(case),
+            "case {case:?}: no new capacity is ordered in a superseded generation, got \
+             {orderable:?}"
+        );
+    }
+}
+
 /// Rule 4: where a published entry can be ordered — the RACK form factor, in the
-/// generation of its own hardware, over both modelled generations.
+/// generation capacity is ordered in; a superseded generation publishes nothing.
 #[tokio::test]
 async fn every_published_entry_is_rack_capacity_of_its_generation() {
     let outposts = Outposts::new();
@@ -426,12 +497,15 @@ async fn every_published_entry_is_rack_capacity_of_its_generation() {
             .collect();
         let expected: Vec<String> = WHOLE_HOSTS
             .iter()
-            .filter(|(_, _, _, offered)| offered == generation)
+            .filter(|(_, _, _, offered)| {
+                offered == generation && *offered == ORDERED_GENERATION
+            })
             .map(|(instance_type, ..)| (*instance_type).to_string())
             .collect();
         assert_eq!(
             reported, expected,
-            "case {generation:?}: every whole host of that generation is published for it"
+            "case {generation:?}: exactly the whole hosts of that generation capacity is \
+             ordered in are published for it"
         );
     }
 }

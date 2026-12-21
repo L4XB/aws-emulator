@@ -30,7 +30,7 @@ use serde_json::{json, Value};
 
 use crate::iam_oidc_federation::{
     admitted, described_logins, id_token, refused, user_pool_issuer, Emulator, CLIENT_A, CLIENT_B,
-    CLIENT_C, INCORRECT_AUDIENCE_MESSAGE, NOT_AUTHORIZED,
+    CLIENT_C, INCORRECT_AUDIENCE_MESSAGE, NOT_AUTHORIZED, UNSUPPORTED_PROVIDER_MESSAGE,
 };
 use crate::identity_pool_flow::error_code;
 
@@ -183,13 +183,21 @@ async fn a_token_issued_by_another_provider_is_refused_the_issuer_mismatch() {
             refusal: None,
         },
         Row {
-            // A `CognitoIdentityProviders` entry states the issuer it trusts and no audience
-            // constraint, so the user pool's own token is admitted whichever of its app
-            // clients it was issued for.
-            case: "a user pool's own token, whose trust constrains no audience",
+            // A `CognitoIdentityProviders` entry names the user pool AND the app client whose
+            // tokens the pool asked for, so another client's token of that very user pool is
+            // from a provider this pool does not support — and the key's own issuer is what
+            // makes that refusal reachable.
+            case: "a user pool's own token, issued for another app client of that pool",
             key: user_pool_a.clone(),
             issuer: user_pool_a.clone(),
             audience: json!(CLIENT_C),
+            refusal: Some(UNSUPPORTED_PROVIDER_MESSAGE),
+        },
+        Row {
+            case: "a user pool's own token, issued for the app client its entry names",
+            key: user_pool_a.clone(),
+            issuer: user_pool_a.clone(),
+            audience: json!(CLIENT_A),
             refusal: None,
         },
     ];

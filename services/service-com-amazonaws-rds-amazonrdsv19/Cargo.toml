@@ -222,6 +222,14 @@ encoding_rs = { version = "0.8", default-features = false }
 # `services/common`'s in-process signer is built on.
 aws-sigv4 = { workspace = true }
 aws-credential-types = { workspace = true }
+# Mints the real X.509 certificate-authority certificates the published RDS CA truststore
+# bundles carry (`src/state/rds_truststore.rs`): AWS's own authorities sign with keys nobody
+# else holds, so the bundle this emulator publishes carries material it minted itself. rcgen
+# is the generator this tree already uses for certificate material.
+rcgen = "0.13"
+# The validity window rcgen stamps on each of those certificates, converted from the published
+# catalog's own instants into the date-time type rcgen takes.
+time = { version = "0.3.55", default-features = false, features = ["std"] }
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }

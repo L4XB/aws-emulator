@@ -171,6 +171,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 crate::state::unrecognized_filter_name_message(&filter.name),
             ));
         }
+        // `DBInstanceIdentifier` is "the customer-assigned name of the DB instance" here — the
+        // member publishes no ARN form — so the identifier's own LENGTH rule is a fact of the
+        // request and is applied BEFORE any instance is resolved
+        // ([`crate::state::check_db_instance_identifier_length`]), exactly as the sibling log
+        // read applies it.
+        crate::state::check_db_instance_identifier_length(
+            crate::state::DB_INSTANCE_IDENTIFIER_MEMBER,
+            &input.db_instance_identifier,
+        )
+        .map_err(DescribeDBLogFilesError::invalid_parameter_value)?;
         let identifier = input.db_instance_identifier.to_ascii_lowercase();
 
         // No store means this service was mounted on an engine it has no state in, so it

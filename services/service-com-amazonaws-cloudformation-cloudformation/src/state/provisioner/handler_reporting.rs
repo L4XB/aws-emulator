@@ -155,6 +155,23 @@ impl Provisioner {
         if matches!(self, Self::ElasticBeanstalkConfigurationTemplate) {
             return elastic_beanstalk_operation_failure(message);
         }
+        // The `AWS::DevOpsAgent::Association` provider reports the call it made as an OPERATION
+        // that failed, quoting the TYPE it manages and the exception its SDK raised inside its
+        // own sentence — whatever class the refusal falls in, since that is how this provider
+        // words a refusal rather than something it says about one kind of refusal.
+        //
+        // Recorded behaviour, read from the `ResourceStatusReason` of the failed resource of a
+        // stack whose association names a role the DevOps Agent control plane will not assume
+        // (in the behavioral corpus `simparity-behavioral-aws-v1`, check
+        // `cloudformation__devops-agent.deploy-devopsagent-association-untrusted-role-\
+        // rejected-and-rolled-back`, whose reason reads `Error occurred during operation
+        // 'AWS::DevOpsAgent::Association: <the service's sentence> (Service: DevOpsAgent, Status
+        // Code: 400, Request ID: …) (SDK Attempt Count: …)'.`), where that service's own API
+        // answers the sentence alone. The other two types of this service are not named here:
+        // which of the two ways a type reports a refusal is its own provider's.
+        if matches!(self, Self::DevOpsAgentAssociation) {
+            return devops_agent_operation_failure(DEVOPSAGENT_ASSOCIATION, message);
+        }
         message.to_string()
     }
 
@@ -242,6 +259,21 @@ impl Provisioner {
         // fall in, the missing-plan exception of its own read and delete among them.
         if matches!(self, Self::ArcRegionSwitchPlan)
             && code == arc_region_switch_plans::ARC_VALIDATION_EXCEPTION
+        {
+            return super::provisioning::HANDLER_ERROR_SERVICE_FAILED;
+        }
+        // The `AWS::DevOpsAgent::Association` provider maps none of the DevOps Agent control
+        // plane's own validation refusals either — a configuration naming a role that service
+        // will not assume is one — so the plugin reports it under the same class for a service
+        // that failed. Recorded behaviour, read from the reason of the failed resource of a
+        // stack declaring such an association (in the behavioral corpus
+        // `simparity-behavioral-aws-v1`, check `cloudformation__devops-agent.deploy-\
+        // devopsagent-association-untrusted-role-rejected-and-rolled-back`, whose reason closes
+        // `HandlerErrorCode: GeneralServiceException`), and decided — as everywhere here — by
+        // the CODE that service answered rather than by its message, so every refusal it
+        // answers under that code is reported this way whichever value earned it.
+        if matches!(self, Self::DevOpsAgentAssociation)
+            && code == devops_agent_resources::DEVOPSAGENT_VALIDATION_EXCEPTION
         {
             return super::provisioning::HANDLER_ERROR_SERVICE_FAILED;
         }

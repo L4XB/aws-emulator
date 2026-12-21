@@ -252,6 +252,19 @@ pub fn engine_wire(engine: &str) -> Option<EngineWire> {
     }
 }
 
+/// The wire the engine of an EXPORT SOURCE speaks: a DB snapshot's engine is a DB instance's
+/// ([`engine_wire`]) and a DB cluster's or a DB cluster snapshot's is a cluster's
+/// ([`cluster_endpoint::cluster_engine_wire`]), and an export reads either kind.
+///
+/// One reading for both, because what the wire decides about an export is the same either way:
+/// which `ExportOnly` forms the source's engine family HAS — a MySQL-family source carries no
+/// schema layer between a database and its tables — and how the objects it writes are laid out.
+/// `None` for an engine this emulator runs no engine for at all.
+#[must_use]
+pub fn export_source_engine_wire(engine: &str) -> Option<EngineWire> {
+    engine_wire(engine).or_else(|| cluster_endpoint::cluster_engine_wire(engine))
+}
+
 /// The first version of RDS for PostgreSQL whose default parameter group turns
 /// `rds.force_ssl` on.
 ///

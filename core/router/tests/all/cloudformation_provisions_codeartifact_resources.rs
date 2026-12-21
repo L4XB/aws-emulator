@@ -45,7 +45,7 @@ use bytes::Bytes;
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::query_wire::{elements, form_encode, opt_element};
+use crate::query_wire::{form_encode, opt_element, outputs_of};
 
 /// Long enough for the stack's clock-owed span (`STATUS_TRANSITION_DELAY`, 500 ms) to come
 /// due, so the stack reports the deployment it completed. Neither CodeArtifact type has a
@@ -183,16 +183,6 @@ fn domain_arn(region: &str, name: &str) -> String {
 /// The ARN of a repository, which NESTS inside its domain's.
 fn repository_arn(region: &str, domain: &str, repository: &str) -> String {
     format!("arn:aws:codeartifact:{region}:{ACCOUNT}:repository/{domain}/{repository}")
-}
-
-/// A `DescribeStacks` answer's `Outputs`, as the key/value map a client reads it as. Each
-/// `member` of the list carries exactly one `OutputKey` and one `OutputValue`, so the two
-/// document-ordered lists pair up.
-fn outputs_of(xml: &str) -> BTreeMap<String, String> {
-    elements(xml, "OutputKey")
-        .into_iter()
-        .zip(elements(xml, "OutputValue"))
-        .collect()
 }
 
 /// One output of the stack, which must be there: a key whose value never resolved is the

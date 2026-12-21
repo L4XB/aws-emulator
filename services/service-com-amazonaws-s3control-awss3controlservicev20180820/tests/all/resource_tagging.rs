@@ -420,8 +420,20 @@ async fn a_tag_set_is_bounded_at_the_published_maximum_and_a_refused_call_writes
     // One key past it is refused, and the refusal leaves the set exactly as it was.
     let refused = tag_resource(&emulator, ACCOUNT, &arn, &pairs(&[("one-too-many", "v")])).await;
     assert_eq!(
-        (refused.status, refused.code().as_str()),
-        (400, "TooManyTagsException"),
+        (
+            refused.status,
+            refused.code().as_str(),
+            refused.text("Message").as_deref().unwrap_or_default()
+        ),
+        (
+            400,
+            "TooManyTags",
+            format!(
+                "The number of tags exceeds the limit of {MAX_RESOURCE_TAGS} tags. Remove some \
+                 tags and try again."
+            )
+            .as_str()
+        ),
         "case one tag past the maximum: expected the refusal, got {} {}",
         refused.status,
         refused.body

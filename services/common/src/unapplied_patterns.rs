@@ -125,7 +125,7 @@ use aws_smithy_schema::{Schema, TraitMap};
 use aws_smithy_schema_server::constraints::{
     path, ElementConstraintsTrait, PatternTrait, Violation, ViolationKind,
 };
-use smithy_server_runtime::{DeserializableStruct, Operation, ServerHttpProtocol};
+use smithy_server_runtime::{Operation, ServerHttpProtocol};
 
 use crate::validation::{
     quoted_echo, read_input, submitted_leaves, ReadInput, SubmittedEcho, MAX_VIOLATIONS,
@@ -1059,21 +1059,42 @@ pub fn unapplied_violations_over_whole_values<Op: Operation>(
     req: &RtRequest,
     judged_elsewhere: impl Fn(&str) -> bool,
 ) -> Vec<Violation> {
-    let declared: Vec<Unapplied> =
-        positions_in(Op::INPUT_SCHEMA, Collected::EveryDeclaredExpression)
-            .into_iter()
-            .filter(|position| !judged_elsewhere(position.pattern))
-            .collect();
+    unapplied_violations_over_whole_values_read(
+        read_input::<Op::Input>,
+        protocol,
+        req,
+        Op::INPUT_SCHEMA,
+        &judged_elsewhere,
+    )
+}
+
+/// [`unapplied_violations_over_whole_values`] with the READ handed over as `read`, so nothing
+/// in this body is about the input type.
+///
+/// The reason is [`unapplied_violations_read`]'s: a body generic in the operation is one copy
+/// PER OPERATION of every service that reaches it, and the one integration-test binary of this
+/// workspace links every service crate at once, unoptimised.
+fn unapplied_violations_over_whole_values_read(
+    read: ReadInput,
+    protocol: &dyn ServerHttpProtocol,
+    req: &RtRequest,
+    schema: &'static Schema,
+    judged_elsewhere: &dyn Fn(&str) -> bool,
+) -> Vec<Violation> {
+    let declared: Vec<Unapplied> = positions_in(schema, Collected::EveryDeclaredExpression)
+        .into_iter()
+        .filter(|position| !judged_elsewhere(position.pattern))
+        .collect();
     if declared.is_empty() {
         return Vec::new();
     }
-    let Ok(mut deserializer) = protocol.deserialize_input(req, Op::INPUT_SCHEMA) else {
+    let Ok(mut deserializer) = protocol.deserialize_input(req, schema) else {
         return Vec::new();
     };
-    let Ok(input) = <Op::Input as DeserializableStruct>::deserialize(&mut *deserializer) else {
+    let Ok(input) = read(&mut *deserializer) else {
         return Vec::new();
     };
-    unaccounted(&input, Op::INPUT_SCHEMA, &declared)
+    unaccounted(&*input, schema, &declared)
 }
 
 /// Every `@pattern` violation of `input` the boundary validator will not state, against the

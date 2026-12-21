@@ -170,6 +170,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         let region = crate::state::request_region(ctx)
             .map_err(DownloadDBLogFilePortionError::validation)?;
+        // `DBInstanceIdentifier` is "the customer-assigned name of the DB instance" here — the
+        // member publishes no ARN form — so the identifier's own LENGTH rule is a fact of the
+        // request and is applied BEFORE any instance is resolved: a value past the published
+        // bound names no instance of any account, which is a malformed parameter rather than an
+        // instance that does not exist ([`crate::state::check_db_instance_identifier_length`]).
+        crate::state::check_db_instance_identifier_length(
+            crate::state::DB_INSTANCE_IDENTIFIER_MEMBER,
+            &input.db_instance_identifier,
+        )
+        .map_err(DownloadDBLogFilePortionError::invalid_parameter_value)?;
         let identifier = input.db_instance_identifier.to_ascii_lowercase();
         // `NumberOfLines`: "the number of lines to download" — a count, so a negative one
         // names no portion.
@@ -250,7 +260,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // act differently on any of them: a token this file does not hold has nothing behind
         // it.
         let start = match input.marker.as_deref() {
-            None | Some("") | Some(crate::state::engine_log::LOG_PORTION_START_MARKER) => 0usize,
+            None | Some("") => None,
+            Some(crate::state::engine_log::LOG_PORTION_START_MARKER) => Some(0usize),
             Some(marker) => {
                 let held = crate::state::engine_log::parse_log_portion_marker(marker)
                     .and_then(|(line_index, byte_offset)| {
@@ -260,7 +271,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                             .filter(|(_, offset)| *offset == byte_offset)
                     });
                 match held {
-                    Some((line, _)) => line,
+                    Some((line, _)) => Some(line),
                     None => {
                         return Ok(DownloadDBLogFilePortionOutput {
                             log_file_data: Some(String::new()),
@@ -272,12 +283,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         };
         // "If the NumberOfLines parameter is specified, then the block of lines returned
-        // can be from the beginning or the end of the log file"; where it is not, the rest
-        // of the file is returned.
+        // can be from the beginning or the end of the log file, depending on the value of the
+        // Marker parameter": "if NumberOfLines is specified and Marker isn't specified, then
+        // the most recent lines from the end of the log file are returned", while "if Marker
+        // is specified as '0', then the specified number of lines from the beginning of the
+        // log file are returned". So a request that names NO marker and asks for a number of
+        // lines starts that many lines before the END — which is what a client tailing a log
+        // reads — and one that named a position, `0` included, starts there. Where no number
+        // of lines is asked for at all, the rest of the file from that position is returned.
         let wanted = match input.number_of_lines {
-            Some(lines) if lines > 0 => lines as usize,
-            _ => lines.len().saturating_sub(start),
+            Some(lines) if lines > 0 => Some(lines as usize),
+            _ => None,
         };
+        let start = match (start, wanted) {
+            (Some(position), _) => position,
+            (None, Some(tail)) => lines.len().saturating_sub(tail),
+            (None, None) => 0,
+        };
+        let wanted = wanted.unwrap_or_else(|| lines.len().saturating_sub(start));
         let end = start.saturating_add(wanted).min(lines.len());
         let portion: String = lines[start..end]
             .iter()

@@ -373,7 +373,7 @@ async fn an_active_ca_deposits_a_report_of_what_it_has_signed() {
             let mut lines = text.lines();
             assert_eq!(
                 lines.next(),
-                Some("awsAccountId,certificateArn,serial,subject,notBefore,notAfter,issuedAt,revokedAt,revocationReason,templateArn"),
+                Some("awsAccountId,requestedByServicePrincipal,certificateArn,serial,subject,notBefore,notAfter,issuedAt,revokedAt,revocationReason,templateArn"),
                 "case {case:?}: a CSV report opens with its columns, got {text}"
             );
             assert_eq!(

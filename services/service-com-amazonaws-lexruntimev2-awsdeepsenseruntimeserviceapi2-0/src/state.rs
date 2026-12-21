@@ -68,13 +68,30 @@ pub const TEXT_CONTENT_TYPE: &str = "text/plain;charset=utf-8";
 
 /// The prefix every speech `responseContentType` carries: all of the model's
 /// speech values (`audio/mpeg`, `audio/ogg`, `audio/pcm`, `audio/*`) begin with
-/// it, and the model states the RESPONSE rule as that prefix itself — "if the
-/// value begins with `audio/`, Amazon Lex V2 returns speech in the response".
+/// it, and the model states what such a value asks FOR as that prefix itself —
+/// "if the value begins with `audio/`, Amazon Lex V2 returns speech in the
+/// response".
 ///
-/// It is NOT the request-side rule: what a request may declare is the closed
-/// list [`speech::recognition::audio_request_prefixes`] reads off the one
-/// enumeration of it.
+/// The prefix is not by itself the rule on EITHER side: which audio values are
+/// accepted is the closed list each member enumerates —
+/// [`SPEECH_SUBTYPES`] for a `responseContentType`, and
+/// [`speech::recognition::audio_request_prefixes`] for what a request may
+/// declare.
 pub const AUDIO_PREFIX: &str = "audio/";
+
+/// The audio subtypes a `responseContentType` may name: every audio value the
+/// member lists as accepted — "the following are the accepted values:
+/// audio/mpeg, audio/ogg, audio/pcm (16 KHz), audio/* (defaults to mpeg),
+/// text/plain; charset=utf-8"
+/// (`RecognizeUtteranceRequest$responseContentType`, and the same list on
+/// `ConfigurationEvent$responseContentType`).
+///
+/// The list is CLOSED. "If the value begins with `audio/`, Amazon Lex V2 returns
+/// speech in the response" says what an accepted audio value asks FOR, not that
+/// every audio subtype is one: a subtype the list does not name asks for an
+/// encoding the speech of a turn is not synthesized in, so it is refused rather
+/// than answered in some other encoding.
+pub const SPEECH_SUBTYPES: &[&str] = &["mpeg", "ogg", "pcm", "*"];
 
 /// The one audio encoding a streamed audio chunk may declare: "the encoding
 /// used for the audio chunk … the value of the field should be: `audio/lpcm;
@@ -157,9 +174,10 @@ pub enum ResponseFormat {
 /// "The following are the accepted values: audio/mpeg, audio/ogg, audio/pcm (16
 /// KHz), audio/* (defaults to mpeg), text/plain; charset=utf-8"
 /// (`RecognizeUtteranceRequest$responseContentType`) — so an audio media type
-/// asks for speech, whichever format it names ("if the value begins with
+/// whose subtype that list names asks for speech ("if the value begins with
 /// `audio/`, Amazon Lex V2 returns speech in the response"), the text media type
-/// asks for text, and everything else is a value the operation does not take.
+/// asks for text, and everything else — an audio subtype the list does not name
+/// among it — is a value the operation does not take.
 ///
 /// Held here rather than in any one operation, because the operations that take
 /// a `responseContentType` must answer the same way for the same value; the
@@ -171,10 +189,13 @@ pub fn response_format(response_content_type: &str) -> Option<ResponseFormat> {
         Some((media_type, parameters)) => (media_type.trim(), Some(parameters)),
         None => (normalized.as_str(), None),
     };
-    // Every speech value is an audio media type with a format for its subtype,
-    // including the `audio/*` that "defaults to mpeg".
-    if let Some(format) = media_type.strip_prefix(AUDIO_PREFIX) {
-        return (!format.is_empty()).then_some(ResponseFormat::Speech);
+    // Every speech value is an audio media type whose subtype the member's own
+    // accepted-values list names, the `audio/*` that "defaults to mpeg"
+    // included.
+    if let Some(subtype) = media_type.strip_prefix(AUDIO_PREFIX) {
+        return SPEECH_SUBTYPES
+            .contains(&subtype)
+            .then_some(ResponseFormat::Speech);
     }
     if media_type != TEXT_MEDIA_TYPE {
         return None;
@@ -188,15 +209,14 @@ pub fn response_format(response_content_type: &str) -> Option<ResponseFormat> {
     }
 }
 
-/// How a `responseContentType` that is none of the accepted values is refused,
-/// worded so the member, the values it takes and the one that arrived are all in
-/// the message — the same wording whichever operation took the value.
+/// How a `responseContentType` that is none of the accepted values is refused:
+/// the fixed sentence of the class with the value the request asked to be
+/// answered in written into it, which is its only variable part — the response
+/// side's counterpart of the `Unsupported content type <declared>` a request
+/// stream the service does not read is refused with, and the same wording
+/// whichever operation took the value.
 fn unaccepted_response_content_type(response_content_type: &str) -> String {
-    format!(
-        "responseContentType must be one of the values Amazon Lex V2 accepts \
-         ({AUDIO_PREFIX}mpeg, {AUDIO_PREFIX}ogg, {AUDIO_PREFIX}pcm, {AUDIO_PREFIX}* or \
-         {TEXT_CONTENT_TYPE}), got {response_content_type}"
-    )
+    format!("Unsupported accept header {response_content_type}")
 }
 
 /// A `responseContentType` that is none of the values the member accepts, so it
@@ -212,8 +232,9 @@ pub struct ResponseContentTypeRefused {
 }
 
 impl ResponseContentTypeRefused {
-    /// What to tell the caller: the member, the values it takes and the one that
-    /// arrived.
+    /// What to tell the caller: the fixed sentence of this refusal class, with
+    /// the value that arrived written into it verbatim — the header the request
+    /// sent, not a canonicalised spelling of it.
     pub fn message(&self) -> String {
         unaccepted_response_content_type(&self.response_content_type)
     }
@@ -1409,13 +1430,91 @@ pub fn service_state<Eng: Send + Sync + 'static>(
 
 #[cfg(test)]
 mod tests {
-    //! The time half of a context's two budgets. The turn half is exercised
-    //! end-to-end over HTTP in `tests/all/session_lifecycle.rs`; this one needs
-    //! a clock the caller chooses, so it is driven here against the stored
-    //! session directly rather than by sleeping for a day.
+    //! The time half of a context's two budgets, and which
+    //! `responseContentType` values the operations that take one serve. The turn
+    //! half of a context's budget is exercised end-to-end over HTTP in
+    //! `tests/all/session_lifecycle.rs`; this one needs a clock the caller
+    //! chooses, so it is driven here against the stored session directly rather
+    //! than by sleeping for a day.
 
     use super::*;
     use crate::ops::types::ActiveContextTimeToLive;
+
+    /// RULE: a `responseContentType` is one of the values the member enumerates
+    /// or it is none of them — the text media type with the one charset it
+    /// lists, or an audio media type whose subtype that list names — and no
+    /// other value asks for an answer this service serves.
+    ///
+    /// The catalog of accepted values is the member's own
+    /// (`smithy_query(query="doc",shape="RecognizeUtteranceRequest",member="responseContentType")`:
+    /// "audio/mpeg, audio/ogg, audio/pcm (16 KHz), audio/* (defaults to mpeg),
+    /// text/plain; charset=utf-8"), and the rows below span it: every listed
+    /// value, the spellings a media type is compared across, audio subtypes the
+    /// list does NOT name (including the one a REQUEST stream may declare, which
+    /// is not a value a response may be asked for), and media types of other
+    /// types entirely.
+    #[test]
+    fn only_the_values_the_member_enumerates_ask_for_an_answer_this_service_serves() {
+        // (case, responseContentType, the answer it asks for)
+        let rows: &[(&str, &str, Option<ResponseFormat>)] = &[
+            ("the text value as the member writes it", "text/plain; charset=utf-8", Some(ResponseFormat::Text)),
+            ("the text value without the space", TEXT_CONTENT_TYPE, Some(ResponseFormat::Text)),
+            ("the text value in upper case", "TEXT/PLAIN; CHARSET=UTF-8", Some(ResponseFormat::Text)),
+            ("the listed mpeg format", "audio/mpeg", Some(ResponseFormat::Speech)),
+            ("the listed ogg format", "audio/ogg", Some(ResponseFormat::Speech)),
+            ("the listed pcm format", "audio/pcm", Some(ResponseFormat::Speech)),
+            ("the listed wildcard, which defaults to mpeg", "audio/*", Some(ResponseFormat::Speech)),
+            ("a listed format in upper case", "AUDIO/OGG", Some(ResponseFormat::Speech)),
+            ("a listed format carrying a parameter", "audio/pcm; rate=16000", Some(ResponseFormat::Speech)),
+            ("an audio format the list does not name", "audio/flac", None),
+            ("another audio format the list does not name", "audio/wav", None),
+            ("the l16 audio format, which only a request declares", "audio/l16; rate=16000; channels=1", None),
+            ("the lpcm audio format, which only a request declares", AUDIO_CHUNK_PREFIX, None),
+            ("the audio type with no subtype behind it", AUDIO_PREFIX, None),
+            ("the text media type with a charset the list does not name", "text/plain; charset=utf-16", None),
+            ("a text media type that is not the listed subtype", "text/html", None),
+            ("a media type of another type entirely", "application/json", None),
+            ("a value that is no media type at all", "banana", None),
+        ];
+
+        for (case, value, expected) in rows {
+            let actual = response_format(value);
+            assert_eq!(
+                actual, *expected,
+                "case {case:?} ({value:?}): expected {expected:?}, got {actual:?}"
+            );
+            // The same verdict through the one resolver every operation that
+            // takes the member calls, and — for a value none of them serve —
+            // the sentence it is refused with, carrying the value verbatim.
+            let resolved = resolve_response_content_type(Some((*value).to_string()));
+            match expected {
+                Some(_) => assert_eq!(
+                    resolved.as_deref().ok(),
+                    Some(*value),
+                    "case {case:?}: a served value is reported back as it arrived, got {resolved:?}"
+                ),
+                None => {
+                    let message = resolved
+                        .expect_err("a value the member does not accept is refused")
+                        .message();
+                    assert_eq!(
+                        message,
+                        format!("Unsupported accept header {value}"),
+                        "case {case:?}: expected the refusal sentence, got {message:?}"
+                    );
+                }
+            }
+        }
+
+        // An absent value asks for the one accepted value that is not speech.
+        let defaulted = resolve_response_content_type(None);
+        assert_eq!(
+            defaulted.as_deref().ok(),
+            Some(TEXT_CONTENT_TYPE),
+            "case \"no responseContentType at all\": expected {TEXT_CONTENT_TYPE:?}, got \
+             {defaulted:?}"
+        );
+    }
 
     fn context(name: &str, seconds: i32, turns: i32) -> ActiveContext {
         ActiveContext {

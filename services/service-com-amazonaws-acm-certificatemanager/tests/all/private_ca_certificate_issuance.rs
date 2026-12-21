@@ -805,6 +805,98 @@ fn verify_signed_by(case: &str, leaf: &Certificate, issuer_certificate_pem: &str
         });
 }
 
+/// RULE: the leaf a private CA issues for ACM carries the end-entity X.509 profile —
+/// `basicConstraints` asserting `cA` FALSE and NOT marked critical, beside a `keyUsage` that
+/// IS — while the issuing CA's own certificate asserts `cA` TRUE. Criticality changes how
+/// strictly a relying party treats an extension, so a client that inspects or pins the
+/// issued chain reads the profile the service produces.
+///
+/// The rows span the key algorithms ACM mints a private certificate's key pair under, so the
+/// profile is asserted over the certificate shapes the CA signs rather than over one of them.
+#[tokio::test]
+async fn an_issued_private_leaf_carries_the_end_entity_extension_profile() {
+    use x509_cert::der::oid::AssociatedOid;
+    use x509_cert::der::Decode;
+    use x509_cert::ext::pkix::{BasicConstraints, KeyUsage};
+
+    /// The extension of `certificate` carrying `oid`, with its critical mark.
+    fn extension(
+        certificate: &Certificate,
+        oid: x509_cert::der::asn1::ObjectIdentifier,
+    ) -> Option<&x509_cert::ext::Extension> {
+        certificate
+            .tbs_certificate
+            .extensions
+            .as_ref()?
+            .iter()
+            .find(|extension| extension.extn_id == oid)
+    }
+
+    let emulator = Emulator::new();
+    let (ca_arn, ca_certificate) = emulator
+        .active_root_ca("fixture", "profile-ca.example.com", "GENERAL_PURPOSE")
+        .await;
+
+    // The CA's own certificate: a certificate authority, which RFC 5280 section 4.2.1.9 has
+    // a conforming authority mark critical.
+    let authority =
+        Certificate::from_pem(ca_certificate.as_bytes()).expect("the CA certificate is X.509");
+    let authority_constraints = extension(&authority, BasicConstraints::OID)
+        .expect("the CA certificate carries basicConstraints");
+    assert!(
+        authority_constraints.critical,
+        "case \"the issuing CA\": a CA certificate's basicConstraints is critical, got \
+         {authority_constraints:?}"
+    );
+    let authority_value = BasicConstraints::from_der(authority_constraints.extn_value.as_bytes())
+        .expect("DER basic constraints");
+    assert!(
+        authority_value.ca,
+        "case \"the issuing CA\": the issuing authority asserts cA TRUE, got {authority_value:?}"
+    );
+
+    for key_algorithm in ["RSA_2048", "EC_prime256v1"] {
+        let case = format!("a private leaf under {key_algorithm}");
+        let arn = emulator
+            .request_certificate(
+                &case,
+                &json!({
+                    "DomainName": "profile.private.example.com",
+                    "CertificateAuthorityArn": &ca_arn,
+                    "KeyAlgorithm": key_algorithm,
+                }),
+            )
+            .await;
+        make_validation_due_now(&emulator.engine);
+        let (status, served) = emulator
+            .acm("GetCertificate", &json!({ "CertificateArn": arn }))
+            .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: GetCertificate must serve the issued certificate, got {served}"
+        );
+        let leaf = Certificate::from_pem(Emulator::member(&case, &served, "Certificate").as_bytes())
+            .expect("the served leaf is X.509");
+
+        let constraints = extension(&leaf, BasicConstraints::OID)
+            .unwrap_or_else(|| panic!("case {case:?}: the leaf carries no basicConstraints"));
+        let value = BasicConstraints::from_der(constraints.extn_value.as_bytes())
+            .expect("DER basic constraints");
+        assert_eq!(
+            (value.ca, constraints.critical),
+            (false, false),
+            "case {case:?}: an issued leaf asserts cA FALSE without the critical mark, got \
+             {constraints:?} {value:?}"
+        );
+        let usage = extension(&leaf, KeyUsage::OID)
+            .unwrap_or_else(|| panic!("case {case:?}: the leaf carries no keyUsage"));
+        assert!(
+            usage.critical,
+            "case {case:?}: a leaf's keyUsage is critical, got {usage:?}"
+        );
+    }
+}
+
 /// The instant a certificate's validity window opens, as the record reports it: proof the
 /// window on the ACM record is the one the certificate itself carries.
 #[tokio::test]

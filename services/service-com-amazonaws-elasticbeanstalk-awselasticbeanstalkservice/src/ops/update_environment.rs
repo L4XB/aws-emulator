@@ -638,15 +638,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> UpdateEnvironment
                     (solution_stack_name.clone(), platform_arn.clone())
                 }
             };
-        let resolved_stack = crate::state::named_platform_version(
+        let (solution_stack_name, platform_arn) = crate::state::resolved_platform_version(
             &region,
-            requested_stack.as_deref(),
-            requested_platform_arn.as_deref(),
+            requested_stack,
+            requested_platform_arn,
         );
-        let platform_arn = requested_platform_arn
-            .or_else(|| resolved_stack.as_ref().map(|stack| stack.platform_arn(&region)));
-        let solution_stack_name =
-            requested_stack.or_else(|| resolved_stack.as_ref().map(|stack| stack.name()));
 
         // A value the platform version's published option description does not
         // accept is not a configuration this environment can run: the request

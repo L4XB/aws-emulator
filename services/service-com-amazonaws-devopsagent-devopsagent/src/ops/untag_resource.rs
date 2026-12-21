@@ -163,6 +163,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let resource = crate::state::parse_tagged_resource_arn(&input.resource_arn);
         let mut store = state.lock();
+        // A Private Connection whose asynchronous deletion the clock has already made due
+        // is gone, so the transitions it owes are materialised before this write rather
+        // than untagging a connection a later caller no longer sees.
+        store.settle_private_connections(::service_common::clock::now(&*self.engine));
         let tags = resource
             .as_ref()
             .and_then(|resource| store.tags_of_mut(resource))

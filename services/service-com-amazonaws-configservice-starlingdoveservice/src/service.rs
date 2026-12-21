@@ -167,6 +167,9 @@ use std::sync::Arc;
 // every operation of this service (see the module docs below).
 pub mod authorization;
 mod enum_value_sets;
+// The one modelled bound this service does not apply at the wire, and the two steps that
+// serve a request whose only fault is that bound past the walk that would refuse it.
+mod unapplied_name_count;
 // This service's request-DESERIALIZATION layer: a body value the modelled member it is
 // bound to cannot be read from is the PROTOCOL's own marshalling failure rather than a
 // constraint break, and is answered under its own error class.
@@ -1132,15 +1135,32 @@ macro_rules! wrap_operations {
     };
 }
 
-/// [`wrap_operations`] for the operations Config validates in its own service code
-/// ([`SERVICE_VALIDATED_INPUTS`]): the same wrapper over the walk that RENDERS the value a
-/// clause quotes ([`printing_walk`]).
+/// [`wrap_operations`] for the ONE operation a request reaches past the walk when its only
+/// fault is the modelled bound this service does not apply at the wire
+/// ([`unapplied_name_count`]): the same wrapper, carrying that operation's own seam.
+macro_rules! wrap_operation_served_past_the_walk {
+    ($table:expr, $gate:expr, $seam:expr, $module:ident :: $operation:ident $(,)?) => {
+        $table.add_operation(
+            <crate::ops::$module::$operation<Eng> as Operation>::NAME,
+            ::std::boxed::Box::new(
+                WithSubmittedValues::of_resolving_first::<crate::ops::$module::$operation<Eng>>(
+                    ::std::sync::Arc::clone($gate),
+                    $seam,
+                ),
+            ) as ::std::boxed::Box<dyn ErasedOperation>,
+        );
+    };
+}
+
+/// [`wrap_operations`] for the operations whose constraint clause RENDERS the value it
+/// quotes ([`printing_walk`]): a list as `[<element>, …]` and a modelled structure as
+/// `<Shape>(<member>=<value>, …)`.
 ///
 /// A list of its own, rather than a test of the input schema inside
 /// [`WithSubmittedValues::of`], so the rendering walk is compiled for those operations alone
 /// — this model declares over a hundred, and a walk instantiated per operation is paid for
 /// in every binary that links this crate.
-macro_rules! wrap_service_validated_operations {
+macro_rules! wrap_operations_printing_submitted_values {
     ($table:expr, $gate:expr, $($module:ident :: $operation:ident),+ $(,)?) => {
         $(
             $table.add_operation(
@@ -1177,6 +1197,10 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
         // rather than one per operation: it is handed the operation's own name and input
         // schema per request, so the gate below is compiled once however many operations
         // this model declares (see [`AuthorizationGate`]).
+        // A handle on the SAME shared engine for the one seam that serves a request past
+        // the constraint walk, which needs the operation itself rather than only the walk
+        // over its input ([`unapplied_name_count`]).
+        let engine_for_the_seam = Arc::clone(engine);
         let engine = Arc::clone(engine);
         let gate: Arc<AuthorizationGate> = Arc::new(move |req, ctx, operation, input| {
             authorization::authorize(
@@ -1219,7 +1243,6 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
             describe_config_rule_evaluation_status::DescribeConfigRuleEvaluationStatus,
             describe_config_rules::DescribeConfigRules,
             describe_configuration_aggregator_sources_status::DescribeConfigurationAggregatorSourcesStatus,
-            describe_configuration_aggregators::DescribeConfigurationAggregators,
             describe_configuration_recorder_status::DescribeConfigurationRecorderStatus,
             describe_configuration_recorders::DescribeConfigurationRecorders,
             describe_conformance_pack_compliance::DescribeConformancePackCompliance,
@@ -1284,24 +1307,40 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
             select_resource_config::SelectResourceConfig,
             start_config_rules_evaluation::StartConfigRulesEvaluation,
             start_configuration_recorder::StartConfigurationRecorder,
-            start_remediation_execution::StartRemediationExecution,
             start_resource_evaluation::StartResourceEvaluation,
             stop_configuration_recorder::StopConfigurationRecorder,
             tag_resource::TagResource,
             untag_resource::UntagResource,
+        );
+        // The one operation whose request is RESOLVED against state before a modelled bound
+        // of it is applied: the names a describe carries, whose list maximum Config does not
+        // apply at the wire ([`unapplied_name_count`]).
+        wrap_operation_served_past_the_walk!(
+            table,
+            &gate,
+            unapplied_name_count::PastTheWalk::resolving_the_names_first(&engine_for_the_seam),
+            describe_configuration_aggregators::DescribeConfigurationAggregators,
         );
         // The STORED QUERY surface, whose refusals Config states from its own request
         // validation: the same wrapper over the walk that renders the value a clause quotes
         // ([`printing_walk`]). Its inputs are the ones [`SERVICE_VALIDATED_INPUTS`] names,
         // which the inline test `every_service_validated_input_is_an_input_of_this_model`
         // holds to the model's own surface.
-        wrap_service_validated_operations!(
+        //
+        // `StartRemediationExecution` is served through the same walk for the rendering
+        // ALONE: the recorded refusal of a resource-key list past its maximum quotes each
+        // key as the modelled structure it is rather than as the object the request was read
+        // into, which is what that walk renders. Its input is NOT one
+        // [`SERVICE_VALIDATED_INPUTS`] names, so its clauses keep the boundary's own member
+        // spelling.
+        wrap_operations_printing_submitted_values!(
             table,
             &gate,
             delete_stored_query::DeleteStoredQuery,
             get_stored_query::GetStoredQuery,
             list_stored_queries::ListStoredQueries,
             put_stored_query::PutStoredQuery,
+            start_remediation_execution::StartRemediationExecution,
         );
         table
     }
@@ -1359,6 +1398,12 @@ struct WithSubmittedValues {
     /// The one authorization gate of this service ([`AuthorizationGate`]), shared by every
     /// wrapper rather than built per operation.
     gate: Arc<AuthorizationGate>,
+    /// For the ONE operation whose request Config RESOLVES against state before a modelled
+    /// bound of it is applied: the judgement over the walk's violations and the serving of
+    /// a request every one of them goes unapplied for
+    /// ([`unapplied_name_count::PastTheWalk`]). `None` for every other operation, whose
+    /// requests travel into the walk exactly as they arrived.
+    past_the_walk: Option<unapplied_name_count::PastTheWalk>,
 }
 
 impl WithSubmittedValues {
@@ -1369,6 +1414,19 @@ impl WithSubmittedValues {
             input: Op::INPUT_SCHEMA,
             collect: collecting_walk::<Op>,
             gate,
+            past_the_walk: None,
+        }
+    }
+
+    /// [`Self::of`] for the operation whose names are resolved before the bound on how many
+    /// of them one request may carry is applied ([`unapplied_name_count`]).
+    fn of_resolving_first<Op: Operation>(
+        gate: Arc<AuthorizationGate>,
+        past_the_walk: unapplied_name_count::PastTheWalk,
+    ) -> Self {
+        Self {
+            past_the_walk: Some(past_the_walk),
+            ..Self::of::<Op>(gate)
         }
     }
 
@@ -1376,10 +1434,8 @@ impl WithSubmittedValues {
     /// wrapper over the walk that RENDERS the value a clause quotes ([`printing_walk`]).
     fn printing<Op: Operation>(gate: Arc<AuthorizationGate>) -> Self {
         Self {
-            name: Op::NAME,
-            input: Op::INPUT_SCHEMA,
             collect: printing_walk::<Op>,
-            gate,
+            ..Self::of::<Op>(gate)
         }
     }
 }
@@ -1410,15 +1466,7 @@ impl ErasedOperation for WithSubmittedValues {
         // reached through a function pointer ([`CollectingWalk`]): this service declares
         // over a hundred operations and the rest of the walk is the same for all of them,
         // so [`serving_one_operation`] is compiled ONCE rather than once per operation.
-        serving_one_operation(
-            svc,
-            req,
-            ctx,
-            self.name,
-            self.input,
-            self.collect,
-            &*self.gate,
-        )
+        serving_one_operation(svc, req, ctx, self)
     }
 
     /// `None` — the framework reads the schemes off the MODELLED operation the request's
@@ -1499,25 +1547,33 @@ fn printing_walk<Op: Operation>(
 /// layers and then IAM's authorization decision — and then through the generated operation
 /// itself.
 ///
-/// `name` and `input` are the operation's own routing key and input schema, `collect` is
-/// the walk over that input ([`CollectingWalk`]) and `gate` IAM's decision
-/// ([`AuthorizationGate`]) — all passed in rather than read off a type parameter, so this
-/// body is ONE compiled walk for the whole service.
+/// `served` carries everything this body needs OF the operation and nothing that depends on
+/// its type: its own routing key and input schema, the walk over that input
+/// ([`CollectingWalk`]), IAM's decision ([`AuthorizationGate`]) and the seam for a request
+/// whose only fault is a bound this service does not apply ([`unapplied_name_count`]) — so
+/// this body is ONE compiled walk for the whole service.
 fn serving_one_operation<'r>(
     svc: &'r dyn Service,
     req: &'r RtRequest,
     ctx: &'r OperationContext<'r>,
-    name: &'static str,
-    input: &'static aws_smithy_schema::Schema,
-    collect: CollectingWalk,
-    gate: &'r AuthorizationGate,
+    served: &'r WithSubmittedValues,
 ) -> BoxFuture<'r, RtResponse> {
     Box::pin(async move {
+        let WithSubmittedValues {
+            name,
+            input,
+            collect,
+            gate,
+            past_the_walk,
+        } = served;
+        let (name, input, collect) = (*name, *input, *collect);
+        let gate = &**gate;
+        let past_the_walk = past_the_walk.as_ref();
         let started = std::time::Instant::now();
         // The definition is read, used and dropped inside this one block:
         // `&dyn ErasedServiceDefinition` is not `Sync`, so holding it across the
         // await below would make this future non-`Send`.
-        let refused = {
+        let (refused, serve_past_the_walk) = {
             let definition = svc.definition();
             // The DESERIALIZATION layer runs FIRST: a value the modelled member it is
             // bound to cannot be READ from never became a value at all, so it broke no
@@ -1538,6 +1594,13 @@ fn serving_one_operation<'r>(
                 return response;
             }
             let (violations, lists) = collect(svc, req);
+            // A request whose ONLY faults are requirements this service does not apply at
+            // the wire is not a malformed request at all: it is SERVED, below, past the
+            // walk that would refuse it ([`unapplied_name_count`]). Asked before the
+            // refusal is worded, only for the one operation that carries the seam, and only
+            // for a request that walk found something wrong with.
+            let serve_past_the_walk = !violations.is_empty()
+                && past_the_walk.is_some_and(|seam| seam.judges(definition.protocol(), req));
             // A clause stated at a LIST member quotes the list the request carried,
             // which the walk has no rendering of: it stores the size of the
             // collection instead ([`quoting_the_submitted_list`]).
@@ -1548,16 +1611,20 @@ fn serving_one_operation<'r>(
             // A violation set this service has no wording for leaves the request to
             // the layers behind this wrapper, which refuse it in the framework's own
             // envelope: the fail-safe direction.
-            constraint_envelope(&violations, &lists, Some(input)).map(|message| {
-                definition.refusal_response(
-                    ProtocolError::Invalid(violations),
-                    Some(Refused {
-                        code: VALIDATION_EXCEPTION.to_string(),
-                        message,
-                    }),
-                    req,
-                )
-            })
+            let refused = (!serve_past_the_walk)
+                .then(|| constraint_envelope(&violations, &lists, Some(input)))
+                .flatten()
+                .map(|message| {
+                    definition.refusal_response(
+                        ProtocolError::Invalid(violations),
+                        Some(Refused {
+                            code: VALIDATION_EXCEPTION.to_string(),
+                            message,
+                        }),
+                        req,
+                    )
+                });
+            (refused, serve_past_the_walk)
         };
         if let Some(response) = refused {
             // The row the framework's own sequence would have recorded for this
@@ -1594,6 +1661,17 @@ fn serving_one_operation<'r>(
                 ACCESS_DENIED_EXCEPTION,
             );
             return response;
+        }
+        // The request the walk would have refused for a requirement this service does not
+        // apply, served by the operation itself — with its success, or with the refusal its
+        // values really earn. It stands behind the authorization decision above, so a call
+        // the caller may not make is refused rather than served.
+        if serve_past_the_walk {
+            if let Some(served) = past_the_walk {
+                if let Some(response) = served.serving(svc, req, ctx).await {
+                    return response;
+                }
+            }
         }
         // Nothing to state: the request is served by the generated operation, which
         // runs the whole framework sequence (deserialize, validate, handle, serialize)

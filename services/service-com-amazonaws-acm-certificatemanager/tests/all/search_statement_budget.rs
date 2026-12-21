@@ -17,7 +17,9 @@
 //!
 //! The tables span each bound at it, inside it, one past it, and FAR past it — the last
 //! row being the one that distinguishes a bound the reader enforces from one only a
-//! later walk would.
+//! later walk would. Every statement they build keeps each `And` list inside the 15
+//! member statements the MODEL declares for one, so the bound a row breaks is the one it
+//! names.
 
 use crate::certificate_lifecycle::{call_raw, error_code, error_message, router, REGION};
 
@@ -41,10 +43,28 @@ fn nested(levels: usize) -> String {
     statement
 }
 
-/// A statement of `nodes` nodes, two levels deep: one `And` over `nodes - 1` leaves.
+/// The most member statements one `And` list may hold: the `@length` the model declares
+/// for it (`CertificateFilterStatementList`, `len 1..15`, read with
+/// `smithy_query(query="shape", shape="com.amazonaws.acm#CertificateFilterStatement")`).
+/// Named here so the statements this suite builds break the node budget and nothing else.
+const MAX_STATEMENT_LIST: usize = 15;
+
+/// A statement of exactly `nodes` nodes, as wide as the model lets one be: an `And` tree
+/// whose every list holds at most [`MAX_STATEMENT_LIST`] member statements and whose
+/// remaining nodes are spread evenly over them, so it stays far inside the depth bound
+/// while the node count is what a row varies.
 fn wide(nodes: usize) -> String {
-    let leaves: Vec<&str> = ::std::iter::repeat_n(LEAF, nodes - 1).collect();
-    format!("{{\"And\":[{}]}}", leaves.join(","))
+    if nodes <= 1 {
+        return LEAF.to_string();
+    }
+    let remaining = nodes - 1;
+    let children = remaining.min(MAX_STATEMENT_LIST);
+    let share = remaining / children;
+    let extra = remaining % children;
+    let members: Vec<String> = (0..children)
+        .map(|index| wide(share + usize::from(index < extra)))
+        .collect();
+    format!("{{\"And\":[{}]}}", members.join(","))
 }
 
 /// Send `statement` as `FilterStatement` and return `(status, code, message)`.

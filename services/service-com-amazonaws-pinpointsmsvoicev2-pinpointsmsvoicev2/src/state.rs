@@ -967,9 +967,36 @@ pub struct RcsAgent {
     pub two_way_enabled: bool,
     pub two_way_channel_arn: Option<String>,
     pub two_way_channel_role: Option<String>,
+    /// Where inbound RCS media files are written, while the agent carries such a
+    /// destination: the bucket, the key prefix under it and the role that writes them.
+    ///
+    /// The three travel together — the bucket and the role are set and cleared as a pair
+    /// (`UpdateRcsAgent` takes the sentinel [`UNSET_RCS_MEDIA_CONFIGURATION`] for both to
+    /// remove the configuration) — so a read reports a prefix only for an agent that has a
+    /// bucket to write under.
+    pub two_way_media_s3_bucket_name: Option<String>,
+    /// See [`Self::two_way_media_s3_bucket_name`].
+    pub two_way_media_s3_key_prefix: Option<String>,
+    /// See [`Self::two_way_media_s3_bucket_name`].
+    pub two_way_media_s3_role: Option<String>,
     pub two_way_rcs_events_enabled: Vec<String>,
     pub tags: Vec<Tag>,
 }
+
+/// The value `UpdateRcsAgent` takes in place of an inbound-media bucket and role to REMOVE
+/// an agent's media configuration, which both of those members' own shapes admit beside an
+/// ARN or a bucket name (`TwoWayMediaS3BucketNameOrUnset`, `IamRoleArnOrUnset`).
+pub const UNSET_RCS_MEDIA_CONFIGURATION: &str = "UNSET_RCS_MEDIA_CONFIGURATION";
+
+/// The service principal a role bound to an RCS agent's two-way channel has to trust for
+/// this service to be able to act as it, in the global spelling a trust policy names a
+/// service by.
+///
+/// From the model: an agent's `TwoWayMediaS3Role` is a role whose "trust policy allowing
+/// sms-voice.amazonaws.com to assume it" lets this service write inbound media
+/// (`UpdateRcsAgentRequest$TwoWayMediaS3Role`), and the same service assumes the
+/// `TwoWayChannelRole` "to be able to post inbound SMS messages".
+pub const TWO_WAY_SERVICE_PRINCIPAL: &str = "sms-voice.amazonaws.com";
 
 impl RcsAgent {
     /// The record's value for one `RcsAgentFilterName`, or `None` when the record carries

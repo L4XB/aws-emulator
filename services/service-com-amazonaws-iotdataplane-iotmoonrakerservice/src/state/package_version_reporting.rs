@@ -108,64 +108,25 @@ pub fn report_job_package_versions<Eng: Send + Sync + 'static>(
 /// Merge `reported` into the `reported` section of `thing_name`'s `shadow_name` shadow as
 /// the SERVICE, and announce the accepted update on that shadow's reserved topics.
 ///
-/// The write itself is the ONE every shadow write goes through
-/// ([`super::shadow_writes::apply_shadow_write`]), so the service's own report is held to
-/// exactly the ceilings a client's `UpdateThingShadow` is held to and merges by the same
-/// rules; the announcement is the one a client's accepted update makes
-/// ([`super::shadow_topics::announce_update`]). A shadow the service wrote is therefore
-/// indistinguishable from one a device reported — the same record, read back by the same
-/// `GetThingShadow`.
-///
-/// A write a store ceiling refuses leaves the stored shadow exactly as it was and is
-/// LOGGED here: this call answers no client, so a refusal has no response to travel in,
-/// and a report that was dropped would otherwise leave no trace at all.
+/// The whole sequence is the one every write the service performs for itself takes
+/// ([`super::shadow_writes::write_as_service`]): this report is therefore held to exactly
+/// the ceilings a client's `UpdateThingShadow` is held to, merges by the same rules, is
+/// announced by the same publication, and — when a store ceiling refuses it — is logged
+/// there rather than dropped silently. A shadow the service wrote is indistinguishable
+/// from one a device reported: the same record, read back by the same `GetThingShadow`.
 fn merge_reported_state<Eng: Send + Sync + 'static>(
     engine: &Eng,
     thing_name: &str,
     shadow_name: &str,
     reported: &Value,
 ) {
-    let Some(state) = super::service_state(engine) else {
-        return;
-    };
-    let key = super::shadow_key(thing_name, Some(shadow_name));
-    let mut guard = state.lock();
-    let written = match super::shadow_writes::apply_shadow_write(
-        &mut guard,
-        &key,
-        None,
-        Some(reported),
-        super::now_secs(),
-    ) {
-        Ok(written) => written,
-        Err(refusal) => {
-            ::tracing::warn!(
-                thing_name,
-                shadow_name,
-                ?refusal,
-                "the package version report was not stored"
-            );
-            return;
-        }
-    };
-    // This service's store is released before the broker's is taken: the announcement is
-    // a publication, and no store is held across the fan-out.
-    drop(guard);
-
-    super::shadow_topics::announce_update(
+    super::shadow_writes::write_as_service(
         engine,
         thing_name,
-        Some(shadow_name),
-        &super::shadow_topics::AcceptedUpdate {
-            accepted: &written.acknowledgement,
-            previous: written.previous.as_ref(),
-            previous_version: written.previous_version,
-            current: &written.current,
-            version: written.version,
-            timestamp_secs: written.timestamp_secs,
-            // The service's own write answers no caller, so there is no correlation
-            // token to echo on it.
-            client_token: None,
-        },
+        shadow_name,
+        None,
+        Some(reported),
+        "the package version report",
     );
 }
+

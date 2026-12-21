@@ -81,6 +81,19 @@ pub fn invalid_prefix_expressions(config: &DestinationConfigKind) -> Option<Stri
         .find_map(|(prefix, error_output_prefix)| unevaluable_prefixes(prefix, error_output_prefix))
 }
 
+/// Whether `prefix` derives at least one PARTITION KEY of the record it places — an
+/// expression of one of the two namespaces whose value is a key of the record
+/// ([`PARTITION_KEY_NAMESPACES`]), whichever derived it.
+///
+/// The question a rule about what dynamic partitioning can place asks of a prefix
+/// ([`crate::state::destination_rules`]); the grammar itself is judged by
+/// [`invalid_prefix_expressions`] before any such rule runs, so a prefix this service could
+/// not compile derives no key here either.
+#[must_use]
+pub fn names_partition_key(prefix: &str) -> bool {
+    expressions(prefix).is_ok_and(|carried| carried.iter().any(Expression::is_partition_key))
+}
+
 /// Every pair of prefixes `config` carries — one pair per Amazon S3 location, in the order
 /// the destination's shape declares them.
 ///

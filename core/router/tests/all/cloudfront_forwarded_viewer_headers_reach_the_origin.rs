@@ -25,10 +25,12 @@
 //!
 //! The rows differ along what the rule generalises over: the header behaviour the policy states
 //! (none at all, a whitelist naming one header, a whitelist naming several, the legacy `*` that
-//! names every header), the header asked about (an ordinary one, the viewer's credential, the
-//! `User-Agent` CloudFront would otherwise state itself, the `Origin` a browser sends) and,
-//! for the preflight, whether the behaviour forwards the headers a preflight asks its question
-//! in.
+//! names every header — the viewer's own `Host` among them, which an API Gateway origin is
+//! located by and so refuses, as
+//! [`super::cloudfront_forwarded_host_reaches_the_origin`] states), the header asked about (an
+//! ordinary one, the viewer's credential, the `User-Agent` CloudFront would otherwise state
+//! itself, the `Origin` a browser sends) and, for the preflight, whether the behaviour forwards
+//! the headers a preflight asks its question in.
 
 use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::Arc;
@@ -515,6 +517,12 @@ struct Row {
     case: &'static str,
     /// The `Headers` list the behaviour's `ForwardedValues` states.
     names: &'static [&'static str],
+    /// Whether the origin ANSWERS the request at all: a list that carries the viewer's own
+    /// `Host` sends an API Gateway origin a host that names no api of the account, and such a
+    /// request matches no API
+    /// ([`super::cloudfront_forwarded_host_reaches_the_origin`] owns that rule), so there is
+    /// nothing reflected to read.
+    reaches_the_origin: bool,
     tenant: &'static str,
     authorization: &'static str,
     user_agent: &'static str,
@@ -527,6 +535,7 @@ fn rows() -> Vec<Row> {
         Row {
             case: "a behaviour naming no header at all",
             names: &[],
+            reaches_the_origin: true,
             tenant: "",
             authorization: "",
             user_agent: CLOUDFRONT_USER_AGENT,
@@ -535,6 +544,7 @@ fn rows() -> Vec<Row> {
         Row {
             case: "a whitelist naming one ordinary header",
             names: &[TENANT_HEADER],
+            reaches_the_origin: true,
             tenant: TENANT_VALUE,
             authorization: "",
             user_agent: CLOUDFRONT_USER_AGENT,
@@ -543,6 +553,7 @@ fn rows() -> Vec<Row> {
         Row {
             case: "a whitelist naming the viewer's credential, which reaches no origin",
             names: &[AUTHORIZATION_HEADER],
+            reaches_the_origin: true,
             tenant: "",
             authorization: "",
             user_agent: CLOUDFRONT_USER_AGENT,
@@ -551,6 +562,7 @@ fn rows() -> Vec<Row> {
         Row {
             case: "a whitelist naming the viewer's own user agent",
             names: &[USER_AGENT_HEADER],
+            reaches_the_origin: true,
             tenant: "",
             authorization: "",
             user_agent: USER_AGENT_VALUE,
@@ -559,14 +571,17 @@ fn rows() -> Vec<Row> {
         Row {
             case: "a whitelist naming three of the four",
             names: &[TENANT_HEADER, AUTHORIZATION_HEADER, LANGUAGE_HEADER],
+            reaches_the_origin: true,
             tenant: TENANT_VALUE,
             authorization: "",
             user_agent: CLOUDFRONT_USER_AGENT,
             language: LANGUAGE_VALUE,
         },
         Row {
-            case: "the legacy list that names every header the viewer sent",
+            case: "the legacy list that names every header the viewer sent, the viewer's own \
+                   Host among them",
             names: &["*"],
+            reaches_the_origin: false,
             tenant: TENANT_VALUE,
             authorization: "",
             user_agent: USER_AGENT_VALUE,
@@ -609,6 +624,22 @@ async fn the_origin_receives_every_header_the_behaviour_names_with_the_viewers_o
             ],
         )
         .await;
+        if !row.reaches_the_origin {
+            // The behaviour forwards every header the viewer sent, the viewer's own `Host`
+            // among them, so the origin — an API Gateway stage, located by the host of the
+            // request it receives — is addressed under a host that names no api of the account
+            // and answers the refusal a request matching no API earns. Nothing of the viewer's
+            // headers is reflected for such a request, so the row ends here.
+            assert_eq!(
+                answered.status,
+                403,
+                "case {case:?}: expected the origin to refuse a request carrying the viewer's \
+                 own Host, got {} with {:?}",
+                answered.status,
+                answered.text()
+            );
+            continue;
+        }
         assert_eq!(
             answered.status,
             200,

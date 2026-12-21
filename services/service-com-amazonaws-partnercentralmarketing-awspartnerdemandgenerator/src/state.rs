@@ -6,7 +6,8 @@
 //! create is visible to every later read and a delete is visible as an absence. The
 //! module is split by concern: the campaign records and their projections live in
 //! [`campaigns`], the AWS-authored template catalog and its search in [`templates`],
-//! and the pieces both reach — identity, the clock, the error shapes — here.
+//! the asset export tasks and the archive each one packages in [`export_tasks`], and
+//! the pieces they reach — identity, the clock, the error shapes — here.
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -14,9 +15,11 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use service_common::page_tokens::PageTokenKey;
 
 mod campaigns;
+mod export_tasks;
 mod templates;
 
 pub use campaigns::*;
+pub use export_tasks::*;
 pub use templates::*;
 
 /// The service's own ARN namespace, as the Smithy model's `aws.api#service` trait
@@ -81,6 +84,11 @@ pub struct ComAmazonawsPartnercentralmarketingAwspartnerdemandgeneratorState {
     /// list pages in a stable, resumable order. Each catalog is bounded by
     /// [`MAX_CAMPAIGNS_PER_CATALOG`].
     pub campaigns: BTreeMap<String, BTreeMap<String, CampaignRecord>>,
+    /// Every campaign asset export task, keyed by its own `Id`. Flat rather than nested,
+    /// because a task id is unique across this store and the catalog and campaign a task
+    /// belongs to are members of the record: a read authorizes on the campaign, so a task
+    /// reached from another campaign resolves to not-found (see [`export_tasks`]).
+    pub export_tasks: BTreeMap<String, CampaignAssetExportTaskRecord>,
     /// Idempotency: the key [`idempotency_key`] builds -> the `CampaignId` the first
     /// call with that token resolved to. Bounded by [`MAX_CLIENT_TOKENS`]; write it
     /// through [`Self::record_client_token`].
@@ -132,9 +140,10 @@ impl ComAmazonawsPartnercentralmarketingAwspartnerdemandgeneratorState {
     }
 
     /// Remove the campaign `catalog`/`campaign_id` names — with its tags and its
-    /// assets, which are members of the record — and every idempotency token that
-    /// resolved to it, so no token outlives the campaign it names. Answers the removed
-    /// record, or `None` when the store held none.
+    /// assets, which are members of the record — every idempotency token that resolved
+    /// to it, so no token outlives the campaign it names, and every export task recorded
+    /// for it, which the read of a task authorizes on that campaign and so could no
+    /// longer reach. Answers the removed record, or `None` when the store held none.
     pub fn remove_campaign(
         &mut self,
         catalog: &str,
@@ -142,27 +151,18 @@ impl ComAmazonawsPartnercentralmarketingAwspartnerdemandgeneratorState {
     ) -> Option<CampaignRecord> {
         let removed = self.campaigns.get_mut(catalog)?.remove(campaign_id)?;
         self.forget_client_tokens_for(campaign_id);
+        self.forget_export_tasks_for(catalog, campaign_id);
         Some(removed)
     }
 
     /// Mint a fresh, unused `CampaignId`: `camp-` followed by 13 characters of
     /// `[A-Za-z0-9]`, which is what `CampaignId`'s `@pattern` admits.
     ///
-    /// The clock-derived seed keeps ids from different runs apart; the counter keeps ids
-    /// within one run unique, and the loop re-draws rather than ever handing back an id
-    /// already in use in any catalog.
+    /// The loop re-draws rather than ever handing back an id already in use in any
+    /// catalog.
     pub fn mint_campaign_id(&mut self) -> String {
-        if self.id_seed == 0 {
-            // 20 bits of the current nanosecond clock -> 5 hex digits.
-            self.id_seed = ((nanos_since_epoch() as u64) & 0xF_FFFF).max(1);
-        }
         loop {
-            self.next_id = self.next_id.wrapping_add(1);
-            let id = format!(
-                "{CAMPAIGN_ID_PREFIX}-{:05x}{:08x}",
-                self.id_seed & 0xF_FFFF,
-                self.next_id & 0xFFFF_FFFF
-            );
+            let id = self.draw_id(CAMPAIGN_ID_PREFIX);
             if !self
                 .campaigns
                 .values()
@@ -171,6 +171,27 @@ impl ComAmazonawsPartnercentralmarketingAwspartnerdemandgeneratorState {
                 return id;
             }
         }
+    }
+
+    /// Draw the next id of the form every id this service mints carries: `prefix`, a
+    /// hyphen, then 13 characters of `[A-Za-z0-9]`, which is what the `@pattern` of each
+    /// id shape admits (`CampaignId`, `CampaignAssetExportTaskId`).
+    ///
+    /// The clock-derived seed keeps ids from different runs apart; the counter keeps ids
+    /// within one run unique. ONE place states the form, so no two minted id kinds can
+    /// come to disagree about it; a caller re-draws until the id is unused in the
+    /// collection it is minting for.
+    fn draw_id(&mut self, prefix: &str) -> String {
+        if self.id_seed == 0 {
+            // 20 bits of the current nanosecond clock -> 5 hex digits.
+            self.id_seed = ((nanos_since_epoch() as u64) & 0xF_FFFF).max(1);
+        }
+        self.next_id = self.next_id.wrapping_add(1);
+        format!(
+            "{prefix}-{:05x}{:08x}",
+            self.id_seed & 0xF_FFFF,
+            self.next_id & 0xFFFF_FFFF
+        )
     }
 
     /// The `CampaignId` a previous call with this idempotency `key` resolved to.
@@ -431,6 +452,16 @@ pub fn no_store() -> crate::ops::types::InternalServerException {
 pub fn clock_unavailable() -> crate::ops::types::InternalServerException {
     crate::ops::types::InternalServerException {
         message: "the emulator's clock does not fall on a UTC calendar date".to_string(),
+        retry_after_seconds: None,
+    }
+}
+
+/// The server error for a completed export task whose archive address could not be
+/// signed: the task is downloadable and this read cannot say from where.
+pub fn unsignable_download_url() -> crate::ops::types::InternalServerException {
+    crate::ops::types::InternalServerException {
+        message: "the download address of this export task's archive could not be signed"
+            .to_string(),
         retry_after_seconds: None,
     }
 }

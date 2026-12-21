@@ -39,10 +39,11 @@
 //!   `MaxIterations` ([`runbook::loop_of`]). The iterations are walked HERE: every step of a
 //!   loop's body is a step of this same runbook, materialised as a step execution of its own
 //!   that reports the loop step as its `ParentStepDetails`;
-//! * `aws:executeAwsApi`, `aws:executeScript`, `aws:assertAwsResourceProperty` and
-//!   `aws:waitForAwsResourceProperty` are RUN, but not here: the walk resolves their inputs
-//!   and PARKS at the step, because three of them dispatch a call into this emulator and one
-//!   runs caller-supplied code, and neither can be done under this store's lock. The step is
+//! * `aws:executeAwsApi`, `aws:executeScript`, `aws:assertAwsResourceProperty`,
+//!   `aws:waitForAwsResourceProperty`, `aws:createTags` and `aws:runCommand` are RUN, but not
+//!   here: the walk resolves their inputs and PARKS at the step, because each of them
+//!   dispatches a call into this emulator or runs caller-supplied code, and neither can be
+//!   done under this store's lock. The step is
 //!   reported `InProgress` until the host has run it ([`actions`]), which is what records its
 //!   `Outputs` and moves the walk on — and a wait for a resource property stays parked, read
 //!   again by each call, until the property is at a value the step accepts or the step
@@ -118,6 +119,10 @@ pub mod instance_state;
 /// The system variables every execution resolves its steps' references against: the
 /// `automation:` and `global:` namespaces Systems Manager binds whatever the runbook declares.
 pub mod system_variables;
+
+/// The inputs each Automation ACTION defines, and the refusal of a runbook whose step
+/// declares one its action does not.
+pub mod action_inputs;
 
 pub use system_variables::system_variables;
 
@@ -380,14 +385,16 @@ pub const ACTION_EXECUTE_AUTOMATION: &str = "aws:executeAutomation";
 /// The actions whose work a HOST run performs rather than the walk: the walk resolves the
 /// step's inputs and parks at it ([`Walked::Pending`]), and [`actions`] runs it.
 ///
-/// The four of them are the actions that reach outside this store: two dispatch a call into
-/// this emulator, one runs caller-supplied code, and one polls a call until the property it
-/// reads is where the step wants it.
+/// Each of them reaches outside this store: three dispatch a call into this emulator, one runs
+/// caller-supplied code, one polls a call until the property it reads is where the step wants
+/// it, one tags another service's resources and one sends a command and waits for it.
 pub const HOST_RUN_ACTIONS: &[&str] = &[
     ACTION_EXECUTE_AWS_API,
     ACTION_EXECUTE_SCRIPT,
     ACTION_ASSERT_PROPERTY,
     ACTION_WAIT_FOR_PROPERTY,
+    actions::create_tags_step::ACTION_CREATE_TAGS,
+    actions::run_command_step::ACTION_RUN_COMMAND,
 ];
 
 /// The runbook parameter an automation names the role its steps act as: "The ARN of the
@@ -1684,7 +1691,7 @@ impl AutomationExecutionRecord {
                 }
                 Walked::Waiting
             }
-            // The two actions whose work happens outside this store's lock: the step keeps
+            // The actions whose work happens outside this store's lock: the step keeps
             // the inputs the walk just resolved and the host runs it ([`actions`]).
             action if HOST_RUN_ACTIONS.contains(&action) => {
                 if let Some(step) = self.steps.get_mut(index) {

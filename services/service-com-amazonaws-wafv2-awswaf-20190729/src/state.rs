@@ -3339,6 +3339,24 @@ pub struct ProtectedResourceForm {
     /// The class `AssociateWebACL` refuses an ARN of this form with when the service
     /// that owns the resource holds none ([`AbsentResource`]).
     pub absent_resource: AbsentResource,
+    /// The IAM action the service that OWNS this kind of resource publishes for SETTING
+    /// the web ACL in front of one of them, when this catalogue carries that service's
+    /// action.
+    ///
+    /// Putting a web ACL in front of a resource and taking it away act on the PROTECTED
+    /// resource, so the permission each needs is the owning service's rather than WAF's
+    /// own: "this call requires permissions that are specific to the protected resource
+    /// type" (`AssociateWebACL` and `DisassociateWebACL`'s own documentation, each of
+    /// which sends the reader to the per-kind permission list in the WAF Developer
+    /// Guide). It is carried HERE, per kind, because the kind is what decides it, and it
+    /// is asked for on the protected resource's own ARN
+    /// ([`crate::service::association_authorization`]).
+    ///
+    /// `None` for a kind whose owning service's action this catalogue does not carry: an
+    /// action name is a string that service publishes, so one is recorded here only where
+    /// the permission list names it, never guessed at, and a kind carrying none is
+    /// authorized against no action of its owner.
+    pub set_web_acl_action: Option<&'static str>,
 }
 
 impl ProtectedResourceForm {
@@ -3398,6 +3416,7 @@ pub const PROTECTED_RESOURCE_FORMS: &[ProtectedResourceForm] = &[
         // balancer is the terminal "your resource doesn't exist" class, not the
         // retry-while-it-propagates one.
         absent_resource: AbsentResource::Nonexistent,
+        set_web_acl_action: None,
     },
     ProtectedResourceForm {
         service: "elasticloadbalancing",
@@ -3408,6 +3427,7 @@ pub const PROTECTED_RESOURCE_FORMS: &[ProtectedResourceForm] = &[
         resource_type: "ELB_PROXY",
         scope: SCOPE_REGIONAL,
         absent_resource: AbsentResource::Unretrievable,
+        set_web_acl_action: None,
     },
     ProtectedResourceForm {
         service: "apigateway",
@@ -3422,6 +3442,7 @@ pub const PROTECTED_RESOURCE_FORMS: &[ProtectedResourceForm] = &[
         resource_type: "API_GATEWAY",
         scope: SCOPE_REGIONAL,
         absent_resource: AbsentResource::Unretrievable,
+        set_web_acl_action: Some(API_GATEWAY_SET_WEB_ACL_ACTION),
     },
     ProtectedResourceForm {
         service: "appsync",
@@ -3430,6 +3451,7 @@ pub const PROTECTED_RESOURCE_FORMS: &[ProtectedResourceForm] = &[
         resource_type: "APPSYNC",
         scope: SCOPE_REGIONAL,
         absent_resource: AbsentResource::Unretrievable,
+        set_web_acl_action: None,
     },
     ProtectedResourceForm {
         service: "cognito-idp",
@@ -3438,6 +3460,7 @@ pub const PROTECTED_RESOURCE_FORMS: &[ProtectedResourceForm] = &[
         resource_type: "COGNITO_USER_POOL",
         scope: SCOPE_REGIONAL,
         absent_resource: AbsentResource::Unretrievable,
+        set_web_acl_action: None,
     },
     ProtectedResourceForm {
         service: "apprunner",
@@ -3450,6 +3473,7 @@ pub const PROTECTED_RESOURCE_FORMS: &[ProtectedResourceForm] = &[
         resource_type: "APP_RUNNER_SERVICE",
         scope: SCOPE_REGIONAL,
         absent_resource: AbsentResource::Unretrievable,
+        set_web_acl_action: None,
     },
     ProtectedResourceForm {
         service: "ec2",
@@ -3461,6 +3485,7 @@ pub const PROTECTED_RESOURCE_FORMS: &[ProtectedResourceForm] = &[
         resource_type: "VERIFIED_ACCESS_INSTANCE",
         scope: SCOPE_REGIONAL,
         absent_resource: AbsentResource::Unretrievable,
+        set_web_acl_action: None,
     },
     ProtectedResourceForm {
         service: "amplify",
@@ -3472,6 +3497,7 @@ pub const PROTECTED_RESOURCE_FORMS: &[ProtectedResourceForm] = &[
         // CLOUDFRONT" (`Scope`'s own doc).
         scope: SCOPE_CLOUDFRONT,
         absent_resource: AbsentResource::Unretrievable,
+        set_web_acl_action: None,
     },
     ProtectedResourceForm {
         service: "amplifygen3",
@@ -3484,6 +3510,7 @@ pub const PROTECTED_RESOURCE_FORMS: &[ProtectedResourceForm] = &[
         // own doc).
         scope: SCOPE_CLOUDFRONT,
         absent_resource: AbsentResource::Unretrievable,
+        set_web_acl_action: None,
     },
     ProtectedResourceForm {
         service: "bedrock-agentcore",
@@ -3492,8 +3519,21 @@ pub const PROTECTED_RESOURCE_FORMS: &[ProtectedResourceForm] = &[
         resource_type: "AGENTCORE_GATEWAY",
         scope: SCOPE_REGIONAL,
         absent_resource: AbsentResource::Unretrievable,
+        set_web_acl_action: None,
     },
 ];
+
+/// The action API Gateway publishes for setting the web ACL in front of one of its REST
+/// API stages: `SetWebACL`, in the `apigateway` action namespace — the namespace every
+/// action of that service is published under and the one its own control plane judges a
+/// request in.
+///
+/// It is NOT one of the HTTP-method actions API Gateway's control plane publishes for its
+/// own operations: the WAF Developer Guide's permission list for `AssociateWebACL` and
+/// `DisassociateWebACL` names this action for the API Gateway kind, and a caller of either
+/// WAF operation has to hold it on the STAGE's own ARN, which is the `ResourceArn` the
+/// request carries.
+pub const API_GATEWAY_SET_WEB_ACL_ACTION: &str = "apigateway:SetWebACL";
 
 /// The `ResourceType` a listing selects when the request names none: "if you don't
 /// provide a resource type, the call uses the resource type

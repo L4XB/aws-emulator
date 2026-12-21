@@ -21,7 +21,11 @@
 //! crossed with ids spanning `CampaignId` (len 1..256, pattern `^[-:/a-zA-Z0-9]+$`,
 //! `smithy_query(query="shape", shape="CampaignId")`). A positive control creates a
 //! campaign first, so the 404s below are the lookup failing and not the operations being
-//! broken.
+//! broken. That the table really does span them all is not a claim here but an
+//! assertion: [`the_campaign_id_operations_this_census_spans_are_the_models`] reads the
+//! `/v2/campaigns/{id}` routes back out of `smithy-model/` and holds the table to them,
+//! and [`each_censused_route_is_the_models`] pins each row's method and suffix the same
+//! way.
 
 use serde_json::{json, Value};
 use service_com_amazonaws_connectcampaignsv2_amazonconnectcampaignservicev2::state::{
@@ -73,8 +77,10 @@ struct Row {
 const FLOW_ARN: &str = "arn:aws:connect:us-east-1:000000000000:instance/i/flow/f";
 
 /// Every operation that resolves a campaign by its `{id}` label, with the sentence its
-/// recorded wire states. The routes and required members are the model's
-/// (`OPERATIONS.md`, generated from the Smithy model).
+/// recorded wire states. The routes and required members are the model's, and both the
+/// membership of this table and each row's route are pinned to `smithy-model/` by
+/// [`the_campaign_id_operations_this_census_spans_are_the_models`] and
+/// [`each_censused_route_is_the_models`].
 fn rows() -> Vec<Row> {
     vec![
         Row {
@@ -140,6 +146,22 @@ fn rows() -> Vec<Row> {
                             "attributes": {}
                         }
                     }
+                }]
+            }),
+            sentence: Sentence::Absent,
+        },
+        Row {
+            operation: "PutProfileOutboundRequestBatch",
+            method: "PUT",
+            suffix: "/profile-outbound-requests",
+            // `clientToken` and `profileId` are the members `ProfileOutboundRequest`
+            // requires, and the id is inside that member's `^[a-f0-9]{32}$` pattern
+            // (`smithy_query(query="shape", shape="ProfileOutboundRequest")`).
+            body: json!({
+                "profileOutboundRequests": [{
+                    "clientToken": "token-0001",
+                    "profileId": "0123456789abcdef0123456789abcdef",
+                    "expirationTime": "2030-01-01T00:00:00Z"
                 }]
             }),
             sentence: Sentence::Absent,
@@ -361,6 +383,79 @@ async fn every_campaign_id_lookup_answers_the_sentence_its_own_wire_states() {
         status, 200,
         "case \"the stored campaign afterwards\": expected HTTP 200, got {status} {body}"
     );
+}
+
+/// The table above claims to span EVERY operation that resolves a campaign by its
+/// `{id}` label; this is what holds it to that. The set is read back out of
+/// `smithy-model/`: every operation the model binds to a `/v2/campaigns/{id}` route,
+/// so an operation the model gains on that label — or one the table quietly drops —
+/// fails here instead of going uncensused.
+#[test]
+fn the_campaign_id_operations_this_census_spans_are_the_models() {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/smithy-model/com-amazonaws-connectcampaignsv2-amazonconnectcampaignservicev2.json"
+    );
+    let text = std::fs::read_to_string(path).expect("the service's Smithy model is readable");
+    let model: Value = serde_json::from_str(&text).expect("the service's Smithy model is JSON");
+    let shapes = model["shapes"]
+        .as_object()
+        .unwrap_or_else(|| panic!("the model declares shapes, got {}", model["shapes"]));
+
+    let mut modeled: Vec<&str> = shapes
+        .iter()
+        .filter(|(_, shape)| shape["type"].as_str() == Some("operation"))
+        .filter(|(_, shape)| {
+            shape["traits"]["smithy.api#http"]["uri"]
+                .as_str()
+                .is_some_and(|uri| {
+                    uri == "/v2/campaigns/{id}" || uri.starts_with("/v2/campaigns/{id}/")
+                })
+        })
+        .map(|(id, _)| {
+            id.rsplit('#')
+                .next()
+                .unwrap_or_else(|| panic!("a shape id names a shape, got {id}"))
+        })
+        .collect();
+    modeled.sort_unstable();
+
+    let mut censused: Vec<&str> = rows().iter().map(|row| row.operation).collect();
+    censused.sort_unstable();
+    assert_eq!(
+        censused, modeled,
+        "case \"the operations that resolve a campaign by its {{id}} label\": expected the \
+         census to span {modeled:?}, got {censused:?}"
+    );
+}
+
+/// Each row's route is the model's too: the method and the `{id}`-relative suffix the
+/// census drives are what the model binds that operation to, so a row cannot reach a
+/// 404 through a path the service does not serve.
+#[test]
+fn each_censused_route_is_the_models() {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/smithy-model/com-amazonaws-connectcampaignsv2-amazonconnectcampaignservicev2.json"
+    );
+    let text = std::fs::read_to_string(path).expect("the service's Smithy model is readable");
+    let model: Value = serde_json::from_str(&text).expect("the service's Smithy model is JSON");
+
+    for row in rows() {
+        let http = model["shapes"][format!("com.amazonaws.connectcampaignsv2#{}", row.operation)]
+            ["traits"]["smithy.api#http"]
+            .clone();
+        // The suffix a row drives may carry the operation's query string; the route it
+        // is compared against is the path before it.
+        let path_only = row.suffix.split('?').next().unwrap_or(row.suffix);
+        let expected_uri = format!("/v2/campaigns/{{id}}{path_only}");
+        assert_eq!(
+            (http["method"].as_str(), http["uri"].as_str()),
+            (Some(row.method), Some(expected_uri.as_str())),
+            "case {:?}: expected the row to drive the route the model binds, got {http}",
+            row.operation
+        );
+    }
 }
 
 #[tokio::test]

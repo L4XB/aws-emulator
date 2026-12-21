@@ -35,7 +35,7 @@ use crate::ecs_wire::{
     register_instance, ACCOUNT, SIGNED_REGION,
 };
 use crate::task_lifecycle::container;
-use crate::task_sets::{create_external_service, describe_task_sets};
+use crate::task_sets::create_external_service;
 
 /// The cluster every placement below is made in.
 const CLUSTER: &str = "sgnetworkscope";
@@ -521,19 +521,13 @@ async fn every_operation_that_takes_a_network_configuration_names_the_foreign_gr
         ),
         "case {case:?}: a refused update leaves the configuration as it was, got {unchanged}"
     );
-    let described = describe_task_sets(
+    crate::task_sets::assert_holds_no_task_set(
         &router,
         CLUSTER,
         "sgnetworkexternal",
-        None,
-        false,
-        "the task sets the service holds",
+        "a refused create stores no task set",
     )
     .await;
-    assert!(
-        list(&described, "taskSets", case).is_empty(),
-        "case {case:?}: a refused create stores no task set, got {described}"
-    );
     let tasks = ok(&router, "ListTasks", json!({ "cluster": CLUSTER }), case).await;
     assert!(
         list(&tasks, "taskArns", case).is_empty(),

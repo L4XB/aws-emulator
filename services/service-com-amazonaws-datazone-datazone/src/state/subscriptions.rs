@@ -190,9 +190,7 @@ pub fn publishing_project_id<'a>(
     domain: &'a Domain,
     subscription: &Subscription,
 ) -> Option<&'a str> {
-    let listing = domain.listings.get(&subscription.listing.listing_id)?;
-    let revision = listing.revisions.get(&subscription.listing.revision)?;
-    Some(revision.owning_project_id.as_str())
+    super::listing_revision_publisher(domain, &subscription.listing)
 }
 
 /// The `ValidationException` message a project delete is refused with while subscriptions

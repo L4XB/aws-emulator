@@ -266,19 +266,81 @@ struct StatedPerOperation<O, S> {
     /// exactly as a served one is: `readOnly` is the OPERATION's property, not the
     /// outcome's.
     kind: CallKind,
+    /// Whether the Region a request addresses serves this account at all
+    /// ([`RegionAdmission`]), asked before anything of the request is read.
+    admits_region: RegionAdmission,
 }
 
 impl<O, S> StatedPerOperation<O, S> {
     /// Wrap one operation, already constructed from the shared engine and already served
     /// behind the audit recorder.
-    fn new(operation: O, recorder: Arc<S>, kind: CallKind) -> Self {
+    fn new(operation: O, recorder: Arc<S>, kind: CallKind, admits_region: RegionAdmission) -> Self {
         Self {
             operation,
             recorder,
             kind,
+            admits_region,
         }
     }
 }
+
+/// Whether the Region a request addresses is one this account has turned on, as of the
+/// instant asked about ([`crate::state::region_is_enabled_for_account`]).
+///
+/// A function rather than the engine itself, so the per-operation wrapper above stays free of
+/// the engine type: every row of the table is built from the ONE shared engine
+/// ([`region_admission`]), and the reading is that module's single one.
+pub(crate) type RegionAdmission =
+    Arc<dyn Fn(&str, std::time::SystemTime) -> bool + Send + Sync + 'static>;
+
+/// [`RegionAdmission`] over the shared engine, built once per service and shared by every
+/// operation of it.
+pub(crate) fn region_admission<Eng: Send + Sync + 'static>(engine: &Arc<Eng>) -> RegionAdmission {
+    let engine = Arc::clone(engine);
+    Arc::new(move |region: &str, at: std::time::SystemTime| {
+        crate::state::region_is_enabled_for_account(&*engine, region, at)
+    })
+}
+
+/// The answer this endpoint gives a request addressed to a Region the account has not turned
+/// on: the credential-scope refusal of [`crate::state::region_opt_in`], in this service's own
+/// `awsJson` error envelope.
+///
+/// The class is not one any operation of this service MODELS — the opt-in is a rule about the
+/// account's credential at a regional front door rather than a modelled Systems Manager
+/// failure — so it is stated as the wire refusal it is, carrying the code, the status and the
+/// sentence that rule owns, and naming no member of the request and nothing of this account's
+/// state: it is about the ENDPOINT the request reached.
+fn region_not_enabled_response() -> RtResponse {
+    let body = ::serde_json::json!({
+        "__type": crate::state::REGION_NOT_ENABLED_CODE,
+        "message": crate::state::REGION_NOT_ENABLED_MESSAGE,
+    })
+    .to_string();
+    let mut response = RtResponse::new(
+        snapshot_status(REGION_NOT_ENABLED_STATUS),
+        SdkBody::from(body),
+    );
+    response
+        .headers_mut()
+        .insert("content-type", JSON_PROTOCOL_CONTENT_TYPE);
+    response.headers_mut().insert(
+        "x-amzn-errortype",
+        crate::state::REGION_NOT_ENABLED_CODE.to_string(),
+    );
+    response
+}
+
+/// The status a request addressed to a Region the account cannot use is refused with.
+///
+/// RECORDED BEHAVIOUR: the credential a client presents at the front door of a Region it has
+/// not enabled resolves to nothing there, which AWS answers as a FORBIDDEN request rather
+/// than as a bad one — the status every refusal of that class carries.
+const REGION_NOT_ENABLED_STATUS: u16 = 403;
+
+/// The media type this service's `awsJson1_1` front door answers with, which an error
+/// document it renders itself carries exactly as a modelled one does.
+const JSON_PROTOCOL_CONTENT_TYPE: &str = "application/x-amz-json-1.1";
 
 /// How this service states every constraint `req` breaks, for the operation `O`: the
 /// violations the framework's own walk found, and the refusal [`refusal`] words them as.
@@ -360,6 +422,39 @@ where
     ) -> BoxFuture<'r, RtResponse> {
         Box::pin(async move {
             let started = std::time::Instant::now();
+            // The Region the ENDPOINT was reached at, decided ahead of everything the request
+            // says: a Region this account has not turned on serves it nothing, so the request
+            // performs nothing and reads nothing ([`crate::state::region_opt_in`]). Held to
+            // the rule is a CLIENT's request — the call one emulated service makes INTO this
+            // one in-process presents the emulator's own root credential rather than an
+            // account's credential at a regional front door, and nothing a client sends can
+            // claim to be one.
+            if !crate::state::is_in_process_call(ctx)
+                && !(self.admits_region)(
+                    &crate::state::request_region(ctx.parts()),
+                    std::time::SystemTime::now(),
+                )
+            {
+                let response = region_not_enabled_response();
+                record_refusal(
+                    ctx,
+                    O::NAME,
+                    crate::state::REGION_NOT_ENABLED_CODE,
+                    &response,
+                    started.elapsed(),
+                );
+                // The call this account's API answered, recorded with the fault it was
+                // answered with, exactly as every other refusal this wrapper words itself is.
+                ::service_common::audited_operation::hold_refused_before_dispatch(
+                    &*self.recorder,
+                    ctx,
+                    O::NAME,
+                    self.kind,
+                    crate::state::REGION_NOT_ENABLED_CODE,
+                    crate::state::REGION_NOT_ENABLED_MESSAGE,
+                );
+                return reporting_the_request(response);
+            }
             // The definition is read, used and dropped inside each statement:
             // `&dyn ErasedServiceDefinition` is not `Sync`, so holding it across the await
             // below would make this future non-`Send`.

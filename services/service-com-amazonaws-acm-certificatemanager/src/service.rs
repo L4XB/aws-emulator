@@ -96,6 +96,7 @@ mod acme_refusals;
 mod clause_values;
 mod declared_patterns;
 mod enum_value_sets;
+mod inventory_refusals;
 mod stated_refusals;
 
 use smithy_server_runtime::{
@@ -128,8 +129,9 @@ const VALIDATION_EXCEPTION: &str = "ValidationException";
 /// document, a value past its echo ceiling). A position with no text rendering at all
 /// states no value ([`VALUELESS_SUBJECT`], [`clause_values`]), and a member the request
 /// never sent reads as absent ([`ABSENT_SUBJECT`]), there being no position in the request
-/// to report on. The ACME operations are served by the OTHER layer, whose clause quotes that
-/// text ([`StatedBy`], [`quoted_subject`]).
+/// to report on. The ACME operations are served by the layer whose clause quotes that text,
+/// and the Certificate inventory operations by the one that states a position in a shorter
+/// phrase of its own ([`StatedBy`], [`quoted_subject`], [`INVENTORY_SUBJECT`]).
 const SUBJECT: &str = "Value of the input at";
 
 /// How the subject reads when the member was ABSENT, which is the cross-service
@@ -154,33 +156,74 @@ const ABSENT_SUBJECT: &str = "Value null at";
 /// the one that was made.
 const VALUELESS_SUBJECT: &str = "Value at";
 
-/// WHICH of this service's two validation layers is wording a clause, which is what decides
+/// How the layer serving ACM's organization-scoped Certificate INVENTORY operations names
+/// the subject of a constraint clause about a position the request carried a value at:
+/// `Value`, then the POSITION, and nothing else — the same phrase both other layers state a
+/// position with no submitted text at ([`VALUELESS_SUBJECT`]), which is why the two read
+/// alike.
+///
+/// FIXED text, for the reason [`SUBJECT`] is: the member path is the only part of such a
+/// clause that comes from the request. That the inventory surface words it this way and the
+/// certificate surface words the same violation `Value of the input at` is a fact of the
+/// OPERATION ([`StatedBy`], [`inventory_refusals`], which files that membership).
+const INVENTORY_SUBJECT: &str = "Value at";
+
+/// WHICH of this service's validation layers is wording a clause, which is what decides
 /// whether that clause states the value the request carried at the position it names.
 ///
-/// ACM's surface is served by two of them, and their refusals are not worded alike. The
+/// ACM's surface is served by three of them, and their refusals are not worded alike. The
 /// CERTIFICATE and tag operations state the position alone ([`SUBJECT`]) — their recorded
 /// refusals carry no part of the value, whichever member it arrived at (a certificate or
 /// resource ARN, an idempotency token, a tag key or value, a value outside an enum's set, a
 /// collection past its bound). The ACME operations — the managed-ACME-server surface added
 /// beside them, which this crate serves through the same codegen — are validated by the
 /// standard server-side layer in front of them, whose clause QUOTES the rejected value in
-/// single quotes ([`quoted_subject`]). So which layer refused, and not which member carried
-/// the value or what type it has, is what the two forms discriminate; the positions with no
-/// submitted text to state ([`VALUELESS_SUBJECT`]) and the members the request never sent
-/// ([`ABSENT_SUBJECT`]) read the same under both, there being no value to quote.
+/// single quotes ([`quoted_subject`]). The organization-scoped Certificate INVENTORY
+/// operations state the position alone too, in that surface's own shorter phrase
+/// ([`INVENTORY_SUBJECT`]). So which layer refused, and not which member carried the value or
+/// what type it has, is what the forms discriminate; the positions with no submitted text to
+/// state ([`VALUELESS_SUBJECT`]) and the members the request never sent ([`ABSENT_SUBJECT`])
+/// read the same under all three, there being no value to quote.
 ///
 /// A refusal reaches the wording seam with the violations alone and NOT the operation they
-/// came from, so the layer is chosen where the operation IS known: an ACME operation is
-/// served wrapped ([`stated_refusals`], over the membership [`acme_refusals`] files), which
-/// words its own refusals before the centralized
+/// came from, so the layer is chosen where the operation IS known: an ACME or inventory
+/// operation is served wrapped ([`stated_refusals`], over the membership [`acme_refusals`]
+/// and [`inventory_refusals`] file), which words its own refusals before the centralized
 /// walk is reached, and everything else keeps [`Service::override_refusal`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum StatedBy {
     /// The certificate and tag operations' layer: the position alone ([`SUBJECT`]).
-    CertificateSurface,
+    Certificates,
     /// The ACME operations' layer: the position and the value that arrived there
     /// ([`quoted_subject`]).
-    AcmeSurface,
+    Acme,
+    /// The Certificate inventory operations' layer: the position alone, in that surface's
+    /// own phrase ([`INVENTORY_SUBJECT`]).
+    Inventory,
+}
+
+impl StatedBy {
+    /// The subject of a clause of this layer about a position the request carried a value
+    /// at, where `stored` is the text the validating walk recorded for that position: the
+    /// value in single quotes for the quoting layer, the position alone for the two layers
+    /// that state no part of it.
+    fn position_subject(self, path: &str, stored: &str) -> String {
+        match self {
+            Self::Certificates => withheld_subject(path),
+            Self::Acme => quoted_subject(path, stored),
+            Self::Inventory => inventory_subject(path),
+        }
+    }
+
+    /// The subject of a clause of this layer about a COLLECTION the request carried values
+    /// at: the position alone under every layer, there being no one submitted text of the
+    /// collection's own to quote — stated in each layer's own phrase for a position.
+    fn collection_subject(self, path: &str) -> String {
+        match self {
+            Self::Inventory => inventory_subject(path),
+            Self::Certificates | Self::Acme => withheld_subject(path),
+        }
+    }
 }
 
 /// The requirement one violation states, as ACM phrases it.
@@ -262,7 +305,7 @@ fn enum_value_set<S: AsRef<str>>(allowed: &[S]) -> String {
 ///
 /// The withheld subject because the one handler that words this refusal is a CERTIFICATE
 /// operation's (`SearchCertificates`' filter statement), whose layer states the position
-/// alone ([`StatedBy::CertificateSurface`]); an ACME operation's refusals are worded by the
+/// alone ([`StatedBy::Certificates`]); an ACME operation's refusals are worded by the
 /// other layer ([`stated_refusals`]) and never reach here.
 ///
 /// `path` is the member path of the position that failed, in the wire spelling a clause
@@ -273,6 +316,26 @@ pub(crate) fn enum_value_refusal(path: &str, allowed: &[&str]) -> String {
         "{} failed to satisfy constraint: {}",
         withheld_subject(path),
         enum_value_set(allowed)
+    ))
+}
+
+/// The whole `ValidationException` message for a collection outside a `@length` bound the
+/// model declares, found by a HANDLER at a member the framework's validating walk does not
+/// reach — a list sitting directly on a union member, which that walk does not descend into.
+///
+/// Built from the same subject, the same requirement and the same envelope as a refusal the
+/// framework raised, exactly as [`enum_value_refusal`] states its sibling class, and under
+/// the certificate surface's wording for the same reason: the one handler that words it is a
+/// CERTIFICATE operation's (`SearchCertificates`' filter statement).
+///
+/// `bound` is the violation class naming which end of the declared bound the collection fell
+/// outside, so the requirement comes from the one place this service words requirements
+/// ([`requirement`], which words both ends of a `@length`).
+pub(crate) fn length_bound_refusal(path: &str, bound: &ViolationKind) -> String {
+    one_error_envelope(&format!(
+        "{} failed to satisfy constraint: {}",
+        withheld_subject(path),
+        requirement(bound).unwrap_or_default()
     ))
 }
 
@@ -338,10 +401,7 @@ fn clause_subject(path: &str, violation: &Violation, stated_by: StatedBy) -> Str
     };
     match clause_values::stated_value(path, stored) {
         clause_values::StatedValue::Valueless => valueless_subject(path),
-        clause_values::StatedValue::PositionOnly => match stated_by {
-            StatedBy::CertificateSurface => withheld_subject(path),
-            StatedBy::AcmeSurface => quoted_subject(path, stored),
-        },
+        clause_values::StatedValue::PositionOnly => stated_by.position_subject(path, stored),
     }
 }
 
@@ -361,9 +421,15 @@ fn valueless_subject(path: &str) -> String {
     format!("{VALUELESS_SUBJECT} '{path}'")
 }
 
+/// The subject of a clause that states the position alone in the phrase the INVENTORY
+/// layer words one in ([`INVENTORY_SUBJECT`]).
+fn inventory_subject(path: &str) -> String {
+    format!("{INVENTORY_SUBJECT} '{path}'")
+}
+
 /// The subject of a clause that states the position AND the value the request carried there,
 /// in single quotes — the form the layer serving this service's ACME operations words a clause
-/// in ([`StatedBy::AcmeSurface`]).
+/// in ([`StatedBy::Acme`]).
 ///
 /// `value` is the text the validating walk recorded for that position, which for a member with
 /// a submitted text of its own is the bytes the caller sent: the whole of them, since a value
@@ -387,7 +453,7 @@ fn constraint_clause(violation: &Violation, stated_by: StatedBy) -> Option<Strin
     // (a list nested inside a structure, an element with no constraints of its own)
     // keeps the single violated requirement, which is never wrong.
     //
-    // Such a clause states the position alone, under EITHER layer: the position it names is
+    // Such a clause states the position alone, under EVERY layer: the position it names is
     // the COLLECTION, which the request carried many values at rather than the one this
     // violation was recorded for, so there is no submitted text of that position's own to
     // quote.
@@ -397,7 +463,7 @@ fn constraint_clause(violation: &Violation, stated_by: StatedBy) -> Option<Strin
                 // A sensitive element's value is withheld, not absent: the collection
                 // carried one, so the clause states the position with no token for it.
                 (true, _) => valueless_subject(collection),
-                (false, Some(_)) => withheld_subject(collection),
+                (false, Some(_)) => stated_by.collection_subject(collection),
                 (false, None) => absent_subject(collection),
             },
             format!(
@@ -610,27 +676,35 @@ fn one_error_envelope(clause: &str) -> String {
 }
 
 /// Where a clause about one input POSITION sits among the other clauses about that same
-/// position, for the layer serving the CERTIFICATE and tag operations
-/// ([`StatedBy::CertificateSurface`]): that layer states them by what each requirement is
-/// about, rather than in the order a validating walk happens to check the traits in.
+/// position, for a layer that states them by what each requirement is ABOUT rather than in
+/// the order a validating walk happens to check the traits in.
 ///
 /// A value can break several of one member's requirements at once (a string both outside a
 /// `@length` bound and outside its `@pattern`), and the sequence those clauses are reported
-/// in is part of the message a client matches. Recorded refusals of that surface word it
-/// the same way wherever two clauses name one position: the bound the value went PAST
-/// first, then the FORM it had to have (the expression it must match, the set it must be
-/// drawn from), then the bound it fell SHORT of. Positions themselves keep the order the
-/// request presented them in ([`ordered_violations`]), so this only decides the sequence
-/// within one of them.
+/// in is part of the message a client matches. The two layers that rank them do not rank
+/// them alike, and each recorded surface is consistent about its own order wherever two
+/// clauses name one position:
+///
+/// * the CERTIFICATE and tag operations ([`StatedBy::Certificates`]) state the bound the
+///   value went PAST first, then the FORM it had to have (the expression it must match, the
+///   set it must be drawn from), then the bound it fell SHORT of;
+/// * the Certificate INVENTORY operations ([`StatedBy::Inventory`]) state the FORM first and
+///   the bounds behind it.
+///
+/// Positions themselves keep the order the request presented them in
+/// ([`ordered_violations`]), so this only decides the sequence within one of them.
 ///
 /// A class with no second clause to sit beside (an absent required member is a member's
 /// only violation) takes the first rank, which no message can distinguish.
-fn clause_rank(kind: &ViolationKind) -> u8 {
+fn clause_rank(kind: &ViolationKind, stated_by: StatedBy) -> u8 {
+    // Which rank the FORM of a value takes: ahead of every bound for the inventory surface,
+    // behind the bound a value went past for the certificate one.
+    let form = u8::from(stated_by != StatedBy::Inventory);
     match kind {
         // A bound the value went past.
-        ViolationKind::MaxLength(_) | ViolationKind::MaxValue(_) => 0,
+        ViolationKind::MaxLength(_) | ViolationKind::MaxValue(_) => 1 - form,
         // The form the value had to have.
-        ViolationKind::Pattern(_) | ViolationKind::EnumValue(_) | ViolationKind::UniqueItems => 1,
+        ViolationKind::Pattern(_) | ViolationKind::EnumValue(_) | ViolationKind::UniqueItems => form,
         // A bound the value fell short of.
         ViolationKind::MinLength(_) | ViolationKind::MinValue(_) => 2,
         _ => 0,
@@ -641,12 +715,12 @@ fn clause_rank(kind: &ViolationKind) -> u8 {
 /// clauses.
 ///
 /// The POSITIONS keep the order the validating walk reached them in — which is the order
-/// the request presents its members in — under both layers. What the two differ on is the
-/// sequence of several clauses about ONE position: the certificate and tag operations'
-/// layer states those by what each requirement is about ([`clause_rank`]), while the layer
-/// in front of the ACME operations states them in the order it checked them, which is the
-/// order the walk recorded ([`StatedBy`] — the two layers word their refusals
-/// differently, and this sequence is part of that).
+/// the request presents its members in — under every layer. What the layers differ on is the
+/// sequence of several clauses about ONE position: the certificate and tag operations' layer
+/// and the inventory one each state those by what the requirement is about, in their own
+/// order ([`clause_rank`]), while the layer in front of the ACME operations states them in
+/// the order it checked them, which is the order the walk recorded ([`StatedBy`] — the
+/// layers word their refusals differently, and this sequence is part of that).
 ///
 /// A position is ranked by where it FIRST appears, so every clause about one member stays
 /// together however many requirements that member broke, and a member that broke one
@@ -655,7 +729,7 @@ fn clause_rank(kind: &ViolationKind) -> u8 {
 /// recorded.
 fn ordered_violations(violations: &[Violation], stated_by: StatedBy) -> Vec<&Violation> {
     let mut ordered: Vec<&Violation> = violations.iter().collect();
-    if stated_by == StatedBy::AcmeSurface {
+    if stated_by == StatedBy::Acme {
         return ordered;
     }
     let mut first_at: HashMap<&str, usize> = HashMap::with_capacity(violations.len());
@@ -667,7 +741,7 @@ fn ordered_violations(violations: &[Violation], stated_by: StatedBy) -> Vec<&Vio
             .get(violation.path.as_str())
             .copied()
             .unwrap_or(violations.len());
-        (position, clause_rank(&violation.kind))
+        (position, clause_rank(&violation.kind, stated_by))
     });
     ordered
 }
@@ -781,7 +855,7 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     acme_http: acme_http::AcmeHttpSurface<Eng>,
     /// The modelled ACME operations the generated table already holds, each wrapped so a
     /// request it refuses is worded by the layer that serves THAT surface
-    /// ([`stated_refusals`], [`StatedBy::AcmeSurface`]). Keyed by the routing key the protocol
+    /// ([`stated_refusals`], [`StatedBy::Acme`]). Keyed by the routing key the protocol
     /// resolves — the key the generated table uses — and built from the SAME shared engine, so
     /// a wrapped operation reads the one store. Every other operation is served from the
     /// generated table and keeps [`Service::override_refusal`].
@@ -870,13 +944,15 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // required member, or a value outside a declared bound) to let this
         // service reword it.
         //
-        // It is reached for the CERTIFICATE and tag operations: an ACME operation is served
-        // wrapped ([`stated_refusals`]), which words its own refusals — quoting the value the
-        // request carried — before this walk is reached. So the layer this states is the
-        // certificate surface's ([`StatedBy::CertificateSurface`]): a member-constraint failure
-        // against the INPUT POSITION that failed and the constraint it failed, with nothing of
-        // the value that arrived there ([`SUBJECT`]) — a member the request did not send reads
-        // as absent instead ([`ABSENT_SUBJECT`]) and a position with no text rendering
+        // It is reached for the CERTIFICATE and tag operations and for the inventory ones: an
+        // ACME operation is served wrapped ([`stated_refusals`]), which words its own refusals
+        // — quoting the value the request carried — before this walk is reached. WHICH of the
+        // two layers left words this clause is a fact of the operation being served, which is
+        // why it travels with the request ([`inventory_refusals::serving_layer`]); both state a
+        // member-constraint failure against the INPUT POSITION that failed and the constraint
+        // it failed, with nothing of the value that arrived there ([`SUBJECT`],
+        // [`INVENTORY_SUBJECT`]) — a member the request did not send reads as absent instead
+        // ([`ABSENT_SUBJECT`]) and a position with no text rendering
         // of its own states no value ([`VALUELESS_SUBJECT`],
         // [`clause_values`]). A `@pattern`
         // requirement names the expression without the model's `^` / `$`
@@ -890,7 +966,7 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         match refusal {
             Refusal::Invalid(violations) => Some(Refused {
                 code: VALIDATION_EXCEPTION.to_string(),
-                message: refusal_message(violations, StatedBy::CertificateSurface)?,
+                message: refusal_message(violations, inventory_refusals::serving_layer())?,
             }),
             _ => None,
         }

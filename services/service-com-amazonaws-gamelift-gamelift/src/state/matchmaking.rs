@@ -240,6 +240,10 @@ impl ComAmazonawsGameliftGameliftState {
             rejected: false,
             acceptance_deadline: None,
             placing_at: None,
+            // In no match yet, and no status of it reported: the status the request was
+            // accepted in is the one the response to the request itself carries.
+            match_id: None,
+            reported_event: None,
         };
         self.matchmaking_tickets.insert(request.ticket_id, record);
     }
@@ -491,6 +495,9 @@ impl ComAmazonawsGameliftGameliftState {
                 player.team = teams.get(*team).map(|team| team.name.clone());
             }
             ticket.proposed_match_id = Some(match_id.clone());
+            // The match the events of this proposal — and of the completion it leads to —
+            // name, which outlives the proposal itself.
+            ticket.match_id = Some(match_id.clone());
             ticket.proposable_at = None;
             ticket.accepted_players.clear();
             ticket.rejected = false;
@@ -657,6 +664,8 @@ impl ComAmazonawsGameliftGameliftState {
             // returned to SEARCHING to find a new match", with the "code to explain the
             // current status" and the message saying what became of the match it was in.
             ticket.status = MATCHMAKING_TICKET_STATUS_SEARCHING.to_string();
+            // In no match again, so the next one it is built into is a match of its own.
+            ticket.match_id = None;
             ticket.proposable_at = Some(now + MATCH_WORKFLOW_DELAY);
             ticket.status_reason = Some(MATCH_DROPPED_STATUS_REASON.to_string());
             ticket.status_message = Some(dropped_message.to_string());

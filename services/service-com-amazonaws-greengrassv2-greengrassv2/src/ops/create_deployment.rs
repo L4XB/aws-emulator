@@ -2,7 +2,9 @@
 
 //! @op CreateDeployment
 //! Records a deployment for an IoT thing or thing group, assigning it a deployment
-//! id, an IoT job, a revision number and the latest-for-target flag. The target is
+//! id, a revision number and the latest-for-target flag, and delivers it the way its
+//! target's kind is delivered to: a thing group's deployment through an IoT job, a single
+//! core device's through that device's managed named shadow. The target is
 //! resolved against the plane that owns it first: a thing or thing group the IoT
 //! control plane answers that it holds nothing under is refused, and nothing is
 //! recorded for it.
@@ -196,9 +198,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         };
-        // The deployment is applied by an AWS IoT job, and this response reports that
-        // job's id and ARN — so the job is created in the store the IoT jobs plane
-        // reads, which is where a client then describes, cancels or waits on it.
+        // A deployment to a thing GROUP is rolled out by an AWS IoT job, and the response
+        // reports that job's id and ARN — so the job is created in the store the IoT jobs
+        // plane reads, which is where a client then describes, cancels or waits on it.
         let Some(iot_jobs) = st::iot_job_store(&*self.engine) else {
             return Err(CreateDeploymentErrorModeled::InternalServerException(
                 InternalServerException {
@@ -219,10 +221,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         st::authorization::authorize(&*self.engine, ctx, Self::NAME, &input.target_arn)
             .map_err(CreateDeploymentErrorModeled::AccessDeniedException)?;
 
+        // A `:` in the target's NAME is a target Greengrass does not deploy to, however
+        // readily the IoT control plane holds a record under that name: the refusal is
+        // this service's own, taken on the request alone, so no deployment and no shadow
+        // is left behind for a name no deployment could be delivered to.
+        if st::iot_target::name_carries_colon(&input.target_arn) {
+            return Err(CreateDeploymentErrorModeled::ValidationException(
+                st::unsupported_target_name(&input.target_arn),
+            )
+            .into());
+        }
+
         // A deployment is applied TO a target, so the target has to exist: the record
         // belongs to the IoT control plane, which is asked about it before anything is
-        // written here — the deployment and the IoT job that applies it are both minted
-        // below, and a target that plane holds nothing for would leave both addressing a
+        // written here — the deployment and whatever delivers it are both minted below, and
+        // a target that plane holds nothing for would leave both addressing a
         // device that does not exist. A subdeployment's `parentTargetArn` names a target
         // the same way, so it is held to the same rule. Only an ANSWER that the target is
         // absent refuses the request; see `st::iot_target`.
@@ -243,20 +256,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         store.expire_tokens(now);
 
         // A replayed client token returns the deployment the first request created
-        // instead of starting a second one.
+        // instead of starting a second one — and delivers nothing a second time.
         if let Some(id) = store.recall_token(Self::NAME, input.client_token.as_deref(), now) {
             if let Some(existing) = store.deployments.get(&id) {
                 return Ok(CreateDeploymentOutput {
                     deployment_id: Some(existing.deployment_id.clone()),
-                    iot_job_id: Some(existing.iot_job_id.clone()),
-                    iot_job_arn: Some(existing.iot_job_arn.clone()),
+                    iot_job_id: existing.iot_job_id.clone(),
+                    iot_job_arn: existing.iot_job_arn.clone(),
                 });
             }
         }
 
         let deployment_id = st::new_identifier();
-        let iot_job_id = st::new_identifier();
-        let iot_job_arn = st::iot_job_arn(&region, &iot_job_id);
+        // WHICH KIND of target the deployment is for decides how it is DELIVERED, and
+        // therefore whether it has an IoT job at all: a thing group's deployment is rolled
+        // out to the group's devices by one, so the response reports that job's identity;
+        // a single core device's deployment is published to that device's managed named
+        // shadow and has no job, so neither `iotJobId` nor `iotJobArn` is reported
+        // (`st::deployment_delivery`).
+        let target = st::iot_target::IotTarget::from_arn(&input.target_arn);
+        let deployed_to_one_device = matches!(target, Some(st::iot_target::IotTarget::Thing(_)));
+        let iot_job_id = (!deployed_to_one_device).then(st::new_identifier);
+        let iot_job_arn = iot_job_id
+            .as_deref()
+            .map(|job_id| st::iot_job_arn(&region, job_id));
         // Each deployment to a target is the next revision of that target's
         // deployment, so the revision number is derived from what is stored.
         let revision_id = store.next_target_revision(&input.target_arn).to_string();
@@ -286,53 +309,85 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             creation_timestamp: now,
             tags: st::tags_in(input.tags.as_ref()),
         };
-        // The IoT job that applies this deployment, in the plane that owns jobs: the id
+        // The in-progress timeout the request's job configuration set, which is the timer
+        // each targeted device's execution runs under.
+        let in_progress_timeout_minutes = input
+            .iot_job_configuration
+            .as_ref()
+            .and_then(|configuration| configuration.timeout_config.as_ref())
+            .and_then(|timeout| timeout.in_progress_timeout_in_minutes);
+        // The IoT job that rolls this deployment out, in the plane that owns jobs: the id
         // and ARN this call reports address THIS record, so `iot:DescribeJob` answers
         // for them. The job targets what the deployment targets, and is CONTINUOUS
         // because the deployment is — "when you add a new core device to a group of core
         // devices that has a deployment, IoT Greengrass deploys that group's deployment
-        // to the new device" — and it carries the in-progress timeout the request's job
-        // configuration set, which is the timer each device's execution runs under.
+        // to the new device".
         //
         // It is registered BEFORE the deployment is recorded, so a job that cannot be
         // created (an id already taken, a jobs store at its ceiling) leaves no
         // deployment behind and nothing reports a job identity that addresses nothing.
-        let iot_job = ::service_common::iot_jobs::IotJob {
-            targets: vec![input.target_arn.clone()],
-            target_selection: Some(
-                ::service_common::iot_jobs::TARGET_SELECTION_CONTINUOUS.to_string(),
-            ),
-            in_progress_timeout_minutes: input
-                .iot_job_configuration
-                .as_ref()
-                .and_then(|configuration| configuration.timeout_config.as_ref())
-                .and_then(|timeout| timeout.in_progress_timeout_in_minutes),
-            ..::service_common::iot_jobs::IotJob::in_progress(
-                iot_job_id.clone(),
-                iot_job_arn.clone(),
-                st::epoch_seconds(now),
-            )
-        };
-        // LOCK ORDER: this service's store first, the shared jobs store second, as
-        // `st::iot_job_store` documents.
-        if let Err(refusal) = iot_jobs.lock().register(iot_job) {
-            return Err(CreateDeploymentErrorModeled::InternalServerException(
-                InternalServerException {
-                    message: format!(
-                        "the IoT job that applies this deployment could not be created: \
-                         {refusal}"
-                    ),
-                    retry_after_seconds: 1,
-                },
-            )
-            .into());
+        if let (Some(iot_job_id), Some(iot_job_arn)) = (iot_job_id.as_ref(), iot_job_arn.as_ref()) {
+            let iot_job = ::service_common::iot_jobs::IotJob {
+                targets: vec![input.target_arn.clone()],
+                target_selection: Some(
+                    ::service_common::iot_jobs::TARGET_SELECTION_CONTINUOUS.to_string(),
+                ),
+                in_progress_timeout_minutes,
+                ..::service_common::iot_jobs::IotJob::in_progress(
+                    iot_job_id.clone(),
+                    iot_job_arn.clone(),
+                    st::epoch_seconds(now),
+                )
+            };
+            // LOCK ORDER: this service's store first, the shared jobs store second, as
+            // `st::iot_job_store` documents.
+            if let Err(refusal) = iot_jobs.lock().register(iot_job) {
+                return Err(CreateDeploymentErrorModeled::InternalServerException(
+                    InternalServerException {
+                        message: format!(
+                            "the IoT job that applies this deployment could not be created: \
+                             {refusal}"
+                        ),
+                        retry_after_seconds: 1,
+                    },
+                )
+                .into());
+            }
         }
 
         // Records the deployment as the newest revision for its target, demotes
         // whichever deployment held that position, and trims the target's history.
+        let delivered = entry.clone();
         store.insert_deployment(entry);
         store.remember_token(Self::NAME, input.client_token.as_deref(), &deployment_id, now);
         drop(store);
+
+        // The deployment is DELIVERED to the devices it was created for, with this
+        // service's store released: each half writes into the plane that OWNS the record
+        // it creates, so a device's work and a device's shadow are read back through that
+        // plane's own API ([`st::deployment_delivery`]).
+        match &target {
+            Some(st::iot_target::IotTarget::Thing(thing_name)) => {
+                st::deployment_delivery::publish_to_core_device(
+                    &*self.engine,
+                    &region,
+                    thing_name,
+                    &delivered,
+                );
+            }
+            Some(st::iot_target::IotTarget::ThingGroup(thing_group_name)) => {
+                if let Some(iot_job_id) = iot_job_id.as_deref() {
+                    st::deployment_delivery::queue_group_member_executions(
+                        &*self.engine,
+                        thing_group_name,
+                        iot_job_id,
+                        in_progress_timeout_minutes,
+                        st::epoch_seconds(now),
+                    );
+                }
+            }
+            None => {}
+        }
 
         // Audit record for a state-changing call: who asked, what changed, and how
         // it ended. The presented access-key id is an identifier, never a secret.
@@ -349,8 +404,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         Ok(CreateDeploymentOutput {
             deployment_id: Some(deployment_id),
-            iot_job_id: Some(iot_job_id),
-            iot_job_arn: Some(iot_job_arn),
+            iot_job_id,
+            iot_job_arn,
         })
     }
 }

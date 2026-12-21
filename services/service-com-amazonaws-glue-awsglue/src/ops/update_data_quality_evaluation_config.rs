@@ -1,15 +1,6 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op UpdateDataQualityEvaluationConfig
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `UpdateDataQualityEvaluationConfig`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`UpdateDataQualityEvaluationConfig::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
 //!
 //! ## Shape of an operation
 //!
@@ -185,6 +176,16 @@ impl From<UpdateDataQualityEvaluationConfigErrorModeled> for UpdateDataQualityEv
     }
 }
 
+/// This operation's `InvalidInputException` carrying `message`: the verdict every request
+/// this update judges malformed earns, built in one place so the refusals cannot drift.
+fn invalid_input(message: String) -> UpdateDataQualityEvaluationConfigError {
+    UpdateDataQualityEvaluationConfigErrorModeled::InvalidInputException(InvalidInputException {
+        message: Some(message),
+        from_federation_source: None,
+    })
+    .into()
+}
+
 /// The `UpdateDataQualityEvaluationConfig` operation.
 ///
 /// Owns the shared engine (the constructor seam) and implements
@@ -221,18 +222,116 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `UpdateDataQualityEvaluationConfig` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(UpdateDataQualityEvaluationConfigErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("UpdateDataQualityEvaluationConfig"))
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            // This operation models a server fault, so an unreachable store is reported as
+            // that rather than as a client error the caller could act on.
+            return Err(
+                UpdateDataQualityEvaluationConfigErrorModeled::InternalServiceException(
+                    InternalServiceException {
+                        message: Some(
+                            "the Glue data quality evaluation configuration store is unavailable"
+                                .into(),
+                        ),
+                    },
+                )
+                .into(),
+            );
+        };
+
+        // "Specify either RulesetName or ManagedRulesetName, not both": a configuration
+        // evaluates its tables with ONE ruleset, so a request naming two is refused before
+        // the stored record is touched.
+        if input.ruleset_name.is_some() && input.managed_ruleset_name.is_some() {
+            return Err(invalid_input(
+                crate::state::messages::EVALUATION_CONFIG_RULESET_EXCLUSIVE.to_string(),
+            ));
+        }
+
+        // The evaluations run AS the configuration's role, so a role this service cannot
+        // assume backs no evaluation: an update that repoints a configuration at such a role
+        // is refused before anything is written, exactly as the create is. Only what the
+        // emulator's own IAM ANSWERED is refused, and the question is awaited before the
+        // store is locked.
+        let region = crate::state::request_region(ctx.parts());
+        if let Some(role) = input.role.as_deref() {
+            // Awaited through a boxed future: the IAM question's own state machine is large,
+            // and holding it inside this handler's would put another copy of it in every
+            // binary that links this crate.
+            if Box::pin(crate::state::glue_role_is_unassumable(ctx, &region, role)).await {
+                return Err(invalid_input(
+                    crate::state::messages::ROLE_NOT_ASSUMABLE.to_string(),
+                ));
+            }
+        }
+
+        let now = ::std::time::SystemTime::now();
+        let mut store = state.lock();
+        // A ruleset the update repoints the configuration at has to be one this account
+        // holds, for the same reason the create's does: a configuration pointing at a ruleset
+        // that is not there evaluates nothing.
+        if let Some(ruleset) = input.ruleset_name.as_ref() {
+            if !store.data_quality_rulesets.contains_key(ruleset) {
+                return Err(
+                    UpdateDataQualityEvaluationConfigErrorModeled::EntityNotFoundException(
+                        EntityNotFoundException {
+                            message: Some(
+                                crate::state::messages::data_quality_ruleset_not_found(ruleset),
+                            ),
+                            from_federation_source: None,
+                        },
+                    )
+                    .into(),
+                );
+            }
+        }
+        // `Name` addresses the configuration to update; a name this account holds none under
+        // is the miss every operation that addresses one by name reports.
+        let Some(entry) = store.data_quality_evaluation_configs.get_mut(&input.name) else {
+            return Err(
+                UpdateDataQualityEvaluationConfigErrorModeled::EntityNotFoundException(
+                    EntityNotFoundException {
+                        message: Some(
+                            crate::state::messages::data_quality_evaluation_config_not_found(
+                                &input.name,
+                            ),
+                        ),
+                        from_federation_source: None,
+                    },
+                )
+                .into(),
+            );
+        };
+
+        // The patch is applied to the stored record, so what the answer reports below is the
+        // configuration as it now stands rather than the request echoed back.
+        entry.apply_update(&input, now);
+        let answer = UpdateDataQualityEvaluationConfigOutput {
+            name: Some(entry.name.clone()),
+            evaluation_run_mode: Some(crate::state::EVALUATION_CONFIG_RUN_MODE.to_string()),
+            created_on: Some(crate::state::to_date_time(entry.created_on)),
+            last_modified_on: Some(crate::state::to_date_time(entry.last_modified_on)),
+            level: Some(entry.level.clone()),
+            data_source: Some(entry.data_source.clone()),
+            ruleset_name: entry.ruleset_name.clone(),
+            managed_ruleset_name: entry.managed_ruleset_name.clone(),
+            triggers: Some(entry.triggers.clone()),
+            schedule_expression: entry.schedule_expression.clone(),
+            start_at: entry.start_at,
+            end_at: entry.end_at,
+            pause_runs: Some(entry.pause_runs),
+            role: Some(entry.role.clone()),
+            number_of_workers: Some(entry.number_of_workers),
+            timeout: Some(entry.timeout),
+            additional_run_options: entry.additional_run_options.clone(),
+            additional_data_sources: (!entry.additional_data_sources.is_empty())
+                .then(|| entry.additional_data_sources.clone()),
+        };
+        ::tracing::info!(
+            operation = "UpdateDataQualityEvaluationConfig",
+            configuration = %input.name,
+            "updated a Glue data quality evaluation configuration"
+        );
+
+        Ok(answer)
     }
 }

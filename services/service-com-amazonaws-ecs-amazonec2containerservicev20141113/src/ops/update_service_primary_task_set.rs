@@ -237,6 +237,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
+        // A service whose own scheduler places its tasks (`ECS`) holds no task set at all, so
+        // there is none for this call to make primary: the one sentence the task-set surface
+        // publishes for that condition
+        // ([`crate::state::TASK_SET_MANAGEMENT_UNSUPPORTED_MESSAGE`]).
+        if service.places_tasks() {
+            return Err(
+                UpdateServicePrimaryTaskSetErrorModeled::InvalidParameterException(
+                    InvalidParameterException {
+                        message: Some(
+                            crate::state::TASK_SET_MANAGEMENT_UNSUPPORTED_MESSAGE.to_string(),
+                        ),
+                    },
+                )
+                .into(),
+            );
+        }
+
         // "The short name or full Amazon Resource Name (ARN) of the task set to set as
         // the primary task set in the deployment" — either form, and only a task set THIS
         // service holds. A service whose own scheduler places its tasks holds none, so

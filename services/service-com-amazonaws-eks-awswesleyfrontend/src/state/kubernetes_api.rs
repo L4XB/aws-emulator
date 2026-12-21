@@ -2620,7 +2620,7 @@ fn settled(
     // The autoscalers DECIDE before the workloads are converged, because what each
     // of them decides is a workload's replica count and the convergence is what
     // creates the pods that count needs ([`super::kubernetes_autoscaling`]).
-    objects.reconcile_autoscalers(now, &capacity);
+    objects.reconcile_autoscalers(now);
     objects.reconcile_workloads(now, &capacity);
     // What the cluster's binding controllers owe its CLAIMS on persistent storage:
     // the claim a free volume satisfies is bound to it, and a claim whose class

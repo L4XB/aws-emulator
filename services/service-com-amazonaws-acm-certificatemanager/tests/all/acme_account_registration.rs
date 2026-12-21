@@ -32,7 +32,8 @@
 //! `urn:ietf:params:acme:error:externalAccountRequired`; one whose credential this
 //! endpoint does not account for — a forged MAC, another binding's key, a key id it never
 //! issued, a binding whose authority has been withdrawn — is a credential the server
-//! REJECTED and is refused `403` `urn:ietf:params:acme:error:unauthorized`, while one
+//! REJECTED and is refused `403` `urn:ietf:params:acme:error:unauthorized`, carrying that
+//! error's registered description as its detail whichever of those it was, while one
 //! whose FORM is wrong (bound to another key, signed for another url) is a defect in the
 //! request and is refused `400` `urn:ietf:params:acme:error:malformed`.
 //!
@@ -631,6 +632,213 @@ async fn list_accounts(
 /// The problem type a refusal on the ACME wire carries.
 fn problem_type(document: &Value) -> String {
     document["type"].as_str().unwrap_or_default().to_string()
+}
+
+/// The problem DETAIL a refusal on the ACME wire carries.
+fn problem_detail(document: &Value) -> String {
+    document["detail"].as_str().unwrap_or_default().to_string()
+}
+
+/// The detail every refusal of an external account binding that does not AUTHENTICATE
+/// carries: the description RFC 8555 §6.7 registers for its `unauthorized` error type.
+///
+/// Fixed text, and the SAME text whichever way the credential failed — an unknown key id, a
+/// MAC that does not check out, a binding revoked or past its expiry — so the document says
+/// that the client lacks authorization and never which of those the server found.
+const LACKS_AUTHORIZATION: &str = "The client lacks sufficient authorization";
+
+/// The media type an ACME problem document travels as (RFC 8555 §6.7).
+const PROBLEM_CONTENT_TYPE: &str = "application/problem+json";
+
+/// How a row of [`a_binding_that_does_not_authenticate_states_one_detail`] breaks the
+/// credential it presents.
+enum BindingDefect {
+    /// A key id no binding of this endpoint carries.
+    UnknownKeyId,
+    /// This binding's key id under a MAC key the endpoint minted for another binding.
+    ForgedMac,
+    /// A binding `RevokeAcmeExternalAccountBinding` has withdrawn.
+    Revoked,
+    /// A binding whose `ExpiresAt` the clock has passed.
+    Expired,
+}
+
+/// RULE 4, the WORDING half: a registration whose external account binding does not
+/// authenticate is answered `403` with the `unauthorized` problem type and that error's
+/// registered description as the detail — one sentence for every way the credential fails,
+/// so the document discloses nothing about which of them the server found (and in
+/// particular not whether the key id exists). A binding whose FORM is wrong is a different
+/// refusal and states its own detail.
+///
+/// The rows span each way a presented credential carries no authority: a key id the
+/// endpoint never issued, a MAC signed with another binding's key, a binding revoked
+/// through the control plane, and one the clock has carried past its expiry — the last
+/// reached by moving the instant the binding stores, never by waiting for it.
+#[tokio::test]
+async fn a_binding_that_does_not_authenticate_states_one_detail() {
+    let (router, engine) = router_with_engine();
+    let enrollment = enrol(&router, &engine, "the binding endpoint", &endpoint_body()).await;
+    let url = enrollment.new_account();
+
+    // One more binding per row that needs credentials of its own, so no row's refusal can
+    // be explained by another row's.
+    let mut spare: Vec<(String, String, String)> = Vec::new();
+    for index in 0..3 {
+        let created = create_binding(
+            &router,
+            "a spare binding",
+            &json!({
+                "AcmeEndpointArn": enrollment.endpoint_arn,
+                "RoleArn": format!("arn:aws:iam::{ACCOUNT}:role/SpareAcmeIssuer{index}"),
+            }),
+        )
+        .await;
+        let arn = created["AcmeExternalAccountBindingArn"]
+            .as_str()
+            .expect("the spare binding carried no ARN")
+            .to_string();
+        let (key_id, mac_key) = crate::acme_external_account_binding_lifecycle::stored_credentials(
+            &engine, &arn,
+        );
+        spare.push((arn, key_id, mac_key));
+    }
+
+    let rows = [
+        ("a key id this endpoint never issued", BindingDefect::UnknownKeyId),
+        ("a MAC signed with another binding's key", BindingDefect::ForgedMac),
+        ("a binding the control plane revoked", BindingDefect::Revoked),
+        ("a binding past its expiry", BindingDefect::Expired),
+    ];
+
+    for (case, defect) in rows {
+        let key = AccountKey::ecdsa("ES256");
+        let binding = match defect {
+            BindingDefect::UnknownKeyId => external_account_binding(
+                "notakeyidthisendpointissued",
+                &enrollment.mac_key,
+                &url,
+                &key.jwk(),
+            ),
+            BindingDefect::ForgedMac => {
+                let (_, _, other_mac) = &spare[0];
+                external_account_binding(&enrollment.key_id, other_mac, &url, &key.jwk())
+            }
+            BindingDefect::Revoked => {
+                let (arn, key_id, mac_key) = &spare[1];
+                revoke_binding_for(&router, case, arn).await;
+                external_account_binding(key_id, mac_key, &url, &key.jwk())
+            }
+            BindingDefect::Expired => {
+                let (arn, key_id, mac_key) = &spare[2];
+                expire_binding(&engine, arn);
+                external_account_binding(key_id, mac_key, &url, &key.jwk())
+            }
+        };
+
+        let nonce = fresh_nonce(&router, case, &enrollment).await;
+        let payload = registration(
+            &enrollment,
+            &key,
+            &["mailto:unauthorized@example.com"],
+            Some(binding),
+        );
+        let body = jws(&key, &Identification::Jwk, &nonce, &url, Some(&payload));
+        let response = post(&router, case, &url, &body).await;
+        let status = response.status().as_u16();
+        let content_type = header(&response, "content-type");
+        let location = header(&response, "location");
+        let document = body_json(case, &response);
+        assert_eq!(
+            (
+                status,
+                problem_type(&document).as_str(),
+                problem_detail(&document).as_str(),
+            ),
+            (
+                403,
+                "urn:ietf:params:acme:error:unauthorized",
+                LACKS_AUTHORIZATION,
+            ),
+            "case {case:?}: expected the 403 unauthorized problem with the registered \
+             description, got {status} {document}"
+        );
+        assert_eq!(
+            content_type, PROBLEM_CONTENT_TYPE,
+            "case {case:?}: an ACME problem travels as {PROBLEM_CONTENT_TYPE}, got \
+             {content_type:?}"
+        );
+        assert!(
+            location.is_empty(),
+            "case {case:?}: a refused registration may mint no account URL, got {location:?}"
+        );
+        assert!(
+            list_accounts(&router, case, &enrollment.endpoint_arn, None)
+                .await
+                .is_empty(),
+            "case {case:?}: a refused registration must register nothing"
+        );
+    }
+
+    // The contrast: a binding whose FORM is wrong is not a credential the server rejected,
+    // so it states its own detail rather than this one.
+    let key = AccountKey::ecdsa("ES256");
+    let other_key = AccountKey::ecdsa("ES256");
+    let case = "a binding bound to another account key";
+    let nonce = fresh_nonce(&router, case, &enrollment).await;
+    let payload = registration(
+        &enrollment,
+        &key,
+        &["mailto:malformed@example.com"],
+        Some(external_account_binding(
+            &enrollment.key_id,
+            &enrollment.mac_key,
+            &url,
+            &other_key.jwk(),
+        )),
+    );
+    let body = jws(&key, &Identification::Jwk, &nonce, &url, Some(&payload));
+    let response = post(&router, case, &url, &body).await;
+    let status = response.status().as_u16();
+    let document = body_json(case, &response);
+    assert_eq!(
+        (status, problem_type(&document).as_str()),
+        (400, "urn:ietf:params:acme:error:malformed"),
+        "case {case:?}: a malformed binding is a defect of the request, got {status} {document}"
+    );
+    assert_ne!(
+        problem_detail(&document),
+        LACKS_AUTHORIZATION,
+        "case {case:?}: the authorization detail belongs to the credential refusals alone, \
+         got {document}"
+    );
+}
+
+/// Revoke the external account binding `arn` through the control plane, asserted to
+/// succeed.
+async fn revoke_binding_for(router: &MultiServiceRouter, case: &str, arn: &str) {
+    let (status, response) = call(
+        router,
+        "RevokeAcmeExternalAccountBinding",
+        &json!({ "AcmeExternalAccountBindingArn": arn }),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: the revocation must succeed, got {status} {response}"
+    );
+}
+
+/// Carry the stored binding `arn` past its expiry by moving the instant IT holds back,
+/// rather than waiting for the clock to reach a future one: the rule is about a binding
+/// whose `ExpiresAt` has passed, and nothing here may depend on how fast the host runs.
+fn expire_binding(engine: &::std::sync::Arc<::engine::InMemoryEngine>, arn: &str) {
+    let store = engine.state::<state::ComAmazonawsAcmCertificatemanagerState>();
+    let mut store = store.lock();
+    let binding = store
+        .acme_external_account_bindings
+        .get_mut(arn)
+        .unwrap_or_else(|| panic!("the store holds no external account binding {arn}"));
+    binding.expires_at = Some(::std::time::SystemTime::now() - ::std::time::Duration::from_secs(1));
 }
 
 /// The account keys the registration table spans: every JWK family and signature

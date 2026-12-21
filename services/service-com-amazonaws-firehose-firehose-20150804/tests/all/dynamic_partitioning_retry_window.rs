@@ -83,7 +83,12 @@ async fn a_dynamic_partitioning_configuration_reports_the_window_it_retries_a_pr
                     "ExtendedS3DestinationConfiguration": {
                         "RoleARN": ROLE_ARN,
                         "BucketARN": BUCKET_ARN,
-                        "Prefix": "raw/",
+                        // A destination that partitions dynamically names each object by a
+                        // partition key of the record, so its prefix derives one and its
+                        // error output prefix reports the records it could not place. Both
+                        // are rules of their own; the rows here are about the retry window.
+                        "Prefix": "raw/!{partitionKeyFromQuery:dept}/",
+                        "ErrorOutputPrefix": "errors/!{firehose:error-output-type}/",
                         "DynamicPartitioningConfiguration": partitioning,
                     },
                 }),

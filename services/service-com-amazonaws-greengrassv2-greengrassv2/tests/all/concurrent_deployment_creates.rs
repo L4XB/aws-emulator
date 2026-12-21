@@ -8,7 +8,8 @@
 //! * a `CreateDeployment` is answered by this service's own handler — the request names
 //!   the route the 2020-11-30 model binds for it (`POST /greengrass/v2/deployments`), and
 //!   however many callers address it at once, each answer is either that operation's
-//!   modelled success (201 with a `deploymentId`, an `iotJobId` and an `iotJobArn`) or one
+//!   modelled success (201 with a `deploymentId`, and the `iotJobId`/`iotJobArn` of the
+//!   IoT job a thing-GROUP deployment is rolled out by) or one
 //!   of the error shapes its own model declares for it; no other code may reach the wire,
 //!   and in particular no refusal that stands for "the request could not be placed";
 //! * the lookup and the insert happen as ONE step, so the revisions concurrent callers
@@ -207,15 +208,30 @@ fn thing_group_target(name: &str) -> String {
 /// Judge one racer's answer: it is this operation's modelled success, or one of the error
 /// shapes its own model declares, at that shape's own status. Answers the new deployment's
 /// identity for a success, `None` for a modelled refusal.
-fn judge(case: &str, racer: usize, answer: &Answer) -> Option<(String, String, String)> {
+///
+/// `rolled_out_by_a_job` is whether the target is a thing GROUP, whose deployment is rolled
+/// out by an IoT job the answer reports; a deployment to ONE core device carries no job, so
+/// a served create reports its id alone.
+fn judge(
+    case: &str,
+    racer: usize,
+    answer: &Answer,
+    rolled_out_by_a_job: bool,
+) -> Option<(String, String, String)> {
     if answer.status == CREATED {
         let deployment_id = answer.text("deploymentId");
         let iot_job_id = answer.text("iotJobId");
         let iot_job_arn = answer.text("iotJobArn");
         assert!(
-            !deployment_id.is_empty() && !iot_job_id.is_empty() && !iot_job_arn.is_empty(),
-            "case {case:?} racer {racer}: a served create reports a deploymentId, an \
-             iotJobId and an iotJobArn, got {:?}",
+            !deployment_id.is_empty(),
+            "case {case:?} racer {racer}: a served create reports a deploymentId, got {:?}",
+            answer.body
+        );
+        assert_eq!(
+            !iot_job_id.is_empty() && !iot_job_arn.is_empty(),
+            rolled_out_by_a_job,
+            "case {case:?} racer {racer}: the IoT job identity is reported exactly for a \
+             deployment a job rolls out, got {:?}",
             answer.body
         );
         return Some((deployment_id, iot_job_id, iot_job_arn));
@@ -320,7 +336,7 @@ async fn racing_creates_for_one_target_leave_exactly_one_latest_revision() {
         let mut refused: Vec<(usize, String)> = Vec::new();
         for task in running {
             let (racer, answer) = task.await.expect("the racing create task ran");
-            match judge(case, racer, &answer) {
+            match judge(case, racer, &answer, target.contains(":thinggroup/")) {
                 Some((deployment_id, _, _)) => served.push((racer, deployment_id)),
                 None => refused.push((racer, answer.error_code())),
             }
@@ -500,7 +516,7 @@ async fn concurrent_repeats_of_one_client_token_create_one_deployment() {
     let mut refused: Vec<(usize, String)> = Vec::new();
     for task in running {
         let (racer, answer) = task.await.expect("the racing create task ran");
-        match judge(case, racer, &answer) {
+        match judge(case, racer, &answer, target.contains(":thinggroup/")) {
             Some((deployment_id, _, _)) => {
                 served.insert(deployment_id);
             }

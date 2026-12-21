@@ -90,6 +90,11 @@ const CERT_REP_SIGNING_ALGORITHM: &str = "SHA256WITHRSA";
 /// issuance then holds to the limit its own certificate sets.
 const ENROLLED_CERTIFICATE_VALIDITY: Duration = Duration::from_secs(365 * 24 * 60 * 60);
 
+/// This service's own service principal, which is what it asks the linked private CA for an
+/// enrolled certificate AS: the CA records it on the certificate it signs and states it in the
+/// audit report it produces over the certificates its key has signed.
+const SERVICE_PRINCIPAL: &str = "pca-connector-scep.amazonaws.com";
+
 /// The PEM label of a PKCS#10 certification request (RFC 7468 section 10), which is how
 /// Amazon Web Services Private CA takes one.
 const PEM_LABEL_CERTIFICATION_REQUEST: &str = "CERTIFICATE REQUEST";
@@ -247,6 +252,9 @@ fn enrol<Eng: Send + Sync + 'static>(
         &private_ca_store::ManagedIssuanceRequest {
             certification_request_pem: &certification_request_pem,
             validity: ENROLLED_CERTIFICATE_VALIDITY,
+            // The device enrolled through this connector, so the CA records this service's
+            // own principal as the one that asked for the certificate.
+            requested_by_service_principal: SERVICE_PRINCIPAL,
         },
         now,
     );

@@ -7,23 +7,25 @@
 //! `X-Amz-Target: Invoicing.BatchGetInvoiceProfile` and an awsJson1_0 body, through the same
 //! `MultiServiceRouter` the production router uses).
 //!
-//! The rule under test: an account is answered with an invoice profile while this
+//! The rule under test: the account the request is AUTHENTICATED FOR is answered with an
+//! invoice profile whatever this service holds, and any other account is answered while this
 //! service's state links it into the requester's organization, and only while it does — the
-//! account the request is authenticated for included — the operation is documented for
+//! operation is documented for
 //! "the accounts \[that\] must be linked
 //! accounts under the requester
 //! management account organization"
-//! (`smithy_query(query="doc", shape="BatchGetInvoiceProfile")`), which makes a stored link the
-//! whole of the decision for every id, the one the request is signed for among them — while any
+//! (`smithy_query(query="doc", shape="BatchGetInvoiceProfile")`), which scopes the read to the
+//! requester's own organization, so the requester is inside it and a stored link is the whole
+//! of the decision for every OTHER id — while any
 //! account id the
 //! organization does not contain refuses the request WHOLE with the modelled 403
 //! `AccessDeniedException`, whose two variable parts are the account the caller
 //! authenticates as and the FIRST id in request order that is not readable. Neither answer
 //! writes anything: the same request answers the same way before and after the other one.
 //!
-//! What the rows span: HOW the organization links the caller's own account when the sequence
-//! runs (as an invoice unit's `InvoiceReceiver`, as a rule's linked account beside unrelated
-//! units, as one linked account among several), the id of the account beside the caller's own
+//! What the rows span: HOW the organization is configured when the sequence runs (an invoice
+//! unit whose `InvoiceReceiver` is the caller's own account, units naming unrelated accounts, a
+//! unit linking several accounts), the id of the account beside the caller's own
 //! (several well-formed `AccountIdString` values), how many such ids travel and in which
 //! order, and the size of the batch they travel in, up to the modelled list maximum.
 //!
@@ -169,9 +171,9 @@ async fn create_unit(router: &MultiServiceRouter, name: &str, receiver: &str, li
     .await;
 }
 
-/// What this service's state holds when the sequence runs. Each one LINKS the account the
-/// caller authenticates as — which is what admits the self read, exactly as it admits any
-/// other id — and they differ in how.
+/// What this service's state holds when the sequence runs. The account the caller
+/// authenticates as is readable under every one of them — the identity admits it — and they
+/// differ in what else the organization links beside it.
 #[derive(Debug, Clone, Copy)]
 enum Organization {
     /// One invoice unit whose `InvoiceReceiver` is the caller's own account: "the Amazon Web
@@ -192,7 +194,7 @@ const ORGANIZATIONS: [Organization; 3] = [
 ];
 
 /// Put this service's state into `organization`, returning every account the requester may
-/// read — exactly the accounts state links.
+/// read — the accounts state links, plus the account the request is signed for.
 async fn arrange(router: &MultiServiceRouter, organization: Organization) -> Vec<String> {
     let own = own_account();
     match organization {
@@ -311,8 +313,7 @@ async fn assert_refused(
 }
 
 /// RULE: a client that resolves the account it authenticates as and asks for that account's
-/// invoice profile is answered while this service's state links that account — however the
-/// configuration names it; adding
+/// invoice profile is answered whatever this service's state holds; adding
 /// an account id the
 /// organization does not contain
 /// refuses the WHOLE request with the modelled 403 naming the first id in request order the
@@ -326,17 +327,17 @@ async fn the_caller_reads_its_own_profile_where_state_links_it() {
     for organization in ORGANIZATIONS {
         let router = emulator();
         // Exactly what this arrangement left readable, which is what every row below is
-        // held against: the accounts state links, the caller's own among them.
+        // held against: the accounts state links, the caller's own beside them.
         let readable = arrange(&router, organization).await;
         let linked: Vec<String> = readable.iter().filter(|id| **id != own).cloned().collect();
         assert!(
             readable.contains(&own),
-            "case {organization:?}: this arrangement must link the caller's own account, \
+            "case {organization:?}: the caller's own account must be readable, \
              got {readable:?}"
         );
 
         // The first call of the sequence: the caller's own account, alone — answered because
-        // a configuration of this arrangement links it.
+        // the identity the request is signed for admits it.
         let own_label = format!("{organization:?}, the caller's own account alone");
         let own_alone = assert_reported(
             &router,
@@ -440,30 +441,31 @@ async fn the_caller_reads_its_own_profile_where_state_links_it() {
     }
 }
 
-/// RULE, the state half: an account id is readable exactly when a
+/// RULE, the state half: an account id other than the caller's own is readable exactly when a
 /// stored configuration links it into the organization, so a create is what turns the very same
-/// refused batch into an answer and a delete takes that membership with it again — the
-/// account the caller authenticates as being admitted by a create naming it, like any other id.
+/// refused batch into an answer and a delete takes that membership with it again — while the
+/// account the caller authenticates as is answered throughout, before the first create and
+/// after the delete.
 #[tokio::test]
-async fn a_configuration_is_what_admits_an_id_the_callers_own_included() {
+async fn a_configuration_is_what_admits_an_id_beyond_the_callers_own() {
     let router = emulator();
     let own = own_account();
     let subject = outside_accounts()[0].clone();
     let batch = [own.clone(), subject.clone()];
 
-    // No configuration exists yet: neither id is readable, so the batch is refused naming the
-    // first of them — the caller's own account.
-    assert_refused(
+    // No configuration exists yet: the caller's own account is readable all the same, and the
+    // batch is refused naming the other id.
+    assert_reported(
         &router,
         "the own account before any configuration",
         std::slice::from_ref(&own),
-        &own,
+        std::slice::from_ref(&own),
     )
     .await;
-    assert_refused(&router, "before any configuration", &batch, &own).await;
+    assert_refused(&router, "before any configuration", &batch, &subject).await;
 
-    // A configuration naming the account the caller authenticates as is what admits it, and
-    // the batch is then refused naming the other id.
+    // A configuration naming the account the caller authenticates as changes nothing about
+    // it: it was readable before and is readable after.
     create_unit(
         &router,
         "links-the-own-account",

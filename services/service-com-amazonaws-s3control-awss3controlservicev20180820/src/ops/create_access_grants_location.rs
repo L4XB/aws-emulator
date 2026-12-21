@@ -181,6 +181,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // registered.
         crate::state::access_grants_input::check_tags(input.tags.as_deref().unwrap_or_default())?;
         crate::state::access_grants_input::check_s3_path(Some(input.location_scope.as_str()))?;
+        // The ROLE the registration would be carried out under: a location is
+        // registered WITH an IAM role — "the Amazon Resource Name (ARN) of the
+        // IAM role for the registered location" (`IAMRoleArn`) — so a value that
+        // names no role IAM could hold names no role for S3 Access Grants to
+        // use, and is refused before anything is resolved or recorded
+        // ([`crate::state::input_refusals::check_iam_role`]).
+        crate::state::input_refusals::check_iam_role(input.iam_role_arn.as_str())?;
 
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(crate::state::state_unavailable());

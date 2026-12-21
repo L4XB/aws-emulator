@@ -245,7 +245,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The Region is the one the create is served in, which is also where the session is
         // provisioned and how it is addressed thereafter.
         let region = crate::state::request_region(ctx.parts());
-        if crate::state::glue_role_is_unassumable(ctx, &region, &input.role).await {
+        // Boxed: the IAM question's own state machine is large, and holding it inside this
+        // handler's would put another copy of it in every binary that links this crate.
+        if Box::pin(crate::state::glue_role_is_unassumable(ctx, &region, &input.role)).await {
             return Err(CreateSessionErrorModeled::InvalidInputException(
                 InvalidInputException {
                     message: Some(crate::state::messages::session_role_not_assumable(

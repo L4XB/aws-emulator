@@ -70,6 +70,16 @@ fn extended_s3(hints: Option<Value>, partitioning: Option<bool>) -> Value {
     }
     if let Some(enabled) = partitioning {
         config["DynamicPartitioningConfiguration"] = json!({ "Enabled": enabled });
+        if enabled {
+            // A destination that partitions dynamically names each object it writes by a
+            // partition key of the record, so its prefix derives one — and a prefix carrying
+            // expressions needs an error output prefix that says why a record is there. Both
+            // are rules of their own, asserted by the suite that owns each; the rows here are
+            // about the BUFFER such a destination assembles, so they carry a prefix Firehose
+            // admits.
+            config["Prefix"] = json!("raw/!{partitionKeyFromQuery:dept}/");
+            config["ErrorOutputPrefix"] = json!("errors/!{firehose:error-output-type}/");
+        }
     }
     config
 }

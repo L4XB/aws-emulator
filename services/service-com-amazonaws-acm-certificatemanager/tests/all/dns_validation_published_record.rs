@@ -21,8 +21,8 @@
 //! covers and how deep they sit, a wildcard name as against a plain one, the spelling
 //! the record is published with (trailing dot, letter case), and — on the negative side
 //! — each way a published record can fail to prove the name (absent, only some names,
-//! the wrong value, the wrong name, the wrong type, a private zone, another
-//! certificate's challenge).
+//! the wrong value, the wrong name, the wrong type, a private zone, the challenge of
+//! another name).
 //!
 //! Nothing here sleeps for the emulator's owed span except the one test that pins that
 //! a client which publishes the record and polls reaches `ISSUED` on the wall clock.
@@ -781,23 +781,37 @@ async fn an_unmatched_record_leaves_the_certificate_waiting() {
     }
 }
 
-/// RULE: only the certificate whose own challenge is published is proven — the records
-/// are per certificate and per name, so one certificate's published CNAME says nothing
-/// about another's, nor about a name validated by a method the DNS does not answer.
+/// RULE: the record proves a NAME, so the one CNAME handed out for a name proves every
+/// certificate that validates it — while a certificate covering a different name, and one
+/// ACM validates by a method the DNS does not answer, stay unproven.
 #[tokio::test]
-async fn one_certificate_s_published_record_proves_only_that_certificate() {
-    let case = "two certificates for one domain, one record published";
+async fn the_published_record_proves_every_certificate_for_that_name() {
+    let case = "two certificates for one domain, the shared record published";
     let apex = "shared.dns-proof.net";
     let domain = "www.shared.dns-proof.net";
+    let sibling = "other.shared.dns-proof.net";
     let (router, engine) = router_with_dns();
     let zone = create_delegated_public_zone(&router, apex, case).await;
 
     let (proven, records) = request_dns_validated(case, &router, domain, &[]).await;
-    let (other, other_records) = request_dns_validated(case, &router, domain, &[]).await;
+    let (twin, twin_records) = request_dns_validated(case, &router, domain, &[]).await;
     assert_ne!(
-        records[0].name, other_records[0].name,
-        "case {case}: two requests for one domain get their own challenges, \
-         got {records:?} and {other_records:?}"
+        proven, twin,
+        "case {case}: the fixture must create two certificates for the one name"
+    );
+    assert_eq!(
+        (&twin_records[0].name, &twin_records[0].value),
+        (&records[0].name, &records[0].value),
+        "case {case}: both certificates prove the one name, so both are handed the identical \
+         record, got {records:?} and {twin_records:?}"
+    );
+    // A certificate for a SIBLING name proves another name, so its challenge is another
+    // record and the one published below says nothing about it.
+    let (elsewhere, elsewhere_records) = request_dns_validated(case, &router, sibling, &[]).await;
+    assert_ne!(
+        elsewhere_records[0].name, records[0].name,
+        "case {case}: a certificate for another name is handed another record, \
+         got {elsewhere_records:?}"
     );
 
     // A certificate ACM validates by EMAIL is not proven by a DNS record at all: its
@@ -810,16 +824,21 @@ async fn one_certificate_s_published_record_proves_only_that_certificate() {
 
     submit_change(case, &router, &zone, "CREATE", &records[0]).await;
     assert_issuance_owed(case, &router, &engine, &proven).await;
-    assert_still_waiting(case, &router, &engine, &other).await;
+    assert_issuance_owed(case, &router, &engine, &twin).await;
+    assert_still_waiting(case, &router, &engine, &elsewhere).await;
     assert_still_waiting(case, &router, &engine, &mailed).await;
 
     make_validation_due_now(&engine);
     assert_issued(case, &describe(&router, &proven).await);
-    let listed = arns_in_statuses(&router, &["ISSUED"]).await;
+    assert_issued(case, &describe(&router, &twin).await);
+    let mut listed = arns_in_statuses(&router, &["ISSUED"]).await;
+    listed.sort();
+    let mut expected = vec![proven.clone(), twin.clone()];
+    expected.sort();
     assert_eq!(
-        listed,
-        vec![proven.clone()],
-        "case {case}: only the certificate whose record was published is ISSUED, got {listed:?}"
+        listed, expected,
+        "case {case}: exactly the certificates proving the published name are ISSUED, \
+         got {listed:?}"
     );
 }
 

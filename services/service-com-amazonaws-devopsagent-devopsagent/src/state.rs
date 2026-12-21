@@ -44,7 +44,12 @@ mod tags;
 /// configuration it carries this service has to be able to assume.
 mod associations;
 
+/// The private-connection plane: what a stored Private Connection is, the statuses its
+/// asynchronous creation and deletion pass through, and the ARN it is tagged under.
+mod private_connections;
+
 pub use associations::*;
+pub use private_connections::*;
 
 pub use bundle::*;
 pub use builtin_assets::*;
@@ -2295,6 +2300,11 @@ pub struct ComAmazonawsDevopsagentDevopsagentState {
     /// Source of this store's opaque resource identifiers; see
     /// [`OpaqueIdentifierMint`].
     pub identifiers: OpaqueIdentifierMint,
+    /// Every Private Connection of the account, keyed by the NAME its create named — the
+    /// identity every call on one is addressed by. Bounded by
+    /// [`MAX_PRIVATE_CONNECTIONS`]. Held in a `BTreeMap` because the names ARE the order a
+    /// listing reports them in.
+    pub private_connections: BTreeMap<String, PrivateConnectionRecord>,
 }
 
 /// Where an opaque resource identifier comes from.

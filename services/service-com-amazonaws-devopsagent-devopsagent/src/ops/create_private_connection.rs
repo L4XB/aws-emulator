@@ -1,15 +1,13 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op CreatePrivateConnection
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `CreatePrivateConnection`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! The Private Connection this call creates, under the NAME it names — the identity every
+//! later call on one is addressed by, so a second create of a name already taken is either a
+//! retry of the same request or a conflict.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`CreatePrivateConnection::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! The creation is ASYNCHRONOUS: this answers the connection `CREATE_IN_PROGRESS` and records
+//! the instant it settles at ([`crate::state::PRIVATE_CONNECTION_SETTLING_SPAN`]), which the
+//! calls that read it materialise.
 //!
 //! ## Shape of an operation
 //!
@@ -112,12 +110,21 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-devopsagent-devopsagent
 // here — hence the `CreatePrivateConnectionError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.devopsagent#CreatePrivateConnection")]
+#[smithy_macros::operation_error(
+    "com.amazonaws.devopsagent#CreatePrivateConnection",
+    extra_errors = ["ConflictException", "ServiceQuotaExceededException"]
+)]
 #[derive(Debug)]
 pub enum CreatePrivateConnectionErrorModeled {
     AccessDeniedException(AccessDeniedException),
+    // Widened in through `extra_errors`: the SERVICE declares both as common errors, and a
+    // create whose NAME is already held by a connection configured differently (HTTP 409) and
+    // one that would take the account past its connection quota (HTTP 402) are exactly those
+    // two classes.
+    ConflictException(ConflictException),
     InternalServerException(InternalServerException),
     InvalidParameterException(InvalidParameterException),
+    ServiceQuotaExceededException(ServiceQuotaExceededException),
     ValidationException(ValidationException),
 }
 
@@ -172,18 +179,150 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `CreatePrivateConnection` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(CreatePrivateConnectionErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("CreatePrivateConnection"))
+        let _ = ctx;
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            CreatePrivateConnectionErrorModeled::InternalServerException(InternalServerException {
+                message: "the DevOps Agent state store is unavailable".to_string(),
+            })
+        })?;
+
+        // The tags a create carries are caller-supplied, so the same two rules the tagging
+        // surface holds a write to apply here: a key in the namespace AWS reserves for its
+        // own system tags is refused OF A CLIENT, and so is a set larger than the tags one
+        // resource carries. Refused before anything is stored, so a refused create leaves no
+        // connection behind. A create another emulated service made in-process while
+        // provisioning this connection for a caller is the path the tags AWS applies from
+        // inside itself arrive on, so a reserved key travels on it
+        // ([`crate::state::tag_key_origin`]).
+        let tags = input.tags.unwrap_or_default();
+        if crate::state::reserved_tag_keys_are_refused_from(
+            tags.keys().map(String::as_str),
+            crate::state::tag_key_origin(ctx),
+        ) {
+            return Err(crate::scaffolded::Scaffolded::bad_request(
+                crate::state::RESERVED_TAG_KEY_MESSAGE,
+            ));
+        }
+        if tags.len() > crate::state::MAX_TAGS_PER_RESOURCE {
+            return Err(
+                CreatePrivateConnectionErrorModeled::ServiceQuotaExceededException(
+                    ServiceQuotaExceededException {
+                        message: crate::state::tag_quota_message(),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        let now = ::service_common::clock::now(&*self.engine);
+        // What the request asks for, as the record it would be stored as: the mode names
+        // which of the two kinds of connection it is, and the members of that mode are the
+        // connection's own ([`crate::state::PrivateConnectionRecord`]).
+        let requested = requested_record(&input.name, &input.mode, tags, now);
+
+        let mut store = state.lock();
+        store.settle_private_connections(now);
+        // `@idempotent` with no idempotency token: what tells a RETRY of this create from a
+        // second, different create of a name already taken is the configuration itself, so a
+        // repeat of the same request answers the connection it already made and anything
+        // else is a conflict.
+        if let Some(held) = store.private_connections.get(&input.name) {
+            if held.same_configuration(&requested) {
+                return Ok(held.to_create_output());
+            }
+            return Err(CreatePrivateConnectionErrorModeled::ConflictException(
+                ConflictException {
+                    message: crate::state::private_connection_exists_message(&input.name),
+                    // "This field is absent when no specific reason applies": the one
+                    // `ConflictExceptionReason` the model publishes is about an archived
+                    // chat, so a name already in use carries none.
+                    reason: None,
+                },
+            )
+            .into());
+        }
+        // Every connection is a stored record keyed by the caller's own name, so the number
+        // of them one account can create is bounded: past the quota this operation answers
+        // the service's `ServiceQuotaExceededException` instead of growing the store without
+        // end.
+        if store.private_connections.len() >= crate::state::MAX_PRIVATE_CONNECTIONS {
+            return Err(
+                CreatePrivateConnectionErrorModeled::ServiceQuotaExceededException(
+                    ServiceQuotaExceededException {
+                        message: crate::state::private_connection_quota_message(),
+                    },
+                )
+                .into(),
+            );
+        }
+        store
+            .private_connections
+            .insert(input.name.clone(), requested);
+
+        // Read the response back out of the store, so what the caller sees is what was
+        // persisted.
+        let stored = store.private_connections.get(&input.name).ok_or_else(|| {
+            CreatePrivateConnectionErrorModeled::InternalServerException(InternalServerException {
+                message: format!("private connection {} was not persisted", input.name),
+            })
+        })?;
+        Ok(stored.to_create_output())
     }
+}
+
+/// The record the request asks for: the name it names, the members of the mode it carries, and
+/// the `CREATE_IN_PROGRESS` status its asynchronous creation starts in with the instant that
+/// creation settles at.
+///
+/// The two modes are disjoint — a `serviceManaged` connection carries the gateway's own host,
+/// VPC, subnets, security groups and port ranges, a `selfManaged` one the resource
+/// configuration the caller already made — so each kind's members are taken from its own mode
+/// and the other kind's are absent.
+fn requested_record(
+    name: &str,
+    mode: &PrivateConnectionMode,
+    tags: ::std::collections::HashMap<String, String>,
+    now: ::std::time::Instant,
+) -> crate::state::PrivateConnectionRecord {
+    let mut record = crate::state::PrivateConnectionRecord {
+        name: name.to_string(),
+        connection_type: crate::state::PRIVATE_CONNECTION_TYPE_SELF_MANAGED.to_string(),
+        host_address: None,
+        vpc_id: None,
+        subnet_ids: Vec::new(),
+        security_group_ids: Vec::new(),
+        ip_address_type: None,
+        ipv4_addresses_per_eni: None,
+        port_ranges: Vec::new(),
+        resource_configuration_id: None,
+        certificate: None,
+        dns_resolution: None,
+        status: crate::state::PRIVATE_CONNECTION_STATUS_CREATE_IN_PROGRESS.to_string(),
+        settles_at: Some(now + crate::state::PRIVATE_CONNECTION_SETTLING_SPAN),
+        tags,
+    };
+    match mode {
+        PrivateConnectionMode::serviceManaged(managed) => {
+            record.connection_type =
+                crate::state::PRIVATE_CONNECTION_TYPE_SERVICE_MANAGED.to_string();
+            record.host_address = Some(managed.host_address.clone());
+            record.vpc_id = Some(managed.vpc_id.clone());
+            record.subnet_ids = managed.subnet_ids.clone();
+            record.security_group_ids = managed.security_group_ids.clone().unwrap_or_default();
+            record.ip_address_type = managed.ip_address_type.clone();
+            record.ipv4_addresses_per_eni = managed.ipv4_addresses_per_eni;
+            record.port_ranges = managed.port_ranges.clone().unwrap_or_default();
+            record.certificate = managed.certificate.clone();
+            // "Defaults to PUBLIC when not set" (`ServiceManagedInput$dnsResolution`), so a
+            // connection created without one is reported in that mode.
+            record.dns_resolution = Some(managed.dns_resolution.clone().unwrap_or_else(|| {
+                crate::state::PRIVATE_CONNECTION_DEFAULT_DNS_RESOLUTION.to_string()
+            }));
+        }
+        PrivateConnectionMode::selfManaged(managed) => {
+            record.resource_configuration_id = Some(managed.resource_configuration_id.clone());
+            record.certificate = managed.certificate.clone();
+        }
+    }
+    record
 }

@@ -28,9 +28,21 @@ use smithy_server_runtime::MultiServiceRouter;
 // `query` is the signed POST (its signing name is a parameter for exactly this suite),
 // and `element` / `member` read one element out of the answer.
 use super::sts_sessions::{
-    denial_sentence_alone, element, emulator_account, emulator_with_iam, member, query,
-    LONG_TERM_KEY, STS_API_VERSION, STS_SIGNING_NAME,
+    denial_pointing_at_its_detail, denial_sentence_alone, element, emulator_account,
+    emulator_with_iam, member, query, LONG_TERM_KEY, STS_API_VERSION, STS_SIGNING_NAME,
 };
+
+/// The cases of the table below whose refusal CLOSES with the pointer at the detail of its
+/// decision: the rows whose replacement document still admits this caller to perform this very
+/// assume and narrows that grant with a `Condition` the request does not answer, so the grant
+/// exists and the sentence alone does not say what withheld it. Every other refused row has no
+/// readable grant of the call behind it — another principal, another action, or an `Allow`
+/// carrying no clause beside an explicit `Deny` — and states its sentence and stops there.
+const POINTS_AT_ITS_DETAIL: &[&str] = &[
+    "a condition on the calling principal's ARN naming a principal the caller is not",
+    "an ARN-pattern condition that admits only role principals",
+    "a condition on the calling account naming another account",
+];
 
 /// IAM's SigV4 signing name: the trust policy under test is written by IAM, so this
 /// suite drives two signing names through the one shared wire helper.
@@ -384,18 +396,22 @@ async fn an_assume_role_is_decided_by_the_trust_document_stored_now() {
                     Some("AccessDenied"),
                     "case {case:?} attempt {attempt}: expected the AccessDenied code, got {body}"
                 );
+                let message = member(case, &body, "Message");
+                let head = format!(
+                    "User: {caller_arn} is not authorized to perform: sts:AssumeRole on \
+                     resource: {role_arn}"
+                );
+                let expected = if POINTS_AT_ITS_DETAIL.contains(&case) {
+                    denial_pointing_at_its_detail(case, &head, &message)
+                } else {
+                    denial_sentence_alone(&head, &message)
+                };
                 assert_eq!(
-                    member(case, &body, "Message"),
-                    denial_sentence_alone(
-                        &format!(
-                            "User: {caller_arn} is not authorized to perform: sts:AssumeRole on \
-                             resource: {role_arn}"
-                        ),
-                        &member(case, &body, "Message"),
-                    ),
+                    message, expected,
                     "case {case:?} attempt {attempt}: expected the refusal to name the \
                      principal, the action and the role, and point at the detail of its \
-                     decision, got {body}"
+                     decision only where a grant of the assume was withheld by a condition, got \
+                     {body}"
                 );
                 assert!(
                     body.contains("<Type>Sender</Type>"),

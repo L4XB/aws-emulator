@@ -797,6 +797,13 @@ fn supplied_body_structure(
         if let Some(why) = super::automation::runbook::on_cancel_rejection(content) {
             return Err(ContentRejection::Content(why));
         }
+        // ... and each step's own INPUTS are validated against the inputs its action defines:
+        // a step passing a member its action does not take is one the service would never run
+        // as written, so the body is refused here rather than stored
+        // ([`super::automation::action_inputs::step_input_rejection`]).
+        if let Some(why) = super::automation::action_inputs::step_input_rejection(content) {
+            return Err(ContentRejection::Content(why));
+        }
     }
     Ok(())
 }

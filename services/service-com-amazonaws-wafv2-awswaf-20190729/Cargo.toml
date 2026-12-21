@@ -84,6 +84,13 @@ bigdecimal = "0.4"
 # delivered through when the destination names a bucket, and `arn`: the one reading of a
 # resource ARN that tells which kind of destination the configuration named.
 service-common = { path = "../common" }
+# `service::association_authorization`: putting a web ACL in front of a protected resource
+# is authorized against the action the service that OWNS the resource publishes for it, so
+# the caller's identity-based policies and the permissions boundary that caps them are read
+# through the IAM service's OWN accessors, where the collection rule lives. The emulated
+# crate and not a generated client: the documents are records of that store, read under its
+# lock, and IAM depends on no service this one is reached from, so no cycle is formed.
+service-com-amazonaws-iam-awsidentitymanagementv20100508 = { workspace = true }
 # `service::logs::delivered_objects`: a WAF log file delivered into a destination bucket IS
 # a gzip stream, so it is written with the maintained DEFLATE implementation this workspace
 # already compresses a vended log file with rather than by laying the framing out here.

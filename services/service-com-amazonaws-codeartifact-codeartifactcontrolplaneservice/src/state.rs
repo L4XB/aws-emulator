@@ -3670,6 +3670,25 @@ pub fn decode_token(scope: &str, token: &str) -> Option<String> {
         .map(str::to_string)
 }
 
+/// The `ValidationException` a listing answers a `nextToken` it cannot resolve with.
+///
+/// The sentence has NO variable part: it names no member and echoes no token, because the
+/// token is opaque to the caller and quoting it back says nothing a caller can act on. Held
+/// here, once, so every paginated listing of this service refuses an unresolvable token in
+/// the same words rather than each handler wording it for itself — the token is minted and
+/// decoded in one place ([`encode_token`], [`decode_token`]), and it is refused in one place
+/// too.
+#[must_use]
+pub fn undecodable_token_refusal() -> ValidationException {
+    ValidationException {
+        message: UNDECODABLE_TOKEN_MESSAGE.to_string(),
+        reason: Some(VALIDATION_REASON_FIELD_FAILED.to_string()),
+    }
+}
+
+/// The whole message [`undecodable_token_refusal`] carries.
+pub const UNDECODABLE_TOKEN_MESSAGE: &str = "Error de-serializing the token.";
+
 /// One page of the entries of `items` that `matches` accepts, in key order: everything
 /// strictly after the `after` cursor (when one was supplied), capped at `max_results` and
 /// projected through `project`.

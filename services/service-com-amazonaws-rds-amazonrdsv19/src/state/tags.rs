@@ -196,6 +196,29 @@ pub fn check_tags_to_write(tags: &[Tag]) -> Result<(), String> {
     Ok(())
 }
 
+/// Refuse the `Tags` list a RESTORE carries: everything [`super::check_tags`] refuses for a
+/// stored tag list, plus the reserved-prefix rule `Tag$Key` and `Tag$Value` publish.
+///
+/// A restore's tag list is a CALLER's own: nothing in this emulator restores a resource on a
+/// caller's behalf, so every key and value it carries was written by the client — unlike a
+/// create's list, which also carries the keys another service of this emulator assigns to a
+/// resource it provisions and which AWS itself assigns under exactly these prefixes (see
+/// [`super::check_tags`]). So the published rule applies here in full: a key or value under a
+/// reserved prefix is refused and nothing is restored, rather than a resource being created
+/// carrying a tag in a namespace AWS keeps for itself.
+pub fn check_restored_tags(tags: &[Tag]) -> Result<(), String> {
+    super::check_tags(tags)?;
+    for tag in tags {
+        if let Some(key) = &tag.key {
+            check_tag_prefix(TAG_KEYS, key)?;
+        }
+        if let Some(value) = &tag.value {
+            check_tag_prefix(TAG_VALUES, value)?;
+        }
+    }
+    Ok(())
+}
+
 /// How [`check_tag_prefix`] names the member a reserved prefix was found on: `Tag$Key`.
 const TAG_KEYS: &str = "Tag keys";
 

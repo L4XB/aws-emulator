@@ -446,6 +446,22 @@ pub(super) const SDK_SERVICE_NAMES: &[(&str, &str, SdkDiagnostic)] = &[
     // HandlerErrorCode: AccessDenied)`). The one resource type this emulator provisions over
     // this signing name is that service's ([`provisioner::dlm_lifecycle_policies`]).
     ("dlm", "Dlm", SdkDiagnostic::Attempts),
+    // The Amazon Web Services DevOps Agent control plane's SDK names it `DevOpsAgent` — that
+    // model's own `sdkId` (`DevOps Agent`, `smithy_query(query="service_info")` on that
+    // service's model) written as one word, which is neither its signing name (`aidevops`) nor
+    // that name initial-capped. The shape is the ATTEMPT-counting one, as the recorded
+    // `ResourceStatusReason` of an `AWS::DevOpsAgent::Association` whose assumable role's trust
+    // policy that service will not assume under carries it (in the behavioral corpus
+    // `simparity-behavioral-aws-v1`, check `cloudformation__devops-agent.deploy-devopsagent-\
+    // association-untrusted-role-rejected-and-rolled-back`, whose reason quotes `<the
+    // provider's and the service's sentence> (Service: DevOpsAgent, Status Code: 400, Request
+    // ID: …) (SDK Attempt Count: …)`). The three resource types this emulator provisions over
+    // this signing name are all that service's ([`provisioner::devops_agent_resources`]).
+    (
+        crate::state::provisioner::devops_agent_resources::DEVOPSAGENT_SIGNING_NAME,
+        "DevOpsAgent",
+        SdkDiagnostic::Attempts,
+    ),
     // Amazon EC2's SDK names it by that model's own `sdkId` (`EC2`,
     // `smithy_query(query="service_info")` on that service's model) written as one word with a
     // capital initial, exactly as Amazon RDS's below is, and words the diagnostic with the

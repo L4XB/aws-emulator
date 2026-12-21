@@ -57,7 +57,6 @@
 use ::std::collections::BTreeMap;
 use ::std::time::{Duration, SystemTime};
 
-use super::kubernetes_fargate::ClusterCapacity;
 use super::kubernetes_lists::{listed, ListRequest};
 use super::kubernetes_metadata::ObjectMetadata;
 use super::kubernetes_objects::{
@@ -844,7 +843,7 @@ impl ClusterObjects {
     /// leaves every caller reading the same cluster. The pods the chosen count needs
     /// are created by the convergence that runs after it
     /// ([`ClusterObjects::reconcile_workloads`]), like every other workload's.
-    pub fn reconcile_autoscalers(&mut self, now: SystemTime, capacity: &ClusterCapacity) {
+    pub fn reconcile_autoscalers(&mut self, now: SystemTime) {
         let due: Vec<(String, String, SystemTime)> = self
             .namespaces
             .iter()
@@ -858,7 +857,7 @@ impl ClusterObjects {
             })
             .collect();
         for (namespace, name, due_at) in due {
-            self.sync_autoscaler(&namespace, &name, due_at, now, capacity);
+            self.sync_autoscaler(&namespace, &name, due_at, now);
         }
     }
 
@@ -869,7 +868,6 @@ impl ClusterObjects {
         name: &str,
         due_at: SystemTime,
         now: SystemTime,
-        capacity: &ClusterCapacity,
     ) {
         let Some(spec) = self
             .namespaces
@@ -879,11 +877,21 @@ impl ClusterObjects {
         else {
             return;
         };
-        let verdict = self.decide_autoscaler(namespace, &spec, capacity, due_at);
+        let verdict = self.decide_autoscaler(namespace, &spec, due_at);
         // The count the decision chose, written to the workload it scales exactly as
-        // a client writing that workload's `spec.replicas` would.
+        // a client writing that workload's `spec.replicas` would — and written ONLY
+        // where it differs from the count that spec already states, which is what such
+        // a write would change. The count the controller OBSERVED is what the status
+        // reports ([`AutoscalerVerdict::current_replicas`]) and is not what decides
+        // whether the target is written: a target running fewer pods than it asked for
+        // is a target nothing is owed a write for, so polling the cluster leaves its
+        // revision, its generation and the autoscaler's last-scale time exactly where
+        // they stood.
+        let stated = verdict.target.as_ref().and_then(|(resource, target)| {
+            self.stated_replica_count(namespace, *resource, target)
+        });
         let scaled = match verdict.target.as_ref() {
-            Some((resource, target)) if verdict.desired_replicas != verdict.current_replicas => {
+            Some((resource, target)) if stated != Some(verdict.desired_replicas) => {
                 self.scale_workload(*resource, namespace, target, verdict.desired_replicas, due_at)
             }
             _ => false,
@@ -980,7 +988,6 @@ impl ClusterObjects {
         &self,
         namespace: &str,
         spec: &::serde_json::Value,
-        capacity: &ClusterCapacity,
         measured_at: SystemTime,
     ) -> AutoscalerVerdict {
         let minimum = spec
@@ -1004,15 +1011,14 @@ impl ClusterObjects {
             .unwrap_or_default()
             .to_string();
         let resource = scalable_resource(kind);
-        let held = resource.and_then(|resource| {
+        let held = resource.filter(|resource| {
             self.namespaces
                 .get(namespace)
-                .and_then(|held| held.workloads.get(&(resource, target_name.clone())))
-                .map(|workload| (resource, workload))
+                .is_some_and(|held| held.workloads.contains_key(&(*resource, target_name.clone())))
         });
         // The target's CURRENT scale, which every decision starts from. A target
         // this cluster cannot reach is reported rather than scaled.
-        let Some((resource, workload)) = held else {
+        let Some(resource) = held else {
             let detail = match resource {
                 Some(resource) => format!(
                     "{} \"{target_name}\" not found",
@@ -1035,10 +1041,23 @@ impl ClusterObjects {
                 limited: None,
             };
         };
-        let current = u64::try_from(
-            workload.desired_replicas(resource, capacity.shared_node_count()),
-        )
-        .unwrap_or(minimum);
+        // The count the controller READ OFF the target: the replicas the workload is
+        // RUNNING ([`super::kubernetes_workloads::ClusterObjects::running_replica_count`],
+        // the same reading `Scale$status.replicas` reports) rather than the count its spec
+        // asks for — a workload whose replicas the namespace could not all take runs fewer
+        // than it asked for, and what the autoscaler observes is what it runs.
+        //
+        // Never MORE than the count the target states, though: the replicas this autoscaler
+        // manages are the ones the target asks for, so a pod a rollout runs beyond that
+        // count — the surge replica of the revision being replaced
+        // ([`super::kubernetes_deployment_rollout`]) — is not one of them, and a decision
+        // taken while a rollout surges is taken over the count the target was asked to run.
+        let stated = self
+            .stated_replica_count(namespace, resource, &target_name)
+            .unwrap_or(minimum);
+        let current = u64::try_from(self.running_replica_count(namespace, resource, &target_name))
+            .unwrap_or(minimum)
+            .min(stated);
         // What the cluster measured of each metric the object states, and the count
         // each of them recommends.
         let mut measured: Vec<MeasuredResource> = Vec::new();

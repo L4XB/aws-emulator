@@ -10,7 +10,9 @@
 //! 400 `InvalidRequestException`) reporting the FAILED CREATE for the DataIntegration
 //! the request named, with the validation that declined the association wrapped into
 //! the sentence ([`crate::state::data_integration_association_not_created`]); nothing
-//! is persisted.
+//! is persisted. That refusal is grounded in the request's own members, so it is
+//! answered before anything grounded in the stored state the request would collide
+//! with, the association a replayed `ClientToken` already minted included.
 //!
 //! ## Shape of an operation
 //!
@@ -193,6 +195,46 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let integration_id = integration.id.clone();
         let integration_arn = integration.arn.clone();
 
+        // How the association executes is checked before anything is written, so a
+        // configuration this service could not act on leaves no association behind. What
+        // the caller is told is the failure of the create as a whole — the association
+        // could not be validated for the data integration it would belong to (see
+        // [`crate::state::data_integration_association_not_created`]) — and the
+        // member-level detail the shared check computed is the operator's record of WHY
+        // this service declined it rather than part of the answer.
+        //
+        // The same rule the update applies, and it judges the REQUEST, so it runs before
+        // EVERY refusal and every answer grounded in the state this request would collide
+        // with — the association a replayed `ClientToken` already minted, the
+        // integration's other stored associations, the store's ceiling: a request that is
+        // invalid in itself is invalid whatever else is stored, so it is never answered
+        // with a resource that carries a configuration this service declined. Only the
+        // integration the association would belong to is resolved first, exactly as the
+        // update resolves its identifiers first, because the refusal names it.
+        if let Some(problem) = input
+            .execution_configuration
+            .as_ref()
+            .and_then(crate::state::execution_configuration_problem)
+        {
+            ::tracing::info!(
+                operation = Self::NAME,
+                data_integration_id = %integration_id,
+                outcome = "rejected",
+                reason = %problem,
+                "declined a DataIntegrationAssociation this service cannot act on"
+            );
+            return Err(
+                CreateDataIntegrationAssociationErrorModeled::InvalidRequestException(
+                    InvalidRequestException {
+                        message: Some(crate::state::data_integration_association_not_created(
+                            &integration_id,
+                        )),
+                    },
+                )
+                .into(),
+            );
+        }
+
         // A retry carrying the `ClientToken` of an association this service already
         // created answers with that association rather than making a second one
         // (`ClientToken` is an `@idempotencyToken`). The token is resolved only AFTER the
@@ -221,41 +263,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 );
             }
             return Ok(created_response(minted));
-        }
-
-        // How the association executes is checked before anything is written, so a
-        // configuration this service could not act on leaves no association behind. What
-        // the caller is told is the failure of the create as a whole — the association
-        // could not be validated for the data integration it would belong to (see
-        // [`crate::state::data_integration_association_not_created`]) — and the
-        // member-level detail the shared check computed is the operator's record of WHY
-        // this service declined it rather than part of the answer.
-        //
-        // The same rule the update applies, and it judges the REQUEST, so it runs before
-        // the refusal grounded in the integration's OTHER stored associations below: a
-        // request that is invalid in itself is invalid whatever else is stored.
-        if let Some(problem) = input
-            .execution_configuration
-            .as_ref()
-            .and_then(crate::state::execution_configuration_problem)
-        {
-            ::tracing::info!(
-                operation = Self::NAME,
-                data_integration_id = %integration_id,
-                outcome = "rejected",
-                reason = %problem,
-                "declined a DataIntegrationAssociation this service cannot act on"
-            );
-            return Err(
-                CreateDataIntegrationAssociationErrorModeled::InvalidRequestException(
-                    InvalidRequestException {
-                        message: Some(crate::state::data_integration_association_not_created(
-                            &integration_id,
-                        )),
-                    },
-                )
-                .into(),
-            );
         }
 
         // "You cannot create a DataIntegration association for a DataIntegration that has

@@ -18,19 +18,23 @@
 //! `ResourceNotFoundException` (HTTP 404), and the job's lifecycle follows the
 //! deployment's: cancelling the deployment cancels the job that applies it.
 //!
+//! Only a deployment to a thing GROUP is rolled out by a job at all; a deployment to ONE
+//! core device is delivered through that device's managed named shadow and reports no job,
+//! which is the sibling suite `all/greengrass_core_device_deployment_shadow.rs`.
+//!
 //! The same rule runs the other way at the create: a deployment's TARGET is a record of
 //! the IoT control plane, so each deployment below is preceded by the thing or thing
 //! group it targets being created there.
 //!
-//! Rows span what the rule generalises over: both target forms a deployment may name (a
-//! thing and a thing group), a deployment with and without an IoT job configuration,
+//! Rows span what the rule generalises over: a deployment with and without an IoT job
+//! configuration, a second revision for one target,
 //! and — for a job this plane creates itself — both `targetSelection` values, so a job
 //! whose targets have all finished is reported finished exactly when the model says it
 //! is finished by them.
 //!
-//! Only this configuration — Greengrass V2, the IoT control plane and the IoT Jobs data
-//! plane mounted on ONE engine, which is what `core/router` ships — makes the join
-//! observable at all.
+//! Only this configuration — Greengrass V2, the IoT control plane, the IoT Jobs data
+//! plane and the IoT data plane mounted on ONE engine, which is what `core/router` ships —
+//! makes the join observable at all.
 
 use std::sync::Arc;
 
@@ -43,11 +47,12 @@ const ACCOUNT: &str = "000000000000";
 /// The region every request here is signed for.
 const REGION: &str = "us-east-1";
 
-/// The three signing names this suite signs for, which is how the router picks the
+/// The four signing names this suite signs for, which is how the router picks the
 /// service that serves each request.
 const GREENGRASS: &str = "greengrass";
 const IOT: &str = "iot";
 const IOT_JOBS_DATA: &str = "iot-jobs-data";
+const IOT_DATA: &str = "iotdata";
 
 /// Modelled `JobStatus` values (`IN_PROGRESS`, `CANCELED`, `COMPLETED`,
 /// `DELETION_IN_PROGRESS`, `SCHEDULED`).
@@ -71,6 +76,8 @@ type IotJobsData =
     service_com_amazonaws_iotjobsdataplane_iotlaserthingjobmanagerexternalservice::EmulatedService<
         engine::InMemoryEngine,
     >;
+type IotData =
+    service_com_amazonaws_iotdataplane_iotmoonrakerservice::EmulatedService<engine::InMemoryEngine>;
 
 /// One answer, reduced to what the rows assert on.
 ///
@@ -120,7 +127,7 @@ impl Answer {
     }
 }
 
-/// The three services, over ONE shared engine exactly as `router/src/lib.rs` mounts
+/// The four services, over ONE shared engine exactly as `router/src/lib.rs` mounts
 /// them.
 pub(crate) struct Emulator {
     router: MultiServiceRouter,
@@ -134,7 +141,8 @@ impl Emulator {
         router.set_request_authentication(false);
         router.register_service(GreengrassV2::new(Arc::clone(&engine)));
         router.register_service(Iot::new(Arc::clone(&engine)));
-        router.register_service(IotJobsData::new(engine));
+        router.register_service(IotJobsData::new(Arc::clone(&engine)));
+        router.register_service(IotData::new(engine));
         Self { router }
     }
 
@@ -223,6 +231,49 @@ impl Emulator {
         self.call(IOT, "GET", &format!("/jobs/{job_id}"), None).await
     }
 
+    /// `iot:DescribeJobExecution` — the work ONE device was handed under a job.
+    pub(crate) async fn describe_job_execution(&self, thing_name: &str, job_id: &str) -> Answer {
+        self.call(
+            IOT,
+            "GET",
+            &format!("/things/{thing_name}/jobs/{job_id}"),
+            None,
+        )
+        .await
+    }
+
+    /// `iot-data:GetThingShadow` — the shadow document a device reads, named or classic.
+    pub(crate) async fn get_thing_shadow(&self, thing_name: &str, shadow_name: &str) -> Answer {
+        self.call(
+            IOT_DATA,
+            "GET",
+            &format!("/things/{thing_name}/shadow?name={shadow_name}"),
+            None,
+        )
+        .await
+    }
+
+    /// `iot:AddThingToThingGroup` — the membership that makes a thing one of the devices a
+    /// group-targeted deployment reaches.
+    pub(crate) async fn add_thing_to_thing_group(&self, thing_group_name: &str, thing_name: &str) {
+        let added = self
+            .call(
+                IOT,
+                "PUT",
+                "/thing-groups/addThingToThingGroup",
+                Some(json!({
+                    "thingGroupName": thing_group_name,
+                    "thingName": thing_name,
+                })),
+            )
+            .await;
+        assert_eq!(
+            added.status, 200,
+            "setup: adding {thing_name:?} to {thing_group_name:?} must answer 200, got {} {:?}",
+            added.status, added.body
+        );
+    }
+
     async fn create_job(&self, job_id: &str, request: Value) -> Answer {
         self.call(IOT, "PUT", &format!("/jobs/{job_id}"), Some(request))
             .await
@@ -250,12 +301,12 @@ impl Emulator {
     /// prerequisite met.
     pub(crate) async fn ensure_target(&self, target_arn: &str) {
         let resource = target_arn
-            .rsplit_once(':')
-            .map(|(_, resource)| resource)
+            .split_once(":thing")
+            .map(|(_, resource)| format!("thing{resource}"))
             .unwrap_or_default();
         let (space, name) = match resource.split_once('/') {
-            Some(("thinggroup", name)) => ("/thing-groups", name),
-            Some(("thing", name)) => ("/things", name),
+            Some(("thinggroup", name)) => ("/thing-groups", name.to_string()),
+            Some(("thing", name)) => ("/things", name.to_string()),
             _ => panic!("setup: {target_arn:?} names no IoT thing or thing group"),
         };
         let created = self
@@ -305,9 +356,9 @@ async fn a_deployments_iot_job_is_resolvable_in_the_iot_jobs_plane() {
             in_progress_timeout_minutes: None,
         },
         DeploymentCase {
-            case: "a thing target with an in-progress timeout",
-            target_arn: thing_arn("MyGreengrassCore"),
-            deployment_name: "device-deployment",
+            case: "a thing-group target with an in-progress timeout",
+            target_arn: thing_group_arn("TimedGreengrassCoreGroup"),
+            deployment_name: "timed-group-deployment",
             in_progress_timeout_minutes: Some(10),
         },
         DeploymentCase {

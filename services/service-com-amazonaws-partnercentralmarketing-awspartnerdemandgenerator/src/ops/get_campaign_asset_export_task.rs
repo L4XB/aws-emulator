@@ -1,15 +1,10 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op GetCampaignAssetExportTask
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `GetCampaignAssetExportTask`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`GetCampaignAssetExportTask::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Reports one campaign asset export task: its status, derived from the instant its
+//! packaging became due, and — once it has completed — a freshly minted presigned
+//! address for the ZIP archive its execution assembled. The tasks, their archives and
+//! the path that address leads back to live in [`crate::state`].
 //!
 //! ## Shape of an operation
 //!
@@ -103,9 +98,13 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-partnercentralmarketing
 // here — hence the `GetCampaignAssetExportTaskError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.partnercentralmarketing#GetCampaignAssetExportTask")]
+#[smithy_macros::operation_error(
+    "com.amazonaws.partnercentralmarketing#GetCampaignAssetExportTask",
+    extra_errors = ["InternalServerException"]
+)]
 #[derive(Debug)]
 pub enum GetCampaignAssetExportTaskErrorModeled {
+    InternalServerException(InternalServerException),
     ResourceNotFoundException(ResourceNotFoundException),
 }
 
@@ -160,18 +159,71 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `GetCampaignAssetExportTask` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(GetCampaignAssetExportTaskErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("GetCampaignAssetExportTask"))
+        // `@readonly`: this reports the stored task and writes nothing. `Status` is
+        // DERIVED from the instant the task's packaging became due, so the transition the
+        // clock owed is reported at the instant it was owed whether or not anybody polled
+        // for it, and `DownloadUrl` is minted for THIS call, as that member requires
+        // ("freshly minted on each call and short-lived").
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(GetCampaignAssetExportTaskErrorModeled::InternalServerException(
+                crate::state::no_store(),
+            )
+            .into());
+        };
+        let now = ::std::time::SystemTime::now();
+        let campaign_not_found = || {
+            GetCampaignAssetExportTaskErrorModeled::ResourceNotFoundException(
+                crate::state::campaign_not_found(&input.campaign_identifier),
+            )
+        };
+        let task_not_found = || {
+            GetCampaignAssetExportTaskErrorModeled::ResourceNotFoundException(
+                crate::state::export_task_not_found(&input.campaign_asset_export_task_identifier),
+            )
+        };
+        // `CampaignIdentifier` is "required so the read is authorized on
+        // campaign/{CampaignId}", so the campaign is resolved first and a request naming
+        // none is answered about the campaign.
+        let campaign_id = crate::state::campaign_id_of(&input.catalog, &input.campaign_identifier)
+            .ok_or_else(campaign_not_found)?;
+        let store = state.lock();
+        if store.campaign(&input.catalog, &campaign_id).is_none() {
+            return Err(campaign_not_found().into());
+        }
+        // "The task must belong to this campaign or the request resolves to not-found."
+        let task = store
+            .export_task(&input.catalog, &input.campaign_asset_export_task_identifier)
+            .filter(|record| record.campaign_id == campaign_id)
+            .ok_or_else(task_not_found)?;
+
+        let status = crate::state::export_task_status(task, now);
+        let completed = status == crate::state::EXPORT_TASK_STATUS_COMPLETED;
+        // `DownloadUrl` and `ExpiresAt` are "present only when status is COMPLETED", and
+        // `FailureReason` only when it is FAILED, so each is reported for the one status
+        // its own member documents and withheld otherwise.
+        let download = completed
+            .then(|| crate::state::export_archive_url(ctx, &task.id))
+            .flatten();
+        if completed && download.is_none() {
+            // A completed task's archive has an address; a call that could not mint one
+            // answers the modelled server fault rather than a COMPLETED task with nowhere
+            // to download it from.
+            return Err(GetCampaignAssetExportTaskErrorModeled::InternalServerException(
+                crate::state::unsignable_download_url(),
+            )
+            .into());
+        }
+        Ok(GetCampaignAssetExportTaskOutput {
+            id: task.id.clone(),
+            status: status.to_string(),
+            created_at: Some(crate::state::timestamp(task.created_at)),
+            download_url: download.as_ref().map(|(url, _expires_at)| url.clone()),
+            expires_at: download
+                .as_ref()
+                .map(|(_url, expires_at)| crate::state::timestamp(*expires_at)),
+            failure_reason: (status == crate::state::EXPORT_TASK_STATUS_FAILED)
+                .then(|| task.failure.as_ref().map(crate::state::export_failure_shape))
+                .flatten(),
+        })
     }
 }

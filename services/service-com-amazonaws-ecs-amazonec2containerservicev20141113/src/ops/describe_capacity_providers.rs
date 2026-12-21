@@ -194,27 +194,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into(),
             );
         }
-        // "This value can be between 1 and 10. If this parameter is not used, then
-        // DescribeCapacityProviders returns up to 10 results": the range names the page
-        // this read SERVES, so a request asking for a BIGGER page is served that page (the
-        // clamp further down) rather than refused. A page size below one asks for no page
-        // at all, which is the one value this member cannot be given, and it is refused as
-        // every other page size below its minimum is.
-        if input
-            .max_results
-            .is_some_and(|max_results| max_results < crate::state::MIN_LIST_PAGE_SIZE)
-        {
-            return Err(
-                DescribeCapacityProvidersErrorModeled::InvalidParameterException(
-                    InvalidParameterException {
-                        message: Some(crate::state::below_minimum_message(
-                            &crate::state::member_subject("maxResults"),
-                            crate::state::MIN_LIST_PAGE_SIZE,
-                        )),
-                    },
-                )
-                .into(),
-            );
+        // The page size a request may ASK for is bounded at both ends: a value below one
+        // asks for no page at all, and a value above the largest page this API serves
+        // ([`crate::state::MAX_LIST_PAGE_SIZE`]) asks for a page bigger than any read of
+        // this service hands back. Either end is the same violation of one rule, so both
+        // earn the one sentence that states the whole range
+        // ([`crate::state::page_size_range_violation`]) — and this operation answers it as
+        // a `ClientException`, the class it answers a request it will not serve at all,
+        // rather than as the one bad parameter `InvalidParameterException` reports. The
+        // bound is judged before any scope is resolved, so a page size this read cannot
+        // serve is refused whatever else the request names.
+        if let Some(message) = input.max_results.and_then(|max_results| {
+            crate::state::page_size_range_violation(
+                max_results,
+                crate::state::MIN_LIST_PAGE_SIZE,
+                crate::state::MAX_LIST_PAGE_SIZE,
+            )
+        }) {
+            return Err(DescribeCapacityProvidersErrorModeled::ClientException(
+                ClientException {
+                    message: Some(message),
+                },
+            )
+            .into());
         }
 
         // An ARN is a WHOLE identifier, Region and account included, so both segments of

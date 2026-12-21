@@ -99,6 +99,12 @@ impl Answer {
             .any(|window| window == needle.as_bytes())
     }
 
+    /// The media type this answer was announced with, which for an artifact a presigned
+    /// address serves is the artifact's own rather than this protocol's envelope.
+    pub(crate) fn media_type(&self) -> &str {
+        &self.content_type
+    }
+
     /// The answered body as it came off the wire, for a suite that reads a shape the
     /// generated codec writes no reader for — an error shape, which carries no
     /// `DeserializableStruct` impl.
@@ -164,6 +170,33 @@ impl Emulator {
             .body(bytes::Bytes::from(serializer.finish()))
             .expect("a well-formed test request");
         let response = self.router.dispatch(request).await;
+        Self::answered(&response)
+    }
+
+    /// Fetch one address this emulator handed out, exactly as it was handed out.
+    ///
+    /// A presigned download is fetched by a plain HTTP client rather than by an AWS SDK,
+    /// so it carries no body and no `Authorization` header: its whole authorization
+    /// travels in the URL's own query.
+    pub(crate) async fn fetch(&self, url: &str) -> Answer {
+        let host = url
+            .parse::<http::Uri>()
+            .ok()
+            .and_then(|uri| uri.authority().map(ToString::to_string))
+            .unwrap_or_default();
+        let request = http::Request::builder()
+            .method("GET")
+            .uri(url)
+            .header("host", host)
+            .body(bytes::Bytes::new())
+            .expect("a well-formed test request");
+        let response = self.router.dispatch(request).await;
+        Self::answered(&response)
+    }
+
+    /// What one dispatched request answered, read off the response the same way for every
+    /// call this harness makes.
+    fn answered(response: &http::Response<bytes::Bytes>) -> Answer {
         let header = |name: &str| {
             response
                 .headers()

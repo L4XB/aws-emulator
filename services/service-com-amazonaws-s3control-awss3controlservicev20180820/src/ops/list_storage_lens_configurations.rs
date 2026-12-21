@@ -157,11 +157,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             None => None,
             Some(token) => match crate::state::decode_page_token(token) {
                 Some(config_id) => Some(config_id),
-                None => {
-                    return Err(crate::scaffolded::Scaffolded::validation(
-                        "NextToken is not a continuation token this service issued",
-                    ))
-                }
+                None => return Err(crate::state::request_invalid()),
             },
         };
 

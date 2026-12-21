@@ -1746,7 +1746,7 @@ fn has_role_lookup(user: &str, role: &str) -> String {
 /// connection), so a statement that calls one is planned and run by the engine like any
 /// other — and so a function this list does not carry is refused as undefined rather than
 /// silently answered.
-pub const SERVER_FUNCTIONS: [(&str, i32); 19] = [
+pub const SERVER_FUNCTIONS: [(&str, i32); 21] = [
     ("pg_postmaster_start_time", 0),
     ("pg_is_in_recovery", 0),
     ("pg_backend_pid", 0),
@@ -1789,6 +1789,14 @@ pub const SERVER_FUNCTIONS: [(&str, i32); 19] = [
     // same way: the value is built by the engine's own call of it (see the registration in
     // `super::sql_engine`).
     ("repeat", 2),
+    // `lpad(string, length [, fill])` / `rpad(string, length [, fill])` — "Extends the string
+    // to length `length` by prepending [appending] the characters `fill` (a space by default).
+    // If the string is already longer than `length` then it is truncated" (PostgreSQL, "String
+    // Functions and Operators"), and MySQL's `LPAD()`/`RPAD()`, which pad and truncate the
+    // same way. The `fill` is optional on both, so each takes two arguments or three (see the
+    // registration in `super::sql_engine`).
+    ("lpad", -1),
+    ("rpad", -1),
     // `gen_random_uuid()`, the server's own UUID generator; see
     // [`GENERATED_UUID_FUNCTION`].
     (GENERATED_UUID_FUNCTION, 0),
@@ -1806,13 +1814,15 @@ pub const RELATION_SIZE_FUNCTIONS: [&str; 3] = [
 
 /// The server functions BOTH families define, under the same name and over the same values,
 /// so neither wire is refused one of them ([`is_postgres_only_function`]).
-const SHARED_FUNCTIONS: [&str; 6] = [
+const SHARED_FUNCTIONS: [&str; 8] = [
     "md5",
     "char_length",
     "character_length",
     "length",
     "octet_length",
     "repeat",
+    "lpad",
+    "rpad",
 ];
 
 /// Whether `function` is one of [`SERVER_FUNCTIONS`].

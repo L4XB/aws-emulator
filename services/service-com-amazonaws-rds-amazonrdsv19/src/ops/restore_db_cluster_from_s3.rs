@@ -391,7 +391,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // resolved or stored, under the same caps `CreateDBCluster` writes a cluster under:
         // these members publish no bound of their own and all of them enter the store.
         let requested_tags = input.tags.take().unwrap_or_default();
-        crate::state::check_tags(&requested_tags)
+        crate::state::check_restored_tags(&requested_tags)
             .map_err(RestoreDBClusterFromS3Error::invalid_parameter_value)?;
         let vpc_security_group_ids = input.vpc_security_group_ids.take().unwrap_or_default();
         crate::state::check_security_group_memberships(

@@ -594,22 +594,30 @@ impl ComAmazonawsInvoicingInvoicingState {
         }
     }
 
-    /// Every account this service may be answered about: exactly those a stored
-    /// configuration records as a LINKED account of the requester's organization.
+    /// Every account this service may be answered about: the account the request is
+    /// SIGNED FOR, plus every account a stored configuration links into that requester's
+    /// organization.
     ///
-    /// Membership is a STORED FACT, never one the request's identity supplies.
-    /// `BatchGetInvoiceProfile` is documented "the accounts must be linked accounts under
-    /// the requester management account organization", so an account is answerable only
-    /// while this service holds a configuration linking it into that organization — the
-    /// account a request is signed for included, which is the requester's own management
-    /// account and so is not a linked account of itself until a configuration names it.
-    /// An id outside this set is one the requester may not read, which is what such an
-    /// operation refuses ([`not_authorized_for_account`]) — so a store holding no
-    /// configuration at all refuses every account id, the caller's own among them, and the
-    /// first linkage a caller writes is what opens the profile read.
+    /// The account the request is signed for is always a member, whatever this service
+    /// holds. `BatchGetInvoiceProfile` is documented "the accounts must be linked accounts
+    /// under the requester management account organization", which scopes the read to the
+    /// requester's OWN organization, and the requester is inside it: the account an
+    /// identity authenticates as is the one whose billing resources this emulator serves
+    /// ([`::engine::emulator_account_id`]), so a caller reading its own invoice profile is
+    /// reading inside its own organization and needs no configuration to say so first.
+    /// Stored configurations only ADD further accounts of that organization on top of it,
+    /// which is why the set is a UNION rather than a lookup: no operation of this model
+    /// links the requester's own account, so deriving membership from stored state alone
+    /// would leave the self-read permanently refused and nothing a caller could do would
+    /// clear it.
     ///
-    /// A read never widens the set: membership is what stored configurations link, so
-    /// nothing but a write changes it.
+    /// An id outside this union is one the requester may not read — an account of another
+    /// organization — which is what such an operation refuses
+    /// ([`not_authorized_for_account`]), so the 403 says "that account is outside your
+    /// organization" and never "this store holds no configuration yet".
+    ///
+    /// A read never widens the set: beyond the signed-for account, membership is what
+    /// stored configurations link, so nothing but a write changes it.
     ///
     /// This service's state names a linked account of that organization in exactly two
     /// places: an invoice unit's `InvoiceReceiver` ("the Amazon Web Services account ID
@@ -627,9 +635,10 @@ impl ComAmazonawsInvoicingInvoicingState {
     /// account an update dropped from a rule left that invoice unit, not the
     /// organization. A deleted invoice unit takes its accounts with it.
     pub fn accounts_the_requester_may_read(&self) -> BTreeSet<String> {
-        // Every account a STORED configuration links into the requester's organization,
-        // and nothing else: the identity a request carries admits no account of its own.
-        let mut accounts = BTreeSet::new();
+        // The account the request is signed for, which is inside its own organization
+        // whatever this service holds, and every account a STORED configuration links
+        // into that organization on top of it.
+        let mut accounts = BTreeSet::from([::engine::emulator_account_id().to_string()]);
         for unit in self.live_invoice_units() {
             accounts.insert(unit.invoice_receiver.clone());
             for version in std::iter::once(&unit.current).chain(unit.superseded.iter()) {

@@ -88,6 +88,12 @@ pub mod api_version;
 pub mod authorization;
 pub mod management_events;
 pub mod missing_parameter;
+/// The AWS-owned STATIC DOCUMENTS served beside this service's API — the published IP-range
+/// document and the published RDS CA truststore. Neither names an operation of this model, so
+/// both are claimed by [`Service::can_handle`] and answered by
+/// [`Service::override_routing_error`], the two seams every non-modelled plane of this tree is
+/// served through.
+pub mod published_documents;
 pub mod query_error_envelope;
 pub mod recorded_response_members;
 pub mod request_validation_codes;
@@ -102,6 +108,7 @@ use service_common::query_boolean_values::QueryBooleanValues;
 use smithy_server_runtime::{
     http, ErasedOperation, ErasedServiceDefinition, Refusal, Refused, ServerHttpProtocol, Service,
 };
+use aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse};
 use std::sync::Arc;
 
 /// This service's XML namespace, as the model declares it
@@ -291,10 +298,18 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // answered `500 AmbiguousService` — a code that exists in no AWS model, in a
         // JSON body an awsQuery client cannot parse — for every RDS request. The claim
         // table is `core/router/tests/all/rds_docdb_neptune_signing_name_routing.rs`.
-        match smithy_server_runtime::resolve_route_key(parts) {
+        let routes_to_this_service = match smithy_server_runtime::resolve_route_key(parts) {
             Some(key) => key == self.entry.identity().signing_name(),
             None => false,
-        }
+        };
+        // A fetch of one of the AWS-owned STATIC DOCUMENTS this service publishes beside its
+        // API — the IP-range document and the RDS CA truststore — carries no credential and no
+        // `X-Amz-Target`, and the host it addresses names no service, so nothing in it resolves
+        // a route key: the host and the path are what identify it. Without this the router
+        // answers `UnknownService` for the documents a client has to fetch before it can reach
+        // or verify a database at all. See `service/published_documents.rs` for how narrowly
+        // the claim is drawn.
+        routes_to_this_service || published_documents::claims(parts)
     }
 
     fn override_operation(
@@ -350,7 +365,14 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
     ) -> Option<aws_smithy_runtime_api::http::Response> {
         // The router calls this when a request reached this service but named no
         // modeled operation — neither `override_operation` nor the generated
-        // routing table resolved it. Returning `None` renders the protocol-correct
+        // routing table resolved it. A fetch of one of the AWS-owned static documents this
+        // service publishes is exactly that case by construction — those addresses serve a
+        // document and no API action — so this is where they are served
+        // ([`published_documents`]).
+        if let Some(response) = published_documents::serve(req) {
+            return Some(response);
+        }
+        // Returning `None` renders the protocol-correct
         // default for this service's envelope (query -> 400 InvalidAction text/xml,
         // awsJson -> 404, rpcv2Cbor -> 404, rest -> 501). Return `Some(resp)` to
         // word that routing failure in your own envelope instead.

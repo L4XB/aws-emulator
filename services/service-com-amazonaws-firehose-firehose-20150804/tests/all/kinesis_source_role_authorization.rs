@@ -434,7 +434,10 @@ fn holds(haystack: &[u8], needle: &[u8]) -> bool {
 
 /// The text of every `<element>` of an XML document, read with an XML reader rather than by
 /// slicing the body.
-fn xml_texts(body: &[u8], element: &str) -> Vec<String> {
+///
+/// `pub(crate)` so a sibling suite reading the same restXml listings reuses this one reader
+/// instead of writing a second one.
+pub(crate) fn xml_texts(body: &[u8], element: &str) -> Vec<String> {
     let document = String::from_utf8_lossy(body).into_owned();
     let mut reader = Reader::from_str(&document);
     let mut found = Vec::new();
@@ -458,6 +461,63 @@ fn xml_texts(body: &[u8], element: &str) -> Vec<String> {
                 }
                 inside = false;
                 current.clear();
+            }
+            Event::Eof => break,
+            _ => {}
+        }
+    }
+    found
+}
+
+/// Every `<container>` block of an XML document, each as the text of its direct child
+/// elements by name — the SCOPED counterpart of [`xml_texts`], read with the same XML reader.
+///
+/// A listing that repeats a container (`<Contents>`) carries one entry's members inside that
+/// entry, so a suite reading a member of one entry has to read it within the entry rather than
+/// from the flat list of that element's every occurrence.
+///
+/// `pub(crate)` for the same reason [`xml_texts`] is.
+pub(crate) fn xml_blocks(
+    body: &[u8],
+    container: &str,
+) -> Vec<std::collections::BTreeMap<String, String>> {
+    let document = String::from_utf8_lossy(body).into_owned();
+    let mut reader = Reader::from_str(&document);
+    let mut found: Vec<std::collections::BTreeMap<String, String>> = Vec::new();
+    let mut block: Option<std::collections::BTreeMap<String, String>> = None;
+    let mut member: Option<String> = None;
+    let mut text = String::new();
+    loop {
+        match reader
+            .read_event()
+            .unwrap_or_else(|error| panic!("the body must be well-formed XML: {error}"))
+        {
+            Event::Start(start) => {
+                let name = String::from_utf8_lossy(start.name().as_ref()).into_owned();
+                if name == container {
+                    block = Some(std::collections::BTreeMap::new());
+                } else if block.is_some() {
+                    member = Some(name);
+                }
+                text.clear();
+            }
+            Event::Text(chunk) if member.is_some() => {
+                text.push_str(&chunk.xml10_content().unwrap_or_default());
+            }
+            Event::End(end) => {
+                let name = String::from_utf8_lossy(end.name().as_ref()).into_owned();
+                match (&mut block, &member) {
+                    (Some(entry), Some(inside)) if *inside == name => {
+                        entry.insert(name.clone(), text.clone());
+                        member = None;
+                    }
+                    _ => {}
+                }
+                if name == container {
+                    found.extend(block.take());
+                    member = None;
+                }
+                text.clear();
             }
             Event::Eof => break,
             _ => {}

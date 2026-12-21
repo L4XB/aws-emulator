@@ -117,6 +117,10 @@ pub struct ManagedIssuanceRequest<'a> {
     /// The validity the asking service's own certificates carry, measured from the
     /// issuance.
     pub validity: Duration,
+    /// The service principal of the Amazon Web Services service making the request
+    /// (`acm.amazonaws.com` for a certificate manager), which the CA records on the
+    /// certificate and states in its audit report.
+    pub requested_by_service_principal: &'a str,
 }
 
 /// What `certificate_authority_arn` publishes about itself at `now`, or `None` when this
@@ -256,6 +260,9 @@ fn sign_managed_issuance<Eng: ::std::marker::Send + ::std::marker::Sync + 'stati
             // request naming no template is answered under: it is named on the resource
             // exactly as `IssueCertificate` names it there.
             None,
+            // The service that asked for it, which is what the CA's audit report states for
+            // a certificate the client did not ask the API for itself.
+            Some(request.requested_by_service_principal.to_string()),
             now,
         )
         .ok_or(ManagedIssuanceRefusal::RequestFailed)?;
@@ -286,7 +293,9 @@ impl CertificateAuthorityRecord {
     /// The ONE place an issued end-entity certificate comes into being: both the
     /// `IssueCertificate` operation and the managed issuance above go through it, so the
     /// serial, the ARN, the DER and the instant issuance completes are the same whichever
-    /// asked for it.
+    /// asked for it. `requested_by_service_principal` is what says WHICH of the two asked:
+    /// the asking service's own principal for a managed issuance, and none at all for a
+    /// client that asked this service's API itself.
     ///
     /// `None` when the certificate cannot be encoded — the certification request's subject,
     /// the allocated serial or the resolved validity window is not one a certificate can
@@ -295,6 +304,7 @@ impl CertificateAuthorityRecord {
         &mut self,
         content: &IssuedCertificateContent<'_>,
         template_arn: Option<String>,
+        requested_by_service_principal: Option<String>,
         now: SystemTime,
     ) -> Option<IssuedCertificate> {
         let serial = mint_serial(&format!("{}|{}", self.arn, self.next_serial));
@@ -305,6 +315,7 @@ impl CertificateAuthorityRecord {
             certificate_chain_pem: self.issued_chain(),
             signing_algorithm: content.signing_algorithm.to_string(),
             template_arn,
+            requested_by_service_principal,
             not_before: content.not_before,
             not_after: content.not_after,
             issued_at: now,

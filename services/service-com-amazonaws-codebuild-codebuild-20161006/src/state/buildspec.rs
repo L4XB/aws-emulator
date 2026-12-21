@@ -202,6 +202,15 @@ const ENV_KEY: &str = "env";
 const VARIABLES_KEY: &str = "variables";
 /// See [`ENV_KEY`]: "the variables whose values you want to export".
 const EXPORTED_VARIABLES_KEY: &str = "exported-variables";
+/// See [`ENV_KEY`]: the `parameter-store` block, whose each entry's "key is the name you use
+/// later in your build commands to refer to this custom environment variable, and value is the
+/// name of the custom environment variable stored in Amazon EC2 Systems Manager Parameter
+/// Store" — so a variable declared here names a PARAMETER rather than carrying a value.
+const PARAMETER_STORE_KEY: &str = "parameter-store";
+/// See [`ENV_KEY`]: the `secrets-manager` block, whose each entry's key is "the environment
+/// variable you want to set" and whose value names the secret it is read from — the Secrets
+/// Manager sibling of [`PARAMETER_STORE_KEY`].
+const SECRETS_MANAGER_KEY: &str = "secrets-manager";
 /// See [`ENV_KEY`]: the `shell` "the commands in the buildspec file" are run with.
 const SHELL_KEY: &str = "shell";
 
@@ -283,11 +292,34 @@ const YES: &str = "yes";
 /// the same environment variables under the same rule.
 pub(super) const PLAINTEXT_VARIABLE_TYPE: &str = "PLAINTEXT";
 
+/// One variable a buildspec's `env` block declares as a REFERENCE to a value another service
+/// holds, rather than as the value itself: the name the build reads it under, the
+/// `EnvironmentVariableType` the block it was declared in states, and what that block's value
+/// names in the owning service's store.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeclaredReference {
+    /// "the name you use later in your build commands to refer to this custom environment
+    /// variable".
+    pub name: String,
+    /// The `EnvironmentVariableType` of the block that declared it — the same types an
+    /// `EnvironmentVariable` of the API carries, so one pass resolves both
+    /// ([`super::build_secrets`]).
+    pub variable_type: String,
+    /// What the declaration names in that type's own store: a parameter's name, or a secret's
+    /// reference with its selectors.
+    pub reference: String,
+}
+
 /// A buildspec as the parts of it a build runs.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Buildspec {
     /// The `env/variables` the buildspec declares, in declaration order.
     pub variables: Vec<(String, String)>,
+    /// The variables the buildspec's `env` block declares as references to another service's
+    /// value (`env/parameter-store`, `env/secrets-manager`), in declaration order: what each
+    /// one is WORTH is resolved for the build before its commands run, exactly as a variable
+    /// of the same type on the project's environment is ([`super::build_secrets`]).
+    pub references: Vec<DeclaredReference>,
     /// The names in `env/exported-variables`, whose values the build reports once it
     /// has run.
     pub exported_variables: Vec<String>,
@@ -420,6 +452,31 @@ pub fn read_buildspec(buildspec: &str) -> Result<Buildspec, UnreadableBuildspec>
                     Some((name.as_str()?.to_string(), scalar_string(value)?))
                 })
                 .collect();
+        }
+        // The two blocks whose entries name a value another service holds. The TYPE the block
+        // states is the one the same reference carries on the API's own `EnvironmentVariable`,
+        // so a buildspec-declared reference is resolved by the one pass that resolves those.
+        for (key, variable_type) in [
+            (
+                PARAMETER_STORE_KEY,
+                super::build_parameters::PARAMETER_STORE_VARIABLE_TYPE,
+            ),
+            (
+                SECRETS_MANAGER_KEY,
+                super::build_secrets::SECRETS_MANAGER_VARIABLE_TYPE,
+            ),
+        ] {
+            let Some(declared) = mapping_get(env, key).and_then(::yaml_rust2::Yaml::as_hash) else {
+                continue;
+            };
+            read.references
+                .extend(declared.iter().filter_map(|(name, reference)| {
+                    Some(DeclaredReference {
+                        name: name.as_str()?.to_string(),
+                        variable_type: variable_type.to_string(),
+                        reference: scalar_string(reference)?,
+                    })
+                }));
         }
         if let Some(exported) =
             mapping_get(env, EXPORTED_VARIABLES_KEY).and_then(::yaml_rust2::Yaml::as_vec)
@@ -599,6 +656,11 @@ pub struct BuildSeed {
     /// service holds ([`super::build_secrets`]), by the variable's own name: substituted for
     /// the reference when the session is given its variables.
     pub resolved_variables: BTreeMap<String, String>,
+    /// The same, for the references the BUILDSPEC's own `env` block declares
+    /// ([`Buildspec::references`]), kept apart from the ones the build's environment declares
+    /// because the two sit at different levels of the precedence the session is given its
+    /// variables in ([`session_variables`]).
+    pub resolved_spec_variables: BTreeMap<String, String>,
 }
 
 /// What running one build's COMMANDS answered, before what they produced is put where the
@@ -826,6 +888,40 @@ fn resolved_buildspec(
     }
 }
 
+/// The specification `build` DECLARES, as `ProjectSource$buildspec` with `StartBuild`'s
+/// `buildspecOverride` already applied to it — an inline document or the path of a file of the
+/// source tree ([`resolved_buildspec`] resolves which). `None` for a build that declares none,
+/// which reads the buildspec file at its source root.
+///
+/// One reading for every step that needs it: the run itself ([`run_commands`]) and the pass
+/// that resolves what the specification's own references are worth
+/// ([`declared_references`]) must be about the same document.
+#[must_use]
+pub fn declared_buildspec(build: &Build) -> Option<&str> {
+    build
+        .source
+        .as_ref()
+        .and_then(|source| source.buildspec.as_deref())
+        .map(str::trim)
+        .filter(|buildspec| !buildspec.is_empty())
+}
+
+/// The references the specification `declared` names resolves to declares in its own `env`
+/// block ([`Buildspec::references`]), read from the same document the build will run.
+///
+/// Empty for a build whose specification could not be resolved or read at all: what such a
+/// build comes to is the run's own to report ([`run_commands`]), and a document that is not
+/// readable declares nothing to resolve.
+#[must_use]
+pub fn declared_references(
+    declared: Option<&str>,
+    files: &[(String, String)],
+) -> Vec<DeclaredReference> {
+    resolved_buildspec(declared, files)
+        .map(|read| read.references)
+        .unwrap_or_default()
+}
+
 /// Whether `read` selects BASH as the shell its phase commands are run with: the
 /// buildspec's `env/shell` naming that shell, whatever case it writes it in.
 fn selects_bash(read: &Buildspec) -> bool {
@@ -887,12 +983,7 @@ pub fn run_commands(
         empty_contexts(),
     ));
 
-    let declared = build
-        .source
-        .as_ref()
-        .and_then(|source| source.buildspec.as_deref())
-        .map(str::trim)
-        .filter(|buildspec| !buildspec.is_empty());
+    let declared = declared_buildspec(build);
     let read = resolved_buildspec(declared, &seed.files);
     // Whatever the specification says, a build whose own SOURCE could not be obtained has
     // nothing to run: that is the work of the same phase, and it is reported first.
@@ -963,7 +1054,13 @@ pub fn run_commands(
     ));
 
     let mut shell = BuildShell::new(
-        session_variables(build, &read, start_millis, &seed.resolved_variables),
+        session_variables(
+            build,
+            &read,
+            start_millis,
+            &seed.resolved_variables,
+            &seed.resolved_spec_variables,
+        ),
         super::BuildPrograms::new(installed, tools, effective_image(build)),
         // The build runs INSIDE its effective environment's image, so what that image
         // presents is in the environment's filesystem before the first command runs.
@@ -1258,7 +1355,8 @@ fn effective_region(build: &Build) -> String {
 ///
 /// In the order AWS resolves them, so a later one replaces an earlier one of the same
 /// name: the variables CodeBuild itself sets for the build, which are read off the
-/// build's own record; then the buildspec's `env/variables`; then the build's
+/// build's own record; then the buildspec's own `env` block — its `variables` and then the
+/// references it declares beside them (`resolved_spec`); then the build's
 /// `environment.environmentVariables`, which `StartBuild`'s overrides are already
 /// applied to.
 ///
@@ -1266,12 +1364,14 @@ fn effective_region(build: &Build) -> String {
 /// secret held by another service, so what it is worth is the value the ENVIRONMENT
 /// resolved for it before the build ran (`resolved`, [`super::build_secrets`]): a type
 /// nothing was resolved for sets nothing rather than setting the reference as if it were
-/// the value.
+/// the value. A reference the BUILDSPEC declared is worth what the same pass resolved for it
+/// (`resolved_spec`), and sets nothing where nothing was resolved, under the same rule.
 fn session_variables(
     build: &Build,
     read: &Buildspec,
     start_millis: i64,
     resolved: &BTreeMap<String, String>,
+    resolved_spec: &BTreeMap<String, String>,
 ) -> BTreeMap<String, String> {
     let mut variables = BTreeMap::new();
     let image = effective_image(build);
@@ -1343,6 +1443,14 @@ fn session_variables(
     }
     for (name, value) in &read.variables {
         variables.insert(name.clone(), value.clone());
+    }
+    // The references the buildspec declared beside those variables, each worth what the
+    // environment resolved for it: a reference nothing resolved sets nothing, rather than
+    // setting the reference as if it were the value.
+    for declared in &read.references {
+        if let Some(value) = resolved_spec.get(&declared.name) {
+            variables.insert(declared.name.clone(), value.clone());
+        }
     }
     for variable in build
         .environment

@@ -180,48 +180,15 @@ pub fn version_not_found(version: &str, job_category: &str) -> String {
 /// return in the response. The default value is 5.").
 pub const DEFAULT_PAGE_SIZE: i32 = 5;
 
-/// One page of `versions`, and the token that resumes after it — `None` for the last page,
-/// so a paginating client stops.
-///
-/// The whole result is `None` where `next_token` names no boundary of `versions`: a token
-/// this service never issued and one issued for a version the catalogue no longer holds are
-/// the same unusable token, which every paginated listing of this service refuses alike
-/// ([`super::STALE_PAGE_TOKEN`]).
-///
-/// The page carries `max_results` entries where the request names one, bounded by the
-/// service's own page ceiling ([`super::MAX_PAGE_SIZE`]), and [`DEFAULT_PAGE_SIZE`] where it
-/// does not. Walking the token from the first page therefore reports every published
-/// version exactly once, whatever page size the caller asked for.
+/// One page of `versions`, and the token that resumes after it — the service's one page walk
+/// ([`super::name_page`]) over this listing's own documented default.
 #[must_use]
 pub fn version_page(
     versions: &[&str],
     max_results: Option<i32>,
     next_token: Option<&str>,
 ) -> Option<(Vec<String>, Option<String>)> {
-    let start = match next_token {
-        None => 0,
-        Some(token) => {
-            let resumed_after = super::decode_page_token(token)
-                .and_then(|named| versions.iter().position(|held| *held == named))?;
-            resumed_after + 1
-        }
-    };
-    let page_size = max_results
-        .map_or(DEFAULT_PAGE_SIZE, |max| {
-            max.clamp(1, super::MAX_PAGE_SIZE)
-        })
-        .unsigned_abs() as usize;
-    let end = start.saturating_add(page_size).min(versions.len());
-    let page: Vec<String> = versions[start..end]
-        .iter()
-        .map(|version| (*version).to_string())
-        .collect();
-    let next_token = match page.last() {
-        // A token only where a further page exists, so a paginating client stops.
-        Some(last) if end < versions.len() => Some(super::encode_page_token(last)),
-        _ => None,
-    };
-    Some((page, next_token))
+    super::name_page(versions, max_results, next_token, DEFAULT_PAGE_SIZE)
 }
 
 /// The fixed text the refusal of a non-conforming document opens with, before the schema

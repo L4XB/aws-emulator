@@ -84,6 +84,8 @@
 #[allow(unused_imports)]
 use super::types::*;
 
+use crate::service::identity_authorization::Authorizer;
+
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
 // expansion fails with `cannot find macro 'smithy' in this scope` and the
@@ -157,7 +159,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         let state = crate::state::service_state(&*self.engine)
             .ok_or_else(|| internal("the IoT SiteWise store is unavailable"))?;
-        let _ = ctx;
+        let authorizer = Authorizer::of(&*self.engine, ctx, Self::NAME);
 
         // "You can specify up to 128 entries per request." The model carries no
         // `@length` for the list, so the documented bound is enforced here; it is a
@@ -228,7 +230,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // depends on a bound a caller could stretch.
         let mut skipped_entries = Vec::with_capacity(start.min(input.entries.len()));
         for entry in input.entries.iter().take(start) {
-            let (completion_status, error_info) = match resolve_entry(&store, entry, now) {
+            let resolved = resolve_entry(&store, entry, now, &authorizer);
+            let (completion_status, error_info) = match resolved {
                 Ok(_) => (COMPLETION_SUCCESS, None),
                 Err((error_code, _)) => (
                     COMPLETION_ERROR,
@@ -253,7 +256,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut spent = 0usize;
         let mut at = start;
         while let Some(entry) = input.entries.get(at) {
-            let resolved = resolve_entry(&store, entry, now);
+            let resolved = resolve_entry(&store, entry, now, &authorizer);
             let cost = entry_bytes(entry, &resolved);
             // The first entry of a page always goes in, so one entry larger than the
             // whole budget still makes progress instead of stalling the walk.
@@ -334,6 +337,7 @@ fn resolve_entry(
     store: &crate::state::ComAmazonawsIotsitewiseAwsiotsitewiseState,
     entry: &BatchGetAssetPropertyValueEntry,
     now: ::std::time::SystemTime,
+    authorizer: &Authorizer,
 ) -> Result<Option<AssetPropertyValue>, (&'static str, String)> {
     // "To identify an asset property, you must specify one of the following: the
     // assetId and propertyId of an asset property; a propertyAlias." Classified by
@@ -342,7 +346,7 @@ fn resolve_entry(
     // the same mistake the same way — reported as the LIST of the entry's own
     // validation failures a batch read reports one in
     // (`crate::state::entry_validation_message`).
-    let stream = match crate::state::property_reference(
+    let reference = crate::state::property_reference(
         entry.asset_id.as_deref(),
         entry.property_id.as_deref(),
         entry.property_alias.as_deref(),
@@ -352,7 +356,18 @@ fn resolve_entry(
             ERROR_INVALID_REQUEST,
             crate::state::entry_validation_message(sentence),
         )
-    })? {
+    })?;
+
+    // Each entry of a batch read is authorized on its own, against the resource it
+    // ADDRESSES — the asset of its id pair, or the data stream its alias names — and an
+    // entry the caller's identity-based policy does not cover is refused IN the response
+    // rather than answered with the property's value
+    // (`crate::service::identity_authorization`).
+    authorizer
+        .decide_reference(store, &reference)
+        .map_err(|message| (ERROR_ACCESS_DENIED, message))?;
+
+    let stream = match reference {
         crate::state::PropertyReference::Pair {
             asset: asset_label,
             property: property_id,
@@ -400,6 +415,10 @@ fn resolve_entry(
 /// `BatchGetAssetPropertyValueErrorCode` value for an entry naming no stored
 /// property.
 const ERROR_NOT_FOUND: &str = "ResourceNotFoundException";
+
+/// `BatchGetAssetPropertyValueErrorCode` value for an entry the caller's
+/// identity-based policy does not cover.
+const ERROR_ACCESS_DENIED: &str = "AccessDeniedException";
 
 /// `BatchGetAssetPropertyValueErrorCode` value for an entry that identifies no
 /// property at all.

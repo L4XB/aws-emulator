@@ -157,7 +157,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         if input.tags.len() > crate::state::MAX_STORAGE_LENS_TAGS {
-            return Err(crate::state::too_many_storage_lens_tags(input.tags.len()));
+            return Err(crate::state::too_many_storage_lens_tags());
         }
 
         let key = (input.account_id, input.config_id);

@@ -95,6 +95,8 @@
 #[allow(unused_imports)]
 use super::types::*;
 
+use crate::service::identity_authorization::Authorizer;
+
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
 // expansion fails with `cannot find macro 'smithy' in this scope` and the
@@ -164,7 +166,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        _ctx: &smithy_server_runtime::OperationContext<'_>,
+        ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             BatchGetAssetPropertyAggregatesError::Modeled(
@@ -175,6 +177,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 ),
             )
         })?;
+
+        // The principal this request speaks for and the identity-based policies in force
+        // on it, read ONCE for the whole batch, before this service's own store is
+        // locked: each entry is then authorized on its own against the same reading.
+        let authorizer = Authorizer::of(&*self.engine, ctx, Self::NAME);
 
         // "You can specify up to 16 entries per request" — and a batch that names
         // no entry at all asks for nothing, so both ends of the range are refused.
@@ -271,7 +278,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let resolved: Vec<Result<_, (&'static str, String)>> = input
             .entries
             .iter()
-            .map(|entry| resolve_entry(&store, entry))
+            .map(|entry| resolve_entry(&store, entry, &authorizer))
             .collect();
         let windows: Vec<Option<Vec<AggregatedValue>>> = resolved
             .iter()
@@ -400,6 +407,10 @@ const COMPLETION_SUCCESS: &str = "SUCCESS";
 /// reports.
 const COMPLETION_ERROR: &str = "ERROR";
 
+/// `BatchGetAssetPropertyAggregatesErrorCode` value for an entry the caller's
+/// identity-based policy does not cover.
+const ERROR_ACCESS_DENIED: &str = "AccessDeniedException";
+
 /// HTTP 400 `InvalidRequestException` carrying `message`.
 fn invalid_request(message: String) -> BatchGetAssetPropertyAggregatesError {
     BatchGetAssetPropertyAggregatesError::Modeled(
@@ -419,6 +430,7 @@ fn invalid_request(message: String) -> BatchGetAssetPropertyAggregatesError {
 fn resolve_entry<'a>(
     store: &crate::state::ComAmazonawsIotsitewiseAwsiotsitewiseState,
     entry: &'a BatchGetAssetPropertyAggregatesEntry,
+    authorizer: &Authorizer,
 ) -> Result<(crate::state::SeriesKey, crate::state::AggregateQuery<'a>), (&'static str, String)>
 {
     // A stream is named either by the asset and property ids of the property it is
@@ -427,7 +439,7 @@ fn resolve_entry<'a>(
     // (`crate::state::property_reference`) and reported as the LIST of the entry's
     // own validation failures a batch read reports one in
     // (`crate::state::entry_validation_message`).
-    let stream = match crate::state::property_reference(
+    let reference = crate::state::property_reference(
         entry.asset_id.as_deref(),
         entry.property_id.as_deref(),
         entry.property_alias.as_deref(),
@@ -437,7 +449,18 @@ fn resolve_entry<'a>(
             "InvalidRequestException",
             crate::state::entry_validation_message(sentence),
         )
-    })? {
+    })?;
+
+    // Each entry of a batch read is authorized on its own, against the resource it
+    // ADDRESSES — the asset of its id pair, or the data stream its alias names — and an
+    // entry the caller's identity-based policy does not cover is refused IN the response
+    // rather than answered with the stream's aggregates
+    // (`crate::service::identity_authorization`).
+    authorizer
+        .decide_reference(store, &reference)
+        .map_err(|message| (ERROR_ACCESS_DENIED, message))?;
+
+    let stream = match reference {
         crate::state::PropertyReference::Pair {
             asset: asset_label,
             property: property_id,

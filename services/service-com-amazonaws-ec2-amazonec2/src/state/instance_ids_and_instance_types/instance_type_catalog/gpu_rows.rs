@@ -25,6 +25,35 @@ use super::amd_epyc_rows::MILAN_96_CORE_VALID_CORES;
 /// of its network cards carries, which is what a guest holding whole cards is handed.
 const ACCELERATED_WHOLE_CARD_ENA_QUEUES_PER_INTERFACE: i32 = 32;
 
+/// And the count each interface of an instance holding HALF such a card is given: half that
+/// adapter's queues, the step of the published ladder that share of the card carries.
+const ACCELERATED_HALF_CARD_ENA_QUEUES_PER_INTERFACE: i32 = 16;
+
+/// The step the published core counts of the sixth generation graphics family's half-host size
+/// go up in (`VCpuInfo$ValidCores`): the cores of that size are enabled a slice of the host's
+/// processor at a time, so the counts it publishes are the multiples of that slice.
+const G6_HALF_HOST_CORE_STEP: i32 = 6;
+
+/// The `GpuDeviceInfo$GpuPartitionSize` of a size that holds HALF of one accelerator, and the
+/// memory of that half of the L4 device below: a fraction of a device carries that fraction of
+/// its memory.
+const HALF_GPU_PARTITION: f64 = 0.5;
+
+/// A QUARTER of one accelerator, on the same terms.
+const QUARTER_GPU_PARTITION: f64 = 0.25;
+
+/// And an EIGHTH, the finest fraction the device is carved into.
+const EIGHTH_GPU_PARTITION: f64 = 0.125;
+
+/// The memory, in MiB, of half of the L4 device [`L4_ACCELERATOR`] names.
+const HALF_L4_MEMORY_MIB: i32 = L4_ACCELERATOR.1 / 2;
+
+/// Of a quarter of it.
+const QUARTER_L4_MEMORY_MIB: i32 = L4_ACCELERATOR.1 / 4;
+
+/// And of an eighth of it.
+const EIGHTH_L4_MEMORY_MIB: i32 = L4_ACCELERATOR.1 / 8;
+
 /// The `GpuDeviceInfo$Name` of the accelerator the sixth generation graphics families carry,
 /// and its published memory in MiB: a 24 GB device.
 const L4_ACCELERATOR: (&str, i32) = ("L4", 22_888);
@@ -131,20 +160,118 @@ pub(super) static GPU_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .host_features(false, false)
         .ipv4_per_secondary_interface(0),
     // Gr6f — the memory-rich graphics family's fractional size: the same 3rd generation AMD
-    // EPYC host and the same L4 accelerator, published with the `4xlarge`'s own 8,000 Mbps and
+    // EPYC host at the same sustained frequency as every other size carved out of it, and a
+    // SHARE of the same L4 accelerator rather than a device of its own — the `f` of the name
+    // being that fraction. It is published with the `4xlarge`'s own 8,000 Mbps and
     // 32,000 IOPS of dedicated EBS bandwidth and one 450 GB local NVMe device rather than the
     // 600 GB one of the `gr6` size of that name. Its EBS volumes are attached to EBS hardware
     // of the type's own, so its 32 attachments are the volumes' own; it is not offered on a
     // Dedicated Host, ENA Express is not offered on the family, it is not migrated to another
     // host on a user-initiated reboot and carries no local clock, and it takes no interface
     // attachment from a secondary network, so it publishes none of the addresses such an
-    // interface would take.
+    // interface would take. Its network column is the one the `gr6` size of the same width
+    // publishes: a share of the host's network bursting to the family's 25 Gigabit ceiling.
     PublishedInstanceTypeFacts::of("gr6f.4xlarge")
         .ebs(8_000, 32_000, 8_000, 32_000)
         .dedicated_ebs_attachments(32)
         .instance_store(1, 450)
-        .gpus(1, L4_ACCELERATOR.0, NVIDIA, L4_ACCELERATOR.1, ML_AI_WORKLOAD)
-        .processor("AMD", 3.6)
+        .network("Up to 25 Gigabit")
+        .network_bandwidth(10.0, 25.0)
+        .ena_queues(GR6_ENA_QUEUES_PER_INTERFACE)
+        .fractional_gpu(
+            HALF_GPU_PARTITION,
+            L4_ACCELERATOR.0,
+            NVIDIA,
+            HALF_L4_MEMORY_MIB,
+            GRAPHICS_WORKLOAD,
+        )
+        .processor("AMD", 3.4)
+        .dedicated_hosts(false)
+        .ena_srd(false)
+        .host_features(false, false)
+        .ipv4_per_secondary_interface(0),
+    // G6f — the sixth generation graphics family's fractional sizes: the same 3rd generation
+    // AMD EPYC host and the same L4 accelerator as the `g6` family, carved so that a size holds
+    // a SHARE of one device rather than a device of its own. The fraction a size holds is its
+    // share of the vCPUs the whole device is offered with — the `4xlarge` holding the half its
+    // memory-rich twin publishes, and each narrower size half of that again down to the eighth
+    // the device is carved into at the finest, which the two narrowest sizes share. Every size's
+    // EBS volumes are attached to EBS hardware of the type's own, so the 32 attachments each
+    // publishes are the volumes' own, and its EBS figures are the family's rate of 500 Mbps per
+    // vCPU with four I/O operations per second for each Mbps, bursting above what the narrow
+    // sizes sustain to the 5,000 Mbps and 20,000 IOPS of their published column. No size is
+    // offered on a Dedicated Host, none is migrated to another host on a user-initiated reboot,
+    // none carries a local clock, ENA Express is not offered on the family and none takes an
+    // interface attachment from a secondary network.
+    PublishedInstanceTypeFacts::of("g6f.large")
+        .ebs(1_000, 4_000, 5_000, 20_000)
+        .dedicated_ebs_attachments(32)
+        .instance_store(1, 125)
+        .network("Up to 10 Gigabit")
+        .ena_queues(GR6_ENA_QUEUES_PER_INTERFACE)
+        .fractional_gpu(
+            EIGHTH_GPU_PARTITION,
+            L4_ACCELERATOR.0,
+            NVIDIA,
+            EIGHTH_L4_MEMORY_MIB,
+            GRAPHICS_WORKLOAD,
+        )
+        .processor("AMD", 3.4)
+        .dedicated_hosts(false)
+        .ena_srd(false)
+        .host_features(false, false)
+        .ipv4_per_secondary_interface(0),
+    PublishedInstanceTypeFacts::of("g6f.xlarge")
+        .ebs(2_000, 8_000, 5_000, 20_000)
+        .dedicated_ebs_attachments(32)
+        .instance_store(1, 250)
+        .network("Up to 10 Gigabit")
+        .ena_queues(GR6_ENA_QUEUES_PER_INTERFACE)
+        .fractional_gpu(
+            EIGHTH_GPU_PARTITION,
+            L4_ACCELERATOR.0,
+            NVIDIA,
+            EIGHTH_L4_MEMORY_MIB,
+            GRAPHICS_WORKLOAD,
+        )
+        .processor("AMD", 3.4)
+        .dedicated_hosts(false)
+        .ena_srd(false)
+        .host_features(false, false)
+        .ipv4_per_secondary_interface(0),
+    PublishedInstanceTypeFacts::of("g6f.2xlarge")
+        .ebs(4_000, 16_000, 5_000, 20_000)
+        .dedicated_ebs_attachments(32)
+        .instance_store(1, 450)
+        .network("Up to 10 Gigabit")
+        .ena_queues(GR6_ENA_QUEUES_PER_INTERFACE)
+        .fractional_gpu(
+            QUARTER_GPU_PARTITION,
+            L4_ACCELERATOR.0,
+            NVIDIA,
+            QUARTER_L4_MEMORY_MIB,
+            GRAPHICS_WORKLOAD,
+        )
+        .processor("AMD", 3.4)
+        .dedicated_hosts(false)
+        .ena_srd(false)
+        .host_features(false, false)
+        .ipv4_per_secondary_interface(0),
+    PublishedInstanceTypeFacts::of("g6f.4xlarge")
+        .ebs(8_000, 32_000, 8_000, 32_000)
+        .dedicated_ebs_attachments(32)
+        .instance_store(1, 600)
+        .network("Up to 25 Gigabit")
+        .network_bandwidth(10.0, 25.0)
+        .ena_queues(GR6_ENA_QUEUES_PER_INTERFACE)
+        .fractional_gpu(
+            HALF_GPU_PARTITION,
+            L4_ACCELERATOR.0,
+            NVIDIA,
+            HALF_L4_MEMORY_MIB,
+            GRAPHICS_WORKLOAD,
+        )
+        .processor("AMD", 3.4)
         .dedicated_hosts(false)
         .ena_srd(false)
         .host_features(false, false)
@@ -166,18 +293,22 @@ pub(super) static GPU_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
     // 20,000 IOPS that go with it. The sustained figure of those two sizes is DERIVED from the
     // family's rate too: AWS publishes one per type and the recorded figures for these two are
     // not among the ones this catalog has.
-    // The family is not offered on a Dedicated Host, no size of it is migrated to another host
+    // The family is offered on a Dedicated Host at the two widths a host of it is allocated —
+    // the size that holds half the accelerated host and the one that holds the whole of it —
+    // and on no narrower size; no size of it is migrated to another host
     // on a user-initiated reboot and none carries a local clock; the Elastic Fabric Adapter is
     // offered from the size that holds a dedicated share of the host's network up, while ENA
     // Express is offered on the size that holds the whole host alone. No size takes an
     // interface attachment from a secondary network, so each publishes none of the addresses
-    // such an interface would take.
+    // such an interface would take. Its accelerator is published for machine learning work and
+    // for graphics, in that order, and the queues one interface is given by default are the
+    // share of its host's network card the size holds.
     PublishedInstanceTypeFacts::of("g6.xlarge")
         .ebs(2_000, 8_000, 5_000, 20_000)
         .dedicated_ebs_attachments(32)
         .instance_store(1, 250)
         .network("Up to 10 Gigabit")
-        .gpus(1, L4_ACCELERATOR.0, NVIDIA, L4_ACCELERATOR.1, ML_AI_WORKLOAD)
+        .gpus(1, L4_ACCELERATOR.0, NVIDIA, L4_ACCELERATOR.1, ML_AI_AND_GRAPHICS_WORKLOADS)
         .processor("AMD", 3.4)
         .dedicated_hosts(false)
         .ena_srd(false)
@@ -188,7 +319,7 @@ pub(super) static GPU_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .dedicated_ebs_attachments(32)
         .instance_store(1, 450)
         .network("Up to 10 Gigabit")
-        .gpus(1, L4_ACCELERATOR.0, NVIDIA, L4_ACCELERATOR.1, ML_AI_WORKLOAD)
+        .gpus(1, L4_ACCELERATOR.0, NVIDIA, L4_ACCELERATOR.1, ML_AI_AND_GRAPHICS_WORKLOADS)
         .processor("AMD", 3.4)
         .dedicated_hosts(false)
         .ena_srd(false)
@@ -199,7 +330,11 @@ pub(super) static GPU_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .dedicated_ebs_attachments(32)
         .instance_store(1, 600)
         .network("Up to 25 Gigabit")
-        .gpus(1, L4_ACCELERATOR.0, NVIDIA, L4_ACCELERATOR.1, ML_AI_WORKLOAD)
+        // What this size SUSTAINS under that ceiling is the figure published for it, which is
+        // the one its memory-rich twin on the same host publishes at the same width — not the
+        // share its vCPUs would count off the host.
+        .network_bandwidth(10.0, 25.0)
+        .gpus(1, L4_ACCELERATOR.0, NVIDIA, L4_ACCELERATOR.1, ML_AI_AND_GRAPHICS_WORKLOADS)
         .processor("AMD", 3.4)
         .dedicated_hosts(false)
         .ena_srd(false)
@@ -211,7 +346,7 @@ pub(super) static GPU_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .instance_store(2, 450)
         .network_bandwidth(25.0, 25.0)
         .efa(1)
-        .gpus(1, L4_ACCELERATOR.0, NVIDIA, L4_ACCELERATOR.1, ML_AI_WORKLOAD)
+        .gpus(1, L4_ACCELERATOR.0, NVIDIA, L4_ACCELERATOR.1, ML_AI_AND_GRAPHICS_WORKLOADS)
         .processor("AMD", 3.4)
         .dedicated_hosts(false)
         .ena_srd(false)
@@ -223,7 +358,7 @@ pub(super) static GPU_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .instance_store(4, 940)
         .network_bandwidth(40.0, 40.0)
         .efa(1)
-        .gpus(4, L4_ACCELERATOR.0, NVIDIA, L4_ACCELERATOR.1, ML_AI_WORKLOAD)
+        .gpus(4, L4_ACCELERATOR.0, NVIDIA, L4_ACCELERATOR.1, ML_AI_AND_GRAPHICS_WORKLOADS)
         .processor("AMD", 3.4)
         .dedicated_hosts(false)
         .ena_srd(false)
@@ -238,7 +373,7 @@ pub(super) static GPU_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .instance_store(2, 940)
         .network_bandwidth(25.0, 25.0)
         .efa(1)
-        .gpus(1, L4_ACCELERATOR.0, NVIDIA, L4_ACCELERATOR.1, ML_AI_WORKLOAD)
+        .gpus(1, L4_ACCELERATOR.0, NVIDIA, L4_ACCELERATOR.1, ML_AI_AND_GRAPHICS_WORKLOADS)
         .processor("AMD", 3.4)
         .dedicated_hosts(false)
         .ena_srd(false)
@@ -251,10 +386,21 @@ pub(super) static GPU_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         // for it is recorded — publishes twice their 32.
         .dedicated_ebs_attachments(64)        .instance_store(4, 940)
         .network_bandwidth(50.0, 50.0)
+        // The cores of this size are taken a slice of the host's processor at a time, so the
+        // counts it publishes are the multiples of that slice up to its own cores rather than
+        // every count up to them.
+        .cores_in_steps_of(G6_HALF_HOST_CORE_STEP)
+        // A size that holds half the accelerated host is handed half the queues of that host's
+        // network card for each interface, where the sizes that hold a quarter of it and below
+        // are handed the step of the ladder their share carries.
+        .ena_queues(ACCELERATED_HALF_CARD_ENA_QUEUES_PER_INTERFACE)
         .efa(1)
-        .gpus(4, L4_ACCELERATOR.0, NVIDIA, L4_ACCELERATOR.1, ML_AI_WORKLOAD)
+        .gpus(4, L4_ACCELERATOR.0, NVIDIA, L4_ACCELERATOR.1, ML_AI_AND_GRAPHICS_WORKLOADS)
         .processor("AMD", 3.4)
-        .dedicated_hosts(false)
+        // The two sizes that hold half the accelerated host and the whole of it ARE offered on a
+        // Dedicated Host: a host of this family is allocated at those widths, which is what makes
+        // the answer the type's own rather than the family's.
+        .dedicated_hosts(true)
         .ena_srd(false)
         .host_features(false, false)
         .ipv4_per_secondary_interface(0),
@@ -266,10 +412,13 @@ pub(super) static GPU_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .dedicated_ebs_attachments(128)
         .instance_store(8, 940)
         .network_bandwidth(100.0, 100.0)
+        // The size that holds the WHOLE accelerated host is handed the whole queue count of its
+        // network card for each interface.
+        .ena_queues(ACCELERATED_WHOLE_CARD_ENA_QUEUES_PER_INTERFACE)
         .efa(1)
-        .gpus(8, L4_ACCELERATOR.0, NVIDIA, L4_ACCELERATOR.1, ML_AI_WORKLOAD)
+        .gpus(8, L4_ACCELERATOR.0, NVIDIA, L4_ACCELERATOR.1, ML_AI_AND_GRAPHICS_WORKLOADS)
         .processor("AMD", 3.4)
-        .dedicated_hosts(false)
+        .dedicated_hosts(true)
         // The whole host's adapter is this size's own, which is the hardware ENA Express runs
         // on, so this size alone of the family is offered it.
         .ena_srd(true)

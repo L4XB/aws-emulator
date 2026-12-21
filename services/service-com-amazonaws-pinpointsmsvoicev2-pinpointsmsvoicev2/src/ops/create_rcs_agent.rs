@@ -316,6 +316,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             two_way_enabled: false,
             two_way_channel_arn: None,
             two_way_channel_role: None,
+            two_way_media_s3_bucket_name: None,
+            two_way_media_s3_key_prefix: None,
+            two_way_media_s3_role: None,
             two_way_rcs_events_enabled: Vec::new(),
             tags: input.tags.unwrap_or_default(),
         };
@@ -347,11 +350,11 @@ fn rcs_agent_output(record: &crate::state::RcsAgent) -> CreateRcsAgentOutput {
         two_way_channel_arn: record.two_way_channel_arn.clone(),
         two_way_channel_role: record.two_way_channel_role.clone(),
         two_way_enabled: record.two_way_enabled,
-        // The inbound-media destination is part of the two-way channel, which a created
-        // agent has none of.
-        two_way_media_s3_bucket_name: None,
-        two_way_media_s3_key_prefix: None,
-        two_way_media_s3_role: None,
+        // The inbound-media destination is read off the record like every other setting; a
+        // created agent carries none, since only `UpdateRcsAgent` names one.
+        two_way_media_s3_bucket_name: record.two_way_media_s3_bucket_name.clone(),
+        two_way_media_s3_key_prefix: record.two_way_media_s3_key_prefix.clone(),
+        two_way_media_s3_role: record.two_way_media_s3_role.clone(),
         two_way_rcs_events_enabled: (!record.two_way_rcs_events_enabled.is_empty())
             .then(|| record.two_way_rcs_events_enabled.clone()),
         // `Tags` is optional and AWS omits it when the resource carries none.

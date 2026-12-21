@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListClusterExtensionVersions
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListClusterExtensionVersions`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! IMPLEMENTED: reports the versions the service offers an extension under — the catalogue
+//! `crate::state::cluster_extension_catalog` holds — highest version first, one page at a
+//! time, with the `NextToken` resuming after the version the page stopped at. A name the
+//! service offers nothing under is answered with an empty list, as this operation's own doc
+//! states. This is the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListClusterExtensionVersions::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! The versions of ONE extension are what this operation reports; the extensions installed
+//! on a cluster are `ListClusterExtensions`'s, and an installed extension's own details are
+//! `DescribeClusterExtension`'s.
 //!
 //! ## Shape of an operation
 //!
@@ -145,18 +145,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListClusterExtensionVersions` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListClusterExtensionVersionsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListClusterExtensionVersions"))
+        // A pure READ of what the SERVICE offers: an offered version is no resource a caller
+        // creates, so nothing of this service's store is consulted and nothing is written.
+        // `ExtensionName` selects the catalogue, and a name the service offers nothing under
+        // resolves to no versions rather than to a failure ("the response contains an empty
+        // list"), which is also why this operation models no error at all.
+        let _ = (ctx, &self.engine);
+
+        let versions =
+            crate::state::cluster_extension_catalog::offered_versions(&input.extension_name);
+        let (page, next_token) = crate::state::cluster_extension_catalog::version_page(
+            &versions,
+            input.max_results,
+            input.next_token.as_deref(),
+        )
+        .ok_or_else(|| crate::scaffolded::Scaffolded::validation(crate::state::STALE_PAGE_TOKEN))?;
+
+        Ok(ListClusterExtensionVersionsOutput {
+            extension_versions: page
+                .into_iter()
+                .map(|extension_version| ExtensionVersionSummary { extension_version })
+                .collect(),
+            next_token,
+        })
     }
 }

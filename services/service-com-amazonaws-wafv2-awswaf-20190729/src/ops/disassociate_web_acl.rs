@@ -18,6 +18,14 @@
 //! [`crate::state::PROTECTED_RESOURCE_FORMS`]: an ARN no web ACL could ever have
 //! been put in front of is `WAFInvalidParameterException`.
 //!
+//! Ahead of all of that comes the permission: detaching acts on the PROTECTED resource,
+//! so what authorizes it is the action the service that OWNS that resource publishes for
+//! setting a web ACL in front of it, on the resource's own ARN
+//! ([`crate::service::association_authorization`]) — "this call requires permissions that
+//! are specific to the protected resource type" (below). A caller whose identity-based
+//! policies do not allow it is refused with `AccessDeniedException` and the binding stays
+//! where it is.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -171,6 +179,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // A mutation: it removes the binding the association reads report. `ctx`
         // carries the request's own metadata and the in-process channel the protected
         // resource is resolved over.
+
+        // Taking a web ACL away acts on the PROTECTED resource, so the permission it
+        // needs is that resource's owner's — "this call requires permissions that are
+        // specific to the protected resource type" (this operation's own doc) — asked
+        // for on the resource's own ARN ([`crate::service::association_authorization`]).
+        // IAM decides ahead of the service, so this is taken before the parameter is
+        // judged and before anything is resolved: a refused call reads nothing, writes
+        // nothing and leaves the binding exactly as it was.
+        if let Some(refusal) = crate::service::association_authorization::denial(
+            &*self.engine,
+            ctx,
+            &input.resource_arn,
+        ) {
+            crate::state::audit(
+                "DisassociateWebACL",
+                "",
+                "",
+                "",
+                crate::scaffolded::ACCESS_DENIED_CODE,
+            );
+            return Err(crate::scaffolded::Scaffolded::access_denied(refusal));
+        }
 
         // The same judgement `AssociateWebACL` makes on this parameter: an ARN that
         // is malformed, or that names a resource kind a web ACL is never put in

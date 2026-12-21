@@ -36,7 +36,10 @@ use service_com_amazonaws_dataexchange_dataexchange as dataexchange;
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::data_sets::{call, emulator, harness, seconds, Answer};
-use crate::jobs::{create_job, data_set_with_revision, job_cases, ABSENT_ID, LAKE_FORMATION_TYPE};
+use crate::jobs::{
+    align_data_set_origin, create_job, data_set_with_revision, job_cases, ABSENT_ID,
+    LAKE_FORMATION_TYPE,
+};
 
 /// The `State` values a job cannot leave on its own — what a client's wait-for-the-job
 /// loop (and every SDK waiter) polls for.
@@ -286,11 +289,12 @@ pub(crate) fn settle_past_the_execution_span(engine: &Arc<engine::InMemoryEngine
 /// over. A second cancel of the same job conflicts and changes nothing.
 #[tokio::test]
 async fn cancelling_a_waiting_job_moves_it_to_cancelled_for_every_job_type() {
-    let router = emulator();
+    let (router, engine) = harness();
     let (data_set_id, revision_id) = data_set_with_revision(&router, "cancel-waiting").await;
 
     for case in job_cases(&data_set_id, &revision_id) {
         let label = case.job_type;
+        align_data_set_origin(&engine, &data_set_id, case.job_type);
         let (id, created_at) = job_of_type(&router, case.job_type, case.member, case.detail).await;
 
         // The cancellation instant must be distinguishable from the creation one at
@@ -374,6 +378,7 @@ async fn a_started_job_runs_and_settles_in_a_terminal_state_for_every_job_type()
 
     for case in job_cases(&data_set_id, &revision_id) {
         let label = case.job_type;
+        align_data_set_origin(&engine, &data_set_id, case.job_type);
         let (id, created_at) = job_of_type(&router, case.job_type, case.member, case.detail).await;
 
         sleep(TIMESTAMP_GAP);
@@ -476,13 +481,14 @@ async fn a_started_job_runs_and_settles_in_a_terminal_state_for_every_job_type()
 /// This is the loop that used to poll forever.
 #[tokio::test]
 async fn polling_a_started_job_reaches_a_terminal_state() {
-    let router = emulator();
+    let (router, engine) = harness();
     let (data_set_id, revision_id) = data_set_with_revision(&router, "poll-to-terminal").await;
 
     // Every job is started before any is polled, so the whole table costs about one
     // execution span of wall clock rather than one span per row.
     let mut started: Vec<(&'static str, String)> = Vec::new();
     for case in job_cases(&data_set_id, &revision_id) {
+        align_data_set_origin(&engine, &data_set_id, case.job_type);
         let (id, _) = job_of_type(&router, case.job_type, case.member, case.detail).await;
         let answer = start_job(&router, &id).await;
         assert_eq!(

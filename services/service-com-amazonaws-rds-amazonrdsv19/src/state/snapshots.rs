@@ -147,9 +147,17 @@ impl DbClusterSnapshotRecord {
     /// `data_api_storage` is the copy of the cluster's DATA API databases the caller took
     /// beside that one ([`capture_data_api_cluster_data`]), for the same reason: they are
     /// part of the data the cluster held when the snapshot was taken.
+    /// `vpc_id` is the VPC the SOURCE CLUSTER sits in, read by the caller under the same guard
+    /// ([`ComAmazonawsRdsAmazonrdsv19State::vpc_of_db_subnet_group`]).
+    ///
+    /// Every argument is one COPY the caller took under the store's guard — the storage, its
+    /// size, the network and the tags — which is why they are passed one by one rather than
+    /// read here: this constructor holds no store.
+    #[allow(clippy::too_many_arguments)]
     pub fn from_cluster(
         cluster: &DbClusterRecord,
         cluster_has_instances: bool,
+        vpc_id: String,
         snapshot_identifier: &str,
         storage: Option<::std::sync::Arc<data_plane::sql_engine::InstanceDatabase>>,
         data_api_storage: Option<::std::sync::Arc<DataApiClusterData>>,
@@ -198,7 +206,13 @@ impl DbClusterSnapshotRecord {
             // The cluster settings the snapshot reports members of its own for, copied here
             // with the rest so a later change to the cluster cannot rewrite what the
             // snapshot reports.
-            vpc_id: cluster.vpc_id(),
+            //
+            // `VpcId` is the VPC the SOURCE CLUSTER sits in — the one its DB subnet group's
+            // subnets belong to, as the owner of subnets named it
+            // ([`ComAmazonawsRdsAmazonrdsv19State::vpc_of_db_subnet_group`], which the caller
+            // reads under the same guard) — so a client correlating a backup with its network
+            // reads an id that service also reports, rather than one of this service's making.
+            vpc_id,
             backup_retention_period: Some(cluster.backup_retention_period),
             preferred_backup_window: Some(cluster.preferred_backup_window.clone()),
             iam_database_authentication_enabled: cluster.iam_database_authentication_enabled,

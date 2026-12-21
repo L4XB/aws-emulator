@@ -20,8 +20,9 @@ use ::aws_smithy_schema_server::{envelope, Violation, ViolationKind};
 
 use crate::ops::types::{
     Action, ApiGatewayApiAsset, AssetConfiguration, AssetDetails, ConflictException, Details, Event,
-    InternalServerException, JobError, OriginDetails, ResourceNotFoundException, ResponseDetails,
-    S3DataAccessAsset, S3SnapshotAsset, ServiceLimitExceededException, ValidationException,
+    ExportServerSideEncryption, InternalServerException, JobError, OriginDetails,
+    ResourceNotFoundException, ResponseDetails, S3DataAccessAsset, S3SnapshotAsset,
+    ServiceLimitExceededException, ValidationException,
 };
 
 /// The service's SigV4 signing name, and so the ARN service segment.
@@ -1869,6 +1870,76 @@ pub fn event_action_requires_entitled_data_set() -> ValidationException {
     ))
 }
 
+/// The one `ServerSideEncryptionTypes` value that encrypts with an AWS KMS key the
+/// caller names, rather than with keys Amazon S3 manages itself: one of the model's
+/// own values, enumerated by `crate::ops::types::SERVER_SIDE_ENCRYPTION_TYPES_VALUES`
+/// (the test suite pins that this constant is still a member of that set, so the two
+/// cannot drift).
+pub const ENCRYPTION_TYPE_AWS_KMS: &str = "aws:kms";
+
+/// The member of `ExportServerSideEncryption` that names that key, as the model spells
+/// it — which is how a refusal of it names it.
+pub const KMS_KEY_ARN_PARAMETER: &str = "KmsKeyArn";
+
+/// Refuse an export encryption whose `Type` and `KmsKeyArn` do not agree, with the
+/// whole `Message` of the refusal.
+///
+/// The model documents `KmsKeyArn` as "required if you choose aws:kms as an encryption
+/// type" (`smithy_query(query="doc", shape="ExportServerSideEncryption",
+/// member="KmsKeyArn")`), and a key names nothing for a type that encrypts with keys
+/// Amazon S3 manages: so the member is required with [`ENCRYPTION_TYPE_AWS_KMS`] and
+/// admitted with no other type. Both directions are checked here, so every operation
+/// that takes this shape — a job's export details and an event action's auto-export —
+/// refuses the same configuration with the same sentence, before anything is recorded.
+pub fn check_export_encryption(
+    encryption: Option<&ExportServerSideEncryption>,
+) -> Result<(), String> {
+    let Some(encryption) = encryption else {
+        return Ok(());
+    };
+    let names_key = encryption.kms_key_arn.is_some();
+    match encryption.r#type.as_str() {
+        ENCRYPTION_TYPE_AWS_KMS if !names_key => Err(parameters_not_valid_message(&[
+            required_parameter(KMS_KEY_ARN_PARAMETER),
+        ])),
+        // Any other type of the model's set encrypts with keys the caller names none
+        // of, so a key here is a parameter this request may not carry. The clause
+        // naming it states no member, so neither does this refusal.
+        other if other != ENCRYPTION_TYPE_AWS_KMS && names_key => {
+            Err(member_set_message(&[], true).unwrap_or_default())
+        }
+        _ => Ok(()),
+    }
+}
+
+/// The modelled 400 for an export that would write two DIFFERENT assets to one Amazon
+/// S3 object: the destinations it names collide, so one asset's copy would overwrite
+/// the other's and the export would publish neither faithfully.
+///
+/// Fixed text: the sentence states the rule it refuses under — including that a
+/// destination naming no key targets the asset's own name — and names neither the
+/// assets nor the object they collided on.
+pub fn distinct_assets_to_one_object() -> ValidationException {
+    invalid_request(
+        "The request was rejected because it attempted to export distinct assets to the same \
+         target Amazon S3 object. When no key is specified in the request, Asset name is used \
+         as the default target key.",
+    )
+}
+
+/// The modelled 400 for a job whose `Type` cannot work on the data set its details
+/// name, because of that data set's `Origin`.
+///
+/// `job_type` and `origin` are the request's own job type and the stored data set's
+/// `Origin`, which are the two variable parts of the sentence; everything else about it
+/// is fixed.
+pub fn job_type_incompatible_with_origin(job_type: &str, origin: &str) -> ValidationException {
+    invalid_request(format!(
+        "Cannot start the requested Job. Jobs with Type {job_type} are not compatible with Data \
+         Sets where the value for Origin is {origin}."
+    ))
+}
+
 /// The modelled 400 for a request the model's own constraints cannot express.
 /// `message` names the member and the bound it broke, so the caller can fix the
 /// request from it alone.
@@ -2123,6 +2194,10 @@ pub fn bound_action(action: &Action) -> Result<(), String> {
             MAX_KMS_KEY_ARN_CHARS,
         )?;
     }
+    // An auto-export writes the revision to Amazon S3 under the encryption this names,
+    // so the same agreement between its `Type` and its key holds here as for a job's
+    // own export details.
+    check_export_encryption(export.encryption.as_ref())?;
     Ok(())
 }
 

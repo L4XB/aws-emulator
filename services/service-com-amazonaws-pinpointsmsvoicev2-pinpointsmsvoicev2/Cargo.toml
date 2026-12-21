@@ -30,6 +30,11 @@ rust_iso3166 = "0.2"
 # Draws the body of every identifier this service mints, so an id is an opaque token
 # rather than a predictable counter.
 rand = "0.9"
+# The AWS SDK for Amazon SNS, driven over the emulator's own in-process callback:
+# `UpdateRcsAgent` resolves the two-way channel a request names against the service that
+# owns topics before anything is written. Only the generated client is needed — the
+# emulator supplies the transport.
+aws-sdk-sns = { version = "1", default-features = false }
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }

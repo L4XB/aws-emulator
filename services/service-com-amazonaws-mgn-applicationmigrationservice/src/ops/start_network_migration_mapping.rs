@@ -200,137 +200,87 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let strategy = input.security_group_mapping_strategy;
         let now = ::std::time::SystemTime::now();
 
-        let mut store = state.lock();
+        let region = crate::state::request_region(ctx.parts());
 
-        // The mapping run is a run OF an execution OF a definition: a request naming
-        // either one the account holds no record of asked for work on a resource that
-        // does not exist, which is a refusal rather than a job nothing can be read back
-        // from. The definition is checked first, because the execution is only
-        // addressable within it.
-        if store
-            .network_migration_definition_of(&account, &definition_id)
-            .is_none()
-        {
-            crate::state::audit(
-                ctx.parts(),
+        // What the store says about starting this mapping now, taken under the guard and
+        // answered before anything is written: the same reading is taken again below,
+        // because the artifacts this run writes are stored with NO guard held.
+        let (job_id, mut segments) = {
+            let store = state.lock();
+            if let Some(replayed) = answered(
+                mapping_start(
+                    &store,
+                    &account,
+                    &definition_id,
+                    &execution_id,
+                    strategy.as_deref(),
+                    now,
+                ),
+                ctx,
                 Self::NAME,
                 &account,
                 &definition_id,
-                "refused: ResourceNotFoundException",
-            );
-            return Err(
-                StartNetworkMigrationMappingErrorModeled::ResourceNotFoundException(
-                    crate::state::network_migration_definition_not_found(&definition_id),
-                )
-                .into(),
-            );
-        }
-        if store
-            .network_migration_execution_of(&account, &definition_id, &execution_id)
-            .is_none()
-        {
-            crate::state::audit(
-                ctx.parts(),
-                Self::NAME,
-                &account,
                 &execution_id,
-                "refused: ResourceNotFoundException",
-            );
-            return Err(
-                StartNetworkMigrationMappingErrorModeled::ResourceNotFoundException(
-                    crate::state::network_migration_execution_not_found(&execution_id),
-                )
-                .into(),
-            );
+            )? {
+                return Ok(StartNetworkMigrationMappingOutput {
+                    job_id: Some(replayed),
+                });
+            }
+            // Read off the definition this execution runs: what the mapping translates
+            // follows from the plan the definition carries.
+            let configuration = store
+                .network_migration_definition_of(&account, &definition_id)
+                .map(|definition| definition.configuration.clone())
+                .unwrap_or_default();
+            // What the mapping translates: one segment per source configuration the
+            // definition names, each named after the network construct it was translated
+            // from, which is what the job's progress reports the segment counts of and what
+            // `ListNetworkMigrationMapperSegments` reports once the run has finished.
+            // Recorded WITH the run, so every later read of them answers the same records
+            // rather than a composition computed per read.
+            let segments = store.translated_mapper_segments(&configuration);
+            (store.mint_network_migration_job_id(), segments)
+        };
+        // The artifact of a segment is the segment's BYTES, so the run stores them where
+        // objects live — this emulator's own Amazon S3, over the in-process callback, in the
+        // bucket this service holds its segment artifacts in — and a segment reports a
+        // location and a checksum only for an artifact that store TOOK. No state guard is
+        // held across the hop: it awaits.
+        for segment in &mut segments {
+            segment.artifact = store_segment_artifact(
+                ctx,
+                &region,
+                &account,
+                &definition_id,
+                &execution_id,
+                &job_id,
+                segment,
+            )
+            .await;
         }
 
-        // One execution runs one job at a time. While that job is running, the same
-        // request again is the `@idempotent` retry of the call that started it — the
-        // operation models no idempotency token, so the request's own members are the
-        // only thing a retry can be recognised by — and answers that job's id. A request
-        // that would run the mapping under another `securityGroupMappingStrategy`
-        // conflicts with the execution's current state instead.
-        if let Some(running) = store.running_network_migration_mapping_job(
+        let mut store = state.lock();
+        // Re-read under the borrow the record is written with: the reading above was taken
+        // before the hop, and whatever ran in between holds the same gates.
+        if let Some(replayed) = answered(
+            mapping_start(
+                &store,
+                &account,
+                &definition_id,
+                &execution_id,
+                strategy.as_deref(),
+                now,
+            ),
+            ctx,
+            Self::NAME,
             &account,
             &definition_id,
             &execution_id,
-            now,
-        ) {
-            let job_id = running.job_id.clone();
-            if running.security_group_mapping_strategy == strategy {
-                crate::state::audit(ctx.parts(), Self::NAME, &account, &job_id, "replayed");
-                return Ok(StartNetworkMigrationMappingOutput {
-                    job_id: Some(job_id),
-                });
-            }
-            crate::state::audit(
-                ctx.parts(),
-                Self::NAME,
-                &account,
-                &execution_id,
-                "refused: ConflictException",
-            );
-            return Err(StartNetworkMigrationMappingErrorModeled::ConflictException(
-                crate::state::network_migration_job_in_progress(&execution_id),
-            )
-            .into());
+        )? {
+            return Ok(StartNetworkMigrationMappingOutput {
+                job_id: Some(replayed),
+            });
         }
-        // A job of ANOTHER stage of the same execution is work in flight too: this start
-        // is the retry of nothing, and one execution does not run two jobs at once.
-        if store
-            .running_network_migration_job(&account, &definition_id, &execution_id, now)
-            .is_some()
-        {
-            crate::state::audit(
-                ctx.parts(),
-                Self::NAME,
-                &account,
-                &execution_id,
-                "refused: ConflictException",
-            );
-            return Err(StartNetworkMigrationMappingErrorModeled::ConflictException(
-                crate::state::network_migration_job_in_progress(&execution_id),
-            )
-            .into());
-        }
-
-        // The job store is bounded per account AND in total: see
-        // `crate::state::NETWORK_MIGRATION_MAPPING_JOB_QUOTA`.
-        if store.network_migration_mapping_job_store_is_full(&account) {
-            crate::state::audit(
-                ctx.parts(),
-                Self::NAME,
-                &account,
-                &execution_id,
-                "refused: ServiceQuotaExceededException",
-            );
-            return Err(
-                StartNetworkMigrationMappingErrorModeled::ServiceQuotaExceededException(
-                    crate::state::network_migration_mapping_job_quota_exceeded(&account),
-                )
-                .into(),
-            );
-        }
-
-        let job_id = store.mint_network_migration_job_id();
-        // What the mapping translates: one segment per source configuration the
-        // definition names, which is what the job's progress reports the segment counts
-        // of and what `ListNetworkMigrationMapperSegments` reports once the run has
-        // finished. Read off the definition this execution runs and recorded WITH the run,
-        // so every later read of them answers the same records rather than a composition
-        // computed per read.
-        let source_environments: Vec<String> = store
-            .network_migration_definition_of(&account, &definition_id)
-            .map(|definition| {
-                definition
-                    .configuration
-                    .source_configurations
-                    .iter()
-                    .map(|source| source.source_environment.clone())
-                    .collect()
-            })
-            .unwrap_or_default();
-        let segments = store.translated_mapper_segments(&source_environments);
         let stored = store.insert_network_migration_mapping_job(
             crate::state::NetworkMigrationMappingJob::started(
                 job_id.clone(),
@@ -362,4 +312,213 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             job_id: Some(job_id),
         })
     }
+}
+
+/// What the store says about starting one mapping run: the reading
+/// [`mapping_start`] takes of the records a start is decided against, stated once because
+/// it is taken twice — before the artifacts this run writes are stored, and again under the
+/// borrow the record is written with.
+enum MappingStart {
+    /// Nothing is in the way: this start records a run.
+    Clear,
+    /// A run of this very request is already in flight, so this call is the `@idempotent`
+    /// retry of the one that started it and answers that run's id.
+    Replay(String),
+    /// The account holds no record of the definition the request names.
+    DefinitionMissing,
+    /// It holds the definition but no record of the execution within it.
+    ExecutionMissing,
+    /// The execution is running a job already: one execution runs one job at a time.
+    InProgress,
+    /// The job store holds as many mapping jobs as it may.
+    QuotaExceeded,
+}
+
+/// What the store says about starting the mapping of `execution_id` under `definition_id`
+/// in `account_id` under `strategy`, as of `now`.
+///
+/// The mapping run is a run OF an execution OF a definition: a request naming either one the
+/// account holds no record of asked for work on a resource that does not exist, which is a
+/// refusal rather than a job nothing can be read back from. The definition is read first,
+/// because the execution is only addressable within it.
+///
+/// One execution runs one job at a time. While a mapping job of this very request is
+/// running, the same request again is the `@idempotent` retry of the call that started it —
+/// the operation models no idempotency token, so the request's own members are the only
+/// thing a retry can be recognised by. A request that would run the mapping under another
+/// `securityGroupMappingStrategy`, and a job of ANOTHER stage of the same execution,
+/// conflict with the execution's current state instead.
+fn mapping_start(
+    store: &crate::state::ComAmazonawsMgnApplicationmigrationserviceState,
+    account_id: &str,
+    definition_id: &str,
+    execution_id: &str,
+    strategy: Option<&str>,
+    now: ::std::time::SystemTime,
+) -> MappingStart {
+    if store
+        .network_migration_definition_of(account_id, definition_id)
+        .is_none()
+    {
+        return MappingStart::DefinitionMissing;
+    }
+    if store
+        .network_migration_execution_of(account_id, definition_id, execution_id)
+        .is_none()
+    {
+        return MappingStart::ExecutionMissing;
+    }
+    if let Some(running) =
+        store.running_network_migration_mapping_job(account_id, definition_id, execution_id, now)
+    {
+        if running.security_group_mapping_strategy.as_deref() == strategy {
+            return MappingStart::Replay(running.job_id.clone());
+        }
+        return MappingStart::InProgress;
+    }
+    if store
+        .running_network_migration_job(account_id, definition_id, execution_id, now)
+        .is_some()
+    {
+        return MappingStart::InProgress;
+    }
+    // The job store is bounded per account AND in total: see
+    // `crate::state::NETWORK_MIGRATION_MAPPING_JOB_QUOTA`.
+    if store.network_migration_mapping_job_store_is_full(account_id) {
+        return MappingStart::QuotaExceeded;
+    }
+    MappingStart::Clear
+}
+
+/// What the handler does with `answer`: carry on (the start is clear), answer the job an
+/// `@idempotent` retry replays, or word the refusal it is — audited either way, against the
+/// id the answer is about.
+// The error is this operation's own modelled channel, which is what the handler returns: a
+// box here would only be unboxed again at the call site (clippy's `result_large_err`).
+#[allow(clippy::result_large_err)]
+fn answered(
+    answer: MappingStart,
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    operation: &str,
+    account_id: &str,
+    definition_id: &str,
+    execution_id: &str,
+) -> Result<Option<String>, StartNetworkMigrationMappingError> {
+    let (subject, outcome, refusal) = match answer {
+        MappingStart::Clear => return Ok(None),
+        MappingStart::Replay(job_id) => {
+            crate::state::audit(ctx.parts(), operation, account_id, &job_id, "replayed");
+            return Ok(Some(job_id));
+        }
+        MappingStart::DefinitionMissing => (
+            definition_id,
+            "refused: ResourceNotFoundException",
+            StartNetworkMigrationMappingErrorModeled::ResourceNotFoundException(
+                crate::state::network_migration_definition_not_found(definition_id),
+            ),
+        ),
+        MappingStart::ExecutionMissing => (
+            execution_id,
+            "refused: ResourceNotFoundException",
+            StartNetworkMigrationMappingErrorModeled::ResourceNotFoundException(
+                crate::state::network_migration_execution_not_found(execution_id),
+            ),
+        ),
+        MappingStart::InProgress => (
+            execution_id,
+            "refused: ConflictException",
+            StartNetworkMigrationMappingErrorModeled::ConflictException(
+                crate::state::network_migration_job_in_progress(execution_id),
+            ),
+        ),
+        MappingStart::QuotaExceeded => (
+            execution_id,
+            "refused: ServiceQuotaExceededException",
+            StartNetworkMigrationMappingErrorModeled::ServiceQuotaExceededException(
+                crate::state::network_migration_mapping_job_quota_exceeded(account_id),
+            ),
+        ),
+    };
+    crate::state::audit(ctx.parts(), operation, account_id, subject, outcome);
+    Err(refusal.into())
+}
+
+/// Store the artifact of `segment` as an object through this emulator's own Amazon S3,
+/// answering WHERE it was stored and the hash of what was stored there, or `None` when the
+/// object store did not take it.
+///
+/// The artifact goes into the bucket this service holds its segment artifacts in
+/// (`crate::state::mapper_segment_artifact_bucket`), which the run creates if the store
+/// holds none yet: the artifacts are the mapping stage's own product, and the bucket a
+/// definition names is the caller's to hold what the caller asked for.
+///
+/// The hop is the ONE construction of the in-process Amazon S3 client this tree keeps
+/// (`service_common::s3_client`): the transport is the emulator's own callback, so no socket
+/// is opened, no name is resolved and no caller-supplied value reaches it — the bucket is
+/// this service's own, the key is composed out of its own minted ids, and the Region is
+/// narrowed to a Region LABEL (`service_common::arn::region_label`) before it can reach the
+/// endpoint's authority.
+///
+/// A location is reported only for an object the store ANSWERED that it took, so a client
+/// that fetches the artifact and verifies it against the checksum finds both.
+///
+/// Call it with NO state guard held — it awaits.
+async fn store_segment_artifact(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    account_id: &str,
+    definition_id: &str,
+    execution_id: &str,
+    job_id: &str,
+    segment: &crate::state::NetworkMigrationMapperSegmentRecord,
+) -> Option<crate::state::MapperSegmentArtifact> {
+    // The Region reaches the endpoint URL's authority, so a value that is not a Region
+    // LABEL is no address to write to and nothing is asked of any store for it.
+    let region = ::service_common::arn::region_label(region)?;
+    let bucket = crate::state::mapper_segment_artifact_bucket(account_id, region);
+    let key = crate::state::mapper_segment_artifact_key(
+        definition_id,
+        execution_id,
+        job_id,
+        &segment.segment_id,
+    );
+    let document =
+        crate::state::mapper_segment_artifact_document(definition_id, execution_id, job_id, segment);
+    let hash = crate::state::mapper_segment_artifact_hash(document.as_bytes());
+    let client = ::service_common::s3_client::s3_client(ctx.callback(), region);
+    // The stage's bucket exists from the first artifact it has to store. Whether the store
+    // holds it is the STORE's own answer (`service_common::s3_client::bucket_is_absent`),
+    // and a create it refuses leaves the write below to decide whether anything was stored.
+    if ::service_common::s3_client::bucket_is_absent(ctx, region, &bucket).await {
+        let _created = client
+            .create_bucket()
+            .bucket(&bucket)
+            .create_bucket_configuration(
+                ::aws_sdk_s3::types::CreateBucketConfiguration::builder()
+                    .location_constraint(::aws_sdk_s3::types::BucketLocationConstraint::from(
+                        region,
+                    ))
+                    .build(),
+            )
+            .send()
+            .await;
+    }
+    let write = client
+        .put_object()
+        .bucket(&bucket)
+        // The account this service's own bucket belongs to: the object store compares it
+        // with the bucket's owner and refuses a write to a bucket owned by anyone else.
+        .expected_bucket_owner(account_id)
+        .key(&key)
+        .content_type(crate::state::MAPPER_SEGMENT_ARTIFACT_MEDIA_TYPE)
+        .body(::aws_sdk_s3::primitives::ByteStream::from(
+            document.into_bytes(),
+        ));
+    write.send().await.ok()?;
+    Some(crate::state::MapperSegmentArtifact {
+        s3_bucket: bucket,
+        s3_bucket_owner: account_id.to_string(),
+        s3_key: key,
+        hash,
+    })
 }

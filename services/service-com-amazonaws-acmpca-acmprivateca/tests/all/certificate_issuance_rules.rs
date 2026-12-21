@@ -13,9 +13,10 @@
 //!   answered is answered with the certificate that call minted, while a request differing
 //!   in any member that decides the certificate's content gets one of its own;
 //! * the extensions an issued certificate carries are the ones its `TemplateArn` defines —
-//!   `basicConstraints`, critical, with the template's CA flag and the `pathLenConstraint`
-//!   its `PathLenN` portion publishes — plus the subject alternative name the certification
-//!   request asks for;
+//!   `basicConstraints` with the template's CA flag and the `pathLenConstraint` its
+//!   `PathLenN` portion publishes, marked critical for a CA certificate and for the kinds
+//!   whose own name announces the criticality, and left non-critical for an ordinary
+//!   end-entity one — plus the subject alternative name the certification request asks for;
 //! * an `ApiPassthrough` is applied only under a template variant whose name selects it, and
 //!   where it is, the subject and extensions it supplies take priority over the certification
 //!   request's;
@@ -89,6 +90,11 @@ type ExpectedConstraints = Option<(bool, Option<u8>)>;
 /// One row of the template table: the case, the `TemplateArn` the request names, and the
 /// basic constraints the certificate issued under it must carry.
 type TemplateRow<'a> = (&'a str, Option<&'a str>, ExpectedConstraints);
+
+/// The portion of a template name that announces its basic constraints are marked critical
+/// — the only end-entity kinds whose are (the `TemplateArn` values of "Understanding
+/// Certificate Templates").
+const CRITICAL_BASIC_CONSTRAINTS: &str = "CriticalBasicConstraints";
 
 /// A ROOT CA activated with a certificate of its OWN making, valid for `validity`.
 ///
@@ -547,7 +553,7 @@ async fn an_issued_certificate_carries_the_basic_constraints_its_template_define
     ];
 
     // Issue every row first and wait for the clock ONCE, rather than once per row.
-    let mut issued: Vec<(&str, ExpectedConstraints, String)> = Vec::new();
+    let mut issued: Vec<(&str, ExpectedConstraints, Option<&str>, String)> = Vec::new();
     for (case, template, expected) in &rows {
         let mut body = issuance(&arn, &csr, json!({"Type": "DAYS", "Value": 30}));
         if let Some(template) = template {
@@ -558,11 +564,11 @@ async fn an_issued_certificate_carries_the_basic_constraints_its_template_define
             "CertificateArn",
             case,
         );
-        issued.push((case, *expected, certificate_arn));
+        issued.push((case, *expected, *template, certificate_arn));
     }
     wait_for_the_clock();
 
-    for (case, expected, certificate_arn) in issued {
+    for (case, expected, template, certificate_arn) in issued {
         let served = emulator
             .ok(
                 case,
@@ -582,9 +588,17 @@ async fn an_issued_certificate_carries_the_basic_constraints_its_template_define
                 let Some(carried) = carried else {
                     panic!("case {case:?}: expected a basicConstraints extension, got none")
                 };
-                assert!(
-                    carried.critical,
-                    "case {case:?}: basic constraints are critical, got {carried:?}"
+                // Marked critical for a CA certificate — "conforming CAs MUST … mark the
+                // extension as critical" of "all CA certificates" (RFC 5280 section
+                // 4.2.1.9) — and for a kind whose own name announces the criticality,
+                // which is why that portion is in a name at all; an ordinary end-entity
+                // kind's is NOT critical.
+                let expect_critical =
+                    ca || template.is_some_and(|named| named.contains(CRITICAL_BASIC_CONSTRAINTS));
+                assert_eq!(
+                    carried.critical, expect_critical,
+                    "case {case:?}: expected basic constraints critical={expect_critical}, got \
+                     {carried:?}"
                 );
                 let constraints = BasicConstraints::from_der(carried.extn_value.as_bytes())
                     .unwrap_or_else(|error| {

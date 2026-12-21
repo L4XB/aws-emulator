@@ -814,7 +814,16 @@ impl Sockets {
                         })?;
                         (format!("{host}:{port}"), wire, None, true)
                     }
-                    None => return Err(nothing_answers(reach, &host)),
+                    None => {
+                        // Nothing of this emulator answers there. A packet the machine's own
+                        // network CARRIES — one a route of its subnet matches — is simply
+                        // dropped where nothing answers it, and a dropped packet gets no reply
+                        // at all, so what ends the attempt is the CLIENT's own wait
+                        // ([`dropped_with_no_reply`]). Only an address nothing carries a packet
+                        // toward is answered by the stack itself.
+                        return Err(dropped_with_no_reply(reach, &host)
+                            .unwrap_or_else(|| nothing_answers(reach, &host)));
+                    }
                 },
             },
         };
@@ -1367,6 +1376,41 @@ fn nothing_answers(reach: Reachable<'_>, host: &str) -> Failure {
         return Failure::refused();
     }
     Failure::no_route()
+}
+
+/// What a connection whose packets the machine's own network CARRIES, and which nothing
+/// answers, comes to: the attempt ends in a TIMEOUT, because a dropped packet is answered by
+/// nothing at all and only the client's own wait ends it.
+///
+/// Which addresses those are is the VPC the run is attached to: a route of its subnets matches
+/// the destination ([`VpcAttachment::carries_toward`]) — the VPC's own ranges through the local
+/// route, and everything a further route of the table sends somewhere, a default route to a
+/// gateway included. A security group that admits none of the packets, a peering nobody
+/// accepted and a host that is simply not there are all this case: nothing comes back from any
+/// of them, which is what a client's own timeout reports.
+///
+/// `None` when the run has no such network, or the destination is one it carries no packet
+/// toward: those are answered by the stack itself ([`nothing_answers`]), which is the one thing
+/// a host says for an address it has no route to.
+///
+/// The wait itself is NOT spent here, for the reason no span of this emulator is: a call that
+/// slept out the client's own timeout would hold a request open for a span the guest chose. The
+/// outcome is the one the wait comes to, which is what a client branches on.
+fn dropped_with_no_reply(reach: Reachable<'_>, host: &str) -> Option<Failure> {
+    let inside = reach.inside?;
+    let address = super::guest_resolver::addresses_of(reach.inside, reach.served, host)
+        .into_iter()
+        .next()?;
+    let ::std::net::IpAddr::V4(address) = address else {
+        return None;
+    };
+    if address.is_loopback() || bound_to(::std::net::IpAddr::V4(address)) {
+        return None;
+    }
+    if !inside.carries_toward(address) {
+        return None;
+    }
+    Some(Failure::timed_out())
 }
 
 /// The addresses a NAME has, as the resolver of this execution environment answers it

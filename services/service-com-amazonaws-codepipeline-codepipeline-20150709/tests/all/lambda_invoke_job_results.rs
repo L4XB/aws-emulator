@@ -132,6 +132,84 @@ def lambda_handler(event, context):
     return {"reported": False}
 "#;
 
+/// The handler of the function the ARTIFACT row invokes: the shape of a real job worker.
+/// It reads the job back with `GetJobDetails`, takes the artifact-store credentials that
+/// call vends, reads its INPUT artifact from the artifact store with them, and reports
+/// what it found — so a member the job does not carry shows up as a failure the test can
+/// read rather than as a function that never answers.
+const ARTIFACT_HANDLER: &str = r#"
+import boto3
+
+PIPELINE = boto3.client("codepipeline")
+
+
+def lambda_handler(event, context):
+    job = event["CodePipeline.job"]
+    try:
+        data = PIPELINE.get_job_details(jobId=job["id"])["jobDetails"]["data"]
+        credentials = data.get("artifactCredentials")
+        read = 0
+        bucket = ""
+        if credentials and data["inputArtifacts"]:
+            store = boto3.client(
+                "s3",
+                aws_access_key_id=credentials["accessKeyId"],
+                aws_secret_access_key=credentials["secretAccessKey"],
+                aws_session_token=credentials["sessionToken"],
+            )
+            located = data["inputArtifacts"][0]["location"]["s3Location"]
+            read = len(
+                store.get_object(
+                    Bucket=located["bucketName"], Key=located["objectKey"]
+                )["Body"].read()
+            )
+            bucket = located["bucketName"]
+        PIPELINE.put_job_success_result(
+            jobId=job["id"],
+            outputVariables={
+                "EventInputArtifacts": str(len(job["data"]["inputArtifacts"])),
+                "EventOutputArtifacts": str(len(job["data"]["outputArtifacts"])),
+                "EventKeys": ",".join(sorted(job["data"].keys())),
+                "DetailKeys": ",".join(sorted(data.keys())),
+                "Bucket": bucket,
+                "ArtifactBytes": str(read),
+            },
+        )
+        return {"read": read}
+    except Exception as error:
+        PIPELINE.put_job_failure_result(
+            jobId=job["id"],
+            failureDetails={
+                "type": "JobFailed",
+                "message": "{}: {}".format(type(error).__name__, error),
+            },
+        )
+        return {"reported": "failure"}
+"#;
+
+/// The handler of the function the CONTINUATION row invokes: its first run reports
+/// progress with a token, and the run CodePipeline dispatches for that token reports the
+/// token it was handed as the action's output.
+const CONTINUING_HANDLER: &str = r#"
+import boto3
+
+PIPELINE = boto3.client("codepipeline")
+
+
+def lambda_handler(event, context):
+    job = event["CodePipeline.job"]
+    token = job["data"].get("continuationToken")
+    if token is None:
+        PIPELINE.put_job_success_result(
+            jobId=job["id"], continuationToken="phase-2"
+        )
+        return {"continued": True}
+    PIPELINE.put_job_success_result(
+        jobId=job["id"], outputVariables={"ResumedWith": token}
+    )
+    return {"resumed": token}
+"#;
+
 /// One emulator: the shared engine with CodePipeline, S3 and Lambda on it, and the router
 /// that dispatches to all three. The execution plane invokes the function through the
 /// framework's in-process callback and the function calls CodePipeline back through the
@@ -849,22 +927,15 @@ async fn a_reported_job_failure_is_the_actions_failure_and_says_what_failed() {
             (json!(failure_type), json!(message), json!(message)),
             "case {case:?}: the action says what failed, got {detail}"
         );
-        // The run that failed is the one the FUNCTION named — its own invocation, read
-        // off its context — not the dispatch the engine recorded before it ran. A Lambda
-        // request id is a uuid, so that is the shape the reported id takes.
+        // WHICH run performed the action is CodePipeline's own fact about it: it invoked
+        // that function, so the action execution names the function — not the id the
+        // function reported for its own invocation, which names a process outside the
+        // action record.
         let external = reported["externalExecutionId"].as_str().unwrap_or_default();
-        let uuid_shaped = external.len() == 36
-            && external.char_indices().all(|(position, character)| {
-                if matches!(position, 8 | 13 | 18 | 23) {
-                    character == '-'
-                } else {
-                    character.is_ascii_hexdigit()
-                }
-            });
-        assert!(
-            uuid_shaped && external != "launcher",
-            "case {case:?}: expected the run the function reported as having failed, got \
-             {external:?} in {detail}"
+        assert_eq!(
+            external, "launcher",
+            "case {case:?}: expected the function CodePipeline invoked, got {external:?} in \
+             {detail}"
         );
 
         let deadline = Instant::now() + WAIT;
@@ -889,6 +960,179 @@ async fn a_reported_job_failure_is_the_actions_failure_and_says_what_failed() {
             "case {case:?}: the execution fails with the action its function failed"
         );
     }
+}
+
+/// RULE: the job a dispatched action's worker is handed STATES the artifacts it reads and
+/// the artifacts it writes — as the empty list where the action carries none — and, where
+/// it carries any, the credentials for the artifact store, so a worker can read its input
+/// and write its output. The event the function receives is that same job data minus the
+/// two members naming what CodePipeline itself knows about the action (`actionTypeId` and
+/// `pipelineContext`).
+///
+/// The rows differ along what the rule generalises over: whether the action carries an
+/// artifact at all, which is what decides whether its worker needs credentials for the
+/// store.
+#[tokio::test]
+async fn a_dispatched_job_states_its_artifacts_and_the_credentials_to_reach_them() {
+    // (case, whether the invoke action declares the source artifact as its input)
+    let rows: Vec<(&str, bool)> = vec![
+        ("an action that reads an input artifact", true),
+        ("an action that touches no artifact", false),
+    ];
+
+    let emulator = Emulator::new();
+    let bucket = "artifact-reader";
+    emulator.bucket(bucket).await;
+    emulator
+        .put_object(bucket, "source.zip", b"the application bytes")
+        .await;
+    emulator.function("reader", ARTIFACT_HANDLER).await;
+
+    for (index, (case, reads_an_artifact)) in rows.into_iter().enumerate() {
+        let pipeline = format!("artifact-pipeline-{index}");
+        let mut body = declaration(&pipeline, bucket, "reader", "{}", None, None);
+        if !reads_an_artifact {
+            body["pipeline"]["stages"][1]["actions"][0]
+                .as_object_mut()
+                .expect("the invoke action is an object")
+                .remove("inputArtifacts");
+        }
+        emulator.cp_ok("CreatePipeline", &body).await;
+
+        let execution = invoke_stage_execution(&emulator, case, &pipeline).await;
+        let detail = terminal_invoke_action(&emulator, case, &pipeline, &execution).await;
+        assert_eq!(
+            detail["status"],
+            json!("Succeeded"),
+            "case {case:?}: the worker performed the job it was handed, got {detail}"
+        );
+        let reported = &detail["output"]["outputVariables"];
+        // BOTH artifact members are stated, as the empty list where the action carries
+        // none: a worker reads them to learn what it is to read and write.
+        let expected_inputs = if reads_an_artifact { "1" } else { "0" };
+        assert_eq!(
+            (
+                reported["EventInputArtifacts"].clone(),
+                reported["EventOutputArtifacts"].clone(),
+            ),
+            (json!(expected_inputs), json!("0")),
+            "case {case:?}: the job states the artifacts it reads and writes, got {detail}"
+        );
+        let detail_keys = reported["DetailKeys"].as_str().unwrap_or_default();
+        let event_keys: Vec<&str> = reported["EventKeys"]
+            .as_str()
+            .unwrap_or_default()
+            .split(',')
+            .collect();
+        // Every member the event carries is a member of the job's data, and neither of
+        // the two CodePipeline knows the action by is among them.
+        for key in &event_keys {
+            assert!(
+                detail_keys.split(',').any(|held| held == *key)
+                    && !matches!(*key, "actionTypeId" | "pipelineContext"),
+                "case {case:?}: the event carries the job's own data, got {detail}"
+            );
+        }
+        if !reads_an_artifact {
+            // A job needing no credentials: the event is exactly the job's data minus
+            // those two members, member for member.
+            let shared: Vec<&str> = detail_keys
+                .split(',')
+                .filter(|key| !matches!(*key, "actionTypeId" | "pipelineContext"))
+                .collect();
+            assert_eq!(
+                event_keys, shared,
+                "case {case:?}: the event is the job's data minus the two members \
+                 CodePipeline knows the action by, got {detail}"
+            );
+            assert_eq!(
+                reported["ArtifactBytes"],
+                json!("0"),
+                "case {case:?}: an action touching no artifact reads none, got {detail}"
+            );
+            continue;
+        }
+        // A job carrying artifacts is vended credentials for the artifact store, and
+        // those credentials reached the artifact: the worker read its input artifact's
+        // object with them.
+        assert!(
+            detail_keys.split(',').any(|key| key == "artifactCredentials"),
+            "case {case:?}: a job carrying artifacts is vended credentials for them, got \
+             {detail}"
+        );
+        let read: usize = reported["ArtifactBytes"]
+            .as_str()
+            .unwrap_or_default()
+            .parse()
+            .unwrap_or_default();
+        assert_eq!(
+            (read > 0, reported["Bucket"].clone()),
+            (true, json!(bucket)),
+            "case {case:?}: the worker read its input artifact with the vended \
+             credentials, got {detail}"
+        );
+        // The external id of the run that performed the action is the function
+        // CodePipeline invoked for it.
+        assert_eq!(
+            detail["output"]["executionResult"]["externalExecutionId"],
+            json!("reader"),
+            "case {case:?}: the action names the function CodePipeline invoked, got \
+             {detail}"
+        );
+    }
+}
+
+/// RULE: a result that carries a `continuationToken` leaves the action running and
+/// identifies the running instance of it — "future jobs use this token to identify the
+/// running instance of the action" — so for an action CodePipeline performs itself the
+/// work is handed over AGAIN, carrying that token, and the run it reaches reports it. It
+/// is one action execution throughout, settled by the report that carries no token.
+#[tokio::test]
+async fn a_continuation_token_reaches_the_run_the_action_is_dispatched_to_again() {
+    let case = "a function that reports progress with a token";
+    let emulator = Emulator::new();
+    let bucket = "continuing-reporter";
+    emulator.bucket(bucket).await;
+    emulator
+        .put_object(bucket, "source.zip", b"the application bytes")
+        .await;
+    emulator.function("continuer", CONTINUING_HANDLER).await;
+    emulator
+        .cp_ok(
+            "CreatePipeline",
+            &declaration(
+                "continuing-pipeline",
+                bucket,
+                "continuer",
+                "{}",
+                None,
+                None,
+            ),
+        )
+        .await;
+
+    let execution = invoke_stage_execution(&emulator, case, "continuing-pipeline").await;
+    let detail = terminal_invoke_action(&emulator, case, "continuing-pipeline", &execution).await;
+    assert_eq!(
+        (
+            detail["status"].clone(),
+            detail["output"]["outputVariables"]["ResumedWith"].clone(),
+        ),
+        (json!("Succeeded"), json!("phase-2")),
+        "case {case:?}: the token the first report published reached the run that \
+         continued the action, got {detail}"
+    );
+    // One action execution, not two: a continued action is the same run carrying on.
+    let listed = action_executions(&emulator, "continuing-pipeline", &execution).await;
+    let runs = listed
+        .iter()
+        .filter(|entry| entry["actionName"] == json!("InvokeLambda"))
+        .count();
+    assert_eq!(
+        runs, 1,
+        "case {case:?}: a continued action is one action execution, got {runs} in \
+         {listed:?}"
+    );
 }
 
 /// RULE: the outcome a function reported for its job is the action's, and nothing reverses

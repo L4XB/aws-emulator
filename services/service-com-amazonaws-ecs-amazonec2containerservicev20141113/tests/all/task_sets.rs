@@ -112,6 +112,37 @@ pub(crate) async fn describe_task_sets(
     ok(router, "DescribeTaskSets", request, case).await
 }
 
+/// The sentence a `DescribeTaskSets` with no task set to describe earns
+/// (`state::TASK_SETS_EMPTY_MESSAGE`).
+pub(crate) const NO_TASK_SET_TO_DESCRIBE: &str = "TaskSets cannot be empty.";
+
+/// Assert that `service_name` holds NO task set.
+///
+/// What this read describes is the list the request names, or — as here, where it names none —
+/// the task sets the service holds, so a service holding none leaves the read with nothing to
+/// describe, which Amazon ECS refuses rather than answering with an empty report. That refusal
+/// is therefore what "the service holds no task set" looks like through the API.
+pub(crate) async fn assert_holds_no_task_set(
+    router: &MultiServiceRouter,
+    cluster: &str,
+    service_name: &str,
+    case: &str,
+) {
+    let (code, message) = refusal(
+        router,
+        "DescribeTaskSets",
+        json!({ "cluster": cluster, "service": service_name }),
+        case,
+    )
+    .await;
+    assert_eq!(
+        (code.as_str(), message.as_str()),
+        ("InvalidParameterException", NO_TASK_SET_TO_DESCRIBE),
+        "case {case:?}: expected {service_name} to hold no task set, got {code:?} with \
+         {message:?}"
+    );
+}
+
 /// `Scale$value` of a task set, with the modelled default of `0` for a member the wire
 /// omits because it equals that default.
 fn scale_value(task_set: &Value, case: &str) -> f64 {
@@ -275,12 +306,7 @@ async fn create_task_set_accepts_only_a_percent_scale_in_the_documented_range() 
                      {message:?}"
                 );
                 // "AWS rejects it and creates no task set": nothing was stored.
-                let read =
-                    describe_task_sets(&router, cluster, &service_name, None, false, case).await;
-                assert!(
-                    list(&read, "taskSets", case).is_empty(),
-                    "case {case:?}: a refused scale must create no task set, got {read}"
-                );
+                assert_holds_no_task_set(&router, cluster, &service_name, case).await;
             }
             None => {
                 let created = ok(&router, "CreateTaskSet", request, case).await;

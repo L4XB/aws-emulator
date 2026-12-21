@@ -547,7 +547,10 @@ async fn a_tag_set_past_the_modelled_maximum_is_refused_and_creates_nothing() {
     let emulator = Emulator::start();
     let group = &groups()[0];
 
-    // One tag past the modelled `TagList` maximum, and far past it.
+    // One tag past the modelled `TagList` maximum, and far past it. The answer
+    // is the tag-limit refusal naming the limit — the code a tag-management
+    // client prunes tags and retries on — rather than a report of the
+    // constraint, which is not a code S3 Control returns.
     for count in [MAX_TAGS + 1, MAX_TAGS * 2] {
         let case = format!("{count} tags");
         let name = format!("over-tagged-{count}");
@@ -562,9 +565,19 @@ async fn a_tag_set_past_the_modelled_maximum_is_refused_and_creates_nothing() {
             refused.status, refused.body
         );
         assert_eq!(
-            refused.code(),
-            "ValidationException",
-            "case {case}: unexpected error code in {}",
+            (
+                refused.code().as_str(),
+                refused.text("Message").as_deref().unwrap_or_default()
+            ),
+            (
+                "TooManyTags",
+                format!(
+                    "The number of tags exceeds the limit of {MAX_TAGS} tags. Remove some tags \
+                     and try again."
+                )
+                .as_str()
+            ),
+            "case {case}: unexpected refusal in {}",
             refused.body
         );
 

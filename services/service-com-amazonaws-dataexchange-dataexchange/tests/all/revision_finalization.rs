@@ -37,7 +37,7 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use crate::data_sets::{call, create_data_set, emulator, harness, seconds, Answer, REGION};
 use crate::job_lifecycle::{cancel_job, settle_past_the_execution_span, start_job};
-use crate::jobs::{create_job, ABSENT_ID};
+use crate::jobs::{align_data_set_origin, create_job, ABSENT_ID};
 use crate::revisions::create_revision;
 
 /// Well-formed per the modelled `Id` pattern `^[a-zA-Z0-9]{30,40}$` (32 characters)
@@ -648,6 +648,7 @@ async fn finalizing_a_revision_with_outstanding_jobs_is_refused() {
                 ],
             }}),
         };
+        align_data_set_origin(&engine, &data_set_id, job_type);
         let created = create_job(&router, job_type, details, None).await;
         assert_eq!(
             created.status, 201,

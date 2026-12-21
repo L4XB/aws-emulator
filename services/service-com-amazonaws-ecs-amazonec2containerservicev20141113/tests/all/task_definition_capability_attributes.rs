@@ -43,9 +43,6 @@ const EXECUTION_ROLE_ECR_PULL: &str = "ecs.capability.execution-role-ecr-pull";
 const EXECUTION_ROLE_AWSLOGS: &str = "ecs.capability.execution-role-awslogs";
 const DOCKER_1_18: &str = "com.amazonaws.ecs.capability.docker-remote-api.1.18";
 const DOCKER_1_19: &str = "com.amazonaws.ecs.capability.docker-remote-api.1.19";
-/// The version every revision whose task is NOT allocated an interface of its own needs, for
-/// the network mode its containers are created with.
-const DOCKER_1_21: &str = "com.amazonaws.ecs.capability.docker-remote-api.1.21";
 const TASK_ENI: &str = "ecs.capability.task-eni";
 const TASK_IAM_ROLE: &str = "com.amazonaws.ecs.capability.task-iam-role";
 const DRIVER_AWSLOGS: &str = "com.amazonaws.ecs.capability.logging-driver.awslogs";
@@ -161,49 +158,49 @@ async fn image_pull_capabilities_follow_the_registry_and_the_execution_role() {
             case: "an ECR image of this account with no execution role",
             images: vec![ecr_image()],
             execution_role: false,
-            expected: vec![ECR_AUTH, DOCKER_1_21],
+            expected: vec![ECR_AUTH],
         },
         PullRow {
             case: "an ECR image of this account with an execution role",
             images: vec![ecr_image()],
             execution_role: true,
-            expected: vec![ECR_AUTH, EXECUTION_ROLE_ECR_PULL, DOCKER_1_21],
+            expected: vec![ECR_AUTH, EXECUTION_ROLE_ECR_PULL],
         },
         PullRow {
             case: "an ECR image of another account with an execution role",
             images: vec![other_account_ecr_image()],
             execution_role: true,
-            expected: vec![ECR_AUTH, EXECUTION_ROLE_ECR_PULL, DOCKER_1_21],
+            expected: vec![ECR_AUTH, EXECUTION_ROLE_ECR_PULL],
         },
         PullRow {
             case: "the address Amazon ECR announces its registry at here",
             images: vec![ANNOUNCED_REGISTRY_IMAGE.to_string()],
             execution_role: false,
-            expected: vec![ECR_AUTH, DOCKER_1_21],
+            expected: vec![ECR_AUTH],
         },
         PullRow {
             case: "an Amazon ECR Public image, which serves anyone",
             images: vec![PUBLIC_IMAGE.to_string()],
             execution_role: true,
-            expected: vec![DOCKER_1_21],
+            expected: vec![],
         },
         PullRow {
             case: "a Docker Hub reference, which names no registry at all",
             images: vec![HUB_IMAGE.to_string()],
             execution_role: true,
-            expected: vec![DOCKER_1_21],
+            expected: vec![],
         },
         PullRow {
             case: "two containers, the second of them an ECR image",
             images: vec![PUBLIC_IMAGE.to_string(), ecr_image()],
             execution_role: true,
-            expected: vec![ECR_AUTH, EXECUTION_ROLE_ECR_PULL, DOCKER_1_21],
+            expected: vec![ECR_AUTH, EXECUTION_ROLE_ECR_PULL],
         },
         PullRow {
             case: "two ECR images require each capability once",
             images: vec![ecr_image(), other_account_ecr_image()],
             execution_role: true,
-            expected: vec![ECR_AUTH, EXECUTION_ROLE_ECR_PULL, DOCKER_1_21],
+            expected: vec![ECR_AUTH, EXECUTION_ROLE_ECR_PULL],
         },
     ];
 
@@ -271,7 +268,7 @@ async fn a_log_configuration_requires_the_docker_api_versions_its_members_need()
             execution_role: true,
             task_role: false,
             containers: vec![(PUBLIC_IMAGE.to_string(), json!({}))],
-            expected: vec![DOCKER_1_21],
+            expected: vec![],
         },
         LogRow {
             case: "a driver passed no options",
@@ -282,7 +279,7 @@ async fn a_log_configuration_requires_the_docker_api_versions_its_members_need()
                 PUBLIC_IMAGE.to_string(),
                 json!({ "logConfiguration": { "logDriver": "splunk" } }),
             )],
-            expected: vec![DRIVER_SPLUNK, DOCKER_1_18, DOCKER_1_21],
+            expected: vec![DRIVER_SPLUNK, DOCKER_1_18],
         },
         LogRow {
             case: "a driver passed an empty options map asks for no option",
@@ -293,7 +290,7 @@ async fn a_log_configuration_requires_the_docker_api_versions_its_members_need()
                 PUBLIC_IMAGE.to_string(),
                 json!({ "logConfiguration": { "logDriver": "fluentd", "options": {} } }),
             )],
-            expected: vec![DRIVER_FLUENTD, DOCKER_1_18, DOCKER_1_21],
+            expected: vec![DRIVER_FLUENTD, DOCKER_1_18],
         },
         LogRow {
             case: "a driver passed its own options",
@@ -309,7 +306,7 @@ async fn a_log_configuration_requires_the_docker_api_versions_its_members_need()
                     },
                 }),
             )],
-            expected: vec![DRIVER_FLUENTD, DOCKER_1_19, DOCKER_1_18, DOCKER_1_21],
+            expected: vec![DRIVER_FLUENTD, DOCKER_1_19, DOCKER_1_18],
         },
         LogRow {
             case: "awslogs with options on a revision that names an execution role",
@@ -330,7 +327,6 @@ async fn a_log_configuration_requires_the_docker_api_versions_its_members_need()
                 EXECUTION_ROLE_AWSLOGS,
                 DOCKER_1_19,
                 DOCKER_1_18,
-                DOCKER_1_21,
             ],
         },
         LogRow {
@@ -364,7 +360,6 @@ async fn a_log_configuration_requires_the_docker_api_versions_its_members_need()
                 DOCKER_1_19,
                 DOCKER_1_18,
                 DRIVER_FLUENTD,
-                DOCKER_1_21,
             ],
         },
         LogRow {

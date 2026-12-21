@@ -1177,6 +1177,26 @@ pub const CONVERSION_COMPRESSION_MESSAGE: &str =
      conversion is enabled. To enable compression within the converted output format, set \
      the appropriate serialization option in the output format configuration.";
 
+/// A destination that partitions its objects dynamically while naming an object-key prefix
+/// that derives no partition from the record (`crate::state::destination_rules`).
+///
+/// Wholly fixed text: the sentence states what the prefix of such a destination has to
+/// carry, naming neither the prefix the request supplied nor the namespaces it could have
+/// written, because the fault is that the prefix places every object under one key whatever
+/// the partitioning derived.
+pub const DYNAMIC_PARTITIONING_PREFIX_MESSAGE: &str =
+    "S3 Prefix should contain Dynamic Partitioning namespaces when Dynamic Partitioning is \
+     enabled";
+
+/// A destination that turns its Amazon S3 record backup ON while configuring no location for
+/// it to write to (`crate::state::destination_rules`).
+///
+/// Wholly fixed text: the sentence states that the backup DESTINATION is what the request
+/// left out, and names neither the member it would have travelled at nor the mode that asked
+/// for the backup, because the fault is the pair rather than either value.
+pub const S3_BACKUP_DESTINATION_REQUIRED_MESSAGE: &str =
+    "S3 backup destination configuration is required when enabling S3 backup.";
+
 /// A destination whose Amazon S3 BACKUP location asks for a buffer outside the bounds
 /// Firehose supports for one (`crate::state::destination_rules`).
 ///

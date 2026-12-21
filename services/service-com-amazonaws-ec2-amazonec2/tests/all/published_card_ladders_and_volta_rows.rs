@@ -309,18 +309,19 @@ async fn a_card_lists_both_adapter_forms_on_an_efa_type() {
 async fn valid_cores_are_the_published_counts_of_the_type() {
     let (router, _engine) = super::ec2_query::emulator();
 
-    // The sizes whose published lists are recorded: two that publish a quarter of ONE of their
+    // The sizes whose published lists are recorded: four that publish a quarter of ONE of their
     // two processors' cores up to all of them, in eighths of that processor's own count, and
-    // then every core of both; one that publishes the even counts from four up to its own; and
-    // two that take their cores ALL at once, so the one count they publish is the default.
+    // then every core of both; one that publishes every count up to a compute complex and then
+    // the complexes; and one that publishes the even counts from four up to its own.
     // Beside them two sizes whose counts are offered one at a time, which is what every count
     // up to the type's own cores means.
     for (case, expected) in [
         ("c6a.16xlarge", vec![4, 6, 8, 10, 12, 14, 16, 32]),
         ("c6a.32xlarge", vec![8, 12, 16, 20, 24, 28, 32, 64]),
         ("c6a.8xlarge", vec![4, 6, 8, 10, 12, 14, 16]),
-        ("c6a.12xlarge", vec![24]),
-        ("c6a.48xlarge", vec![96]),
+        ("c6a.12xlarge", vec![1, 2, 3, 4, 5, 6, 7, 8, 16, 24]),
+        ("c6a.24xlarge", vec![4, 6, 8, 10, 12, 14, 16, 32, 48]),
+        ("c6a.48xlarge", vec![8, 12, 16, 20, 24, 28, 32, 64, 96]),
         ("c6a.4xlarge", (1..=8).collect()),
         ("c6g.xlarge", (1..=4).collect()),
     ] {

@@ -85,14 +85,58 @@ pub struct QuotedRefusals {
 
 /// How a wrapper collects the violations that refuse one request: the framework's own
 /// walk, bound to one operation's input schema.
-type Collect = fn(&dyn smithy_server_runtime::ServerHttpProtocol, &RtRequest) -> Vec<Violation>;
+///
+/// The PLAIN walk is held as the three values it needs — the read of the request's body
+/// (the one thing per input TYPE), the input schema the violations are collected against,
+/// and the echo mode — rather than as a function compiled once per operation. A mode that
+/// post-processes what the walk found (the restoring modes below) is still a function, since
+/// what it does after the walk is the mode itself. Why it matters: a body per operation of
+/// every service that wraps one is what the test binary linking every service cannot afford,
+/// which is the same reason this wrapper is ONE type rather than one per operation.
+enum Collect {
+    /// The walk, reached through the crate's one non-generic entry to it
+    /// ([`crate::validation::violations_read`]) with no per-operation body between.
+    Walk {
+        read: crate::validation::ReadInput,
+        schema: &'static aws_smithy_schema::Schema,
+        echoes: crate::validation::Echoes,
+    },
+    /// A mode that reads the same walk and then restores the value half of each clause.
+    Restoring(fn(&dyn smithy_server_runtime::ServerHttpProtocol, &RtRequest) -> Vec<Violation>),
+}
+
+impl Collect {
+    /// The violations this mode finds in `req`. ONE body for every operation of every
+    /// service, for the reason [`Collect`] states.
+    fn violations(
+        &self,
+        protocol: &dyn smithy_server_runtime::ServerHttpProtocol,
+        req: &RtRequest,
+    ) -> Vec<Violation> {
+        match self {
+            Self::Walk {
+                read,
+                schema,
+                echoes,
+            } => {
+                crate::validation::violations_read(*read, schema, protocol, req, *echoes)
+                    .violations
+            }
+            Self::Restoring(collect) => collect(protocol, req),
+        }
+    }
+}
 
 impl QuotedRefusals {
     /// Wrap one operation, already constructed from the shared engine.
     pub fn new<O: Operation + ErasedOperation + 'static>(operation: O) -> Self {
         Self {
             operation: Box::new(operation),
-            collect: crate::validation::refusing_violations::<O>,
+            collect: Collect::Walk {
+                read: crate::validation::read_of::<O>(),
+                schema: <O as Operation>::INPUT_SCHEMA,
+                echoes: crate::validation::Echoes::Submitted,
+            },
         }
     }
 
@@ -116,7 +160,11 @@ impl QuotedRefusals {
     ) -> Self {
         Self {
             operation: Box::new(operation),
-            collect: violations_quoting_up_to::<O, MAX_ECHO>,
+            collect: Collect::Walk {
+                read: crate::validation::read_of::<O>(),
+                schema: <O as Operation>::INPUT_SCHEMA,
+                echoes: crate::validation::Echoes::SubmittedUpTo(MAX_ECHO),
+            },
         }
     }
 
@@ -136,7 +184,7 @@ impl QuotedRefusals {
     ) -> Self {
         Self {
             operation: Box::new(operation),
-            collect: restoring_elided_values::<O>,
+            collect: Collect::Restoring(restoring_elided_values::<O>),
         }
     }
 }
@@ -152,7 +200,11 @@ impl QuotedRefusals {
     pub fn over<S: Operation>(operation: Box<dyn ErasedOperation>) -> Self {
         Self {
             operation,
-            collect: crate::validation::refusing_violations::<S>,
+            collect: Collect::Walk {
+                read: crate::validation::read_of::<S>(),
+                schema: <S as Operation>::INPUT_SCHEMA,
+                echoes: crate::validation::Echoes::Submitted,
+            },
         }
     }
 
@@ -163,7 +215,7 @@ impl QuotedRefusals {
     ) -> Self {
         Self {
             operation,
-            collect: restoring_elided_values::<S>,
+            collect: Collect::Restoring(restoring_elided_values::<S>),
         }
     }
 
@@ -185,7 +237,7 @@ impl QuotedRefusals {
     ) -> Self {
         Self {
             operation,
-            collect: restoring_elided_values_and_collections::<S>,
+            collect: Collect::Restoring(restoring_elided_values_and_collections::<S>),
         }
     }
 
@@ -215,7 +267,9 @@ impl QuotedRefusals {
     ) -> Self {
         Self {
             operation,
-            collect: restoring_elided_values_and_collections_quoting_up_to::<S, MAX_ECHO>,
+            collect: Collect::Restoring(
+                restoring_elided_values_and_collections_quoting_up_to::<S, MAX_ECHO>,
+            ),
         }
     }
 
@@ -236,7 +290,7 @@ impl QuotedRefusals {
     ) -> Self {
         Self {
             operation,
-            collect: restoring_elided_values_keeping_withheld::<S>,
+            collect: Collect::Restoring(restoring_elided_values_keeping_withheld::<S>),
         }
     }
 
@@ -266,7 +320,9 @@ impl QuotedRefusals {
     ) -> Self {
         Self {
             operation,
-            collect: restoring_elided_values_keeping_withheld_quoting_up_to::<S, MAX_ECHO>,
+            collect: Collect::Restoring(
+                restoring_elided_values_keeping_withheld_quoting_up_to::<S, MAX_ECHO>,
+            ),
         }
     }
 
@@ -275,7 +331,7 @@ impl QuotedRefusals {
     /// the wrapped operation.
     fn refusal(&self, svc: &dyn Service, req: &RtRequest) -> Option<RtResponse> {
         let definition = svc.definition();
-        let violations = (self.collect)(definition.protocol(), req);
+        let violations = self.collect.violations(definition.protocol(), req);
         if violations.is_empty() {
             return None;
         }
@@ -285,20 +341,6 @@ impl QuotedRefusals {
         let chosen = svc.override_refusal(&Refusal::Invalid(violations.clone()));
         Some(definition.refusal_response(ProtocolError::Invalid(violations), chosen, req))
     }
-}
-
-/// The violations that refuse one request against `O`'s input schema, with each clause's
-/// value echo restored up to the ceiling the SERVICE stated
-/// ([`QuotedRefusals::quoting_up_to`]).
-///
-/// A function rather than a closure because [`Collect`] is a plain function pointer: the
-/// ceiling travels as a const generic argument, so it is part of the function the wrapper
-/// holds rather than data beside it.
-fn violations_quoting_up_to<O: Operation, const MAX_ECHO: usize>(
-    protocol: &dyn smithy_server_runtime::ServerHttpProtocol,
-    req: &RtRequest,
-) -> Vec<Violation> {
-    crate::validation::refusing_violations_quoting_up_to::<O>(protocol, req, MAX_ECHO)
 }
 
 /// The violations that refuse one request against `O`'s input schema, with the value half of
@@ -343,8 +385,8 @@ fn restoring_elided_values_and_collections<O: Operation>(
 /// SERVICE stated
 /// ([`QuotedRefusals::over_restoring_elided_values_and_collections_quoting_up_to`]).
 ///
-/// A function rather than a closure for the reason [`violations_quoting_up_to`] is: [`Collect`]
-/// is a plain function pointer, so the ceiling travels as a const generic argument. The
+/// A function rather than a closure because a restoring mode travels as a plain function
+/// pointer ([`Collect`]), so the ceiling travels as a const generic argument of it. The
 /// restoring step is the shared one, so a service that raises the ceiling words its clauses
 /// exactly as one that does not.
 fn restoring_elided_values_and_collections_quoting_up_to<O: Operation, const MAX_ECHO: usize>(
@@ -399,8 +441,8 @@ fn restoring_elided_values_keeping_withheld<O: Operation>(
 /// SERVICE stated
 /// ([`QuotedRefusals::over_restoring_elided_values_keeping_withheld_quoting_up_to`]).
 ///
-/// A function rather than a closure for the reason [`violations_quoting_up_to`] is: [`Collect`]
-/// is a plain function pointer, so the ceiling travels as a const generic argument. The
+/// A function rather than a closure because a restoring mode travels as a plain function
+/// pointer ([`Collect`]), so the ceiling travels as a const generic argument of it. The
 /// restoring step is the shared one, so a service that raises the ceiling words its clauses
 /// exactly as one that does not.
 fn restoring_elided_values_keeping_withheld_quoting_up_to<O: Operation, const MAX_ECHO: usize>(

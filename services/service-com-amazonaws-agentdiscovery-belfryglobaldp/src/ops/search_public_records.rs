@@ -265,19 +265,43 @@ fn page_size(requested: Option<i32>) -> Result<usize, SearchPublicRecordsError> 
     }
 }
 
-/// A 400 `ValidationException` refusing the request's `filters` member, naming the
-/// member and the rule the expression broke, in this service's own modelled error shape
-/// and with the `errorCode` the ARD surface requires.
+/// A 400 `ValidationException` refusing the request's `filters` member, carrying the
+/// rule the expression broke as the walk worded it, in this service's own modelled error
+/// shape and with the `errorCode` the ARD surface requires.
+///
+/// The message is the rule's own sentence and nothing else: the refused member's name is
+/// not part of what this surface serializes for a filter refusal.
 fn filter_refusal(message: String) -> SearchPublicRecordsError {
-    SearchPublicRecordsErrorModeled::ValidationException(invalid_argument(format!(
-        "filters: {message}"
-    )))
-    .into()
+    SearchPublicRecordsErrorModeled::ValidationException(invalid_argument(message)).into()
 }
+
+/// How a bounded array operand of the filter grammar is refused: the operator the
+/// request used, the field whose condition carries it where the bound sits on a field's
+/// operand, and the documented bounds — the count the request actually carried is not
+/// part of the sentence, and neither is the member the expression arrived in.
+fn array_bound_refusal(
+    operator: &str,
+    field: Option<&str>,
+    bounds: (usize, usize),
+    unit: &str,
+) -> String {
+    let (min, max) = bounds;
+    match field {
+        Some(field) => format!("{operator} on '{field}' takes an array of {min}-{max} {unit}."),
+        None => format!("{operator} takes an array of {min}-{max} {unit}."),
+    }
+}
+
+/// What a `$and` / `$or` holds, and what `$in` holds, as a bound refusal names them.
+const UNIT_OBJECTS: &str = "objects";
+const UNIT_VALUES: &str = "values";
 
 /// How many conditions one filter expression may carry: the `filters` member documents
 /// "at most 10 conditions". It bounds the breadth of the walk as well — a `$and` / `$or`
-/// cannot carry more branches than the whole expression may carry conditions.
+/// cannot carry more branches than the whole expression may carry conditions, and carries
+/// at least one, since the member's documentation makes an expression naming no condition
+/// ("`{}` is invalid") invalid.
+const MIN_CONDITIONS: usize = 1;
 const MAX_CONDITIONS: usize = 10;
 
 /// How many values `$in` takes: the `filters` member documents "`$in` takes 1-25 values".
@@ -453,7 +477,7 @@ impl Filter<'_> {
                         .is_some_and(|values| !values.iter().any(|value| value == unwanted))
                 }
                 OPERATOR_IN => {
-                    let wanted = in_operands(operand)?;
+                    let wanted = in_operands(field, operand)?;
                     carries(held.as_deref(), |value| wanted.contains(&value))
                 }
                 OPERATOR_PREFIX if field != FIELD_IDENTIFIER => {
@@ -488,16 +512,13 @@ fn carries(held: Option<&[String]>, predicate: impl Fn(&String) -> bool) -> bool
 
 /// The branches of a `$and` / `$or`: a bounded array of single-condition objects.
 fn branches<'a>(operator: &str, value: &'a Document) -> Result<&'a Vec<Document>, String> {
+    let refused =
+        || array_bound_refusal(operator, None, (MIN_CONDITIONS, MAX_CONDITIONS), UNIT_OBJECTS);
     let Document::Array(branches) = value else {
-        return Err(format!(
-            "{operator} takes an array of single-condition objects."
-        ));
+        return Err(refused());
     };
-    if branches.is_empty() || branches.len() > MAX_CONDITIONS {
-        return Err(format!(
-            "{operator} takes between 1 and {MAX_CONDITIONS} single-condition objects, got {}.",
-            branches.len()
-        ));
+    if !(MIN_CONDITIONS..=MAX_CONDITIONS).contains(&branches.len()) {
+        return Err(refused());
     }
     Ok(branches)
 }
@@ -518,16 +539,23 @@ fn text_operand<'a>(operator: &str, operand: &'a Document) -> Result<&'a String,
     Ok(text)
 }
 
-/// The values `$in` tests membership of: a bounded array of filter values.
-fn in_operands(operand: &Document) -> Result<Vec<&String>, String> {
+/// The values `$in` tests membership of: a bounded array of filter values, refused by
+/// naming the field whose condition carries it, since that is where the grammar puts
+/// this bound.
+fn in_operands<'a>(field: &str, operand: &'a Document) -> Result<Vec<&'a String>, String> {
+    let refused = || {
+        array_bound_refusal(
+            OPERATOR_IN,
+            Some(field),
+            (MIN_IN_VALUES, MAX_IN_VALUES),
+            UNIT_VALUES,
+        )
+    };
     let Document::Array(candidates) = operand else {
-        return Err(format!("{OPERATOR_IN} takes an array of string values."));
+        return Err(refused());
     };
     if !(MIN_IN_VALUES..=MAX_IN_VALUES).contains(&candidates.len()) {
-        return Err(format!(
-            "{OPERATOR_IN} takes between {MIN_IN_VALUES} and {MAX_IN_VALUES} values, got {}.",
-            candidates.len()
-        ));
+        return Err(refused());
     }
     candidates
         .iter()

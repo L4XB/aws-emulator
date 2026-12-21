@@ -3,8 +3,10 @@
 //! @op DescribeTaskSets
 //! Reports the task sets of one service of one cluster, as they are stored: the request
 //! narrows them to the ids or ARNs it names, and a reference that names none of them is
-//! reported as a `MISSING` failure rather than refusing the batch. A REPORTING operation
-//! — nothing here changes what a later caller sees.
+//! reported as a `MISSING` failure rather than refusing the batch. What the read describes
+//! is the list the request names, or — when it names none — the task sets the service holds,
+//! and a read with NO task set to describe either way is refused rather than answered with an
+//! empty report. A REPORTING operation — nothing here changes what a later caller sees.
 //!
 //! ## Shape of an operation
 //!
@@ -229,9 +231,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .services
             .get(&(cluster_name.clone(), service_name.clone()))
         else {
+            // This read NAMES the service it could not find
+            // ([`crate::state::requested_service_not_found_message`]), rather than stating
+            // the fixed sentence the other service refusals of this API carry.
             return Err(DescribeTaskSetsErrorModeled::ServiceNotFoundException(
                 ServiceNotFoundException {
-                    message: Some(crate::state::SERVICE_NOT_FOUND_MESSAGE.to_string()),
+                    message: Some(crate::state::requested_service_not_found_message(
+                        &service_name,
+                    )),
                 },
             )
             .into());
@@ -242,6 +249,47 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(DescribeTaskSetsErrorModeled::ServiceNotActiveException(
                 ServiceNotActiveException {
                     message: Some(crate::state::SERVICE_NOT_ACTIVE_MESSAGE.to_string()),
+                },
+            )
+            .into());
+        }
+
+        // "This is used when a service uses the EXTERNAL deployment controller type": a
+        // service whose own scheduler places its tasks (`ECS`) holds no task set at all, so
+        // there is none for this read to report — Amazon ECS states that as the one sentence
+        // the task-set surface publishes for the condition
+        // ([`crate::state::TASK_SET_MANAGEMENT_UNSUPPORTED_MESSAGE`]) rather than reporting
+        // the service as holding none.
+        if service.places_tasks() {
+            return Err(DescribeTaskSetsErrorModeled::InvalidParameterException(
+                InvalidParameterException {
+                    message: Some(
+                        crate::state::TASK_SET_MANAGEMENT_UNSUPPORTED_MESSAGE.to_string(),
+                    ),
+                },
+            )
+            .into());
+        }
+
+        // WHICH task sets this read describes: "the ID or full Amazon Resource Name (ARN) of
+        // task sets to describe" is OPTIONAL, so a request that names none asks for the ones
+        // the SERVICE holds. A read that would describe no task set at all — a list that is
+        // there and names none, or no list beside a service holding none — is refused
+        // ([`crate::state::TASK_SETS_EMPTY_MESSAGE`]) rather than answered with an empty
+        // report. A list that NAMES task sets is not empty whether or not they resolve:
+        // each entry the service does not hold is reported beside the results as the
+        // `MISSING` failure further down, which is what a client matches back to the
+        // identifier it asked about.
+        let describes_nothing = match input.task_sets.as_ref() {
+            Some(named) => crate::state::names_nothing(named),
+            None => guard
+                .service_task_sets(&cluster_name, &service_name)
+                .is_empty(),
+        };
+        if describes_nothing {
+            return Err(DescribeTaskSetsErrorModeled::InvalidParameterException(
+                InvalidParameterException {
+                    message: Some(crate::state::TASK_SETS_EMPTY_MESSAGE.to_string()),
                 },
             )
             .into());

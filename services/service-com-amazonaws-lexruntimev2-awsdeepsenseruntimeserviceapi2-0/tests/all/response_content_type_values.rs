@@ -18,10 +18,11 @@
 //! those same values, which the crate's `speech_turn` suite drives end to end.
 //!
 //! The table below spans that class — the listed text spellings, every listed
-//! audio format, media types of other types and subtypes, the listed media type
-//! with a charset it does not list, a value that is no media type at all — and
-//! drives each row through BOTH operations that take the member as a request
-//! value, because they answer the same way for the same value.
+//! audio format, audio formats the list does NOT name, media types of other
+//! types and subtypes, the listed media type with a charset it does not list, a
+//! value that is no media type at all — and drives each row through BOTH
+//! operations that take the member as a request value, because they answer the
+//! same way for the same value.
 
 use serde_json::json;
 
@@ -117,6 +118,28 @@ fn rows() -> Vec<(&'static str, &'static str, Owed)> {
         (
             "the audio type with no format behind it",
             "audio/",
+            Owed::Unaccepted,
+        ),
+        // An audio format the accepted-values list does not name: the speech of
+        // a turn is not synthesized in it, so it is refused rather than answered
+        // in one of the formats the list does name.
+        (
+            "an audio format the member does not list",
+            "audio/flac",
+            Owed::Unaccepted,
+        ),
+        (
+            "another audio format the member does not list",
+            "audio/wav",
+            Owed::Unaccepted,
+        ),
+        // A format only the REQUEST side lists
+        // (`RecognizeUtteranceRequest$requestContentType`: "audio/lpcm;
+        // sample-rate=8000; …"), which is not a value a response may be asked
+        // for.
+        (
+            "an audio format only a request stream may declare",
+            "audio/lpcm; sample-rate=8000; sample-size-bits=16; channel-count=1; is-big-endian=false",
             Owed::Unaccepted,
         ),
         ("a value that is no media type at all", "banana", Owed::Unaccepted),

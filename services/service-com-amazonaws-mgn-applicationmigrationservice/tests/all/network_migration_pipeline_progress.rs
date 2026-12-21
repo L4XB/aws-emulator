@@ -84,7 +84,13 @@ const JOB_STATUSES: [&str; 4] = ["PENDING", "STARTED", "SUCCEEDED", "FAILED"];
 /// The steps a MAPPING run reports, in the order it runs them, and whether the segment
 /// counters belong to each. Source: the progress this service answers a mapping listing
 /// with (`crate::state::MAPPING_JOB_STEPS`), stated here from the wire side.
-const MAPPING_STEPS: [(&str, bool); 2] = [("Preparing", false), ("Saving", false)];
+const MAPPING_STEPS: [(&str, bool); 5] = [
+    ("Preparing", false),
+    ("Translating", true),
+    ("Linking Segments", false),
+    ("Validating", false),
+    ("Saving", false),
+];
 
 /// The steps a CODE-GENERATION run reports before the ones named after an output format,
 /// likewise (`crate::state::code_generation_job_steps`).

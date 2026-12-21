@@ -242,6 +242,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         }
+        // A service whose own scheduler places its tasks (`ECS`) holds no task set at all, so
+        // there is none for this call to modify: the one sentence the task-set surface
+        // publishes for that condition
+        // ([`crate::state::TASK_SET_MANAGEMENT_UNSUPPORTED_MESSAGE`]).
+        if service.places_tasks() {
+            return Err(UpdateTaskSetErrorModeled::InvalidParameterException(
+                InvalidParameterException {
+                    message: Some(
+                        crate::state::TASK_SET_MANAGEMENT_UNSUPPORTED_MESSAGE.to_string(),
+                    ),
+                },
+            )
+            .into());
+        }
 
         // "The short name or full Amazon Resource Name (ARN) of the task set to update" —
         // either form, and only a task set THIS service holds. The task set is resolved

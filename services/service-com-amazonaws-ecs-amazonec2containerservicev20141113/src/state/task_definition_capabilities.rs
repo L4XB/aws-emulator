@@ -10,7 +10,7 @@
 //! in the order Amazon ECS derives it: the capabilities each CONTAINER's own features need
 //! first, container by container and feature by feature, then the ones the revision
 //! as a whole needs — the task role's, fault injection, the execution role's image pull, the
-//! network mode its containers are created with, the task-networking pair and the Docker
+//! task-networking pair and the Docker
 //! remote-API version the startup-ordering feature is
 //! served by last. A
 //! capability two features need is reported ONCE, where it was first derived — and a
@@ -69,14 +69,18 @@ pub const ATTRIBUTE_DOCKER_REMOTE_API_1_24: &str =
 /// revisions pair the two — this version ahead of the capability itself — whichever network
 /// mode the revision runs the feature under.
 ///
-/// The same version carries two further things recorded revisions pair with it: the
+/// The same version carries one further thing recorded revisions pair with it: the
 /// hosts-file entries ONE container is created with (`ContainerDefinition$extraHosts` "maps
-/// to `ExtraHosts` in the docker container create command"), and the NETWORK MODE every
-/// container of a task that does not run in `awsvpc` is created with —
-/// `TaskDefinition$networkMode` "maps to `NetworkMode` in the docker container create
-/// command", which the agent sets on each container, where `awsvpc` instead attaches the
-/// task's own interface and is paired with the floor and the interface capability
-/// ([`ATTRIBUTE_DOCKER_REMOTE_API_1_18`], [`ATTRIBUTE_TASK_ENI`]).
+/// to `ExtraHosts` in the docker container create command").
+///
+/// The NETWORK MODE a task's containers are created with is NOT one of them. A revision
+/// requires a container-runtime API version only for a FEATURE whose own member asks for
+/// that version, and `TaskDefinition$networkMode` asks for none: recorded revisions that
+/// declare a mode other than `awsvpc` require whatever versions their containers' features
+/// need and nothing on account of the mode, while `awsvpc` — where "the task is allocated an
+/// elastic network interface" of its own — is paired with the floor and the interface
+/// capability ([`ATTRIBUTE_DOCKER_REMOTE_API_1_18`], [`ATTRIBUTE_TASK_ENI`]) for the
+/// interface, not for a mode its containers are created with.
 pub const ATTRIBUTE_DOCKER_REMOTE_API_1_21: &str =
     "com.amazonaws.ecs.capability.docker-remote-api.1.21";
 
@@ -355,13 +359,13 @@ impl TaskDefinitionRecord {
     /// [`ATTRIBUTE_FAULT_INJECTION`] and the runtime API version that feature is served
     /// through ([`ATTRIBUTE_DOCKER_REMOTE_API_1_21`]); such an image TOGETHER with an
     /// `executionRoleArn` needs [`ATTRIBUTE_EXECUTION_ROLE_ECR_PULL`], the pull made as
-    /// that role; a revision whose task runs in any network mode but `awsvpc` needs the API
-    /// version that carries the mode its containers are created with
-    /// ([`ATTRIBUTE_DOCKER_REMOTE_API_1_21`]); and a task on the EC2 network stack (`awsvpc`
+    /// that role; and a task on the EC2 network stack (`awsvpc`
     /// or `host`) needs the Docker
     /// remote-API floor [`ATTRIBUTE_DOCKER_REMOTE_API_1_18`] names, with
     /// [`ATTRIBUTE_TASK_ENI`] beside it where the task is allocated an interface of its own.
-    /// A revision that declares NO such feature requires only what its network mode does.
+    /// The network MODE a task's containers are created with asks for no runtime API version
+    /// of its own, so a revision that declares NO such feature and runs in `bridge`, `host`
+    /// or `none` requires nothing at all and reads back without the member.
     /// Each name is FIXED text
     /// completed only by the feature it is derived from, never by the account, the family
     /// or the revision. The names are the Amazon ECS container-agent capabilities, which
@@ -398,20 +402,16 @@ impl TaskDefinitionRecord {
         if has_execution_role && self.pull_needs_authentication() {
             require(&mut names, ATTRIBUTE_EXECUTION_ROLE_ECR_PULL.to_string());
         }
-        // A revision whose task runs in any network mode but `awsvpc` needs an instance
-        // speaking the API version that carries the mode its containers are created with
-        // ([`ATTRIBUTE_DOCKER_REMOTE_API_1_21`]) — `awsvpc` attaches the task's own
-        // interface instead and is paired with the floor and the interface capability below.
-        // Read off the mode the task RUNS IN ([`TaskDefinitionRecord::runs_awsvpc`]), so a
-        // revision that declared none is weighed under the documented default it runs under.
-        if !self.runs_awsvpc() {
-            require(&mut names, ATTRIBUTE_DOCKER_REMOTE_API_1_21.to_string());
-        }
+        // The network mode a task's containers are created with asks for no container-runtime
+        // API version of its own: a revision running in `bridge`, `host` or `none` requires
+        // exactly what its containers' and its own FEATURES require, nothing more
+        // ([`ATTRIBUTE_DOCKER_REMOTE_API_1_21`]). Only the interface an `awsvpc` task is
+        // allocated is a feature of this kind, and it is derived next.
         if self.runs_on_ec2_network_stack() {
-            // A task on the EC2 network stack needs the API floor that carries the mode its
-            // containers are attached with, and one allocated an interface of its OWN needs
-            // the agent capability that attaches it too — in that order, as a recorded list
-            // carries them.
+            // A task attached to the EC2 network stack needs the API floor that stack is
+            // served at, and one allocated an interface of its OWN needs the agent
+            // capability that attaches it too — in that order, as a recorded list carries
+            // them.
             require(&mut names, ATTRIBUTE_DOCKER_REMOTE_API_1_18.to_string());
             if self.runs_awsvpc() {
                 require(&mut names, ATTRIBUTE_TASK_ENI.to_string());

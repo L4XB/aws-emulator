@@ -6,9 +6,10 @@
 //! body), so what these tests see is exactly what an SDK client sees.
 //!
 //! 1. `BatchGetInvoiceProfile` answers a profile for every account the requester may be
-//!    answered for — the accounts this service's state LINKS into its organization
+//!    answered for — the account the request is SIGNED FOR, plus the accounts this service's
+//!    state LINKS into its organization
 //!    — and reserves the modelled 403 `AccessDeniedException` for any other well-formed
-//!    account id, the one the request is signed for included, refusing such a request WHOLE.
+//!    account id, refusing such a request WHOLE.
 //! 2. A `ResourceNotFoundException` of the PROCUREMENT-PORTAL-PREFERENCE plane states a
 //!    message BUILT FROM THE REQUEST: the kind of resource asked about and the exact ARN
 //!    supplied for it, whichever operation of that plane answers. The invoice-unit and
@@ -154,8 +155,8 @@ async fn create_unit(
 }
 
 /// RULE 1, the positive half: an account a rule names as a linked account resolves to its
-/// invoice profile — the account the caller authenticates as among them, which a rule has to
-/// name like any other — with every
+/// invoice profile, and so does the account the caller authenticates as, which the identity
+/// admits without a rule — with every
 /// organization shape beside it: alone, repeated, and interleaved with other linked accounts,
 /// in which case the answer is one profile per account asked about in request order.
 #[tokio::test]
@@ -201,18 +202,13 @@ async fn a_named_linked_account_resolves_to_its_invoice_profile() {
 
     for (label, requested, expected) in shapes {
         let router = emulator();
-        // Every id these rows ask about has to be a LINKED account of the organization — the
-        // account the caller authenticates as included: nothing else admits one.
+        // Every id these rows ask about other than the account the caller authenticates as
+        // has to be a LINKED account of the organization: nothing else admits one.
         create_unit(
             &router,
             "profiles-unit",
             &account(9),
-            &[
-                own.clone(),
-                linked[0].clone(),
-                linked[1].clone(),
-                linked[2].clone(),
-            ],
+            &[linked[0].clone(), linked[1].clone(), linked[2].clone()],
         )
         .await;
 
@@ -229,14 +225,24 @@ async fn a_named_linked_account_resolves_to_its_invoice_profile() {
     }
 
     // The bare case: nothing at all in state, which is how a client first meets this
-    // operation — the organization then links no account, so no id is readable and every one
-    // the request names is refused.
+    // operation — the organization then links no account, so the account the request is
+    // signed for is the one id that is readable and every other one it names is refused.
     let router = emulator();
-    // Ids the organization does not contain, spanning the `AccountIdString` form, and the
-    // account the request is signed for beside them: a store holding no configuration
-    // whatsoever links it no more than it links a stranger.
+    let (status, body) = batch_get(&router, std::slice::from_ref(&own)).await;
+    assert_eq!(
+        status, 200,
+        "case empty organization, the caller's own account: expected HTTP 200, got {status} \
+         {body}"
+    );
+    assert_eq!(
+        reported_accounts(&body),
+        vec![own.clone()],
+        "case empty organization, the caller's own account: expected one profile for it, got \
+         {body}"
+    );
+    // Ids the organization does not contain, spanning the `AccountIdString` form: a store
+    // holding no configuration whatsoever links none of them.
     for (label, refused) in [
-        ("the caller's own account", own.clone()),
         ("a stranger", account(41)),
         ("a repeated-digit id", "111111111111".to_string()),
         ("the largest id", "999999999999".to_string()),
@@ -280,7 +286,7 @@ async fn an_account_outside_the_organization_is_refused_whole_with_the_modelled_
         &router,
         "refusal-unit",
         &account(9),
-        &[member.clone(), own.clone()],
+        std::slice::from_ref(&member),
     )
     .await;
 

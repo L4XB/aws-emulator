@@ -7,8 +7,10 @@
 //! value the request carried there as the LAYER serving that operation words it — the value as
 //! submitted, in single quotes, for the operations of the ACME surface
 //! (`Value '<the value as submitted>' at '<member path>' failed to satisfy constraint:
-//! <requirement>`), and the position alone for the certificate and tag operations
-//! (`Value of the input at '<member path>' failed to satisfy constraint: <requirement>`). WHICH
+//! <requirement>`), the position alone for the certificate and tag operations
+//! (`Value of the input at '<member path>' failed to satisfy constraint: <requirement>`), and
+//! the position alone in a shorter phrase for the organization-scoped Certificate inventory
+//! operations (`Value at '<member path>' failed to satisfy constraint: <requirement>`). WHICH
 //! LAYER refused is the whole of it: not which member carried the value, not which shape
 //! declared the constraint, and not which constraint it broke.
 //!
@@ -52,12 +54,22 @@ const MODEL: &str = include_str!(concat!(
 ));
 
 /// The word ACM's ACME operations carry in their names: an operation of that surface is refused
-/// by the layer whose clause QUOTES the value, and no certificate or tag operation carries it.
+/// by the layer whose clause QUOTES the value, and no certificate, tag or inventory operation
+/// carries it.
 const ACME: &str = "Acme";
+
+/// The word ACM's Certificate inventory operations carry in their names: an operation of that
+/// surface states a position in the shorter phrase of its own layer, and no other operation of
+/// this service carries it.
+const INVENTORY: &str = "Inventory";
 
 /// How a clause of the layer serving the certificate and tag operations names the subject of a
 /// position the request carried a value at: the position alone.
 const WITHHOLDING_SUBJECT: &str = "Value of the input at";
+
+/// How a clause of the layer serving the Certificate inventory operations names that same
+/// subject: the position alone, in that surface's shorter phrase.
+const INVENTORY_SUBJECT: &str = "Value at";
 
 /// The text every `@pattern` row submits.
 ///
@@ -82,14 +94,49 @@ const REQUIRED_TRAIT: &str = "smithy.api#required";
 
 /// One position the rule is asserted at: an operation, the member of its input, the wire name
 /// a request carries that member under, the path a clause names it by, what the member's target
-/// shape constrains, and whether the operation's layer quotes the rejected value.
+/// shape constrains, and which layer's wording its operation is served behind.
 struct Position {
     operation: String,
     wire_name: String,
     path: String,
     pattern: Option<String>,
     max_length: Option<usize>,
-    quoting: bool,
+    layer: Layer,
+}
+
+/// WHICH layer words the clauses of one operation, read off its NAME — the one thing that
+/// decides the subject a clause opens with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Layer {
+    /// The ACME surface: the clause quotes the value as submitted.
+    Quoting,
+    /// The certificate and tag operations: the position alone.
+    Withholding,
+    /// The Certificate inventory operations: the position alone, in the shorter phrase.
+    Inventory,
+}
+
+impl Layer {
+    /// The layer serving `operation`.
+    fn of(operation: &str) -> Self {
+        if operation.contains(ACME) {
+            Self::Quoting
+        } else if operation.contains(INVENTORY) {
+            Self::Inventory
+        } else {
+            Self::Withholding
+        }
+    }
+
+    /// The subject a clause of this layer opens with over the value `submitted` the request
+    /// carried at `path`.
+    fn subject(self, path: &str, submitted: &str) -> String {
+        match self {
+            Self::Quoting => format!("Value '{submitted}' at '{path}'"),
+            Self::Withholding => format!("{WITHHOLDING_SUBJECT} '{path}'"),
+            Self::Inventory => format!("{INVENTORY_SUBJECT} '{path}'"),
+        }
+    }
 }
 
 /// Every such position the model declares, parsed once for the whole suite.
@@ -181,7 +228,7 @@ fn constrained_positions() -> Vec<Position> {
                 path: aws_smithy_schema_server::constraints::path::member(member),
                 pattern,
                 max_length,
-                quoting: operation.contains(ACME),
+                layer: Layer::of(&operation),
             });
         }
     }
@@ -225,11 +272,7 @@ fn admits(expression: &str, value: &str) -> bool {
 /// there — read off the layer serving the operation, so each row asserts the RULE rather than a
 /// per-row expectation.
 fn subject(position: &Position, submitted: &str) -> String {
-    if position.quoting {
-        format!("Value '{submitted}' at '{}'", position.path)
-    } else {
-        format!("{WITHHOLDING_SUBJECT} '{}'", position.path)
-    }
+    position.layer.subject(&position.path, submitted)
 }
 
 /// The clause a refusal of `position` must state: its subject and the requirement it failed.
@@ -240,18 +283,24 @@ fn clause(position: &Position, submitted: &str, requirement: &str) -> String {
     )
 }
 
-/// Assert that the row set really spans the service: both layers, with several operations on
+/// Assert that the row set really spans the service: every layer, with several operations on
 /// each, so neither table can pass by exercising one call site.
 fn assert_spans_the_surface(rows: &[&Position], what: &str) {
-    for quoting in [true, false] {
+    for (layer, least) in [
+        (Layer::Quoting, 4),
+        (Layer::Withholding, 4),
+        // The inventory surface declares such a position on each of its three
+        // certificate-addressed list operations.
+        (Layer::Inventory, 2),
+    ] {
         let operations: std::collections::BTreeSet<&str> = rows
             .iter()
-            .filter(|row| row.quoting == quoting)
+            .filter(|row| row.layer == layer)
             .map(|row| row.operation.as_str())
             .collect();
         assert!(
-            operations.len() > 4,
-            "case setup ({what}, quoting = {quoting}): the model must declare such positions on \
+            operations.len() > least,
+            "case setup ({what}, layer = {layer:?}): the model must declare such positions on \
              several operations of that layer, got {operations:?}"
         );
     }
@@ -299,7 +348,7 @@ async fn a_pattern_clause_states_the_subject_of_its_own_layer() {
             stated.contains(&expected),
             "case {what:?}: expected the clause {expected:?}, got {stated:?}"
         );
-        if position.quoting {
+        if position.layer == Layer::Quoting {
             assert!(
                 !stated.contains(WITHHOLDING_SUBJECT),
                 "case {what:?}: the ACME layer states the submitted value, never the \
@@ -308,8 +357,8 @@ async fn a_pattern_clause_states_the_subject_of_its_own_layer() {
         } else {
             assert!(
                 !stated.contains(OUT_OF_CHARSET),
-                "case {what:?}: the certificate and tag layer states no part of the submitted \
-                 value, got {stated:?}"
+                "case {what:?}: a layer that states the position alone states no part of the \
+                 submitted value, got {stated:?}"
             );
         }
     }
@@ -365,7 +414,7 @@ async fn a_length_clause_states_the_subject_of_its_own_layer() {
             "case {what:?}: no clause may state the walk's own elision of a long value, got \
              {stated:?}"
         );
-        if position.quoting {
+        if position.layer == Layer::Quoting {
             assert!(
                 !stated.contains(WITHHOLDING_SUBJECT),
                 "case {what:?}: the ACME layer states the submitted value, never the \
@@ -374,38 +423,50 @@ async fn a_length_clause_states_the_subject_of_its_own_layer() {
         } else {
             assert!(
                 !stated.contains(&submitted),
-                "case {what:?}: the certificate and tag layer states no part of the submitted \
-                 value, got {stated:?}"
+                "case {what:?}: a layer that states the position alone states no part of the \
+                 submitted value, got {stated:?}"
             );
         }
     }
 }
 
-/// RULE (the control): the positions the two layers' recorded refusals were read off are among
-/// the rows above — so neither table can pass by spanning nothing that matters.
+/// RULE (the control): the positions each layer's recorded refusals were read off are among
+/// the rows above — so no table can pass by spanning nothing that matters.
 ///
 /// The members named here are the identifier, domain and token positions whose refusals this
 /// service's layers are recorded at; each must be a row of the table its operation's layer puts
 /// it on.
 #[test]
 fn the_recorded_positions_are_rows_of_the_tables() {
-    // (operation, member path, whether its layer quotes the rejected value)
+    // (operation, member path, the layer its refusals are worded by)
     let recorded = [
         (
             "DeleteAcmeExternalAccountBinding",
             "acmeExternalAccountBindingArn",
-            true,
+            Layer::Quoting,
         ),
         (
             "DescribeAcmeExternalAccountBinding",
             "acmeExternalAccountBindingArn",
-            true,
+            Layer::Quoting,
         ),
-        ("DeleteCertificate", "certificateArn", false),
-        ("DescribeCertificate", "certificateArn", false),
+        ("DeleteCertificate", "certificateArn", Layer::Withholding),
+        ("DescribeCertificate", "certificateArn", Layer::Withholding),
+        // The inventory surface's recorded refusals: the certificate identifier its list
+        // operations address one certificate by.
+        (
+            "ListInventoryUsages",
+            "certificateIdentifier",
+            Layer::Inventory,
+        ),
+        (
+            "ListInventoryRelatedResources",
+            "certificateIdentifier",
+            Layer::Inventory,
+        ),
     ];
 
-    for (operation, path, quoting) in recorded {
+    for (operation, path, layer) in recorded {
         let found = POSITIONS
             .iter()
             .find(|position| position.operation == operation && position.path == path)
@@ -420,8 +481,8 @@ fn the_recorded_positions_are_rows_of_the_tables() {
             found.max_length
         );
         assert_eq!(
-            found.quoting, quoting,
-            "case {operation}.{path}: expected the quoting layer = {quoting}"
+            found.layer, layer,
+            "case {operation}.{path}: expected the layer {layer:?}"
         );
     }
 }

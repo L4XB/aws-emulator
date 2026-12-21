@@ -682,6 +682,7 @@ impl<O: ErasedOperation + 'static> ErasedOperation for NamingItsRequest<O> {
         req: &'r RtRequest,
         ctx: &'r OperationContext<'r>,
     ) -> BoxFuture<'r, RtResponse> {
+        // `run` already answers a boxed future, which is what the scope takes.
         Box::pin(request_id_header::naming_its_request(
             self.0.run(svc, req, ctx),
         ))
@@ -921,7 +922,7 @@ where
         // INVOCATION names that invocation (see [`request_id_header`]): the whole run is
         // served inside that scope, so the operation can state the invocation it started at
         // the moment it mints it.
-        Box::pin(request_id_header::naming_its_request(async move {
+        Box::pin(request_id_header::naming_its_request(Box::pin(async move {
             // A request whose BODY is past the quota published for this operation is
             // refused on its size alone, before it is read as an input at all: that is
             // what makes the refusal a 413 about the request rather than a 400 about what
@@ -967,7 +968,7 @@ where
             // is announced as the JSON it is (see [`invoke_media_type`]).
             let answered = invoke_media_type::announced(O::NAME, answered);
             fault_class::with_fault_class(O::NAME, answered)
-        }))
+        })))
     }
 
     /// The wrapped operation's modelled auth schemes: wrapping an operation must not change

@@ -467,13 +467,8 @@ async fn create_task_set_refuses_each_condition_it_models_and_creates_nothing() 
             test.message
         );
         // A refused create persists nothing: the service a client would retry against
-        // still holds no task set.
-        let read = describe_task_sets(&router, cluster, external, None, false, case).await;
-        assert!(
-            list(&read, "taskSets", case).is_empty(),
-            "case {case:?}: a refused create must leave the service without a task set, \
-             got {read}"
-        );
+        // still holds no task set, which is the refusal a read of them earns.
+        crate::task_sets::assert_holds_no_task_set(&router, cluster, external, case).await;
     }
 
     // The control: the same service accepts the request once it names a revision and the

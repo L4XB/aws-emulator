@@ -59,6 +59,13 @@ fancy-regex = "0.16"
 # may be spelled as, read through the workspace's one maintained reading of that
 # grammar rather than a second one here.
 service-common = { path = "../common" }
+# The IAM and STS stores the data plane's authorization gate reads the calling principal
+# and the identity-based policy documents in force on it out of
+# (`src/service/identity_authorization.rs`): the policy a client wrote through
+# `iam:PutRolePolicy` and the session `sts:AssumeRole` minted are held by those services, so
+# the decision is taken over the SAME records they answer their own reads from.
+service-com-amazonaws-iam-awsidentitymanagementv20100508 = { workspace = true }
+service-com-amazonaws-sts-awssecuritytokenservicev20110615 = { workspace = true }
 # Reads the MP4 container an imported video file is, with a maintained ISO base
 # media reader: the span a stored segment covers is the duration the media itself
 # declares rather than a guess.

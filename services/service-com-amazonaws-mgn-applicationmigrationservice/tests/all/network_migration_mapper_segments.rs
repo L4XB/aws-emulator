@@ -5,7 +5,8 @@
 //! The rule under test: the listing reports the mapper segments the mapping runs of ONE
 //! execution of ONE network migration definition of the caller's account HAVE translated —
 //! one grouping of network resources per source configuration the definition names, of the
-//! kind that source environment gives it — in the order the runs translated them. A run
+//! kind that source environment gives it, each named after the network construct it was
+//! translated from — in the order the runs translated them. A run
 //! whose work is still in flight has translated nothing and is reported no segments;
 //! `filters.segmentIDs` narrows the selection to the ids it names; `maxResults`/`nextToken`
 //! page it without repeating or dropping a segment; a token this service never issued is
@@ -65,6 +66,17 @@ const SOURCE_ENVIRONMENTS: [&str; 10] = [
 /// inventory of workloads, so the grouping translated out of such a source is an appliance.
 const APPLIANCE_ENVIRONMENTS: [&str; 3] = ["FORTIGATE_FIREWALL", "PALO_ALTO_FIREWALL", "F5_BIGIP"];
 
+/// The source network's own block every definition below names, which is the block a
+/// construct the mapping translates covers while the plan maps no other for it.
+const INBOUND_CIDR: &str = "10.0.0.0/16";
+
+/// The name of the source export object the definitions below name for the source
+/// configuration at `index`, which is how a definition names the network construct that
+/// source exports.
+fn source_export_name(index: usize) -> String {
+    format!("source-{index}")
+}
+
 /// A `CreateNetworkMigrationDefinition` body naming one source configuration per entry of
 /// `environments`, each a `SourceEnvironment` the model declares.
 fn definition_request(name: &str, environments: &[&str]) -> Value {
@@ -76,7 +88,7 @@ fn definition_request(name: &str, environments: &[&str]) -> Value {
         },
         "targetNetwork": {
             "topology": "HUB_AND_SPOKE",
-            "inboundCidr": "10.0.0.0/16",
+            "inboundCidr": INBOUND_CIDR,
         },
     });
     if !environments.is_empty() {
@@ -88,7 +100,7 @@ fn definition_request(name: &str, environments: &[&str]) -> Value {
                 "sourceS3Configuration": {
                     "s3Bucket": "source-exports",
                     "s3BucketOwner": EMULATOR_ACCOUNT,
-                    "s3Key": format!("exports/source-{index}.json"),
+                    "s3Key": format!("exports/{}.json", source_export_name(index)),
                 },
             }))
             .collect::<Vec<Value>>());
@@ -214,9 +226,11 @@ fn is_reported_instant(reported: &Value) -> bool {
 }
 
 /// What the mapping run translates a definition naming `environments` into: one grouping per
-/// source configuration, of the kind that source environment gives it, named for its 1-based
-/// place among them.
-fn expected_groupings(environments: &[&str]) -> Vec<(&'static str, String, String)> {
+/// source configuration, of the kind that source environment gives it, named after the
+/// network construct it was translated from — the source export the definition names for it,
+/// joined to the block that construct covers — and with the logical name its 1-based place
+/// among them gives it.
+fn expected_groupings(environments: &[&str]) -> Vec<(&'static str, String, String, String)> {
     environments
         .iter()
         .enumerate()
@@ -227,9 +241,11 @@ fn expected_groupings(environments: &[&str]) -> Vec<(&'static str, String, Strin
                 (SEGMENT_TYPE_WORKLOAD, "Workload")
             };
             let place = index + 1;
+            let construct = source_export_name(index);
             (
                 segment_type,
-                format!("{stem} {place}"),
+                format!("{construct}-{INBOUND_CIDR}"),
+                format!("Generated using: {construct}"),
                 format!("{stem}-{place}"),
             )
         })
@@ -268,19 +284,21 @@ async fn the_listing_reports_one_segment_per_source_configuration_the_run_transl
                 .map(|item| (
                     member(case, item, "segmentType").to_string(),
                     member(case, item, "name").to_string(),
+                    member(case, item, "description").to_string(),
                     member(case, item, "logicalID").to_string(),
                 ))
                 .collect::<Vec<_>>(),
             expected
                 .iter()
-                .map(|(segment_type, name, logical_id)| (
+                .map(|(segment_type, name, description, logical_id)| (
                     (*segment_type).to_string(),
                     name.clone(),
+                    description.clone(),
                     logical_id.clone()
                 ))
                 .collect::<Vec<_>>(),
-            "case {case:?}: the run must translate one grouping per source configuration, got \
-             {listed:?}"
+            "case {case:?}: the run must translate one grouping per source configuration, named \
+             after the construct it was translated from, got {listed:?}"
         );
 
         let mut ids: BTreeSet<String> = BTreeSet::new();
@@ -310,10 +328,10 @@ async fn the_listing_reports_one_segment_per_source_configuration_the_run_transl
                 "case {case:?}: the segment must name the run, its execution and its \
                  definition, got {item:?}"
             );
-            assert_eq!(
-                item["targetAccount"].as_str(),
-                Some(EMULATOR_ACCOUNT),
-                "case {case:?}: targetAccount must be the account the run ran in, got {item:?}"
+            assert!(
+                item["targetAccount"].is_null(),
+                "case {case:?}: a segment of a plan with no cross-account target names no \
+                 targetAccount, got {item:?}"
             );
             assert!(
                 is_reported_instant(&item["createdAt"])
@@ -321,10 +339,12 @@ async fn the_listing_reports_one_segment_per_source_configuration_the_run_transl
                 "case {case:?}: createdAt must be an epoch-seconds number, and updatedAt that \
                  same instant while nothing changed the segment, got {item:?}"
             );
-            // Nothing described, scoped or linked the grouping, and the run wrote no object
-            // for it, so none of those is claimed.
+            // No object store is mounted beside this service here, so the run stored no
+            // artifact and claims neither a location nor a hash of one; what a run whose
+            // artifacts the store DID take reports is
+            // `network_migration_mapper_segment_artifacts.rs`. Nothing scoped or linked the
+            // grouping either.
             for absent in [
-                "description",
                 "checksum",
                 "outputS3Configuration",
                 "scopeTags",

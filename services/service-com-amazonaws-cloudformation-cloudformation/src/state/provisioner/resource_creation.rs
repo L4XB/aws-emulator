@@ -1478,6 +1478,26 @@ impl Provisioner {
                 ))
                 .await
             }
+            // The DevOps Agent AGENT SPACE and PRIVATE CONNECTION both publish `Tags` as the
+            // MAP their creates' own `tags` member takes, so each resource a stack creates
+            // carries the tags CloudFormation gives it beside the ones its declaration asks for.
+            // An ASSOCIATION publishes no `Tags` and `AssociateService` takes none: it is a
+            // binding inside a space rather than a taggable resource of that service's tagging
+            // surface, so no tag is propagated to one. Boxed, as the arms that reach a service
+            // through another of this emulator's own are, so no arm's future widens the one
+            // every create is polled through.
+            Self::DevOpsAgentAgentSpace => {
+                Box::pin(create_devops_agent_space(ctx, region, resource, propagated)).await
+            }
+            Self::DevOpsAgentAssociation => {
+                Box::pin(create_devops_agent_association(ctx, region, resource)).await
+            }
+            Self::DevOpsAgentPrivateConnection => {
+                Box::pin(create_devops_agent_private_connection(
+                    ctx, region, resource, propagated,
+                ))
+                .await
+            }
             // The three taggable Amazon Managed Service for Prometheus types each publish `Tags`
             // as the MAP their creates' own `tags` member takes, so each resource a stack creates
             // carries the tags CloudFormation gives it beside the ones its declaration asks for.

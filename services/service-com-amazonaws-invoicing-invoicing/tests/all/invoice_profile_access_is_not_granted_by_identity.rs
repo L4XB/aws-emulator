@@ -11,8 +11,8 @@
 //! account id that is NOT the one the request is signed for, whether a stored configuration
 //! links it is the WHOLE of the decision: signing a request grants the caller no OTHER
 //! account, however that account is named in the request and whatever id it carries. (The id
-//! the request IS signed for is decided the same way, which
-//! `invoice_profile_needs_a_stored_link.rs` drives alongside the ids here.)
+//! the request IS signed for is the one exception, which
+//! `the_self_read_needs_no_stored_configuration.rs` drives alongside the ids here.)
 //!
 //! The assertion is an EQUIVALENCE one, which is what pins that no other account is granted by
 //! the identity: each row puts ONE subject account into a role in this service's state, and

@@ -56,6 +56,7 @@ mod fifth_generation_intel_nvme_compute_rows;
 mod fifth_generation_intel_rows;
 mod fifth_generation_network_optimized_rows;
 mod first_generation_graviton_rows;
+mod fourth_generation_graphics_rows;
 mod fourth_generation_xen_rows;
 mod fpga_accelerated_rows;
 mod general_purpose_nvme_rows;
@@ -75,6 +76,7 @@ mod newest_generation_graviton_storage_compute_rows;
 mod newest_generation_graviton_storage_memory_rows;
 mod previous_generation_rows;
 mod published_accelerator_inventories;
+mod seventh_generation_graphics_extended_rows;
 mod seventh_generation_graphics_rows;
 mod seventh_generation_graviton_general_purpose_rows;
 mod seventh_generation_graviton_memory_rows;
@@ -954,6 +956,35 @@ impl PublishedInstanceTypeFacts {
         self
     }
 
+    /// The type's GPU accelerator where it holds a FRACTION of one device rather than whole
+    /// devices: `partition_size` of a device named `name`, the fraction carrying
+    /// `partition_memory_mib` of that device's memory, offered for the `workloads` the
+    /// published inventory names.
+    ///
+    /// A fraction of a device is no WHOLE device, so the count of whole ones is
+    /// [`NO_WHOLE_GPU`] while the instance is presented [`ONE_PARTITIONED_GPU`] logical device
+    /// of that fraction — and the memory the device member reports is the fraction's own share
+    /// of the device's, which is the whole accelerator memory such an instance holds.
+    const fn fractional_gpu(
+        mut self,
+        partition_size: f64,
+        name: &'static str,
+        manufacturer: &'static str,
+        partition_memory_mib: i32,
+        workloads: &'static [&'static str],
+    ) -> Self {
+        self.gpu_devices = Some(PublishedGpuDevices {
+            count: NO_WHOLE_GPU,
+            logical_count: ONE_PARTITIONED_GPU,
+            name,
+            manufacturer,
+            memory_mib_each: partition_memory_mib,
+            partition_size,
+            workloads,
+        });
+        self
+    }
+
     /// The type's FPGA accelerators.
     const fn fpgas(
         mut self,
@@ -1059,6 +1090,18 @@ const ENA_UNSUPPORTED: &str = "unsupported";
 /// full device, which is the whole of the fraction that member reports.
 const WHOLE_GPU_PARTITION: f64 = 1.0;
 
+/// The `GpuDeviceInfo$Count` of an instance that holds a FRACTION of a device: it holds no
+/// whole one, which is a count, not an absence.
+const NO_WHOLE_GPU: i32 = 0;
+
+/// And the `$LogicalGpuCount` of such an instance: the one partitioned device it is presented.
+const ONE_PARTITIONED_GPU: i32 = 1;
+
+/// The `GpuDeviceInfo$Workloads` entry of an accelerator published for the GRAPHICS workload
+/// alone, which is what a fractional graphics part's published inventory names: a share of a
+/// device drives displays rather than the training and inference a whole one is given.
+const GRAPHICS_WORKLOAD: &[&str] = &["graphics"];
+
 /// The `GpuDeviceInfo$Workloads` entry of an accelerator built for machine learning, which is
 /// what the published inventory of the accelerated families names.
 const ML_AI_WORKLOAD: &[&str] = &["ml-ai"];
@@ -1069,6 +1112,11 @@ const ML_AI_WORKLOAD: &[&str] = &["ml-ai"];
 /// instance type carries it rather than of the silicon, so two families holding the same device
 /// need not name the same workloads.
 const GRAPHICS_AND_ML_AI_WORKLOADS: &[&str] = &["graphics", "ml-ai"];
+
+/// The same two workloads in the order the sixth generation graphics family's own inventory
+/// names them: the device is published as a machine learning part that also drives graphics,
+/// which is the order that family's list is written in.
+const ML_AI_AND_GRAPHICS_WORKLOADS: &[&str] = &["ml-ai", "graphics"];
 
 /// The established-TCP idle timeout, in seconds, the newest instance types' connection
 /// tracking applies by default: a figure of the type's own hardware, well below the one the
@@ -1311,6 +1359,12 @@ const GRAVITON3_NARROW_BURST_GBPS: f64 = 12.5;
 /// And the higher ceiling the two sizes above them name, on the same terms: a published
 /// ceiling is a figure of the size's own row rather than one the family shares.
 const GRAVITON3_WIDE_BURST_GBPS: f64 = 15.0;
+
+/// The sustained EBS bandwidth, in Mbps, published for the `xlarge` size of the AWS Graviton3
+/// compute optimized family: a figure that carries a fraction FINER than a tenth of an Mbps, so
+/// the integer `baselineBandwidthInMbps` member reports the whole 1,250 Mbps below it while the
+/// published MB/s column carries this figure's own megabytes.
+const GRAVITON3_XLARGE_BASELINE_MBPS: f64 = 1_250.003_2;
 
 /// The bandwidth, in Gbps, the NARROW sizes of an AWS Graviton4 compute optimized family can
 /// REACH, on the same terms as [`GRAVITON3_NARROW_BURST_GBPS`]: the ceiling the `Up to`
@@ -2433,6 +2487,10 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .ipv4_per_secondary_interface(0),
     PublishedInstanceTypeFacts::of("c7g.xlarge")
         .ebs(1_250, 6_000, 10_000, 40_000)
+        // The sustained figure of this one width carries a fraction finer than the tenth of an
+        // Mbps the row above holds, so its published MB/s column is not the eighth of the whole
+        // 1,250 Mbps the integer member reports: the megabytes are carried as published.
+        .ebs_baseline_throughput(GRAVITON3_XLARGE_BASELINE_MBPS / EBS_MEGABITS_PER_MEGABYTE)
         .network("Up to 12.5 Gigabit")
         .network_bandwidth(1.876, GRAVITON3_NARROW_BURST_GBPS)
         .efa(0)
@@ -4751,6 +4809,8 @@ static PUBLISHED_ROW_TABLES: &[&[PublishedInstanceTypeFacts]] = &[
     memory_optimized_nvme_rows::MEMORY_OPTIMIZED_NVME_INSTANCE_TYPE_FACTS,
     storage_optimized_graviton_rows::STORAGE_OPTIMIZED_GRAVITON_INSTANCE_TYPE_FACTS,
     seventh_generation_graphics_rows::SEVENTH_GENERATION_GRAPHICS_INSTANCE_TYPE_FACTS,
+    seventh_generation_graphics_extended_rows::SEVENTH_GENERATION_GRAPHICS_EXTENDED_INSTANCE_TYPE_FACTS,
+    fourth_generation_graphics_rows::FOURTH_GENERATION_GRAPHICS_INSTANCE_TYPE_FACTS,
     block_storage_optimized_graviton_memory_rows::BLOCK_STORAGE_OPTIMIZED_GRAVITON_MEMORY_INSTANCE_TYPE_FACTS,
     xen_storage_optimized_rows::XEN_STORAGE_OPTIMIZED_INSTANCE_TYPE_FACTS,
     intel_storage_optimized_rows::INTEL_STORAGE_OPTIMIZED_INSTANCE_TYPE_FACTS,

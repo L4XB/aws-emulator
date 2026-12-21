@@ -14,10 +14,10 @@
 //! variable parts the builder chooses, each a property of the builder rather than of one
 //! operation or one member:
 //!
-//! 1. ORDER. Where ONE input breaks its `@pattern` and a `@length` bound, the pattern clause
-//!    is stated before the length clause: the expression is the shape the value has to have
-//!    and a bound is a bound on it. The inputs themselves stay in the order the validating
-//!    walk reports them.
+//! 1. ORDER. Where ONE input breaks a `@length` bound and its `@pattern`, the length clause is
+//!    stated before the pattern clause: a bound is a measure of the value the expression is
+//!    then read over, so the value is reported as the wrong size before it is reported as the
+//!    wrong shape. The inputs themselves stay in the order the validating walk reports them.
 //! 2. MEMBER NAME. A clause names the input as this service PUBLISHES it. That is the model's
 //!    member name for every input but the package name, which the model declares `package`
 //!    (bound to the query parameter `package`) and the service reports as `packageName`.
@@ -25,8 +25,12 @@
 //!    it is — never a prefix of it, and never an elision marker in place of the rest.
 //! 4. COMPLETENESS. One envelope states every requirement the request broke: the ones this
 //!    service enforces itself (a package group's identifier is a path from the domain root
-//!    naming a package format) beside the ones the model declares, with the requirement about
-//!    the SHAPE of the value ahead of the bound on its size, as in rule 1.
+//!    naming a package format) beside the ones the model declares, with the requirement the
+//!    service judges the value against itself opening that member's clauses and the modelled
+//!    ones behind it in rule 1's order.
+//! 5. VALUE SET. A clause refusing a value outside an enumerated type lists that type's
+//!    admissible values in the order this service's own value table is walked, which is
+//!    neither the model's declaration order nor a sorted one.
 //!
 //! Each rule is asserted over a TABLE spanning the class rather than on one recorded example:
 //! the rows differ along the operation, the HTTP method, which member carries the value, which
@@ -49,6 +53,9 @@ const INVALID: (u16, &str) = (400, "ValidationException");
 // `^[A-Za-z0-9][A-Za-z0-9._\-]{1,99}$` (@length 2..100), `PackageName` `^[^#/\s]+$`
 // (@length 1..255).
 const DOMAIN_NAME_PATTERN: &str = r"[a-z][a-z0-9\-]{0,48}[a-z0-9]";
+/// `AccountId` — @length(min 12, max 12), @pattern `^[0-9]{12}$`. Source:
+/// `smithy_query(query="shape", shape="AccountId")`.
+const ACCOUNT_ID_PATTERN: &str = r"[0-9]{12}";
 const REPOSITORY_NAME_PATTERN: &str = r"[A-Za-z0-9][A-Za-z0-9._\-]{1,99}";
 const PACKAGE_NAME_PATTERN: &str = r"[^#/\s]+";
 
@@ -147,15 +154,16 @@ async fn run(router: &MultiServiceRouter, cases: &[Case]) {
     }
 }
 
-/// RULE 1: a member that breaks its `@pattern` and one of its `@length` bounds is refused
-/// with the pattern clause FIRST.
+/// RULE 1: a member that breaks one of its `@length` bounds and its `@pattern` is refused
+/// with the length clause FIRST.
 ///
 /// Rows differ along the operation and its method (DELETE, GET, POST), the member that
-/// carries the value (`domain`, `repository`, `repositoryPrefix`, `package`), the shape it
-/// targets, and which bound it breaks — the ceiling (a value past the longest the expression
-/// admits) and the floor (a value shorter than the expression's own minimum).
+/// carries the value (`domain`, `repository`, `repositoryPrefix`, `administratorAccount`,
+/// `package`), the shape it targets, and which bound it breaks — the ceiling (a value past
+/// the longest the expression admits) and the floor (a value shorter than the expression's
+/// own minimum).
 #[tokio::test]
-async fn a_members_pattern_clause_is_stated_before_its_length_clause() {
+async fn a_members_length_clause_is_stated_before_its_pattern_clause() {
     let router = emulator();
 
     // 51 lowercase characters: past `DomainName`'s 50-character ceiling, and so past the
@@ -169,6 +177,11 @@ async fn a_members_pattern_clause_is_stated_before_its_length_clause() {
     let slashed_package = format!("p/{}", "k".repeat(254));
     let encoded_package = slashed_package.replace('/', "%2F");
 
+    // 13 digits: past `AccountId`'s 12-character ceiling, and outside its expression, which
+    // admits exactly twelve. Source: `smithy_query(query="shape", shape="AccountId")` —
+    // @length 12..12, @pattern `^[0-9]{12}$`.
+    let over_long_account = "1".repeat(13);
+
     let cases = vec![
         Case {
             label: "DeleteDomainPermissionsPolicy, domain past its ceiling".to_string(),
@@ -176,12 +189,12 @@ async fn a_members_pattern_clause_is_stated_before_its_length_clause() {
             uri: format!("/v1/domain/permissions/policy?domain={over_long_domain}"),
             body: None,
             message: envelope(&[
+                clause(&over_long_domain, "domain", &at_most(50)),
                 clause(
                     &over_long_domain,
                     "domain",
                     &pattern_requirement(DOMAIN_NAME_PATTERN),
                 ),
-                clause(&over_long_domain, "domain", &at_most(50)),
             ]),
         },
         Case {
@@ -190,8 +203,8 @@ async fn a_members_pattern_clause_is_stated_before_its_length_clause() {
             uri: "/v1/domain/permissions/policy?domain=q".to_string(),
             body: None,
             message: envelope(&[
-                clause("q", "domain", &pattern_requirement(DOMAIN_NAME_PATTERN)),
                 clause("q", "domain", &at_least(2)),
+                clause("q", "domain", &pattern_requirement(DOMAIN_NAME_PATTERN)),
             ]),
         },
         Case {
@@ -200,12 +213,12 @@ async fn a_members_pattern_clause_is_stated_before_its_length_clause() {
             uri: "/v1/repository/permissions/policy?domain=ok-domain&repository=r".to_string(),
             body: None,
             message: envelope(&[
+                clause("r", "repository", &at_least(2)),
                 clause(
                     "r",
                     "repository",
                     &pattern_requirement(REPOSITORY_NAME_PATTERN),
                 ),
-                clause("r", "repository", &at_least(2)),
             ]),
         },
         Case {
@@ -214,12 +227,12 @@ async fn a_members_pattern_clause_is_stated_before_its_length_clause() {
             uri: format!("/v1/repository?domain=ok-domain&repository={over_long_repository}"),
             body: None,
             message: envelope(&[
+                clause(&over_long_repository, "repository", &at_most(100)),
                 clause(
                     &over_long_repository,
                     "repository",
                     &pattern_requirement(REPOSITORY_NAME_PATTERN),
                 ),
-                clause(&over_long_repository, "repository", &at_most(100)),
             ]),
         },
         Case {
@@ -228,12 +241,74 @@ async fn a_members_pattern_clause_is_stated_before_its_length_clause() {
             uri: "/v1/repositories?repository-prefix=s".to_string(),
             body: Some(json!({})),
             message: envelope(&[
+                clause("s", "repositoryPrefix", &at_least(2)),
                 clause(
                     "s",
                     "repositoryPrefix",
                     &pattern_requirement(REPOSITORY_NAME_PATTERN),
                 ),
-                clause("s", "repositoryPrefix", &at_least(2)),
+            ]),
+        },
+        Case {
+            label: "ListRepositories, repositoryPrefix past its ceiling".to_string(),
+            method: "POST",
+            uri: format!("/v1/repositories?repository-prefix={over_long_repository}"),
+            body: Some(json!({})),
+            message: envelope(&[
+                clause(&over_long_repository, "repositoryPrefix", &at_most(100)),
+                clause(
+                    &over_long_repository,
+                    "repositoryPrefix",
+                    &pattern_requirement(REPOSITORY_NAME_PATTERN),
+                ),
+            ]),
+        },
+        Case {
+            label: "ListRepositoriesInDomain, administratorAccount past its ceiling".to_string(),
+            method: "POST",
+            uri: format!(
+                "/v1/domain/repositories?domain=ok-domain\
+                 &administrator-account={over_long_account}"
+            ),
+            body: Some(json!({})),
+            message: envelope(&[
+                clause(&over_long_account, "administratorAccount", &at_most(12)),
+                clause(
+                    &over_long_account,
+                    "administratorAccount",
+                    &pattern_requirement(ACCOUNT_ID_PATTERN),
+                ),
+            ]),
+        },
+        Case {
+            label: "ListAllowedRepositoriesForGroup, domain past its ceiling".to_string(),
+            method: "GET",
+            uri: format!(
+                "/v1/package-group-allowed-repositories?domain={over_long_domain}\
+                 &package-group=%2Fnpm%2F*&originRestrictionType=EXTERNAL_UPSTREAM"
+            ),
+            body: None,
+            message: envelope(&[
+                clause(&over_long_domain, "domain", &at_most(50)),
+                clause(
+                    &over_long_domain,
+                    "domain",
+                    &pattern_requirement(DOMAIN_NAME_PATTERN),
+                ),
+            ]),
+        },
+        Case {
+            label: "ListPackages, domain past its ceiling".to_string(),
+            method: "POST",
+            uri: format!("/v1/packages?domain={over_long_domain}&repository=ok-repo"),
+            body: Some(json!({})),
+            message: envelope(&[
+                clause(&over_long_domain, "domain", &at_most(50)),
+                clause(
+                    &over_long_domain,
+                    "domain",
+                    &pattern_requirement(DOMAIN_NAME_PATTERN),
+                ),
             ]),
         },
         Case {
@@ -242,12 +317,12 @@ async fn a_members_pattern_clause_is_stated_before_its_length_clause() {
             uri: "/v1/domain?domain=A".to_string(),
             body: Some(json!({})),
             message: envelope(&[
-                clause("A", "domain", &pattern_requirement(DOMAIN_NAME_PATTERN)),
                 clause("A", "domain", &at_least(2)),
+                clause("A", "domain", &pattern_requirement(DOMAIN_NAME_PATTERN)),
             ]),
         },
         Case {
-            // RULES 1, 2 and 3 at once: the pattern clause first, the package name
+            // RULES 1, 2 and 3 at once: the length clause first, the package name
             // published as `packageName`, and a 256-character value quoted whole.
             label: "GetAssociatedPackageGroup, package outside its expression and past its \
                     ceiling"
@@ -259,12 +334,12 @@ async fn a_members_pattern_clause_is_stated_before_its_length_clause() {
             ),
             body: None,
             message: envelope(&[
+                clause(&slashed_package, "packageName", &at_most(255)),
                 clause(
                     &slashed_package,
                     "packageName",
                     &pattern_requirement(PACKAGE_NAME_PATTERN),
                 ),
-                clause(&slashed_package, "packageName", &at_most(255)),
             ]),
         },
     ];
@@ -377,7 +452,7 @@ async fn the_package_name_input_is_named_as_the_service_publishes_it() {
 
 /// RULE 4: one envelope states every requirement the request broke — the ones this service
 /// enforces on a `packageGroup` beside the bounds the model declares — with the requirement
-/// about the SHAPE of the value ahead of the bound on its size.
+/// the service judges the value against itself opening that member's clauses.
 ///
 /// Rows differ along the operation and its method (PUT, POST, GET), where the member travels
 /// (a body member and a query parameter) and which requirement the value breaks: the leading
@@ -563,12 +638,12 @@ async fn a_refused_value_is_quoted_whole() {
             body: None,
             // The same value is quoted whole in BOTH clauses of one message.
             message: envelope(&[
+                clause(&long_domain, "domain", &at_most(50)),
                 clause(
                     &long_domain,
                     "domain",
                     &pattern_requirement(DOMAIN_NAME_PATTERN),
                 ),
-                clause(&long_domain, "domain", &at_most(50)),
             ]),
         },
     ];
@@ -584,4 +659,130 @@ async fn a_refused_value_is_quoted_whole() {
             answer.message()
         );
     }
+}
+
+/// The requirement half of an enum clause: the admissible values, bracketed and joined, in
+/// the order this service states them.
+fn enum_requirement(values: &[&str]) -> String {
+    format!("Member must satisfy enum value set: [{}]", values.join(", "))
+}
+
+// RULE 5: the value sets these rows pin, each listed in the order this service states it,
+// which is neither the model's declaration order nor a sorted one. The VALUES are the
+// model's (`smithy_query(query="shape",
+// shape="PackageVersionStatus,EndpointType,PackageFormat,PackageGroupOriginRestrictionMode")`
+// — `PackageVersionStatus` declared Published, Unfinished, Unlisted, Archived, Disposed,
+// Deleted; `EndpointType` dualstack, ipv4; `PackageFormat` npm, pypi, maven, nuget, generic,
+// ruby, swift, cargo; `PackageGroupOriginRestrictionMode` ALLOW,
+// ALLOW_SPECIFIC_REPOSITORIES, BLOCK, INHERIT); the ORDER below is the service's.
+const PACKAGE_VERSION_STATUS_SET: &[&str] = &[
+    "Archived",
+    "Disposed",
+    "Unfinished",
+    "Published",
+    "Unlisted",
+    "Deleted",
+];
+const ENDPOINT_TYPE_SET: &[&str] = &["ipv4", "dualstack"];
+const PACKAGE_FORMAT_SET: &[&str] = &[
+    "pypi", "maven", "npm", "nuget", "swift", "generic", "ruby", "cargo",
+];
+const ORIGIN_RESTRICTION_MODE_SET: &[&str] =
+    &["ALLOW", "BLOCK", "INHERIT", "ALLOW_SPECIFIC_REPOSITORIES"];
+
+/// RULE 5: a value outside an enumerated type is refused with that type's values listed in
+/// the order this service states them.
+///
+/// Rows differ along the operation and its method (POST, GET), the member carrying the value
+/// (`status`, `format`, `endpointType`) and the enumerated type it targets — a six-value set,
+/// an eight-value set (two of whose values share a bucket of the service's table) and a
+/// two-value set.
+#[tokio::test]
+async fn an_enum_value_set_is_listed_in_the_order_this_service_states_it() {
+    let router = emulator();
+
+    let coordinate = "domain=ok-domain&repository=ok-repo&format=npm&package=ok-package";
+
+    let cases = vec![
+        Case {
+            label: "ListPackageVersions, status outside PackageVersionStatus".to_string(),
+            method: "POST",
+            uri: format!("/v1/package/versions?{coordinate}&status=Hidden"),
+            body: Some(json!({})),
+            message: envelope(&[clause(
+                "Hidden",
+                "status",
+                &enum_requirement(PACKAGE_VERSION_STATUS_SET),
+            )]),
+        },
+        Case {
+            label: "ListPackages, format outside PackageFormat".to_string(),
+            method: "POST",
+            uri: "/v1/packages?domain=ok-domain&repository=ok-repo&format=rpm".to_string(),
+            body: Some(json!({})),
+            message: envelope(&[clause(
+                "rpm",
+                "format",
+                &enum_requirement(PACKAGE_FORMAT_SET),
+            )]),
+        },
+        Case {
+            label: "GetRepositoryEndpoint, endpointType outside EndpointType".to_string(),
+            method: "GET",
+            uri: "/v1/repository/endpoint?domain=ok-domain&repository=ok-repo&format=npm\
+                  &endpointType=ipv6"
+                .to_string(),
+            body: None,
+            message: envelope(&[clause(
+                "ipv6",
+                "endpointType",
+                &enum_requirement(ENDPOINT_TYPE_SET),
+            )]),
+        },
+    ];
+
+    run(&router, &cases).await;
+
+    // A set this service's own handler judges rather than the boundary — the mode of a
+    // `restrictions` entry — is listed in that same order, so one type is stated alike
+    // wherever the clause is composed.
+    let domain = "enum-value-sets";
+    assert_eq!(
+        crate::harness::create_domain(&router, domain, None)
+            .await
+            .status,
+        200,
+        "setup: the domain must be created"
+    );
+    assert_eq!(
+        call(
+            &router,
+            "POST",
+            &format!("/v1/package-group?domain={domain}"),
+            Some(json!({ "packageGroup": "/npm/*" })),
+        )
+        .await
+        .status,
+        200,
+        "setup: the package group must be created"
+    );
+    let refused = call(
+        &router,
+        "PUT",
+        &format!("/v1/package-group-origin-configuration?domain={domain}&package-group=%2Fnpm%2F*"),
+        Some(json!({ "restrictions": { "PUBLISH": "DENY" } })),
+    )
+    .await;
+    let requirement = enum_requirement(ORIGIN_RESTRICTION_MODE_SET);
+    assert_eq!(
+        (refused.status, refused.code()),
+        (INVALID.0, INVALID.1.to_string()),
+        "a mode outside the type is refused, got {refused:?}"
+    );
+    assert!(
+        refused.message().contains(&requirement),
+        "a handler-judged value set is listed in the same order: expected {requirement:?} in \
+         {:?}",
+        refused.message()
+    );
 }

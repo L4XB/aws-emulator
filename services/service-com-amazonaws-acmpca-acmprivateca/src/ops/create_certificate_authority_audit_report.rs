@@ -215,6 +215,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
+        // And what that bucket LETS this service do with it: the report is deposited by
+        // Amazon Web Services Private CA itself, as its own service principal, so what admits
+        // the deposit is a statement of the bucket's OWN policy granting that principal the
+        // write — judged for the authority the report is about, which is what a grant scoped
+        // by `aws:SourceArn` to one certificate authority admits. A bucket that admits
+        // nothing takes no report, so the claim is withdrawn and nothing is written, minted
+        // or recorded.
+        if crate::state::audit_report_bucket_withholds(
+            ctx,
+            &region,
+            &deposit,
+            &arn,
+            &parsed.account,
+        )
+        .await
+        {
+            self.withdraw_claim(&arn, &report_id, now);
+            return Err(CreateCertificateAuthorityAuditReportError::validation(
+                crate::state::BUCKET_PERMISSION_ERROR_MESSAGE,
+            ));
+        }
+
         // The report's `S3Key` is the key of an object that is THERE: the deposit is made
         // before the key is answered, so a bucket that will not take it is answered as
         // the failed request it is rather than with a key nothing is at. The bucket was

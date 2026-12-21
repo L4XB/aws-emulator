@@ -100,6 +100,26 @@ impl Waf {
         waf
     }
 
+    /// [`Self::new`] with the IAM service mounted beside WAFv2 on the same engine, as the
+    /// assembled emulator mounts them, handing that engine back as well.
+    ///
+    /// For a suite about WHO may make a call: the principals and the policy documents a
+    /// decision is taken on are IAM's own records, written through IAM's own operations
+    /// over this same engine (see `crate::protected_resource_association_authorization`).
+    pub(crate) fn mounting_iam() -> (Self, Arc<engine::InMemoryEngine>) {
+        let (mut waf, engine) = Self::sharing_engine();
+        waf.router.register_service(
+            service_com_amazonaws_iam_awsidentitymanagementv20100508::EmulatedService::new(
+                Arc::clone(&engine),
+            ),
+        );
+        (waf, engine)
+    }
+
+    /// The access key id every call of this harness presents unless a case names another
+    /// one: an id no IAM record holds, which is the account's own published credential.
+    pub(crate) const DEFAULT_ACCESS_KEY_ID: &'static str = "AKIDEXAMPLEWAFV2";
+
     /// POST one awsJson1_1 call to the service `signing_name`, whose `X-Amz-Target`
     /// prefix is `target_prefix`, credential-scoped for `region`.
     ///
@@ -113,8 +133,30 @@ impl Waf {
         operation: &str,
         body: Value,
     ) -> (u16, Value) {
+        self.call_service_as(
+            Self::DEFAULT_ACCESS_KEY_ID,
+            region,
+            signing_name,
+            target_prefix,
+            operation,
+            body,
+        )
+        .await
+    }
+
+    /// [`Self::call_service`] presenting `access_key_id` in the SigV4 credential scope,
+    /// which is where a service reads the caller's own access key id from.
+    pub(crate) async fn call_service_as(
+        &self,
+        access_key_id: &str,
+        region: &str,
+        signing_name: &str,
+        target_prefix: &str,
+        operation: &str,
+        body: Value,
+    ) -> (u16, Value) {
         let authorization = format!(
-            "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLEWAFV2/20260101/{region}/{signing_name}/\
+            "AWS4-HMAC-SHA256 Credential={access_key_id}/20260101/{region}/{signing_name}/\
              aws4_request, SignedHeaders=host;x-amz-target, Signature=00"
         );
         let host = format!("{signing_name}.example.com");
@@ -156,6 +198,26 @@ impl Waf {
         self.call_in(region, operation, body).await
     }
 
+    /// [`Self::call`] presenting `access_key_id` rather than the harness's default
+    /// credential: how a suite drives a call as one principal rather than as the account.
+    pub(crate) async fn call_as(
+        &self,
+        access_key_id: &str,
+        operation: &str,
+        body: Value,
+    ) -> (u16, Value) {
+        let region = endpoint_region(body.get("Scope").and_then(Value::as_str).unwrap_or_default());
+        self.call_service_as(
+            access_key_id,
+            region,
+            "wafv2",
+            "AWSWAF_20190729",
+            operation,
+            body,
+        )
+        .await
+    }
+
     /// [`Self::call_in`] for a region the case names, whatever scope the body
     /// carries: how a suite drives a call from an endpoint that does not serve the
     /// scope it names.
@@ -166,6 +228,21 @@ impl Waf {
         body: Value,
     ) -> (u16, Value) {
         self.call_in(region, operation, body).await
+    }
+
+    /// Dispatch one raw request through this emulator's front door, and answer its status
+    /// and body as text.
+    ///
+    /// For a suite that has to drive a service whose wire protocol is not this one's: the
+    /// IAM records a decision about the CALLER is taken on are written through IAM's own
+    /// awsQuery operations (see
+    /// `crate::protected_resource_association_authorization`).
+    pub(crate) async fn dispatch(&self, request: ::http::Request<::bytes::Bytes>) -> (u16, String) {
+        let response = self.router.dispatch(request).await;
+        (
+            response.status().as_u16(),
+            String::from_utf8_lossy(response.body()).into_owned(),
+        )
     }
 
     /// The call must answer 200; answers its parsed body.

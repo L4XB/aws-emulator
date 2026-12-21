@@ -24,8 +24,11 @@
 //! * `RunTask$count` — "You can specify up to 10 tasks for each call."
 //! * `ListClusters$maxResults`, `ListTasks$maxResults`, `ListDaemonTaskDefinitions$maxResults`,
 //!   `ListTaskDefinitionFamilies$maxResults` — "This value can be between 1 and 100."
-//! * `ListAccountSettings$maxResults`, `DescribeCapacityProviders$maxResults` — "This value
-//!   can be between 1 and 10."
+//! * `ListAccountSettings$maxResults` — "This value can be between 1 and 10."
+//!
+//! `DescribeCapacityProviders$maxResults` bounds the page a request may ask for at 1..=100 and
+//! answers either end with a `ClientException` rather than the class every row here carries,
+//! so it is pinned in [`crate::parameter_combination_refusals`] instead.
 //!
 //! A bound the REQUEST crosses is a fault of the request, so it is decided before the
 //! operation looks at anything a stored resource holds: a `RunTask` count outside its range
@@ -199,12 +202,6 @@ async fn an_integer_outside_its_documented_range_is_refused_naming_the_bound_it_
             "ListAccountSettings",
             json!({ "maxResults": 11 }),
             "Max results can not be greater than 10",
-        ),
-        (
-            "a narrower page below its own range",
-            "DescribeCapacityProviders",
-            json!({ "maxResults": -2 }),
-            "Max results can not be lesser than 1",
         ),
         (
             "a daemon list page below the range",

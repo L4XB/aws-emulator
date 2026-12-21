@@ -1,15 +1,12 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DeletePrivateConnection
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DeletePrivateConnection`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! The Private Connection this call takes away, by the NAME every call on one is addressed by.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DeletePrivateConnection::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! The deletion is ASYNCHRONOUS — "The deletion is asynchronous and returns DELETE_IN_PROGRESS
+//! status" — so this answers the connection in that status and records the instant it is gone
+//! at ([`crate::state::PRIVATE_CONNECTION_SETTLING_SPAN`]), which the calls that read it
+//! materialise: the connection is still there when this answers.
 //!
 //! ## Shape of an operation
 //!
@@ -148,18 +145,37 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DeletePrivateConnection` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DeletePrivateConnectionErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DeletePrivateConnection"))
+        let _ = ctx;
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            DeletePrivateConnectionErrorModeled::InternalServerException(InternalServerException {
+                message: "the DevOps Agent state store is unavailable".to_string(),
+            })
+        })?;
+
+        let now = ::service_common::clock::now(&*self.engine);
+        let mut store = state.lock();
+        store.settle_private_connections(now);
+        let connection = store
+            .private_connections
+            .get_mut(&input.name)
+            .ok_or_else(|| {
+                DeletePrivateConnectionErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: crate::state::private_connection_not_found_message(&input.name),
+                    },
+                )
+            })?;
+
+        // `@idempotent`: a connection already being taken away keeps the instant it is gone
+        // at, so repeating the call reports the same deletion rather than pushing it back.
+        if connection.status != crate::state::PRIVATE_CONNECTION_STATUS_DELETE_IN_PROGRESS {
+            connection.status =
+                crate::state::PRIVATE_CONNECTION_STATUS_DELETE_IN_PROGRESS.to_string();
+            connection.settles_at = Some(now + crate::state::PRIVATE_CONNECTION_SETTLING_SPAN);
+        }
+        Ok(DeletePrivateConnectionOutput {
+            name: connection.name.clone(),
+            status: connection.status.clone(),
+        })
     }
 }

@@ -1047,8 +1047,18 @@ async fn a_tag_set_past_the_documented_maximum_is_refused() {
             refused.status, refused.body
         );
         assert_eq!(
-            refused.code(),
-            "TooManyTagsException",
+            (
+                refused.code().as_str(),
+                refused.text("Message").as_deref().unwrap_or_default()
+            ),
+            (
+                "TooManyTags",
+                format!(
+                    "The number of tags exceeds the limit of {maximum} tags. Remove some tags \
+                     and try again."
+                )
+                .as_str()
+            ),
             "case {case} on PutStorageLensConfiguration: unexpected refusal {}",
             refused.body
         );
@@ -1075,8 +1085,18 @@ async fn a_tag_set_past_the_documented_maximum_is_refused() {
             refused.status, refused.body
         );
         assert_eq!(
-            refused.code(),
-            "TooManyTagsException",
+            (
+                refused.code().as_str(),
+                refused.text("Message").as_deref().unwrap_or_default()
+            ),
+            (
+                "TooManyTags",
+                format!(
+                    "The number of tags exceeds the limit of {maximum} tags. Remove some tags \
+                     and try again."
+                )
+                .as_str()
+            ),
             "case {case} on PutStorageLensConfigurationTagging: unexpected refusal {}",
             refused.body
         );

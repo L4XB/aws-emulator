@@ -102,9 +102,10 @@ pub struct SpokenReply {
 /// "If the value begins with `audio/`, Amazon Lex V2 returns speech in the
 /// response … using the configuration that you specified in the
 /// responseContentType parameter": the subtype is the encoding, so `audio/ogg` is
-/// synthesized as Ogg Vorbis, `audio/pcm` as 16 KHz PCM and every other audio
-/// subtype — `audio/mpeg` and the `audio/*` that "defaults to mpeg" among them —
-/// as MPEG.
+/// synthesized as Ogg Vorbis, `audio/pcm` as 16 KHz PCM and the remaining
+/// accepted audio values — `audio/mpeg` and the `audio/*` that "defaults to
+/// mpeg" — as MPEG. A subtype the member does not list asks for no answer at all
+/// ([`response_format`]), so none reaches here.
 ///
 /// A locale with no voice can carry no spoken answer at all, which is
 /// [`SpeechWithoutVoice`] and is the caller's to fix.

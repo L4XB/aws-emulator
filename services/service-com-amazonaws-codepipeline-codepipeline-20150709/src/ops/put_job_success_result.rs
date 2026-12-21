@@ -173,6 +173,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         let state = crate::state::require_state(&*self.engine)?;
 
+        // Authorization comes before every lookup and before anything is materialised, as
+        // AWS decides it. `PutJobSuccessResult` supports no resource-level permission, so
+        // the decision is taken on no resource of its own: an identity policy allowing the
+        // action only on some pipeline's ARN does not allow this call, and a refused
+        // report moves nothing — the job stays as it was.
+        if let Some(message) =
+            crate::state::identity_authorization::unscoped_refusal(&*self.engine, ctx, Self::NAME)
+        {
+            return Err(crate::scaffolded::Scaffolded::access_denied(message));
+        }
+
         let now = ::std::time::SystemTime::now();
         // Every step the clock had already made due, for each pipeline that could be
         // waiting on a worker: the job this result names exists from the moment the step
@@ -184,11 +195,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // "outputVariables can be included only when there is no continuation token on
         // the request": a continuing action has not produced its output yet, so a
-        // request carrying both states two incompatible things about the same job.
+        // request carrying both states two incompatible things about the same job. The
+        // refusal is the sentence the service states for that condition, which carries no
+        // variable part at all — so it is reproduced exactly rather than reworded over the
+        // request's own values.
         if input.continuation_token.is_some() && input.output_variables.is_some() {
             return Err(crate::scaffolded::Scaffolded::validation(
-                "outputVariables can be included only when there is no continuationToken on the \
-                 request",
+                crate::state::CONTINUATION_TOKEN_WITH_OUTPUT_VARIABLES,
             ));
         }
 

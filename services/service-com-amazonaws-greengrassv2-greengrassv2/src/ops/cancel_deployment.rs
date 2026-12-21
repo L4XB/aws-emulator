@@ -191,14 +191,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         drop(store);
 
         // "Cancels a deployment. This operation cancels the deployment for devices that
-        // haven't yet received it" — which is what cancelling the IoT job that applies
-        // it does, so the job this deployment reported is moved to the terminal
+        // haven't yet received it" — which is what cancelling the IoT job that rolls it
+        // out does, so the job this deployment reported is moved to the terminal
         // `CANCELED` status in the plane that owns jobs, where a client reads it. A
-        // deployment whose job is no longer there (deleted through the jobs plane) is
-        // cancelled on its own.
-        if let Some(iot_jobs) = st::iot_job_store(&*self.engine) {
+        // deployment whose job is no longer there (deleted through the jobs plane), and
+        // one that never had a job because it was deployed to a single core device, are
+        // each cancelled on their own.
+        if let (Some(iot_jobs), Some(iot_job_id)) =
+            (st::iot_job_store(&*self.engine), iot_job_id.as_deref())
+        {
             let now = ::service_common::iot_job_executions::now_epoch_seconds();
-            if let Some(job) = iot_jobs.lock().job_mut(&iot_job_id) {
+            if let Some(job) = iot_jobs.lock().job_mut(iot_job_id) {
                 job.set_status(::service_common::iot_jobs::JOB_STATUS_CANCELED, now);
             }
         }

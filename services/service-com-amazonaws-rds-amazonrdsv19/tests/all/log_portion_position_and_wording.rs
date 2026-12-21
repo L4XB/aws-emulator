@@ -207,9 +207,18 @@ async fn the_marker_is_a_position_the_next_page_resumes_from() {
             if let Some(lines) = row.number_of_lines {
                 extra.push(("NumberOfLines", lines.to_string()));
             }
-            if pages > 0 {
-                extra.push(("Marker", marker.clone()));
-            }
+            // "You can download the log file in blocks of lines by specifying the size of the
+            // block using the NumberOfLines parameter, and by specifying a value of '0' for the
+            // Marker parameter in your first request" (`NumberOfLines`): a walk FORWARDS through
+            // the file names the position it starts at, where a request naming no `Marker` at
+            // all is served the newest lines from the end instead.
+            extra.push((
+                "Marker",
+                match pages {
+                    0 => engine_log::LOG_PORTION_START_MARKER.to_string(),
+                    _ => marker.clone(),
+                },
+            ));
             let page = download(&router, row.case, identifier, log_file, &extra).await;
             pages += 1;
             let data = text(&page, "LogFileData");

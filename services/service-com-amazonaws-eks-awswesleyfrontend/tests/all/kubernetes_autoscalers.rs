@@ -1435,6 +1435,218 @@ async fn an_autoscaler_reports_a_target_it_cannot_measure_or_cannot_reach() {
     );
 }
 
+/// Apply a ResourceQuota to the suite's namespace, the way `kubectl apply -f -` of one
+/// does — the reason a target below runs fewer replicas than its spec asks for.
+async fn create_pod_quota(config: &Kubeconfig, case: &str, pods: usize) {
+    let created = dial(
+        config,
+        case,
+        "POST",
+        &format!("/api/v1/namespaces/{NAMESPACE}/resourcequotas"),
+        Some(&json!({
+            "apiVersion": "v1",
+            "kind": "ResourceQuota",
+            "metadata": { "name": "pod-ceiling" },
+            "spec": { "hard": { "pods": pods.to_string() } },
+        })),
+    )
+    .await;
+    assert_eq!(
+        created.status, 201,
+        "case {case:?}: the quota must be created, got {created:?}"
+    );
+}
+
+/// The `scale` subresource of the Deployment `name`, which is what a controller reads a
+/// target's scale off.
+async fn deployment_scale(config: &Kubeconfig, case: &str, name: &str) -> Value {
+    let read = dial(
+        config,
+        case,
+        "GET",
+        &format!("{}/{name}/scale", deployments_path()),
+        None,
+    )
+    .await;
+    assert_eq!(
+        read.status, 200,
+        "case {case:?}: the target's scale must be served, got {read:?}"
+    );
+    read.body
+}
+
+/// What the Deployment `name` STANDS AT as a write of it would move it: the generation of
+/// its desired state and the revision it was last written at — the two a client reads to
+/// tell an object something changed from one nothing wrote.
+async fn deployment_revision(config: &Kubeconfig, case: &str, name: &str) -> (Value, Value) {
+    let read = dial(
+        config,
+        case,
+        "GET",
+        &format!("{}/{name}", deployments_path()),
+        None,
+    )
+    .await;
+    assert_eq!(
+        read.status, 200,
+        "case {case:?}: the target must be served, got {read:?}"
+    );
+    (
+        read.body["metadata"]["generation"].clone(),
+        read.body["metadata"]["resourceVersion"].clone(),
+    )
+}
+
+/// How many times the cluster is looked at again while checking that nothing of a settled
+/// autoscaler moves: enough reads, at [`POLL_INTERVAL`] apart, to carry several of the
+/// controller's own syncs, whose period is this service's own completion span.
+const SYNCS_LOOKED_AT: usize = 60;
+
+/// RULE: `status.currentReplicas` is the count the controller READ OFF the target —
+/// "the actual number of observed instances of the scaled object"
+/// (`Scale$status.replicas`), which is the replicas the workload is RUNNING — and not the
+/// count its spec asks for. The two differ for a target whose namespace cannot take every
+/// replica it asked for, and what the autoscaler reports then is what the target runs.
+///
+/// The rows differ along what the rule generalises over: how many replicas the target asks
+/// for and how many of them it is allowed to run, so the observed count is neither the
+/// asked-for count nor a fixed number.
+#[tokio::test]
+async fn an_autoscalers_observed_count_is_the_replicas_its_target_runs() {
+    // (the case, the replicas the target's spec asks for, the pods its namespace lets it
+    // run)
+    let rows: [(&str, u64, usize); 2] = [
+        (
+            "a target allowed one of the two replicas it asks for",
+            2,
+            1,
+        ),
+        (
+            "a target allowed two of the four replicas it asks for",
+            4,
+            2,
+        ),
+    ];
+
+    for (case, asked, allowed) in rows {
+        let (_router, _engine, config) = cluster_with_nodes(&format!("hpa-observed-{asked}")).await;
+        create_pod_quota(&config, case, allowed).await;
+
+        let target = format!("observed-{asked}");
+        let name = format!("{target}-hpa");
+        let mut manifest = deployment(&target, true, IDLE_PROGRAM);
+        manifest["spec"]["replicas"] = json!(asked);
+        let created = dial(&config, case, "POST", &deployments_path(), Some(&manifest)).await;
+        assert_eq!(
+            created.status, 201,
+            "case {case:?}: the target Deployment must be created, got {created:?}"
+        );
+
+        // The premise the rule is about: the target asks for more than the namespace lets
+        // it run, so the pods it runs are fewer than its spec's count.
+        assert_eq!(
+            deployment_replicas(&config, case, &target).await,
+            json!(asked),
+            "case {case:?}: the target's spec keeps the count it asked for"
+        );
+        assert_eq!(
+            pod_count(&config, case, &target).await,
+            allowed,
+            "case {case:?}: the namespace lets the target run {allowed} of its {asked} replicas"
+        );
+        let scale = deployment_scale(&config, case, &target).await;
+        assert_eq!(
+            (
+                scale["spec"]["replicas"].clone(),
+                scale["status"]["replicas"].clone(),
+            ),
+            (json!(asked), json!(allowed)),
+            "case {case:?}: the scale states the asked-for count and observes the running \
+             one, got {scale:?}"
+        );
+
+        // The autoscaler over it, bounded below at the count the target asks for so the
+        // decision itself moves nothing: what is read back is the OBSERVATION.
+        let created = dial(
+            &config,
+            case,
+            "POST",
+            &autoscalers_path(),
+            Some(&autoscaler(
+                &name,
+                &target,
+                Some(asked),
+                Some(asked + 2),
+                vec![resource_metric("cpu", "Utilization", json!(TARGETED_SHARE))],
+            )),
+        )
+        .await;
+        assert_eq!(
+            created.status, 201,
+            "case {case:?}: expected 201 Created, got {created:?}"
+        );
+        let observed = autoscaler_until(
+            &config,
+            case,
+            &name,
+            "the controller to report the replicas the target runs",
+            |read| read.body["status"]["currentReplicas"] == json!(allowed),
+        )
+        .await;
+        assert_ne!(
+            observed.body["status"]["currentReplicas"],
+            json!(asked),
+            "case {case:?}: the observed count is the running one, not the spec's, got \
+             {observed:?}"
+        );
+        assert_eq!(
+            observed.body["status"]["desiredReplicas"],
+            json!(asked),
+            "case {case:?}: the count the decision chose is the bound it states, got \
+             {observed:?}"
+        );
+        // And the target is left exactly as it was: the autoscaler observed it, it did not
+        // take replicas off it — and a sync that changes nothing WRITES nothing, so the
+        // target's generation and revision and the autoscaler's last-scale time stand still
+        // however often the cluster is read. The cluster is looked at again often enough to
+        // carry several of the controller's own syncs; what is asserted is that nothing
+        // moved, not how long anything took.
+        let before = deployment_revision(&config, case, &target).await;
+        let mut last = observed;
+        for _ in 0..SYNCS_LOOKED_AT {
+            last = read_autoscaler(&config, case, &name).await;
+            tokio::time::sleep(POLL_INTERVAL).await;
+        }
+        assert_eq!(
+            deployment_revision(&config, case, &target).await,
+            before,
+            "case {case:?}: an observation is not a write, so the target's generation and \
+             revision stand still"
+        );
+        assert_eq!(
+            last.body["status"]["lastScaleTime"],
+            Value::Null,
+            "case {case:?}: no sync scaled the target, so it reports no last-scale time, got \
+             {last:?}"
+        );
+        assert_eq!(
+            last.body["status"]["currentReplicas"],
+            json!(allowed),
+            "case {case:?}: every later sync observes the same running count, got {last:?}"
+        );
+        assert_eq!(
+            deployment_replicas(&config, case, &target).await,
+            json!(asked),
+            "case {case:?}: the target keeps the count it asked for"
+        );
+        assert_eq!(
+            pod_count(&config, case, &target).await,
+            allowed,
+            "case {case:?}: the target keeps the replicas it runs"
+        );
+    }
+}
+
 /// RULE: `status.currentReplicas` is the count the controller OBSERVED of the target
 /// ("current number of replicas of pods managed by this autoscaler, as last seen by
 /// the autoscaler"), and the group version declares that member OPTIONAL while

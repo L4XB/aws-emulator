@@ -206,8 +206,9 @@ fn segment(value: &str) -> String {
 
 /// An identity token as an OpenID Connect provider issues one: a compact JWS whose header
 /// names a signing algorithm, whose payload is a claim set naming `issuer` as the principal
-/// that issued it, and whose signature segment is not empty (RFC 7515 §3.1, RFC 7519 §3).
-/// The signature cannot be verified by anything in this emulator — that needs the issuer's
+/// that issued it and the app client the fixture pool declares as the audience it was issued
+/// for, and whose signature segment is not empty (RFC 7515 §3.1, RFC 7519 §3). The
+/// signature cannot be verified by anything in this emulator — that needs the issuer's
 /// published key — so what a presented token is decided by is this form and these claims.
 fn identity_token_of(issuer: &str, subject: &str) -> String {
     format!(
@@ -217,7 +218,7 @@ fn identity_token_of(issuer: &str, subject: &str) -> String {
             &json!({
                 "iss": format!("https://{issuer}"),
                 "sub": subject,
-                "aud": "client-1",
+                "aud": "client_1",
                 "token_use": "id",
                 "exp": 4_102_444_800u64,
             })

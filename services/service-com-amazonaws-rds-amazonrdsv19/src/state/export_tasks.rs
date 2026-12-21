@@ -209,6 +209,16 @@ pub fn invalid_export_only_table_name_message(entry: &str) -> String {
     )
 }
 
+/// What an `ExportOnly` entry naming more path components than the SOURCE's engine family has
+/// is refused with ([`super::export_only_entry_names_a_path_of`]).
+///
+/// Recorded behavior: the call is refused `InvalidParameterValue` with this one sentence, whose
+/// fixed text — " isn't a valid table path." — follows the offending entry reproduced exactly as
+/// the request wrote it, and no export task is created.
+pub fn invalid_export_only_table_path_message(entry: &str) -> String {
+    format!("{entry} isn't a valid table path.")
+}
+
 /// What an `InvalidExportSourceStateFault` carries: the one sentence the model states for
 /// that error class, which states the single fact and has no variable part — the state the
 /// source is in is reported by the read of the source itself, not spliced into this sentence.

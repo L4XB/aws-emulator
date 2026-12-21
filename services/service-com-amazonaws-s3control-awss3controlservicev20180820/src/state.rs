@@ -77,6 +77,10 @@ pub mod data_access_session;
 /// two length limits every operation that takes a `Tag` holds one to — and the
 /// refusal of a tag outside it.
 pub mod resource_tag_text;
+/// The vocabulary this service refuses a request VALUE in, for the operations
+/// whose model declares no error shape: a tag set past the limit, a bucket that
+/// is not there, and a value naming no IAM role.
+pub mod input_refusals;
 /// The RESOLUTION every instant a document of this service reports is rendered
 /// at, and which elements report one.
 pub mod reported_instants;
@@ -2589,6 +2593,16 @@ const ACCESS_GRANTS_RESOURCE_TYPE: &str = "access-grants";
 /// tags it already carries can take past the length of any one request.
 pub const MAX_RESOURCE_TAGS: usize = 50;
 
+/// Every maximum a TAG SET this service takes is held to, so a refusal of one
+/// can be recognised and stated whichever member carried the set.
+///
+/// The modelled `TagList` bound ([`MAX_RESOURCE_TAGS`], which is also what the
+/// resource's own set is held to) and the Storage Lens configuration's
+/// ([`MAX_STORAGE_LENS_TAGS`]) — both read from the model rather than restated,
+/// so a member whose bound ever differs is still answered under the tag-limit
+/// refusal naming ITS limit ([`input_refusals::too_many_tags`]).
+pub const TAG_SET_MAXIMA: [usize; 2] = [MAX_RESOURCE_TAGS, MAX_STORAGE_LENS_TAGS];
+
 /// Which S3 resource the `ResourceArn` of a generic tagging call names, read
 /// from the ARN alone.
 ///
@@ -2775,7 +2789,7 @@ pub fn change_resource_tags<Eng: Send + Sync + 'static, E>(
     let Some(held) = store.resource_tags_mut(account_id, resource_arn) else {
         return Err(no_such_tagged_resource());
     };
-    match change.applied(held).map_err(too_many_resource_tags)? {
+    match change.applied(held).map_err(|_| too_many_resource_tags())? {
         Some(updated) => {
             *held = updated.clone();
             Ok(updated)
@@ -2826,7 +2840,7 @@ fn change_bucket_tags<Eng: Send + Sync + 'static, E>(
             value: tag.value.clone(),
         })
         .collect();
-    match change.applied(&current).map_err(too_many_resource_tags)? {
+    match change.applied(&current).map_err(|_| too_many_resource_tags())? {
         Some(updated) => {
             held.replace_tags(
                 updated
@@ -2929,22 +2943,15 @@ pub fn no_such_tagged_resource<E>() -> crate::scaffolded::Scaffolded<E> {
     )
 }
 
-/// `TooManyTagsException` (HTTP 400): the tag set the request would leave on
-/// the resource carries more than [`MAX_RESOURCE_TAGS`] tags.
+/// `TooManyTags` (HTTP 400): the tag set the request would leave on the
+/// resource carries more than [`MAX_RESOURCE_TAGS`] tags.
 ///
-/// The code and status are this service's own modelled `TooManyTagsException`
-/// ("Amazon S3 throws this exception if you have too many tags in your tag
-/// set", a 400 client error), which these operations' models do not list — the
-/// same pairing [`too_many_storage_lens_tags`] answers one tag set over.
-pub fn too_many_resource_tags<E>(submitted: usize) -> crate::scaffolded::Scaffolded<E> {
-    crate::scaffolded::Scaffolded::service_failure(
-        "TooManyTagsException",
-        400,
-        format!(
-            "An S3 resource carries at most {MAX_RESOURCE_TAGS} tags; this request would \
-             leave it with {submitted}."
-        ),
-    )
+/// One answer for every tag set past a limit this service holds one to, stated
+/// where that answer lives ([`input_refusals::too_many_tags`]): these
+/// operations' models declare no error shape, so the code and the sentence are
+/// the recorded ones rather than a modelled shape's name.
+pub fn too_many_resource_tags<E>() -> crate::scaffolded::Scaffolded<E> {
+    input_refusals::too_many_tags(MAX_RESOURCE_TAGS)
 }
 
 /// This service's store in the shared engine: call it with a handler's `&*self.engine`.
@@ -4011,22 +4018,15 @@ pub fn malformed_storage_lens_document<E>() -> crate::scaffolded::Scaffolded<E> 
     )
 }
 
-/// `TooManyTagsException` (HTTP 400): the request carries more than
+/// `TooManyTags` (HTTP 400): the request carries more than
 /// [`MAX_STORAGE_LENS_TAGS`] tags, the maximum the model documents for a
 /// Storage Lens configuration's tag set.
 ///
-/// The code and status are this service's own modelled `TooManyTagsException`
-/// ("Amazon S3 throws this exception if you have too many tags in your tag
-/// set", a 400 client error), which these operations' models do not list.
-pub fn too_many_storage_lens_tags<E>(submitted: usize) -> crate::scaffolded::Scaffolded<E> {
-    crate::scaffolded::Scaffolded::service_failure(
-        "TooManyTagsException",
-        400,
-        format!(
-            "A Storage Lens configuration carries at most {MAX_STORAGE_LENS_TAGS} tags; \
-             the request carries {submitted}."
-        ),
-    )
+/// The same answer every tag set past a limit earns
+/// ([`input_refusals::too_many_tags`]): these operations' models declare no
+/// error shape, so the code and the sentence are the recorded ones.
+pub fn too_many_storage_lens_tags<E>() -> crate::scaffolded::Scaffolded<E> {
+    input_refusals::too_many_tags(MAX_STORAGE_LENS_TAGS)
 }
 
 /// `TooManyConfigurations` (HTTP 400): the store already holds

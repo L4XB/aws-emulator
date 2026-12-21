@@ -19,6 +19,24 @@
 //! it validates, to build the provider's condition keys and to key a web-identity trust
 //! policy, and all of those compare against the issuer the caller registered.
 //!
+//! Where the documents UNDER that announced issuer are served is the other half, and it is
+//! not this member's: a relying party dereferences the value — it fetches
+//! `<Url>/.well-known/openid-configuration` and then the key set that document locates — and
+//! those two documents are published by whichever service of this emulator holds the resource
+//! the registered issuer names, at the very authority and path the announced value carries,
+//! each document stating as its own `issuer` the base it was fetched under (RFC 8414 §3.3).
+//! So an account that registers the issuer of a user pool of this emulator reads back an
+//! issuer this emulator itself answers discovery and key-set requests for, in either spelling
+//! of that pool's locator, without this read rewriting anything
+//! (`core/router/tests/all/iam_oidc_provider_issuer_is_served_by_this_emulator.rs` drives
+//! both ends). A provider registered on an identity provider NOTHING here hosts is a
+//! registration of an issuer outside this emulated environment, exactly as the account wrote
+//! it, and no part of it is replaced with an address of this process: the member carries the
+//! provider's identity, which a client compares with a token's `iss` claim and writes into the
+//! provider's condition keys, and `CreateOpenIDConnectProvider$Url` states the registered form
+//! itself — "typically the URL consists of only a hostname… The URL should not contain a port
+//! number".
+//!
 //! Split out of [`super`] so the readings of a provider's URL live beside the record it is
 //! stored in.
 

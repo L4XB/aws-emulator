@@ -19,11 +19,19 @@
 //! `token_use` claim ([`TOKEN_CLASS_CLAIM`]) — the claim a user pool's minting writes
 //! `access` into an access token and `id` into an identity token — so a value stating any
 //! class other than the identity one ([`IDENTITY_TOKEN_CLASS`]) is refused for what it is,
-//! with the sentence a value that is no OpenID Connect identity token carries
-//! ([`super::INVALID_OPEN_ID_CONNECT_TOKEN_MESSAGE`]), and no identity is resolved, linked
-//! or minted from it. A value stating NO class is left to the readings that judge its form,
-//! its issuer, its signature and the pool's trust: which classes a provider's tokens come
-//! in, and what it calls them, is that provider's own.
+//! and no identity is resolved, linked or minted from it. A value stating NO class is left
+//! to the readings that judge its form, its issuer, its signature and the pool's trust:
+//! which classes a provider's tokens come in, and what it calls them, is that provider's
+//! own.
+//!
+//! WHAT such a refusal says is read off the value as well: a token of another class is a
+//! well-formed JWT, and what makes it no identity token is the claim an identity token is
+//! REQUIRED to carry that it lacks ([`REQUIRED_IDENTITY_TOKEN_CLAIMS`]) — an access token of
+//! this family names its app client in `client_id` and carries no `aud` at all — so the
+//! refusal names that claim ([`missing_required_claim_message`]). Only a value lacking none
+//! of them carries the sentence for a value that is no OpenID Connect identity token
+//! ([`super::INVALID_OPEN_ID_CONNECT_TOKEN_MESSAGE`]), which is what a value no claim set can
+//! be read out of is.
 //!
 //! Read from the presented value through [`::service_common::jwt::read_unsecured`], the
 //! claim-set reading that leaves the signature judgement out, as every other reading of a
@@ -43,10 +51,51 @@ const TOKEN_CLASS_CLAIM: &str = "token_use";
 /// token of a sign-in, the token a federation of that user is made with.
 const IDENTITY_TOKEN_CLASS: &str = "id";
 
+/// The claims an OpenID Connect IDENTITY TOKEN is REQUIRED to carry: the issuer, the subject,
+/// the audience, the expiry and the instant of issue, each of which OpenID Connect Core 1.0
+/// §2 ("ID Token") states REQUIRED of one — in the order that section lists them, which is the
+/// order the refusal names the first one missing in, so a value lacking more than one of them
+/// is refused the same way every time.
+const REQUIRED_IDENTITY_TOKEN_CLAIMS: [&str; 5] = ["iss", "sub", "aud", "exp", "iat"];
+
+/// How AWS words the refusal of a login whose value is a readable token that is not the
+/// identity token its provider issues because it lacks one of the claims such a token has to
+/// carry.
+///
+/// Its one variable part is the CLAIM — read from the value the request presented, which is
+/// the caller's own input and the one thing it has to act on — and the rest is fixed text,
+/// naming neither the identity pool, nor its providers, nor anything else the token carries:
+/// the caller of this refusal holds no credential of this service.
+pub fn missing_required_claim_message(claim: &str) -> String {
+    format!("Invalid login token. Missing a required claim: {claim}")
+}
+
+/// The first claim an identity token is required to carry ([`REQUIRED_IDENTITY_TOKEN_CLAIMS`])
+/// that `read` does not carry, and `None` for a claim set carrying every one of them.
+///
+/// A claim written as JSON `null` carries no value, so it is absent: what a required claim
+/// states — who issued the token, whom it is about, whom it was issued for, and the window it
+/// is good for — is stated by a value or not at all.
+fn missing_identity_token_claim(read: &::service_common::jwt::CompactJws) -> Option<&'static str> {
+    REQUIRED_IDENTITY_TOKEN_CLAIMS
+        .into_iter()
+        .find(|claim| {
+            read.claims
+                .get(*claim)
+                .is_none_or(::serde_json::Value::is_null)
+        })
+}
+
 impl IdentityPool {
     /// Why one `Logins` entry presents a token of the WRONG CLASS, if so: the entry is keyed
     /// by a provider whose logins are identity tokens, and the value states itself to be a
     /// token of another class — an access or a refresh token of the same sign-in.
+    ///
+    /// Such a value is a readable JWT, so WHAT it is missing to be an identity token is read
+    /// off its own claim set: the refusal names the first claim an identity token is required
+    /// to carry that it lacks ([`missing_identity_token_claim`]) — `aud` for an access token
+    /// of this family, which names its app client in `client_id` instead — and falls back to
+    /// the sentence for a value that is no identity token at all where it lacks none of them.
     pub(super) fn refuse_wrong_token_class(
         &self,
         provider_name: &str,
@@ -55,9 +104,17 @@ impl IdentityPool {
         if !self.presents_identity_token(provider_name) {
             return None;
         }
-        presented_token_class(token)
-            .is_some_and(|class| class != IDENTITY_TOKEN_CLASS)
-            .then_some(LoginProviderRefusal::NotAnIdentityToken)
+        let class = presented_token_class(token)?;
+        if class == IDENTITY_TOKEN_CLASS {
+            return None;
+        }
+        let missing = ::service_common::jwt::read_unsecured(token)
+            .ok()
+            .and_then(|read| missing_identity_token_claim(&read));
+        Some(match missing {
+            Some(claim) => LoginProviderRefusal::MissingRequiredClaim(claim),
+            None => LoginProviderRefusal::NotAnIdentityToken,
+        })
     }
 
     /// Why the `Logins` map presents a token of the wrong class, if any entry of it does —
@@ -143,6 +200,98 @@ mod tests {
                 actual.as_deref(),
                 *expected,
                 "case {case:?}: expected {expected:?}, got {actual:?}"
+            );
+        }
+    }
+
+    /// WHICH required claim a presented value is missing, over every claim the catalog holds
+    /// ([`REQUIRED_IDENTITY_TOKEN_CLAIMS`], OpenID Connect Core 1.0 §2) — including ones no
+    /// recorded access token of this family lacks — a claim set holding every one of them, and
+    /// the forms a claim can be written in that state no value.
+    #[test]
+    fn the_first_required_claim_a_presented_token_lacks_is_the_one_named() {
+        /// A claim set carrying every required claim, as an identity token does.
+        fn complete() -> ::serde_json::Value {
+            ::serde_json::json!({
+                "iss": "https://idp.example",
+                "sub": "the-user",
+                "aud": "the-client",
+                "exp": 4_102_444_800u64,
+                "iat": 1_767_225_600u64,
+                "token_use": "id",
+            })
+        }
+
+        /// The same claim set with `claim` taken out.
+        fn without(claim: &str) -> ::serde_json::Value {
+            let mut claims = complete();
+            if let Some(members) = claims.as_object_mut() {
+                members.remove(claim);
+            }
+            claims
+        }
+
+        // (case, the claim set presented, the claim the reading names as missing)
+        let rows: Vec<(String, ::serde_json::Value, Option<&str>)> = REQUIRED_IDENTITY_TOKEN_CLAIMS
+            .into_iter()
+            .map(|claim| (format!("a token with no {claim}"), without(claim), Some(claim)))
+            .chain([
+                ("a complete claim set".to_string(), complete(), None),
+                (
+                    "a required claim written as null".to_string(),
+                    ::serde_json::json!({
+                        "iss": "https://idp.example",
+                        "sub": "the-user",
+                        "aud": ::serde_json::Value::Null,
+                        "exp": 4_102_444_800u64,
+                        "iat": 1_767_225_600u64,
+                    }),
+                    Some("aud"),
+                ),
+                (
+                    // The claim set an ACCESS token of this family carries: its app client is
+                    // named in `client_id`, which is no `aud`.
+                    "an access token's claim set".to_string(),
+                    ::serde_json::json!({
+                        "iss": "https://idp.example",
+                        "sub": "the-user",
+                        "client_id": "the-client",
+                        "exp": 4_102_444_800u64,
+                        "iat": 1_767_225_600u64,
+                        "token_use": "access",
+                    }),
+                    Some("aud"),
+                ),
+                (
+                    // Two missing at once: the catalog's order decides which is named, so the
+                    // refusal is the same every time.
+                    "a token missing more than one".to_string(),
+                    ::serde_json::json!({"aud": "the-client", "exp": 4_102_444_800u64}),
+                    Some("iss"),
+                ),
+            ])
+            .collect();
+
+        for (case, claims, expected) in rows {
+            let read = ::service_common::jwt::read_unsecured(&token(&claims))
+                .unwrap_or_else(|defect| panic!("case {case:?}: the fixture reads: {defect:?}"));
+            let actual = missing_identity_token_claim(&read);
+            assert_eq!(
+                actual, expected,
+                "case {case:?}: expected {expected:?}, got {actual:?}"
+            );
+        }
+    }
+
+    /// The sentence the refusal carries names the claim, and nothing else varies.
+    #[test]
+    fn the_missing_claim_refusal_names_the_claim() {
+        for claim in REQUIRED_IDENTITY_TOKEN_CLAIMS {
+            let message = missing_required_claim_message(claim);
+            assert_eq!(
+                message,
+                format!("Invalid login token. Missing a required claim: {claim}"),
+                "claim {claim:?}: the refusal names it, got {message:?}"
             );
         }
     }

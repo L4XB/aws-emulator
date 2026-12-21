@@ -308,6 +308,15 @@ pub(crate) fn identifying_return_value(resource_type: &str) -> Option<&'static s
         crate::state::provisioner::agent_registry_resources::AGENT_REGISTRY_REGISTRY_RECORD => {
             crate::state::provisioner::agent_registry_resources::AGENT_REGISTRY_RECORD_ARN_ATTRIBUTE
         }
+        // A DevOps Agent agent space, identified by the `agentSpaceId` that control plane minted
+        // for it ("Ref returns the AgentSpaceId") — the handle every agent-space API takes; its
+        // own `Name` is only what the space is called, and no id a template states could be its
+        // identity. (The ASSOCIATION is identified by the PAIR its own schema declares, which is
+        // a composite row of [`super::template::composite_identity_properties`], and the PRIVATE
+        // CONNECTION by the name the declaration states, which is the convention below.)
+        crate::state::provisioner::devops_agent_resources::DEVOPSAGENT_AGENT_SPACE => {
+            crate::state::provisioner::devops_agent_resources::DEVOPSAGENT_AGENT_SPACE_ID_ATTRIBUTE
+        }
         // An Amazon Kinesis Data Streams delivery channel and a registered consumer, each
         // identified by the ARN that service minted for it ("Ref returns the channel ARN" /
         // "the consumer ARN") — the `ChannelARN`/`ConsumerARN` every later call on one takes.

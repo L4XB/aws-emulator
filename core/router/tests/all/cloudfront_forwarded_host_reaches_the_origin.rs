@@ -5,7 +5,9 @@
 //!
 //! RULE: **a CUSTOM origin is sent the host the VIEWER addressed — the name the viewer reached
 //! the distribution by — exactly where the matched cache behaviour's reading of the headers
-//! that reach the origin carries `Host`, and the origin's own domain name everywhere else.**
+//! that reach the origin carries `Host`, and the origin's own domain name everywhere else; so
+//! an API GATEWAY origin, which LOCATES the api by the host of the request it receives, serves
+//! the integration's answer under its own host and matches no API under the viewer's.**
 //!
 //! That is what makes `Host` worth forwarding at all, and what the header behaviours spell
 //! out in both directions: `OriginRequestPolicyHeaderBehavior`'s `allViewer` is "all HTTP
@@ -15,13 +17,19 @@
 //! `ForwardedValues$Headers` whitelist carries the header names a behaviour with no policy
 //! forwards — the list naming `*` being every one of them. An origin behind several front
 //! doors can then tell which front door a request came through, which is the whole purpose of
-//! the forwarded `Host`.
+//! the forwarded `Host` — and an origin that is an api stage is not such an origin: a stage is
+//! reached at "the default `https://{api_id}.execute-api.{region}.amazonaws.com` endpoint"
+//! (`smithy_query(query="shape",shape="RestApi")`, `disableExecuteApiEndpoint`) or at a custom
+//! domain name mapped to it, so a request carrying the distribution's own domain name reaches
+//! no api at all and the stage answers `403` with `{"message":"Forbidden"}`, the refusal every
+//! request this endpoint serves nothing for earns.
 //!
 //! Only a cross-service suite can pin it: the behaviour, its policies and the origin are
 //! CloudFront's records, and the thing that REPORTS what reached the origin is an origin
 //! another service serves — an API Gateway stage whose one method is a `MOCK` integration
-//! reflecting its own method request (`$input.params('Host')`), so each row reads the `Host`
-//! the origin received off what the viewer was served. The wire harness is
+//! reflecting its own method request (`$input.params('Host')`), so a row whose behaviour drops
+//! the viewer's `Host` reads the host the origin received off what the viewer was served, and a
+//! row whose behaviour forwards it reads the stage's own refusal. The wire harness is
 //! [`super::cloudfront_apigateway_origin_edge`]'s, reused rather than repeated:
 //! [`super::cloudfront_policy_forwarding_to_the_origin`] pins WHICH parts of a viewer request
 //! travel, and this suite the one header whose VALUE the forwarding decides.
@@ -76,7 +84,8 @@ enum Forwarding {
 }
 
 /// One row: what the behaviour forwards, and whether the origin must be told the VIEWER's own
-/// host rather than the origin's.
+/// host rather than the origin's — which is the same thing as whether the api origin matches
+/// no API for it.
 struct Row {
     case: &'static str,
     forwarding: Forwarding,
@@ -296,6 +305,11 @@ async fn create_distribution(
     (id, domain)
 }
 
+/// The `message` member an API Gateway endpoint refuses a request that matches NO API with,
+/// and the status it carries: the `ACCESS_DENIED` gateway response's own default rendering.
+const FORBIDDEN_STATUS: u16 = 403;
+const FORBIDDEN_MESSAGE: &str = "Forbidden";
+
 /// The `host` the origin reported for one answer the edge served, and the answer itself for a
 /// failure message.
 fn reported_host(case: &str, answered: &Answer) -> String {
@@ -319,8 +333,34 @@ fn reported_host(case: &str, answered: &Answer) -> String {
         .to_string()
 }
 
+/// Assert that the API Gateway origin answered the refusal a request matching no API earns:
+/// what a behaviour forwarding the viewer's own `Host` to such an origin produces.
+fn assert_matched_no_api(case: &str, answered: &Answer) {
+    assert_eq!(
+        answered.status,
+        FORBIDDEN_STATUS,
+        "case {case:?}: expected the origin to match no API under the viewer's own host, got \
+         {} with {:?}",
+        answered.status,
+        answered.text()
+    );
+    let reported = answered
+        .json()
+        .get("message")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    assert_eq!(
+        reported, FORBIDDEN_MESSAGE,
+        "case {case:?}: expected the {FORBIDDEN_MESSAGE:?} body of a request that matches no \
+         API, got {:?}",
+        answered.text()
+    );
+}
+
 /// RULE: the origin request carries the host the VIEWER addressed exactly where the matched
-/// behaviour forwards the viewer's `Host`, and the origin's own domain name otherwise.
+/// behaviour forwards the viewer's `Host` — which an api origin matches no API under — and the
+/// origin's own domain name otherwise, which that origin serves.
 #[tokio::test]
 async fn the_origin_is_sent_the_viewers_host_exactly_where_the_behaviour_forwards_it() {
     let router = emulator();
@@ -349,29 +389,35 @@ async fn the_origin_is_sent_the_viewers_host_exactly_where_the_behaviour_forward
             &[(OTHER_HEADER, "other-1")],
         )
         .await;
+        if row.forwards_viewer_host {
+            // The origin is sent the name the viewer addressed — the distribution's own — and
+            // that names no api of the account, so the stage matches no API. The twin rows
+            // below show the same origin serving the request under its own host, which is what
+            // tells the forwarded host from a refusal of its own.
+            assert_matched_no_api(case, &answered);
+            continue;
+        }
         let reported = reported_host(case, &answered);
-        let expected = if row.forwards_viewer_host {
-            domain.clone()
-        } else {
-            origin.clone()
-        };
         assert_eq!(
-            reported, expected,
-            "case {case:?}: expected the origin to have been sent the host {expected:?}, got \
+            reported, origin,
+            "case {case:?}: expected the origin to have been sent its own host {origin:?}, got \
              {reported:?}"
         );
     }
 }
 
-/// RULE, second half: the host forwarded is the one the EDGE resolved the viewer to — the
-/// name the distribution publishes for a viewer that reached the edge through the emulator's
-/// own endpoint, where the host the request carried names no distribution at all.
+/// RULE, second half: the host forwarded is the one the EDGE resolved the viewer to — the name
+/// the distribution publishes — rather than the host the viewer itself carried, for a viewer
+/// that reached the edge through the emulator's own endpoint, where the host the request
+/// carried names no distribution at all. So the api origin matches no API for that viewer too,
+/// while the twin behaviour that drops the `Host` serves it: what the two differ in is the
+/// forwarding, not the addressing.
 #[tokio::test]
 async fn the_forwarded_host_is_the_name_the_edge_resolved_the_viewer_to() {
     let router = emulator();
     let api = deployed_reflecting_api(&router).await;
     let case = "a viewer that reached the edge through the reserved data-plane path";
-    let (id, domain) = create_distribution(
+    let (id, _domain) = create_distribution(
         &router,
         case,
         "forwarded-host-prefixed",
@@ -389,10 +435,35 @@ async fn the_forwarded_host_is_the_name_the_edge_resolved_the_viewer_to() {
         Bytes::new(),
     )
     .await;
-    let reported = reported_host(case, &answered);
+    assert_matched_no_api(case, &answered);
+
+    // The same addressing against the twin behaviour that DROPS the viewer's `Host`: the
+    // origin is sent its own host and serves the request, so the refusal above is the
+    // forwarded host's and not the addressing's.
+    let twin = "the same viewer addressing behind the behaviour that drops the Host";
+    let (id, _domain) = create_distribution(
+        &router,
+        twin,
+        "forwarded-host-prefixed-dropped",
+        &api,
+        &Forwarding::Policy(Some(ALL_VIEWER_EXCEPT_HOST_POLICY)),
+    )
+    .await;
+    wait_until_deployed(&router, twin, &id).await;
+    let answered = dispatch(
+        &router,
+        "GET",
+        CLOUDFRONT_HOST,
+        &format!("https://{CLOUDFRONT_HOST}{EDGE_PATH_PREFIX}/{id}{VIEWER_PATH}"),
+        &[("authorization", &authorization("cloudfront"))],
+        Bytes::new(),
+    )
+    .await;
+    let reported = reported_host(twin, &answered);
+    let origin = origin_host(&api);
     assert_eq!(
-        reported, domain,
-        "case {case:?}: expected the origin to have been sent the name the distribution \
-         publishes, {domain:?}, got {reported:?}"
+        reported, origin,
+        "case {twin:?}: expected the origin to have been sent its own host {origin:?}, got \
+         {reported:?}"
     );
 }

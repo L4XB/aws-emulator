@@ -21,8 +21,8 @@
 //! request needs out-of-band proof at all (a public request against a private-CA one).
 //!
 //! Every record read here is read back twice so a reporting call cannot be what mints
-//! it, and compared across two certificates for one name so the record cannot be a
-//! constant.
+//! it, and compared across certificates for one name and for another so the record cannot
+//! be a constant.
 
 use std::collections::BTreeSet;
 
@@ -332,12 +332,14 @@ async fn a_domain_migrated_onto_dns_reports_the_dns_arm_and_a_new_cname() {
     }
 }
 
-/// RULE: the record is this certificate's own — two certificates covering one name are
-/// handed different CNAMEs, so no part of the evidence is a constant or an echo of the
-/// request.
+/// RULE: the record is the NAME's — two certificates covering one name are handed the
+/// identical CNAME, so publishing it once validates both — while a certificate for another
+/// name is handed a different one, so no part of the evidence is a constant or an echo of
+/// the request.
 #[tokio::test]
-async fn two_certificates_for_one_name_are_handed_different_records() {
+async fn certificates_for_one_name_are_handed_one_record() {
     let domain = "shared.example.com";
+    let other = "other.example.com";
     let (router, engine) = router_with_engine();
     let body = json!({ "DomainName": domain, "ValidationMethod": "DNS" });
 
@@ -357,6 +359,11 @@ async fn two_certificates_for_one_name_are_handed_different_records() {
         first, second,
         "case two certificates: the fixture must create two certificates"
     );
+    let elsewhere = request_certificate(
+        &router,
+        &json!({ "DomainName": other, "ValidationMethod": "DNS" }),
+    )
+    .await;
     hold_pending_validations(&engine);
 
     let (first_list, _next) = summaries(&router, &json!({ "CertificateArn": first })).await;
@@ -372,6 +379,11 @@ async fn two_certificates_for_one_name_are_handed_different_records() {
         &described_validations(&router, &second).await,
         domain,
     );
+    let other_record = detail_record(
+        "another name",
+        &described_validations(&router, &elsewhere).await,
+        other,
+    );
     assert_dns_challenge_carries_the_record(
         "two certificates/first",
         &first_list,
@@ -384,9 +396,14 @@ async fn two_certificates_for_one_name_are_handed_different_records() {
         domain,
         &second_record,
     );
-    assert_ne!(
+    assert_eq!(
         first_record, second_record,
-        "case two certificates: each certificate proves the name with its own record, \
-         got {first_record} twice"
+        "case two certificates: the record proves the NAME, so both certificates for it must \
+         be handed the identical one, got {first_record} and {second_record}"
+    );
+    assert_ne!(
+        first_record, other_record,
+        "case another name: a certificate for a different name proves a different name and \
+         must be handed a different record, got {first_record} twice"
     );
 }

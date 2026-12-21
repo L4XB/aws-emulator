@@ -523,6 +523,15 @@ fn allowed_repository_changes(
 
 /// The requirement an enum member that is not one of `values` failed, worded as AWS words
 /// an enum constraint violation.
+///
+/// The value set is listed in the order the set's own hash table is walked
+/// (`service_common::validation_message::hashed_enum_order`) — the one order this service's
+/// refusals state an enumerated type's values in, wherever the clause is composed: here, for
+/// the requirements this handler judges itself, and at the boundary for the modelled ones
+/// (`crate::service::request_validation`).
 fn enum_requirement(values: &[&str]) -> String {
-    format!("Member must satisfy enum value set: [{}]", values.join(", "))
+    format!(
+        "Member must satisfy enum value set: [{}]",
+        ::service_common::validation_message::hashed_enum_order(values).join(", ")
+    )
 }

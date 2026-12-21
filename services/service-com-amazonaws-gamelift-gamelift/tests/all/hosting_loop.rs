@@ -17,7 +17,7 @@ use std::time::Duration;
 use bytes::Bytes;
 use serde_json::{json, Value};
 use service_com_amazonaws_gamelift_gamelift::state::WORKFLOW_DELAY;
-use smithy_server_runtime::MultiServiceRouter;
+use smithy_server_runtime::{EmbeddedEmulator, MultiServiceRouter};
 
 /// The region every request here is signed for. The emulator serves a request in the
 /// region of its SigV4 credential scope, and the ARNs it mints name that region.
@@ -32,8 +32,8 @@ pub(crate) fn gamelift_arn(resource: &str) -> String {
     )
 }
 
-/// One emulator holding only the GameLift service, driven through the production
-/// dispatch path.
+/// One emulator holding the GameLift service and the services it reaches, driven through
+/// the production dispatch path.
 pub(crate) struct GameLift {
     router: MultiServiceRouter,
     /// The one engine the services below are mounted on, so a suite can read the state a
@@ -68,7 +68,26 @@ impl GameLift {
                 Arc::clone(&engine),
             ),
         );
+        // Amazon SNS and Amazon SQS on the same engine, for the same reason: a matchmaker's
+        // `NotificationTarget` is a topic of THIS emulator, and the matchmaking events it
+        // receives are read off a queue subscribed to that topic. Each claims only requests
+        // scoped to its own service, so every call below still reaches GameLift.
+        router.register_service(
+            service_com_amazonaws_sns_amazonsimplenotificationservice::EmulatedService::new(
+                Arc::clone(&engine),
+            ),
+        );
+        router.register_service(service_com_amazonaws_sqs_amazonsqs::EmulatedService::new(
+            Arc::clone(&engine),
+        ));
         Self { router, engine }
+    }
+
+    /// The in-process callback into this emulator: the seam an emulated service reaches
+    /// another over, and so the transport a suite drives the services mounted beside GameLift
+    /// with an AWS SDK client over.
+    pub(crate) fn callback(&self) -> EmbeddedEmulator {
+        EmbeddedEmulator::from_router(self.router.clone())
     }
 
     /// The same emulator, SERVED at `base` rather than at the unserved default

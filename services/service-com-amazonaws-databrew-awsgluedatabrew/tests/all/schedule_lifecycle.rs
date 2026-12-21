@@ -56,10 +56,18 @@ fn error_message(reply: &Reply) -> String {
         .to_string()
 }
 
-/// The one sentence DataBrew answers every invalid schedule cron expression with
-/// (`INVALID_CRON_EXPRESSION_MESSAGE` in `src/state.rs`).
-const INVALID_CRON_MESSAGE: &str =
+/// The sentence DataBrew answers input that is not written as a cron expression at all
+/// with (`INVALID_CRON_EXPRESSION_FORMAT_MESSAGE` in `src/state.rs`): it reports the
+/// expected form and names no part of the request.
+const INVALID_CRON_FORMAT_MESSAGE: &str =
     "Invalid schedule cron expression. Expected format: Cron(CRON_EXPRESSION)";
+
+/// The sentence DataBrew answers an expression written as a cron expression whose
+/// fields it cannot read with: the fixed text followed by the expression the request
+/// carried, verbatim (`invalid_cron_expression_message` in `src/state.rs`).
+fn invalid_cron_message(expression: &str) -> String {
+    format!("Invalid schedule cron expression: {expression}")
+}
 
 /// The cron expression forms DataBrew documents, each one accepted and each one stored
 /// verbatim.
@@ -172,27 +180,78 @@ async fn a_schedule_round_trips_every_documented_cron_form() {
     }
 }
 
-/// An expression that is not a cron expression of the documented form is refused with
-/// the modelled `ValidationException` (HTTP 400 — the only client error
-/// `CreateSchedule` models for a bad input), and the refused create stores nothing.
+/// Input that is not written as a cron expression at all is refused with the modelled
+/// `ValidationException` (HTTP 400 — the only client error `CreateSchedule` models for a
+/// bad input) carrying the sentence that reports the expected FORM, and the refused
+/// create stores nothing.
 ///
-/// The rows span the ways an expression can fail the form: no `cron(..)` around the
-/// fields, another expression language, free text, the wrong field count, a field
-/// outside its published range, a malformed wildcard, and the guide's limit that `?`
-/// stands in exactly one of day-of-month and day-of-week.
+/// The rows span the ways input can fail to be a `cron(...)` expression: a bare field
+/// list with no wrapper, another expression language, free text, an unclosed wrapper,
+/// and an empty string of a wrapper.
 #[tokio::test]
-async fn an_expression_outside_the_documented_cron_form_is_refused() {
+async fn input_that_is_not_a_cron_expression_is_refused_with_the_expected_form() {
     let cases = [
         ("a bare cron body", "0 12 * * ? *"),
         ("a rate expression", "rate(1 hour)"),
         ("free text", "every day at noon"),
         ("a cron( with no closing paren", "cron(0 12 * * ? *"),
+        ("a closing paren with no cron(", "0 12 * * ? *)"),
+        ("a single space", " "),
+    ];
+
+    let emulator = Emulator::new();
+    for (index, (case, cron_expression)) in cases.iter().enumerate() {
+        let name = format!("malformed-{index}");
+        let refused = create_schedule(
+            &emulator,
+            json!({"Name": name, "CronExpression": cron_expression}),
+        )
+        .await;
+        assert_eq!(
+            refused.status, 400,
+            "case {case:?} ({cron_expression}): expected 400, got {} {:?}",
+            refused.status, refused.body
+        );
+        assert_eq!(
+            refused.error_type.as_deref(),
+            Some("ValidationException"),
+            "case {case:?} ({cron_expression}): expected ValidationException, got {:?}",
+            refused.error_type
+        );
+        assert_eq!(
+            error_message(&refused),
+            INVALID_CRON_FORMAT_MESSAGE,
+            "case {case:?} ({cron_expression}): expected the expected-format sentence, got {:?}",
+            refused.body
+        );
+        assert_eq!(
+            describe_schedule(&emulator, &name).await.status,
+            404,
+            "case {case:?}: the refused create must store nothing"
+        );
+    }
+}
+
+/// An expression WRITTEN as a cron expression whose fields DataBrew cannot read is
+/// refused with the modelled `ValidationException` (HTTP 400) whose message echoes the
+/// expression the request carried, and the refused create stores nothing.
+///
+/// The rows span the ways the fields of a `cron(...)` expression can fail to read: the
+/// wrong field count, a field outside its published range, a malformed term or wildcard,
+/// a wildcard in a field that has none, and the guide's limit that `?` stands in exactly
+/// one of day-of-month and day-of-week.
+#[tokio::test]
+async fn a_cron_expression_whose_fields_do_not_read_is_refused_echoing_it() {
+    let cases = [
         ("five fields", "cron(0 12 * * ?)"),
         ("seven fields", "cron(0 12 * * ? * *)"),
         ("no fields", "cron()"),
         ("both day fields specified", "cron(0 12 1 * MON *)"),
         ("neither day field specified", "cron(0 12 ? * ? *)"),
         ("? in a field that has no ?", "cron(? 12 * * ? *)"),
+        ("minutes past 59", "cron(60 12 * * ? *)"),
+        ("an hour past 23", "cron(0 24 * * ? *)"),
+        ("a year before 1970", "cron(0 12 * * ? 1969)"),
         ("a reversed range", "cron(30-5 12 * * ? *)"),
         ("a zero step", "cron(0/0 12 * * ? *)"),
         ("an empty list entry", "cron(0,,30 12 * * ? *)"),
@@ -224,8 +283,8 @@ async fn an_expression_outside_the_documented_cron_form_is_refused() {
         );
         assert_eq!(
             error_message(&refused),
-            INVALID_CRON_MESSAGE,
-            "case {case:?} ({cron_expression}): expected the service's invalid-cron message, got {:?}",
+            invalid_cron_message(cron_expression),
+            "case {case:?} ({cron_expression}): expected the refusal to echo the expression, got {:?}",
             refused.body
         );
         assert_eq!(
@@ -309,8 +368,8 @@ async fn each_cron_field_accepts_exactly_its_published_range() {
             );
             assert_eq!(
                 error_message(&refused),
-                INVALID_CRON_MESSAGE,
-                "case {field:?} {bound} ({cron_expression}): expected the service's invalid-cron message, got {:?}",
+                invalid_cron_message(&cron_expression),
+                "case {field:?} {bound} ({cron_expression}): expected the refusal to echo the expression, got {:?}",
                 refused.body
             );
         }

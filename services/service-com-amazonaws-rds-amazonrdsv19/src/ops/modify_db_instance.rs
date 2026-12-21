@@ -438,6 +438,44 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 crate::state::manage_master_user_password_conflict_message("MasterUserPassword"),
             ));
         }
+        // `PubliclyAccessible=true` asks for an instance whose "DNS endpoint resolves to the
+        // public IP address from outside of the DB instance's virtual private cloud", which a
+        // VPC with NO INTERNET GATEWAY attached cannot route: the modification is refused with
+        // the modelled `InvalidVPCNetworkStateFault` and the instance keeps the setting and the
+        // status it had — the same refusal `CreateDBInstance` answers, read the same way
+        // ([`crate::state::vpc_has_no_internet_gateway`]).
+        //
+        // The VPC is the one the owner of subnets named for the group the instance would be in
+        // after this call — the group this request moves it to, or the one it is in now. Asked
+        // here, before the refusal block's guard, because the hop cannot be made under it; an
+        // instance this region does not hold names no group, so it resolves no VPC and keeps
+        // the not-found answer below.
+        if input.publicly_accessible == Some(true) {
+            let placed_in_vpc = {
+                let store = state.lock();
+                let named = input
+                    .db_subnet_group_name
+                    .as_deref()
+                    .map(str::to_ascii_lowercase)
+                    .or_else(|| {
+                        store
+                            .db_instances
+                            .get(&key)
+                            .and_then(|instance| instance.db_subnet_group_name.clone())
+                    });
+                store.vpc_named_for_db_subnet_group(&region, named.as_deref())
+            };
+            if let Some(vpc_id) = placed_in_vpc {
+                if crate::state::vpc_has_no_internet_gateway(ctx, &region, &vpc_id).await {
+                    return Err(ModifyDBInstanceErrorModeled::InvalidVPCNetworkStateFault(
+                        InvalidVPCNetworkStateFault {
+                            message: Some(crate::state::no_internet_gateway_message()),
+                        },
+                    )
+                    .into());
+                }
+            }
+        }
         // Everything this modification is REFUSED for is decided here, under the state
         // lock, and the lock is released at the end of this block: the managed master user
         // secret is minted, rotated or deleted through Secrets Manager below, and a state

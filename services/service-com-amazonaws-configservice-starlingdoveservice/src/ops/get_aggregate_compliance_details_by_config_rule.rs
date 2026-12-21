@@ -11,10 +11,11 @@
 //! This store stands for ONE account in ONE Region, so it answers for that source
 //! alone: a request naming another account or Region, a source the aggregator does not
 //! take in, or a rule this account does not hold gets the empty result page this
-//! operation documents. It is a REPORT: it writes nothing. An aggregator that does not
-//! exist is refused with `NoSuchConfigurationAggregatorException`, a `ComplianceType`
-//! this read does not support with `ValidationException`, and a `NextToken` it did not
-//! issue with `InvalidNextTokenException`.
+//! operation documents. A `ComplianceType` no result of the rule carries selects none of
+//! them, which is that same empty page. It is a REPORT: it writes nothing. An
+//! aggregator that does not exist is refused with
+//! `NoSuchConfigurationAggregatorException`, and a `NextToken` it did not issue with
+//! `InvalidNextTokenException`.
 //!
 //! ## Shape of an operation
 //!
@@ -198,31 +199,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             crate::scaffolded::Scaffolded::validation(crate::state::STATE_UNAVAILABLE)
         })?;
 
-        // "Config supports only the COMPLIANT and NON_COMPLIANT [values]. Config does
-        // not support the NOT_APPLICABLE and INSUFFICIENT_DATA values"
-        // (`GetAggregateComplianceDetailsByConfigRuleRequest$ComplianceType`), so a
-        // value the published enum carries but this read does not support fails the
-        // input validation this operation models `ValidationException` for.
+        // The compliance status the request SELECTS results by. "Config supports only
+        // the COMPLIANT and NON_COMPLIANT [values]. Config does not support the
+        // NOT_APPLICABLE and INSUFFICIENT_DATA values"
+        // (`GetAggregateComplianceDetailsByConfigRuleRequest$ComplianceType`) states which
+        // statuses the AGGREGATED results carry rather than which values the member
+        // admits, so any value the published enum declares selects results — and one no
+        // result of this rule carries selects none of them, which is the empty result page
+        // this operation documents rather than a refusal.
         let wanted = input
             .compliance_type
             .as_deref()
             .filter(|compliance_type| !compliance_type.is_empty());
-        if let Some(unsupported) =
-            wanted.filter(|compliance_type| !AGGREGATE_COMPLIANCE_TYPES.contains(compliance_type))
-        {
-            return Err(
-                GetAggregateComplianceDetailsByConfigRuleErrorModeled::ValidationException(
-                    ValidationException {
-                        message: Some(crate::state::unaccepted_value_message(
-                            "ComplianceType",
-                            unsupported,
-                            &AGGREGATE_COMPLIANCE_TYPES,
-                        )),
-                    },
-                )
-                .into(),
-            );
-        }
 
         // A `Limit` of 0 asks for the operation's default page size; the modelled
         // maximum of 100 is refused before this handler runs.
@@ -313,15 +301,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })
     }
 }
-
-/// The `ComplianceType` values this read accepts as a filter
-/// (`GetAggregateComplianceDetailsByConfigRuleRequest$ComplianceType`: "Config supports
-/// only the COMPLIANT and NON_COMPLIANT. Config does not support the NOT_APPLICABLE and
-/// INSUFFICIENT_DATA values").
-const AGGREGATE_COMPLIANCE_TYPES: [&str; 2] = [
-    crate::state::COMPLIANCE_TYPE_COMPLIANT,
-    crate::state::COMPLIANCE_TYPE_NON_COMPLIANT,
-];
 
 /// How many evaluation results one page carries when the request asks for no size of
 /// its own (`GetAggregateComplianceDetailsByConfigRuleRequest$Limit`: "The maximum

@@ -241,14 +241,14 @@ async fn an_unfiltered_describe_lists_the_account_s_providers_and_fails_nothing(
     // A call that names no provider and no cluster describes every provider the account
     // holds, which in a fresh account is exactly the two Amazon ECS holds for it. The rows
     // differ along the page size the request asks for: none at all, the smallest, the
-    // largest page this read serves, and asks ABOVE that page — which are served the page
-    // this read serves rather than refused.
+    // largest page this read serves, and asks ABOVE that page but inside the range a request
+    // may name — which are served the page this read serves rather than refused.
     let rows: [(&str, Value); 5] = [
         ("no page size at all", json!({})),
         ("the smallest page", json!({ "maxResults": 1 })),
         ("the largest page this read serves", json!({ "maxResults": 10 })),
         ("one page above it", json!({ "maxResults": 11 })),
-        ("far above it", json!({ "maxResults": 1_000 })),
+        ("the largest page a request may ask for", json!({ "maxResults": 100 })),
     ];
 
     for (case, request) in &rows {
@@ -310,7 +310,7 @@ async fn an_unfiltered_describe_lists_the_account_s_providers_and_fails_nothing(
     }
 
     // A page size below the smallest page asks for no page at all, which is the one value
-    // this member cannot be given.
+    // this member cannot be given: this read states the whole range either end of it crosses.
     let case = "no page at all";
     let (code, message) = refusal(
         &router,
@@ -321,8 +321,11 @@ async fn an_unfiltered_describe_lists_the_account_s_providers_and_fails_nothing(
     .await;
     assert_eq!(
         (code.as_str(), message.as_str()),
-        ("InvalidParameterException", "Max results can not be lesser than 1"),
-        "case {case:?}: expected the smallest page named, got {code:?} with {message:?}"
+        (
+            "ClientException",
+            "MaxResults must be a positive number between 1-100."
+        ),
+        "case {case:?}: expected the page-size range stated, got {code:?} with {message:?}"
     );
 }
 

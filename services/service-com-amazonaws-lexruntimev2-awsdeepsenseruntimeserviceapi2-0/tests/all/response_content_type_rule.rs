@@ -147,6 +147,19 @@ fn rows() -> Vec<(&'static str, Option<&'static str>, Answer)> {
             Some("audio/"),
             unaccepted("audio/"),
         ),
+        // An audio format the accepted-values list does not name: the speech of
+        // a turn is not synthesized in it, so both operations refuse it rather
+        // than answering in one of the formats the list does name.
+        (
+            "an audio format the member does not list",
+            Some("audio/flac"),
+            unaccepted("audio/flac"),
+        ),
+        (
+            "another audio format the member does not list",
+            Some("audio/wav"),
+            unaccepted("audio/wav"),
+        ),
         (
             "a value that is no media type at all",
             Some("banana"),

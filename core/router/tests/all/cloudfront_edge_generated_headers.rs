@@ -33,7 +33,11 @@
 //! (with the generated headers named, one of them named, and neither), which generated header
 //! the cache key names, the ORIGIN the behaviour targets, and HOW the viewer addressed the edge
 //! (through the emulator's endpoint, and by dialling the `host:port` the distribution
-//! published).
+//! published). A behaviour that carries EVERY header the viewer sent carries its `Host` as well,
+//! and an API Gateway origin is LOCATED by the host of the request it receives — such a request
+//! names no api of the account and matches no API
+//! ([`super::cloudfront_forwarded_host_reaches_the_origin`] owns that rule) — so those rows read
+//! the origin's refusal instead of a reflected origin request.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -1339,6 +1343,13 @@ struct PolicyRow {
     header_behavior: &'static str,
     /// The policy's `Headers` list, or `None` for a policy carrying no wrapper at all.
     names: Option<&'static [&'static str]>,
+    /// Whether the origin ANSWERS the request at all: a behaviour that carries every header
+    /// the viewer sent carries the viewer's own `Host` with them, and this origin — an API
+    /// Gateway stage — is LOCATED by the host of the request it receives, so such a request
+    /// names no api of the account and matches no API
+    /// ([`super::cloudfront_forwarded_host_reaches_the_origin`] owns that rule). What such a
+    /// behaviour does with a GENERATED header is therefore not observable at an api origin.
+    reaches_the_origin: bool,
     /// Whether the origin must be told the viewer's country, and the scheme it dialled.
     country: bool,
     proto: bool,
@@ -1359,6 +1370,7 @@ async fn a_generated_header_reaches_the_origin_only_where_the_policy_names_it() 
             case: "a whitelist naming both generated headers",
             header_behavior: "whitelist",
             names: Some(&[VIEWER_COUNTRY, FORWARDED_PROTO]),
+            reaches_the_origin: true,
             country: true,
             proto: true,
         },
@@ -1366,6 +1378,7 @@ async fn a_generated_header_reaches_the_origin_only_where_the_policy_names_it() 
             case: "a whitelist naming the country alone",
             header_behavior: "whitelist",
             names: Some(&[VIEWER_COUNTRY]),
+            reaches_the_origin: true,
             country: true,
             proto: false,
         },
@@ -1373,6 +1386,7 @@ async fn a_generated_header_reaches_the_origin_only_where_the_policy_names_it() 
             case: "a whitelist naming the forwarded scheme alone",
             header_behavior: "whitelist",
             names: Some(&[FORWARDED_PROTO]),
+            reaches_the_origin: true,
             country: false,
             proto: true,
         },
@@ -1380,34 +1394,43 @@ async fn a_generated_header_reaches_the_origin_only_where_the_policy_names_it() 
             case: "a whitelist naming a viewer header and neither generated one",
             header_behavior: "whitelist",
             names: Some(&["Accept-Language"]),
+            reaches_the_origin: true,
             country: false,
             proto: false,
         },
         PolicyRow {
-            case: "allViewerAndWhitelistCloudFront naming both generated headers",
+            case: "allViewerAndWhitelistCloudFront naming both generated headers, which \
+                   carries the viewer's own Host as well",
             header_behavior: "allViewerAndWhitelistCloudFront",
             names: Some(&[VIEWER_COUNTRY, FORWARDED_PROTO]),
+            reaches_the_origin: false,
             country: true,
             proto: true,
         },
         PolicyRow {
-            case: "allViewerAndWhitelistCloudFront naming the forwarded scheme alone",
+            case: "allViewerAndWhitelistCloudFront naming the forwarded scheme alone, which \
+                   carries the viewer's own Host as well",
             header_behavior: "allViewerAndWhitelistCloudFront",
             names: Some(&[FORWARDED_PROTO]),
+            reaches_the_origin: false,
             country: false,
             proto: true,
         },
         PolicyRow {
-            case: "allViewer, which names every header the VIEWER sent and no generated one",
+            case: "allViewer, which names every header the VIEWER sent \u{2014} its Host among them \
+                   \u{2014} and no generated one",
             header_behavior: "allViewer",
             names: None,
+            reaches_the_origin: false,
             country: false,
             proto: false,
         },
         PolicyRow {
-            case: "allExcept, which names no generated header either",
+            case: "allExcept over the viewer's Host and an internal header, which names no \
+                   generated header either",
             header_behavior: "allExcept",
-            names: Some(&["X-Internal"]),
+            names: Some(&["X-Internal", "host"]),
+            reaches_the_origin: true,
             country: false,
             proto: false,
         },
@@ -1415,6 +1438,7 @@ async fn a_generated_header_reaches_the_origin_only_where_the_policy_names_it() 
             case: "none, which forwards no header at all",
             header_behavior: "none",
             names: None,
+            reaches_the_origin: true,
             country: false,
             proto: false,
         },
@@ -1440,6 +1464,22 @@ async fn a_generated_header_reaches_the_origin_only_where_the_policy_names_it() 
         )
         .await;
         wait_until_deployed(&router, case, &id).await;
+
+        if !row.reaches_the_origin {
+            // The behaviour carries every header the viewer sent, its own `Host` included, so
+            // this origin is addressed under a host that names no api of the account and
+            // answers the refusal a request matching no API earns — with nothing reflected.
+            let answer = view(&router, "https", &domain, "/edge", &[]).await;
+            assert_eq!(
+                answer.status,
+                403,
+                "case {case:?}: expected the origin to refuse a request carrying the viewer's \
+                 own Host, got {} with {:?}",
+                answer.status,
+                answer.text()
+            );
+            continue;
+        }
 
         let Served { country, proto, .. } =
             reflected(&router, case, "https", &domain, "/edge", &[]).await;

@@ -12,7 +12,8 @@
 //! that have both kinds of check: `CreateDataIntegration`, whose `SourceURI` rule meets
 //! the duplicate-name refusal and the store's ceiling, and
 //! `CreateDataIntegrationAssociation`, whose `ExecutionConfiguration` rule meets the
-//! integration that has already been associated.
+//! integration that has already been associated and the association a replayed
+//! `ClientToken` would otherwise be answered with.
 //!
 //! Every assertion goes over the wire through the same [`MultiServiceRouter`] the
 //! production emulator mounts (see `harness.rs`), and only the HTTP status, the
@@ -294,6 +295,113 @@ async fn a_data_integration_create_is_judged_before_the_stores_ceiling() {
             refused.message()
         );
     }
+}
+
+/// An `ExecutionConfiguration` this service DOES act on, so a case can tell the stored
+/// configuration apart from the one a refused request carried: `ON_DEMAND` with the block
+/// that belongs to it and no other.
+fn accepted_execution_configuration() -> Value {
+    json!({
+        "ExecutionMode": "ON_DEMAND",
+        "OnDemandConfiguration": { "StartTime": "1685400000000" },
+    })
+}
+
+/// RULE: the same precedence against the state a `ClientToken` replay would answer from —
+/// a create whose own `ExecutionConfiguration` this service declines is refused on that
+/// member even when its token already minted an association, because a request that is
+/// invalid in itself is invalid whatever else is stored; the association the earlier call
+/// minted keeps the configuration it was created with.
+#[tokio::test]
+async fn an_association_create_is_judged_before_the_client_token_it_replays() {
+    let emulator = Emulator::new();
+    let kms_key = emulator.create_kms_key(REGION).await;
+
+    let created = create_integration(
+        &emulator,
+        json!({ "Name": "replayed.token", "KmsKey": kms_key, "SourceURI": BUCKET_SOURCE }),
+    )
+    .await;
+    assert_eq!(
+        created.status, 200,
+        "the integration a case associates must exist, got {} with {}",
+        created.status, created.body
+    );
+    let integration_id = created.string("Id").expect("the create reported an Id");
+
+    let token = "replayed-token";
+    let accepted = json!({
+        "ClientId": "first",
+        "ClientToken": token,
+        "ExecutionConfiguration": accepted_execution_configuration(),
+    });
+    let first = associate(&emulator, &integration_id, accepted.clone()).await;
+    assert_eq!(
+        first.status, 200,
+        "the association the token mints must succeed, got {} with {}",
+        first.status, first.body
+    );
+    let minted = first
+        .string("DataIntegrationAssociationId")
+        .expect("the create reported a DataIntegrationAssociationId");
+
+    let expected = expected_association_refusal(&integration_id);
+    for (case, configuration) in illegal_execution_configurations() {
+        let refused = associate(
+            &emulator,
+            &integration_id,
+            json!({
+                "ClientId": "first",
+                "ClientToken": token,
+                "ExecutionConfiguration": configuration,
+            }),
+        )
+        .await;
+        assert_eq!(
+            (refused.status, refused.error_type.as_str()),
+            (400, "InvalidRequestException"),
+            "case {case:?} under a replayed token: expected the configuration rule's HTTP \
+             400 InvalidRequestException rather than the replay's 200, got {} / {:?} with \
+             body {}",
+            refused.status,
+            refused.error_type,
+            refused.body
+        );
+        assert_eq!(
+            refused.message().as_deref(),
+            Some(expected.as_str()),
+            "case {case:?} under a replayed token: expected {expected:?}, got {:?}",
+            refused.message()
+        );
+
+        // The refused request changed nothing: one association, still carrying the
+        // configuration the accepted call stored.
+        let stored = associations_of(&emulator, &integration_id).await;
+        assert_eq!(
+            stored.len(),
+            1,
+            "case {case:?} under a replayed token: expected the refused create to persist \
+             nothing, got {stored:?}"
+        );
+        assert_eq!(
+            stored[0].get("ExecutionConfiguration"),
+            Some(&accepted_execution_configuration()),
+            "case {case:?} under a replayed token: expected the stored configuration to be \
+             untouched, got {}",
+            stored[0]
+        );
+    }
+
+    // The rule orders the two checks, it does not drop the replay: the same token with a
+    // request that is valid in itself still answers with the association it minted.
+    let replay = associate(&emulator, &integration_id, accepted).await;
+    assert_eq!(
+        (replay.status, replay.string("DataIntegrationAssociationId")),
+        (200, Some(minted.clone())),
+        "case \"a valid replay\": expected HTTP 200 reporting {minted:?}, got {} with {}",
+        replay.status,
+        replay.body
+    );
 }
 
 /// RULE: a `CreateDataIntegrationAssociation` that is invalid in itself is refused on its

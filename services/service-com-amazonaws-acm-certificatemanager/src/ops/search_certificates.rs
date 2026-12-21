@@ -17,7 +17,8 @@
 //! A request it cannot satisfy as written is refused with the modelled 400
 //! `ValidationException` rather than answered with an empty page: a `TimestampRange`
 //! that bounds nothing or can contain no instant, a filter value outside the value set
-//! its member's enum declares, a statement nested deeper or wider than the bounds this
+//! its member's enum declares, an `And`/`Or` list outside the `@length` the model
+//! declares for it, a statement nested deeper or wider than the bounds this
 //! service enforces, and a `NextToken` this service did not issue or issued for
 //! another order (see [`validate_statement`] and [`decode_next_token`]).
 //!
@@ -110,6 +111,8 @@
 
 #[allow(unused_imports)]
 use super::types::*;
+
+use ::aws_smithy_schema_server::constraints::ViolationKind;
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -348,6 +351,37 @@ const FILTER_STATEMENT_MEMBER: &str = "FilterStatement";
 /// shape="com.amazonaws.acm#CertificateFilterStatement")`).
 const FILTER_MEMBER: &str = "Filter";
 
+/// The `CertificateFilterStatement` union member carrying "a list of filter statements that
+/// must all be true", as the model spells it (same shape).
+const AND_MEMBER: &str = "And";
+
+/// The one carrying "a list of filter statements where at least one must be true".
+const OR_MEMBER: &str = "Or";
+
+/// The one carrying "a filter statement that must not be true".
+const NOT_MEMBER: &str = "Not";
+
+/// The most member statements one `And`/`Or` list may hold, and the fewest: the `@length`
+/// the model declares for that list (`CertificateFilterStatementList`, `len 1..15`), read
+/// with `smithy_query(query="shape",
+/// shape="com.amazonaws.acm#CertificateFilterStatement")`.
+///
+/// A MODELLED bound that the framework's validating walk cannot apply, since the list sits
+/// directly on a union member and that walk does not descend into one, so this walk is where
+/// a list outside it is refused ([`statement_list_length`]). It bounds each list on its own:
+/// a statement nested one level deeper opens a list of its own, which the same bound is
+/// applied to.
+const MAX_STATEMENT_LIST: usize = 15;
+
+/// The fewest it may hold, from the same declaration.
+const MIN_STATEMENT_LIST: usize = 1;
+
+/// [`MAX_STATEMENT_LIST`] as a violation states a bound.
+const MAX_STATEMENT_LIST_BOUND: i64 = MAX_STATEMENT_LIST as i64;
+
+/// [`MIN_STATEMENT_LIST`] as a violation states a bound.
+const MIN_STATEMENT_LIST_BOUND: i64 = MIN_STATEMENT_LIST as i64;
+
 /// The `CertificateFilter` union member the X.509 leaf filters sit on, as the model
 /// spells it.
 const X509_FILTER_MEMBER: &str = "X509AttributeFilter";
@@ -419,13 +453,20 @@ pub(crate) fn statement_nodes_message() -> String {
 
 /// Refuse a filter statement no certificate could be compared against.
 ///
-/// Walks the whole statement, since a tree is refused for any leaf it carries. Three
+/// Walks the whole statement, since a tree is refused for any leaf it carries. Four
 /// rules are enforced here:
 ///
 /// * The tree is bounded: at most [`MAX_STATEMENT_DEPTH`] levels of nesting and
 ///   [`MAX_STATEMENT_NODES`] nodes, so the depth of this walk — and of the evaluation
 ///   walk that runs once per stored certificate after it — is decided by the service
 ///   rather than by the request.
+/// * Each `And`/`Or` list holds between [`MIN_STATEMENT_LIST`] and
+///   [`MAX_STATEMENT_LIST`] member statements, the `@length` the model declares for
+///   that list. The bound is MODELLED but unenforced by the boundary validator, whose
+///   walk does not descend into a UNION member — the list sits directly on one — so a
+///   list outside it is refused here, under the clause that bound would have been
+///   stated in. It bounds each LIST, so a statement nested one level deeper carries a
+///   list of its own and is served.
 /// * A `TimestampRange` is a range, and both of its bounds are inclusive
 ///   (`smithy_query(query="doc", shape="com.amazonaws.acm#TimestampRange",
 ///   member="Start")`), so a range with no bound at all constrains nothing and a range
@@ -448,13 +489,20 @@ fn validate_statement(
     statement: &CertificateFilterStatement,
 ) -> Result<(), SearchCertificatesError> {
     let mut remaining_nodes = MAX_STATEMENT_NODES;
-    validate_nested(statement, 1, &mut remaining_nodes)
+    validate_nested(
+        statement,
+        &crate::service::lower_camel(FILTER_STATEMENT_MEMBER),
+        1,
+        &mut remaining_nodes,
+    )
 }
 
-/// One level of [`validate_statement`]'s walk: `depth` is this statement's level and
-/// `remaining_nodes` the node budget left for the whole tree.
+/// One level of [`validate_statement`]'s walk: `path` is the member path of THIS statement
+/// — the position a clause about it names — `depth` its level, and `remaining_nodes` the
+/// node budget left for the whole tree.
 fn validate_nested(
     statement: &CertificateFilterStatement,
+    path: &str,
     depth: usize,
     remaining_nodes: &mut usize,
 ) -> Result<(), SearchCertificatesError> {
@@ -468,16 +516,48 @@ fn validate_nested(
     match statement {
         CertificateFilterStatement::And(statements)
         | CertificateFilterStatement::Or(statements) => {
-            for nested in statements {
-                validate_nested(nested, depth + 1, remaining_nodes)?;
+            let member = match statement {
+                CertificateFilterStatement::Or(_) => OR_MEMBER,
+                _ => AND_MEMBER,
+            };
+            let list_path = format!("{path}.{}", crate::service::lower_camel(member));
+            statement_list_length(&list_path, statements.len())?;
+            for (index, nested) in statements.iter().enumerate() {
+                // The path of one element, as the validating walk spells it:
+                // `<list>.<1-based index>.member`.
+                let nested_path = format!("{list_path}.{}.member", index + 1);
+                validate_nested(nested, &nested_path, depth + 1, remaining_nodes)?;
             }
             Ok(())
         }
-        CertificateFilterStatement::Not(nested) => {
-            validate_nested(nested, depth + 1, remaining_nodes)
-        }
+        CertificateFilterStatement::Not(nested) => validate_nested(
+            nested,
+            &format!("{path}.{}", crate::service::lower_camel(NOT_MEMBER)),
+            depth + 1,
+            remaining_nodes,
+        ),
         CertificateFilterStatement::Filter(filter) => validate_filter(filter),
     }
+}
+
+/// Refuse an `And`/`Or` list outside the `@length` the model declares for it, naming the
+/// position of the list itself.
+///
+/// The requirement is the modelled bound, worded in the envelope and subject every
+/// constraint violation of this surface is stated in
+/// ([`crate::service::length_bound_refusal`]), so the clause a client matches reads the
+/// same whether the boundary validator or this walk found the list.
+fn statement_list_length(path: &str, held: usize) -> Result<(), SearchCertificatesError> {
+    let bound = if held > MAX_STATEMENT_LIST {
+        ViolationKind::MaxLength(MAX_STATEMENT_LIST_BOUND)
+    } else if held < MIN_STATEMENT_LIST {
+        ViolationKind::MinLength(MIN_STATEMENT_LIST_BOUND)
+    } else {
+        return Ok(());
+    };
+    Err(validation_exception(crate::service::length_bound_refusal(
+        path, &bound,
+    )))
 }
 
 /// Refuse one leaf filter, naming the member the refused value came from.

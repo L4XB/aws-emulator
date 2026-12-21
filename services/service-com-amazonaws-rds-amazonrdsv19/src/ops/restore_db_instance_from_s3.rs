@@ -393,7 +393,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Every stored list and every stored free-form value is BOUNDED before anything is
         // resolved or stored, under the same caps `CreateDBInstance` writes an instance under.
         let tags = input.tags.clone().unwrap_or_default();
-        crate::state::check_tags(&tags)
+        crate::state::check_restored_tags(&tags)
             .map_err(RestoreDBInstanceFromS3Error::invalid_parameter_value)?;
         let vpc_security_group_ids = input.vpc_security_group_ids.clone().unwrap_or_default();
         crate::state::check_security_group_memberships(

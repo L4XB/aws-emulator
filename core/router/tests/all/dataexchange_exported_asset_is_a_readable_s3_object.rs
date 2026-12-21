@@ -116,8 +116,9 @@ const POLL_INTERVAL: Duration = Duration::from_millis(50);
 /// have settled.
 const POLL_BUDGET: Duration = Duration::from_secs(120);
 
-/// The two services this rule spans, over ONE engine — what the assembled emulator does.
-fn emulator() -> MultiServiceRouter {
+/// The two services this rule spans, over ONE engine — what the assembled emulator does;
+/// handed back with that engine, for the stored `Origin` no operation here can write.
+fn emulator() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
     router.set_request_authentication(false);
@@ -125,9 +126,36 @@ fn emulator() -> MultiServiceRouter {
         Arc::clone(&engine),
     ));
     router.register_service(
-        service_com_amazonaws_dataexchange_dataexchange::EmulatedService::new(engine),
+        service_com_amazonaws_dataexchange_dataexchange::EmulatedService::new(Arc::clone(&engine)),
     );
-    router
+    (router, engine)
+}
+
+/// Put the data set into the `Origin` a job of `job_type` needs of it.
+///
+/// Taking whole revisions out to Amazon S3 is what a subscriber does with a data set shared
+/// with it, so that job type is admitted only for a data set whose `Origin` is `ENTITLED`,
+/// while an import and an export of named assets work on one this account owns. No operation
+/// this emulator implements mints an entitled data set (AWS does it by accepting a data grant
+/// or an AWS Marketplace subscription), so the suite writes that `Origin` through the shared
+/// engine.
+fn align_data_set_origin(
+    engine: &Arc<engine::InMemoryEngine>,
+    data_set_id: &str,
+    job_type: &str,
+) {
+    use service_com_amazonaws_dataexchange_dataexchange as dataexchange;
+
+    let origin = if job_type == EXPORT_REVISIONS_TYPE {
+        dataexchange::state::ORIGIN_ENTITLED
+    } else {
+        dataexchange::state::ORIGIN_OWNED
+    };
+    let state = dataexchange::state::service_state(&**engine).expect("the dataexchange store");
+    let mut store = state.lock();
+    if let Some(data_set) = store.data_sets.get_mut(data_set_id) {
+        data_set.origin = origin.to_string();
+    }
 }
 
 /// A SigV4 `Authorization` header whose credential scope names `signing_name`: the scope is
@@ -692,7 +720,7 @@ async fn imported_revision(
 /// modification instant, and the encryption the object is stored under.
 #[tokio::test]
 async fn an_exported_asset_is_readable_with_the_stored_objects_metadata() {
-    let router = emulator();
+    let (router, engine) = emulator();
     let source_bucket = "dataexchange-export-source";
     create_bucket(&router, "the source every import reads", source_bucket).await;
 
@@ -711,6 +739,7 @@ async fn an_exported_asset_is_readable_with_the_stored_objects_metadata() {
         create_bucket(&router, row.case, &bucket).await;
         let (job_type, details) =
             export_details(row, &bucket, &data_set_id, &revision_id, &asset_ids);
+        align_data_set_origin(&engine, &data_set_id, job_type);
         let settled = settled_job(&router, row.case, job_type, details).await;
         assert_eq!(
             settled["State"].as_str(),

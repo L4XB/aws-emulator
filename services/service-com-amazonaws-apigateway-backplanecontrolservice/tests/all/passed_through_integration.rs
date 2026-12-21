@@ -871,14 +871,20 @@ async fn a_chain_whose_loop_is_made_by_a_mapped_host_header_is_bounded() {
 }
 
 /// The same bound holds where the two readings of "which endpoint is this request delivered
-/// to" DISAGREE: the `uri` names a stage of this plane, and the integration maps onto `host` a
-/// value this emulator publishes nothing on. Which endpoint a request is delivered to is read
+/// to" DISAGREE: the `uri` names a stage of this plane, and the integration maps onto `host` an
+/// ADDRESS this emulator publishes nothing on. Which endpoint a request is delivered to is read
 /// off its own TARGET before the header it carries (RFC 9112's absolute-form rule, which
 /// `service_common::data_plane_addressing::addressed_authority` is this tree's one reading of),
 /// so such a request is delivered back to this plane whatever its header says — and it is
 /// therefore served by RE-ENTERING this plane, which is what carries the hop count. Deciding
 /// that on the HEADER would call it an onward request, and the transport would deliver it back
 /// in through the claim with the count reset: a chain nothing bounds, from one caller request.
+///
+/// The mapped value is an address rather than a name because an address is what this
+/// emulator's own front door is reached at, and a request STATING one states nothing about
+/// which api it is for (`service::invoke::stated_host`): a stated host naming some other
+/// resource is refused by the endpoint it reaches before any chain can form, which is a
+/// different rule from this one.
 ///
 /// The two rows differ only in whether the `uri` names this plane's own stage, so what they
 /// tell apart is the delivery address rather than the mapping.
@@ -907,10 +913,10 @@ async fn a_chain_whose_mapped_host_hides_a_uri_naming_this_plane_is_bounded() {
             "type": "HTTP_PROXY",
             "httpMethod": "GET",
             "uri": format!("https://{host}/{FRONT_STAGE}/", host = api_host(&api)),
-            // A host nothing in this emulator serves: it is the header the backend would
-            // read, and it names no endpoint for the request to be delivered to.
+            // An address nothing in this emulator publishes anything on: it is the header the
+            // backend would read, and it names no endpoint for the request to be delivered to.
             "requestParameters": {
-                "integration.request.header.host": "'backend.example.com'",
+                "integration.request.header.host": "'127.0.0.1:9297'",
             },
         }),
     )
@@ -919,7 +925,7 @@ async fn a_chain_whose_mapped_host_hides_a_uri_naming_this_plane_is_bounded() {
 
     let served = invoke_front(&gateway, &api, &[]).await;
     assert_served(
-        "a uri naming this plane's own stage behind a mapped host that names nothing",
+        "a uri naming this plane's own stage behind a mapped host that publishes nothing",
         &served,
         &Expect::NotPerformed,
     );
@@ -938,7 +944,7 @@ async fn a_chain_whose_mapped_host_hides_a_uri_naming_this_plane_is_bounded() {
                 host = api_host(&other)
             ),
             "requestParameters": {
-                "integration.request.header.host": "'backend.example.com'",
+                "integration.request.header.host": "'127.0.0.1:9297'",
             },
         }),
     )

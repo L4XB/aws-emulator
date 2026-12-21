@@ -176,31 +176,20 @@ const MAX_MAX_RESULTS: usize = 50;
 
 /// Whether `subscription` is held by the principal the request's `owning*` members name.
 ///
-/// Each of the four members addresses ONE arm of the `SubscribedPrincipal` union, so a
-/// request naming an owning project keeps only subscriptions a PROJECT holds, and only
-/// the one that project is — a subscription held by a user is not reported for a project
-/// filter, and vice versa. A member the request omits keeps every subscription. The
-/// principal is the one the ask recorded, which is who holds the access.
+/// The four members are one filter ([`crate::state::OwningPrincipalFilter`], which states
+/// the rule), shared with `ListSubscriptionRequests` so the two listings cannot read them
+/// differently. The principal is the one the ask recorded, which is who holds the access.
 fn owned_by_the_named_principal(
     input: &ListSubscriptionsInput,
     subscription: &crate::state::Subscription,
 ) -> bool {
-    use crate::state::SubscribedPrincipalRef;
-    let (project, user, group, iam) = match &subscription.principal {
-        SubscribedPrincipalRef::Project(id) => (Some(id.as_str()), None, None, None),
-        SubscribedPrincipalRef::User(id) => (None, Some(id.as_str()), None, None),
-        SubscribedPrincipalRef::Group(id) => (None, None, Some(id.as_str()), None),
-        SubscribedPrincipalRef::Iam(arn) => (None, None, None, Some(arn.as_str())),
-    };
-    let names = |asked: &Option<String>, held: Option<&str>| {
-        asked
-            .as_deref()
-            .is_none_or(|asked| held == Some(asked))
-    };
-    names(&input.owning_project_id, project)
-        && names(&input.owning_user_id, user)
-        && names(&input.owning_group_id, group)
-        && names(&input.owning_iam_principal_arn, iam)
+    crate::state::OwningPrincipalFilter {
+        project: input.owning_project_id.as_deref(),
+        user: input.owning_user_id.as_deref(),
+        group: input.owning_group_id.as_deref(),
+        iam: input.owning_iam_principal_arn.as_deref(),
+    }
+    .keeps(&subscription.principal)
 }
 
 impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_runtime::Operation

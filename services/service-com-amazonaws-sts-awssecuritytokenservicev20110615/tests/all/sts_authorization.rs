@@ -29,9 +29,20 @@ use service_com_amazonaws_iam_awsidentitymanagementv20100508 as iam;
 use service_com_amazonaws_sts_awssecuritytokenservicev20110615 as sts;
 
 use super::sts_sessions::{
-    call, denial_sentence_alone, element, emulator, emulator_account, member, now_secs,
-    seed_role, LONG_TERM_KEY,
+    call, denial_pointing_at_its_detail, denial_sentence_alone, element, emulator,
+    emulator_account, member, now_secs, seed_role, LONG_TERM_KEY,
 };
+
+/// The cases of the table below whose refusal CLOSES with the pointer at the detail of its
+/// decision: the rows whose trust policy admits this caller to perform this very assume and
+/// narrows that grant with a `Condition` the request does not answer, so the grant exists and
+/// the sentence alone does not say what withheld it. Every other refused row has no readable
+/// grant of the call behind it — another principal, another action, another path, an explicit
+/// `Deny`, no document at all — and states its sentence and stops there.
+const POINTS_AT_ITS_DETAIL: &[&str] = &[
+    "an ExternalId condition the request contradicts",
+    "an ExternalId condition the request does not answer",
+];
 
 /// A trust policy naming `principal` (whatever spelling) for `actions`.
 fn trust_policy_for(principal: &str, actions: &[&str], condition: Option<&str>) -> String {
@@ -100,6 +111,10 @@ fn seed_user(
 /// another account's root), the effect, which actions it lists, whether it carries no
 /// policy at all, and whether an `sts:ExternalId` condition is satisfied, violated or
 /// unanswered.
+///
+/// A refused row states its sentence alone unless the trust policy GRANTS the assume to this
+/// caller and a `Condition` on that grant withheld it ([`POINTS_AT_ITS_DETAIL`]), which is the
+/// one class whose refusal closes with the pointer at the detail of that decision.
 #[tokio::test]
 async fn a_role_is_assumed_only_when_the_account_holds_it_and_its_trust_policy_admits_the_caller() {
     let account = emulator_account();
@@ -287,17 +302,20 @@ async fn a_role_is_assumed_only_when_the_account_holds_it_and_its_trust_policy_a
                 "case {case:?}: expected AccessDenied, got {body}"
             );
             let message = member(case, &body, "Message");
+            let head = format!(
+                "User: {caller_arn} is not authorized to perform: sts:AssumeRole on resource: \
+                 {requested}"
+            );
+            let expected = if POINTS_AT_ITS_DETAIL.contains(&case) {
+                denial_pointing_at_its_detail(case, &head, &message)
+            } else {
+                denial_sentence_alone(&head, &message)
+            };
             assert_eq!(
-                message,
-                denial_sentence_alone(
-                    &format!(
-                        "User: {caller_arn} is not authorized to perform: sts:AssumeRole on \
-                         resource: {requested}"
-                    ),
-                    &message,
-                ),
+                message, expected,
                 "case {case:?}: the refusal must name the principal, the action and the role, \
-                 and point at the detail of its decision, got {body}"
+                 and point at the detail of its decision only where a grant of the assume was \
+                 withheld by a condition, got {body}"
             );
             assert!(
                 element(&body, "AccessKeyId").is_none(),

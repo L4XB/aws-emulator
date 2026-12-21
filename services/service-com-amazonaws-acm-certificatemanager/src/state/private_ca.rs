@@ -49,6 +49,11 @@ pub const USAGE_MODE_SHORT_LIVED_CERTIFICATE: &str = "SHORT_LIVED_CERTIFICATE";
 /// is what states it.
 pub const FAILURE_REASON_PCA_NOT_SUPPORTED_VIA_ACM: &str = "PCA_NOT_SUPPORTED_VIA_ACM";
 
+/// This service's own service principal, which is what it asks a private CA for a
+/// certificate AS: the CA records it on the certificate it signs and states it in the audit
+/// report it produces over the certificates its key has signed.
+pub const SERVICE_PRINCIPAL: &str = "acm.amazonaws.com";
+
 /// The `FailureReason` of a request whose `CertificateAuthorityArn` resolves to no CA.
 pub const FAILURE_REASON_PCA_RESOURCE_NOT_FOUND: &str = "PCA_RESOURCE_NOT_FOUND";
 
@@ -173,6 +178,9 @@ pub fn issue_through_private_ca<Eng: ::std::marker::Send + ::std::marker::Sync +
             // The window ACM's own certificates carry ([`CERTIFICATE_VALIDITY`]), which is
             // what ACM asks the CA to sign for.
             validity: CERTIFICATE_VALIDITY,
+            // The issuance is made by this service on its caller's behalf, so the CA records
+            // this service's own principal as the one that asked for the certificate.
+            requested_by_service_principal: SERVICE_PRINCIPAL,
         },
         now,
     );

@@ -617,6 +617,12 @@ pub mod guest_packages;
 /// hands it in the one contained engine this workspace embeds.
 pub mod guest_python;
 
+/// Whether the regional endpoint a request reached serves this account at all: the Regions
+/// AWS turns on for every account, plus the opt-in Regions this account has enabled.
+/// Re-exported, so the front door reads it as `crate::state::<name>`.
+mod region_opt_in;
+pub use region_opt_in::*;
+
 /// The FILES OF THE MACHINE a program that interpreter runs reads and writes, which are the
 /// ones the commands of the same script read and write.
 pub mod guest_machine_files;

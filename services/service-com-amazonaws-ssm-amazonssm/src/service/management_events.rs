@@ -228,7 +228,7 @@ macro_rules! call_kind {
 /// answered with.
 macro_rules! audited {
     (
-        $table:expr, $engine:expr, $recorder:expr,
+        $table:expr, $engine:expr, $recorder:expr, $admits_region:expr,
         $( $module:ident :: $operation:ident => $kind:ident ),* $(,)?
     ) => {{
         $(
@@ -240,6 +240,7 @@ macro_rules! audited {
                         audited,
                         ::std::sync::Arc::clone($recorder),
                         call_kind!($kind),
+                        ::std::sync::Arc::clone($admits_region),
                     )
                 },
             );
@@ -274,9 +275,12 @@ macro_rules! audited {
 /// call is documented to answer with, not a resource the caller asked the account to hold.
 pub fn audited_table<Eng: Send + Sync + 'static>(engine: &Arc<Eng>) -> OperationRoutingTable {
     let recorder = Arc::new(SsmAudit::new(Arc::clone(engine)));
+    // Whether the Region a request addresses serves this account at all, read once for the
+    // whole table and shared by every row of it ([`super::region_admission`]).
+    let admits_region = super::region_admission(engine);
     let mut table = AuditedTable::new(Arc::clone(&recorder), JSON_ENVELOPE);
     audited!(
-        table, engine, &recorder,
+        table, engine, &recorder, &admits_region,
         add_tags_to_resource::AddTagsToResource => mutates,
         associate_ops_item_related_item::AssociateOpsItemRelatedItem => mutates,
         cancel_command::CancelCommand => mutates,

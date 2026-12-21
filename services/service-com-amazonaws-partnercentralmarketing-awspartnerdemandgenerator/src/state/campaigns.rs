@@ -139,12 +139,13 @@ pub fn campaign_state(record: &CampaignRecord, today: &str) -> &'static str {
 }
 
 /// One campaign setting an activation issue can be reported for: the `CampaignSetting`
-/// to set, the `ActivationIssue$Code` that names it missing, whether the campaign has
-/// it, and the sentence the issue is displayed with.
+/// to set, the `ActivationIssue$Code` that names it missing, the value the campaign
+/// carries for it (absent when it is unset), and the sentence the issue is displayed
+/// with.
 struct SettingRule {
     setting: &'static str,
     code: &'static str,
-    is_set: fn(&CampaignRecord) -> bool,
+    value: fn(&CampaignRecord) -> Option<String>,
     message: &'static str,
 }
 
@@ -157,37 +158,68 @@ const SETTING_RULES: &[SettingRule] = &[
     SettingRule {
         setting: "SENDER_EMAIL",
         code: "SENDER_EMAIL_MISSING",
-        is_set: |record| record.sender_email.is_some(),
+        value: |record| record.sender_email.clone(),
         message: "Set SenderEmail with UpdateCampaign before activating these assets.",
     },
     SettingRule {
         setting: "PRIVACY_POLICY_URL",
         code: "PRIVACY_POLICY_URL_MISSING",
-        is_set: |record| record.privacy_policy_url.is_some(),
+        value: |record| record.privacy_policy_url.clone(),
         message: "Set PrivacyPolicyUrl with UpdateCampaign before activating these assets.",
     },
     SettingRule {
         setting: "PARTNER_ADDRESS",
         code: "PARTNER_ADDRESS_MISSING",
-        is_set: |record| record.partner_address.is_some(),
+        value: |record| record.partner_address.clone(),
         message: "Set PartnerAddress with UpdateCampaign before activating these assets.",
     },
     SettingRule {
         setting: "END_ON",
         code: "END_ON_MISSING",
-        is_set: |record| record.end_on.is_some(),
+        value: |record| record.end_on.clone(),
         message: "Set EndOn with UpdateCampaign before activating these assets.",
     },
     SettingRule {
         setting: "EMAIL_TARGET",
         code: "RECIPIENT_LIST_MISSING",
-        is_set: |record| {
-            record.email_target.is_some() || !record.email_target_engagement_group_ids.is_empty()
+        value: |record| {
+            record
+                .email_target
+                .as_ref()
+                .map(|file| file.s3_uri.clone())
+                .or_else(|| {
+                    (!record.email_target_engagement_group_ids.is_empty())
+                        .then(|| record.email_target_engagement_group_ids.join(", "))
+                })
         },
         message: "Attach EmailTarget or name EmailTargetEngagementGroupIds with UpdateCampaign \
                   before activating these assets.",
     },
 ];
+
+/// The value the campaign carries for the `CampaignSetting` `setting`, or `None` when it
+/// carries none — which is what makes an asset drawing on that setting unrenderable
+/// ([`setting_blocks_assets`]).
+///
+/// Read off the same table the activation issues are derived from, so a setting cannot
+/// come to count as set for one reading and unset for the other.
+pub fn campaign_setting_value(record: &CampaignRecord, setting: &str) -> Option<String> {
+    SETTING_RULES
+        .iter()
+        .find(|rule| rule.setting == setting)
+        .and_then(|rule| (rule.value)(record))
+}
+
+/// Whether `setting` blocks the assets that draw on it: it is one of the settings an
+/// asset can be blocked on AND this campaign has not set it.
+///
+/// A setting the table does not carry blocks nothing, which is the rule
+/// [`SETTING_RULES`] states for `PARTNER_BADGE`.
+pub fn setting_blocks_assets(record: &CampaignRecord, setting: &str) -> bool {
+    SETTING_RULES
+        .iter()
+        .any(|rule| rule.setting == setting && (rule.value)(record).is_none())
+}
 
 /// The campaign's `ActivationIssues`, derived on every read: one entry per campaign
 /// setting that is unset AND that an asset of this campaign draws on, naming the assets
@@ -198,7 +230,7 @@ const SETTING_RULES: &[SettingRule] = &[
 pub fn activation_issues(record: &CampaignRecord) -> Vec<ActivationIssue> {
     SETTING_RULES
         .iter()
-        .filter(|rule| !(rule.is_set)(record))
+        .filter(|rule| (rule.value)(record).is_none())
         .filter_map(|rule| {
             let affected: Vec<String> = record
                 .assets

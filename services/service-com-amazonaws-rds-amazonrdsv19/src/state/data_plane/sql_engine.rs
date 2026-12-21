@@ -2647,6 +2647,85 @@ fn register_server_functions(
     )
     .map_err(unavailable)?;
 
+    // `lpad(string, length [, fill])` / `rpad(string, length [, fill])` — "Extends the string
+    // to length `length` by prepending [appending] the characters `fill` (a space by default).
+    // If the string is already longer than `length` then it is truncated" (PostgreSQL, "String
+    // Functions and Operators"), and MySQL's `LPAD()`/`RPAD()`, which pad and truncate the same
+    // way. Both count in CHARACTERS, so a multi-byte character fills one place.
+    //
+    // The length is checked before the value is built, under the ceiling this endpoint serves
+    // one value under ([`value_ceiling_message`]), so a length that would build a larger value
+    // is refused rather than allocated. A `fill` with no characters at all can extend nothing,
+    // which both families answer as the truncation alone.
+    for (name, pads_on_the_left) in [("lpad", true), ("rpad", false)] {
+        conn.create_scalar_function(
+            name,
+            -1,
+            FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC,
+            move |context| {
+                if !(2..=3).contains(&context.len()) {
+                    return Err(rusqlite::Error::UserFunctionError(
+                        format!("wrong number of arguments to function {name}()").into(),
+                    ));
+                }
+                let (ValueRef::Text(bytes) | ValueRef::Blob(bytes)) = context.get_raw(0) else {
+                    return Ok(None);
+                };
+                let places = match context.get_raw(1) {
+                    ValueRef::Integer(places) => places,
+                    // The length is an integer on both families, so a floating-point argument
+                    // is read as the whole number it names.
+                    #[allow(clippy::cast_possible_truncation)]
+                    ValueRef::Real(places) => places.trunc() as i64,
+                    ValueRef::Text(number) | ValueRef::Blob(number) => {
+                        String::from_utf8_lossy(number)
+                            .trim()
+                            .parse::<i64>()
+                            .unwrap_or_default()
+                    }
+                    ValueRef::Null => return Ok(None),
+                };
+                let fill = match context.len() {
+                    3 => match context.get_raw(2) {
+                        ValueRef::Text(fill) | ValueRef::Blob(fill) => {
+                            String::from_utf8_lossy(fill).to_string()
+                        }
+                        ValueRef::Null => return Ok(None),
+                        other => other.as_i64().map(|number| number.to_string()).unwrap_or_default(),
+                    },
+                    _ => " ".to_string(),
+                };
+                let places = usize::try_from(places.max(0)).unwrap_or_default();
+                let text = String::from_utf8_lossy(bytes);
+                let carried: Vec<char> = text.chars().collect();
+                // Already at least that long: the value is TRUNCATED, on the right, to the
+                // places asked for.
+                if carried.len() >= places {
+                    return Ok(Some(carried[..places].iter().collect::<String>()));
+                }
+                if places > usize::try_from(MAX_VALUE_BYTES).unwrap_or(usize::MAX) {
+                    return Err(rusqlite::Error::UserFunctionError(
+                        value_ceiling_message().into(),
+                    ));
+                }
+                let fill: Vec<char> = fill.chars().collect();
+                if fill.is_empty() {
+                    return Ok(Some(text.to_string()));
+                }
+                let padding: String = fill
+                    .iter()
+                    .cycle()
+                    .take(places - carried.len())
+                    .collect();
+                Ok(Some(match pads_on_the_left {
+                    true => format!("{padding}{text}"),
+                    false => format!("{text}{padding}"),
+                }))
+            },
+        )
+        .map_err(unavailable)?;
+    }
+
     // `char_length(text)` / `character_length(text)` — the number of CHARACTERS in the
     // argument, which both families define under both names. The count is over the
     // argument's own characters, so a multi-byte character counts once, which is what

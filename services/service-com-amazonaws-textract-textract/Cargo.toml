@@ -74,6 +74,10 @@ ttf-noto-sans = { version = "0.1", default-features = false, features = [
 # Rasterises that outline face at the small pixel sizes documents are set at, so a
 # template is the glyph as it is really drawn at that size, anti-aliasing included.
 fontdue = { version = "0.9", default-features = false, features = ["std"] }
+# Names the marks of one page's lines on as many threads as the host has: recognising a
+# mark is pure, so one page's marks are named side by side rather than one after another,
+# which is what keeps a synchronous read inside the time a client waits for an answer.
+rayon = "1"
 # Writes the CSV rendering of a document's text that an `OutputTextFormat` can ask a
 # document insights job for, so a line carrying a separator or a quote is quoted the way
 # the format requires.

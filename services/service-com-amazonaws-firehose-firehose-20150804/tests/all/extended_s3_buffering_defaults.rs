@@ -33,6 +33,16 @@ use serde_json::{json, Value};
 
 use crate::delivery_stream_lifecycle::{at, Emulator, BUCKET_ARN, REGION, ROLE_ARN};
 
+/// The object-key prefix a destination that partitions dynamically names its objects with:
+/// it derives the key the `MetadataExtractionQuery` below extracts, which is what dynamic
+/// partitioning splits the buffer by — a rule of its own, asserted by the suite that owns it,
+/// so every row here that enables partitioning carries a prefix Firehose admits.
+const PARTITION_KEY_PREFIX: &str = "events/!{partitionKeyFromQuery:dept}/";
+
+/// The error output prefix a prefix carrying expressions needs beside it, reporting why a
+/// record Firehose could not place is there.
+const ERROR_OUTPUT_PREFIX: &str = "errors/!{firehose:error-output-type}/";
+
 /// The processing configuration dynamic partitioning derives its partition keys through:
 /// the keys come from the `MetadataExtractionQuery` of an enabled `MetadataExtraction`
 /// processor, so a destination that partitions carries one.
@@ -117,6 +127,8 @@ fn cases() -> Vec<Case> {
             config: json!({
                 "RoleARN": ROLE_ARN,
                 "BucketARN": BUCKET_ARN,
+                "Prefix": PARTITION_KEY_PREFIX,
+                "ErrorOutputPrefix": ERROR_OUTPUT_PREFIX,
                 "DynamicPartitioningConfiguration": { "Enabled": true },
                 "ProcessingConfiguration": metadata_extraction(),
             }),
@@ -141,6 +153,8 @@ fn cases() -> Vec<Case> {
             config: json!({
                 "RoleARN": ROLE_ARN,
                 "BucketARN": BUCKET_ARN,
+                "Prefix": PARTITION_KEY_PREFIX,
+                "ErrorOutputPrefix": ERROR_OUTPUT_PREFIX,
                 "BufferingHints": { "SizeInMBs": 64, "IntervalInSeconds": 60 },
                 "DynamicPartitioningConfiguration": { "Enabled": true },
                 "ProcessingConfiguration": metadata_extraction(),
@@ -162,6 +176,8 @@ fn cases() -> Vec<Case> {
             config: json!({
                 "RoleARN": ROLE_ARN,
                 "BucketARN": BUCKET_ARN,
+                "Prefix": PARTITION_KEY_PREFIX,
+                "ErrorOutputPrefix": ERROR_OUTPUT_PREFIX,
                 "DynamicPartitioningConfiguration": {
                     "Enabled": true,
                     "RetryOptions": { "DurationInSeconds": 0 },
@@ -182,6 +198,8 @@ fn cases() -> Vec<Case> {
             config: json!({
                 "RoleARN": ROLE_ARN,
                 "BucketARN": BUCKET_ARN,
+                "Prefix": PARTITION_KEY_PREFIX,
+                "ErrorOutputPrefix": ERROR_OUTPUT_PREFIX,
                 "BufferingHints": { "SizeInMBs": 128, "IntervalInSeconds": 900 },
                 "DynamicPartitioningConfiguration": {
                     "Enabled": true,
@@ -289,8 +307,8 @@ fn cases() -> Vec<Case> {
                 "BucketARN": BUCKET_ARN,
                 // A partition-key prefix, with the error output prefix that reports the
                 // records whose key could not be derived.
-                "Prefix": "events/!{partitionKeyFromQuery:dept}/",
-                "ErrorOutputPrefix": "errors/!{firehose:error-output-type}/",
+                "Prefix": PARTITION_KEY_PREFIX,
+                "ErrorOutputPrefix": ERROR_OUTPUT_PREFIX,
                 "DynamicPartitioningConfiguration": { "Enabled": true },
                 "ProcessingConfiguration": metadata_extraction(),
                 "DataFormatConversionConfiguration":

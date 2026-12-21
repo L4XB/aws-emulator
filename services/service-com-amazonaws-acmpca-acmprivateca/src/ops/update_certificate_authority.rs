@@ -280,6 +280,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         }
 
+        // And what that bucket LETS this service do with it, the other half of resolving the
+        // configuration, from the one place the create reads the same two rules out of: a
+        // bucket whose own policy opens nothing to this service's principal, or one that
+        // blocks the publicly readable objects the default `S3ObjectAcl` writes, is a bucket
+        // this CA could not publish its CRLs to.
+        let account = crate::state::parse_certificate_authority_arn(&arn)
+            .map(|parsed| parsed.account)
+            .unwrap_or_default();
+        if let Some(refusal) = crate::state::crl_bucket_refusal(
+            ctx,
+            &region,
+            input.revocation_configuration.as_ref(),
+            &arn,
+            &account,
+        )
+        .await
+        {
+            return Err(UpdateCertificateAuthorityError::validation(refusal));
+        }
+
+        // The probe the accepted configuration owes its bucket, deposited below once the
+        // store's guard has been released.
+        let probe = crate::state::due_permission_probe(input.revocation_configuration.as_ref());
+
         // The store is read and written inside this block, so its guard is released at
         // the block's end: what the block answers is the CRL the CA owes object storage
         // under the configuration this call wrote, deposited below with no lock held.
@@ -302,10 +326,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             };
 
             // "Your private CA must be in the ACTIVE or DISABLED state before you can
-            // update it." — the gate covers the whole call, so a revocation configuration
-            // cannot be written to a CA that is still waiting for its certificate, has
-            // expired, failed or been deleted either.
-            if !record.is_updatable() {
+            // update it." — the precondition is on the STATUS CHANGE this call performs
+            // ("You can disable a private CA that is in the ACTIVE state or make a CA that
+            // is in the DISABLED state active again"), so it gates a request that asks for
+            // one. A request carrying only a `RevocationConfiguration` asks for no such
+            // change: it states which mechanisms the CA supports from now on, which a CA
+            // still waiting for its certificate is configured with as readily as an active
+            // one, and is therefore judged on the configuration itself rather than on the
+            // status the CA happens to hold.
+            if input.status.is_some() && !record.is_updatable() {
                 return Err(UpdateCertificateAuthorityErrorModeled::InvalidStateException(
                     InvalidStateException {
                         message: Some(crate::state::UPDATE_INVALID_STATE_MESSAGE.to_string()),
@@ -339,6 +368,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // names.
             crate::state::due_crl_publication(record, now)
         };
+        // "Your S3 bucket policy must give write permission to Amazon Web Services Private
+        // CA" (`CrlConfiguration`): the configuration this call accepted names a bucket that
+        // does, so the CA proves that write access by leaving its permission probe in the
+        // bucket it now publishes to — the same probe an accepted create leaves behind.
+        if let Some(probe) = probe {
+            crate::state::write_permission_probe(ctx, &region, &probe).await;
+        }
         if let Some(publication) = publication {
             crate::state::publish_crl(ctx, &region, publication).await;
         }

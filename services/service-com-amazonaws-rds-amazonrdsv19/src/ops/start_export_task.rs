@@ -367,6 +367,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             resolve_export_source(&store, &region, &input.source_arn)?
         };
 
+        // And the DEPTH of each path the export selects, which only the SOURCE can settle: the
+        // member publishes the `database.schema.table` form "only for RDS for PostgreSQL and
+        // Aurora PostgreSQL", and a MySQL-family source has no schema layer between a database
+        // and its tables, so an entry carrying more components than that family has names
+        // nothing exportable from it. It is answered as the parameter value it is, in the
+        // sentence recorded behaviour answers it with, and BEFORE any task is recorded — so a
+        // caller is told synchronously rather than left polling an export that could never
+        // produce the objects it asked for.
+        for entry in &export_only {
+            if !crate::state::export_only_entry_names_a_path_of(entry, source.wire) {
+                return Err(StartExportTaskError::invalid_parameter_value(
+                    crate::state::invalid_export_only_table_path_message(entry),
+                ));
+            }
+        }
+
         // "The name of the Amazon S3 bucket to export the snapshot or cluster data to"
         // (`S3BucketName`): a value outside Amazon S3's published general-purpose bucket
         // naming rules is a name that service holds no bucket under in any account, so it
@@ -999,7 +1015,7 @@ fn resolve_export_source(
                 arn: snapshot.arn(),
                 source_type: crate::state::EXPORT_SOURCE_TYPE_SNAPSHOT,
                 snapshot_time: snapshot.snapshot_create_time,
-                wire: crate::state::engine_wire(&snapshot.engine)
+                wire: crate::state::export_source_engine_wire(&snapshot.engine)
                     .unwrap_or(crate::state::EngineWire::MySql),
                 database: snapshot.storage.clone(),
                 // A DB instance snapshot holds no Data API databases: that API addresses "an
@@ -1040,7 +1056,7 @@ fn resolve_export_source(
                 arn: snapshot.arn(),
                 source_type: crate::state::EXPORT_SOURCE_TYPE_SNAPSHOT,
                 snapshot_time: snapshot.snapshot_create_time,
-                wire: crate::state::engine_wire(&snapshot.engine)
+                wire: crate::state::export_source_engine_wire(&snapshot.engine)
                     .unwrap_or(crate::state::EngineWire::MySql),
                 // The COPY of the cluster's storage the snapshot carries
                 // (`crate::state::DbClusterSnapshotRecord::storage`), taken by the engine
@@ -1122,7 +1138,7 @@ fn resolve_export_source(
                 // An export of a CLUSTER reads it as it stands, so the instant it was read
                 // at is what the task reports as the time of the data it exported.
                 snapshot_time: crate::state::now_as_wire_timestamp(),
-                wire: crate::state::engine_wire(&cluster.engine)
+                wire: crate::state::export_source_engine_wire(&cluster.engine)
                     .unwrap_or(crate::state::EngineWire::MySql),
                 database,
                 // An export of a cluster reads what EVERY endpoint of it wrote, so the

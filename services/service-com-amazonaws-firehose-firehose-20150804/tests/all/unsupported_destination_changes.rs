@@ -64,6 +64,12 @@ const DYNAMIC_PARTITIONING: &str =
 /// the fault is the narrowing itself, so the sentence names neither the kind nor a mode.
 const DISABLED_BACKUP: &str = "Disabling S3 backup is not currently supported.";
 
+/// The object-key prefix an update moves a partitioned destination's objects to: it derives
+/// the same partition key of the record the configuration it replaces does, which is what a
+/// destination that partitions dynamically names each object by — a rule of its own, so an
+/// update that changes the prefix of one carries a prefix Firehose admits.
+const MOVED_PARTITION_KEY_PREFIX: &str = "partitioned/!{partitionKeyFromQuery:tenant}/";
+
 /// An extended Amazon S3 destination that partitions what it delivers dynamically, with
 /// `enabled` as its `DynamicPartitioningConfiguration.Enabled` (or none at all for `None`).
 ///
@@ -93,6 +99,15 @@ fn partitioned_destination(enabled: Option<bool>) -> Value {
             "Enabled": enabled,
             "RetryOptions": { "DurationInSeconds": 300 },
         });
+        if enabled {
+            // Dynamic partitioning names each object it writes by a partition key of the
+            // record, so a destination that is created with it enabled derives one in its
+            // prefix — and a prefix carrying expressions reports why a record it could not
+            // place is in the error output. Both are rules of their own, asserted by the
+            // suite that owns each; the rows here are about what an UPDATE may move.
+            config["Prefix"] = json!("raw/!{partitionKeyFromQuery:tenant}/");
+            config["ErrorOutputPrefix"] = json!("errors/!{firehose:error-output-type}/");
+        }
     }
     config
 }
@@ -169,7 +184,7 @@ fn cases() -> Vec<Case> {
                     "Enabled": true,
                     "RetryOptions": { "DurationInSeconds": 120 },
                 },
-                "Prefix": "partitioned/",
+                "Prefix": MOVED_PARTITION_KEY_PREFIX,
             }),
             refused_with: None,
             description_member: "ExtendedS3DestinationDescription",
@@ -179,7 +194,7 @@ fn cases() -> Vec<Case> {
                     "DynamicPartitioningConfiguration/RetryOptions/DurationInSeconds",
                     json!(120),
                 ),
-                ("Prefix", json!("partitioned/")),
+                ("Prefix", json!(MOVED_PARTITION_KEY_PREFIX)),
             ],
         },
         Case {
@@ -515,7 +530,7 @@ async fn the_version_a_refused_update_did_not_consume_still_updates_the_stream()
         &version.to_string(),
         &destination_id,
         "ExtendedS3DestinationUpdate",
-        json!({ "Prefix": "partitioned/" }),
+        json!({ "Prefix": MOVED_PARTITION_KEY_PREFIX }),
     )
     .await;
     assert_eq!(
@@ -535,7 +550,7 @@ async fn the_version_a_refused_update_did_not_consume_still_updates_the_stream()
     let destination = after["Destinations"][0]["ExtendedS3DestinationDescription"].clone();
     assert_eq!(
         destination["Prefix"],
-        json!("partitioned/"),
+        json!(MOVED_PARTITION_KEY_PREFIX),
         "expected the applied update's prefix, got {destination:?}"
     );
     assert_eq!(

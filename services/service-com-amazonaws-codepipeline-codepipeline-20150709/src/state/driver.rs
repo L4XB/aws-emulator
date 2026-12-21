@@ -120,9 +120,6 @@ const CONFIG_PROJECT_NAME: &str = "ProjectName";
 /// `{name, value, type}` objects, in the action's own configuration.
 const CONFIG_ENVIRONMENT_VARIABLES: &str = "EnvironmentVariables";
 
-/// The configuration key carrying the text a Lambda action's event passes through.
-const CONFIG_USER_PARAMETERS: &str = "UserParameters";
-
 /// The configuration key naming the customer managed key an S3 deploy action encrypts
 /// the object it delivers under (that same action-structure reference, for the Amazon S3
 /// deploy action).
@@ -864,6 +861,20 @@ fn step_stage(
                     }
                     return poll_action(record, stage, index, now);
                 }
+                // An action whose run reported PROGRESS rather than an outcome owes a
+                // further dispatch of its work, carrying the continuation token that run
+                // published. It falls due like every other step of this engine, and it is
+                // the same action execution carrying on — the action was and stays
+                // `InProgress`.
+                if action.redispatch {
+                    let claim_in_flight = action.claimed.is_some_and(|claimed| {
+                        now.duration_since(claimed).unwrap_or_default() < CLAIM_TIMEOUT
+                    });
+                    if claim_in_flight || action.due.is_some_and(|due| due > now) {
+                        continue;
+                    }
+                    return start_action(record, context, stage, index, now);
+                }
                 // Either a human has not answered this action's approval yet, or another
                 // call is performing its work (and may still be within its claim).
                 // Either way it is THIS action that waits and not the rest of its run
@@ -1006,6 +1017,13 @@ fn start_action(
         .and_then(|run| super::execution::declared_action(declaration, run, index))
         .cloned();
     let action = &mut record.stages[stage].actions[index];
+    // A DISPATCH this action owed because the run performing it reported progress rather
+    // than an outcome: it is the SAME action execution carrying on, so its start and its
+    // last change stand and only the work is handed over again. The flag is cleared here,
+    // because this call is the dispatch it owed.
+    let redispatch = ::std::mem::take(&mut action.redispatch);
+    // The token that run published, which the job dispatched below carries.
+    let continuation_token = action.continuation_token.clone();
     // The instant the execution REACHED this action, which is what the action
     // execution's `startTime` reports however long its work then takes: the instant the
     // clock made this step DUE, not the instant a call happened to materialise it. So
@@ -1017,8 +1035,10 @@ fn start_action(
     let floor = action.last_status_change.min(now);
     let began = action.due.map_or(now, |due| due.clamp(floor, now));
     action.status = Some(ACTION_IN_PROGRESS.to_string());
-    action.last_status_change = began;
-    action.start_time = Some(began);
+    if !redispatch {
+        action.last_status_change = began;
+        action.start_time = Some(began);
+    }
     let Some(declared) = declared else {
         fail_action(
             action,
@@ -1272,11 +1292,18 @@ fn start_action(
                 .map(|(name, location)| super::job_artifact(name, location))
                 .collect(),
             configuration: config.clone(),
-            encryption_key: artifact_encryption.clone(),
-            artifact_credentials: dispatched_session.clone(),
+            encryption_key: artifact_encryption,
+            artifact_credentials: dispatched_session,
             status: super::JOB_STATUS_IN_PROGRESS.to_string(),
+            // The token the run this action is CONTINUING from published, carried by the
+            // job that continues it: "future jobs use this token to identify the running
+            // instance of the action".
+            continuation_token: continuation_token.clone(),
             ..super::JobRecord::new(job_id.clone(), declared.action_type_id.clone(), now)
         };
+        // The event the function is handed is this job's own data, taken from the record
+        // before it is stored so the two cannot differ.
+        let event_data = super::job_event_data(&dispatched.to_data());
         super::dispatch_job_into(context.jobs, dispatched);
         action.claimed = Some(now);
         return Some(Job::LambdaInvoke {
@@ -1284,12 +1311,10 @@ fn start_action(
             stage,
             action: index,
             function_name: function_name.clone(),
-            user_parameters: config.get(CONFIG_USER_PARAMETERS).cloned(),
+            event_data,
             job_id,
             inputs,
             outputs,
-            artifact_credentials: dispatched_session,
-            encryption_key: artifact_encryption,
         });
     }
 
@@ -1948,10 +1973,14 @@ fn record_outcome(
             summary,
             external_id,
         } => {
+            // WHICH run performs this action is a fact about the DISPATCH — CodePipeline
+            // invoked that function — so it is recorded whatever the run has since
+            // reported: a worker that has already settled the action keeps that outcome,
+            // and the action still names the run CodePipeline handed the work to.
+            action.external_execution_id = external_id;
             if !action.is_terminal() {
                 action.claimed = None;
                 action.summary = Some(within(summary, MAX_EXECUTION_SUMMARY));
-                action.external_execution_id = external_id;
             }
         }
     }
@@ -2283,25 +2312,15 @@ async fn run_job(
         }
         Job::LambdaInvoke {
             function_name,
-            user_parameters,
+            event_data,
             job_id,
-            inputs,
-            outputs,
-            artifact_credentials,
-            encryption_key,
             ..
         } => {
             run_lambda_invoke(
                 &lambda_client(callback, region),
-                &HandedOverJob {
-                    function_name,
-                    user_parameters: user_parameters.as_deref(),
-                    job_id,
-                    inputs,
-                    outputs,
-                    artifact_credentials: artifact_credentials.as_ref(),
-                    encryption_key: encryption_key.as_ref(),
-                },
+                function_name,
+                event_data,
+                job_id,
             )
             .await
         }
@@ -2802,106 +2821,22 @@ async fn run_code_commit_source(
 /// also means no call to this service waits for a function run: a client's
 /// `StartPipelineExecution` is answered while the functions of the executions already in
 /// flight are still running, exactly as it is on the real service.
-/// The JOB a Lambda action's function is handed: what the event CodePipeline publishes
-/// for such an action carries, as the dispatch resolved each part of it.
-struct HandedOverJob<'a> {
-    /// The function the action's configuration names.
-    function_name: &'a str,
-    /// `UserParameters`, the configuration value the event carries verbatim.
-    user_parameters: Option<&'a str>,
-    /// The id the function reports its result for.
-    job_id: &'a str,
-    /// The artifacts the function is handed, by declared name.
-    inputs: &'a [(String, ArtifactRef)],
-    /// The artifact locations the function is to write, by declared name.
-    outputs: &'a [(String, ArtifactRef)],
-    /// The artifact-store session the function reads and writes them with.
-    artifact_credentials: Option<&'a crate::ops::types::AWSSessionCredentials>,
-    /// The customer managed key the artifact store declares, where it declares one.
-    encryption_key: Option<&'a crate::ops::types::EncryptionKey>,
-}
-
 async fn run_lambda_invoke(
     lambda: &::aws_sdk_lambda::Client,
-    handed_over: &HandedOverJob<'_>,
+    function_name: &str,
+    event_data: &::serde_json::Value,
+    job_id: &str,
 ) -> JobOutcome {
-    let &HandedOverJob {
-        function_name,
-        user_parameters,
-        job_id,
-        inputs,
-        outputs,
-        artifact_credentials,
-        encryption_key,
-    } = handed_over;
-    let artifact_list = |artifacts: &[(String, ArtifactRef)]| {
-        artifacts
-            .iter()
-            .map(|(name, location)| {
-                ::serde_json::json!({
-                    "name": name,
-                    "location": {
-                        "type": "S3",
-                        "s3Location": {
-                            "bucketName": location.bucket,
-                            "objectKey": location.key,
-                        },
-                    },
-                })
-            })
-            .collect::<Vec<::serde_json::Value>>()
-    };
-    let mut action_configuration = ::serde_json::Map::new();
-    action_configuration.insert(
-        CONFIG_FUNCTION_NAME.to_string(),
-        ::serde_json::Value::String(function_name.to_string()),
-    );
-    if let Some(parameters) = user_parameters {
-        action_configuration.insert(
-            CONFIG_USER_PARAMETERS.to_string(),
-            ::serde_json::Value::String(parameters.to_string()),
-        );
-    }
-    let mut data = ::serde_json::Map::new();
-    data.insert(
-        "actionConfiguration".to_string(),
-        ::serde_json::json!({"configuration": action_configuration}),
-    );
-    data.insert(
-        "inputArtifacts".to_string(),
-        ::serde_json::Value::Array(artifact_list(inputs)),
-    );
-    data.insert(
-        "outputArtifacts".to_string(),
-        ::serde_json::Value::Array(artifact_list(outputs)),
-    );
-    // What the handler needs to READ and WRITE those artifacts, as `JobData` carries it
-    // for every worker of a job: the artifact-store session, for a job that touches an
-    // artifact at all, and the customer managed key the store declares, where it declares
-    // one. A member the service has nothing to report for is absent rather than empty —
-    // `JobData$encryptionKey` is "optional and might not be present", and a job whose
-    // action reads and writes no artifact is served no session.
-    if let Some(credentials) = artifact_credentials {
-        data.insert(
-            "artifactCredentials".to_string(),
-            ::serde_json::json!({
-                "accessKeyId": credentials.access_key_id,
-                "secretAccessKey": credentials.secret_access_key,
-                "sessionToken": credentials.session_token,
-            }),
-        );
-    }
-    if let Some(key) = encryption_key {
-        data.insert(
-            "encryptionKey".to_string(),
-            ::serde_json::json!({"id": key.id, "type": key.r#type}),
-        );
-    }
     let event = ::serde_json::json!({
         "CodePipeline.job": {
             "id": job_id,
             "accountId": ::engine::emulator_account_id(),
-            "data": data,
+            // The job's own data, as every reader of the job reports it
+            // (`super::job_event_data`): nothing is assembled a second time here, so the
+            // event and `GetJobDetails` cannot disagree about the job — the artifact
+            // lists, the artifact-store session the dispatch handed over and the
+            // continuation token of a run this one continues from included.
+            "data": event_data,
         }
     });
     let invoked = lambda

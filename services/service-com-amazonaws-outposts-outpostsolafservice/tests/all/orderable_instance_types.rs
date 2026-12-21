@@ -16,7 +16,8 @@
 //!    [`crate::instance_type_catalogs`].
 //! 2. `OutpostGenerationFilter` selects exactly the entries one of whose
 //!    `FormFactorConfigs` names that generation, and reports each selected entry
-//!    WHOLE; an absent filter selects the whole catalog.
+//!    WHOLE; an absent filter selects the whole catalog, and a generation the catalog
+//!    publishes no entry in is an empty page rather than a refusal.
 //! 3. The catalog is cut into pages of at most `MaxResults` with a `NextToken` that
 //!    resumes exactly where the previous page stopped, for any page size and with or
 //!    without a filter; the last page carries no token.
@@ -73,23 +74,17 @@ const FAMILY_MEMORY_GIB_PER_VCPU: &[(&str, i64)] = &[
 /// `(instance type, vCPUs, MemoryInMib)`.
 ///
 /// Source: the published EC2 specifications for each of these instance types —
-/// `c5.24xlarge` 96 vCPU / 192 GiB, `c5d.24xlarge` 96 / 192, `i3en.24xlarge` 96 / 768,
-/// `m5.24xlarge` 96 / 384, `m5d.24xlarge` 96 / 384, `r5.24xlarge` 96 / 768,
-/// `r5d.24xlarge` 96 / 768, `c7i.48xlarge` 192 / 384, `m7i.48xlarge` 192 / 768,
-/// `r7i.48xlarge` 192 / 1536 and `r8i.96xlarge` 384 / 3072 — which span both Outpost
-/// generations and the compute-, general-purpose-, memory- and storage-optimized
-/// families.
+/// `c7i.48xlarge` 192 vCPU / 384 GiB, `m7i.48xlarge` 192 / 768, `r7i.48xlarge`
+/// 192 / 1536, `c8i.96xlarge` 384 / 768, `m8i.96xlarge` 384 / 1536 and
+/// `r8i.96xlarge` 384 / 3072 — which span the compute-, general-purpose- and
+/// memory-optimized families of both Intel generations the published rack hardware is
+/// built on. WHICH entries the catalog holds is [`crate::instance_type_catalogs`].
 const SPOT_CHECKS: &[(&str, i64, i64)] = &[
-    ("c5.24xlarge", 96, 192 * MIB_PER_GIB),
-    ("c5d.24xlarge", 96, 192 * MIB_PER_GIB),
-    ("i3en.24xlarge", 96, 768 * MIB_PER_GIB),
-    ("m5.24xlarge", 96, 384 * MIB_PER_GIB),
-    ("m5d.24xlarge", 96, 384 * MIB_PER_GIB),
-    ("r5.24xlarge", 96, 768 * MIB_PER_GIB),
-    ("r5d.24xlarge", 96, 768 * MIB_PER_GIB),
     ("c7i.48xlarge", 192, 384 * MIB_PER_GIB),
     ("m7i.48xlarge", 192, 768 * MIB_PER_GIB),
     ("r7i.48xlarge", 192, 1536 * MIB_PER_GIB),
+    ("c8i.96xlarge", 384, 768 * MIB_PER_GIB),
+    ("m8i.96xlarge", 384, 1536 * MIB_PER_GIB),
     ("r8i.96xlarge", 384, 3072 * MIB_PER_GIB),
 ];
 
@@ -297,6 +292,7 @@ async fn the_generation_filter_selects_entries_orderable_in_that_generation() {
     let all = list(&outposts, "").await;
     let catalog = entries(&all);
 
+    let mut selected_anything = false;
     for generation in GENERATIONS {
         let expected: Vec<Value> = catalog
             .iter()
@@ -307,11 +303,8 @@ async fn the_generation_filter_selects_entries_orderable_in_that_generation() {
             })
             .cloned()
             .collect();
+        selected_anything |= !expected.is_empty();
         let filtered = list(&outposts, &format!("?OutpostGenerationFilter={generation}")).await;
-        assert!(
-            !expected.is_empty(),
-            "case {generation:?}: the catalog must offer something for every modelled generation"
-        );
         assert_eq!(
             entries(&filtered),
             expected,
@@ -319,6 +312,10 @@ async fn the_generation_filter_selects_entries_orderable_in_that_generation() {
              and report each one whole"
         );
     }
+    assert!(
+        selected_anything,
+        "the catalog must offer something for some modelled generation"
+    );
 
     // Every entry is selected by every generation its own configurations name, so an
     // entry offered in both is reported under both.

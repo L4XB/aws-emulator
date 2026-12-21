@@ -158,6 +158,20 @@ def _source(host, port):
         sock.close()
 
 
+def _connect(host, port, seconds):
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    sock.settimeout(seconds)
+    try:
+        sock.connect((host, port))
+        return {"outcome": "open"}
+    except socket.timeout:
+        return {"outcome": "timeout"}
+    except OSError as failed:
+        return {"outcome": "oserror", "errno": failed.errno, "error": str(failed)}
+    finally:
+        sock.close()
+
+
 def _resolved(resolver, name, kind, qid):
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     sock.settimeout(5)
@@ -182,6 +196,10 @@ def lambda_handler(event, context):
     for index, probe in enumerate(event["probes"]):
         if probe["kind"] == "source":
             results.append(_source(probe["host"], int(probe.get("port") or 53)))
+        elif probe["kind"] == "connect":
+            results.append(
+                _connect(probe["host"], int(probe["port"]), float(probe.get("timeout") or 2))
+            )
         else:
             results.append(
                 _resolved(probe["resolver"], probe["name"], int(probe["type"]), 0x400 + index)
@@ -297,6 +315,11 @@ fn source_probe(host: &str) -> Value {
 /// A probe asking the resolver `resolver` about `name`, of record type `kind`.
 fn query_probe(resolver: &str, name: &str, kind: u16) -> Value {
     json!({ "kind": "query", "resolver": resolver, "name": name, "type": kind })
+}
+
+/// A probe asking what a TCP connection to `host`:`port` comes to.
+fn connect_probe(host: &str, port: u16) -> Value {
+    json!({ "kind": "connect", "host": host, "port": port, "timeout": 2 })
 }
 
 /// The private address of the function's interface in each subnet, read through EC2's own
@@ -706,4 +729,151 @@ async fn a_function_attached_to_no_vpc_reaches_no_vpc_address() {
         !network.vpc_id.is_empty(),
         "the network the rows address must be one EC2 minted"
     );
+}
+
+/// RULE: a TCP connection the machine's own routing CARRIES somewhere, and which nothing
+/// answers, gets no reply at all — so the client's own wait ends it and the attempt TIMES OUT;
+/// a host answers "network unreachable" itself only for a destination no route of its subnet
+/// matches.
+///
+/// The two are different diagnoses — a dropped packet says the path or a filter stopped it,
+/// an unreachable says the sender had nowhere to send it — so a client that cannot tell them
+/// apart chases the wrong resource.
+///
+/// The rows differ along what the rule generalises over: where the destination sits (inside the
+/// VPC the run is attached to, outside it with a route that carries it, outside it with no
+/// route at all), and whether a route exists for it at the instant of the call — the default
+/// route is ADDED between two passes of the same probe, so the same destination is answered
+/// both ways by the same run of the same code.
+#[tokio::test]
+async fn a_dropped_packet_times_out_and_only_an_unrouted_address_is_unreachable() {
+    let _stream = one_invocation_stream_at_a_time().await;
+    let emulator = emulator();
+    let case = "the drop path of a VPC-attached function";
+    let network = network(&emulator.ec2, case, PREFIX, SUBNETS).await;
+    let function = "in-vpc-connect-probe";
+    create_probe_function(
+        &emulator,
+        function,
+        Some(json!({
+            "SubnetIds": network.subnet_ids.clone(),
+            "SecurityGroupIds": [network.group_id.clone()],
+        })),
+    )
+    .await;
+
+    // The port is one nothing of this emulator answers at, so every row is a connection the
+    // network either carried to nothing or had nowhere to send.
+    const PORT: u16 = 8080;
+    let inside = format!("10.{PREFIX}.0.200");
+    let elsewhere_in_the_vpc = format!("10.{PREFIX}.9.9");
+    let another_vpcs_range = format!("10.{}.1.10", PREFIX + 1);
+    let public = "198.51.100.7".to_string();
+
+    // Before any default route: only the VPC's own ranges are routed, through the local route
+    // every route table carries.
+    let rows: Vec<(&str, String, &str)> = vec![
+        ("an address of the attached subnet", inside.clone(), "timeout"),
+        (
+            "an address elsewhere in the same VPC",
+            elsewhere_in_the_vpc.clone(),
+            "timeout",
+        ),
+        (
+            "an address of another VPC's range, with no route to it",
+            another_vpcs_range.clone(),
+            "oserror",
+        ),
+        ("a public address, with no route to it", public.clone(), "oserror"),
+    ];
+    let probes: Vec<Value> = rows
+        .iter()
+        .map(|(_case, host, _expected)| connect_probe(host, PORT))
+        .collect();
+    let results = probed(&emulator, function, &probes).await;
+    for ((row, host, expected), result) in rows.iter().zip(results) {
+        assert_eq!(
+            result.get("outcome").and_then(Value::as_str),
+            Some(*expected),
+            "case {row:?}: expected a connection to {host} to come to {expected:?}, got {result}"
+        );
+        if *expected == "oserror" {
+            assert_eq!(
+                result.get("errno").and_then(Value::as_u64),
+                Some(ENETUNREACH),
+                "case {row:?}: expected errno {ENETUNREACH} for an address with no route, got \
+                 {result}"
+            );
+        }
+    }
+
+    // ... and with a DEFAULT ROUTE through an internet gateway, the very same destinations are
+    // ones the network carries: the packets leave and are dropped, so the connection times out
+    // instead of being answered by the stack.
+    let gateway = emulator
+        .ec2
+        .create_internet_gateway()
+        .send()
+        .await
+        .unwrap_or_else(|error| panic!("case {case:?}: EC2 must create the gateway: {error:?}"));
+    let gateway_id = gateway
+        .internet_gateway()
+        .and_then(aws_sdk_ec2::types::InternetGateway::internet_gateway_id)
+        .unwrap_or_else(|| panic!("case {case:?}: CreateInternetGateway reports the gateway"))
+        .to_string();
+    emulator
+        .ec2
+        .attach_internet_gateway()
+        .internet_gateway_id(&gateway_id)
+        .vpc_id(&network.vpc_id)
+        .send()
+        .await
+        .unwrap_or_else(|error| panic!("case {case:?}: EC2 must attach the gateway: {error:?}"));
+    let tables = emulator
+        .ec2
+        .describe_route_tables()
+        .filters(
+            aws_sdk_ec2::types::Filter::builder()
+                .name("vpc-id")
+                .values(&network.vpc_id)
+                .build(),
+        )
+        .send()
+        .await
+        .unwrap_or_else(|error| panic!("case {case:?}: EC2 must report the tables: {error:?}"));
+    let route_table_id = tables
+        .route_tables()
+        .iter()
+        .filter_map(aws_sdk_ec2::types::RouteTable::route_table_id)
+        .next()
+        .unwrap_or_else(|| panic!("case {case:?}: the VPC must have a route table"))
+        .to_string();
+    emulator
+        .ec2
+        .create_route()
+        .route_table_id(&route_table_id)
+        .destination_cidr_block("0.0.0.0/0")
+        .gateway_id(&gateway_id)
+        .send()
+        .await
+        .unwrap_or_else(|error| panic!("case {case:?}: EC2 must create the route: {error:?}"));
+
+    let routed: Vec<(&str, String)> = vec![
+        ("the other VPC's range, now carried by the default route", another_vpcs_range),
+        ("the public address, now carried by the default route", public),
+        ("an address of the attached subnet, still carried", inside),
+    ];
+    let probes: Vec<Value> = routed
+        .iter()
+        .map(|(_case, host)| connect_probe(host, PORT))
+        .collect();
+    let results = probed(&emulator, function, &probes).await;
+    for ((row, host), result) in routed.iter().zip(results) {
+        assert_eq!(
+            result.get("outcome").and_then(Value::as_str),
+            Some("timeout"),
+            "case {row:?}: expected a connection to {host} the network carries to time out, got \
+             {result}"
+        );
+    }
 }

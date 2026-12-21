@@ -344,17 +344,22 @@ pub const FILTERABLE_COMPLIANCE_TYPES: [&str; 3] = [
     COMPLIANCE_TYPE_NOT_APPLICABLE,
 ];
 
-/// Every `ComplianceType` an AGGREGATE compliance read holds for a Config rule, and
-/// therefore the only values a `ConfigRuleComplianceFilters` may name
+/// Every `ComplianceType` an AGGREGATE compliance read holds for a Config rule
 /// (`ConfigRuleComplianceFilters$ComplianceType`: "Config supports only COMPLIANT and
 /// NON_COMPLIANT. Config does not support the NOT_APPLICABLE and the
-/// INSUFFICIENT_DATA values").
+/// INSUFFICIENT_DATA values", and
+/// `GetAggregateComplianceDetailsByConfigRuleRequest$ComplianceType` /
+/// `AggregateEvaluationResult$ComplianceType` in the same words).
 ///
-/// It is one constant for both because they are the same set: a rule whose evaluation
-/// results place it in neither of these has no compliance result for an aggregate read
-/// to report (`DescribeAggregateComplianceByConfigRules`: "Does not display rules that
-/// do not have compliance results"), which is also why no filter may name such a
-/// value.
+/// It is one constant for all of them because they are the same set: a rule whose
+/// evaluation results place it in neither of these has no compliance result for an
+/// aggregate read to report (`DescribeAggregateComplianceByConfigRules`: "Does not
+/// display rules that do not have compliance results").
+///
+/// What those sentences state is which statuses the aggregated data CARRIES rather than
+/// which values the members that select by status admit, so a selection naming another
+/// value the published `ComplianceType` declares selects nothing rather than being
+/// refused.
 pub const AGGREGATE_RULE_COMPLIANCE_TYPES: [&str; 2] =
     [COMPLIANCE_TYPE_COMPLIANT, COMPLIANCE_TYPE_NON_COMPLIANT];
 
@@ -4689,12 +4694,42 @@ pub const RESOURCE_NOT_DISCOVERED_MESSAGE: &str =
 ///
 /// FIXED, and it carries NO part of the request: the name the caller sent is not
 /// echoed, so a refusal tells a caller only that the aggregator it named is not one of
-/// this account's. Every operation that models this error answers this one sentence,
+/// this account's. Every operation that names ONE aggregator answers this one sentence,
 /// which is what lets a client tell this refusal from the other client errors those
-/// operations share.
+/// operations share — a read whose request named SEVERAL of them answers the one that
+/// states the same thing of several
+/// ([`no_such_configuration_aggregator_message`]).
 pub const NO_SUCH_CONFIGURATION_AGGREGATOR_MESSAGE: &str =
     "The configuration aggregator does not exist. Check the configuration aggregator \
      name and try again.";
+
+/// [`NO_SUCH_CONFIGURATION_AGGREGATOR_MESSAGE`] for a request that named SEVERAL
+/// aggregators.
+///
+/// FIXED in the same way, and for the same reason one step further: the request named
+/// more than one aggregator and the refusal echoes none of them, so it can only state
+/// that at least one of those names does not resolve — and it says so of the names, in
+/// the plural.
+pub const NO_SUCH_CONFIGURATION_AGGREGATORS_MESSAGE: &str =
+    "At least one of the configuration aggregators does not exist. Check the \
+     configuration aggregator names and try again.";
+
+/// How Config words `NoSuchConfigurationAggregatorException` for a request that named
+/// `named` aggregators, at least one of which this account holds none under.
+///
+/// The sentence agrees in NUMBER with the names the request carried: a request naming one
+/// aggregator is told that THE aggregator does not exist
+/// ([`NO_SUCH_CONFIGURATION_AGGREGATOR_MESSAGE`]), and one naming several that at least
+/// one of THEM does not ([`NO_SUCH_CONFIGURATION_AGGREGATORS_MESSAGE`]) — which is all a
+/// refusal that echoes none of the names can say about a list. A request that names no
+/// aggregator at all resolves nothing and so never reaches this refusal.
+pub fn no_such_configuration_aggregator_message(named: usize) -> &'static str {
+    if named > 1 {
+        NO_SUCH_CONFIGURATION_AGGREGATORS_MESSAGE
+    } else {
+        NO_SUCH_CONFIGURATION_AGGREGATOR_MESSAGE
+    }
+}
 
 /// How Config words `NoSuchRemediationExceptionException` ("You tried to delete a
 /// remediation exception that does not exist").

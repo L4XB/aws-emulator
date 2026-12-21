@@ -249,6 +249,37 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         }
 
+        // The authority this call is about to mint, named before anything is written: the
+        // bucket's own policy is judged for the authority the CRLs would be published for
+        // ([`crate::state::crl_bucket_refusal`]), which is the `aws:SourceArn` a grant to
+        // this service's principal is scoped by, so the ARN has to exist before that
+        // question can be put. A call refused below, and a repeat that replays the CA an
+        // earlier call minted, leaves this name unused.
+        let owner_account = ::emulator_server::emulator_account_id().to_string();
+        let id = crate::state::mint_resource_id();
+        let arn = ::emulator_server::emulator_arn(
+            crate::state::ARN_SERVICE,
+            &region,
+            &format!("certificate-authority/{id}"),
+        );
+
+        // And what that bucket LETS this service do with it, which is the other half of
+        // resolving the configuration: Private CA writes its CRLs as its own service
+        // principal, so a bucket whose policy opens nothing to that principal — or one that
+        // blocks the publicly readable objects the default `S3ObjectAcl` writes — is a
+        // bucket this CA could not publish to either.
+        if let Some(refusal) = crate::state::crl_bucket_refusal(
+            ctx,
+            &region,
+            input.revocation_configuration.as_ref(),
+            &arn,
+            &owner_account,
+        )
+        .await
+        {
+            return Err(CreateCertificateAuthorityError::validation(refusal));
+        }
+
         // The CA's key pair is minted ONCE, here — before the store is locked, and on the
         // blocking pool rather than on the async worker. Minting is CPU work whose cost the
         // CALLER chooses with `KeyAlgorithm` (searching for RSA primes takes orders of
@@ -283,140 +314,151 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
         })?;
 
-        let Some(state) = crate::state::service_state(&*self.engine) else {
-            return Err(CreateCertificateAuthorityErrorModeled::RequestFailedException(
-                RequestFailedException {
-                    message: Some("the private CA store is unavailable".to_string()),
-                },
-            )
-            .into());
-        };
-        let mut state = state.lock();
-        let now = ::std::time::SystemTime::now();
+        // The probe the accepted configuration owes its bucket, written once the store's
+        // guard has been released ([`crate::state::write_permission_probe`]) as every other
+        // write this service makes to object storage is.
+        let probe = crate::state::due_permission_probe(input.revocation_configuration.as_ref());
 
-        // @idempotent: a repeat of the same token inside the five-minute window answers
-        // with the CA the first call minted instead of minting a second one. A token
-        // reused for a DIFFERENT request — another configuration, another account or
-        // another region — is not a repeat of that call, so it mints a CA of its own and
-        // the record of the first request stays replayable for the rest of its window
-        // ([`crate::state::replay_idempotent`]). The account and the region are part of the
-        // request's identity because the CA a replay hands back belongs to one account and
-        // lives in one region ([`crate::state::CreatedAuthorityRequest`]).
-        let owner_account = ::emulator_server::emulator_account_id().to_string();
-        let identity = crate::state::CreatedAuthorityRequest::new(
-            &owner_account,
-            &region,
-            &input.certificate_authority_configuration,
-        );
-        if let Some(arn) = crate::state::replay_idempotent(
-            &mut state.create_idempotency,
-            input.idempotency_token.as_ref(),
-            &identity,
-            now,
-        ) {
-            return Ok(CreateCertificateAuthorityOutput {
-                certificate_authority_arn: Some(arn),
-            });
+        // Everything that reads or writes this service's store happens inside this block, so
+        // its guard is released at the block's end and the probe below is deposited with no
+        // lock held: no handler of this service holds the store while it calls another.
+        {
+            let Some(state) = crate::state::service_state(&*self.engine) else {
+                return Err(CreateCertificateAuthorityErrorModeled::RequestFailedException(
+                    RequestFailedException {
+                        message: Some("the private CA store is unavailable".to_string()),
+                    },
+                )
+                .into());
+            };
+            let mut state = state.lock();
+            let now = ::std::time::SystemTime::now();
+
+            // @idempotent: a repeat of the same token inside the five-minute window answers
+            // with the CA the first call minted instead of minting a second one. A token
+            // reused for a DIFFERENT request — another configuration, another account or
+            // another region — is not a repeat of that call, so it mints a CA of its own and
+            // the record of the first request stays replayable for the rest of its window
+            // ([`crate::state::replay_idempotent`]). The account and the region are part of
+            // the request's identity because the CA a replay hands back belongs to one
+            // account and lives in one region ([`crate::state::CreatedAuthorityRequest`]).
+            let identity = crate::state::CreatedAuthorityRequest::new(
+                &owner_account,
+                &region,
+                &input.certificate_authority_configuration,
+            );
+            if let Some(arn) = crate::state::replay_idempotent(
+                &mut state.create_idempotency,
+                input.idempotency_token.as_ref(),
+                &identity,
+                now,
+            ) {
+                return Ok(CreateCertificateAuthorityOutput {
+                    certificate_authority_arn: Some(arn),
+                });
+            }
+
+            // Every CA lives in memory for the life of the process, so the store is capped
+            // and a create past the cap answers the quota error the operation models. The
+            // clock-owed changes are materialised first, so a CA whose restoration window has
+            // already closed was permanently deleted and no longer counts against the quota.
+            state.settle(now);
+            if state.certificate_authorities.len() >= crate::state::MAX_CERTIFICATE_AUTHORITIES {
+                return Err(CreateCertificateAuthorityErrorModeled::LimitExceededException(
+                    LimitExceededException {
+                        message: Some(format!(
+                            "the quota of {} certificate authorities for this account and region \
+                             has been exceeded",
+                            crate::state::MAX_CERTIFICATE_AUTHORITIES
+                        )),
+                    },
+                )
+                .into());
+            }
+
+            let configuration = input.certificate_authority_configuration;
+            let record = crate::state::CertificateAuthorityRecord {
+                csr_pem: crate::state::derive_csr_pem(&arn, &configuration, key_pair.as_ref())
+                    .ok_or_else(|| {
+                        invalid_args(
+                            "CertificateAuthorityConfiguration.Subject cannot be encoded as an \
+                             X.500 distinguished name",
+                        )
+                    })?,
+                key_pair,
+                owner_account,
+                ca_type: input.certificate_authority_type,
+                // A new CA is returned in CREATING and settles into PENDING_CERTIFICATE on
+                // the clock, so a caller that reads it immediately still sees the transient
+                // status in which its CSR is not available yet.
+                status: crate::state::STATUS_CREATING.to_string(),
+                // A CA created from scratch holds no certificate of its own, so what the
+                // clock owes it is the status in which it waits to be given one.
+                settles_to: crate::state::STATUS_PENDING_CERTIFICATE.to_string(),
+                created_at: now,
+                last_state_change_at: now,
+                settles_at: now + crate::state::SETTLE_AFTER,
+                not_before: None,
+                not_after: None,
+                failure_reason: None,
+                configuration,
+                revocation_configuration: input.revocation_configuration,
+                usage_mode: input
+                    .usage_mode
+                    .unwrap_or_else(|| crate::state::DEFAULT_USAGE_MODE.to_string()),
+                key_storage_security_standard: input
+                    .key_storage_security_standard
+                    .unwrap_or_else(|| {
+                        crate::state::DEFAULT_KEY_STORAGE_SECURITY_STANDARD.to_string()
+                    }),
+                ca_certificate_pem: None,
+                ca_certificate_chain_pem: None,
+                restorable_until: None,
+                status_before_deletion: None,
+                tags: input.tags.unwrap_or_default(),
+                // A new CA carries no resource-based policy until one is attached to it.
+                resource_policy: None,
+                next_serial: 1,
+                // Nothing is published until the CA holds its certificate and its CRLs are
+                // enabled; the first CRL that goes out carries number 1.
+                crl_number: 0,
+                crl_published_at: None,
+                certificates: ::std::collections::HashMap::new(),
+                // A new CA has produced no audit report yet.
+                audit_reports: ::std::vec::Vec::new(),
+                permissions: ::std::vec::Vec::new(),
+                issue_idempotency: crate::state::IdempotencyRecords::new(),
+                // "Present only when the CA is service-affiliated"
+                // (`CertificateAuthority$ServiceAffiliation`), which the two members the
+                // validation above holds together is what decides.
+                service_affiliation: input.service_affiliation,
+                // A new CA has no Amazon Web Services resource associated with it yet.
+                associations: ::std::vec::Vec::new(),
+                // A CA created in its own right is nobody's replica, and holds no replicas
+                // until one is created in another Region.
+                replicated_from: None,
+                replica_regions: ::std::vec::Vec::new(),
+                replica_idempotency: crate::state::IdempotencyRecords::new(),
+                arn: arn.clone(),
+            };
+
+            crate::state::record_idempotent(
+                &mut state.create_idempotency,
+                input.idempotency_token,
+                identity,
+                &arn,
+                now,
+            );
+            state.certificate_authorities.insert(arn.clone(), record);
         }
 
-        // Every CA lives in memory for the life of the process, so the store is capped
-        // and a create past the cap answers the quota error the operation models. The
-        // clock-owed changes are materialised first, so a CA whose restoration window has
-        // already closed was permanently deleted and no longer counts against the quota.
-        state.settle(now);
-        if state.certificate_authorities.len() >= crate::state::MAX_CERTIFICATE_AUTHORITIES {
-            return Err(CreateCertificateAuthorityErrorModeled::LimitExceededException(
-                LimitExceededException {
-                    message: Some(format!(
-                        "the quota of {} certificate authorities for this account and region has \
-                         been exceeded",
-                        crate::state::MAX_CERTIFICATE_AUTHORITIES
-                    )),
-                },
-            )
-            .into());
+        // "Your S3 bucket policy must give write permission to Amazon Web Services Private
+        // CA" (`CrlConfiguration`): an ACCEPTED configuration is one whose bucket does, so
+        // the CA proves that write access by leaving its permission probe in the bucket —
+        // the one object such a bucket holds before any CRL has been published into it.
+        if let Some(probe) = probe {
+            crate::state::write_permission_probe(ctx, &region, &probe).await;
         }
-
-        let id = crate::state::mint_resource_id();
-        let arn = ::emulator_server::emulator_arn(
-            crate::state::ARN_SERVICE,
-            &region,
-            &format!("certificate-authority/{id}"),
-        );
-        let configuration = input.certificate_authority_configuration;
-        let record = crate::state::CertificateAuthorityRecord {
-            csr_pem: crate::state::derive_csr_pem(&arn, &configuration, key_pair.as_ref())
-                .ok_or_else(|| {
-                    invalid_args(
-                        "CertificateAuthorityConfiguration.Subject cannot be encoded as an \
-                         X.500 distinguished name",
-                    )
-                })?,
-            key_pair,
-            owner_account,
-            ca_type: input.certificate_authority_type,
-            // A new CA is returned in CREATING and settles into PENDING_CERTIFICATE on
-            // the clock, so a caller that reads it immediately still sees the transient
-            // status in which its CSR is not available yet.
-            status: crate::state::STATUS_CREATING.to_string(),
-            // A CA created from scratch holds no certificate of its own, so what the clock
-            // owes it is the status in which it waits to be given one.
-            settles_to: crate::state::STATUS_PENDING_CERTIFICATE.to_string(),
-            created_at: now,
-            last_state_change_at: now,
-            settles_at: now + crate::state::SETTLE_AFTER,
-            not_before: None,
-            not_after: None,
-            failure_reason: None,
-            configuration,
-            revocation_configuration: input.revocation_configuration,
-            usage_mode: input
-                .usage_mode
-                .unwrap_or_else(|| crate::state::DEFAULT_USAGE_MODE.to_string()),
-            key_storage_security_standard: input
-                .key_storage_security_standard
-                .unwrap_or_else(|| {
-                    crate::state::DEFAULT_KEY_STORAGE_SECURITY_STANDARD.to_string()
-                }),
-            ca_certificate_pem: None,
-            ca_certificate_chain_pem: None,
-            restorable_until: None,
-            status_before_deletion: None,
-            tags: input.tags.unwrap_or_default(),
-            // A new CA carries no resource-based policy until one is attached to it.
-            resource_policy: None,
-            next_serial: 1,
-            // Nothing is published until the CA holds its certificate and its CRLs are
-            // enabled; the first CRL that goes out carries number 1.
-            crl_number: 0,
-            crl_published_at: None,
-            certificates: ::std::collections::HashMap::new(),
-            // A new CA has produced no audit report yet.
-            audit_reports: ::std::vec::Vec::new(),
-            permissions: ::std::vec::Vec::new(),
-            issue_idempotency: crate::state::IdempotencyRecords::new(),
-            // "Present only when the CA is service-affiliated"
-            // (`CertificateAuthority$ServiceAffiliation`), which the two members the
-            // validation above holds together is what decides.
-            service_affiliation: input.service_affiliation,
-            // A new CA has no Amazon Web Services resource associated with it yet.
-            associations: ::std::vec::Vec::new(),
-            // A CA created in its own right is nobody's replica, and holds no replicas until
-            // one is created in another Region.
-            replicated_from: None,
-            replica_regions: ::std::vec::Vec::new(),
-            replica_idempotency: crate::state::IdempotencyRecords::new(),
-            arn: arn.clone(),
-        };
-
-        crate::state::record_idempotent(
-            &mut state.create_idempotency,
-            input.idempotency_token,
-            identity,
-            &arn,
-            now,
-        );
-        state.certificate_authorities.insert(arn.clone(), record);
 
         Ok(CreateCertificateAuthorityOutput {
             certificate_authority_arn: Some(arn),

@@ -412,17 +412,13 @@ async fn every_operation_that_takes_a_network_configuration_is_held_to_the_same_
         json!(security_group_ids(MAX_SECURITY_GROUPS)),
         "case {case:?}: a refused update changes no stored configuration, got {unchanged}"
     );
-    let sets = ok(
+    crate::task_sets::assert_holds_no_task_set(
         &router,
-        "DescribeTaskSets",
-        json!({ "cluster": CLUSTER, "service": "boundsexternal" }),
-        case,
+        CLUSTER,
+        "boundsexternal",
+        "a refused create stores no task set",
     )
     .await;
-    assert!(
-        list(&sets, "taskSets", case).is_empty(),
-        "case {case:?}: a refused create stores no task set, got {sets}"
-    );
     let listed = ok(&router, "ListTasks", json!({ "cluster": CLUSTER }), case).await;
     assert!(
         list(&listed, "taskArns", case).is_empty(),

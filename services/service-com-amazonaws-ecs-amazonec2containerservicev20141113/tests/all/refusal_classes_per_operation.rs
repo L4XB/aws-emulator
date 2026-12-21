@@ -125,11 +125,21 @@ async fn a_task_set_in_a_service_on_the_ecs_controller_states_the_published_sent
             "case {case:?}: the sentence must enumerate no controller and name no service, \
              got {message:?}"
         );
-        // And the refused create left the service without a task set.
-        let read = describe_task_sets(&router, cluster, &service_name, None, false, case).await;
-        assert!(
-            list(&read, "taskSets", case).is_empty(),
-            "case {case:?}: a refused create must leave no task set, got {read}"
+        // And the refused create left the service without a task set — a service on the ECS
+        // controller holds none at all, so the read that would report them is refused on the
+        // same rule this create was.
+        let (read_code, read_message) = refusal(
+            &router,
+            "DescribeTaskSets",
+            json!({ "cluster": cluster, "service": service_name.clone() }),
+            case,
+        )
+        .await;
+        assert_eq!(
+            (read_code.as_str(), read_message.as_str()),
+            (INVALID_PARAMETER, TASK_SET_MANAGEMENT_UNSUPPORTED),
+            "case {case:?}: expected the read to state the same sentence, got {read_code:?} \
+             with {read_message:?}"
         );
     }
 

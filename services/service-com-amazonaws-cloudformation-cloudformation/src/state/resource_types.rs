@@ -82,6 +82,9 @@ use super::provisioner::appflow_connector_profiles::APPFLOW_CONNECTOR_PROFILE;
 use super::provisioner::agent_registry_resources::{
     AGENT_REGISTRY_REGISTRY, AGENT_REGISTRY_REGISTRY_RECORD,
 };
+use super::provisioner::devops_agent_resources::{
+    DEVOPSAGENT_AGENT_SPACE, DEVOPSAGENT_ASSOCIATION, DEVOPSAGENT_PRIVATE_CONNECTION,
+};
 use super::provisioner::apigatewayv2_managed_overrides::APIGATEWAYV2_MANAGED_OVERRIDES;
 use super::provisioner::apigatewayv2_portal_products::APIGATEWAYV2_PORTAL_PRODUCT;
 use super::provisioner::appflow_flows::APPFLOW_FLOW;
@@ -312,6 +315,16 @@ pub const AWS_RESOURCE_TYPES: &[&str] = &[
     // `CreateRegistryRecord` makes; both are created there (`super::provisioner`).
     AGENT_REGISTRY_REGISTRY,
     AGENT_REGISTRY_REGISTRY_RECORD,
+    // Amazon Web Services DevOps Agent. An agent space is the control-plane resource that
+    // service's own `CreateAgentSpace` makes, an association the binding inside one its
+    // `AssociateService` makes, and a private connection the connection to a target resource
+    // its `CreatePrivateConnection` makes; all three are created there
+    // (`super::provisioner`). The namespace segment is that model's own `sdkId` (`DevOps
+    // Agent`) written as one word, which is neither its signing name (`aidevops`) nor that
+    // name initial-capped.
+    DEVOPSAGENT_AGENT_SPACE,
+    DEVOPSAGENT_ASSOCIATION,
+    DEVOPSAGENT_PRIVATE_CONNECTION,
     // Amazon MQ
     "AWS::AmazonMQ::Broker",
     "AWS::AmazonMQ::Configuration",

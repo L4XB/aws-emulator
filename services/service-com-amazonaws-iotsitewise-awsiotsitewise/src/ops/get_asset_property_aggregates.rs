@@ -103,6 +103,8 @@
 #[allow(unused_imports)]
 use super::types::*;
 
+use crate::service::identity_authorization::Authorizer;
+
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
 // expansion fails with `cannot find macro 'smithy' in this scope` and the
@@ -114,9 +116,13 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-iotsitewise-awsiotsitew
 // here — hence the `GetAssetPropertyAggregatesError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.iotsitewise#GetAssetPropertyAggregates")]
+#[smithy_macros::operation_error(
+    "com.amazonaws.iotsitewise#GetAssetPropertyAggregates",
+    extra_errors = ["AccessDeniedException"]
+)]
 #[derive(Debug)]
 pub enum GetAssetPropertyAggregatesErrorModeled {
+    AccessDeniedException(AccessDeniedException),
     InternalFailureException(InternalFailureException),
     InvalidRequestException(InvalidRequestException),
     ResourceNotFoundException(ResourceNotFoundException),
@@ -184,7 +190,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 ),
             )
         })?;
-        let _ = ctx;
+        let authorizer = Authorizer::of(&*self.engine, ctx, Self::NAME);
 
         // `resolution` is "the time interval over which to aggregate data"; the window
         // length it names comes from the shared `crate::state::RESOLUTIONS` table, the
@@ -323,13 +329,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // its model's own definitions and the ones that model's composite models
         // contribute, so a pair the listings and `DescribeAssetProperty` publish as
         // a property of the asset reaches its windows here too.
-        let stream = match crate::state::property_reference(
+        let reference = crate::state::property_reference(
             input.asset_id.as_deref(),
             input.property_id.as_deref(),
             input.property_alias.as_deref(),
         )
-        .map_err(|message| invalid_request(message.to_string()))?
-        {
+        .map_err(|message| invalid_request(message.to_string()))?;
+
+        // The read is decided against the caller's identity-based policy for this
+        // action on the resource the request ADDRESSES — the asset of the id pair, or
+        // the data stream the alias names — BEFORE any window is aggregated, exactly as
+        // `GetAssetPropertyValue` decides it
+        // (`crate::service::identity_authorization`). An alias no data stream answers to
+        // addresses no resource of this account, so there is nothing to decide about and
+        // the read answers its own not-found refusal below.
+        if let Err(message) = authorizer.decide_reference(&store, &reference) {
+            return Err(access_denied(message));
+        }
+
+        let stream = match reference {
             crate::state::PropertyReference::Pair {
                 asset: asset_label,
                 property: property_label,
@@ -492,6 +510,19 @@ fn window_key(value: &AggregatedValue) -> (i64, i32) {
 /// own replayed with other query filtering parameters.
 fn invalid_token(token: &str, scope: &str) -> GetAssetPropertyAggregatesError {
     invalid_request(crate::state::next_token_refusal_message(token, scope).to_string())
+}
+
+/// HTTP 403 `AccessDeniedException` carrying `message`.
+///
+/// The authorization refusal is this service's own service-common one: the model does
+/// not list it among this operation's errors, so it is widened into the channel with
+/// `extra_errors` above.
+fn access_denied(message: String) -> GetAssetPropertyAggregatesError {
+    GetAssetPropertyAggregatesError::Modeled(
+        GetAssetPropertyAggregatesErrorModeled::AccessDeniedException(AccessDeniedException {
+            message: Some(message),
+        }),
+    )
 }
 
 /// HTTP 400 `InvalidRequestException` carrying `message`.

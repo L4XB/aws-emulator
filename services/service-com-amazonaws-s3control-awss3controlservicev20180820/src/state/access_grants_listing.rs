@@ -26,21 +26,23 @@ pub const MAX_PAGE_SIZE: usize = 1_000;
 /// `MaxResults` carries `@default: 0`, and 0 is "the caller named no page size": the page is
 /// then the whole remaining result set, up to [`MAX_PAGE_SIZE`]. A value outside the modelled
 /// range cannot arrive here — the boundary validator refuses it before a handler runs — but
-/// if one ever does it is refused rather than silently widened or clamped.
+/// if one ever does it is refused rather than silently widened or clamped, in the one refusal
+/// this surface answers a value it will not take with
+/// ([`super::access_grants_input::input_invalid`]): these listings declare no error shape, so
+/// the framework's validation vocabulary is not an answer they give.
 pub fn page_size<E>(max_results: i32) -> Result<usize, crate::scaffolded::Scaffolded<E>> {
     match usize::try_from(max_results) {
         Ok(0) => Ok(MAX_PAGE_SIZE),
         Ok(requested) if requested <= MAX_PAGE_SIZE => Ok(requested),
-        Ok(_) | Err(_) => Err(crate::scaffolded::Scaffolded::validation(format!(
-            "MaxResults must be between 0 and {MAX_PAGE_SIZE}"
-        ))),
+        Ok(_) | Err(_) => Err(super::access_grants_input::input_invalid()),
     }
 }
 
 /// The key the scan resumes strictly after, or `None` for a request that carries no token.
 ///
 /// A token this service did not issue names no position in the scan, so it is refused rather
-/// than read as a cursor into a position the caller chose.
+/// than read as a cursor into a position the caller chose — in this surface's own refusal
+/// ([`super::access_grants_input::input_invalid`]), for the reason above.
 pub fn resume_after<E>(
     next_token: Option<&str>,
 ) -> Result<Option<String>, crate::scaffolded::Scaffolded<E>> {
@@ -48,9 +50,7 @@ pub fn resume_after<E>(
         None => Ok(None),
         Some(token) => match crate::state::decode_page_token(token) {
             Some(key) => Ok(Some(key)),
-            None => Err(crate::scaffolded::Scaffolded::validation(
-                "NextToken is not a continuation token this service issued",
-            )),
+            None => Err(super::access_grants_input::input_invalid()),
         },
     }
 }

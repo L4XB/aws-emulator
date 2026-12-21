@@ -181,6 +181,12 @@ pub mod tenant_databases;
 // `DescribeDBRecommendations`, and the event category / source-type catalog. Each is
 // glob-re-exported, so every one of them is still reached as `crate::state::<name>`.
 mod certificates;
+// The published RDS CA TRUSTSTORE: the certificate-authority bundles a client configures TLS
+// verification for a database connection from, published beside that same catalog.
+pub mod rds_truststore;
+// The published IP-RANGE document: which address ranges each Region's services answer on,
+// which a client builds a security-group rule or an egress allow-list from.
+pub mod ip_ranges_document;
 // The CUSTOM endpoints of a DB cluster: their record, their projection, and the two
 // endpoints every cluster publishes without a create.
 mod cluster_endpoints;
@@ -304,6 +310,7 @@ pub use export_tasks::{
     export_task_already_exists_message, export_task_not_cancelable_message,
     export_task_not_found_message, export_task_quota_message,
     invalid_export_only_message, invalid_export_only_table_name_message,
+    invalid_export_only_table_path_message,
     invalid_export_source_arn_message,
     invalid_export_source_state_message, invalid_s3_bucket_message, kms_key_not_accessible_message,
     partial_export_warning, target_kms_key_not_accessible_message, ExportTaskRecord,
@@ -323,7 +330,8 @@ pub use integrations::{
     INTEGRATION_STATUS_MODIFYING, INVALID_TARGET_TYPE_MESSAGE,
 };
 pub use tags::{
-    added_key_count, check_tag_capacity, check_tags_to_write, merge_tags, TagTarget,
+    added_key_count, check_restored_tags, check_tag_capacity, check_tags_to_write, merge_tags,
+    TagTarget,
     TagTargetMiss, TaggedKind, RESERVED_TAG_PREFIXES, TAGGABLE_ARN_RESOURCE_TYPES,
 };
 pub use tenant_databases::{
@@ -371,6 +379,11 @@ pub mod default_subnet_group;
 // The VPC security groups a request NAMES, resolved against the service that owns them:
 // whether a group exists is Amazon EC2's fact, asked here and nowhere else.
 mod ec2_security_groups;
+// Whether the VPC a publicly accessible database would be placed in has an internet gateway
+// attached, asked of the service that owns gateways: what decides whether such a database can
+// be reached at all.
+mod ec2_internet_gateways;
+pub use ec2_internet_gateways::{no_internet_gateway_message, vpc_has_no_internet_gateway};
 // The Amazon Machine Image a request NAMES, resolved against the service that owns images:
 // whether the account owns that AMI is Amazon EC2's fact, asked here and nowhere else.
 pub mod ec2_images;
@@ -548,7 +561,7 @@ pub use data_plane::{
     captured_data_bytes, capture_cluster_data, capture_cluster_storage, capture_endpoint_storage,
     capture_instance_storage,
     cluster_endpoint::{announce_cluster_endpoint_names, cluster_engine_wire},
-    engine_wire, open_engine_endpoint,
+    engine_wire, export_source_engine_wire, open_engine_endpoint,
     proxy_endpoint::{
         open_proxy_endpoint, proxy_engine_port, proxy_engine_wire, wire_engine_port,
         DbProxyEndpoint, ProxyEndpointPlan, PROXY_REQUIRES_TLS_MESSAGE,

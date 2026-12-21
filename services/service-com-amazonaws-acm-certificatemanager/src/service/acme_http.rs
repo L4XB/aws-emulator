@@ -243,19 +243,16 @@ const BINDING_KEY_MISMATCH: &str =
 /// credential that was rejected, so it stays `malformed` at 400.
 const BINDING_UNAUTHORIZED_STATUS: u16 = 403;
 
-/// The detail of a refusal of an external account binding this endpoint issued no
-/// credentials for.
-const BINDING_UNKNOWN: &str =
-    "The externalAccountBinding kid is not a key id this ACME endpoint issued";
-
-/// The detail of a refusal of an external account binding whose authority has been
-/// withdrawn.
-const BINDING_WITHDRAWN: &str =
-    "The external account binding these credentials belong to is no longer in force";
-
-/// The detail of a refusal of an external account binding whose MAC does not check out.
-const BINDING_MAC_UNVERIFIED: &str =
-    "The externalAccountBinding MAC does not verify under the key id it names";
+/// The detail every refusal of an external account binding that does not AUTHENTICATE
+/// carries: the description RFC 8555 §6.7 registers for `unauthorized`.
+///
+/// ONE sentence for every such refusal — a key id this endpoint never issued, a binding
+/// whose authority has been withdrawn (revoked, or past its expiry) and a MAC that does
+/// not check out — because what the client is told is that the credential it presented
+/// carries no authority to register, and not WHICH of those it was: the distinction is the
+/// server's own reading of its records, and stating it would disclose whether a key id
+/// exists at all.
+const BINDING_UNAUTHORIZED: &str = "The client lacks sufficient authorization";
 
 /// The detail of a refusal of a registration with no contact, on an endpoint whose
 /// `Contact` is `REQUIRED`.
@@ -879,11 +876,13 @@ fn external_account_binding(
                 binding.expires_at,
             )
         });
+    // A key id this endpoint issued no credentials for carries no authority, exactly as a
+    // withdrawn one does, and is told so in the same words ([`BINDING_UNAUTHORIZED`]).
     let Some((arn, mac_key, revoked, expires_at)) = named else {
         return Err(Box::new(problem(
             BINDING_UNAUTHORIZED_STATUS,
             UNAUTHORIZED,
-            BINDING_UNKNOWN,
+            BINDING_UNAUTHORIZED,
         )));
     };
     // A revocation withdraws the authority the credentials carried, and an expiry does
@@ -893,14 +892,14 @@ fn external_account_binding(
         return Err(Box::new(problem(
             BINDING_UNAUTHORIZED_STATUS,
             UNAUTHORIZED,
-            BINDING_WITHDRAWN,
+            BINDING_UNAUTHORIZED,
         )));
     }
     if !binding_mac_checks_out(&mac_key, &binding_jws) {
         return Err(Box::new(problem(
             BINDING_UNAUTHORIZED_STATUS,
             UNAUTHORIZED,
-            BINDING_MAC_UNVERIFIED,
+            BINDING_UNAUTHORIZED,
         )));
     }
     // "The time at which the external account binding was last used"

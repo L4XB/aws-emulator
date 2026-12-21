@@ -56,14 +56,15 @@ const VALIDATION_ZONE_LABEL_LENGTH: usize = 10;
 /// the shape a client that publishes the record and then checks the delegation structure
 /// reads it as.
 ///
-/// Both labels are derived from the id of whatever the validation belongs to (a
-/// certificate, an ACME domain validation) through [`validation_label`], and from the
-/// name that validation PROVES control of ([`validation_challenge_identity`]) rather than
-/// from the spelling of the name it is reported under — so repeated reads report the same
-/// target, a wildcard name and the name it wildcards are handed the same one, two
-/// validations of the same domain differ, and no part of it comes from anything the
-/// caller sent. Rendered here so the certificate path and the ACME prevalidation path
-/// publish one shape.
+/// Both labels are derived from the OWNER of the challenge — the name a certificate's DNS
+/// validation proves control of, the id of an ACME domain validation — through
+/// [`validation_label`], and from the name that validation PROVES control of
+/// ([`validation_challenge_identity`]) rather than from the spelling of the name it is
+/// reported under — so repeated reads report the same target, a wildcard name and the name
+/// it wildcards are handed the same one, two certificates validating one name are handed
+/// the same one while two ACME validations of a domain differ, and no part of it comes from
+/// anything the caller sent. Rendered here so the certificate path and the ACME
+/// prevalidation path publish one shape.
 #[must_use]
 pub fn acm_validations_cname_target(owner_id: &str, domain_name: &str) -> String {
     let proven = validation_challenge_identity(domain_name);

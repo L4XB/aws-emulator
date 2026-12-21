@@ -171,7 +171,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        let _ = ctx;
+        // Authorization comes before every lookup, as AWS decides it: `TagResource` DOES
+        // take a resource, so the decision is taken on the ARN the request addressed,
+        // computed rather than looked up — a caller holding no grant cannot learn from the
+        // refusal whether that resource exists, and the refused call writes no tag.
+        if let Some(message) = crate::state::identity_authorization::refusal(
+            &*self.engine,
+            ctx,
+            Self::NAME,
+            &input.resource_arn,
+        ) {
+            return Err(crate::scaffolded::Scaffolded::access_denied(message));
+        }
         let state = crate::state::require_state(&*self.engine)?;
 
         let incoming = crate::state::tag_set(&input.tags);

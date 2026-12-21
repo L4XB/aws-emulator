@@ -47,7 +47,8 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use crate::cloudformation_firehose_stream_stabilisation::wait_for_stack_status;
 use crate::query_wire::{
-    elements, form_encode, physical_ids_of, without_its_authorization_id,
+    authorization_details_pointer, elements, form_encode, physical_ids_of,
+    without_its_authorization_id,
 };
 
 /// The Region every request here is signed for.
@@ -597,14 +598,18 @@ fn expected(row: &Row) -> Value {
         (Expect::RefusedTheAssume, Built::Session(role, _session)) => json!({
             "assumed": false,
             "code": ACCESS_DENIED,
-            // How the token service words an authorization refusal: the principal the call was
-            // signed as, the action it asked to perform and the resource it named, and nothing
-            // after it — that service states WHAT it refused and never why, and publishes no
-            // authorization id for the decision.
+            // How the token service words an assume it will not perform: the sentence naming the
+            // principal the call was signed as, the action it asked to perform and the resource
+            // it named — closed by the pointer at the detail of the decision that refused it,
+            // because a statement of the EXECUTION ROLE's own document spells that very assume
+            // on that very role, so the caller was granted the call and the target's trust
+            // policy is what withheld it. The id in that pointer is minted per refused request,
+            // so the row states the placeholder it is read back through.
             "message": format!(
-                "User: {} is not authorized to perform: {ASSUME_ROLE_ACTION} on resource: {}",
+                "User: {} is not authorized to perform: {ASSUME_ROLE_ACTION} on resource: {}{}",
                 session_arn(EXEC_ROLE, FUNCTION),
                 role_arn(role),
+                authorization_details_pointer("<authorization-id>"),
             ),
             "status": ACCESS_DENIED_STATUS,
         }),

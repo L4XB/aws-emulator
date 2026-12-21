@@ -351,11 +351,10 @@ async fn every_published_graphics_row_is_reported_for_its_own_instance_type() {
             "case {case:?}: expected enaSrdSupported {expected:?}, got {reported:?}"
         );
 
-        // The host features the whole family publishes: it is offered on no Dedicated Host,
-        // no size of it is migrated to another host on a user-initiated reboot, and none
-        // carries a local Precision Time Protocol hardware clock.
+        // The host features the whole family publishes: no size of it is migrated to another
+        // host on a user-initiated reboot, and none carries a local Precision Time Protocol
+        // hardware clock.
         for (path, expected) in [
-            (vec!["dedicatedHostsSupported"], "false"),
             (vec!["rebootMigrationSupport"], "unsupported"),
             (vec!["phcSupport"], "unsupported"),
             (vec!["networkInfo", "secondaryNetworkSupported"], "false"),
@@ -367,6 +366,19 @@ async fn every_published_graphics_row_is_reported_for_its_own_instance_type() {
                 "case {case:?}: expected {path:?} {expected:?}, got {reported:?}"
             );
         }
+
+        // And the one host feature published per TYPE rather than per family: a Dedicated Host
+        // of this family is allocated at the two widest sizes — the one that holds half the
+        // accelerated host and the one that holds the whole of it — and at no narrower size.
+        let expected = match row.instance_type {
+            "g6.24xlarge" | "g6.48xlarge" => "true",
+            _ => "false",
+        };
+        let reported = required(case, &body, &["dedicatedHostsSupported"]);
+        assert_eq!(
+            reported, expected,
+            "case {case:?}: expected dedicatedHostsSupported {expected:?}, got {reported:?}"
+        );
     }
 }
 

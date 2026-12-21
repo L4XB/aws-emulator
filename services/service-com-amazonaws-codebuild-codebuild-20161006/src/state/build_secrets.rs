@@ -176,9 +176,18 @@ pub const RESOLVED_VALUE_MASK: &str = "***";
 /// The LONGEST values are masked first, so a value that contains another is withheld whole
 /// rather than in pieces, and a variable the environment resolved to the EMPTY string selects no
 /// text to withhold at all.
+///
+/// `resolved` is every map of values ONE build's environment resolved — the variables its own
+/// environment declared and the references its buildspec declared beside them — because a value
+/// is withheld for what it IS rather than for which declaration named it, and one name can be
+/// declared in both.
 #[must_use]
-pub fn masked_records(resolved: &BTreeMap<String, String>, records: &[String]) -> Vec<String> {
-    let mut values: Vec<&String> = resolved.values().filter(|value| !value.is_empty()).collect();
+pub fn masked_records(resolved: &[&BTreeMap<String, String>], records: &[String]) -> Vec<String> {
+    let mut values: Vec<&String> = resolved
+        .iter()
+        .flat_map(|resolved| resolved.values())
+        .filter(|value| !value.is_empty())
+        .collect();
     if values.is_empty() {
         return records.to_vec();
     }
@@ -252,6 +261,47 @@ pub async fn resolve_environment<Eng: Send + Sync + 'static>(
             Some((store, variable.name.clone(), variable.value.clone()))
         })
         .collect();
+    resolve_referenced(callback, engine, region, build, referenced).await
+}
+
+/// Resolve every reference `build`'s BUILDSPEC declares in its own `env` block, as the project's
+/// service role, before any command of the build runs.
+///
+/// The same retrieval, under the same role and against the same stores, as the one made for the
+/// variables the build's ENVIRONMENT declares ([`resolve_environment`]): the buildspec's
+/// `parameter-store` and `secrets-manager` entries name a value another service holds exactly as
+/// a typed `EnvironmentVariable` does, and the build's commands read it under the name the
+/// buildspec gave it. The two are resolved separately because the build's own environment BEATS
+/// its buildspec on a name both declare (`super::buildspec::session_variables`), so one map
+/// cannot hold both.
+///
+/// Called with no guard of this service's store held (see the module docs).
+pub async fn resolve_buildspec_references<Eng: Send + Sync + 'static>(
+    callback: &EmbeddedEmulator,
+    engine: &Eng,
+    region: &str,
+    build: &Build,
+    declared: &[super::buildspec::DeclaredReference],
+) -> ResolvedEnvironment {
+    let referenced: Vec<(ReferencedStore, String, String)> = declared
+        .iter()
+        .filter_map(|declared| {
+            let store = ReferencedStore::of(&declared.variable_type)?;
+            Some((store, declared.name.clone(), declared.reference.clone()))
+        })
+        .collect();
+    resolve_referenced(callback, engine, region, build, referenced).await
+}
+
+/// Retrieve each value in `referenced` from the store its own type names — the one pass both
+/// entry points above are made of.
+async fn resolve_referenced<Eng: Send + Sync + 'static>(
+    callback: &EmbeddedEmulator,
+    engine: &Eng,
+    region: &str,
+    build: &Build,
+    referenced: Vec<(ReferencedStore, String, String)>,
+) -> ResolvedEnvironment {
     let mut resolved = BTreeMap::new();
     if referenced.is_empty() {
         return ResolvedEnvironment::Resolved(resolved);
@@ -594,9 +644,79 @@ mod tests {
         ];
         for (case, resolved, written, expected) in rows {
             let written: Vec<String> = written.iter().map(|line| (*line).to_string()).collect();
-            let delivered = masked_records(&resolved, &written);
+            let delivered = masked_records(&[&resolved], &written);
             assert_eq!(
                 delivered, expected,
+                "case {case:?}: expected {expected:?}, got {delivered:?}"
+            );
+        }
+    }
+
+    /// RULE: a value the environment resolved is withheld for what it IS, so every value ONE
+    /// build resolved is withheld whichever declaration named it — the variables its own
+    /// environment declared and the references its BUILDSPEC declared beside them — including a
+    /// name both declare, where the two values are different.
+    ///
+    /// The rows differ along which declaration carried the value that reaches the line, and
+    /// whether the same NAME was declared in both.
+    #[test]
+    fn a_value_either_declaration_resolved_is_withheld() {
+        let resolved = |pairs: &[(&str, &str)]| -> BTreeMap<String, String> {
+            pairs
+                .iter()
+                .map(|(name, value)| ((*name).to_string(), (*value).to_string()))
+                .collect()
+        };
+        // (case, what the build's environment resolved, what its buildspec's references
+        // resolved, the line a command wrote, the line delivered)
+        /// One row: the case, what the build's environment resolved, what its buildspec's
+        /// references resolved, the line a command wrote, and the line delivered.
+        type Row = (
+            &'static str,
+            &'static [(&'static str, &'static str)],
+            &'static [(&'static str, &'static str)],
+            &'static str,
+            String,
+        );
+        let rows: [Row; 4] = [
+            (
+                "only the environment declared it",
+                &[("TOKEN", "from-the-environment")],
+                &[],
+                "TOKEN=from-the-environment",
+                format!("TOKEN={RESOLVED_VALUE_MASK}"),
+            ),
+            (
+                "only the buildspec declared it",
+                &[],
+                &[("SPEC_ONLY", "from-the-buildspec")],
+                "SPEC_ONLY=from-the-buildspec",
+                format!("SPEC_ONLY={RESOLVED_VALUE_MASK}"),
+            ),
+            (
+                "each declared one of them",
+                &[("TOKEN", "from-the-environment")],
+                &[("SPEC_ONLY", "from-the-buildspec")],
+                "from-the-environment and from-the-buildspec",
+                format!("{RESOLVED_VALUE_MASK} and {RESOLVED_VALUE_MASK}"),
+            ),
+            (
+                // The build reads the environment's value under that name, and the one the
+                // buildspec resolved is a value of this build all the same.
+                "both declared the same name",
+                &[("PICKED", "from-the-environment")],
+                &[("PICKED", "from-the-buildspec")],
+                "from-the-environment beats from-the-buildspec",
+                format!("{RESOLVED_VALUE_MASK} beats {RESOLVED_VALUE_MASK}"),
+            ),
+        ];
+        for (case, environment, spec, written, expected) in rows {
+            let environment = resolved(environment);
+            let spec = resolved(spec);
+            let delivered = masked_records(&[&environment, &spec], &[written.to_string()]);
+            assert_eq!(
+                delivered,
+                vec![expected.clone()],
                 "case {case:?}: expected {expected:?}, got {delivered:?}"
             );
         }

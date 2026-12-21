@@ -339,12 +339,17 @@ fn expected(row: &Row) -> Value {
         (Expect::RefusedTheAssume, Built::Session(role, _session)) => json!({
             "assumed": false,
             "code": ACCESS_DENIED,
-            // How the token service words an authorization refusal: the principal the call was
-            // signed as, the action it asked to perform and the resource it named, and nothing
-            // after it — that service states WHAT it refused and never why, and publishes no
-            // authorization id for the decision.
+            // How the token service words an assume it will not perform: the sentence naming the
+            // principal the call was signed as, the action it asked to perform and the resource
+            // it named — closed by the pointer at the detail of the decision that refused it,
+            // because a statement of the EXECUTION ROLE's own document spells that very assume
+            // on that very role (`exec_document`), so the caller was granted the call and the
+            // target's trust policy is what withheld it. The id that pointer hands out is minted
+            // per refused request, so the row states the placeholder it is read back through.
             "message": format!(
-                "User: {} is not authorized to perform: {ASSUME_ROLE_ACTION} on resource: {}",
+                "User: {} is not authorized to perform: {ASSUME_ROLE_ACTION} on resource: {}\
+                 {AUTHORIZATION_DETAILS_CONSOLE}{AUTHORIZATION_ID_PLACEHOLDER}\
+                 {AUTHORIZATION_DETAILS_API}{AUTHORIZATION_ID_PLACEHOLDER}",
                 session_arn(EXEC_ROLE, FUNCTION),
                 role_arn(role),
             ),
@@ -368,6 +373,16 @@ fn expected(row: &Row) -> Value {
 /// minted per refused request, so it is no value a row can state, while the clause carrying it
 /// is.
 const AUTHORIZATION_ID_PLACEHOLDER: &str = "<authorization-id>";
+
+/// What that clause names before the authorization id, and after it — written out here rather
+/// than taken from the service under test, so the row asserts AWS's own text. The console is the
+/// one of the Region the refused call was signed for, which is this suite's own.
+const AUTHORIZATION_DETAILS_CONSOLE: &str = ". Go to https://us-east-1.console.aws.amazon.com\
+                                             /iam/home?region=us-east-1\
+                                             #/authorization-details/";
+const AUTHORIZATION_DETAILS_API: &str = " for complete details, or call the \
+                                         GetRequestAuthorizationDetails API with the following \
+                                         authorization id: ";
 
 /// `payload` with that id replaced by the placeholder.
 ///

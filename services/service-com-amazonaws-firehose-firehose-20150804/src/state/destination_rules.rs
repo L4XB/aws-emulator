@@ -21,6 +21,11 @@
 //!   ([`DYNAMIC_PARTITIONING_SIZE_FLOOR`]) above the one the member's own range states, and
 //!   the interval it is held for cannot be the zero that means "write it through"
 //!   ([`DYNAMIC_PARTITIONING_INTERVAL_FLOOR`]);
+//! * and the object it writes per partition key is NAMED by that key, so the destination's
+//!   own `Prefix` has to derive one from the record ([`unpartitioned_prefix`]);
+//! * a destination that turns its Amazon S3 record backup on has somewhere to write it: the
+//!   backup location is a member beside the destination's own target, so a mode that asks for
+//!   the backup needs that member ([`s3_backup_without_a_destination`]);
 //! * converting the records to Parquet or ORC assembles the delivered object out of the whole
 //!   buffer as well, and that object's own encoding is the serializer's — so Firehose does not
 //!   also compress it, and a destination that asks for both names an object Firehose has no
@@ -75,13 +80,71 @@ pub fn unbuildable_destination(config: &DestinationConfigKind) -> Option<String>
     if let Some(message) = unbufferable_s3_backup(config) {
         return Some(message);
     }
+    // And a backup a destination turns ON has to have a location to write to, which is asked
+    // of every kind that configures one of its own.
+    if let Some(message) = s3_backup_without_a_destination(config) {
+        return Some(message);
+    }
     // Dynamic partitioning and format conversion are members of the EXTENDED Amazon S3
     // destination alone — no other destination shape of the model declares either — so no
     // other destination can break one of these rules.
     let DestinationConfigKind::ExtendedS3(config) = config else {
         return None;
     };
-    unbuffered_dynamic_partitioning(config).or_else(|| compressed_conversion(config))
+    unbuffered_dynamic_partitioning(config)
+        .or_else(|| unpartitioned_prefix(config))
+        .or_else(|| compressed_conversion(config))
+}
+
+/// The `S3BackupMode` value that turns the Amazon S3 record backup of a destination whose
+/// backup location is one it configures ITSELF on, spelled as both of those kinds' enums
+/// declare it (`S3BackupMode` / `RedshiftS3BackupMode`, `["Disabled", "Enabled"]`). Under the
+/// other value the destination backs nothing up and needs no location.
+const S3_BACKUP_ENABLED: &str = "Enabled";
+
+/// The refusal a destination that turns its Amazon S3 record backup on while configuring no
+/// location for it earns; `None` for a destination that asks for no backup, for one that
+/// names the location it writes to, and for a kind whose backup location is the one its own
+/// shape already requires.
+///
+/// The kinds this is asked of are the two whose backup location is a SEPARATE, optional
+/// member beside the destination's own target — an extended Amazon S3 destination's
+/// `S3BackupConfiguration` and an Amazon Redshift destination's — because only they can carry
+/// a mode that asks for a backup with no location to write it to. Every other kind stages its
+/// records through a `S3Configuration` the model requires, so the mode it carries selects
+/// WHICH records that location takes rather than whether one exists.
+fn s3_backup_without_a_destination(config: &DestinationConfigKind) -> Option<String> {
+    let (mode, backup) = match config {
+        DestinationConfigKind::ExtendedS3(config) => (
+            config.s3_backup_mode.as_deref(),
+            config.s3_backup_configuration.as_ref(),
+        ),
+        DestinationConfigKind::Redshift(config) => (
+            config.s3_backup_mode.as_deref(),
+            config.s3_backup_configuration.as_ref(),
+        ),
+        _ => return None,
+    };
+    (mode == Some(S3_BACKUP_ENABLED) && backup.is_none())
+        .then(|| crate::service::S3_BACKUP_DESTINATION_REQUIRED_MESSAGE.to_string())
+}
+
+/// The refusal a destination that partitions its objects dynamically while naming an
+/// object-key prefix that derives no partition from the record earns; `None` when it does not
+/// partition dynamically, or when its prefix places each object under a key of the record.
+///
+/// Dynamic partitioning splits the buffer by a key derived PER RECORD, and the only thing
+/// that puts that key in the object's name is a partition-key namespace of the destination's
+/// own `Prefix` ([`crate::state::prefix_expression`]) — so a prefix carrying none, the prefix
+/// the configuration left out included, names one object key for every partition the records
+/// were split into.
+fn unpartitioned_prefix(config: &ExtendedS3DestinationConfiguration) -> Option<String> {
+    if !partitions_dynamically(config) {
+        return None;
+    }
+    let prefix = config.prefix.as_deref().unwrap_or_default();
+    (!crate::state::prefix_expression::names_partition_key(prefix))
+        .then(|| crate::service::DYNAMIC_PARTITIONING_PREFIX_MESSAGE.to_string())
 }
 
 /// The smallest `BufferingHints$IntervalInSeconds` the Amazon S3 location a destination backs
@@ -256,6 +319,11 @@ mod tests {
         bool,
     );
 
+    /// An object-key prefix that derives a partition of the record, which a destination that
+    /// partitions dynamically needs ([`unpartitioned_prefix`]): every row of the tables below
+    /// that enables partitioning carries it, so each asserts the rule it is about.
+    const PARTITION_KEYED_PREFIX: &str = "p/!{partitionKeyFromQuery:dept}/";
+
     /// One extended Amazon S3 destination, with the two members these rules read.
     fn extended_s3(
         hints: Option<BufferingHints>,
@@ -266,6 +334,7 @@ mod tests {
         DestinationConfigKind::ExtendedS3(Box::new(ExtendedS3DestinationConfiguration {
             role_arn: "arn:aws:iam::000000000000:role/r".to_string(),
             bucket_arn: "arn:aws:s3:::b".to_string(),
+            prefix: (partitioning == Some(true)).then(|| PARTITION_KEYED_PREFIX.to_string()),
             buffering_hints: hints,
             compression_format: compression.map(str::to_string),
             data_format_conversion_configuration: conversion.map(|enabled| {
@@ -616,6 +685,211 @@ mod tests {
                     crate::ops::types::IcebergDestinationConfiguration {
                         s3_configuration: s3_location(sub_floor.clone()),
                         ..crate::ops::types::IcebergDestinationConfiguration::default()
+                    },
+                )),
+            ),
+        ];
+        for (case, config) in rows {
+            let actual = unbuildable_destination(&config);
+            assert!(
+                actual.is_none(),
+                "case {case:?}: expected no refusal, got {actual:?}"
+            );
+        }
+    }
+
+    /// One extended Amazon S3 destination carrying `prefix` as its object-key prefix, with
+    /// dynamic partitioning carried as `partitioning` says and buffered inside the floors
+    /// partitioning raises, so each row is decided by the prefix alone.
+    fn partitioned_by(prefix: Option<&str>, partitioning: Option<bool>) -> DestinationConfigKind {
+        let DestinationConfigKind::ExtendedS3(mut config) =
+            extended_s3(hints(Some(64), Some(60)), partitioning, None, None)
+        else {
+            unreachable!("the helper builds an extended Amazon S3 destination")
+        };
+        config.prefix = prefix.map(str::to_string);
+        DestinationConfigKind::ExtendedS3(config)
+    }
+
+    /// RULE: a destination that partitions dynamically names each object by a partition the
+    /// record derives, so its `Prefix` carries at least one partition-key namespace
+    /// expression; a prefix carrying none — any prefix at all, under no partitioning.
+    #[test]
+    fn dynamic_partitioning_needs_a_prefix_that_derives_a_partition() {
+        // (case, the prefix the request supplied, whether partitioning is enabled, refused).
+        // The rows differ along the FORM of the prefix: none at all, a static one, each
+        // namespace of the expression language that derives no partition, each of the two
+        // that do, and both of those at once.
+        let rows: &[(&str, Option<&str>, Option<bool>, bool)] = &[
+            ("no prefix member at all", None, Some(true), true),
+            ("a static prefix", Some("raw/"), Some(true), true),
+            ("the empty prefix", Some(""), Some(true), true),
+            (
+                "a prefix partitioned by arrival time alone",
+                Some("y=!{timestamp:yyyy}/"),
+                Some(true),
+                true,
+            ),
+            (
+                "a prefix carrying the per-object value Firehose supplies",
+                Some("raw/!{firehose:random-string}/"),
+                Some(true),
+                true,
+            ),
+            (
+                "a key a metadata-extraction query derived",
+                Some("dept=!{partitionKeyFromQuery:dept}/"),
+                Some(true),
+                false,
+            ),
+            (
+                "a key a data transformation returned",
+                Some("dept=!{partitionKeyFromLambda:dept}/"),
+                Some(true),
+                false,
+            ),
+            (
+                "both kinds of key, beside a timestamp",
+                Some("!{timestamp:yyyy}/!{partitionKeyFromQuery:d}/!{partitionKeyFromLambda:t}/"),
+                Some(true),
+                false,
+            ),
+            (
+                "a static prefix with partitioning carried but disabled",
+                Some("raw/"),
+                Some(false),
+                false,
+            ),
+            (
+                "a static prefix with no partitioning member at all",
+                Some("raw/"),
+                None,
+                false,
+            ),
+            ("no prefix and no partitioning member", None, None, false),
+        ];
+        for (case, prefix, partitioning, refused) in rows {
+            let config = partitioned_by(*prefix, *partitioning);
+            let actual = unbuildable_destination(&config);
+            assert_eq!(
+                actual.is_some(),
+                *refused,
+                "case {case:?}: expected refused={refused:?}, got {actual:?}"
+            );
+            if *refused {
+                let stated = actual.unwrap_or_default();
+                assert_eq!(
+                    stated,
+                    crate::service::DYNAMIC_PARTITIONING_PREFIX_MESSAGE,
+                    "case {case:?}: expected the sentence this rule states, got {stated:?}"
+                );
+            }
+        }
+    }
+
+    /// Every destination kind carrying an Amazon S3 backup mode, each holding `mode` and the
+    /// backup location `backup` configures: the two kinds whose backup location is a member of
+    /// its own, and one whose backup is the location its shape already requires.
+    fn destinations_backing_up_under(
+        mode: Option<&str>,
+        backup: bool,
+    ) -> Vec<(&'static str, DestinationConfigKind)> {
+        let location = || backup.then(|| s3_location(None));
+        vec![
+            (
+                "an extended Amazon S3 destination",
+                DestinationConfigKind::ExtendedS3(Box::new(ExtendedS3DestinationConfiguration {
+                    role_arn: "arn:aws:iam::000000000000:role/r".to_string(),
+                    bucket_arn: "arn:aws:s3:::b".to_string(),
+                    s3_backup_mode: mode.map(str::to_string),
+                    s3_backup_configuration: location(),
+                    ..ExtendedS3DestinationConfiguration::default()
+                })),
+            ),
+            (
+                "an Amazon Redshift destination",
+                DestinationConfigKind::Redshift(Box::new(
+                    crate::ops::types::RedshiftDestinationConfiguration {
+                        s3_configuration: s3_location(None),
+                        s3_backup_mode: mode.map(str::to_string),
+                        s3_backup_configuration: location(),
+                        ..crate::ops::types::RedshiftDestinationConfiguration::default()
+                    },
+                )),
+            ),
+        ]
+    }
+
+    /// RULE: a destination whose Amazon S3 record backup is turned on configures the location
+    /// that backup is written to, and a destination that asks for no backup needs none.
+    #[test]
+    fn an_s3_backup_that_is_turned_on_needs_a_location_to_write_to() {
+        // (case, the mode the request named, whether it configured a backup location,
+        // refused). The modes are the values `S3BackupMode` / `RedshiftS3BackupMode` declare
+        // (`smithy_query(query="shape",shape="S3BackupMode,RedshiftS3BackupMode")`), plus the
+        // member left out altogether.
+        let rows: &[(&str, Option<&str>, bool, bool)] = &[
+            ("the backup turned on with no location", Some("Enabled"), false, true),
+            ("the backup turned on beside its location", Some("Enabled"), true, false),
+            ("the backup disabled, with no location", Some("Disabled"), false, false),
+            ("the backup disabled beside a location", Some("Disabled"), true, false),
+            ("no backup mode at all", None, false, false),
+            ("no backup mode beside a location", None, true, false),
+        ];
+        for (value_case, mode, backup, refused) in rows {
+            for (kind, config) in destinations_backing_up_under(*mode, *backup) {
+                let case = format!("{kind} with {value_case}");
+                let actual = unbuildable_destination(&config);
+                assert_eq!(
+                    actual.is_some(),
+                    *refused,
+                    "case {case:?}: expected refused={refused:?}, got {actual:?}"
+                );
+                if *refused {
+                    let stated = actual.unwrap_or_default();
+                    assert_eq!(
+                        stated,
+                        crate::service::S3_BACKUP_DESTINATION_REQUIRED_MESSAGE,
+                        "case {case:?}: expected the sentence this rule states, got {stated:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// RULE: the location a destination whose own target is not Amazon S3 stages its records
+    /// through is the one its shape REQUIRES, so a backup mode it carries selects which
+    /// records that location takes rather than whether one exists.
+    #[test]
+    fn a_destination_staging_through_a_required_location_needs_no_backup_member() {
+        let rows: Vec<(&str, DestinationConfigKind)> = vec![
+            (
+                "a Splunk destination backing every event up",
+                DestinationConfigKind::Splunk(Box::new(
+                    crate::ops::types::SplunkDestinationConfiguration {
+                        s3_configuration: s3_location(None),
+                        s3_backup_mode: Some("AllEvents".to_string()),
+                        ..crate::ops::types::SplunkDestinationConfiguration::default()
+                    },
+                )),
+            ),
+            (
+                "an HTTP endpoint destination backing every record up",
+                DestinationConfigKind::HttpEndpoint(Box::new(
+                    crate::ops::types::HttpEndpointDestinationConfiguration {
+                        s3_configuration: s3_location(None),
+                        s3_backup_mode: Some("AllData".to_string()),
+                        ..crate::ops::types::HttpEndpointDestinationConfiguration::default()
+                    },
+                )),
+            ),
+            (
+                "an Amazon OpenSearch Service destination backing every document up",
+                DestinationConfigKind::AmazonOpenSearchService(Box::new(
+                    crate::ops::types::AmazonopensearchserviceDestinationConfiguration {
+                        s3_configuration: s3_location(None),
+                        s3_backup_mode: Some("AllDocuments".to_string()),
+                        ..crate::ops::types::AmazonopensearchserviceDestinationConfiguration::default()
                     },
                 )),
             ),

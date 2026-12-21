@@ -161,6 +161,7 @@ pub fn audit_report_body(ca: &CertificateAuthorityRecord, format: &str) -> Vec<u
 /// The columns of one audit-report entry, in the order a report states them.
 const AUDIT_REPORT_COLUMNS: &[&str] = &[
     "awsAccountId",
+    REQUESTED_BY_SERVICE_PRINCIPAL_COLUMN,
     "certificateArn",
     "serial",
     "subject",
@@ -171,6 +172,12 @@ const AUDIT_REPORT_COLUMNS: &[&str] = &[
     REVOCATION_REASON_COLUMN,
     "templateArn",
 ];
+
+/// The column naming the Amazon Web Services service that asked the CA for the certificate,
+/// which a row states ONLY for a certificate another service requested through the CA
+/// ([`issue_through_certificate_authority`]). A certificate a client asked for itself was
+/// requested by no service principal, so its row carries no such value.
+const REQUESTED_BY_SERVICE_PRINCIPAL_COLUMN: &str = "requestedByServicePrincipal";
 
 /// The two columns a row states ONLY for a certificate that has been revoked: when it was
 /// revoked and the `RevocationReason` `RevokeCertificate` was given.
@@ -238,13 +245,22 @@ fn audited_certificate(
             ]
         })
         .unwrap_or_default();
-    // Assembled in the report's own column order, whichever of the two groups a column is in.
+    // The service that asked the CA for the certificate, stated only for a certificate
+    // another service asked for: a client that asked this service's own API for one was not
+    // acting for any service principal, so its row states none.
+    let requested_by: Vec<(&'static str, String)> = certificate
+        .requested_by_service_principal
+        .iter()
+        .map(|principal| (REQUESTED_BY_SERVICE_PRINCIPAL_COLUMN, principal.clone()))
+        .collect();
+    // Assembled in the report's own column order, whichever of the groups a column is in.
     AUDIT_REPORT_COLUMNS
         .iter()
         .filter_map(|column| {
             values
                 .iter()
                 .chain(revocation.iter())
+                .chain(requested_by.iter())
                 .find(|(stated, _)| stated == column)
                 .cloned()
         })

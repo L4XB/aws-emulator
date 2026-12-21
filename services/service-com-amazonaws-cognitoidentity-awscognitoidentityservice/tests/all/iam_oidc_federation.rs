@@ -287,7 +287,7 @@ pub(crate) const NOT_AUTHORIZED: &str = "NotAuthorizedException";
 
 /// The two sentences AWS words those refusals with, spelled out here so the wire-visible
 /// text is pinned by the test rather than read back out of the crate.
-const UNSUPPORTED_PROVIDER_MESSAGE: &str =
+pub(crate) const UNSUPPORTED_PROVIDER_MESSAGE: &str =
     "Token is not from a supported provider of this identity pool.";
 pub(crate) const INCORRECT_AUDIENCE_MESSAGE: &str =
     "Invalid login token. Incorrect token audience.";
@@ -496,14 +496,14 @@ async fn a_login_is_admitted_by_the_pools_trust_for_its_issuer_and_the_audience_
             refusal: None,
         },
         Row {
-            // A `CognitoIdentityProviders` entry states the issuer it trusts; validating the
-            // user pool's own token against the user pool that minted it — its audience
-            // among the rest — is that validation's own business, so this trust states no
-            // audience constraint and the login is admitted.
+            // A `CognitoIdentityProviders` entry names "an Amazon Cognito user pool and its
+            // client ID", so the app client it names is part of WHICH provider the pool is
+            // configured with: another client of the very same user pool is a provider this
+            // pool does not support, which is the sentence it earns.
             case: "the same issuer, issued for another client of that user pool",
             issuer: configured_pool.clone(),
             audience: Some(json!(CLIENT_A)),
-            refusal: None,
+            refusal: Some(UNSUPPORTED_PROVIDER_MESSAGE),
         },
         Row {
             // Another account's provider: its registration is held somewhere this emulator

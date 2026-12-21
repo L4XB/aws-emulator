@@ -4,6 +4,12 @@
 //! Reports the configuration aggregators in [`crate::state`]: the ones the request
 //! names, or every one this account holds when it names none, a page at a time.
 //!
+//! The names are RESOLVED against state before the modelled bound on how many of them
+//! one request may carry is applied — Config does not apply that bound at the wire
+//! (`crate::service`'s own `unapplied_name_count`) — so a request naming an aggregator
+//! this account does not hold is refused with
+//! `NoSuchConfigurationAggregatorException` however many names it carried.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -156,14 +162,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let names = input.configuration_aggregator_names.unwrap_or_default();
         let store = state.lock();
 
-        // A requested name that names no aggregator is a failure, not an empty page.
+        // A requested name that names no aggregator is a failure, not an empty page. The
+        // refusal echoes none of the names, so it says only that what the request named
+        // does not exist — in the number the request named them in
+        // ([`crate::state::no_such_configuration_aggregator_message`]).
         for name in &names {
             if !store.configuration_aggregators.contains_key(name) {
                 return Err(
                     DescribeConfigurationAggregatorsErrorModeled::NoSuchConfigurationAggregatorException(
                         NoSuchConfigurationAggregatorException {
                             message: Some(
-                                crate::state::NO_SUCH_CONFIGURATION_AGGREGATOR_MESSAGE.to_string(),
+                                crate::state::no_such_configuration_aggregator_message(names.len())
+                                    .to_string(),
                             ),
                         },
                     )

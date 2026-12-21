@@ -335,31 +335,52 @@ async fn a_listed_text_content_type_takes_the_turn_the_session_then_reports() {
     }
 }
 
-/// The RESPONSE side keeps its own, looser rule, which the request-side list
-/// does not narrow: "if the value begins with `audio/`, Amazon Lex V2 returns
-/// speech in the response", and the accepted values include `audio/*`, so every
-/// `audio/…` value asks for speech. The locale here was built with no
-/// `voiceSettings`, so there is no voice to speak it in and each of those values
-/// is refused for that reason, while the text value is served.
+/// The RESPONSE side has a rule of its own, and it is a closed list too: "the
+/// following are the accepted values: audio/mpeg, audio/ogg, audio/pcm (16 KHz),
+/// audio/* (defaults to mpeg), text/plain; charset=utf-8"
+/// (`RecognizeUtteranceRequest$responseContentType`). "If the value begins with
+/// `audio/`, Amazon Lex V2 returns speech in the response" says what a listed
+/// audio value asks FOR, not that every `audio/…` value is one: a subtype the
+/// list does not name is refused. The locale here was built with no
+/// `voiceSettings`, so there is no voice to speak a listed audio value in and
+/// each of those is refused for that reason, while the text value is served.
 #[tokio::test]
-async fn any_audio_response_content_type_asks_for_speech() {
-    // (case, responseContentType, the status owed) — the model's own accepted
-    // values for the member, plus one the loose prefix covers but the list does
-    // not spell out, and the text value.
-    let rows: [(&str, &str, u16); 6] = [
-        ("the mpeg value the member lists", "audio/mpeg", 400),
-        ("the ogg value", "audio/ogg", 400),
-        ("the pcm value", "audio/pcm", 400),
-        ("the wildcard, which defaults to mpeg", "audio/*", 400),
+async fn only_the_audio_response_content_types_the_member_lists_ask_for_speech() {
+    /// How Amazon Lex V2 refuses a spoken answer from a locale with no voice.
+    const WITHOUT_VOICE: &str = "Invalid Request: Speech output is not supported without voice \
+         settings";
+
+    // (case, responseContentType, the status owed, the sentence owed) — the
+    // model's own accepted values for the member, audio subtypes the list does
+    // not name, and the text value.
+    let rows: [(&str, &str, u16, &str); 8] = [
+        ("the mpeg value the member lists", "audio/mpeg", 400, WITHOUT_VOICE),
+        ("the ogg value", "audio/ogg", 400, WITHOUT_VOICE),
+        ("the pcm value", "audio/pcm", 400, WITHOUT_VOICE),
+        ("the wildcard, which defaults to mpeg", "audio/*", 400, WITHOUT_VOICE),
         (
             "an audio type the prefix covers without the list naming it",
             "audio/flac",
             400,
+            "Unsupported accept header audio/flac",
         ),
-        ("the text value", "text/plain;charset=utf-8", 200),
+        (
+            "another audio type the list does not name",
+            "audio/wav",
+            400,
+            "Unsupported accept header audio/wav",
+        ),
+        (
+            "the audio format a request stream declares, which no response is asked for",
+            "audio/lpcm; sample-rate=8000; sample-size-bits=16; channel-count=1; is-big-endian=false",
+            400,
+            "Unsupported accept header audio/lpcm; sample-rate=8000; sample-size-bits=16; \
+             channel-count=1; is-big-endian=false",
+        ),
+        ("the text value", "text/plain;charset=utf-8", 200, ""),
     ];
 
-    for (case, response_content_type, status) in rows {
+    for (case, response_content_type, status, sentence) in rows {
         let emulator = Emulator::new();
         emulator.built_locale(BOT_ID, ALIAS_ID, LOCALE_ID);
         let path = session_path("spoken");
@@ -380,10 +401,17 @@ async fn any_audio_response_content_type_asks_for_speech() {
         );
         if status != 200 {
             let message = reply.error_message();
-            let expected = "Invalid Request: Speech output is not supported without voice settings";
             assert_eq!(
-                message, expected,
-                "case {case:?}: expected {expected:?}, got {message:?}"
+                message, sentence,
+                "case {case:?}: expected {sentence:?}, got {message:?}"
+            );
+            // A refused turn leaves no session behind: nothing of it was taken.
+            let read = emulator.send("GET", &path, None).await;
+            assert_eq!(
+                read.status, 404,
+                "case {case:?}: a refused turn starts no session, got {} {:?}",
+                read.status,
+                String::from_utf8_lossy(&read.body)
             );
         }
     }

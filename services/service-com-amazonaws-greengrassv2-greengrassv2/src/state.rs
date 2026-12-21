@@ -48,6 +48,11 @@ use crate::ops::types::{
 /// owns it.
 pub mod iot_target;
 
+/// How a deployment reaches the devices it was created for: the IoT job a thing GROUP's
+/// deployment rolls out through, and the managed named shadow a single core device's
+/// deployment is published to.
+pub mod deployment_delivery;
+
 /// The ONE request this service makes to another emulated service.
 pub mod in_process_calls;
 
@@ -389,8 +394,12 @@ pub struct DeploymentEntry {
     pub components: BTreeMap<String, ComponentDeploymentSpecification>,
     pub deployment_policies: Option<DeploymentPolicies>,
     pub iot_job_configuration: Option<DeploymentIoTJobConfiguration>,
-    pub iot_job_id: String,
-    pub iot_job_arn: String,
+    /// The IoT job that rolls this deployment out, for a deployment to a thing GROUP;
+    /// `None` for a deployment to one thing, which carries no IoT job and is delivered
+    /// through that device's managed named shadow instead ([`deployment_delivery`]).
+    pub iot_job_id: Option<String>,
+    /// The ARN of [`Self::iot_job_id`]'s job, absent for the same reason.
+    pub iot_job_arn: Option<String>,
     pub deployment_status: String,
     pub is_latest_for_target: bool,
     pub creation_timestamp: SystemTime,
@@ -1093,6 +1102,32 @@ pub fn target_not_found() -> ValidationException {
         fields: None,
     }
 }
+
+/// What `CreateDeployment` reports for a target whose thing or thing-group NAME carries a
+/// `:`.
+///
+/// The IoT control plane admits such a name and holds the record under it, so the target
+/// exists; Greengrass does not deploy to one, which is this service's own refusal: the
+/// modelled `ValidationException` (HTTP 400) stating the restriction and closing with the
+/// `targetArn` the request sent, which is the one thing the caller has to change. The
+/// refusal names no `reason` and no field, like every other refusal on this surface.
+pub fn unsupported_target_name(target_arn: &str) -> ValidationException {
+    ValidationException {
+        message: format!("{TARGET_ARN_INVALID_PREFIX}{COLON_IN_TARGET_NAME}{target_arn}"),
+        reason: None,
+        fields: None,
+    }
+}
+
+/// How a refusal of the `targetArn` a request sent opens.
+const TARGET_ARN_INVALID_PREFIX: &str = "targetArn is invalid: ";
+
+/// The restriction [`unsupported_target_name`] states: Greengrass takes neither a core
+/// device nor a thing group whose name carries a `:` as a deployment target. The
+/// `targetArn` the request sent follows it directly, with no separator between them, which
+/// is how the service words this refusal.
+const COLON_IN_TARGET_NAME: &str = "we currently do not support `:` in the Greengrass core \
+                                    device name or the Iot thing group name";
 
 /// What `DeleteDeployment` reports for a deployment that is still being applied: the
 /// modelled `ValidationException` (HTTP 400) carrying

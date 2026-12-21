@@ -102,6 +102,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 #[allow(unused_imports)]
 use super::types::*;
 
+use crate::service::identity_authorization::Authorizer;
+
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
 // expansion fails with `cannot find macro 'smithy' in this scope` and the
@@ -185,7 +187,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 ),
             )
         })?;
-        let _ = ctx;
+        // The principal this request speaks for and the identity-based policies in
+        // force on it, read ONCE for the whole batch — IoT SiteWise "authorizes access
+        // to each BatchPutAssetPropertyValue entry individually", so every entry is
+        // judged from the same reading rather than from a document that could change
+        // between entries. Read before this service's own store is locked, because the
+        // IAM and STS stores are read under their own locks.
+        let authorizer = Authorizer::of(&*self.engine, ctx, Self::NAME);
 
         // "The list of asset property value entries for the batch put request. You can
         // specify up to 10 entries per request." The model carries no `@length` for it,
@@ -280,6 +288,43 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 continue;
             }
 
+            // WHICH data stream the entry addresses, classified by the one reading of
+            // the two identification forms this endpoint takes
+            // (`crate::state::property_reference`), so an entry and a single-property
+            // read are refused for the same mistake in the same sentence — and so the
+            // RESOURCE the entry is authorized against is read off the same
+            // classification.
+            let reference = match crate::state::property_reference(
+                entry.asset_id.as_deref(),
+                entry.property_id.as_deref(),
+                entry.property_alias.as_deref(),
+            ) {
+                Ok(reference) => reference,
+                Err(sentence) => {
+                    error_entries.push(error_entry(
+                        entry,
+                        "InvalidRequestException",
+                        sentence.to_string(),
+                    ));
+                    continue;
+                }
+            };
+
+            // "IoT SiteWise authorizes access to each BatchPutAssetPropertyValue entry
+            // individually": the entry is decided against the resource it ADDRESSES —
+            // the asset of its id pair, or the alias naming its data stream — and an
+            // entry the caller's identity-based policy does not cover is refused IN the
+            // response, reporting every timestamp it asked to write, with nothing of it
+            // stored. The decision and its wording are the tree's shared ones
+            // (`crate::service::identity_authorization`). Taken BEFORE the entry is
+            // resolved, as every read of this plane takes it, so a refused entry
+            // neither creates a data stream nor writes a point and the refusal tells an
+            // unauthorized caller nothing about whether what it named exists.
+            if let Err(message) = authorizer.decide_reference(&store, &reference) {
+                error_entries.push(error_entry(entry, ACCESS_DENIED, message));
+                continue;
+            }
+
             // Resolve the entry to the one stored data stream it names — by the
             // asset and property id of the property it is associated with, or by
             // its alias — and read that stream's data type from the SAME lookup, so
@@ -287,7 +332,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // an unchecked write. An alias NO stream answers to yet resolves to the
             // disassociated stream this write creates, with the data type of the
             // value creating it.
-            let (stream, data_type) = match resolve_entry(&store, entry) {
+            let (stream, data_type) = match resolve_entry(&store, entry, &reference) {
                 Ok(resolved) => resolved,
                 Err((code, message)) => {
                     error_entries.push(error_entry(entry, code, message));
@@ -434,6 +479,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// per request."
 const MAX_ENTRIES: usize = 10;
 
+/// The `BatchPutAssetPropertyValueErrorCode` an entry the caller's identity-based
+/// policy does not cover is reported under
+/// (`smithy_query(query="shape", shape="BatchPutAssetPropertyValueErrorCode")`
+/// lists it among this operation's own per-entry codes).
+const ACCESS_DENIED: &str = "AccessDeniedException";
+
 /// How many values one entry carries, from the model doc on
 /// `PutAssetPropertyValueEntry$propertyValues`: "You can specify up to 10
 /// `propertyValues` array elements."
@@ -545,21 +596,16 @@ fn group_errors(
 /// disassociated time series for it — so an unknown alias is not a not-found
 /// refusal.
 ///
-/// WHICH stream the entry names is classified by the one reading of the two
-/// identification forms this endpoint takes
-/// ([`crate::state::property_reference`]), so an entry and a single-property read
-/// are refused for the same mistake in the same sentence.
+/// `reference` is WHICH stream the entry names, classified by the caller through
+/// the one reading of the two identification forms this endpoint takes
+/// ([`crate::state::property_reference`]) — the same classification the entry's
+/// authorization resource is read off, so one entry is understood one way.
 fn resolve_entry(
     store: &crate::state::ComAmazonawsIotsitewiseAwsiotsitewiseState,
     entry: &PutAssetPropertyValueEntry,
+    reference: &crate::state::PropertyReference<'_>,
 ) -> Result<(crate::state::SeriesKey, String), (&'static str, String)> {
-    let stream = match crate::state::property_reference(
-        entry.asset_id.as_deref(),
-        entry.property_id.as_deref(),
-        entry.property_alias.as_deref(),
-    )
-    .map_err(|sentence| ("InvalidRequestException", sentence.to_string()))?
-    {
+    let stream = match *reference {
         crate::state::PropertyReference::Pair {
             asset: asset_label,
             property: property_id,

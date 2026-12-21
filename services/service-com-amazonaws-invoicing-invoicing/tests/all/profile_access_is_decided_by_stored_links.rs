@@ -5,15 +5,15 @@
 //! `X-Amz-Target: Invoicing.BatchGetInvoiceProfile` and an awsJson1_0 body, through the same
 //! `MultiServiceRouter` the production router uses).
 //!
-//! RULE: **an invoicing read is authorized for the accounts this service's state records as
+//! RULE: **an invoicing read is authorized for the account the request is SIGNED FOR and for
+//! the accounts this service's state records as
 //! LINKED accounts of the requester's organization, and for no other — the operation is
 //! documented "This gets the invoice profile associated with a set of accounts. The accounts
 //! must be linked accounts under the requester management account organization"
-//! (`smithy_query(query="doc", shape="BatchGetInvoiceProfile")`), so for every account id the
-//! linkage a stored
-//! configuration records is the WHOLE of the decision, the account the request is signed
-//! for included: that is the requester's own management account rather than a linked account of
-//! itself, so it too is answered only while a stored configuration links it. A request naming an
+//! (`smithy_query(query="doc", shape="BatchGetInvoiceProfile")`), which scopes the read to the
+//! requester's own organization: the requester is inside it whatever is stored, and for every
+//! OTHER account id the linkage a stored
+//! configuration records is the WHOLE of the decision. A request naming an
 //! account outside that set is refused WHOLE with the modelled `AccessDeniedException`
 //! (HTTP 403), naming the requester and the FIRST id in request order it may not read, and
 //! reports no `Profiles` member at all.**
@@ -276,8 +276,8 @@ const ARRANGEMENTS: [Named; 8] = [
 
 impl Named {
     /// Whether this arrangement leaves the subject a LINKED account of the organization, which
-    /// is the whole of what decides whether an account is readable — the one the caller
-    /// authenticates as included.
+    /// is what decides whether an account OTHER than the one the caller authenticates as is
+    /// readable.
     fn links_the_subject(self) -> bool {
         matches!(
             self,
@@ -389,13 +389,15 @@ fn subject_ids() -> Vec<(&'static str, String)> {
     ]
 }
 
-/// RULE: an account id is readable exactly where a stored configuration links it into the
-/// organization, the id the request is signed for included.
+/// RULE: an account id other than the one the request is signed for is readable exactly where a
+/// stored configuration links it into the organization, while the signed-for id is readable
+/// under every arrangement.
 #[tokio::test]
 async fn an_account_is_readable_exactly_where_a_configuration_links_it() {
     for (subject_label, subject) in subject_ids() {
         // The first row is the id the request is signed for and every other row is an id that
-        // is not, so the rows together state that the links decide and the identity does not.
+        // is not, so the rows together state exactly how much the identity decides and how much
+        // the links do.
         for arrangement in ARRANGEMENTS {
             let router = emulator();
             let others = arrange(&router, arrangement, &subject).await;
@@ -435,7 +437,7 @@ async fn an_account_is_readable_exactly_where_a_configuration_links_it() {
 
             for (shape, requested) in shapes {
                 let label = format!("{label}, {shape}");
-                if arrangement.links_the_subject() {
+                if arrangement.links_the_subject() || subject == own_account() {
                     assert_reported(&router, &label, &requested).await;
                 } else {
                     // Every other id of these shapes is one the arrangement really linked,
@@ -559,7 +561,7 @@ async fn the_refusal_names_the_first_unreadable_id_in_request_order() {
     }
 }
 
-/// RULE, the read half: the decision comes from state, and the read does
+/// RULE, the read half: the decision comes from the identity and from state, and the read does
 /// not change it — a refused request leaves the invoice units exactly as they were and
 /// answers identically when repeated, so no account is admitted by having been asked about.
 #[tokio::test]
@@ -568,14 +570,13 @@ async fn a_refused_read_admits_nothing_and_writes_nothing() {
     let own = own_account();
     let subject = "111111111111".to_string();
 
-    // A freshly booted emulator holds no configuration at all, so no id is readable — the
-    // account the request is signed for included.
+    // A freshly booted emulator holds no configuration at all, so the account the request is
+    // signed for is readable and no other id is.
     let before = ok(&router, "ListInvoiceUnits", &json!({})).await;
-    assert_refused(
+    assert_reported(
         &router,
         "no configuration at all, the signed-for account",
         std::slice::from_ref(&own),
-        &own,
     )
     .await;
     let first = batch_get(&router, std::slice::from_ref(&subject)).await;

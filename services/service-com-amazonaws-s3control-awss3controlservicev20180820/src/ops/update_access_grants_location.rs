@@ -153,6 +153,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
+        // The ROLE the update would move the registration to: the member this
+        // call replaces is "the Amazon Resource Name (ARN) of the IAM role for
+        // the registered location" (`IAMRoleArn`), so a value that names no role
+        // IAM could hold names no role for S3 Access Grants to use, and is
+        // refused before the registration is resolved — the same reading
+        // `CreateAccessGrantsLocation` makes of the same member
+        // ([`crate::state::input_refusals::check_iam_role`]).
+        crate::state::input_refusals::check_iam_role(input.iam_role_arn.as_str())?;
+
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(crate::state::state_unavailable());
         };

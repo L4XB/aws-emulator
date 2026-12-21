@@ -928,6 +928,19 @@ pub fn identity_is_service_assigned(resource_type: &str) -> bool {
             == crate::state::provisioner::agent_registry_resources::AGENT_REGISTRY_REGISTRY
         || resource_type
             == crate::state::provisioner::agent_registry_resources::AGENT_REGISTRY_REGISTRY_RECORD
+        // The DevOps Agent AGENT SPACE and the ASSOCIATION inside one are two more:
+        // `CreateAgentSpace` takes the space's name, description and locale and no identifier at
+        // all, answering the `agentSpaceId` that service assigned, and `AssociateService` takes
+        // the space and the service id and answers the `associationId` it assigned. Each is the
+        // handle every later call of that service on the resource takes, so no name
+        // CloudFormation decides is either and the identity in force is the one it answered. (The
+        // PRIVATE CONNECTION is not here: its create takes the `name` the declaration states —
+        // "Unique name for this Private Connection within the account" — and every call
+        // addresses a connection by that name.)
+        || resource_type
+            == crate::state::provisioner::devops_agent_resources::DEVOPSAGENT_AGENT_SPACE
+        || resource_type
+            == crate::state::provisioner::devops_agent_resources::DEVOPSAGENT_ASSOCIATION
         // The Amazon Kinesis Data Streams CHANNEL and registered CONSUMER are two more:
         // `CreateChannel` and `RegisterStreamConsumer` each take the name the declaration
         // states and answer the ARN that service minted — a consumer's carrying the instant of
@@ -2186,6 +2199,17 @@ pub fn composite_identity_properties(resource_type: &str) -> &'static [&'static 
         }
         crate::state::provisioner::network_manager::NETWORKMANAGER_CUSTOMER_GATEWAY_ASSOCIATION => {
             crate::state::provisioner::network_manager::CUSTOMER_GATEWAY_ASSOCIATION_IDENTITY
+        }
+        // The DevOps Agent SERVICE ASSOCIATION, identified by the agent space it is in and the
+        // `associationId` that control plane minted for it — the pair `GetAssociation` and
+        // `DisassociateService` each bind as the labels of
+        // `/v1/agentspaces/{agentSpaceId}/associations/{associationId}`, the type declaring no
+        // name of its own. The id is that service's to MINT, so the row says what a client names
+        // one by while [`composite_identity`] answers `None` for a declaration that carries no
+        // `AssociationId` to join, and the identity is built from what that service answered
+        // instead ([`crate::state::provisioner::devops_agent_resources::association_identity`]).
+        crate::state::provisioner::devops_agent_resources::DEVOPSAGENT_ASSOCIATION => {
+            crate::state::provisioner::devops_agent_resources::DEVOPSAGENT_ASSOCIATION_IDENTITY
         }
         _ => &[],
     }

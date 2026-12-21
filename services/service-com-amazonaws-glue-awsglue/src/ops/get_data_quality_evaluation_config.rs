@@ -1,15 +1,6 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op GetDataQualityEvaluationConfig
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `GetDataQualityEvaluationConfig`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`GetDataQualityEvaluationConfig::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
 //!
 //! ## Shape of an operation
 //!
@@ -181,18 +172,76 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `GetDataQualityEvaluationConfig` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(GetDataQualityEvaluationConfigErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("GetDataQualityEvaluationConfig"))
+        // Configurations live in one per-account namespace addressed by `Name` alone, so
+        // nothing here depends on the request's Region.
+        let _ = ctx;
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            // This operation models a server fault, so an unreachable store is reported as
+            // that rather than as a client error the caller could act on.
+            return Err(
+                GetDataQualityEvaluationConfigErrorModeled::InternalServiceException(
+                    InternalServiceException {
+                        message: Some(
+                            "the Glue data quality evaluation configuration store is unavailable"
+                                .into(),
+                        ),
+                    },
+                )
+                .into(),
+            );
+        };
+
+        // Read-only: the stored configuration is projected out and nothing is written.
+        let store = state.lock();
+        // `Name` is `@required` with `length 1..255`, so an absent or over-long one is
+        // refused at the boundary: reaching here, the only question is whether this account
+        // holds a configuration under that name.
+        let Some(entry) = store.data_quality_evaluation_config(&input.name) else {
+            return Err(
+                GetDataQualityEvaluationConfigErrorModeled::EntityNotFoundException(
+                    EntityNotFoundException {
+                        // The one wording this service gives a configuration miss
+                        // (`crate::state::messages::data_quality_evaluation_config_not_found`),
+                        // shared with every operation that addresses one by name.
+                        message: Some(
+                            crate::state::messages::data_quality_evaluation_config_not_found(
+                                &input.name,
+                            ),
+                        ),
+                        from_federation_source: None,
+                    },
+                )
+                .into(),
+            );
+        };
+
+        // Every member comes from the stored record — the members the create sent and the
+        // defaults it left to the service alike — so a configuration created without a
+        // schedule reports none rather than an empty expression, and the workers and timeout
+        // a run uses are reported whether or not the create named them.
+        Ok(GetDataQualityEvaluationConfigOutput {
+            name: Some(entry.name.clone()),
+            evaluation_run_mode: Some(crate::state::EVALUATION_CONFIG_RUN_MODE.to_string()),
+            created_on: Some(crate::state::to_date_time(entry.created_on)),
+            last_modified_on: Some(crate::state::to_date_time(entry.last_modified_on)),
+            level: Some(entry.level.clone()),
+            data_source: Some(entry.data_source.clone()),
+            ruleset_name: entry.ruleset_name.clone(),
+            managed_ruleset_name: entry.managed_ruleset_name.clone(),
+            triggers: Some(entry.triggers.clone()),
+            schedule_expression: entry.schedule_expression.clone(),
+            start_at: entry.start_at,
+            end_at: entry.end_at,
+            pause_runs: Some(entry.pause_runs),
+            role: Some(entry.role.clone()),
+            number_of_workers: Some(entry.number_of_workers),
+            timeout: Some(entry.timeout),
+            additional_run_options: entry.additional_run_options.clone(),
+            // "A map of reference strings to additional data sources": a configuration that
+            // named none reports none rather than an empty map, which is how the create
+            // expressed the absence.
+            additional_data_sources: (!entry.additional_data_sources.is_empty())
+                .then(|| entry.additional_data_sources.clone()),
+        })
     }
 }

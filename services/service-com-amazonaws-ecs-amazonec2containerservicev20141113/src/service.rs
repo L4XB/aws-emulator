@@ -158,24 +158,49 @@ const INVALID_PARAMETER_MESSAGE: &str =
     "The specified parameter isn't valid. Review the available parameters for the API \
      request.";
 
-/// Whether `violation` is a `tags` entry whose key or value carries a character the tag
-/// character set does not admit.
+/// Whether `violation` is a tag whose key or value carries a character the tag character set
+/// does not admit.
 ///
-/// The offending value sits under the `tags` member the request carried it in, and what it
-/// failed is that member's `@pattern` — the one constraint on a tag that is about its
+/// The offending value sits under the member the request carried the tag in — the `tags` a
+/// write names whole entries in, or the `tagKeys` a delete names keys alone in — and what it
+/// failed is that member's `@pattern`, the one constraint on a tag that is about its
 /// CHARACTERS, which is what Amazon ECS answers its own tag sentence for. A tag that is
-/// too long fails a length bound instead and keeps the framework's clause.
+/// too long fails a length bound instead ([`oversized_tag_key`]).
 fn is_invalid_tag_character(violation: &Violation) -> bool {
     matches!(violation.kind, ViolationKind::Pattern(_))
         && violation
             .path
             .split('.')
             .next()
-            .is_some_and(|member| member == TAGS_MEMBER)
+            .is_some_and(|member| member == TAGS_MEMBER || member == TAG_KEYS_MEMBER)
 }
 
 /// The member a request carries its caller-supplied tag set in.
 const TAGS_MEMBER: &str = "tags";
+
+/// The member a tag DELETE carries the keys to be removed in.
+const TAG_KEYS_MEMBER: &str = "tagKeys";
+
+/// The sentence a `tagKeys` entry longer than the key length a tag may have earns, or `None`
+/// when `violation` is about something else.
+///
+/// A tag key is bounded by `TagKey`'s own `@length`, and Amazon ECS states that bound for the
+/// list a DELETE names keys in as a sentence about a TAG KEY rather than as the framework's
+/// clause about a list element ([`crate::state::tag_key_length_message`]) — the bound in the
+/// sentence is the one the walk reports, so the model stays the single source of the limit.
+/// `tagKeys` is the one member of this service's API that carries bare keys, so the member the
+/// violation came from is what keys this wording.
+fn oversized_tag_key(violation: &Violation) -> Option<String> {
+    let ViolationKind::MaxLength(limit) = violation.kind else {
+        return None;
+    };
+    violation
+        .path
+        .split('.')
+        .next()
+        .is_some_and(|member| member == TAG_KEYS_MEMBER)
+        .then(|| crate::state::tag_key_length_message(limit))
+}
 
 /// The sentence a capacity-provider-strategy entry's `base` or `weight` outside its
 /// modelled range earns, or `None` when `violation` is about something else.
@@ -242,6 +267,9 @@ fn refusal_message(violations: &[Violation]) -> String {
     }
     if violations.iter().any(is_invalid_tag_character) {
         return crate::state::INVALID_TAG_CHARACTERS_MESSAGE.to_string();
+    }
+    if let Some(message) = violations.iter().find_map(oversized_tag_key) {
+        return message;
     }
     if let Some(message) = violations.iter().find_map(capacity_provider_strategy_bound) {
         return message;

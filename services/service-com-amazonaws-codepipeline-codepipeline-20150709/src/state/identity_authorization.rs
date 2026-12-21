@@ -111,40 +111,68 @@ pub fn refusal<Eng: Send + Sync + 'static>(
 ) -> Option<String> {
     let action = action_for(operation);
     let caller = caller(engine, ctx);
-    // An identity-based document states no `Principal` element, so the decision rests on
-    // the action and the resource the request addressed.
-    let request = iam::Request::new(&action, resource, &[]);
-    let said = iam::identity_decision(&caller.documents, &request);
-    if said == Decision::Denied {
-        return Some(iam::not_authorized_by_identity_policy(
-            &caller.arn,
-            &action,
-            resource,
-            iam::IDENTITY_POLICY_EXPLICIT_DENY,
-        ));
-    }
-    if !(iam::is_allowed(said, Decision::NotStated) || caller.identity_is_unbounded()) {
-        return Some(iam::not_authorized_by_identity_policy(
-            &caller.arn,
-            &action,
-            resource,
-            &iam::no_identity_policy_allows(&action),
-        ));
-    }
-    let boundary = caller.boundary.as_ref()?;
-    let reason = match iam::identity_decision(::std::slice::from_ref(boundary), &request) {
-        Decision::Allowed => return None,
-        // An explicit deny is a fact about the boundary document, so the refusal names it;
-        // a boundary that merely states nothing withheld the grant the policies gave.
-        Decision::Denied => iam::PERMISSIONS_BOUNDARY_EXPLICIT_DENY.to_string(),
-        Decision::NotStated => iam::no_permissions_boundary_allows(&action),
-    };
+    let reason = withheld(&caller, &action, resource)?;
     Some(iam::not_authorized_by_identity_policy(
         &caller.arn,
         &action,
         resource,
         &reason,
     ))
+}
+
+/// The resource an operation that supports NO resource-level permission is decided on.
+///
+/// "Resource types defined by AWS CodePipeline" lists no resource type for such an
+/// operation (the job-result family is the case here), so a policy can only allow it with
+/// `Resource: "*"` — which is exactly what deciding it against this value answers: a grant
+/// scoped to any particular ARN does not reach it.
+const EVERY_RESOURCE: &str = "*";
+
+/// [`refusal`] for an operation that supports no resource-level permission at all.
+///
+/// Such a call addresses no resource of its own, so there is nothing to name in a resource
+/// clause and the refusal closes after the action
+/// ([`iam::not_authorized_to_perform_action`]) — and an identity policy that allows the
+/// action only on some ARN does not allow it, because the call is not made on that ARN
+/// ([`EVERY_RESOURCE`]).
+pub fn unscoped_refusal<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    ctx: &::smithy_server_runtime::OperationContext<'_>,
+    operation: &str,
+) -> Option<String> {
+    let action = action_for(operation);
+    let caller = caller(engine, ctx);
+    let reason = withheld(&caller, &action, EVERY_RESOURCE)?;
+    Some(format!(
+        "{} {reason}",
+        iam::not_authorized_to_perform_action(&caller.arn, &action)
+    ))
+}
+
+/// WHICH of IAM's rules withholds `action` on `resource` from `caller`, or `None` when
+/// none does.
+///
+/// The one decision both wordings above rest on, so the two cannot drift on what is
+/// allowed: only the sentence that reports it differs.
+fn withheld(caller: &Caller, action: &str, resource: &str) -> Option<String> {
+    // An identity-based document states no `Principal` element, so the decision rests on
+    // the action and the resource the request addressed.
+    let request = iam::Request::new(action, resource, &[]);
+    let said = iam::identity_decision(&caller.documents, &request);
+    if said == Decision::Denied {
+        return Some(iam::IDENTITY_POLICY_EXPLICIT_DENY.to_string());
+    }
+    if !(iam::is_allowed(said, Decision::NotStated) || caller.identity_is_unbounded()) {
+        return Some(iam::no_identity_policy_allows(action));
+    }
+    let boundary = caller.boundary.as_ref()?;
+    match iam::identity_decision(::std::slice::from_ref(boundary), &request) {
+        Decision::Allowed => None,
+        // An explicit deny is a fact about the boundary document, so the refusal names it;
+        // a boundary that merely states nothing withheld the grant the policies gave.
+        Decision::Denied => Some(iam::PERMISSIONS_BOUNDARY_EXPLICIT_DENY.to_string()),
+        Decision::NotStated => Some(iam::no_permissions_boundary_allows(action)),
+    }
 }
 
 /// The principal a request speaks for, and everything the decision is made from.

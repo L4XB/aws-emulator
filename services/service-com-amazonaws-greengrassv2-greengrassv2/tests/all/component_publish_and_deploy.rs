@@ -1097,15 +1097,17 @@ async fn a_deployment_reads_back_as_created_and_supersedes_its_target_predecesso
         "CreateDeployment must answer 201, got {status} {first}"
     );
     let first_id = text(&first, "deploymentId");
-    let first_job = text(&first, "iotJobId");
     assert!(
-        !first_id.is_empty() && !first_job.is_empty(),
-        "a deployment must be given an id and an IoT job, got {first}"
+        !first_id.is_empty(),
+        "a deployment must be given an id, got {first}"
     );
+    // A deployment to ONE core device is not rolled out by an IoT job — it is published to
+    // that device's managed named shadow — so the create reports no job identity at all.
     assert_eq!(
-        text(&first, "iotJobArn"),
-        format!("arn:aws:iot:{REGION}:{ACCOUNT}:job/{first_job}"),
-        "iotJobArn must name the iotJobId it was issued with, got {first}"
+        (first.get("iotJobId"), first.get("iotJobArn")),
+        (None, None),
+        "case {:?}: a single-device deployment has no IoT job, got {first}",
+        "a thing target"
     );
 
     let (status, stored) = get(&router, &format!("/greengrass/v2/deployments/{first_id}")).await;
@@ -1298,7 +1300,9 @@ async fn a_deployment_target_must_be_an_iot_thing_or_thing_group_arn() {
 #[tokio::test]
 async fn a_replayed_deployment_client_token_returns_the_first_deployment() {
     let router = emulator();
-    let target = thing_target("TokenCore");
+    // A thing GROUP, so the replayed answer carries a job identity to compare: a
+    // single-device deployment has no IoT job to mint twice.
+    let target = format!("arn:aws:iot:{REGION}:{ACCOUNT}:thinggroup/TokenFleet");
     let request = json!({ "targetArn": target, "clientToken": "deploy-token-1" });
 
     let (status, first) = post(&router, "/greengrass/v2/deployments", &request).await;
@@ -1310,6 +1314,11 @@ async fn a_replayed_deployment_client_token_returns_the_first_deployment() {
         text(&replay, "deploymentId"),
         text(&first, "deploymentId"),
         "case {:?}: the replay must return the first deployment, got {replay}",
+        "same deployment token"
+    );
+    assert!(
+        !text(&first, "iotJobId").is_empty(),
+        "case {:?}: a group deployment is rolled out by an IoT job, got {first}",
         "same deployment token"
     );
     assert_eq!(

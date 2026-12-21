@@ -141,6 +141,46 @@ impl ComAmazonawsRdsAmazonrdsv19State {
         }
         group
     }
+
+    /// The VPC a resource placed in the DB subnet group `named` sits in, in `region`.
+    ///
+    /// A DB instance and a DB cluster are placed in a DB subnet group, and that group's subnets
+    /// belong to ONE VPC — the one the owner of subnets named when the group was created or
+    /// last modified ([`DbSubnetGroupRecord::vpc_id`]) — so the VPC of a resource, and of every
+    /// record that reports one of its own (a snapshot, an automated backup), is that group's.
+    /// Read here rather than computed, so the id a client cross-checks against
+    /// `ec2:DescribeVpcs` or against the group's own `DBSubnetGroup$VpcId` is the one that
+    /// service issued.
+    ///
+    /// A request that named no group is placed in the account's default one, which this store
+    /// reads the same way. Where neither resolves a VPC at all — a deployment the owner of
+    /// subnets is not mounted in — the region's own VPC closes it ([`region_vpc_id`]) rather
+    /// than reporting no VPC, which no resource of this service belongs to.
+    pub fn vpc_of_db_subnet_group(&self, region: &str, named: Option<&str>) -> String {
+        self.vpc_named_for_db_subnet_group(region, named)
+            .unwrap_or_else(|| region_vpc_id(region))
+    }
+
+    /// The same reading, but only where the owner of subnets really NAMED a VPC for the
+    /// group: `None` where it named none, so nothing is decided from an id this service chose
+    /// for itself.
+    ///
+    /// What a refusal grounded in the VPC's own network has to be read through — the
+    /// internet-gateway question a publicly accessible database is refused on
+    /// ([`super::vpc_has_no_internet_gateway`]) — because asking that service about a VPC it
+    /// never issued answers "no gateways" for a VPC that does not exist there at all.
+    pub fn vpc_named_for_db_subnet_group(
+        &self,
+        region: &str,
+        named: Option<&str>,
+    ) -> Option<String> {
+        let stored = named.and_then(|name| {
+            self.db_subnet_groups
+                .get(&(region.to_string(), name.to_ascii_lowercase()))
+                .and_then(|group| group.vpc_id.clone())
+        });
+        stored.or_else(|| self.account_default_db_subnet_group(region).vpc_id)
+    }
 }
 
 #[cfg(test)]

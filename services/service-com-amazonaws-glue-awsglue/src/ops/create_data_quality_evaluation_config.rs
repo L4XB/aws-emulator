@@ -1,15 +1,6 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op CreateDataQualityEvaluationConfig
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `CreateDataQualityEvaluationConfig`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`CreateDataQualityEvaluationConfig::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
 //!
 //! ## Shape of an operation
 //!
@@ -181,6 +172,80 @@ impl From<CreateDataQualityEvaluationConfigErrorModeled> for CreateDataQualityEv
     }
 }
 
+/// The trigger whose schedule a configuration needs a `ScheduleExpression` for, spelled as
+/// the modelled `DataQualityEvaluationConfigTrigger` enum spells it
+/// (`smithy_query shape=DataQualityEvaluationConfigTrigger`).
+const SCHEDULE_TRIGGER: &str = "SCHEDULE";
+
+/// Why the caller may not register a configuration over the Data Catalog resources
+/// `tables` names, as far as Lake Formation is concerned — `None` when what it holds covers
+/// them.
+///
+/// WHICH resource has to be covered is what `Level` says: a `TABLE`-level configuration
+/// applies to the one table `TableNamePattern` names, so a permission on that table is what
+/// its evaluations read it under; a `DATABASE`-level one applies to the tables of
+/// `DatabaseName`, which needs a permission on that database or on a resource inside it; and
+/// a `CATALOG`-level one names no database or table of its own, so there is no one resource
+/// to decide it on and the configuration is registered — each table it later evaluates is
+/// still read under the permissions held on that table.
+fn describe_refusal(
+    level: &str,
+    tables: &DataQualityEvaluationConfigGlueTables,
+    held: &crate::state::lake_formation::CatalogPermissions,
+) -> Option<String> {
+    let database = tables.database_name.as_deref()?;
+    match level {
+        TABLE_LEVEL => {
+            let table = tables.table_name_pattern.as_deref()?;
+            (!held.may_describe_table(database, table))
+                .then(|| crate::state::messages::insufficient_lake_formation_describe_table(table))
+        }
+        DATABASE_LEVEL => (!held.may_describe_database(database))
+            .then(|| crate::state::messages::insufficient_lake_formation_describe(database)),
+        _ => None,
+    }
+}
+
+/// The two `DataQualityEvaluationConfigLevel` values that name a Data Catalog resource of
+/// their own, spelled as the modelled enum spells them
+/// (`smithy_query shape=DataQualityEvaluationConfigLevel`).
+const TABLE_LEVEL: &str = "TABLE";
+const DATABASE_LEVEL: &str = "DATABASE";
+
+/// What this create answers for the configuration stored under `name`: the name the record
+/// is held under and the run mode every answer about a configuration carries — "the
+/// evaluation run mode of the configuration's results, which is EVALUATION_CONFIG".
+///
+/// Both members are read off stored state rather than echoed from the request, so the answer
+/// a retry gives is the stored record's own.
+fn answer(name: &str) -> CreateDataQualityEvaluationConfigOutput {
+    CreateDataQualityEvaluationConfigOutput {
+        name: Some(name.to_string()),
+        evaluation_run_mode: Some(crate::state::EVALUATION_CONFIG_RUN_MODE.to_string()),
+    }
+}
+
+/// This operation's `InvalidInputException` carrying `message`: the verdict every request
+/// this create judges malformed earns, built in one place so the refusals cannot drift.
+fn invalid_input(message: String) -> CreateDataQualityEvaluationConfigError {
+    CreateDataQualityEvaluationConfigErrorModeled::InvalidInputException(InvalidInputException {
+        message: Some(message),
+        from_federation_source: None,
+    })
+    .into()
+}
+
+/// This operation's `IdempotentParameterMismatchException` for a create whose `ClientToken`
+/// already identifies a stored configuration other than the one it describes.
+fn token_reused() -> CreateDataQualityEvaluationConfigError {
+    CreateDataQualityEvaluationConfigErrorModeled::IdempotentParameterMismatchException(
+        IdempotentParameterMismatchException {
+            message: Some(crate::state::messages::data_quality_evaluation_config_token_reused()),
+        },
+    )
+    .into()
+}
+
 /// The `CreateDataQualityEvaluationConfig` operation.
 ///
 /// Owns the shared engine (the constructor seam) and implements
@@ -217,18 +282,208 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `CreateDataQualityEvaluationConfig` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(CreateDataQualityEvaluationConfigErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            // This operation models a server fault, so an unreachable store is reported as
+            // that rather than as a client error the caller could act on.
+            return Err(
+                CreateDataQualityEvaluationConfigErrorModeled::InternalServiceException(
+                    InternalServiceException {
+                        message: Some(
+                            "the Glue data quality evaluation configuration store is unavailable"
+                                .into(),
+                        ),
+                    },
+                )
+                .into(),
+            );
+        };
+
+        // "Specify either RulesetName or ManagedRulesetName, not both": a configuration
+        // evaluates its tables with ONE ruleset, so a request naming two is refused before
+        // anything is stored rather than kept with one of them silently dropped.
+        if input.ruleset_name.is_some() && input.managed_ruleset_name.is_some() {
+            return Err(invalid_input(
+                crate::state::messages::EVALUATION_CONFIG_RULESET_EXCLUSIVE.to_string(),
+            ));
+        }
+        // "SCHEDULE Evaluates each table on the cron or rate expression in
+        // ScheduleExpression": a configuration triggered on a schedule needs the expression
+        // that schedule is, so one naming the trigger without it is refused — stored, it
+        // would be a configuration whose schedule nothing could ever run on.
+        let triggers_on_a_schedule = input
+            .triggers
+            .iter()
+            .flatten()
+            .any(|trigger| trigger == SCHEDULE_TRIGGER);
+        if triggers_on_a_schedule && input.schedule_expression.is_none() {
+            return Err(invalid_input(
+                crate::state::messages::EVALUATION_CONFIG_SCHEDULE_EXPRESSION_REQUIRED.to_string(),
+            ));
+        }
+
+        // The evaluations are performed BY this service acting as the configuration's
+        // `Role` — "the IAM role that evaluations assume. … The role must allow the
+        // glue.amazonaws.com service principal to assume it" — so a role this service cannot
+        // assume backs no evaluation at all and the create is refused for it before anything
+        // is persisted. The question is put to the emulator's OWN IAM over its OWN in-process
+        // callback, and only what IAM ANSWERED is refused, so an emulator with no IAM to ask
+        // refuses nothing. Awaited before the store is locked.
+        let region = crate::state::request_region(ctx.parts());
+        // Awaited through a boxed future: the IAM question's own state machine is large, and
+        // holding it inside this handler's would put another copy of it in every binary that
+        // links this crate.
+        if Box::pin(crate::state::glue_role_is_unassumable(
+            ctx,
+            &region,
+            &input.role,
+        ))
+        .await
+        {
+            return Err(invalid_input(
+                crate::state::messages::ROLE_NOT_ASSUMABLE.to_string(),
+            ));
+        }
+
+        // A configuration APPLIES to Data Catalog resources, and those are governed by Lake
+        // Formation: a principal reads a table's metadata only while it holds a Lake Formation
+        // permission on that table, and a database's only while it holds one on the database
+        // or on a resource inside it (see `crate::state::lake_formation`). Registering a
+        // configuration over a table is such a read — the configuration describes that table's
+        // evaluations and every run of it reads the table's definition — so a caller Lake
+        // Formation covers for none of the resources in scope is refused here and nothing is
+        // stored. Asked with NO store guard held: Lake Formation reads this same Data Catalog
+        // to resolve the resources its grants name. An emulator with no Lake Formation to ask
+        // answers `None`, which is no decision at all and refuses nothing.
+        if let Some(tables) = input.data_source.glue_tables.as_ref() {
+            // Boxed for the same reason as the role question above: the Lake Formation
+            // decision's own state machine is large.
+            let permissions = Box::pin(crate::state::lake_formation::catalog_permissions(
+                &*self.engine,
+                ctx,
+                &region,
+                &tables.catalog_id,
+            ))
+            .await;
+            if let Some(held) = permissions.as_ref() {
+                if let Some(refusal) = describe_refusal(&input.level, tables, held) {
+                    return Err(
+                        CreateDataQualityEvaluationConfigErrorModeled::AccessDeniedException(
+                            AccessDeniedException {
+                                message: Some(refusal),
+                            },
+                        )
+                        .into(),
+                    );
+                }
+            }
+        }
+
+        let now = ::std::time::SystemTime::now();
+        let mut store = state.lock();
+
+        // "A unique, case-sensitive identifier that you provide to ensure the operation
+        // completes no more than one time. If this token matches a previous request, the
+        // service ignores the request, but does not return an error." A RETRY carrying the
+        // token its configuration was created with, and describing that same configuration,
+        // is answered with the stored record and writes nothing — its `LastModifiedOn` does not
+        // move. The same token describing a DIFFERENT configuration is not that retry: it
+        // associates one identifier with two records, which is the case
+        // `IdempotentParameterMismatchException` states, so what it sent is refused rather than
+        // dropped behind a 200.
         //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("CreateDataQualityEvaluationConfig"))
+        // "The name must be unique within your account": the name is the whole address of a
+        // configuration, so every OTHER create for a name already taken — one carrying no
+        // token, and one carrying another — leaves what is stored exactly as it is and is
+        // refused on the name.
+        if let Some(stored) = store.data_quality_evaluation_configs.get(&input.name) {
+            if input.client_token.is_some() && stored.client_token == input.client_token {
+                if !stored.matches_create_input(&input) {
+                    return Err(token_reused());
+                }
+                ::tracing::info!(
+                    operation = "CreateDataQualityEvaluationConfig",
+                    configuration = %stored.name,
+                    "a repeat CreateDataQualityEvaluationConfig submitted the stored \
+                     configuration, so nothing was written"
+                );
+                return Ok(answer(&stored.name));
+            }
+            return Err(
+                CreateDataQualityEvaluationConfigErrorModeled::AlreadyExistsException(
+                    AlreadyExistsException {
+                        message: Some(
+                            crate::state::messages::DATA_QUALITY_EVALUATION_CONFIG_ALREADY_EXISTS
+                                .to_string(),
+                        ),
+                    },
+                )
+                .into(),
+            );
+        }
+        // The same identifier naming a configuration stored under ANOTHER name is that same
+        // mismatch: the create asks for a second record under an identifier that already names
+        // one, so nothing is written. The refusal names the configuration the REQUEST asked
+        // for, which is the record that was not created.
+        if let Some(token) = input.client_token.as_deref() {
+            if store
+                .data_quality_evaluation_configs
+                .values()
+                .any(|stored| stored.client_token.as_deref() == Some(token))
+            {
+                return Err(token_reused());
+            }
+        }
+
+        // "The name of a Data Quality Definition Language (DQDL) ruleset … You create the
+        // ruleset using the CreateDataQualityRuleset API": a configuration evaluates its
+        // tables with a ruleset this account holds, so one naming a ruleset that is not
+        // there is refused rather than stored pointing at nothing.
+        if let Some(ruleset) = input.ruleset_name.as_ref() {
+            if !store.data_quality_rulesets.contains_key(ruleset) {
+                return Err(
+                    CreateDataQualityEvaluationConfigErrorModeled::EntityNotFoundException(
+                        EntityNotFoundException {
+                            message: Some(
+                                crate::state::messages::data_quality_ruleset_not_found(ruleset),
+                            ),
+                            from_federation_source: None,
+                        },
+                    )
+                    .into(),
+                );
+            }
+        }
+        // The store is resident memory and this create is reachable by any caller, so the
+        // number of records one process will hold is bounded. Past the ceiling the request is
+        // refused with the operation's own modelled limit error.
+        if !store.can_store_data_quality_evaluation_config() {
+            return Err(
+                CreateDataQualityEvaluationConfigErrorModeled::ResourceNumberLimitExceededException(
+                    ResourceNumberLimitExceededException {
+                        message: Some(format!(
+                            "This account already holds the maximum of {} data quality \
+                             evaluation configurations",
+                            crate::state::MAX_DATA_QUALITY_EVALUATION_CONFIGS
+                        )),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        let stored = crate::state::DataQualityEvaluationConfigEntry::from_create_input(&input, now);
+        // Read off the record that is about to be stored, so the answer and a later read of
+        // this name cannot disagree about the configuration's name.
+        let created = answer(&stored.name);
+        store
+            .data_quality_evaluation_configs
+            .insert(stored.name.clone(), stored);
+        ::tracing::info!(
+            operation = "CreateDataQualityEvaluationConfig",
+            configuration = %input.name,
+            "created a Glue data quality evaluation configuration"
+        );
+
+        Ok(created)
     }
 }

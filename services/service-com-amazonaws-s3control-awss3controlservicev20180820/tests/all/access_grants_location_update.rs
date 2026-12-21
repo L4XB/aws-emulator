@@ -14,9 +14,10 @@
 //! Every row below differs along something that rule generalises over: the form
 //! of the registered scope (the default location `s3://`, a bucket with and
 //! without its trailing slash, a bucket and a prefix), the shape of the role
-//! ARN the update moves to (another partition, a role path, the modelled
-//! `IAMRoleArn` length bound), how many updates the location has had, and the
-//! account and Region that own the instance.
+//! ARN the update moves to (another partition, a role path, IAM's own bound on a
+//! role name), how many updates the location has had, and the account and Region
+//! that own the instance. A value the member does not admit and a value that
+//! names no IAM role are refused apart, each in its own code.
 //!
 //! Every assertion goes through the same front door a client uses: a buffered
 //! `http::Request` dispatched by the multi-service router, which deserializes
@@ -58,11 +59,22 @@ const ROLE_PREFIX: &str = "arn:aws:iam::123456789012:role/";
 /// `len 1..2048`.
 const MAX_ROLE_ARN_LEN: usize = 2048;
 
+/// The longest role NAME IAM gives a role
+/// (`com.amazonaws.iam#roleNameType`, len 1..64), which is what says whether an
+/// ARN the member admits names a role at all.
+const MAX_ROLE_NAME_LEN: usize = 64;
+
 /// A role ARN of exactly `len` characters, for the modelled length bound. `len`
 /// must leave room for [`ROLE_PREFIX`] and at least one character of role name.
 fn role_of_length(len: usize) -> String {
     let name_len = len - ROLE_PREFIX.len();
     format!("{ROLE_PREFIX}{}", "r".repeat(name_len))
+}
+
+/// A role ARN whose role NAME is exactly `len` characters, for IAM's own bound
+/// on a role's name.
+fn role_named(len: usize) -> String {
+    format!("{ROLE_PREFIX}{}", "r".repeat(len))
 }
 
 /// One update case: a registration, and the role an update moves it to.
@@ -119,15 +131,14 @@ fn update_cases() -> Vec<UpdateCase> {
             new_roles: vec!["arn:aws-us-gov:iam::123456789012:role/quarterly".to_string()],
         },
         UpdateCase {
-            case: "a third Region's instance, the longest role ARN IAMRoleArn admits",
+            case: "a third Region's instance, the longest role name IAM gives a role",
             account_id: ACCOUNT,
             region: THIRD_REGION,
             location_scope: "s3://partner-bucket/inbound/",
             new_roles: vec![
-                role_of_length(MAX_ROLE_ARN_LEN),
-                // The shortest the pattern admits: the fixed head and a
-                // one-character role name.
-                role_of_length(ROLE_PREFIX.len() + 1),
+                role_named(MAX_ROLE_NAME_LEN),
+                // The shortest a role name can be: one character.
+                role_named(1),
             ],
         },
     ]
@@ -518,7 +529,10 @@ async fn a_role_arn_past_the_modelled_length_bound_is_refused_and_replaces_nothi
     let registered = register(&emulator, case).await;
     let registration = Registration::of(&registered);
 
-    // One character past the modelled `IAMRoleArn` maximum, and far past it.
+    // One character past the modelled `IAMRoleArn` maximum, and far past it. The
+    // Access Grants surface answers every value it will not take in its own
+    // fixed sentence under its own code, whatever the member and whichever stage
+    // found the value.
     for len in [MAX_ROLE_ARN_LEN + 1, MAX_ROLE_ARN_LEN * 2] {
         let role = role_of_length(len);
         let refused = update_location(
@@ -536,9 +550,13 @@ async fn a_role_arn_past_the_modelled_length_bound_is_refused_and_replaces_nothi
             refused.status, refused.body
         );
         assert_eq!(
-            refused.code(),
-            "ValidationException",
-            "case {len}: expected the constraint refusal's error code, got body {}",
+            (
+                refused.code().as_str(),
+                refused.text("Message").as_deref().unwrap_or_default()
+            ),
+            ("InvalidRequest", "Invalid Request"),
+            "case {len}: expected this surface's own refusal of a value it will not take, got \
+             body {}",
             refused.body
         );
 
@@ -552,10 +570,13 @@ async fn a_role_arn_past_the_modelled_length_bound_is_refused_and_replaces_nothi
         );
     }
 
-    // The bound itself is accepted, which is what makes the refusals above
-    // about the length rather than about long role names.
+    // The longest ARN the MEMBER admits is still refused — its role name is far
+    // longer than any IAM role's — but as the invalid ROLE it names rather than
+    // as a value outside the member's bounds, which is what tells the two
+    // refusals apart. The longest role NAME IAM gives a role is accepted, so the
+    // refusals above are about the values rather than about long roles.
     let at_the_bound = role_of_length(MAX_ROLE_ARN_LEN);
-    let updated = update_location(
+    let refused_role = update_location(
         &emulator,
         case.account_id,
         case.region,
@@ -564,14 +585,35 @@ async fn a_role_arn_past_the_modelled_length_bound_is_refused_and_replaces_nothi
     )
     .await;
     assert_eq!(
+        (
+            refused_role.status,
+            refused_role.code().as_str(),
+            refused_role.text("Message").as_deref().unwrap_or_default()
+        ),
+        (400, "InvalidIamRole", "The specified IAM Role is invalid"),
+        "expected a role ARN at the modelled maximum to name no IAM role, got {} with body {}",
+        refused_role.status,
+        refused_role.body
+    );
+
+    let longest_name = role_named(MAX_ROLE_NAME_LEN);
+    let updated = update_location(
+        &emulator,
+        case.account_id,
+        case.region,
+        &registration.id,
+        &longest_name,
+    )
+    .await;
+    assert_eq!(
         updated.status, 200,
-        "expected a role ARN at the modelled maximum to be accepted, got {} with body {}",
+        "expected the longest role name IAM gives a role to be accepted, got {} with body {}",
         updated.status, updated.body
     );
     assert_eq!(
         updated.text("IAMRoleArn").unwrap_or_default(),
-        at_the_bound,
-        "expected the update at the modelled maximum to report that role, got body {}",
+        longest_name,
+        "expected the update to report that role, got body {}",
         updated.body
     );
 }

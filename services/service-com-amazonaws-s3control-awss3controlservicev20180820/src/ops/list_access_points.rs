@@ -141,13 +141,12 @@ impl From<ListAccessPointsErrorModeled> for ListAccessPointsError {
 /// range 0..1000), which is also the page size a caller who names none gets.
 const MAX_PAGE_SIZE: usize = 1000;
 
-/// Refuse a `MaxResults` outside the modelled range. The model carries no
-/// client-input error for this operation, so the refusal is the framework's
-/// 400 `ValidationException`.
+/// Refuse a `MaxResults` outside the modelled range. This operation declares no
+/// error shape, so the refusal is the one this service answers a request it will
+/// not carry out with ([`crate::state::request_invalid`]) rather than the
+/// framework's `ValidationException`, which is not a code S3 Control returns.
 fn out_of_range_page_size() -> ListAccessPointsError {
-    crate::scaffolded::Scaffolded::validation(format!(
-        "MaxResults must be between 0 and {MAX_PAGE_SIZE}"
-    ))
+    crate::state::request_invalid()
 }
 
 /// The `ListAccessPoints` operation.
@@ -217,11 +216,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             None => None,
             Some(token) => match crate::state::decode_page_token(token) {
                 Some(name) => Some(name),
-                None => {
-                    return Err(crate::scaffolded::Scaffolded::validation(
-                        "NextToken is not a continuation token this service issued",
-                    ))
-                }
+                None => return Err(crate::state::request_invalid()),
             },
         };
 

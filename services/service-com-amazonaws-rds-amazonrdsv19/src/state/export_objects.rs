@@ -127,6 +127,29 @@ pub fn export_only_entry_names_are_in_the_allowed_charset(entry: &str) -> bool {
     })
 }
 
+/// Whether `entry` — one `ExportOnly` value — names a path the engine family `wire` speaks
+/// SERVES.
+///
+/// The member publishes the forms per family: "database.table table-name … This format is
+/// valid only for RDS for MySQL, RDS for MariaDB, and Aurora MySQL" and "database.schema
+/// schema-name … database.schema.table table-name … This format is valid only for RDS for
+/// PostgreSQL and Aurora PostgreSQL". The MySQL engines have no schema layer between a
+/// database and its tables ([`ExportedTable::schema`]), so a three-part path names nothing in
+/// a source of that family however well formed it is; the PostgreSQL engines take every form.
+///
+/// Asked once the SOURCE has resolved, because the family is the source's and not the
+/// request's. Whether the entry is written in one of the published forms at all, and out of
+/// the characters a name may carry, is decided off the request alone
+/// ([`export_only_entry_is_well_formed`],
+/// [`export_only_entry_names_are_in_the_allowed_charset`]).
+#[must_use]
+pub fn export_only_entry_names_a_path_of(entry: &str, wire: EngineWire) -> bool {
+    match wire {
+        EngineWire::MySql => entry.split('.').count() <= 2,
+        EngineWire::Postgres => true,
+    }
+}
+
 /// Whether an export limited to `export_only` includes the table `(database, schema, table)`.
 ///
 /// An empty list exports everything ("If this parameter isn't provided, all of the data is

@@ -3,8 +3,11 @@
 //! @op CreateJob
 //! IMPLEMENTED: records a job in state — a fresh `Id` and `Arn`, `State` `WAITING`,
 //! the response form of the `Details` the request carried, and the asset
-//! configuration — after refusing a `Details` that does not match `Type`, and one
-//! naming a data set or revision this emulator does not hold. For a job that takes its
+//! configuration — after refusing a `Details` that does not match `Type`, one naming a
+//! data set or revision this emulator does not hold, an export whose encryption and
+//! KMS key do not agree, an export whose destinations would write two different assets
+//! to one Amazon S3 object, and a job whose `Type` the named data set's `Origin`
+//! cannot support. For a job that takes its
 //! content from an upload, the URL this call announces is a real, writable location
 //! until the expiry announced with it: it is PRESIGNED for this emulator's own endpoint
 //! ([`UploadAddress`]) and the upload plane in `crate::service` serves the PUT. The job
@@ -214,6 +217,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
                 .into());
             };
+            // What a job type does decides which data sets it can do it to, and the
+            // data set's `Origin` is what says whether this is such a data set, so a
+            // job the stored `Origin` cannot support is refused here rather than
+            // recorded: nothing about it could ever run.
+            if let Some(required) = required_origin_for(&input.r#type) {
+                if data_set.origin != required {
+                    return Err(CreateJobErrorModeled::ValidationException(
+                        crate::state::job_type_incompatible_with_origin(
+                            &input.r#type,
+                            &data_set.origin,
+                        ),
+                    )
+                    .into());
+                }
+            }
             for revision_id in &plan.revision_ids {
                 let Some(revision) = data_set.revisions.get(revision_id) else {
                     return Err(CreateJobErrorModeled::ResourceNotFoundException(
@@ -231,6 +249,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                             revision_id,
                             crate::state::revision_is_finalized_message(revision_id),
                         ),
+                    )
+                    .into());
+                }
+            }
+            // An export writes one Amazon S3 object per asset it names, so two
+            // destinations resolving to one object would have one asset's copy
+            // overwrite another's: the export is refused rather than recorded, since
+            // neither copy could then be published faithfully.
+            if let Some(export) = plan.details.export_assets_to_s3.as_ref() {
+                if exports_distinct_assets_to_one_object(
+                    &export.asset_destinations,
+                    data_set.revisions.get(&export.revision_id),
+                ) {
+                    return Err(CreateJobErrorModeled::ValidationException(
+                        crate::state::distinct_assets_to_one_object(),
                     )
                     .into());
                 }
@@ -327,6 +360,66 @@ pub const DETAILS_MEMBER_FOR_TYPE: &[(&str, &str)] = &[
     ),
     ("IMPORT_ASSET_FROM_SIGNED_URL", "ImportAssetFromSignedUrl"),
 ];
+
+/// The `Origin` a data set has to carry for a job of a given `Type` to be able to do
+/// its work on it.
+///
+/// A data set's `Origin` says WHOSE data set it is: `OWNED` is one this account
+/// publishes, `ENTITLED` a copy of someone else's that this account subscribes to
+/// (`smithy_query(query="doc", shape="DataSetEntry", member="Origin")`). Taking a copy
+/// of whole revisions out to Amazon S3 is what a subscriber does with the data set
+/// shared with it, which is the same work an event action's auto-export does — and the
+/// model's own `Origin` documentation is what both read — so that job type is
+/// compatible only with an entitled data set. Every other `Type` the model admits does
+/// work either side can do, so no `Origin` is required of it and none appears here.
+const REQUIRED_ORIGIN_FOR_TYPE: &[(&str, &str)] =
+    &[("EXPORT_REVISIONS_TO_S3", crate::state::ORIGIN_ENTITLED)];
+
+/// The `Origin` [`REQUIRED_ORIGIN_FOR_TYPE`] holds `job_type` to, or `None` for a type
+/// that works on a data set of either origin.
+fn required_origin_for(job_type: &str) -> Option<&'static str> {
+    REQUIRED_ORIGIN_FOR_TYPE
+        .iter()
+        .find(|(value, _)| *value == job_type)
+        .map(|(_, origin)| *origin)
+}
+
+/// Whether `destinations` would write two DIFFERENT assets to one Amazon S3 object.
+///
+/// A destination names the object it writes by its `Bucket` and its `Key`, and the
+/// model leaves `Key` optional (`smithy_query(query="shape",
+/// shape="AssetDestinationEntry")`): a destination naming none targets the asset's own
+/// name, so the comparison is made on the key each destination RESOLVES to. `revision`
+/// is the revision the export reads, which is where those names are looked up; a
+/// destination naming an asset that revision does not hold resolves to no name and is
+/// compared under the asset's own identifier, which collides with no other asset's.
+///
+/// Two destinations naming the SAME asset do not collide: one asset's copy written to
+/// one object is that one copy, however many times the request asks for it.
+fn exports_distinct_assets_to_one_object(
+    destinations: &[AssetDestinationEntry],
+    revision: Option<&crate::state::Revision>,
+) -> bool {
+    let mut targets: ::std::collections::HashMap<(&str, String), &str> =
+        ::std::collections::HashMap::new();
+    for destination in destinations {
+        let key = destination.key.clone().unwrap_or_else(|| {
+            revision
+                .and_then(|revision| revision.asset(&destination.asset_id))
+                .map_or_else(|| destination.asset_id.clone(), |asset| asset.name.clone())
+        });
+        if targets
+            .insert(
+                (destination.bucket.as_str(), key),
+                destination.asset_id.as_str(),
+            )
+            .is_some_and(|other| other != destination.asset_id)
+        {
+            return true;
+        }
+    }
+    false
+}
 
 /// How long a URL this operation hands out stays valid, in seconds: the window every
 /// presigned URL this service publishes carries
@@ -588,6 +681,7 @@ fn plan_job(
                 "Details.ExportAssetsToS3.AssetDestinations",
                 detail.asset_destinations.len(),
             )?;
+            crate::state::check_export_encryption(detail.encryption.as_ref())?;
             Ok(Plan {
                 data_set_id: detail.data_set_id.clone(),
                 revision_ids: vec![detail.revision_id.clone()],
@@ -610,6 +704,7 @@ fn plan_job(
                 "Details.ExportRevisionsToS3.RevisionDestinations",
                 detail.revision_destinations.len(),
             )?;
+            crate::state::check_export_encryption(detail.encryption.as_ref())?;
             Ok(Plan {
                 data_set_id: detail.data_set_id.clone(),
                 // This is the one job type whose details name MANY revisions.

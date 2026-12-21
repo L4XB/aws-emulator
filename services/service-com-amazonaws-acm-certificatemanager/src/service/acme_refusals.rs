@@ -45,7 +45,7 @@ macro_rules! acme_operations {
                 stringify!($operation),
                 super::stated_refusals::wrap(
                     crate::ops::$module::$operation::new(::std::sync::Arc::clone($engine)),
-                    StatedBy::AcmeSurface,
+                    StatedBy::Acme,
                 ),
             );
         )+

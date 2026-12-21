@@ -103,10 +103,26 @@ pub fn addressed_port(host: Option<&str>) -> Option<i32> {
 /// `None` when the request names no host at all, which addresses nothing.
 #[must_use]
 pub fn addressed_host(uri: &str, host_header: Option<&str>) -> Option<String> {
+    addressed_host_of(absolute_form_authority(uri), host_header).map(str::to_string)
+}
+
+/// [`addressed_host`] over an ALREADY PARSED request target, borrowed from the request it was
+/// read off: the same rule, for a caller holding the request's parts (whose `uri` is an
+/// [`::http::Uri`] rather than a string) or one that needs the host without copying it.
+///
+/// The companion of [`addressed_authority_of`] for the OTHER question — the host the client
+/// STATED rather than the authority the request was sent to — so the two readings a plane
+/// takes of one request come from this one module and cannot drift apart.
+///
+/// `None` when the request names no host at all, which states nothing.
+#[must_use]
+pub fn addressed_host_of<'a>(
+    uri_authority: Option<&'a str>,
+    host_header: Option<&'a str>,
+) -> Option<&'a str> {
     host_header
         .filter(|host| !host.is_empty())
-        .or_else(|| absolute_form_authority(uri))
-        .map(str::to_string)
+        .or_else(|| uri_authority.filter(|authority| !authority.is_empty()))
 }
 
 /// The authority a request was SENT TO, borrowed from the request it was read off: the

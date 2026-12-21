@@ -626,6 +626,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> IssueCertificate<
                 not_after,
             },
             input.template_arn,
+            // The client asked this service's own API for the certificate, so no Amazon Web
+            // Services service requested it on the client's behalf.
+            None,
             now,
         ) else {
             return Err(invalid_args(

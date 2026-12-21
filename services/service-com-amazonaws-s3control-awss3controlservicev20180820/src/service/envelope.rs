@@ -59,6 +59,17 @@
 //!   the same reason: the greedy label is the whole path there, so a label naming
 //!   no addressable form is a path that resolves to no resource.
 //!
+//! One rule covers every refusal the request BOUNDARY made before a handler ran
+//! ([`restated`]): the operations behind these routes declare no error shape at
+//! all (`smithy_query(query="digest")`), so this service's answer to a value it
+//! will not take is its own recorded S3-style `<Code>`/`<Message>` and never the
+//! boundary's `ValidationException`, whose code belongs to another protocol and
+//! whose sentence names the member in another API's casing and echoes the value
+//! the caller sent back to it. The answers that replace it are a tag set past
+//! its member's maximum, a bucket SCOPE that resolves to no bucket (both
+//! [`crate::state::input_refusals`]), and — for every other value — the sentence
+//! the addressed surface words such a request with.
+//!
 //! Not every failure travels in the wrapped envelope: the Storage Lens
 //! CONFIGURATION surface answers the refusals of its OWN resource in the FLAT
 //! document `<Error><Code/><Message/>[<member/>…]<RequestId/><HostId/></Error>`
@@ -182,6 +193,36 @@ const MULTI_REGION_ACCESS_POINT_NAME_MEMBERS: [&str; 2] = ["details.name", "name
 /// `smithy_query(query="operation", operation="CreateAccessPoint")`), spelled as
 /// the request boundary states a member path.
 const ACCESS_POINT_BUCKET_MEMBER: &str = "bucket";
+
+/// The member a TAG SET travels in, spelled as the request boundary states a
+/// member path: every operation that takes one binds it as `Tags` targeting
+/// `TagList` (`smithy_query(query="operation",
+/// operation="CreateAccessPoint,CreateAccessGrantsLocation,CreateStorageLensGroup")`),
+/// so one member path names the tag set of every one of them. A refusal over a
+/// tag's own KEY or VALUE names a path UNDER this one and is a different
+/// refusal, about the tag's text rather than how many there are.
+const TAGS_MEMBER: &str = "tags";
+
+/// The two routes that SCOPE a listing of access points to one bucket, and the
+/// member each states that scope in — which is also the query parameter it
+/// arrives in: `ListAccessPointsRequest$Bucket` is `@httpQuery("bucket")` and
+/// `ListAccessPointsForDirectoryBucketsRequest$DirectoryBucket` is
+/// `@httpQuery("directoryBucket")`, each bound on the listing's own path
+/// (`smithy_query(query="operation",
+/// operation="ListAccessPoints,ListAccessPointsForDirectoryBuckets")`).
+const LISTING_BUCKET_SCOPES: [(&str, &str); 2] = [
+    ("/v20180820/accesspoint", "bucket"),
+    ("/v20180820/accesspointfordirectory", "directoryBucket"),
+];
+
+/// The path space every S3 Access Grants route is bound under: the instance,
+/// its registered locations, its grants and the data access it vends are all
+/// `/v20180820/accessgrantsinstance` or a sub-resource of it
+/// (`smithy_query(query="digest")`). That surface words the refusal of a value
+/// it will not take its own way ([`crate::state::access_grants_input`]), so the
+/// path is what says which wording a refusal answered before any operation ran
+/// carries.
+const ACCESS_GRANTS_PATH: &str = "/v20180820/accessgrantsinstance";
 
 /// The members a request's own ADDRESS is read from, as a refusal names them:
 /// the configuration id its path carries and the account id its header carries
@@ -810,19 +851,97 @@ fn creates_access_point(req: &RtRequest, path: &str) -> bool {
             .is_some_and(|name| !name.is_empty() && !name.contains('/'))
 }
 
-/// This service's own answer to a refusal the boundary stated in the
-/// framework's vocabulary, or `None` to keep the framework's rendering.
+/// Whether `refusal` is the boundary refusing the request because the TAG SET it
+/// carried holds more tags than the member's own maximum admits — and WHICH
+/// maximum it was refused against.
 ///
-/// Reads the REQUEST and the REFUSAL, not the operation: a GET under the
-/// asynchronous-request path space addresses one request token, and a token the
-/// boundary would not read is one this service never minted, so it names no
-/// request — which is the one refusal that says so (see the module docs). A
-/// request whose BODY the codec could not read at all is restated as the one
-/// refusal this service answers a request it will not carry out with, whatever
-/// the member and whatever the value: the codec's own sentence is neither this
-/// service's wording nor a code a client branches on. The Batch Operations job
-/// surface answers that SAME refusal for every value the model does not admit,
-/// read or unread, for the same reason.
+/// Read off the member path and the requirement the refusal states: the member is
+/// the tag set itself ([`TAGS_MEMBER`]) and the requirement is the one the
+/// framework words for an `@length` maximum
+/// ([`::service_common::validation_message::requirement`], which takes that
+/// sentence out of the framework's own clause rather than spelling a second copy
+/// of it here). Every maximum a tag set of this service is held to is tried, so
+/// the refusal is recognised — and its sentence names the limit it was made
+/// against — whichever member carried the set and whatever that member's bound
+/// is. A refusal over the tag set's minimum, over a tag's own text, or over any
+/// other member is a different refusal and is not this one.
+fn refused_tag_limit(refusal: &str) -> Option<usize> {
+    if !refused_over_member(refusal, TAGS_MEMBER) {
+        return None;
+    }
+    crate::state::TAG_SET_MAXIMA.into_iter().find(|limit| {
+        let requirement = ::service_common::validation_message::requirement(
+            ::aws_smithy_schema_server::ViolationKind::MaxLength(*limit as i64),
+        );
+        refusal_states(refusal, &requirement)
+    })
+}
+
+/// The bucket a listing was SCOPED to, when `req` is one of the two access point
+/// listings and `refusal` is the boundary refusing it over the member that scope
+/// travels in — and `None` for every other request and every other refusal.
+///
+/// The name is read back out of the request's own query, which is where that
+/// member arrives ([`LISTING_BUCKET_SCOPES`]), because the refusal is answered
+/// about the bucket the caller named rather than about the member it named it
+/// in. Percent-decoded the way the codec that deserializes a query-bound member
+/// would decode it (`::service_common::bound_query_parameter`), so the name the
+/// answer carries is the one the caller sent. A scope this reading cannot recover
+/// from the query names no bucket for the answer to be about, so it is left to
+/// the refusal this service gives a request it will not carry out rather than
+/// answered as a bucket that is not there with no bucket named.
+fn refused_listing_scope(req: &RtRequest, path: &str, refusal: &str) -> Option<String> {
+    if !req.method().eq_ignore_ascii_case("GET") {
+        return None;
+    }
+    let (_, member) = LISTING_BUCKET_SCOPES
+        .iter()
+        .find(|(route, _)| *route == path)?;
+    if !refused_over_member(refusal, member) {
+        return None;
+    }
+    ::service_common::bound_query_parameter(request_query(req.uri()), member)
+        .filter(|bucket| !bucket.is_empty())
+}
+
+/// The sentence this service refuses a request it will not carry out with on the
+/// surface `path` addresses.
+///
+/// One wording per surface, each the one recorded for it: the S3 Access Grants
+/// routes word it [`crate::state::access_grants_input::INPUT_INVALID_MESSAGE`]
+/// (the same sentence that surface's handlers answer an unusable value with) and
+/// every other route of this service words it
+/// [`crate::state::REQUEST_INVALID_MESSAGE`]. Both travel under the one code
+/// this service refuses such a request with.
+fn surface_invalid_request_message(path: &str) -> &'static str {
+    match path.starts_with(ACCESS_GRANTS_PATH) {
+        true => crate::state::access_grants_input::INPUT_INVALID_MESSAGE,
+        false => crate::state::REQUEST_INVALID_MESSAGE,
+    }
+}
+
+/// This service's own answer to a refusal the boundary stated in the
+/// framework's vocabulary, and `None` for every response that is not one.
+///
+/// EVERY such refusal is restated: the operations behind these routes declare no
+/// error shape at all, so the framework's `ValidationException` — its code, its
+/// status and the sentence that names the member in another API's casing and
+/// echoes the submitted value — is not an answer S3 Control gives, and a client
+/// branching on a code it never returns sees a failure it cannot place. Which
+/// answer replaces it is read off the REQUEST and the REFUSAL, not off the
+/// operation: a GET under the asynchronous-request path space addresses one
+/// request token, and a token the boundary would not read is one this service
+/// never minted, so it names no request — which is the one refusal that says so
+/// (see the module docs). A request whose BODY the codec could not read at all
+/// is restated as the one refusal this service answers a request it will not
+/// carry out with, whatever the member and whatever the value: the codec's own
+/// sentence is neither this service's wording nor a code a client branches on.
+/// The Batch Operations job surface answers that SAME refusal for every value
+/// the model does not admit, read or unread, for the same reason. A tag set past
+/// its member's maximum and a bucket SCOPE a listing could not have resolved
+/// each have their own answer ([`crate::state::input_refusals`]), and everything
+/// else reads the sentence its surface words such a request with
+/// ([`surface_invalid_request_message`]).
 fn restated(req: &RtRequest, resp: &RtResponse) -> Option<RtResponse> {
     let refusal = framework_refusal(resp)?;
     let path = request_path(req.uri());
@@ -910,7 +1029,56 @@ fn restated(req: &RtRequest, resp: &RtResponse) -> Option<RtResponse> {
             &[],
         ));
     }
-    None
+    // A tag set past the maximum its member admits: a tag set over the limit is
+    // its own refusal wherever this service finds it
+    // ([`crate::state::input_refusals::too_many_tags`]), naming the limit that
+    // was exceeded, because that is the code a tag-management client prunes tags
+    // and retries on — it cannot read "too many tags" out of a constraint
+    // report. The limit stated is the member's own modelled maximum, which is
+    // also the one the refusal was made against ([`refused_tag_limit`]).
+    if let Some(limit) = refused_tag_limit(refusal) {
+        return Some(error_response(
+            Envelope::of(path),
+            crate::state::input_refusals::TOO_MANY_TAGS_STATUS,
+            crate::state::input_refusals::TOO_MANY_TAGS_CODE,
+            &crate::state::input_refusals::too_many_tags_message(limit),
+            &[],
+        ));
+    }
+    // The bucket a listing is SCOPED to is RESOLVED, not held to the shape of a
+    // name: the scope names the bucket whose access points are to be listed, so
+    // a value outside `BucketName`'s modelled bounds is a name no bucket can
+    // carry and resolves to no bucket — the same answer as any other bucket that
+    // is not there, naming the bucket the request named
+    // ([`crate::state::input_refusals`]). No store is read for it: a name
+    // outside those bounds is one no bucket of this emulator can have been
+    // created under, so the resolution has one outcome whatever the store holds.
+    if let Some(bucket) = refused_listing_scope(req, path, refusal) {
+        return Some(error_response(
+            Envelope::of(path),
+            crate::state::input_refusals::BUCKET_ABSENT_STATUS,
+            crate::state::NO_SUCH_BUCKET_CODE,
+            crate::state::input_refusals::BUCKET_ABSENT_MESSAGE,
+            &[(
+                crate::state::input_refusals::BUCKET_NAME_ELEMENT,
+                bucket.as_str(),
+            )],
+        ));
+    }
+    // Every other value this service will not take. S3 Control declares no
+    // error shape for the operations these refusals belong to, so its answer to
+    // one is the recorded `InvalidRequest` in the sentence its surface words it
+    // with ([`surface_invalid_request_message`]) — never the boundary's own
+    // code, which belongs to another protocol, and never its sentence, which
+    // names the member in another API's casing and echoes the value the caller
+    // sent back to it.
+    Some(error_response(
+        Envelope::of(path),
+        crate::state::REQUEST_INVALID_STATUS,
+        crate::state::REQUEST_INVALID_CODE,
+        surface_invalid_request_message(path),
+        &[],
+    ))
 }
 
 /// The generated definition, with the error envelope finished on the three
@@ -1394,35 +1562,17 @@ mod tests {
     }
 
     #[test]
-    fn a_refusal_this_rule_does_not_own_keeps_its_own_wording() {        let cases: [(&str, RtRequest, RtResponse); 4] = [
-            (
-                "a refusal over another member of the same route",
-                request("GET", "/v20180820/async-requests/mrap/arn:aws:s3:::request"),
-                boundary_refusal(
-                    FRAMEWORK_REFUSAL_CODE,
-                    "1 validation error detected: Value &apos;nope&apos; at &apos;accountId&apos; \
-                     failed to satisfy constraint: Member must satisfy regular expression \
-                     pattern: ^\\d{12}$",
-                ),
-            ),
-            (
-                "a token refusal on another route",
-                request("GET", "/v20180820/mrap/instances/reports-mrap"),
-                boundary_refusal(
-                    FRAMEWORK_REFUSAL_CODE,
-                    "1 validation error detected: Value &apos;x&apos; at \
-                     &apos;requestTokenARN&apos; failed to satisfy constraint: Member must \
-                     satisfy regular expression pattern: ^arn:.+$",
-                ),
-            ),
+    fn a_refusal_a_handler_worded_itself_is_left_as_it_is() {
+        // Only a refusal the BOUNDARY made is restated: a refusal a handler
+        // worded is this service's answer already, even when it carries the
+        // framework's own error code, and the document says which layer
+        // answered.
+        let cases: [(&str, RtRequest, RtResponse); 2] = [
             (
                 "a refusal this service worded itself",
                 request("GET", "/v20180820/async-requests/mrap/arn:aws:s3:::request"),
                 serialized_error(404, "NoSuchAsyncRequest", "The specified request was not found."),
             ),
-            // A handler's own refusal can carry the framework's error code; the
-            // document says which layer answered, so the handler's wording
-            // stands.
             (
                 "a handler refusing the request it was given",
                 request("GET", "/v20180820/accesspoint?nextToken=not-a-token"),
@@ -1439,6 +1589,223 @@ mod tests {
                 "case {case:?}: expected the refusal to keep its own wording"
             );
         }
+    }
+
+    #[test]
+    fn a_boundary_refusal_no_other_rule_owns_is_stated_as_its_surface_states_one() {
+        // A refusal over a member none of the rules above owns keeps 400 and
+        // gains this service's own code and the sentence its surface words such
+        // a request with — never the framework's code, and never its sentence.
+        // The rows differ along what the rule generalises over: the member, the
+        // constraint it broke, the method and the surface the route belongs to.
+        let cases: [(&str, RtRequest, &str, &str); 5] = [
+            (
+                "another member of a route one rule owns",
+                request("GET", "/v20180820/async-requests/mrap/arn:aws:s3:::request"),
+                "1 validation error detected: Value &apos;nope&apos; at &apos;accountId&apos; \
+                 failed to satisfy constraint: Member must satisfy regular expression \
+                 pattern: ^\\d{12}$",
+                crate::state::REQUEST_INVALID_MESSAGE,
+            ),
+            (
+                "a token refusal on another route",
+                request("GET", "/v20180820/mrap/instances/reports-mrap"),
+                "1 validation error detected: Value &apos;x&apos; at \
+                 &apos;requestTokenARN&apos; failed to satisfy constraint: Member must \
+                 satisfy regular expression pattern: ^arn:.+$",
+                crate::state::REQUEST_INVALID_MESSAGE,
+            ),
+            (
+                "the bucket account id of a create",
+                request("PUT", "/v20180820/accesspoint/reports-ap"),
+                "1 validation error detected: Value &apos;abcdefghijkl&apos; at \
+                 &apos;bucketAccountId&apos; failed to satisfy constraint: Member must satisfy \
+                 regular expression pattern: ^\\d{12}$",
+                crate::state::REQUEST_INVALID_MESSAGE,
+            ),
+            (
+                "a role ARN past its length on the Access Grants surface",
+                request("POST", "/v20180820/accessgrantsinstance/location"),
+                "1 validation error detected: Value &apos;arn:aws:iam::123456789012:role/x&apos; \
+                 at &apos;iAMRoleArn&apos; failed to satisfy constraint: Member must have \
+                 length less than or equal to 2048",
+                crate::state::access_grants_input::INPUT_INVALID_MESSAGE,
+            ),
+            (
+                "a grant scope on the Access Grants surface",
+                request("GET", "/v20180820/accessgrantsinstance/grants"),
+                "1 validation error detected: Value &apos;&apos; at &apos;grantScope&apos; \
+                 failed to satisfy constraint: Member must have length greater than or equal \
+                 to 1",
+                crate::state::access_grants_input::INPUT_INVALID_MESSAGE,
+            ),
+        ];
+        for (case, req, message, expected_message) in cases {
+            let refusal = boundary_refusal(FRAMEWORK_REFUSAL_CODE, message);
+            let restated = restated(&req, &refusal).expect("every boundary refusal is restated");
+            let body = body_text(&restated).expect("a text body").to_string();
+            assert_eq!(
+                (
+                    restated.status().as_u16(),
+                    element_text(&body, "Code").map(str::to_string),
+                    element_text(&body, "Message").map(str::to_string),
+                ),
+                (
+                    crate::state::REQUEST_INVALID_STATUS,
+                    Some(crate::state::REQUEST_INVALID_CODE.to_string()),
+                    Some(expected_message.to_string()),
+                ),
+                "case {case:?}: expected this service's own refusal, got {body}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_tag_set_past_its_members_maximum_is_stated_as_the_tag_limit_refusal() {
+        let limit = crate::state::MAX_RESOURCE_TAGS;
+        // Every operation that takes a tag set names it in the one member, so
+        // the rows differ along the route, the method and the count sent; a
+        // refusal over a tag's own TEXT names a path under that member and is a
+        // different refusal.
+        for (case, req, message, expected_code) in [
+            (
+                "a create of a Storage Lens group",
+                request("POST", "/v20180820/storagelensgroup"),
+                format!(
+                    "1 validation error detected: Value &apos;{} items&apos; at &apos;tags&apos; \
+                     failed to satisfy constraint: Member must have length less than or equal \
+                     to {limit}",
+                    limit + 1
+                ),
+                crate::state::input_refusals::TOO_MANY_TAGS_CODE,
+            ),
+            (
+                "a create of an access point",
+                request("PUT", "/v20180820/accesspoint/reports-ap"),
+                format!(
+                    "1 validation error detected: Value &apos;{} items&apos; at &apos;tags&apos; \
+                     failed to satisfy constraint: Member must have length less than or equal \
+                     to {limit}",
+                    limit * 2
+                ),
+                crate::state::input_refusals::TOO_MANY_TAGS_CODE,
+            ),
+            (
+                "a tag whose key is outside the published text rules",
+                request("POST", "/v20180820/storagelensgroup"),
+                "1 validation error detected: Value &apos;x&apos; at &apos;tags.1.member.key&apos; \
+                 failed to satisfy constraint: Member must satisfy regular expression pattern: \
+                 ^[a-z]+$"
+                    .to_string(),
+                crate::state::REQUEST_INVALID_CODE,
+            ),
+            (
+                "a tag set refused against a maximum no tag set of this service is held to",
+                request("POST", "/v20180820/storagelensgroup"),
+                "1 validation error detected: Value &apos;11 items&apos; at &apos;tags&apos; \
+                 failed to satisfy constraint: Member must have length less than or equal to 10"
+                    .to_string(),
+                crate::state::REQUEST_INVALID_CODE,
+            ),
+        ] {
+            let refusal = boundary_refusal(FRAMEWORK_REFUSAL_CODE, &message);
+            let restated = restated(&req, &refusal).expect("every boundary refusal is restated");
+            let body = body_text(&restated).expect("a text body").to_string();
+            assert_eq!(
+                element_text(&body, "Code").map(str::to_string),
+                Some(expected_code.to_string()),
+                "case {case:?}: expected {expected_code}, got {body}"
+            );
+            if expected_code == crate::state::input_refusals::TOO_MANY_TAGS_CODE {
+                assert_eq!(
+                    (
+                        restated.status().as_u16(),
+                        element_text(&body, "Message").map(str::to_string),
+                    ),
+                    (
+                        crate::state::input_refusals::TOO_MANY_TAGS_STATUS,
+                        Some(crate::state::input_refusals::too_many_tags_message(limit)),
+                    ),
+                    "case {case:?}: expected the tag-limit refusal, got {body}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_bucket_scope_the_boundary_refused_is_stated_as_the_bucket_not_being_there() {
+        // Both listings that scope by a bucket, each refused over the member its
+        // scope travels in: the answer names the bucket the request named,
+        // whatever the length that made the boundary refuse it. A refusal whose
+        // scope cannot be read back out of the query names no bucket, so it
+        // reads this service's general refusal instead.
+        for (case, route, member, bucket) in [
+            (
+                "the general purpose listing",
+                "/v20180820/accesspoint",
+                "bucket",
+                "b".repeat(256),
+            ),
+            (
+                "the directory listing",
+                "/v20180820/accesspointfordirectory",
+                "directoryBucket",
+                "ab".to_string(),
+            ),
+        ] {
+            let req = request("GET", &format!("{route}?{member}={bucket}"));
+            let refusal = boundary_refusal(
+                FRAMEWORK_REFUSAL_CODE,
+                &format!(
+                    "1 validation error detected: Value &apos;{bucket}&apos; at \
+                     &apos;{member}&apos; failed to satisfy constraint: Member must have \
+                     length less than or equal to 255"
+                ),
+            );
+            let restated = restated(&req, &refusal).expect("every boundary refusal is restated");
+            let body = body_text(&restated).expect("a text body").to_string();
+            assert_eq!(
+                (
+                    restated.status().as_u16(),
+                    element_text(&body, "Code").map(str::to_string),
+                    element_text(&body, "Message").map(str::to_string),
+                    element_text(&body, crate::state::input_refusals::BUCKET_NAME_ELEMENT)
+                        .map(str::to_string),
+                ),
+                (
+                    crate::state::input_refusals::BUCKET_ABSENT_STATUS,
+                    Some(crate::state::NO_SUCH_BUCKET_CODE.to_string()),
+                    Some(crate::state::input_refusals::BUCKET_ABSENT_MESSAGE.to_string()),
+                    Some(bucket.clone()),
+                ),
+                "case {case:?}: expected the missing-bucket refusal naming the bucket, got {body}"
+            );
+        }
+
+        // A listing refused over the scope member whose query carries no such
+        // parameter at all: there is no bucket for the answer to be about, so it
+        // reads this service's general refusal rather than naming an empty one.
+        let req = request("GET", "/v20180820/accesspoint?maxResults=1");
+        let refusal = boundary_refusal(
+            FRAMEWORK_REFUSAL_CODE,
+            "1 validation error detected: Value &apos;ab&apos; at &apos;bucket&apos; failed to \
+             satisfy constraint: Member must have length greater than or equal to 3",
+        );
+        let restated = restated(&req, &refusal).expect("every boundary refusal is restated");
+        let body = body_text(&restated).expect("a text body").to_string();
+        assert_eq!(
+            (
+                restated.status().as_u16(),
+                element_text(&body, "Code").map(str::to_string),
+                element_text(&body, crate::state::input_refusals::BUCKET_NAME_ELEMENT),
+            ),
+            (
+                crate::state::REQUEST_INVALID_STATUS,
+                Some(crate::state::REQUEST_INVALID_CODE.to_string()),
+                None,
+            ),
+            "case \"a scope the query does not carry\": expected the general refusal, got {body}"
+        );
     }
 
     #[test]
@@ -1579,9 +1946,11 @@ mod tests {
 
     #[test]
     fn a_storage_lens_document_the_boundary_refused_is_restated_as_malformed() {
-        // A refusal over the DOCUMENT is restated; one over the request's own
-        // address — the id in its path, the account in its header — keeps the
-        // cause its caller has to fix.
+        // A refusal over the DOCUMENT is restated as the malformed-document
+        // answer that surface gives; one over the request's own address — the id
+        // in its path, the account in its header — is not about the document, so
+        // it keeps the cause its caller has to fix and reads this service's
+        // general refusal instead.
         for (case, message, restated_as_malformed) in [
             (
                 "a body the codec could not read",
@@ -1634,8 +2003,15 @@ mod tests {
                 let stated = answered.as_ref().and_then(|resp| {
                     body_text(resp).and_then(|body| element_text(body, "Code").map(str::to_string))
                 });
-                let expected = restated_as_malformed
-                    .then(|| crate::state::MALFORMED_XML_CODE.to_string());
+                let expected = Some(match restated_as_malformed {
+                    true => crate::state::MALFORMED_XML_CODE.to_string(),
+                    // A refusal over the request's own address is not about the
+                    // document, so it is not the malformed-document answer — it
+                    // is this service's general refusal of a request it will not
+                    // carry out, which is what every boundary refusal it owns no
+                    // other answer for reads.
+                    false => crate::state::REQUEST_INVALID_CODE.to_string(),
+                });
                 assert_eq!(
                     stated, expected,
                     "case {case:?} at {path:?}: expected {expected:?}"

@@ -61,7 +61,9 @@ const MANAGED_KEY_ALIAS: &str = "alias/aws/codeartifact";
 
 /// A router with CodeArtifact AND KMS mounted over one shared engine — the assembly a case
 /// about the key a domain is encrypted with needs, since that key is KMS's own resource.
-fn emulator_with_kms() -> MultiServiceRouter {
+/// Shared with `list_projection_resource_fields.rs`, which holds the same pairing to a
+/// listing of several domains at once.
+pub(crate) fn emulator_with_kms() -> MultiServiceRouter {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
     router.set_request_authentication(false);
@@ -78,7 +80,7 @@ fn emulator_with_kms() -> MultiServiceRouter {
 
 /// Call one KMS operation: `awsJson1_1`, `POST /` with
 /// `X-Amz-Target: TrentService.<Operation>`, signed for [`REGION`].
-async fn kms(router: &MultiServiceRouter, operation: &str, body: Value) -> (u16, Value) {
+pub(crate) async fn kms(router: &MultiServiceRouter, operation: &str, body: Value) -> (u16, Value) {
     let request = http::Request::builder()
         .method("POST")
         .uri("/")

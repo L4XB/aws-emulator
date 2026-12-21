@@ -1,27 +1,31 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! `ComposeEnvironments` RESOLVES its version labels and composes NOTHING.
+//! `ComposeEnvironments` COMPOSES ONE ENVIRONMENT PER VERSION LABEL, out of the
+//! environment manifest in that version's source bundle.
 //!
-//! The rule under test: the group composition is withdrawn, so a call whose
-//! `ApplicationName` and whose every `VersionLabel` resolve — each to a
+//! The rule under test: "create or update a group of environments that each run a
+//! separate component of a single application. Takes a list of version labels
+//! that specify application source bundles for each of the environments to create
+//! or update. The name of each environment and other required information must be
+//! included in the source bundles in an environment manifest named env.yaml." So a
+//! call whose `ApplicationName` and whose every `VersionLabel` resolve — each to a
 //! successfully pre-processed version whose source bundle carries an environment
-//! manifest (`env.yaml`) naming an environment — is a successful NO-OP: it
-//! answers `200` with an EMPTY `Environments` list and no continuation token, and
-//! it writes nothing. No environment is created under the name a manifest asks
-//! for (a plain `EnvironmentName`, or one ending in the `+` a `GroupName` would
-//! complete) and the application's event log gains nothing — so the
-//! `DescribeEnvironments` read path answers exactly as it did before the call. A
-//! label the application has no version for, a version whose bundle carries no
-//! manifest naming an environment, and a version whose pre-processing has not
-//! succeeded still name no source bundle this operation could read, and are
-//! REFUSED rather than quietly accepted.
+//! manifest naming an environment — answers `200` with one
+//! `EnvironmentDescription` per distinct label, each environment named by its own
+//! manifest (a plain `EnvironmentName`, or one ending in the `+` the `GroupName`
+//! completes), created under the application the request named and running the
+//! version its manifest came out of — the very records `DescribeEnvironments`
+//! then reports. A label the application has no version for, a version whose
+//! bundle carries no manifest naming an environment, and a version whose
+//! pre-processing has not succeeded still name no source bundle this operation
+//! could read, and are REFUSED, leaving no half-composed group behind.
 //!
 //! The table spans what a composition is decided by: how many version labels one
 //! call names, whether a label is repeated, whether the request names a group and
 //! whether the manifest's own name is a group template the group completes, which
 //! tier the manifests of one call declare (one tier, or a web-server component
 //! beside a worker one), and whether a manifest declares links to the other
-//! environments of its group. None of it composes an environment.
+//! environments of its group.
 //!
 //! This file owns the manifest writer, the version upload and the composition call
 //! the other `composed_*` suites share. The harness (the router, the form encoder,
@@ -30,7 +34,10 @@
 //! `application_version_processing.rs`'s.
 
 use crate::application_version_processing::zip_of;
-use crate::harness::{wait_for_version_status, Answer, Emulator, SOLUTION_STACK};
+use crate::harness::{
+    wait_for_described_environment, wait_for_status, wait_for_version_status, Answer, Emulator,
+    SOLUTION_STACK,
+};
 
 use service_com_amazonaws_elasticbeanstalk_awselasticbeanstalkservice as eb;
 
@@ -312,7 +319,7 @@ type ManifestRow = (
 /// One row of the table: the manifests it uploads, the labels the request
 /// carries, the group it names, and the environment names those manifests ask
 /// for — written out rather than recomputed, since what the row asserts is that
-/// NO environment exists under any of them.
+/// the composition created exactly those environments.
 struct Row {
     case: &'static str,
     manifests: &'static [ManifestRow],
@@ -346,8 +353,8 @@ fn rows() -> Vec<Row> {
             requested: &["ce-front-dev", "ce-worker-dev"],
         },
         Row {
-            // The same two manifests under ANOTHER group would ask for another
-            // two environments, since the group completes the name.
+            // The same two manifests under ANOTHER group ask for another two
+            // environments, since the group completes the name.
             case: "the same two manifests under another group",
             manifests: &[],
             group_name: Some("prod"),
@@ -356,7 +363,7 @@ fn rows() -> Vec<Row> {
         },
         Row {
             // Two mentions of one label name one source bundle, so they name one
-            // environment — and that one is not composed either.
+            // environment — and one environment is what the call composes.
             case: "one label repeated, beside a group name the manifest needs none of",
             manifests: &[("ce-v-twice", "ce-twice", None, &[])],
             group_name: Some("dev"),
@@ -411,16 +418,18 @@ async fn application_events(emulator: &Emulator, case: &str) -> Vec<String> {
         .collect()
 }
 
-/// RULE: every one of those requests is served `200` with an empty `Environments`
-/// list, and composes no environment — nothing under the names its manifests ask
-/// for, nothing under the application, no prefix taken and no event recorded.
+/// RULE: every one of those requests is served `200` with one
+/// `EnvironmentDescription` per distinct version label, each environment created
+/// under the name its own manifest asks for, running the version that manifest
+/// came out of — and each of them reads back off the `DescribeEnvironments` path.
 #[tokio::test]
-async fn a_composition_composes_no_environment_for_the_manifests_it_resolves() {
+async fn a_composition_composes_one_environment_per_version_label() {
     // ONE emulator for the whole table: the rows name distinct environments, and
-    // the last assertion is that the account holds none of them.
+    // the last assertion is that the account holds every one of them.
     let emulator = Emulator::with_object_storage();
     given_application(&emulator, "the table's application").await;
     let stack = SOLUTION_STACK.as_str().to_string();
+    let mut expected_names: Vec<String> = Vec::new();
 
     for row in rows() {
         let case = row.case;
@@ -452,46 +461,91 @@ async fn a_composition_composes_no_environment_for_the_manifests_it_resolves() {
             "case {case:?}: expected HTTP 200 from ComposeEnvironments, got {} and body {}",
             composed.status, composed.body
         );
-        assert!(
-            composed_environment_names(&composed).is_empty(),
-            "case {case:?}: expected no composed environment, got {:?} and body {}",
-            composed_environment_names(&composed),
+        let answered = composed_environment_names(&composed);
+        assert_eq!(
+            answered,
+            row.requested
+                .iter()
+                .map(|name| (*name).to_string())
+                .collect::<Vec<String>>(),
+            "case {case:?}: expected one environment per distinct label, named by its own \
+             manifest, got {answered:?} and body {}",
             composed.body
         );
         assert!(
             !reports(&composed.body, "NextToken"),
-            "case {case:?}: an empty list leaves no page to continue from, got body {}",
+            "case {case:?}: every environment the request asked for is on this page, so there is \
+             no page to continue from, got body {}",
             composed.body
         );
+        // Each one is composed INSIDE the application the request named, running
+        // the version its manifest came out of.
+        for (element, version_label) in composed
+            .elements_at("Environments/member")
+            .iter()
+            .zip(distinct(row.labels))
+        {
+            assert_eq!(
+                element.value("ApplicationName"),
+                Some(APPLICATION),
+                "case {case:?}: expected the environment to be composed inside {APPLICATION:?}, \
+                 got body {}",
+                element.body
+            );
+            assert_eq!(
+                element.value("VersionLabel"),
+                Some(version_label.as_str()),
+                "case {case:?}: expected the environment to run {version_label:?}, got body {}",
+                element.body
+            );
+        }
 
-        // … and nothing holds it afterwards either: the call created no
-        // environment under any name its manifests asked for.
-        let after = described_by_names(&emulator, case, row.requested).await;
-        assert!(
-            composed_environment_names(&after).is_empty(),
-            "case {case:?}: expected no environment under {:?}, got {:?} and body {}",
-            row.requested,
-            composed_environment_names(&after),
-            after.body
-        );
+        // … and every one of them is HELD afterwards: the call created an
+        // environment under each name its manifests asked for.
+        for name in row.requested {
+            let described = wait_for_described_environment(&emulator, case, name).await;
+            assert_eq!(
+                described.value("EnvironmentName"),
+                Some(*name),
+                "case {case:?}: expected an environment under {name:?}, got body {}",
+                described.body
+            );
+            expected_names.push((*name).to_string());
+        }
     }
 
-    // And the application holds no environment at all: every row's call left the
-    // read path exactly as it found it.
-    let (environments, described) =
+    // And the application holds exactly those environments: every row's call
+    // composed its own and no other.
+    let (_, described) =
         described_environments(&emulator, "the application's environments").await;
-    assert!(
-        environments.is_empty(),
-        "case \"the application's environments\": a composition composes nothing, got body {}",
+    let mut held = composed_environment_names(&described);
+    held.sort();
+    expected_names.sort();
+    assert_eq!(
+        held, expected_names,
+        "case \"the application's environments\": expected exactly the composed environments, \
+         got body {}",
         described.body
     );
 }
 
-/// RULE, through what a client reads next: a composition records no activity of
-/// its own, because it starts none — so an application whose versions carry
-/// manifests has the same event log after a composition as before it.
+/// The distinct labels of `labels`, in the order the request names them: two
+/// mentions of one label name one source bundle, so they name one environment.
+fn distinct(labels: &[&str]) -> Vec<String> {
+    let mut distinct: Vec<String> = Vec::new();
+    for label in labels {
+        if !distinct.iter().any(|seen| seen == label) {
+            distinct.push((*label).to_string());
+        }
+    }
+    distinct
+}
+
+/// RULE, through what a client reads next: a composition STARTS the launch of
+/// every environment it composes, so the application's event log carries the
+/// start of one launch per environment the call created.
 #[tokio::test]
-async fn a_composition_records_no_event() {
+async fn a_composition_records_the_launch_of_every_environment_it_composes() {
     let case = "a two-tier manifest set";
     let emulator = Emulator::with_object_storage();
     given_application(&emulator, case).await;
@@ -530,17 +584,28 @@ async fn a_composition_records_no_event() {
         "case {case:?}: expected HTTP 200 from ComposeEnvironments, got {} and body {}",
         composed.status, composed.body
     );
+    // Each composed environment settles in the status a launch the clock has
+    // finished reports, which is the CONDITION the log below is read after.
+    for name in ["ce-ev-front-dev", "ce-ev-worker-dev"] {
+        wait_for_status(&emulator, case, name, eb::state::STATUS_READY).await;
+    }
     let after = application_events(&emulator, case).await;
-    assert_eq!(
-        after, before,
-        "case {case:?}: a composition starts nothing, so it records nothing: expected \
-         {before:?}, got {after:?}"
-    );
+    let recorded: Vec<&String> = after
+        .iter()
+        .filter(|message| !before.contains(message))
+        .collect();
+    for environment_name in ["ce-ev-front-dev", "ce-ev-worker-dev"] {
+        let landed = format!("Successfully launched environment: {environment_name}");
+        assert!(
+            after.contains(&landed),
+            "case {case:?}: expected the launch of {environment_name:?} to be recorded, got \
+             {recorded:?}"
+        );
+    }
 }
 
 /// RULE: a version label a composition can take no environment out of is
-/// REFUSED, rather than accepted into the same empty answer a resolvable label
-/// gets.
+/// REFUSED, rather than accepted into the answer a resolvable label gets.
 ///
 /// Two refusals, each for its own condition: a label that names no version the
 /// composition could read a manifest from — one no version of the application
@@ -694,22 +759,24 @@ async fn a_label_that_describes_no_environment_is_refused() {
 
     // The CONTROL: the resolvable label on its own is SERVED — so the rows above
     // are refused for the label that names no source bundle, and not for the
-    // call — and it too composes nothing.
+    // call — and it composes the one environment its manifest names.
     let composed = compose(&emulator, Some("dev"), &["ce-v-good"]).await;
     assert_eq!(
         composed.status, 200,
         "case \"the control\": expected HTTP 200, got {} and body {}",
         composed.status, composed.body
     );
-    assert!(
-        composed_environment_names(&composed).is_empty(),
-        "case \"the control\": expected no composed environment, got body {}",
+    assert_eq!(
+        composed_environment_names(&composed),
+        vec!["ce-good".to_string()],
+        "case \"the control\": expected the environment its manifest names, got body {}",
         composed.body
     );
     let (environments, described) = described_environments(&emulator, "the control").await;
-    assert!(
-        environments.is_empty(),
-        "case \"the control\": a served composition composes nothing, got body {}",
+    assert_eq!(
+        environments.len(),
+        1,
+        "case \"the control\": a served composition composes its environment, got body {}",
         described.body
     );
 }

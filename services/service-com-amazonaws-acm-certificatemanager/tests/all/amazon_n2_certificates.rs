@@ -20,6 +20,9 @@
 //! 5. The root hierarchy decides the validity window an issuance opens, and the usage
 //!    profile decides the key purposes the issued certificate's Extended Key Usage
 //!    extension asserts.
+//! 6. Export is an opt-in for a standard public certificate and needs none for an Amazon N2
+//!    one, so a request that names no `Options.Export` carries the value its KIND has, while
+//!    one that names a value keeps it.
 //!
 //! Every call goes through [`MultiServiceRouter::dispatch`], the path the emulator
 //! serves real traffic on, and every claim is read back through an operation, so a
@@ -318,6 +321,149 @@ async fn a_certificate_from_no_amazon_n2_root_reports_neither_member() {
         Some("ENABLED"),
         "a standard public certificate ACM issues is transparency-logged, got {detail}"
     );
+}
+
+/// RULE: export is the opt-in a request makes for a certificate ACM's own public authority
+/// issues ("you can opt in to allow the export of your certificates by specifying ENABLED.
+/// You cannot update the value of Export after the the certificate is created",
+/// `smithy_query(query="doc", shape="com.amazonaws.acm#CertificateOptions",
+/// member="Export")`), so a standard public request that names no `Options.Export` carries
+/// `DISABLED` — while an Amazon N2 certificate is the kind that needs no opt-in and carries
+/// `ENABLED`. A request that NAMES a value is kept as it asked, whichever kind it is, since
+/// the member cannot be changed afterwards.
+///
+/// The rows span the kind (standard public, both N2 root hierarchies), the `Options`
+/// structure (absent, present without `Export`, present with each of its two values), and —
+/// for the N2 default — the usage profile beside it.
+#[tokio::test]
+async fn the_export_option_a_request_names_none_for_follows_the_certificate_kind() {
+    // (case, the RequestCertificate body, the Options.Export the record must carry)
+    let rows: Vec<(&str, Value, &str)> = vec![
+        (
+            "a standard public request with no Options",
+            json!({
+                "DomainName": "standard.example.com",
+                "ValidationMethod": "DNS",
+                "KeyAlgorithm": "RSA_2048",
+            }),
+            "DISABLED",
+        ),
+        (
+            "a standard public request opting in",
+            json!({
+                "DomainName": "standard.example.com",
+                "ValidationMethod": "DNS",
+                "KeyAlgorithm": "RSA_2048",
+                "Options": { "Export": "ENABLED" },
+            }),
+            "ENABLED",
+        ),
+        (
+            "an Amazon N2 request with no Options",
+            n2_body("node.amazon-n2.example.com", "N2_AMAZON_MANAGED", None, "RSA_2048"),
+            "ENABLED",
+        ),
+        (
+            "a cross-signed Amazon N2 request with no Options",
+            n2_body(
+                "node.amazon-n2.example.com",
+                "N2_SFG2_AMAZON_MANAGED",
+                None,
+                "EC_prime256v1",
+            ),
+            "ENABLED",
+        ),
+        (
+            "an Amazon N2 request naming the client-auth-only profile and no Options",
+            n2_body(
+                "node.amazon-n2.example.com",
+                "N2_AMAZON_MANAGED",
+                Some(CLIENT_AUTH_ONLY),
+                "EC_secp384r1",
+            ),
+            "ENABLED",
+        ),
+        (
+            "an Amazon N2 request whose Options name no Export",
+            {
+                let mut body = n2_body(
+                    "node.amazon-n2.example.com",
+                    "N2_AMAZON_MANAGED",
+                    None,
+                    "RSA_2048",
+                );
+                body["Options"] = json!({ "CertificateTransparencyLoggingPreference": "DISABLED" });
+                body
+            },
+            "ENABLED",
+        ),
+        (
+            "an Amazon N2 request opting OUT",
+            {
+                let mut body = n2_body(
+                    "node.amazon-n2.example.com",
+                    "N2_AMAZON_MANAGED",
+                    None,
+                    "RSA_2048",
+                );
+                body["Options"] = json!({ "Export": "DISABLED" });
+                body
+            },
+            "DISABLED",
+        ),
+        (
+            "an Amazon N2 request naming the value it would get anyway",
+            {
+                let mut body = n2_body(
+                    "node.amazon-n2.example.com",
+                    "N2_SFG2_AMAZON_MANAGED",
+                    None,
+                    "RSA_2048",
+                );
+                body["Options"] = json!({ "Export": "ENABLED" });
+                body
+            },
+            "ENABLED",
+        ),
+    ];
+
+    for (case, body, expected) in rows {
+        // A fresh store per row, so one row's certificate cannot explain another's.
+        let router = router();
+        let arn = request_certificate(&router, &body).await;
+
+        let detail = describe(&router, &arn).await;
+        assert_eq!(
+            detail["Options"]["Export"].as_str(),
+            Some(expected),
+            "case {case}: expected Options.Export {expected}, got {detail}"
+        );
+        // Read again: a reporting call is not what decides the value.
+        let again = describe(&router, &arn).await;
+        assert_eq!(
+            again["Options"]["Export"], detail["Options"]["Export"],
+            "case {case}: repeated reads must report the one stored value, got {again}"
+        );
+        // The search metadata projects the same value off the same record, and the
+        // `ExportOption` filter selects on it.
+        let metadata = searched_metadata(&router, &arn).await;
+        assert_eq!(
+            metadata["ExportOption"].as_str(),
+            Some(expected),
+            "case {case}: expected the search metadata to agree with the detail, got {metadata}"
+        );
+        let selected = searched_arns(
+            &router,
+            &json!({ "Filter": { "AcmCertificateMetadataFilter": { "ExportOption": expected } } }),
+        )
+        .await;
+        assert_eq!(
+            selected,
+            vec![arn.clone()],
+            "case {case}: the ExportOption filter must select the certificate on that value, \
+             got {selected:?}"
+        );
+    }
 }
 
 /// RULE: a request whose Amazon N2 parameters are outside the rules they are documented

@@ -37,7 +37,6 @@
 //! this module says WHERE this service applies it and WHICH id it reports.
 
 use std::cell::RefCell;
-use std::future::Future;
 
 use aws_smithy_runtime_api::http::Response as RtResponse;
 use service_common::query_error_envelope::with_stated_request_id_header;
@@ -99,10 +98,15 @@ pub fn starting_invocation() -> String {
 /// the response — so an operation that starts an invocation can state it at the moment it
 /// mints it rather than having to carry it back out through a modelled output no model
 /// declares.
-pub async fn naming_its_request<F>(served: F) -> RtResponse
-where
-    F: Future<Output = RtResponse> + Send,
-{
+///
+/// The run is taken ALREADY BOXED rather than as the future's own type: a body generic in that
+/// type is one copy per operation of this service — of this body, of the task-local scope it
+/// opens and of every adapter around them — and the one integration-test binary of this
+/// workspace links every service crate at once, unoptimised. Boxing it costs one allocation
+/// per request and leaves one copy of all three.
+pub async fn naming_its_request(
+    served: ::smithy_server_runtime::BoxFuture<'_, RtResponse>,
+) -> RtResponse {
     SERVED_INVOCATION
         .scope(RefCell::new(None), async move {
             let answered = served.await;

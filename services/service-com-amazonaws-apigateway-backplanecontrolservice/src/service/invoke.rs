@@ -335,6 +335,10 @@ mod stage_metrics;
 /// the tracing header an answer reports. `pub(crate)` because `TestInvokeMethod` reports the
 /// headers of the response it simulated, this header among them.
 pub(crate) mod trace_context;
+/// Whether the api a request resolved to is one the host the CLIENT STATED names, which is
+/// what locates an API at all — the question a request another front door RELAYED here
+/// carries its own client's `Host` into.
+mod stated_host;
 /// What a deployed stage answers a call no deployed method serves — which is an
 /// AUTHORIZATION decision before it is a routing one.
 mod unrouted_call;
@@ -671,12 +675,23 @@ const DEFAULT_5XX: &str = "DEFAULT_5XX";
 /// the claim cannot resolve a different api than the answer does. The host is the one
 /// reading of which host a request addressed
 /// (`service_common::data_plane_addressing::addressed_authority`), so a request another
-/// service RELAYS here — a CloudFront distribution fetching this stage as its origin —
-/// resolves to the api the relay addressed rather than to the host the relay's own client
-/// named.
+/// service RELAYS here — a CloudFront distribution fetching this stage as its origin — is
+/// resolved against the records of the api the relay addressed; whether that api serves the
+/// host the relay's own client named is the second question, which [`stated_host`] asks of
+/// every resolved request.
 #[derive(Debug)]
 pub struct Addressed<'a> {
     host: Option<&'a str>,
+    /// The host the CLIENT STATED, by the one reading of that question
+    /// (`service_common::data_plane_addressing::addressed_host`): the `Host` field where the
+    /// request carries one, and the authority of an absolute-form target otherwise.
+    ///
+    /// WHICH API a request is for is this host rather than the address it was delivered to
+    /// ([`Self::host`]), and the two differ only for a request a front door RELAYED — it
+    /// addresses the next hop in its target and passes its own client's `Host` along. So the
+    /// resolution reads the delivery address and [`stated_host`] weighs this one against the
+    /// api it resolved.
+    stated_host: Option<&'a str>,
     path: &'a str,
     /// The [`API_ID_HEADER`] the request carries, which is how a request on an endpoint's
     /// own DNS name — a host that names the ENDPOINT, not the api — names the api.
@@ -713,6 +728,10 @@ impl<'a> Addressed<'a> {
     fn of_parts(parts: &'a http::request::Parts) -> Self {
         Self {
             host: request_host(parts),
+            stated_host: ::service_common::data_plane_addressing::addressed_host_of(
+                parts.uri.authority().map(http::uri::Authority::as_str),
+                parts.headers.get("host").and_then(|host| host.to_str().ok()),
+            ),
             path: parts.uri.path(),
             api_id_header: parts
                 .headers
@@ -729,6 +748,10 @@ impl<'a> Addressed<'a> {
         Self {
             host: ::service_common::data_plane_addressing::addressed_authority(
                 req.uri(),
+                req.headers().get("host"),
+            ),
+            stated_host: ::service_common::data_plane_addressing::addressed_host_of(
+                authority_of(req.uri()),
                 req.headers().get("host"),
             ),
             path: path_of(req.uri()),
@@ -1044,17 +1067,14 @@ fn split_first_segment(path: &str) -> Option<(&str, &str)> {
 
 /// The service `host` names to the emulator's front door, or `None` when it names none.
 ///
-/// The front door's OWN host reader decides it (`emulator_server::service_from_host`, the
-/// last tier of the routing key every front door resolves), rather than a second rule
-/// written here: the request the two path addressings are read for is exactly the one that
-/// reader can place nowhere — a loopback address or `localhost`, which is the only endpoint
-/// a client on this machine can reach. It is handed the host as a `Host` header because
-/// that is the shape it reads, and a host no header can carry names no service.
+/// The front door's OWN host reader decides it, through the tree's one call of it
+/// (`::service_common::data_plane_addressing::service_named_by_host`, which hands the host to
+/// `emulator_server::service_from_host` and answers `None` for an ADDRESS, a bracketed IPv6
+/// literal included) rather than a second rule written here: the request the two path
+/// addressings are read for is exactly the one that reader can place nowhere — an address or
+/// `localhost`, which is the only endpoint a client on this machine can reach.
 fn service_named_by_host(host: &str) -> Option<String> {
-    let mut headers = http::HeaderMap::new();
-    let value = http::HeaderValue::from_str(host).ok()?;
-    headers.insert(http::header::HOST, value);
-    ::emulator_server::service_from_host(&headers)
+    ::service_common::data_plane_addressing::service_named_by_host(host)
 }
 
 /// Whether THIS data plane serves the request these parts came from — the data-plane half
@@ -1542,6 +1562,17 @@ async fn serving<Eng: Send + Sync + 'static>(
                 break 'planned Planned::Answered(Box::new(refusal_response(None, FORBIDDEN)));
             };
             let api = resolved.api;
+            // WHICH API a request is for is the host the CLIENT ADDRESSED: a stage is located
+            // by that host, so a request carrying one that names no api of this account — the
+            // case a front door RELAYING a request makes, by passing its own client's `Host`
+            // on to the origin it dialled — matches no API at all and earns the `403
+            // Forbidden` an endpoint that serves nothing for the request answers
+            // ([`stated_host`]). Asked before anything of the api is read, because nothing of
+            // it is this request's: the refusal is the endpoint's own, so no customization an
+            // api holds shapes it.
+            if !stated_host::names_this_api(engine, &store, &addressed, api) {
+                break 'planned Planned::answered(refusal_response(None, FORBIDDEN));
+            }
             // A PRIVATE api is reachable ONLY through an interface VPC endpoint: its
             // `endpointConfiguration.types` say it has no public endpoint at all, so a
             // request that arrived through no endpoint this service can name — a call on

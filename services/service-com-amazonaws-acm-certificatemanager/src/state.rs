@@ -492,6 +492,11 @@ pub const EXTENDED_KEY_USAGE_OID_SERVER_AUTH: &str = "1.3.6.1.5.5.7.3.1";
 /// `TLS_WEB_CLIENT_AUTHENTICATION` name ACM reports it under.
 pub const EXTENDED_KEY_USAGE_OID_CLIENT_AUTH: &str = "1.3.6.1.5.5.7.3.2";
 
+/// The object identifier of `anyExtendedKeyUsage` (RFC 5280 section 4.2.1.12), which the
+/// model names `ANY`: a certificate whose Extended Key Usage extension asserts it asserts
+/// every key purpose, exactly as one carrying no such extension does.
+pub const EXTENDED_KEY_USAGE_OID_ANY: &str = "2.5.29.37.0";
+
 /// One key purpose of a certificate's X.509 Extended Key Usage extension, as ACM
 /// publishes it: the object identifier the extension carries and the
 /// `ExtendedKeyUsageName` that identifier is named by.
@@ -527,7 +532,7 @@ pub const EXTENDED_KEY_USAGE_OIDS: &[(&str, &str)] = &[
     ("IPSEC_USER", "1.3.6.1.5.5.7.3.7"),
     ("TIME_STAMPING", "1.3.6.1.5.5.7.3.8"),
     ("OCSP_SIGNING", "1.3.6.1.5.5.7.3.9"),
-    ("ANY", "2.5.29.37.0"),
+    ("ANY", EXTENDED_KEY_USAGE_OID_ANY),
 ];
 
 /// The `ExtendedKeyUsageName` a key purpose outside [`EXTENDED_KEY_USAGE_OIDS`] is
@@ -637,8 +642,9 @@ pub const KEY_PAIR_ORIGIN_AWS_MANAGED: &str = "AWS_MANAGED";
 /// (`ImportCertificateRequest$PrivateKey` doc).
 pub const KEY_PAIR_ORIGIN_CUSTOMER_PROVIDED: &str = "CUSTOMER_PROVIDED";
 
-/// `CertificateExport` when `Options.Export` is absent: export is opt-in
-/// (`CertificateOptions$Export` doc).
+/// `CertificateExport` of a certificate that did not opt in to export: export is opt-in
+/// (`CertificateOptions$Export` doc), so this is the value a standard public certificate
+/// whose `Options.Export` is absent carries ([`default_export_option`]).
 pub const EXPORT_DISABLED: &str = "DISABLED";
 
 /// `CertificateTransparencyLoggingPreference` when the `Options` of a certificate ACM
@@ -4044,16 +4050,21 @@ pub fn fingerprint_groups(groups: &[&[&str]]) -> String {
     hex::encode(hasher.finalize())
 }
 
-/// The validation label ACM publishes for one `(certificate, domain, purpose)`:
-/// 32 lowercase hex characters, the shape of the labels in the `ResourceRecord` doc
+/// The validation label ACM publishes for one `(owner, domain, purpose)`: 32 lowercase
+/// hex characters, the shape of the labels in the `ResourceRecord` doc
 /// (`_a79865eb4cd1a6ab990a45779b4e0b96`).
 ///
-/// Derived from the certificate's own id, so repeated describes of one certificate
-/// report the same record while two certificates for the same domain differ.
-pub fn validation_label(certificate_id: &str, domain_name: &str, purpose: &str) -> String {
+/// `owner` is whatever the challenge BELONGS to, which differs by challenge kind and is
+/// the whole of what decides whether two challenges share a label: a certificate's DNS
+/// validation belongs to the NAME it proves control of ([`dns_validation_resource_record`]),
+/// so every certificate covering that name is handed one record, while an ACME domain
+/// validation is a resource of its own and belongs to its own id
+/// ([`acme_prevalidation_resource_record`]). Nothing else enters it, so repeated reads of
+/// one challenge report the same label.
+pub fn validation_label(owner: &str, domain_name: &str, purpose: &str) -> String {
     use sha2::Digest;
     let mut hasher = sha2::Sha256::new();
-    hasher.update(certificate_id.as_bytes());
+    hasher.update(owner.as_bytes());
     hasher.update([0u8]);
     hasher.update(domain_name.as_bytes());
     hasher.update([0u8]);
@@ -4146,8 +4157,11 @@ pub fn is_validation_domain_for(validation_domain: &str, domain_name: &str) -> b
 ///
 /// DNS validation publishes a CNAME, email validation names the mailboxes ACM wrote
 /// to, and HTTP validation names the URL the CA fetches; `validation_method` decides
-/// which. Every value of the evidence is derived from the certificate's own id, so the
-/// same `(certificate, domain, method)` always yields the same record — a later
+/// which. Every value of the evidence is derived from the challenge's own owner — the
+/// NAME being proven for the CNAME a DNS validation publishes
+/// ([`dns_validation_resource_record`]), the certificate's own id for the URL an HTTP
+/// validation is fetched at, which ACM publishes per request — so the same
+/// `(certificate, domain, method)` always yields the same record: a later
 /// `DescribeCertificate` reports exactly what was stored, and a certificate migrated
 /// back to a method it already used reports the record it had.
 ///
@@ -4195,14 +4209,9 @@ pub fn domain_validation_record(
     let proven = validation_challenge_identity(domain_name);
     match validation_method {
         "DNS" => {
-            let name = validation_label(certificate_id, &proven, "dns-name");
             // ACM creates that record WITH the challenge, so it is on the validation from
             // the instant the validation exists.
-            record.resource_record = Some(ResourceRecord {
-                name: format!("_{name}.{target}."),
-                r#type: RECORD_TYPE_CNAME.to_string(),
-                value: acm_validations_cname_target(certificate_id, domain_name),
-            });
+            record.resource_record = Some(dns_validation_resource_record(domain_name));
         }
         "HTTP" => {
             let token = validation_label(certificate_id, &proven, "http-token");
@@ -4222,12 +4231,42 @@ pub fn domain_validation_record(
     record
 }
 
+/// The CNAME a certificate's DNS validation of `domain_name` publishes: "the CNAME record
+/// that you add to your DNS database for domain validation"
+/// (`DomainValidation$ResourceRecord` doc).
+///
+/// Derived from the name ACM PROVES control of ([`validation_challenge_identity`]) and
+/// from nothing else — not from the certificate the validation hangs off, and not from the
+/// spelling of the entry reporting it. The record is evidence about a NAME: publishing it
+/// proves control of that name, so every certificate ACM validates that name for is handed
+/// the identical `Name` and `Value`, a wildcard name and the name it wildcards share one
+/// record, a name spelled in another letter case is the same name, and a different name
+/// gets a different record. That is what lets a client publish the CNAME once and have
+/// every later certificate for the name validate off it — and what leaves the survivor of
+/// two same-name certificates its record when the other is deleted, since no part of it was
+/// the deleted certificate's.
+///
+/// An ACME domain validation is a RESOURCE of its own rather than evidence a certificate
+/// request needs, and its record is derived from its own id
+/// ([`acme_prevalidation_resource_record`]); both are published in the one challenge zone
+/// ([`acm_validations_cname_target`]).
+pub fn dns_validation_resource_record(domain_name: &str) -> ResourceRecord {
+    let target = validation_target(domain_name);
+    let proven = validation_challenge_identity(domain_name);
+    let name = validation_label(&proven, &proven, "dns-name");
+    ResourceRecord {
+        name: format!("_{name}.{target}."),
+        r#type: RECORD_TYPE_CNAME.to_string(),
+        value: acm_validations_cname_target(&proven, domain_name),
+    }
+}
+
 /// The DNS record the caller publishes to prove ownership of `domain_name` for one
 /// ACME domain validation: "the DNS resource record to create for domain validation"
 /// (`DnsPrevalidationDetails$ResourceRecord` doc).
 ///
 /// SERVER-MANAGED, like the CNAME a certificate's DNS validation publishes
-/// ([`domain_validation_record`]) and in the same form: a `_<label>` prefixed name
+/// ([`dns_validation_resource_record`]) and in the same form: a `_<label>` prefixed name
 /// under the domain being validated, pointing at the challenge target
 /// [`acm_validations_cname_target`] mints. Every label is derived from the validation's
 /// OWN id through [`validation_label`], so repeated reads of one validation report the
@@ -4405,12 +4444,33 @@ pub fn tag_list(tags: &BTreeMap<String, String>) -> Vec<Tag> {
         .collect()
 }
 
-/// `CertificateExport` for a certificate: `ENABLED` only when its options opted in.
+/// `CertificateExport` for a certificate: the value its options named, and the default its
+/// own kind carries when the request named none ([`default_export_option`]).
 pub fn export_option(cert: &Certificate) -> String {
     cert.options
         .as_ref()
         .and_then(|options| options.export.clone())
-        .unwrap_or_else(|| EXPORT_DISABLED.to_string())
+        .unwrap_or_else(|| default_export_option(cert).to_string())
+}
+
+/// The `CertificateExport` a certificate whose request named no `Export` carries.
+///
+/// Export is the opt-in a request makes for a certificate ACM's own PUBLIC authority
+/// issues — "you can opt in to allow the export of your certificates by specifying
+/// ENABLED" (`CertificateOptions$Export` doc) — so a standard public certificate that
+/// opted in to nothing is not exportable.
+///
+/// An Amazon N2 certificate is the kind that needs no opt-in: its whole point is material
+/// the account holds and presents itself, so ACM issues one export-enabled and the member
+/// "cannot [be updated] after the the certificate is created" (same doc) keeps it that
+/// way. A request that named `DISABLED` for one is kept as it asked, since the stored
+/// value is what this defaulting stands behind.
+fn default_export_option(cert: &Certificate) -> &'static str {
+    if cert.is_amazon_n2() {
+        EXPORT_ENABLED
+    } else {
+        EXPORT_DISABLED
+    }
 }
 
 /// The `CertificateTransparencyLoggingPreference` a certificate that asked for none

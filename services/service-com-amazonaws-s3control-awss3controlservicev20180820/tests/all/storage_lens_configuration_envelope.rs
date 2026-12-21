@@ -407,7 +407,7 @@ async fn every_storage_lens_configuration_refusal_travels_in_the_flat_document()
                     .collect::<Vec<(String, String)>>(),
             ),
             400,
-            "TooManyTagsException",
+            "TooManyTags",
             "",
         ),
     ];

@@ -155,6 +155,13 @@ fn codebuild_sentence(violation: &Violation, input: Option<&'static Schema>) -> 
         ViolationKind::EnumValue(_) if is_bucket_owner_access(violation) => {
             Some(INVALID_BUCKET_OWNER_ACCESS_MESSAGE.to_string())
         }
+        // The TYPE an environment variable is given, outside its enum: CodeBuild names the
+        // kind of value it could not read and quotes the value back, naming neither the
+        // member path the variable arrived on nor the set the type admits.
+        ViolationKind::EnumValue(_) if is_environment_variable_type(violation) => violation
+            .value
+            .as_deref()
+            .map(invalid_environment_variable_type_message),
         // An input list of resource identifiers the request left EMPTY, or omitted
         // altogether: both are a request that names nothing to act on, which CodeBuild
         // states in one sentence naming the KIND of identifier the list holds. A value a
@@ -164,6 +171,7 @@ fn codebuild_sentence(violation: &Violation, input: Option<&'static Schema>) -> 
             empty_identifier_list_sentence(violation, &path, input)
                 .map(str::to_string)
                 .or_else(|| service_judged_member_sentence(violation, &path, input))
+                .or_else(|| required_nested_member_sentence(&violation.kind, &path))
         }
         // An input list of resource identifiers longer than the model lets a request
         // carry, stated with the KIND of list the operation's own validator names
@@ -202,8 +210,49 @@ fn codebuild_sentence(violation: &Violation, input: Option<&'static Schema>) -> 
     }
 }
 
-/// The sentence CodeBuild states for a NAME the constraint walk refused against
-/// `pattern`, when the value broke that pattern's CHARACTER clause.
+/// The sentence CodeBuild states for a required member of a nested configuration structure
+/// the request left out.
+///
+/// An input of this service carries its configuration in structures of its own — the build
+/// ENVIRONMENT, the SOURCE, the ARTIFACTS, the CACHE — and the model marks some members of
+/// each one `@required`. CodeBuild refuses a request that omits one by naming that member and
+/// the structure it belongs to, rather than reporting the constraint envelope's "must not be
+/// null", which says only that something was absent. Both halves come from the MEMBER PATH
+/// the model gives the member, so every required member of every such structure is refused
+/// alike — the ones one request happens to omit and the ones a model update adds — and
+/// nothing of the request is interpolated.
+///
+/// `None` for every other violation, which keeps the shared constraint envelope: a violation
+/// of another kind, a TOP-LEVEL member of the input (which belongs to no nested structure),
+/// and a member nested inside a COLLECTION, whose sentence is not recorded.
+fn required_nested_member_sentence(kind: &ViolationKind, path: &str) -> Option<String> {
+    if !matches!(kind, ViolationKind::MissingRequiredMember) {
+        return None;
+    }
+    let (structure, member) = path.rsplit_once('.')?;
+    // The member of ONE structure the input itself carries: a deeper path, or one stepping
+    // through a collection, names a member this sentence is not recorded for.
+    if structure.is_empty() || structure.contains('.') {
+        return None;
+    }
+    required_member_message(member, structure)
+}
+
+/// What CodeBuild states as the reason a nested configuration structure was given no value
+/// for a member it requires, carried by the modelled `InvalidInputException`.
+///
+/// The text is fixed; the member and the structure are the model's own names for them, the
+/// member stated with its first letter capitalized as the start of the sentence. Recorded
+/// behaviour — the model states no message for the error.
+/// `None` for a member with no name at all, which no model states.
+fn required_member_message(member: &str, structure: &str) -> Option<String> {
+    let mut characters = member.chars();
+    let first = characters.next()?;
+    let stated: String = first.to_uppercase().chain(characters).collect();
+    Some(format!("{stated} is required for {structure}"))
+}
+
+
 ///
 /// `None` when the pattern is not one of the names CodeBuild words itself
 /// ([`name_character_sentences`]), and `None` when the value broke another clause of the
@@ -992,6 +1041,31 @@ fn is_bucket_owner_access(violation: &Violation) -> bool {
     is_value_of(violation, crate::ops::types::BUCKET_OWNER_ACCESS_VALUES)
 }
 
+/// `true` when `violation` is a value outside the model's `EnvironmentVariableType` value set
+/// — the TYPE an environment variable of a build environment is given.
+///
+/// Keyed to the enumerated TYPE for the reason [`is_sort_order`] is, so every member the model
+/// types with it is refused alike: the variables a project is created or updated with, and the
+/// ones a build, a batch build, a sandbox or a command execution overrides them with.
+fn is_environment_variable_type(violation: &Violation) -> bool {
+    is_value_of(
+        violation,
+        crate::ops::types::ENVIRONMENT_VARIABLE_TYPE_VALUES,
+    )
+}
+
+/// What CodeBuild states as the reason a build environment was given a variable of a type
+/// `EnvironmentVariableType` does not define, carried by the modelled `InvalidInputException`.
+///
+/// The prefix is fixed and names the KIND of value that could not be read; the trailing token
+/// is the rejected type, taken from the request exactly as sent — so a wrong-case or
+/// mis-punctuated spelling of a modelled value is quoted back as the caller wrote it, and
+/// neither the member path the variable arrived on nor the set the type admits is stated.
+/// Recorded behaviour — the model states no message for the error.
+fn invalid_environment_variable_type_message(submitted: &str) -> String {
+    format!("Invalid environment variable type provided: {submitted}")
+}
+
 /// `true` when `violation` is a value outside the enumerated type whose value set is
 /// `declared`.
 ///
@@ -1463,6 +1537,153 @@ mod tests {
     // (`super::super::tests`).
     use super::super::tests::{constrains_its_elements, model_shapes, simple_name, MAX_MEMBER_DEPTH};
     use aws_smithy_schema_server::constraints::EnumTrait;
+
+    /// RULE: a required member of a structure an input NESTS is refused naming that member and
+    /// the structure it belongs to; a member of the input ITSELF, a member nested deeper or
+    /// inside a collection, and a violation of any other kind keep the shared envelope.
+    ///
+    /// The rows differ along what the rule generalises over: which structure the member belongs
+    /// to, how its name is spelled (one word, two), and the paths and kinds the rule leaves to
+    /// the envelope.
+    #[test]
+    fn a_required_member_of_a_nested_structure_is_named_with_its_structure() {
+        // (case, the violation's kind, the member path, the sentence expected)
+        let rows: [(&str, ViolationKind, &str, Option<&str>); 9] = [
+            (
+                "the build environment's type",
+                ViolationKind::MissingRequiredMember,
+                "environment.type",
+                Some("Type is required for environment"),
+            ),
+            (
+                "the build environment's image",
+                ViolationKind::MissingRequiredMember,
+                "environment.image",
+                Some("Image is required for environment"),
+            ),
+            (
+                "a member whose name is two words",
+                ViolationKind::MissingRequiredMember,
+                "environment.computeType",
+                Some("ComputeType is required for environment"),
+            ),
+            (
+                "the input source's type",
+                ViolationKind::MissingRequiredMember,
+                "source.type",
+                Some("Type is required for source"),
+            ),
+            (
+                "the output artifacts' type",
+                ViolationKind::MissingRequiredMember,
+                "artifacts.type",
+                Some("Type is required for artifacts"),
+            ),
+            (
+                "the same structure under an override member",
+                ViolationKind::MissingRequiredMember,
+                "artifactsOverride.type",
+                Some("Type is required for artifactsOverride"),
+            ),
+            (
+                "a member of the input itself",
+                ViolationKind::MissingRequiredMember,
+                "environment",
+                None,
+            ),
+            (
+                "a member nested deeper than one structure",
+                ViolationKind::MissingRequiredMember,
+                "environment.registryCredential.credential",
+                None,
+            ),
+            (
+                "a value the walk refused for another reason",
+                ViolationKind::MinLength(1),
+                "environment.image",
+                None,
+            ),
+        ];
+        for (case, kind, path, expected) in rows {
+            let stated = required_nested_member_sentence(&kind, path);
+            assert_eq!(
+                stated.as_deref(),
+                expected,
+                "case {case:?}: expected {expected:?}, got {stated:?}"
+            );
+        }
+    }
+
+    /// RULE: a variable TYPE outside `EnvironmentVariableType` is refused naming the kind of
+    /// value CodeBuild could not read and quoting the value as the request wrote it, wherever
+    /// the variable arrived; a value outside ANOTHER enumerated type of this model is not that
+    /// refusal.
+    ///
+    /// The rows differ along what the rule generalises over: the member path the variable
+    /// arrived on (a project's environment, a start's override, an element of either), the form
+    /// of the rejected value, and the control of another enum's value set.
+    #[test]
+    fn a_variable_type_outside_its_enum_is_refused_quoting_the_type() {
+        // (case, the member path, the value set the walk carried, the rejected value, the
+        // sentence expected)
+        /// One row: the case, the member path, the value set the walk carried, the rejected
+        /// value, and the sentence expected.
+        type Row = (&'static str, &'static str, &'static [&'static str], &'static str, Option<String>);
+        let rows: [Row; 5] = [
+            (
+                "a project's own environment",
+                "environment.environmentVariables.1.member.type",
+                crate::ops::types::ENVIRONMENT_VARIABLE_TYPE_VALUES,
+                "PARAMETERSTORE",
+                Some("Invalid environment variable type provided: PARAMETERSTORE".to_string()),
+            ),
+            (
+                "a start's override",
+                "environmentVariablesOverride.1.member.type",
+                crate::ops::types::ENVIRONMENT_VARIABLE_TYPE_VALUES,
+                "PARAMETERSTORE",
+                Some("Invalid environment variable type provided: PARAMETERSTORE".to_string()),
+            ),
+            (
+                "another element of the same override",
+                "environmentVariablesOverride.7.member.type",
+                crate::ops::types::ENVIRONMENT_VARIABLE_TYPE_VALUES,
+                "parameter_store",
+                Some("Invalid environment variable type provided: parameter_store".to_string()),
+            ),
+            (
+                "a declared value with a trailing space",
+                "environmentVariablesOverride.1.member.type",
+                crate::ops::types::ENVIRONMENT_VARIABLE_TYPE_VALUES,
+                "PLAINTEXT ",
+                Some("Invalid environment variable type provided: PLAINTEXT ".to_string()),
+            ),
+            (
+                // Another enumerated type of this model at a member spelled the same way: the
+                // sentence is keyed to the TYPE, so this one is not it.
+                "a value outside another enumerated type",
+                "environment.type",
+                crate::ops::types::ENVIRONMENT_TYPE_VALUES,
+                "ARM",
+                None,
+            ),
+        ];
+        for (case, path, declared, submitted, expected) in rows {
+            let violation = Violation {
+                path: path.to_string(),
+                kind: ViolationKind::EnumValue(
+                    declared.iter().map(|value| (*value).to_string()).collect(),
+                ),
+                value: Some(submitted.to_string()),
+                sensitive: false,
+            };
+            let stated = codebuild_sentence(&violation, None);
+            assert_eq!(
+                stated, expected,
+                "case {case:?}: expected {expected:?}, got {stated:?}"
+            );
+        }
+    }
 
     /// Every member of a STRUCTURE reachable from `shape_id` that carries a collection of
     /// constrained scalars, as the pair (the declaring structure's simple name, the member's

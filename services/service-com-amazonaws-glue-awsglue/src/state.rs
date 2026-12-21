@@ -290,6 +290,7 @@ mod crawler_roles_and_connections;
 mod crawlers;
 mod data_assets;
 mod data_catalog_export;
+mod data_quality_evaluation_configs;
 mod data_quality_list_input;
 mod data_quality_profiles;
 mod data_quality_result_reads;
@@ -371,6 +372,7 @@ pub use crawler_roles_and_connections::*;
 pub use crawlers::*;
 pub use data_assets::*;
 pub use data_catalog_export::*;
+pub use data_quality_evaluation_configs::*;
 pub use data_quality_list_input::*;
 pub use data_quality_profiles::*;
 pub use data_quality_result_reads::*;
@@ -456,6 +458,7 @@ use crate::ops::types::{
     CreateColumnStatisticsTaskSettingsInput, CreateCrawlerInput,
     CreateCustomEntityTypeInput, CreateDataQualityRulesetInput, CreateGlossaryInput,
     CreateGlossaryTermInput,
+    CreateDataQualityEvaluationConfigInput,
     CreateIntegrationResourcePropertyInput, CreateIntegrationTablePropertiesInput, CreateJobInput,
     CreateIcebergTableInput, IcebergSchema, JobBookmarkEntry, TableOptimizer,
     IcebergEncryptedKey, IcebergPartitionSpec, IcebergSortOrder, IcebergTableUpdate,
@@ -473,6 +476,11 @@ use crate::ops::types::{
     DataQualityRulesetListDetails, DataQualityTargetTable,
     DataQualityGlueTable,
     DataQualityRuleResult,
+    DataQualityEvaluationConfigAdditionalRunOptions, DataQualityEvaluationConfigDataSource,
+    DataQualityEvaluationConfigListDataSource,
+    DataQualityEvaluationConfigListDetails, DataQualityEvaluationConfigListGlueTables,
+    CatalogTableConfigOptions, DataQualityRuleResultsOptions, ObservationResultsOptions,
+    ProfilingResultsOptions, RowLevelResultsOptions,
     DataSource, Database, DatabaseIdentifier, DatabaseInput,
     Edge, EncryptionAtRest, EncryptionConfiguration, ErrorDetail, EventBatchingCondition,
     ExportEncryptionConfiguration,
@@ -507,6 +515,7 @@ use crate::ops::types::{
     UpdateAssetInput,
     UpdateClassifierInput, UpdateColumnStatisticsTaskSettingsInput, UpdateCrawlerInput,
     UpdateDataQualityRulesetInput, UpdateGlossaryInput, UpdateGlossaryTermInput,
+    UpdateDataQualityEvaluationConfigInput,
     UpdateMLTransformInput,
     UpdateUsageProfileInput,
     UpdateWorkflowInput,
@@ -1558,6 +1567,21 @@ pub struct ComAmazonawsGlueAwsglueState {
     /// by [`MAX_DATA_QUALITY_RULESETS`]. The key is the name exactly as sent — the model
     /// documents no case fold for `NameString`.
     pub data_quality_rulesets: BTreeMap<String, DataQualityRulesetEntry>,
+    /// Every data quality evaluation configuration this emulator holds, keyed by its name,
+    /// in name order.
+    ///
+    /// Per account and beside the catalog tree, like the rulesets they evaluate tables with:
+    /// `GetDataQualityEvaluationConfig`, `UpdateDataQualityEvaluationConfig` and
+    /// `DeleteDataQualityEvaluationConfig` address a configuration by `Name` alone, with no
+    /// `CatalogId` member, and "the name must be unique within your account"
+    /// (`CreateDataQualityEvaluationConfigRequest$Name`). The catalog, database or table a
+    /// configuration applies to is recorded ON the configuration
+    /// ([`DataQualityEvaluationConfigEntry::data_source`]) rather than the configuration on
+    /// the catalog resource, because the name is the whole address. Ordered, so
+    /// `ListDataQualityEvaluationConfigs` has one deterministic order to page over, and
+    /// bounded by [`MAX_DATA_QUALITY_EVALUATION_CONFIGS`]. The key is the name exactly as
+    /// sent — the model documents no case fold for `NameString`.
+    pub data_quality_evaluation_configs: BTreeMap<String, DataQualityEvaluationConfigEntry>,
     /// Every resource policy this emulator holds, keyed by the ARN of the resource it is
     /// attached to, in ARN order.
     ///
@@ -4077,6 +4101,26 @@ impl ComAmazonawsGlueAwsglueState {
     /// [`MAX_DATA_QUALITY_RULESETS`].
     pub fn can_store_data_quality_ruleset(&self) -> bool {
         self.data_quality_rulesets.len() < MAX_DATA_QUALITY_RULESETS
+    }
+
+    /// Whether the store can hold another data quality evaluation configuration, i.e. is
+    /// below [`MAX_DATA_QUALITY_EVALUATION_CONFIGS`].
+    pub fn can_store_data_quality_evaluation_config(&self) -> bool {
+        self.data_quality_evaluation_configs.len() < MAX_DATA_QUALITY_EVALUATION_CONFIGS
+    }
+
+    /// The data quality evaluation configuration stored under `name`, if this account holds
+    /// one.
+    ///
+    /// The ONE resolution every reader of a configuration goes through — the single-record
+    /// read, the update and the delete — so a name addresses the same record whichever
+    /// operation resolved it. The name is matched exactly as sent: the model documents no
+    /// fold for `NameString`.
+    pub fn data_quality_evaluation_config(
+        &self,
+        name: &str,
+    ) -> Option<&DataQualityEvaluationConfigEntry> {
+        self.data_quality_evaluation_configs.get(name)
     }
 
     /// The integration resource property record stored for `resource_arn`, if this account

@@ -620,11 +620,11 @@ async fn one_token_separates_requests_whose_values_differ_only_in_role() {
     );
 }
 
-/// RULE: the validation evidence belongs to the certificate it was minted for — one
-/// record per domain name, the same on every read, and different for a second
-/// certificate covering the same domain.
+/// RULE: the validation evidence belongs to the NAME it proves control of — one record per
+/// name being proven, the same on every read, and the same for a second certificate
+/// covering that name.
 #[tokio::test]
-async fn dns_validation_records_are_per_certificate_and_per_domain() {
+async fn dns_validation_records_are_per_proven_name() {
     let router = router();
     let body = json!({
         "DomainName": "shared.example.com",
@@ -677,14 +677,16 @@ async fn dns_validation_records_are_per_certificate_and_per_domain() {
         "case re-read: a describe must report the stored records, got {first_again:?}"
     );
 
-    // Per certificate: the two certificates cover the same names with different CNAMEs.
+    // Per NAME, not per certificate: the two certificates cover the same names, so they are
+    // handed the same CNAMEs — publishing them once validates both.
     for ((domain, name, value), (_, other_name, other_value)) in
         first_records.iter().zip(second_records.iter())
     {
-        assert_ne!(
+        assert_eq!(
             (name, value),
             (other_name, other_value),
-            "case {domain}: two certificates must publish distinct validation records"
+            "case {domain}: both certificates prove the same name and must publish the \
+             identical validation record"
         );
     }
 

@@ -212,11 +212,8 @@ fn refused(
     refusal: crate::state::MigrationJobRefusal,
 ) -> StartTestError {
     let (outcome, error) = match refusal {
-        crate::state::MigrationJobRefusal::UnknownSourceServer(validation) => (
-            "refused: ValidationException",
-            StartTestErrorModeled::ValidationException(validation),
-        ),
-        crate::state::MigrationJobRefusal::LifeCycleStateConflict(conflict) => (
+        crate::state::MigrationJobRefusal::UnresolvedSourceServers(conflict)
+        | crate::state::MigrationJobRefusal::LifeCycleStateConflict(conflict) => (
             "refused: ConflictException",
             StartTestErrorModeled::ConflictException(conflict),
         ),

@@ -278,14 +278,14 @@ fn rcs_agent_information(record: &crate::state::RcsAgent) -> RcsAgentInformation
         two_way_channel_arn: record.two_way_channel_arn.clone(),
         two_way_channel_role: record.two_way_channel_role.clone(),
         two_way_enabled: record.two_way_enabled,
-        // An agent joins a pool only through `AssociateOriginationIdentity`, and the
-        // inbound-media destination, the testing agent and the messaging limits are each
-        // part of a two-way channel or a launch this emulator records nothing for — so no
-        // member is reported for them rather than a value nothing decided.
+        // An agent joins a pool only through `AssociateOriginationIdentity`, and the testing
+        // agent and the messaging limits are each part of a launch this emulator records
+        // nothing for — so no member is reported for them rather than a value nothing
+        // decided.
         pool_id: None,
-        two_way_media_s3_bucket_name: None,
-        two_way_media_s3_key_prefix: None,
-        two_way_media_s3_role: None,
+        two_way_media_s3_bucket_name: record.two_way_media_s3_bucket_name.clone(),
+        two_way_media_s3_key_prefix: record.two_way_media_s3_key_prefix.clone(),
+        two_way_media_s3_role: record.two_way_media_s3_role.clone(),
         two_way_rcs_events_enabled: (!record.two_way_rcs_events_enabled.is_empty())
             .then(|| record.two_way_rcs_events_enabled.clone()),
         testing_agent: None,

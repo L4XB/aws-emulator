@@ -1,15 +1,11 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op StartCampaignAssetExportTask
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `StartCampaignAssetExportTask`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`StartCampaignAssetExportTask::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Starts an asynchronous task that packages a campaign's assets into a single
+//! downloadable ZIP archive. The archive is assembled out of the records this service
+//! holds for the campaign ([`crate::state::export_archive_bytes`]) and is surfaced only
+//! by `GetCampaignAssetExportTask`, which reports the task's status and, once its
+//! packaging is due, the address the archive is served from.
 //!
 //! ## Shape of an operation
 //!
@@ -93,9 +89,13 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-partnercentralmarketing
 // here — hence the `StartCampaignAssetExportTaskError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.partnercentralmarketing#StartCampaignAssetExportTask")]
+#[smithy_macros::operation_error(
+    "com.amazonaws.partnercentralmarketing#StartCampaignAssetExportTask",
+    extra_errors = ["InternalServerException"]
+)]
 #[derive(Debug)]
 pub enum StartCampaignAssetExportTaskErrorModeled {
+    InternalServerException(InternalServerException),
     ResourceNotFoundException(ResourceNotFoundException),
 }
 
@@ -150,18 +150,80 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `StartCampaignAssetExportTask` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(StartCampaignAssetExportTaskErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("StartCampaignAssetExportTask"))
+        // "Fire-and-return: the campaign is validated ..., a task record is persisted, an
+        // asynchronous execution is started, and the task id is returned with status
+        // IN_PROGRESS." The execution's work is reading this store and compressing what it
+        // read, both of which happen here, so the task's archive is a SNAPSHOT of the
+        // campaign as it stood at this call; WHEN its packaging is due is stored on the
+        // record and nothing sleeps for it.
+        let _ = ctx;
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(
+                StartCampaignAssetExportTaskErrorModeled::InternalServerException(
+                    crate::state::no_store(),
+                )
+                .into(),
+            );
+        };
+        let now = ::std::time::SystemTime::now();
+        let not_found = || {
+            StartCampaignAssetExportTaskErrorModeled::ResourceNotFoundException(
+                crate::state::campaign_not_found(&input.campaign_identifier),
+            )
+        };
+        // A `CampaignIdentifier` names its campaign "by its id or its ARN", so both forms
+        // resolve to the same stored record. Nothing else refuses the export: "every
+        // campaign is exportable, including one never activated", and this model carries no
+        // cancelled campaign state for the one refusal the operation documents.
+        let campaign_id = crate::state::campaign_id_of(&input.catalog, &input.campaign_identifier)
+            .ok_or_else(not_found)?;
+        let mut store = state.lock();
+        let campaign = store
+            .campaign(&input.catalog, &campaign_id)
+            .ok_or_else(not_found)?;
+
+        // `@idempotencyToken`: "Two requests carrying the same token within the dedup window
+        // are one request and return the same task id." The token is recorded on the task it
+        // started and dropped with it, so a token whose task this store no longer keeps
+        // starts a new one. The status reported is that task's own, which is `IN_PROGRESS`
+        // for the creation this member documents and the terminal one once its packaging is
+        // due.
+        if let Some(started) = input
+            .client_token
+            .as_deref()
+            .and_then(|token| store.export_task_for_token(&input.catalog, &campaign_id, token))
+        {
+            return Ok(StartCampaignAssetExportTaskOutput {
+                id: started.id.clone(),
+                status: crate::state::export_task_status(started, now).to_string(),
+            });
+        }
+
+        // "This operation does not inspect assets — all resolution, exclusion, and failure
+        // are determined by the execution and surfaced only by GetCampaignAssetExportTask",
+        // so an execution that could not assemble the archive is RECORDED as a failed task
+        // rather than refused here.
+        let packaged = crate::state::export_archive_bytes(campaign);
+        let (archive, failure) = match packaged {
+            Ok(archive) => (archive, None),
+            Err(failure) => (::bytes::Bytes::new(), Some(failure)),
+        };
+        let id = store.mint_export_task_id();
+        store.insert_export_task(crate::state::CampaignAssetExportTaskRecord {
+            id: id.clone(),
+            catalog: input.catalog.clone(),
+            campaign_id,
+            client_token: input.client_token,
+            created_at: now,
+            packaged_at: now + crate::state::EXPORT_TASK_PACKAGING_SPAN,
+            archive,
+            failure,
+        });
+
+        Ok(StartCampaignAssetExportTaskOutput {
+            id,
+            // "The task's state, always IN_PROGRESS at creation."
+            status: crate::state::EXPORT_TASK_STATUS_IN_PROGRESS.to_string(),
+        })
     }
 }

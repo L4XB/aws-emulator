@@ -687,6 +687,65 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let Some(role) = role else {
             return Err(refused(ASSUME_ROLE_ACTION));
         };
+        // The same sentence, CLOSED by the pointer at the detail of the decision that refused
+        // the assume — for the refusals that have a detail worth reading: the ones where a
+        // statement in force was ABOUT this very call and the call was refused anyway. Two
+        // things make a statement that: the CALLER's own identity-based documents state an
+        // `Allow` spelling the action asked for
+        // (`crate::state::caller_identity_grant_names_action`), so the caller was granted the
+        // call and the role's own document refused it; or the role's TRUST POLICY grants this
+        // very call to this very caller and a `Condition` on that grant did not hold for what
+        // the request carried
+        // (`crate::state::ResolvedRole::trust_policy_grant_withheld_by_condition`). Either way
+        // the sentence alone does not say what withheld the call, and the id the clause hands
+        // out names the record of this decision (`crate::state::authorization_details`). A
+        // refusal no readable statement about the call stood behind — a trust policy about
+        // another principal or another action, with nothing in force on the caller spelling the
+        // action — states its sentence and stops there, because there is no such record to
+        // point at.
+        //
+        // `decided` is the action the trust policy was asked about and `named` the action the
+        // sentence names, which differ where the decision is one the source identity this mint
+        // would set decided (see `refused_source_identity` below).
+        let refused_on_the_trust_policy = |decided: &str, named: &str| -> Self::Error {
+            let sentence = not_authorized_message(&caller.identity.arn, named, &input.role_arn);
+            let about_this_call =
+                crate::state::caller_identity_grant_names_action(&caller_documents, decided)
+                    || role.trust_policy_grant_withheld_by_condition(
+                        decided,
+                        &principals,
+                        &condition_context,
+                        &published,
+                    );
+            let pointer = about_this_call
+                .then(|| {
+                    crate::state::authorization_details::pointer_at_the_detail(
+                        &*self.engine,
+                        &crate::state::authorization_details::Decided {
+                            principal: &caller.identity.arn,
+                            identity: caller.identity_policies_arn(),
+                            action: decided,
+                            resource: &role.arn,
+                            context: &condition_context,
+                            explicit_deny: role.trust_policy_denies(
+                                decided,
+                                &principals,
+                                &condition_context,
+                                &published,
+                            ),
+                            session_policies:
+                                crate::state::authorization_details::session_policy_count(
+                                    &caller.session_policies,
+                                ),
+                        },
+                    )
+                })
+                .flatten();
+            crate::scaffolded::Scaffolded::access_denied(match pointer {
+                Some(pointer) => format!("{sentence}{pointer}"),
+                None => sentence,
+            })
+        };
         // An explicit `Deny` in the documents in force on the CALLER refuses this mint
         // whatever the target role's trust policy says: a deny "overrides any allow" (AWS,
         // *Policy evaluation logic*), and for a session of a role those documents are the
@@ -745,11 +804,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &condition_context,
             &published,
         ) {
-            return Err(refused(if refused_source_identity {
-                SET_SOURCE_IDENTITY_ACTION
-            } else {
-                ASSUME_ROLE_ACTION
-            }));
+            return Err(refused_on_the_trust_policy(
+                ASSUME_ROLE_ACTION,
+                if refused_source_identity {
+                    SET_SOURCE_IDENTITY_ACTION
+                } else {
+                    ASSUME_ROLE_ACTION
+                },
+            ));
         }
 
         // Carrying session tags is a SEPARATE grant: "an administrator must grant you the
@@ -768,7 +830,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 &published,
             )
         {
-            return Err(refused(TAG_SESSION_ACTION));
+            return Err(refused_on_the_trust_policy(
+                TAG_SESSION_ACTION,
+                TAG_SESSION_ACTION,
+            ));
         }
 
         // SETTING a source identity on the new session is what its own grant is about, and
@@ -795,7 +860,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 &published,
             )
         {
-            return Err(refused(
+            return Err(refused_on_the_trust_policy(
+                SET_SOURCE_IDENTITY_ACTION,
                 if input.source_identity.is_some() || refused_source_identity {
                     SET_SOURCE_IDENTITY_ACTION
                 } else {

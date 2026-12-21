@@ -167,11 +167,15 @@ impl PublishedMediaDevices {
 /// instance type" (`InstanceTypeInfo$GpuInfo`).
 ///
 /// The accelerators of one instance are identical, so the whole inventory is one device
-/// description and a count, and the total memory is that device's memory times the count.
-/// `partition_size` is "the size of each GPU as a fraction of a full GPU"
+/// description and a count, and the total memory is that device's memory times the devices the
+/// instance holds. `partition_size` is "the size of each GPU as a fraction of a full GPU"
 /// (`GpuDeviceInfo$GpuPartitionSize`), which is [`WHOLE_GPU_PARTITION`] where the instance
 /// holds whole devices, and `logical_count` is "the total number of GPU devices of this
 /// type" (`$LogicalGpuCount`).
+///
+/// An instance that holds a FRACTION of a device holds no whole one: its `count` is zero while
+/// `logical_count` is the devices it is presented, `partition_size` is the fraction of a device
+/// each of those is and `memory_mib_each` is the memory of that fraction.
 #[derive(Clone, Copy)]
 pub struct PublishedGpuDevices {
     /// How many accelerators the instance carries (`GpuDeviceInfo$Count`).
@@ -210,7 +214,13 @@ impl PublishedGpuDevices {
                     size_in_mi_b: Some(self.memory_mib_each),
                 }),
             }]),
-            total_gpu_memory_in_mi_b: Some(self.memory_mib_each.saturating_mul(self.count)),
+            // The memory of the devices the instance HOLDS: as many as its logical count, which
+            // is its `count` for a type that holds whole devices and the devices presented to a
+            // type that holds a fraction of one — a type whose whole-device count is zero still
+            // has the memory of the fraction it holds.
+            total_gpu_memory_in_mi_b: Some(
+                self.memory_mib_each.saturating_mul(self.logical_count),
+            ),
         }
     }
 }

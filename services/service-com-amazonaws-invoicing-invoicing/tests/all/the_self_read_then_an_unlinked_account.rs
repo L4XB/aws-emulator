@@ -6,13 +6,15 @@
 //! (`POST /` with `X-Amz-Target: Invoicing.BatchGetInvoiceProfile` and an awsJson1_0 body,
 //! through the same `MultiServiceRouter` the production router uses).
 //!
-//! RULE: **the accounts a requester may be answered an invoice profile for are the accounts a
+//! RULE: **the accounts a requester may be answered an invoice profile for are the account its
+//! request is signed for, plus the accounts a
 //! stored configuration links
 //! into its organization. The documented sentence "The accounts must be linked accounts under
 //! the requester management account organization" (`smithy_query(query="doc",
-//! shape="BatchGetInvoiceProfile")`) governs every account id, the one a request is signed for
-//! included — that account is read once a configuration links it and not before; an id outside
-//! that set refuses the
+//! shape="BatchGetInvoiceProfile")`) scopes the read to the requester's own organization, which
+//! the requester is inside — that account is read with no configuration naming it first; an id
+//! outside
+//! that union refuses the
 //! request WHOLE with the modelled `AccessDeniedException` (HTTP 403), naming the requester and
 //! the first such id in request order.**
 //!
@@ -120,8 +122,8 @@ async fn assert_refused(
     );
 }
 
-/// RULE: the self read is answered where a configuration links the caller's own account, and an
-/// id outside the organization is refused by name on the same emulator — with that
+/// RULE: the self read is answered — the identity admits the caller's own account — and an
+/// id outside the organization is refused by name on the same emulator, with the stored
 /// configuration naming the own account alone and naming other accounts beside it.
 #[tokio::test]
 async fn the_self_read_answers_and_an_unlinked_id_refuses_the_batch_by_name() {
@@ -136,7 +138,8 @@ async fn the_self_read_answers_and_an_unlinked_id_refuses_the_batch_by_name() {
         ("an ordinary id", "123456789012".to_string()),
     ];
     // The organization the sequence runs against: a configuration linking the caller's own
-    // account — which is what admits the self read — naming it alone in one row and naming
+    // account — which the self read does not need, since the identity admits that account —
+    // naming it alone in one row and naming
     // another account beside it in the other, so the refusals below are about the id asked
     // about and not about how much the store holds.
     let linked_elsewhere = "000000000777".to_string();

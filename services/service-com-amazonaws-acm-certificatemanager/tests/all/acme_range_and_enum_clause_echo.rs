@@ -7,8 +7,10 @@
 //! the request carried there as the LAYER serving that operation words it — the value as
 //! submitted, in single quotes, for the operations of the ACME surface
 //! (`Value '<the value as submitted>' at '<member path>' failed to satisfy constraint:
-//! <requirement>`), and the position alone for the certificate and tag operations
-//! (`Value of the input at '<member path>' failed to satisfy constraint: <requirement>`). WHICH
+//! <requirement>`), the position alone for the certificate and tag operations
+//! (`Value of the input at '<member path>' failed to satisfy constraint: <requirement>`), and the
+//! position alone in a shorter phrase for the Certificate inventory operations
+//! (`Value at '<member path>' failed to satisfy constraint: <requirement>`). WHICH
 //! LAYER refused is the whole of it: not which member carried the value, not what KIND of
 //! constraint it broke, and not how deep the position sits.
 //!
@@ -56,12 +58,22 @@ const MODEL: &str = include_str!(concat!(
 ));
 
 /// The word ACM's ACME operations carry in their names: an operation of that surface is refused
-/// by the layer whose clause QUOTES the value, and no certificate or tag operation carries it.
+/// by the layer whose clause QUOTES the value, and no certificate, tag or inventory operation
+/// carries it.
 const ACME: &str = "Acme";
+
+/// The word ACM's Certificate inventory operations carry in their names: an operation of that
+/// surface states a position in the shorter phrase of its own layer, and no other operation of
+/// this service carries it.
+const INVENTORY: &str = "Inventory";
 
 /// How a clause of the layer serving the certificate and tag operations names the subject of a
 /// position the request carried a value at: the position alone.
 const WITHHOLDING_SUBJECT: &str = "Value of the input at";
+
+/// How a clause of the layer serving the Certificate inventory operations names that same
+/// subject: the position alone, in that surface's shorter phrase.
+const INVENTORY_SUBJECT: &str = "Value at";
 
 /// How the Smithy AST spells the traits the rows are read from.
 const RANGE_TRAIT: &str = "smithy.api#range";
@@ -241,6 +253,8 @@ fn bound_operations(
 fn subject(operation: &str, path: &str, submitted: &str) -> String {
     if operation.contains(ACME) {
         format!("Value '{submitted}' at '{path}'")
+    } else if operation.contains(INVENTORY) {
+        format!("{INVENTORY_SUBJECT} '{path}'")
     } else {
         format!("{WITHHOLDING_SUBJECT} '{path}'")
     }

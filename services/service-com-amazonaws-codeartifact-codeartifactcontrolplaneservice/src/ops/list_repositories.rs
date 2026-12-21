@@ -176,12 +176,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 Some(cursor) => Some(cursor),
                 None => {
                     return Err(ListRepositoriesErrorModeled::ValidationException(
-                        ValidationException {
-                            message: "nextToken is not a pagination token this service issued \
-                                      for this listing"
-                                .to_string(),
-                            reason: Some("FIELD_VALIDATION_FAILED".to_string()),
-                        },
+                        crate::state::undecodable_token_refusal(),
                     )
                     .into());
                 }

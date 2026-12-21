@@ -15,6 +15,11 @@
 //! cluster's `ClusterNotFoundException`, a task definition's `ClientException`, and
 //! `InvalidParameterException` for the rest (`crate::state::TaggedResourceKind`).
 //!
+//! A `tagKeys` entry in the namespace Amazon Web Services reserves for its own tags is not
+//! the caller's to remove, and is refused before any tag set is touched
+//! (`crate::state::reserved_tag_key_violation`) — the same rule every write of a `tags` list
+//! is held to.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -185,6 +190,32 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         };
+
+        // "The keys of the tags to be removed": a list with nothing in it names no tag to
+        // remove, which is a request Amazon ECS refuses rather than a delete that removes
+        // nothing ([`crate::state::TAG_KEYS_EMPTY_MESSAGE`]).
+        if crate::state::names_nothing(&input.tag_keys) {
+            return Err(UntagResourceErrorModeled::InvalidParameterException(
+                InvalidParameterException {
+                    message: Some(crate::state::TAG_KEYS_EMPTY_MESSAGE.to_string()),
+                },
+            )
+            .into());
+        }
+
+        // "The keys of the tags to be removed": a key of the namespace Amazon Web Services
+        // keeps for its own tags is not the caller's to remove — "You cannot edit or delete
+        // tag keys or values with this prefix" — so the request is refused as the bad
+        // parameter it is, before any tag set is read or changed, exactly as a WRITE that
+        // names a reserved key is ([`crate::state::reserved_tag_key_violation`]).
+        if let Some(message) = crate::state::reserved_tag_key_violation(&input.tag_keys) {
+            return Err(UntagResourceErrorModeled::InvalidParameterException(
+                InvalidParameterException {
+                    message: Some(message),
+                },
+            )
+            .into());
+        }
 
         let mut guard = state.lock();
         guard.advance_clock(::std::time::SystemTime::now());

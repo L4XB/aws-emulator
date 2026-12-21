@@ -173,6 +173,7 @@ mod tests {
             engine_log: InstanceLog::default(),
             enabled_cloudwatch_logs_exports: Vec::new(),
             general_query_log: InstanceLog::default(),
+            slow_query_log: InstanceLog::default(),
             recovery_points: Vec::new(),
             // And no activity stream, nor an audit policy state for one: nothing started a
             // stream on it and nothing modified a policy.

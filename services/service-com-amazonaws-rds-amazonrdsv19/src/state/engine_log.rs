@@ -41,6 +41,9 @@ pub const MAX_LOG_LINE_LEN: usize = 256;
 /// error log.
 pub const MYSQL_GENERAL_LOG_FILE: &str = "general/mysql-general.log";
 
+/// The MySQL slow query file exposed by the RDS log list and download operations.
+pub const MYSQL_SLOW_LOG_FILE: &str = "slowquery/mysql-slowquery.log";
+
 /// One line of a DB instance's log: when this service recorded it, and the line itself.
 #[derive(Debug, Clone)]
 pub struct LogEntry {
@@ -319,6 +322,7 @@ pub fn published_log_files<'a>(
     engine: &str,
     log: &'a InstanceLog,
     general_query_log: &'a InstanceLog,
+    slow_query_log: &'a InstanceLog,
 ) -> Vec<(String, LogFileView<'a>)> {
     let mut files: Vec<(String, LogFileView<'a>)> =
         vec![(log_file_name(engine).to_string(), log.whole())];
@@ -342,6 +346,9 @@ pub fn published_log_files<'a>(
             MYSQL_GENERAL_LOG_FILE.to_string(),
             general_query_log.whole(),
         ));
+    }
+    if slow_query_log.whole().is_written() {
+        files.push((MYSQL_SLOW_LOG_FILE.to_string(), slow_query_log.whole()));
     }
     files.retain(|(_, file)| file.is_written());
     files.sort_by(|(left, _), (right, _)| left.cmp(right));

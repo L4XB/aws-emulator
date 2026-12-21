@@ -261,6 +261,7 @@ fn seed_execution(
             execution_id: execution_id.to_string(),
             initial_file_location,
             service_metadata,
+            managed: None,
             step_states: tokens
                 .iter()
                 .map(|token| ((*token).to_string(), None))

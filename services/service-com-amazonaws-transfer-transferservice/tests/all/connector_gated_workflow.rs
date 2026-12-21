@@ -1409,6 +1409,7 @@ fn seed_execution(
             execution_id: execution_id.to_string(),
             initial_file_location: None,
             service_metadata: None,
+            managed: None,
             step_states: [("step_one".to_string(), outcome.map(str::to_string))]
                 .into_iter()
                 .collect(),

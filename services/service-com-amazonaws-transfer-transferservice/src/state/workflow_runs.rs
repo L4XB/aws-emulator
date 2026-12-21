@@ -44,30 +44,22 @@ pub struct WorkflowExecution {
     /// carried. A token this map does not hold addresses no custom step of this
     /// execution.
     pub step_states: BTreeMap<String, Option<String>>,
+    /// Local managed file operations have no custom-step callback tokens.
+    pub managed: Option<super::managed_files::State>,
 }
 
 impl WorkflowExecution {
-    /// The `ExecutionStatus` a reader reports for this run, DERIVED from the custom-step
-    /// callbacks recorded on it rather than stored — like `UserCount`, so it cannot go
-    /// stale when a callback arrives.
-    ///
-    /// The custom-step callbacks are the WHOLE of what a run waits on: a custom step is
-    /// the one step type that hands its target a `Token` and stays pending until
-    /// `SendWorkflowStepState` reports an outcome for it, while every other
-    /// `WorkflowStepType` (`COPY`, `TAG`, `DELETE`, `DECRYPT`) is applied by the service
-    /// itself with nothing to wait for. So:
-    ///
-    /// * a step that reported `FAILURE` is the "exception encountered" the
-    ///   `ExecutionStatus` value `EXCEPTION` names;
-    /// * a run whose every custom step has reported `SUCCESS` has nothing left to wait
-    ///   for, so it is `COMPLETED` — vacuously so for a run with no custom step at all,
-    ///   which is a workflow of non-custom steps alone;
-    /// * otherwise a step is still pending and the run is `IN_PROGRESS`.
-    ///
-    /// `HANDLING_EXCEPTION` is never reported: it is the window a run spends executing
-    /// its `OnExceptionSteps`, and this emulator executes no step, so no record it holds
-    /// is inside that window.
+    /// A managed S3 sequence remains active until its actual storage calls finish.
+    /// Custom runs continue to derive status from their callback tokens.
     pub fn reported_status(&self) -> &'static str {
+        use super::managed_files::State;
+        if let Some(phase) = self.managed {
+            return match phase {
+                State::Running => EXECUTION_STATUS_IN_PROGRESS,
+                State::Completed => EXECUTION_STATUS_COMPLETED,
+                State::Failed => EXECUTION_STATUS_EXCEPTION,
+            };
+        }
         let reported_failure = self
             .step_states
             .values()

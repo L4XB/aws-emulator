@@ -45,7 +45,7 @@ use crate::ops::types::{
     FileLocation, S3FileLocation, ServiceMetadata, SftpConnectorConfig, UserDetails,
 };
 use crate::state as st;
-use crate::state::sftp_target;
+use crate::state::{managed_files, sftp_target};
 
 /// How long one accepted transfer's delivery may take before it is abandoned.
 ///
@@ -282,7 +282,12 @@ pub async fn deliver(
             )
         };
         for invocation in started {
-            invoke_custom_step(callback, &outbound.region, &invocation).await;
+            match invocation {
+                Invocation::Custom(step) => {
+                    invoke_custom_step(callback, &outbound.region, &step).await;
+                }
+                Invocation::Managed(run) => run.execute(callback, &outbound.region, state).await,
+            }
         }
     }
 }
@@ -449,20 +454,19 @@ pub struct CustomStepInvocation {
     pub event: Value,
 }
 
-/// Start one execution per workflow the server's `WorkflowDetails.OnUpload` attaches,
-/// for a file that has just landed, and answer the `CUSTOM` step invocations they owe.
-///
-/// Each `CUSTOM` step of the workflow is handed a callback token of its own and stays
-/// pending until `SendWorkflowStepState` reports an outcome for it; the other step
-/// types are applied by the service itself and wait for nothing. A workflow the store
-/// no longer holds starts no execution — the attachment names a workflow that was
-/// deleted.
+enum Invocation {
+    Custom(CustomStepInvocation),
+    Managed(managed_files::Run),
+}
+
+/// Snapshot a workflow when its upload lands. All storage callbacks run after
+/// the state lock is released. Custom callbacks retain their individual tokens.
 fn start_upload_executions(
     state: &mut st::ComAmazonawsTransferTransferserviceState,
     session: &sftp_target::Session,
     transfer_id: &str,
     file_location: &S3FileLocation,
-) -> Vec<CustomStepInvocation> {
+) -> Vec<Invocation> {
     let Some(server) = state.servers.get(&session.server_id) else {
         return Vec::new();
     };
@@ -497,6 +501,8 @@ fn start_upload_executions(
         let Some(workflow) = state.workflows.get(&workflow_id) else {
             continue;
         };
+        let managed_steps = (domain == "S3" && managed_files::supports(&workflow.steps))
+            .then(|| workflow.steps.clone());
         // The `CUSTOM` steps of this workflow, each with the function it names.
         let targets: Vec<(String, Option<i32>)> = workflow
             .steps
@@ -524,7 +530,7 @@ fn start_upload_executions(
         let mut step_states = ::std::collections::BTreeMap::new();
         for (target, timeout_seconds) in targets {
             let token = state.mint_callback_token();
-            invocations.push(CustomStepInvocation {
+            invocations.push(Invocation::Custom(CustomStepInvocation {
                 event: custom_step_event(
                     &token,
                     &workflow_id,
@@ -535,10 +541,18 @@ fn start_upload_executions(
                 ),
                 target,
                 timeout_seconds,
-            });
+            }));
             step_states.insert(token, None);
         }
 
+        let managed = managed_steps.map(|steps| {
+            invocations.push(Invocation::Managed(managed_files::Run {
+                id: (workflow_id.clone(), execution_id.clone()),
+                source: file_location.clone(),
+                steps,
+            }));
+            managed_files::State::Running
+        });
         state.workflow_executions.insert(
             (workflow_id.clone(), execution_id.clone()),
             st::WorkflowExecution {
@@ -550,6 +564,7 @@ fn start_upload_executions(
                 }),
                 service_metadata: Some(service_metadata),
                 step_states,
+                managed,
             },
         );
     }

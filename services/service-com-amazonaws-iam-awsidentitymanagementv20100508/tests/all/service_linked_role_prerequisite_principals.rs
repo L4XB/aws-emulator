@@ -80,6 +80,14 @@ struct Case {
 ///   that carries a replica's replication.
 const CASES: &[Case] = &[
     Case {
+        case: "IPAM keeps the uppercase initialism in its published role name",
+        service_principal: "ipam.amazonaws.com",
+        published_role_name: "AWSServiceRoleForIPAM",
+        expected_role_name: "AWSServiceRoleForIPAM",
+        custom_suffix: None,
+        description: None,
+    },
+    Case {
         case: "a label whose published name carries the service's own capitalisation",
         service_principal: "rtbfabric.amazonaws.com",
         published_role_name: "AWSServiceRoleForRTBFabric",

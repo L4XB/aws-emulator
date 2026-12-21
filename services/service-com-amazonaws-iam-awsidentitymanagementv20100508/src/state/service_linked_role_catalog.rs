@@ -232,6 +232,9 @@ pub const PUBLISHED_SERVICE_LINKED_ROLE_NAMES: &[(&str, &str)] = &[
     // a name whose capitalisation (`IoTTwinMaker`) the principal's single label carries
     // nothing of.
     ("iottwinmaker.amazonaws.com", "AWSServiceRoleForIoTTwinMaker"),
+    // Amazon VPC IPAM names its role with the full uppercase initialism.
+    // https://docs.aws.amazon.com/vpc/latest/ipam/iam-ipam-slr.html
+    ("ipam.amazonaws.com", "AWSServiceRoleForIPAM"),
     // Amazon MSK: "Using service-linked roles for Amazon MSK" names AWSServiceRoleForKafka,
     // the role the service creates to place a cluster's brokers in a caller's VPC — named
     // for the engine behind the service's own `kafka` principal rather than for the service.

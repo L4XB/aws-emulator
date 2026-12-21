@@ -1924,6 +1924,7 @@ pub const SERVICE_LINKED_ROLE_POLICIES: &[(&str, &str)] = &[
         "ElasticLoadBalancingServiceRolePolicy",
     ),
     ("guardduty.amazonaws.com", "AmazonGuardDutyServiceRolePolicy"),
+    ("ipam.amazonaws.com", "AWSIPAMServiceRolePolicy"),
     (
         "lakeformation.amazonaws.com",
         "LakeFormationDataAccessServiceRolePolicy",

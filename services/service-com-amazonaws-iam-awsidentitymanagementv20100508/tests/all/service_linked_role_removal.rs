@@ -457,6 +457,7 @@ const POLICY_ROWS: &[(&str, Option<&str>)] = &[
         Some("ElasticLoadBalancingServiceRolePolicy"),
     ),
     ("ecs.amazonaws.com", Some("AmazonECSServiceRolePolicy")),
+    ("ipam.amazonaws.com", Some("AWSIPAMServiceRolePolicy")),
     ("backup.amazonaws.com", Some("AWSBackupServiceLinkedRolePolicyForBackup")),
     ("autoscaling.amazonaws.com", Some("AutoScalingServiceRolePolicy")),
     ("ec2fleet.amazonaws.com", None),

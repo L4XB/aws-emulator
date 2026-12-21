@@ -202,6 +202,7 @@ pub fn mounted_file_systems<Eng: Send + Sync + 'static>(
             region,
             &config.role,
             &access_point.file_system_id,
+            &requested.arn,
             CLIENT_MOUNT_ACTION,
         ) {
             return Err(MountDenied {
@@ -213,6 +214,7 @@ pub fn mounted_file_systems<Eng: Send + Sync + 'static>(
             region,
             &config.role,
             &access_point.file_system_id,
+            &requested.arn,
             CLIENT_WRITE_ACTION,
         );
         let (uid, gid) = match access_point.posix_user {
@@ -260,16 +262,24 @@ fn may_call<Eng: Send + Sync + 'static>(
     region: &str,
     role_arn: &str,
     file_system_id: &str,
+    access_point_arn: &str,
     action: &str,
 ) -> bool {
     let Some(iam) = iam_state(engine) else {
         return true;
     };
-    let withheld = super::event_source_authorization::withholds_call(
+    // The resource remains the file system. The access point is an IAM
+    // condition key for both mount and write decisions.
+    // https://docs.aws.amazon.com/efs/latest/ug/access-points-iam-policy.html
+    let withheld = super::event_source_authorization::withholds_call_with_context(
         &iam.lock(),
         role_arn,
         &format!("{ELASTIC_FILE_SYSTEM_NAMESPACE}:{action}"),
         &file_system_resource(region, file_system_id),
+        &[(
+            "elasticfilesystem:AccessPointArn".to_string(),
+            access_point_arn.to_string(),
+        )],
     );
     !withheld.unwrap_or(false)
 }

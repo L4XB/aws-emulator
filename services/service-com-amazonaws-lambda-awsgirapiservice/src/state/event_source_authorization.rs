@@ -483,13 +483,24 @@ pub(super) fn withholds_call(
     action: &str,
     resource: &str,
 ) -> Option<bool> {
+    withholds_call_with_context(iam, role_arn, action, resource, &[])
+}
+
+/// Evaluate a service request with the condition keys supplied by that service.
+/// Both the role and its permissions boundary see the same request.
+pub(super) fn withholds_call_with_context(
+    iam: &IamState,
+    role_arn: &str,
+    action: &str,
+    resource: &str,
+    context: &[(String, String)],
+) -> Option<bool> {
     let role = RolePolicies::read(iam, role_arn)?;
-    Some(call_is_withheld(
+    Some(withheld_request(
         &role.documents,
         role.boundary.as_deref(),
         role.uncarried,
-        action,
-        resource,
+        &iam::Request::new(action, resource, &[]).with_context(context),
     ))
 }
 
@@ -668,8 +679,21 @@ fn call_is_withheld(
     action: &str,
     resource: &str,
 ) -> bool {
-    let request = iam::Request::new(action, resource, &[]);
-    let stated = iam::identity_decision_prepared(documents, &request);
+    withheld_request(
+        documents,
+        boundary,
+        uncarried,
+        &iam::Request::new(action, resource, &[]),
+    )
+}
+
+fn withheld_request(
+    documents: &[iam::PreparedDocument],
+    boundary: Option<&[iam::PreparedDocument]>,
+    uncarried: bool,
+    request: &iam::Request<'_>,
+) -> bool {
+    let stated = iam::identity_decision_prepared(documents, request);
     // An attachment whose document this account does not hold is a grant this emulator
     // cannot read, so it cannot be the basis of a refusal — but it cannot overturn one
     // either: an explicit `Deny` in a document that IS held wins over every grant,
@@ -681,7 +705,7 @@ fn call_is_withheld(
         Decision::Allowed
     } else {
         boundary.map_or(Decision::Allowed, |boundary| {
-            iam::identity_decision_prepared(boundary, &request)
+            iam::identity_decision_prepared(boundary, request)
         })
     };
     !granted || capped != Decision::Allowed
@@ -748,6 +772,45 @@ pub(super) fn unreadable_event_source_held(
 #[cfg(test)]
 mod tests {
     use super::{access_of, iam, read_is_withheld, EVENT_SOURCE_ACCESS};
+
+    #[test]
+    fn mount_and_boundary_use_the_actual_access_point_context() {
+        let action = "elasticfilesystem:ClientMount";
+        let resource = "arn:aws:elasticfilesystem:us-east-1:000000000000:file-system/fs-a";
+        let key = "elasticfilesystem:AccessPointArn";
+        let point = "arn:aws:elasticfilesystem:us-east-1:000000000000:access-point/fsap-a";
+        let other = "arn:aws:elasticfilesystem:us-east-1:000000000000:access-point/fsap-b";
+        let scoped = |effect: &str, ap: &str| {
+            ::serde_json::json!({
+                "Version": "2012-10-17",
+                "Statement": [{
+                    "Effect": effect, "Action": action, "Resource": resource,
+                    "Condition": {"StringEquals": {(key): ap}}
+                }]
+            })
+            .to_string()
+        };
+        let allow = iam::prepare_documents(&[scoped("Allow", point)]);
+        let limited = iam::prepare_documents(&[scoped("Allow", other)]);
+        let deny = iam::prepare_documents(&[scoped("Allow", point), scoped("Deny", point)]);
+        let reads = |ap: &str, docs: &[iam::PreparedDocument], cap: &[iam::PreparedDocument]| {
+            !super::withheld_request(
+                docs,
+                Some(cap),
+                false,
+                &iam::Request::new(action, resource, &[])
+                    .with_context(&[(key.to_string(), ap.to_string())]),
+            )
+        };
+        assert!(reads(point, &allow, &allow));
+        assert!(!reads(other, &allow, &limited));
+        assert!(!reads(point, &allow, &limited));
+        assert!(!reads(point, &deny, &allow));
+        assert!(!reads(point, &allow, &deny));
+        assert!(super::call_is_withheld(
+            &allow, None, false, action, resource
+        ));
+    }
 
     /// A one-statement resource-based document denying `action` on `resource` to the
     /// `Principal` element `principal` — the shape a source's own policy fences a reader off

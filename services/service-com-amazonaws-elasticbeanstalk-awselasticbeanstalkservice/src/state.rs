@@ -88,6 +88,7 @@ pub mod managed_action_schedule;
 /// The account's object storage — the Elastic Beanstalk storage bucket and
 /// everything this service writes into or reads out of it.
 pub mod object_storage;
+pub(crate) mod version_lifecycle;
 /// The OPERATIONS ROLE an environment acts under, and how a value naming no
 /// usable role is refused.
 pub mod operations_role;

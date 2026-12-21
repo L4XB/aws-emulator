@@ -335,162 +335,175 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 "the Elastic Beanstalk store is unavailable",
             )
         })?;
-        let mut store = state.lock();
-        // Every event this call records belongs to this one request's activity.
-        let request_id = crate::state::new_request_id();
-        // An application the clock has already finished deleting is gone, so a
-        // version is never created inside one that no longer exists and the name
-        // is free for the auto-create below.
-        store.materialize_due_application_removals();
+        let (description, sequence, created) = {
+            let mut store = state.lock();
+            // Every event this call records belongs to this one request's activity.
+            let request_id = crate::state::new_request_id();
+            // An application the clock has already finished deleting is gone, so a
+            // version is never created inside one that no longer exists and the name
+            // is free for the auto-create below.
+            store.materialize_due_application_removals();
 
-        if !store.applications.contains_key(&input.application_name) {
-            // `AutoCreateApplication`: "Set to true to create an application with
-            // the specified name if it doesn't already exist."
-            if input.auto_create_application != Some(true) {
+            if !store.applications.contains_key(&input.application_name) {
+                // `AutoCreateApplication`: "Set to true to create an application with
+                // the specified name if it doesn't already exist."
+                if input.auto_create_application != Some(true) {
+                    return Err(CreateApplicationVersionError::invalid_parameter_value(
+                        crate::state::missing_application_message(&input.application_name),
+                    ));
+                }
+                let created = crate::state::now();
+                // "TooManyApplicationsException: The specified account has reached
+                // its limit of applications" — auto-creation is subject to the same
+                // quota as CreateApplication.
+                if store.applications.len() >= crate::state::MAX_APPLICATIONS {
+                    return Err(
+                        CreateApplicationVersionErrorModeled::TooManyApplicationsException(
+                            TooManyApplicationsException {
+                                message: Some(format!(
+                                    "The number of applications in this account has reached the limit of {}.",
+                                    crate::state::MAX_APPLICATIONS
+                                )),
+                            },
+                        )
+                        .into(),
+                    );
+                }
+                let application = crate::state::Application {
+                    name: input.application_name.clone(),
+                    arn: crate::state::application_arn(&region, &input.application_name),
+                    description: None,
+                    date_created: created,
+                    date_updated: created,
+                    // As on the CreateApplication path: an application always
+                    // carries the service's version-lifecycle defaults.
+                    resource_lifecycle_config:
+                        crate::state::resource_lifecycle_config_with_defaults(None),
+                    // A configuration template is a separate resource, created by
+                    // `CreateConfigurationTemplate`. The list
+                    // DescribeApplications reports is read from the template
+                    // store, so there is nothing to carry on the record itself.
+                    tags: Vec::new(),
+                    pending_deletion: None,
+                };
+                store
+                    .applications
+                    .insert(application.name.clone(), application);
+                // Auto-creation is a create, so it records the same activity
+                // `CreateApplication` does — under THIS request's id, because it is
+                // this one request that performed it.
+                store.record_completed_activity(
+                    &request_id,
+                    "createApplication",
+                    Some(crate::state::resource_created_event(
+                        crate::state::RESOURCE_APPLICATION,
+                        &input.application_name,
+                    )),
+                    crate::state::EventSubject {
+                        application_name: Some(input.application_name.clone()),
+                        ..Default::default()
+                    },
+                );
+            }
+
+            let key = (input.application_name.clone(), input.version_label.clone());
+            if store.application_versions.contains_key(&key) {
                 return Err(CreateApplicationVersionError::invalid_parameter_value(
-                    crate::state::missing_application_message(&input.application_name),
+                    format!("Application Version {} already exists.", input.version_label),
                 ));
             }
+
             let created = crate::state::now();
-            // "TooManyApplicationsException: The specified account has reached
-            // its limit of applications" — auto-creation is subject to the same
-            // quota as CreateApplication.
-            if store.applications.len() >= crate::state::MAX_APPLICATIONS {
+            // "TooManyApplicationVersionsException: The specified account has reached
+            // its limit of application versions." Enforcing the quota is also what
+            // bounds the store: the number of records a caller can create is capped.
+            if store.application_versions.len() >= crate::state::MAX_APPLICATION_VERSIONS {
                 return Err(
-                    CreateApplicationVersionErrorModeled::TooManyApplicationsException(
-                        TooManyApplicationsException {
+                    CreateApplicationVersionErrorModeled::TooManyApplicationVersionsException(
+                        TooManyApplicationVersionsException {
                             message: Some(format!(
-                                "The number of applications in this account has reached the limit of {}.",
-                                crate::state::MAX_APPLICATIONS
+                                "The number of application versions in this account has reached the \
+                                 limit of {}.",
+                                crate::state::MAX_APPLICATION_VERSIONS
                             )),
                         },
                     )
                     .into(),
                 );
             }
-            let application = crate::state::Application {
-                name: input.application_name.clone(),
-                arn: crate::state::application_arn(&region, &input.application_name),
-                description: None,
+            let sequence = store.next_counter();
+            let version = crate::state::ApplicationVersion {
+                application_name: input.application_name.clone(),
+                version_label: input.version_label.clone(),
+                arn: crate::state::application_version_arn(
+                    &region,
+                    &input.application_name,
+                    &input.version_label,
+                ),
+                description: input.description,
+                // "Specify a source bundle in Amazon S3 or a commit in an CodeCommit
+                // repository (with SourceBuildInformation), but not both. If neither
+                // SourceBundle nor SourceBuildInformation are provided, Elastic
+                // Beanstalk uses a sample application" — so a version created
+                // without either one records the sample application's location in
+                // the request's region, and still tells its caller where its source
+                // bundle is.
+                source_bundle: input.source_bundle.clone().or_else(|| {
+                    input
+                        .source_build_information
+                        .is_none()
+                        .then(|| crate::state::sample_application_source_bundle(&region))
+                }),
+                // The files that bundle carries, which an environment deploying this
+                // version runs. A version whose bundle nothing could read carries
+                // none, and such an environment runs no application of its own — and
+                // a bundle that WAS delivered and carries no file the platform could
+                // deploy is recorded as the undeployable archive it is, which is what
+                // makes a deployment of this version fail on the instances.
+                bundle: match &bundle {
+                    crate::state::SourceBundleRead::Files(files) => Some(files.clone()),
+                    _ => None,
+                },
+                undeployable_bundle: matches!(bundle, crate::state::SourceBundleRead::Undeployable),
+                process: input.process,
+                // The status a version starts in: `Processing` while the
+                // pre-processing the clock owes it is outstanding, and `Unprocessed`
+                // when nothing is processing it.
+                status: crate::state::ApplicationVersion::initial_status(pending_processing.as_ref()),
                 date_created: created,
                 date_updated: created,
-                // As on the CreateApplication path: an application always
-                // carries the service's version-lifecycle defaults.
-                resource_lifecycle_config:
-                    crate::state::resource_lifecycle_config_with_defaults(None),
-                // A configuration template is a separate resource, created by
-                // `CreateConfigurationTemplate`. The list
-                // DescribeApplications reports is read from the template
-                // store, so there is nothing to carry on the record itself.
-                tags: Vec::new(),
-                pending_deletion: None,
+                tags: input.tags.unwrap_or_default(),
+                sequence,
+                pending_processing,
             };
-            store
-                .applications
-                .insert(application.name.clone(), application);
-            // Auto-creation is a create, so it records the same activity
-            // `CreateApplication` does — under THIS request's id, because it is
-            // this one request that performed it.
+            let description = version.to_description();
+            store.application_versions.insert(key, version);
+
             store.record_completed_activity(
                 &request_id,
-                "createApplication",
+                "createApplicationVersion",
                 Some(crate::state::resource_created_event(
-                    crate::state::RESOURCE_APPLICATION,
-                    &input.application_name,
+                    crate::state::RESOURCE_APPLICATION_VERSION,
+                    &input.version_label,
                 )),
                 crate::state::EventSubject {
                     application_name: Some(input.application_name.clone()),
+                    version_label: Some(input.version_label.clone()),
                     ..Default::default()
                 },
             );
-        }
 
-        let key = (input.application_name.clone(), input.version_label.clone());
-        if store.application_versions.contains_key(&key) {
-            return Err(CreateApplicationVersionError::invalid_parameter_value(
-                format!("Application Version {} already exists.", input.version_label),
-            ));
-        }
-
-        let created = crate::state::now();
-        // "TooManyApplicationVersionsException: The specified account has reached
-        // its limit of application versions." Enforcing the quota is also what
-        // bounds the store: the number of records a caller can create is capped.
-        if store.application_versions.len() >= crate::state::MAX_APPLICATION_VERSIONS {
-            return Err(
-                CreateApplicationVersionErrorModeled::TooManyApplicationVersionsException(
-                    TooManyApplicationVersionsException {
-                        message: Some(format!(
-                            "The number of application versions in this account has reached the \
-                             limit of {}.",
-                            crate::state::MAX_APPLICATION_VERSIONS
-                        )),
-                    },
-                )
-                .into(),
-            );
-        }
-        let sequence = store.next_counter();
-        let version = crate::state::ApplicationVersion {
-            application_name: input.application_name.clone(),
-            version_label: input.version_label.clone(),
-            arn: crate::state::application_version_arn(
-                &region,
-                &input.application_name,
-                &input.version_label,
-            ),
-            description: input.description,
-            // "Specify a source bundle in Amazon S3 or a commit in an CodeCommit
-            // repository (with SourceBuildInformation), but not both. If neither
-            // SourceBundle nor SourceBuildInformation are provided, Elastic
-            // Beanstalk uses a sample application" — so a version created
-            // without either one records the sample application's location in
-            // the request's region, and still tells its caller where its source
-            // bundle is.
-            source_bundle: input.source_bundle.clone().or_else(|| {
-                input
-                    .source_build_information
-                    .is_none()
-                    .then(|| crate::state::sample_application_source_bundle(&region))
-            }),
-            // The files that bundle carries, which an environment deploying this
-            // version runs. A version whose bundle nothing could read carries
-            // none, and such an environment runs no application of its own — and
-            // a bundle that WAS delivered and carries no file the platform could
-            // deploy is recorded as the undeployable archive it is, which is what
-            // makes a deployment of this version fail on the instances.
-            bundle: match &bundle {
-                crate::state::SourceBundleRead::Files(files) => Some(files.clone()),
-                _ => None,
-            },
-            undeployable_bundle: matches!(bundle, crate::state::SourceBundleRead::Undeployable),
-            process: input.process,
-            // The status a version starts in: `Processing` while the
-            // pre-processing the clock owes it is outstanding, and `Unprocessed`
-            // when nothing is processing it.
-            status: crate::state::ApplicationVersion::initial_status(pending_processing.as_ref()),
-            date_created: created,
-            date_updated: created,
-            tags: input.tags.unwrap_or_default(),
-            sequence,
-            pending_processing,
+            (description, sequence, created)
         };
-        let description = version.to_description();
-        store.application_versions.insert(key, version);
-
-        store.record_completed_activity(
-            &request_id,
-            "createApplicationVersion",
-            Some(crate::state::resource_created_event(
-                crate::state::RESOURCE_APPLICATION_VERSION,
-                &input.version_label,
-            )),
-            crate::state::EventSubject {
-                application_name: Some(input.application_name.clone()),
-                version_label: Some(input.version_label.clone()),
-                ..Default::default()
-            },
-        );
+        crate::state::version_lifecycle::apply(
+            &*self.engine,
+            ctx,
+            &region,
+            &input.application_name,
+            sequence,
+            created,
+        )
+        .await;
 
         Ok(CreateApplicationVersionOutput {
             application_version: Some(description),

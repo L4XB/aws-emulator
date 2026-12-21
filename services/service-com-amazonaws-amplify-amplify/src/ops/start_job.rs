@@ -273,7 +273,7 @@ impl crate::state::ComAmazonawsAmplifyAmplifyState {
         // none — and `commitTime` has no empty value, so a request that states none
         // records the instant the job was started for.
         let retried = branch.jobs.get(&job_id).map(|stored| stored.job.summary.clone());
-        let summary = JobSummary {
+        let mut summary = JobSummary {
             job_arn: crate::state::job_arn(&branch.branch.branch_arn, &job_id),
             commit_id: input
                 .commit_id
@@ -303,10 +303,8 @@ impl crate::state::ComAmazonawsAmplifyAmplifyState {
         // `jobReason` is "a descriptive reason for starting the job"; neither
         // `JobSummary` nor `Job` models a member to report it on, so it is accepted
         // and nothing claims to echo it back.
-        branch.jobs.insert(
-            summary.job_id.clone(),
-            crate::state::BranchJob::started(summary.clone()),
-        );
+        let queued = branch.build_repository(&app.app.repository, &mut summary);
+        branch.jobs.insert(summary.job_id.clone(), queued);
 
         // The branch's own view of its jobs: the job just started is the active one,
         // and `totalNumberOfJobs` counts the BUILDS this branch has run — which a

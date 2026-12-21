@@ -1022,7 +1022,7 @@ fn reserved_deployment(pending: &crate::state::PendingDeployment, label: &str) -
 /// The CONTENT is read because it is what the branch's hosting edge then serves: a
 /// deployment that published only paths would answer a request for one of them with
 /// nothing.
-fn archive_files(bytes: &[u8]) -> Result<BTreeMap<String, Vec<u8>>, String> {
+pub(crate) fn archive_files(bytes: &[u8]) -> Result<BTreeMap<String, Vec<u8>>, String> {
     let mut archive =
         ::zip::ZipArchive::new(::std::io::Cursor::new(bytes)).map_err(|err| err.to_string())?;
     if archive.len() > MAX_DEPLOYMENT_ASSETS {

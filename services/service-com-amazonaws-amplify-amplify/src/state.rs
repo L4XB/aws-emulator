@@ -41,6 +41,7 @@ pub mod domain_certificate;
 /// account that answers for the associated domain, so the records it reports resolve.
 pub mod domain_dns_publication;
 pub(crate) mod custom_hosts;
+mod static_repository;
 /// The address an app's hosting is announced at, and the host one branch's site answers
 /// on.
 pub mod hosting_address;
@@ -243,6 +244,8 @@ pub struct AmplifyBranch {
     /// when the call that started it answers, so the files wait here until the clock
     /// has settled that job — which [`Self::settle`] materialises.
     pub staged_site: Option<StagedSite>,
+    /// A locally attached, immutable Git archive for this branch.
+    static_source: Option<static_repository::Snapshot>,
     /// The basic-authorization credential configured on this branch
     /// (`Branch$basicAuthCredentials`), as the only thing this service keeps of one: a
     /// verifier, never the credential itself (see [`basic_auth`]).
@@ -282,6 +285,7 @@ impl AmplifyBranch {
             started_builds: 0,
             site: BTreeMap::new(),
             staged_site: None,
+            static_source: None,
             basic_auth,
         }
     }

@@ -188,6 +188,10 @@ async fn provision(
         unasked("Amazon EC2 reported no endpoint for the create");
         return None;
     };
+    if exact && !available(&client, vpc_endpoint_id).await {
+        remove(ctx, region, vpc_endpoint_id).await;
+        return None;
+    }
     let interface_ids: Vec<String> = created
         .as_ref()
         .map(|endpoint| endpoint.network_interface_ids().to_vec())
@@ -215,6 +219,36 @@ async fn provision(
         },
         actual_groups,
     ))
+}
+
+/// Client endpoints have a synchronous creation contract in this emulator.
+/// Let EC2 own the transition. A pending endpoint must never be published as available.
+async fn available(client: &::aws_sdk_ec2::Client, id: &str) -> bool {
+    for attempt in 0..=20 {
+        if attempt != 0 {
+            ::tokio::time::sleep(::std::time::Duration::from_millis(100)).await;
+        }
+        let Ok(result) = client
+            .describe_vpc_endpoints()
+            .vpc_endpoint_ids(id)
+            .send()
+            .await
+        else {
+            return false;
+        };
+        let [record] = result.vpc_endpoints() else {
+            return false;
+        };
+        if record.vpc_endpoint_id() != Some(id) {
+            return false;
+        }
+        match record.state().map(|state| state.as_str()) {
+            Some("available") => return true,
+            Some("pending") => continue,
+            _ => return false,
+        }
+    }
+    false
 }
 
 /// Keep the endpoint service shared with the workgroup and require exact placement.

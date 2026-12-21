@@ -839,6 +839,15 @@ async fn client_endpoint_lifecycle_preserves_ec2_identity_and_scope() {
     assert_eq!(ep["vpcSecurityGroups"][0]["vpcSecurityGroupId"], second);
     let id = ep["vpcEndpoint"]["vpcEndpointId"].as_str().unwrap();
     assert_ne!(id, parent["vpcEndpointId"]);
+    let described = client
+        .describe_vpc_endpoints()
+        .vpc_endpoint_ids(id)
+        .send()
+        .await
+        .unwrap();
+    let ec2_status = described.vpc_endpoints()[0].state().unwrap().as_str();
+    assert_eq!(ec2_status, "available");
+    assert_eq!(ep["endpointStatus"], ec2_status);
     assert_eq!(assert_attachment(&client, id, &second).await, service);
     assert_eq!(
         call(&router, "CreateEndpointAccess", args.clone()).await.0,

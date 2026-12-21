@@ -331,7 +331,16 @@ pub fn process_held_bytes() -> u64 {
 /// UPPER bound on what the run holds — the side to err on for a figure a bound is judged on.
 #[must_use]
 pub fn faulted_bytes() -> u64 {
-    page_bytes(::nix::sys::resource::UsageWho::RUSAGE_THREAD)
+    #[cfg(target_os = "macos")]
+    {
+        // Darwin has no RUSAGE_THREAD. Count process faults conservatively:
+        // other threads can increase the observed delta during this run.
+        process_faulted_bytes()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        page_bytes(::nix::sys::resource::UsageWho::RUSAGE_THREAD)
+    }
 }
 
 /// How many bytes of memory THIS PROCESS has faulted in, as the host reports it.

@@ -157,10 +157,18 @@ async fn describe_feature_group_reports_the_online_store_a_group_keeps() {
             case,
             "case {case}: the modelled members must survive, got {described:?}"
         );
+        // A missing tier on an enabled store resolves to Standard. Preserve
+        // all explicitly selected tiers and the absent/disabled distinction.
+        let mut online = request.get("OnlineStoreConfig").cloned();
+        if let Some(config) = online.as_mut() {
+            if keeps_online_store && config.get("StorageType").is_none() {
+                config["StorageType"] = json!("Standard");
+            }
+        }
         assert_eq!(
             described.get("OnlineStoreConfig"),
-            request.get("OnlineStoreConfig"),
-            "case {case}: OnlineStoreConfig must read back as created, got {described:?}"
+            online.as_ref(),
+            "case {case}: wrong effective OnlineStoreConfig, got {described:?}"
         );
         assert_eq!(
             described.get("NextToken").and_then(Value::as_str),

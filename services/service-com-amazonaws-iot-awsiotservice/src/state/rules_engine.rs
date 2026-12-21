@@ -103,6 +103,9 @@ use substitution_template::Parameters;
 /// reads to tell a rule that is delivering from one that is dropping every message.
 pub mod action_metrics;
 
+/// Non-batched CloudWatch Logs delivery to an existing group.
+mod cloudwatch_logs_action;
+
 /// `Action$dynamoDBv2`: the item a rule's `dynamoDBv2` action writes for one selected message,
 /// and the hop it is written over.
 pub mod dynamodb_action;
@@ -672,6 +675,8 @@ enum Performed<'a> {
     /// one record per array element for a batched action, and one record otherwise
     /// ([`firehose_action::records`]).
     Firehose(&'a FirehoseAction),
+    /// A single selected message or rule error report in the existing log group.
+    CloudwatchLogs(&'a crate::ops::types::CloudwatchLogsAction),
     /// `Action$republish`: the selected message put back into the broker on the action's own
     /// topic, where the rules whose filters cover it match it in turn.
     Republish(&'a RepublishAction),
@@ -697,6 +702,7 @@ impl<'a> Performed<'a> {
             .or_else(|| action.sns.as_ref().map(Performed::Sns))
             .or_else(|| action.s3.as_ref().map(Performed::S3))
             .or_else(|| action.firehose.as_ref().map(Performed::Firehose))
+            .or_else(|| action.cloudwatch_logs.as_ref().map(Performed::CloudwatchLogs))
             .or_else(|| action.republish.as_ref().map(Performed::Republish))
             .or_else(|| action.http.as_ref().map(Performed::Http))
     }
@@ -755,6 +761,9 @@ impl<'a> Performed<'a> {
             }
             Self::S3(action) => {
                 store_object(ctx, region, iam, &rule.rule_name, parameters, action, message).await
+            }
+            Self::CloudwatchLogs(action) => {
+                cloudwatch_logs_action::deliver(ctx, region, iam, &rule.rule_name, parameters, action, message).await
             }
             Self::Firehose(action) => {
                 put_records(ctx, region, iam, &rule.rule_name, parameters, action, message).await

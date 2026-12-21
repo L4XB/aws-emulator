@@ -18077,6 +18077,7 @@ dependencies = [
  "serde_json",
  "service-com-amazonaws-acm-certificatemanager",
  "service-com-amazonaws-cloudwatch-graniteserviceversion20100801",
+ "service-com-amazonaws-cloudwatchlogs-logs-20140328",
  "service-com-amazonaws-cognitoidentity-awscognitoidentityservice",
  "service-com-amazonaws-dynamodb-dynamodb-20120810",
  "service-com-amazonaws-ec2-amazonec2",

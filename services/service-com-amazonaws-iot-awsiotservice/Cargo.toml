@@ -194,6 +194,8 @@ service-com-amazonaws-s3-amazons3 = { workspace = true }
 # action's records are observed where a client observes them, as the object the delivery
 # stream's own destination holds.
 service-com-amazonaws-firehose-firehose-20150804 = { workspace = true }
+# Observe individual rule-action messages and error reports in the mounted Logs service.
+service-com-amazonaws-cloudwatchlogs-logs-20140328 = { workspace = true }
 # The AWS Lambda service, mounted beside IoT on one engine — exactly as the assembled
 # emulator mounts them — because `TestInvokeAuthorizer` runs the authorizer by calling a
 # function that service holds.

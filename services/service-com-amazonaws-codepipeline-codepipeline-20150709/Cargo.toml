@@ -38,6 +38,8 @@ service-com-amazonaws-sts-awssecuritytokenservicev20110615 = { workspace = true 
 aws-sdk-codebuild = { version = "1", default-features = false, features = ["rt-tokio", "behavior-version-latest"] }
 # Renders the instant an image was pushed in the form the `imageDetail.json` document an
 # ECR source action produces carries it in, rather than formatting a date by hand.
+# Resolve local deployment windows at the stage transition instant.
+chrono-tz = "0.10"
 chrono = { version = "0.4", default-features = false, features = ["std"] }
 # The EventBridge client this service publishes its own state-change events with, over
 # the same in-process callback: a pipeline execution, each of its stages and each of

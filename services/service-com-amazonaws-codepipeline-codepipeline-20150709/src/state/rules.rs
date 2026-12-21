@@ -24,15 +24,12 @@
 //!
 //! A rule is evaluated by its PROVIDER (`RuleTypeId$provider`, "such as the
 //! `DeploymentWindow` rule"; the providers are "the rules listed in the CodePipeline
-//! rule reference" the member's documentation links to). One of them decides its
-//! verdict from this service's OWN state and is therefore evaluated here:
-//! `VariableCheck`, which compares a variable of the execution against a value with an
-//! operator. Every other published provider decides from somewhere this emulator
-//! cannot reach — a deployment window from the account's calendar, an alarm from
-//! CloudWatch, a Lambda rule from the function it invokes — so its evaluation reaches
-//! no verdict and is recorded with the `RuleExecutionStatus` of an evaluation that was
-//! given up (`Abandoned`) carrying the reason, never `Succeeded`, which would report a
-//! verdict nothing reached.
+//! rule reference" the member's documentation links to). Two providers can be evaluated
+//! locally. VariableCheck compares execution variables and DeploymentWindow uses
+//! the stage's transition instant and the configured local calendar. Other
+//! providers may depend on external data from CloudWatch or Lambda.
+//! If no verdict is possible the rule is recorded as `Abandoned` with
+//! a reason so an unevaluated rule cannot count as a successful evaluation.
 //!
 //! `Condition$result` is "the action to be done when the condition is MET. For example,
 //! rolling back an execution for a failure condition", so the result is applied only
@@ -400,12 +397,22 @@ fn compiled_expression(value: &str) -> Option<::regex::Regex> {
 
 /// Evaluate one rule against the configuration the execution resolved for it.
 ///
-/// `VariableCheck` compares the variable the configuration names against the value it
-/// names, so both sides come from the execution's own state and the request's own
-/// declaration: a verdict is computed. Every other provider's verdict is somewhere
-/// this emulator cannot reach, and so is one it does not reach either.
-fn evaluate_rule(rule: &RuleDeclaration, resolved: &BTreeMap<String, String>) -> Verdict {
+/// The driver passes the stage transition time, including on a delayed read.
+fn evaluate_rule(
+    rule: &RuleDeclaration,
+    resolved: &BTreeMap<String, String>,
+    now: SystemTime,
+) -> Verdict {
     let provider = &rule.rule_type_id.provider;
+    if provider == "DeploymentWindow" {
+        return match super::deployment_window::contains(resolved, now) {
+            Some(true) => Verdict::Passed("The stage is inside its deployment window.".into()),
+            Some(false) => Verdict::Failed("The stage is outside its deployment window.".into()),
+            None => Verdict::Undecided(
+                "The deployment calendar or time zone could not be evaluated.".into(),
+            ),
+        };
+    }
     if provider != PROVIDER_VARIABLE_CHECK {
         return Verdict::Undecided(format!(
             "the verdict of the {provider} rule is decided outside this service, which \
@@ -556,7 +563,7 @@ pub fn evaluate_conditions(
                     )
                 })
                 .collect();
-            let verdict = evaluate_rule(rule, &resolved_configuration);
+            let verdict = evaluate_rule(rule, &resolved_configuration, now);
             record_rule_execution_into(
                 log,
                 pipeline_name,

@@ -10,16 +10,10 @@
 //! that identifies none is refused 400 `ValidationException` carrying
 //! [`crate::state::INVALID_MODEL_IDENTIFIER_MESSAGE`] before anything else is decided.
 //!
-//! Behind that, the request is decided by the `iam:PassRole` step for `roleArn` BEFORE
-//! anything it names is RESOLVED
-//! ([`crate::state::job_pass_role_denial`] asks whether the value names a role of
-//! the CALLER'S OWN account that this account's IAM holds and whose trust policy grants
-//! Amazon Bedrock the assume THIS pass would make): a role the caller may not pass is the
-//! modelled `AccessDeniedException`, and such a refusal writes nothing at all. Only then is
-//! the identifier resolved against the published catalog, so an identifier that resolves to
-//! no model is the answer to a request whose pass was admitted
-//! ([`crate::state::unresolved_model`]: 404 `ResourceNotFoundException` for an ARN of one of
-//! this service's own model resources, 400 `ValidationException` otherwise).
+//! The service reserves the exact job ARN for the role's trust conditions.
+//! The caller's pass-role permission and service trust must both hold before
+//! the handler reports a missing resource or stores a customization. A retry
+//! uses the already recorded ARN. Unknown models supply no source ARN.
 //!
 //! Where that decision admits the pass the customization starts: the job is minted
 //! `InProgress` and the clock owes it its terminal status, which is what brings the custom
@@ -227,7 +221,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // variant is answered as un-usable input rather than with a report about the role
         // ([`crate::state::names_a_customizable_base_model`]). It is a question about the
         // identifier alone, so it needs neither the store nor the clock. Whether the model
-        // it names EXISTS is settled behind that step, which is what the corpus records for
+        // it names EXISTS is reported only after that step, which is what the corpus records for
         // an ARN-spelled identifier of a model this service offers no longer: the pass-role
         // refusal, not the identifier's.
         if !crate::state::names_a_customizable_base_model(&input.base_model_identifier) {
@@ -237,35 +231,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         message: Some(
                             crate::state::INVALID_MODEL_IDENTIFIER_MESSAGE.to_string(),
                         ),
-                    },
-                )
-                .into(),
-            );
-        }
-
-        // The `iam:PassRole` step for `roleArn`, ahead of the store and ahead of every
-        // resource this request names: the role is one Amazon Bedrock takes on to run the
-        // customization, so whether this caller may pass it is settled before
-        // `baseModelIdentifier` is RESOLVED — a denied pass is an authorization refusal
-        // rather than a report about a model — and it leaves no job and no custom model
-        // behind. See `crate::state::job_pass_role_denial` for the decision, which is
-        // grounded in what this account's IAM answers about the calling principal's
-        // `iam:PassRole` and about the role.
-        //
-        // The pass states NO source ARN: a customization job's ARN carries the base model
-        // before its id (`ModelCustomizationJobArn`:
-        // `…:model-customization-job/<base model>/<id>`), and that base model is whatever
-        // `baseModelIdentifier` resolves to in the published catalog — which this decision
-        // stands IN FRONT of — so there is no job ARN to state here, and a grant narrowed by
-        // that key cannot be shown to cover this pass.
-        if let Some(denial) =
-            crate::state::job_pass_role_denial(&*self.engine, ctx, &region, &input.role_arn, None)
-                .await
-        {
-            return Err(
-                CreateModelCustomizationJobErrorModeled::AccessDeniedException(
-                    AccessDeniedException {
-                        message: Some(denial),
                     },
                 )
                 .into(),
@@ -286,6 +251,79 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         };
         let now = ::std::time::SystemTime::now();
+
+        // Reserve the exact resource identity before calling IAM. Resolve the
+        // canonical base locally and report lookup failures only after the
+        // caller and trust checks. The lock never crosses an await. A rejected
+        // request consumes at most an ID and creates no job, token or model.
+        let resolve =
+            |store: &mut crate::state::ComAmazonawsBedrockAmazonbedrockcontrolplaneserviceState| {
+                let model = crate::state::base_model_id_of(&input.base_model_identifier);
+                if let Some(base) = store.foundation_models.qualified_model(model) {
+                    return Some(*base);
+                }
+                let parent = store
+                    .custom_model(&input.base_model_identifier, &region, now)?
+                    .foundation_model_arn
+                    .clone()?;
+                store
+                    .foundation_models
+                    .qualified_model(crate::state::base_model_id_of(&parent))
+                    .copied()
+            };
+        let (source_arn, reservation) = {
+            let mut store = state.lock();
+            let previous = input
+                .client_request_token
+                .as_ref()
+                .and_then(|token| {
+                    store
+                        .model_customization_job_create_tokens
+                        .get(&(region.clone(), token.clone()))
+                })
+                .and_then(|arn| store.model_customization_jobs.get(arn))
+                .map(|job| job.arn.clone());
+            if let Some(arn) = previous {
+                (Some(arn), None)
+            } else if let Some(model) = resolve(&mut store) {
+                let id = store.mint_model_customization_job_id(now);
+                (
+                    Some(crate::state::model_customization_job_arn(
+                        &region,
+                        model.model_id,
+                        &id,
+                    )),
+                    Some(id),
+                )
+            } else {
+                (None, None)
+            }
+        };
+        if let Some(denial) = crate::state::job_pass_role_denial(
+            &*self.engine,
+            ctx,
+            &region,
+            &input.role_arn,
+            source_arn.as_deref(),
+        )
+        .await
+        {
+            return Err(
+                CreateModelCustomizationJobErrorModeled::AccessDeniedException(
+                    AccessDeniedException {
+                        message: Some(denial),
+                    },
+                )
+                .into(),
+            );
+        }
+        let changed = || {
+            CreateModelCustomizationJobErrorModeled::ConflictException(ConflictException {
+                message: Some(
+                    "The job identity changed during authorization. Retry the request.".to_string(),
+                ),
+            })
+        };
 
         // `TooManyTagsException` documents the bound itself ("50 tags per resource"), and
         // this request carries tags for TWO resources — the job and the model it customizes
@@ -347,61 +385,42 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .get(&(region.clone(), token.clone()))
             })
             .cloned();
+        // Do not return an identity that raced the IAM decision.
         if let Some(minted) = replayed {
             if let Some(job) = store.model_customization_jobs.get(&minted) {
+                if source_arn.as_deref() != Some(job.arn.as_str()) || job.role_arn != input.role_arn {
+                    return Err(changed().into());
+                }
                 return Ok(CreateModelCustomizationJobOutput {
                     job_arn: job.arn.clone(),
                 });
             }
         }
 
-        // `baseModelIdentifier` admits a foundation model — by its bare id or by its ARN —
-        // and a `custom-model` ARN of this account, which is a model that was itself
-        // customized (`smithy_query(query="operation",
-        // operation="CreateModelCustomizationJob")`: its pattern carries both). What a read
-        // of the job reports is a `FoundationModelArn`, so a custom model resolves to the
-        // foundation model it descends from, and the published catalog is what decides
-        // whether either names a model at all.
-        let from_catalog = store
-            .foundation_models
-            .qualified_model(crate::state::base_model_id_of(&input.base_model_identifier))
-            .copied();
-        let base_model = match from_catalog {
-            Some(model) => model,
-            None => {
-                let descended_from = store
-                    .custom_model(&input.base_model_identifier, &region, now)
-                    .and_then(|model| model.foundation_model_arn.clone());
-                let resolved = descended_from.as_deref().and_then(|arn| {
-                    store
-                        .foundation_models
-                        .qualified_model(crate::state::base_model_id_of(arn))
-                        .copied()
-                });
-                let Some(model) = resolved else {
-                    // Neither a published foundation model nor a custom model of this
-                    // account, so the identifier names no base model there is anything to
-                    // customize — refused as the spelling it IS, the one reading every
-                    // model-identifying member of this service shares.
-                    let refusal = crate::state::unresolved_model(
-                        &input.base_model_identifier,
-                        crate::state::BASE_MODEL_RESOURCES,
-                    );
-                    let message = Some(refusal.message(&input.base_model_identifier));
-                    return Err(if refusal.missing_resource() {
-                        CreateModelCustomizationJobErrorModeled::ResourceNotFoundException(
-                            ResourceNotFoundException { message },
-                        )
-                    } else {
-                        CreateModelCustomizationJobErrorModeled::ValidationException(
-                            ValidationException { message },
-                        )
-                    }
-                    .into());
-                };
-                model
+        let Some(base_model) = resolve(&mut store) else {
+            let refusal = crate::state::unresolved_model(
+                &input.base_model_identifier,
+                crate::state::BASE_MODEL_RESOURCES,
+            );
+            let message = Some(refusal.message(&input.base_model_identifier));
+            return Err(if refusal.missing_resource() {
+                CreateModelCustomizationJobErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException { message },
+                )
+            } else {
+                CreateModelCustomizationJobErrorModeled::ValidationException(
+                    ValidationException { message },
+                )
             }
+            .into());
         };
+        let Some(id) = reservation else {
+            return Err(changed().into());
+        };
+        let arn = crate::state::model_customization_job_arn(&region, base_model.model_id, &id);
+        if source_arn.as_ref() != Some(&arn) {
+            return Err(changed().into());
+        }
 
         // A base model is published as supporting the customizations it supports and no
         // others, so a job asking for one that model is not offered under is refused.
@@ -475,8 +494,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
-        let job_id = store.mint_model_customization_job_id(now);
-        let arn = crate::state::model_customization_job_arn(&region, base_model.model_id, &job_id);
         let model_id = store.mint_custom_model_id(now);
         let job = crate::state::ModelCustomizationJobRecord {
             arn: arn.clone(),
@@ -538,4 +555,3 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })
     }
 }
-

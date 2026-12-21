@@ -408,13 +408,10 @@ pub async fn pass_role_denial<Eng: Send + Sync + 'static>(
 /// * a clause over a key the pass carries no value for leaves the statement undecided, which
 ///   IAM never reads as a grant, and no value is guessed for it
 ///   (`::service_common::iam_authorization` decides a clause or leaves it undecided; it
-///   never fills one in). A job whose ARN carries a segment this decision stands IN FRONT of
-///   is in that position: `ModelCustomizationJobArn` spells the base model before the id,
-///   and the base model is resolved only after this gate, so a customization pass states no
-///   source ARN (`None`) and a grant narrowed by that key cannot be shown to cover it —
-///   RECORDED, not derived from the documentation: the corpus records that operation
-///   refusing a pass of exactly that shape, a role of the caller's own account, trusted to
-///   this service, whose grant is narrowed to the customization-job family.
+///   never fills one in). For a customization the source is the ARN reserved under the
+///   resolved base model, or the stored job ARN on a retry. If the base model
+///   cannot be resolved there is no such ARN. A previously observed HTTP 403
+///   alone cannot determine which of the caller and trust checks failed.
 ///
 /// Refused only on what IAM ANSWERED: an emulator with no IAM to ask, or an answer this
 /// could not read, leaves the pass admitted, because a refusal has to be grounded.

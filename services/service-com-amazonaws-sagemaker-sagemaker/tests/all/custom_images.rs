@@ -994,3 +994,137 @@ async fn create_image_round_trips_and_refuses_a_name_already_in_use() {
         );
     }
 }
+
+/// The page cursor must follow a version in this image, even across a change in page size.
+#[tokio::test]
+async fn list_image_versions_orders_numbers_and_binds_the_cursor_to_its_parent() {
+    let em = Emulator::new();
+    for name in ["main", "separate"] {
+        em.create_image(name).await;
+        let empty = em
+            .ok("ListImageVersions", &json!({"ImageName": name}))
+            .await;
+        assert_eq!(empty["ImageVersions"], json!([]));
+        assert!(empty.get("NextToken").is_none());
+        for i in 1..=12 {
+            em.ok(
+                "CreateImageVersion",
+                &create_version_body(
+                    name,
+                    &format!("v-{name}-{i}"),
+                    &base_image(&format!("lab:v{i}")),
+                    &json!({}),
+                ),
+            )
+            .await;
+        }
+    }
+    let first = em
+        .ok("ListImageVersions", &json!({"ImageName": "main"}))
+        .await;
+    let rows = first["ImageVersions"].as_array().unwrap();
+    assert_eq!(rows.len(), 10);
+    for (i, row) in rows.iter().enumerate() {
+        assert_eq!(row["Version"], 12 - i);
+        assert!(
+            str_field(row, "ImageVersionArn").ends_with(&format!(":image-version/main/{}", 12 - i))
+        );
+    }
+    let token = str_field(&first, "NextToken");
+    let last = em
+        .ok(
+            "ListImageVersions",
+            &json!({"ImageName": "main", "MaxResults": 25, "NextToken": token}),
+        )
+        .await;
+    assert_eq!(last["ImageVersions"].as_array().unwrap().len(), 2);
+    assert_eq!(last["ImageVersions"][0]["Version"], 2);
+    assert_eq!(last["ImageVersions"][1]["Version"], 1);
+    assert!(last.get("NextToken").is_none());
+
+    let mut request =
+        json!({"ImageName":"main","MaxResults":5,"SortBy":"VERSION","SortOrder":"ASCENDING"});
+    let mut seen = Vec::new();
+    for _ in 0..3 {
+        let page = em.ok("ListImageVersions", &request).await;
+        seen.extend(
+            page["ImageVersions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|v| v["Version"].as_u64().unwrap()),
+        );
+        if let Some(after) = page.get("NextToken") {
+            request["NextToken"] = after.clone();
+        } else {
+            break;
+        }
+    }
+    assert_eq!(seen, (1..=12).collect::<Vec<u64>>());
+    for req in [
+        json!({"ImageName":"separate","NextToken":token}),
+        json!({"ImageName":"main","NextToken":"bad-token"}),
+        json!({"ImageName":"main","SortBy":"IMAGE_NAME"}),
+        json!({"ImageName":"main","SortOrder":"UP"}),
+        json!({"ImageName":"main","MaxResults":0}),
+    ] {
+        let (code, err) = em.call("ListImageVersions", &req).await;
+        assert_eq!(code, 400, "{req} {err}");
+        assert_eq!(error_code(&err), "ValidationException");
+    }
+    let (code, err) = em
+        .call("ListImageVersions", &json!({"ImageName":"unknown"}))
+        .await;
+    assert_eq!(code, 400);
+    assert_eq!(error_code(&err), "ResourceNotFound");
+}
+
+/// Listing itself can settle an outstanding creation. Use the same times on both APIs.
+#[tokio::test]
+async fn list_image_versions_settles_and_filters_at_inclusive_readback_times() {
+    let em = Emulator::new();
+    em.create_image("lab").await;
+    let made = em
+        .ok(
+            "CreateImageVersion",
+            &create_version_body("lab", "token-lab", &base_image("lab:fixed"), &json!({})),
+        )
+        .await;
+    tokio::time::sleep(PAST_CREATED_DUE).await;
+    let request = json!({"ImageName":"lab","SortBy":"LAST_MODIFIED_TIME"});
+    let list = em.ok("ListImageVersions", &request).await;
+    let row = &list["ImageVersions"][0];
+    assert_eq!(row["ImageVersionArn"], made["ImageVersionArn"]);
+    assert_eq!(row["ImageVersionStatus"], "CREATED");
+    let live = em
+        .ok(
+            "DescribeImageVersion",
+            &json!({"ImageName":"lab","Version":1}),
+        )
+        .await;
+    for key in [
+        "CreationTime",
+        "LastModifiedTime",
+        "ImageArn",
+        "ImageVersionArn",
+        "Version",
+        "ImageVersionStatus",
+    ] {
+        assert_eq!(row[key], live[key], "{key}");
+    }
+    for field in ["CreationTime", "LastModifiedTime"] {
+        let mut bounded = request.clone();
+        for suffix in ["After", "Before"] {
+            bounded[format!("{field}{suffix}")] = row[field].clone();
+        }
+        assert_eq!(em.ok("ListImageVersions", &bounded).await, list);
+        for (suffix, delta) in [("After", 1.0), ("Before", -1.0)] {
+            let mut excluded = request.clone();
+            excluded[format!("{field}{suffix}")] = json!(row[field].as_f64().unwrap() + delta);
+            assert_eq!(
+                em.ok("ListImageVersions", &excluded).await["ImageVersions"],
+                json!([])
+            );
+        }
+    }
+}

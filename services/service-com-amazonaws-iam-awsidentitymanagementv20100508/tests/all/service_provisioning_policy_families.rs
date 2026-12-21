@@ -611,3 +611,19 @@ async fn grafana_and_general_cloudwatch_readers_resolve_distinct_published_grant
         }
     }
 }
+
+#[tokio::test]
+async fn managed_beanstalk_updates_include_the_published_application_and_bundle_statements() {
+    use crate::user_lifecycle::document_element;
+    let router = router();
+    let arn = "arn:aws:iam::aws:policy/AWSElasticBeanstalkManagedUpdatesCustomerRolePolicy";
+    let (status, body) = call(&router, "GetPolicyVersion", &[("PolicyArn", arn), ("VersionId", "v12")]).await;
+    assert_eq!(status, 200);
+    let doc: serde_json::Value = serde_json::from_str(&document_element(&body, "Document")).unwrap();
+    let statements = doc["Statement"].as_array().unwrap();
+    assert_eq!(statements.len(),19);
+    for (action,resource) in [("elasticbeanstalk:*","*"),("s3:DeleteObject","arn:aws:s3:::elasticbeanstalk-*/*")] {
+        assert!(statements.iter().any(|s| s["Effect"]=="Allow" && s["Resource"]==resource
+            && s["Action"].as_array().is_some_and(|a| a.iter().any(|v| v==action))));
+    }
+}

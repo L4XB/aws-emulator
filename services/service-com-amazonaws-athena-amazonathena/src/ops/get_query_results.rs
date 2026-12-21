@@ -162,7 +162,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        _ctx: &smithy_server_runtime::OperationContext<'_>,
+        ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         // "The maximum number of results (rows) to return in this request", bounded by
         // the modelled maximum so a request that names none still pages.
@@ -178,6 +178,35 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         };
+        // Snapshot only the immutable destination and workgroup before entering
+        // IAM, S3 or KMS. Never hold the query store across service calls.
+        let now = ::std::time::SystemTime::now();
+        let destination = {
+            let store = state.lock();
+            store.query_execution(&input.query_execution_id).map(|record| {
+                let uri = match input.query_result_type.as_deref() {
+                    Some(QUERY_RESULT_TYPE_DATA_MANIFEST) => record.data_manifest_uri(),
+                    _ => record.result_object_uri(),
+                };
+                // A failed DDL can report diagnostic text without having
+                // materialized an S3 object. Only successful runs save objects.
+                let saved = uri.filter(|_| record.result_set_at(now).is_some());
+                (record.work_group.clone(), saved)
+            })
+        };
+        if let Some((group, uri)) = destination {
+            crate::state::authorization::authorize(
+                &*self.engine,
+                ctx,
+                Self::NAME,
+                &crate::state::authorization::work_group_arn(ctx, &group),
+            )
+            .map_err(GetQueryResultsError::AccessDenied)?;
+            if let Some(uri) = uri {
+                crate::state::result_access::authorize_result_read(&*self.engine, ctx, &uri)
+                    .map_err(GetQueryResultsError::AccessDenied)?;
+            }
+        }
         // A read: nothing below writes the store. The page a `NextToken` names travels
         // inside the token, so no page is kept on the side either.
         let store = state.lock();
@@ -189,7 +218,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         };
 
-        let now = ::std::time::SystemTime::now();
         let state_name = record.state_at(now);
         // What a read of the results reports is the OUTPUT the run wrote: the rows of a
         // statement whose results are rows, and the empty result set of one whose result

@@ -441,6 +441,22 @@ async fn a_query_whose_result_object_the_caller_may_not_write_fails_and_saves_no
                  with {body}",
                 writer.bucket
             );
+            // The account can read its own result. All permitted IAM writers
+            // in this matrix hold Athena actions and a write grant only.
+            let (read, page) = athena_as(
+                &router,
+                writer.key,
+                "GetQueryResults",
+                &json!({ "QueryExecutionId": id }),
+            )
+            .await;
+            if writer.name.is_none() {
+                assert_eq!(read, 200, "{case}: missing readable result");
+                assert!(page["ResultSet"]["Rows"].is_array());
+            } else {
+                assert_eq!(read, 400, "{case}: expected an object read refusal");
+                assert!(page.get("ResultSet").is_none());
+            }
             continue;
         }
         assert_eq!(

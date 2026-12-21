@@ -149,6 +149,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         };
+        let group = {
+            let store = state.lock();
+            store.query_execution(&input.query_execution_id).map(|record| record.work_group.clone())
+        };
+        if let Some(group) = group {
+            crate::state::authorization::authorize(
+                &*self.engine,
+                ctx,
+                Self::NAME,
+                &crate::state::authorization::work_group_arn(ctx, &group),
+            )
+            .map_err(GetQueryExecutionError::AccessDenied)?;
+        }
         // A read: the store is never written below, so what the next caller sees is
         // exactly what it saw before this call. The STATE the execution reports is
         // derived from the clock and the stored outcome, not moved by this read. The guard

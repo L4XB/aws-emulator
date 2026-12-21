@@ -238,6 +238,23 @@ pub fn write_refusal<Eng: Send + Sync + 'static>(
         let store = state.lock();
         store.bucket(&bucket).and_then(|held| held.policy.clone())
     };
+    if let Some(encryption) = encryption {
+        let object = s3_state::sse_kms::EncryptedObject {
+            bucket: &bucket,
+            key: &key,
+            encryption,
+        };
+        if s3_state::sse_kms::data_key_refusal(
+            engine,
+            ctx,
+            &s3_state::request_region(ctx.parts()),
+            object,
+        )
+        .is_some()
+        {
+            return Some(write_access_denied(uri));
+        }
+    }
     super::authorization::performed_for_caller_refused(
         engine,
         ctx,
@@ -250,6 +267,38 @@ pub fn write_refusal<Eng: Send + Sync + 'static>(
         },
     )
     .then(|| write_access_denied(uri))
+}
+
+/// Evaluate a result read under the requesting principal, including the actual
+/// object encryption. Release the S3 store before consulting the KMS policies.
+pub fn authorize_result_read<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    ctx: &::smithy_server_runtime::OperationContext<'_>,
+    uri: &str,
+) -> Result<(), crate::scaffolded::AccessDenied> {
+    use s3_service::request_authorization as access;
+    use s3_state::sse_kms;
+    let denied = || crate::scaffolded::AccessDenied::new("Access to the query result object was denied.");
+    let (bucket, key) = parse_s3_uri(uri).filter(|(_, key)| !key.is_empty()).ok_or_else(denied)?;
+    let caller = access::request_caller(engine, ctx);
+    let encryption = {
+        let state = s3_state::service_state(engine).ok_or_else(denied)?;
+        let store = state.lock();
+        let held = store.bucket(&bucket).ok_or_else(denied)?;
+        let object = held.object(&key).ok_or_else(denied)?;
+        if access::object_read_denial(&caller, held, &bucket, &key, None, Some(object)).is_some() {
+            return Err(denied());
+        }
+        object.encryption.clone()
+    };
+    let object = || sse_kms::EncryptedObject { bucket: &bucket, key: &key, encryption: &encryption };
+    let region = s3_state::request_region(ctx.parts());
+    if sse_kms::decrypt_key_state_relay(engine, &region, object()).is_some()
+        || sse_kms::decrypt_refusal(engine, ctx, &region, object()).is_some()
+    {
+        return Err(denied());
+    }
+    Ok(())
 }
 
 /// The condition keys Athena's own write of a result object carries, for a write under

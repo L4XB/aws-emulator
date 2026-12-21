@@ -124,29 +124,51 @@ fn endpoint_service_name(region: &str, service_id: &str) -> String {
 /// module docs).
 ///
 /// The endpoint is placed in the subnets EC2 answered for, in the VPC EC2 reports them in,
-/// and its interfaces are read back off EC2's own records. `VpcEndpoint` reports no security
-/// groups and this service resolves none, so the endpoint is created without naming any: EC2
-/// then applies the VPC's own default group, which is what it applies to an interface endpoint
-/// created without groups.
+/// and EC2 resolves the VPC default group only when none is specified.
 pub async fn create(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
     subnet_ids: &[String],
+    groups: &[String],
 ) -> Option<VpcEndpoint> {
+    provision(ctx, region, subnet_ids, groups, false, None)
+        .await
+        .map(|p| p.0)
+}
+
+async fn provision(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    subnet_ids: &[String],
+    groups: &[String],
+    exact: bool,
+    service: Option<String>,
+) -> Option<(VpcEndpoint, Vec<String>)> {
     if subnet_ids.is_empty() {
         // A workgroup carrying no subnet asks for an interface in none, so there is no managed
         // endpoint to create and nothing was refused.
         return None;
     }
     let client = ec2_client(ctx, region)?;
+    if exact
+        && (subnet_ids.len() > MAX_ENDPOINT_SUBNETS
+            || groups.len() > MAX_ENDPOINT_SUBNETS
+            || groups.iter().collect::<BTreeSet<_>>().len() != groups.len())
+    {
+        return None;
+    }
     let placement = placement(&client, subnet_ids).await?;
+    if exact && placement.subnet_ids.len() != subnet_ids.len() {
+        return None;
+    }
     let service_id = new_endpoint_service_id();
     let answer = client
         .create_vpc_endpoint()
         .vpc_endpoint_type(WORKGROUP_ENDPOINT_TYPE)
         .vpc_id(&placement.vpc_id)
         .set_subnet_ids(Some(placement.subnet_ids.clone()))
-        .service_name(endpoint_service_name(region, &service_id))
+        .set_security_group_ids((!groups.is_empty()).then(|| groups.to_vec()))
+        .service_name(service.unwrap_or_else(|| endpoint_service_name(region, &service_id)))
         // One endpoint per ask: the token is this endpoint's own service id, so an ask is
         // never read as a replay of another workgroup's create.
         .client_token(&service_id)
@@ -155,9 +177,7 @@ pub async fn create(
     let created = match answer {
         Ok(output) => output.vpc_endpoint,
         Err(error) => {
-            unasked(
-                &::aws_smithy_types::error::display::DisplayErrorContext(&error).to_string(),
-            );
+            unasked(&::aws_smithy_types::error::display::DisplayErrorContext(&error).to_string());
             return None;
         }
     };
@@ -172,13 +192,103 @@ pub async fn create(
         .as_ref()
         .map(|endpoint| endpoint.network_interface_ids().to_vec())
         .unwrap_or_default();
-    Some(VpcEndpoint {
-        vpc_endpoint_id: Some(vpc_endpoint_id.to_string()),
-        vpc_id: Some(placement.vpc_id.clone()),
-        network_interfaces: Some(
-            interfaces(&client, &interface_ids, &placement.subnet_ids).await,
+    let actual_groups: Vec<String> = created
+        .as_ref()?
+        .groups()
+        .iter()
+        .filter_map(|g| g.group_id().map(String::from))
+        .collect();
+    let enis = interfaces(&client, &interface_ids, &placement.subnet_ids).await;
+    if exact
+        && (enis.len() != placement.subnet_ids.len()
+            || actual_groups.is_empty()
+            || (!groups.is_empty() && placement_moves(&actual_groups, groups)))
+    {
+        remove(ctx, region, vpc_endpoint_id).await;
+        return None;
+    }
+    Some((
+        VpcEndpoint {
+            vpc_endpoint_id: Some(vpc_endpoint_id.to_string()),
+            vpc_id: Some(placement.vpc_id.clone()),
+            network_interfaces: Some(enis),
+        },
+        actual_groups,
+    ))
+}
+
+/// Keep the endpoint service shared with the workgroup and require exact placement.
+/// A client endpoint cannot silently discard a missing or cross-VPC subnet.
+pub async fn provision_access(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    subnets: &[String],
+    groups: &[String],
+    owner: Option<&str>,
+) -> Option<(VpcEndpoint, Vec<String>)> {
+    let client = ec2_client(ctx, region)?;
+    let service = match owner {
+        Some(id) => Some(
+            client
+                .describe_vpc_endpoints()
+                .vpc_endpoint_ids(id)
+                .send()
+                .await
+                .ok()?
+                .vpc_endpoints()
+                .first()?
+                .service_name()?
+                .to_owned(),
         ),
-    })
+        None => None,
+    };
+    provision(ctx, region, subnets, groups, true, service).await
+}
+
+/// Change the attached groups in EC2 in one operation without replacing any ENIs.
+pub async fn replace_groups(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    id: &str,
+    groups: &[String],
+) -> Option<()> {
+    if groups.is_empty()
+        || groups.len() > MAX_ENDPOINT_SUBNETS
+        || groups.iter().collect::<BTreeSet<_>>().len() != groups.len()
+    {
+        return None;
+    }
+    let client = ec2_client(ctx, region)?;
+    let result = client
+        .describe_vpc_endpoints()
+        .vpc_endpoint_ids(id)
+        .send()
+        .await
+        .ok()?;
+    let old: BTreeSet<String> = result
+        .vpc_endpoints()
+        .first()?
+        .groups()
+        .iter()
+        .filter_map(|g| g.group_id().map(String::from))
+        .collect();
+    let new: BTreeSet<String> = groups.iter().cloned().collect();
+    if old != new {
+        let added: Vec<_> = new.difference(&old).cloned().collect();
+        let removed: Vec<_> = old.difference(&new).cloned().collect();
+        let output = client
+            .modify_vpc_endpoint()
+            .vpc_endpoint_id(id)
+            .set_add_security_group_ids((!added.is_empty()).then_some(added))
+            .set_remove_security_group_ids((!removed.is_empty()).then_some(removed))
+            .send()
+            .await
+            .ok()?;
+        if output.r#return() != Some(true) {
+            return None;
+        }
+    }
+    Some(())
 }
 
 /// Ask Amazon EC2 to delete the managed endpoint `vpc_endpoint_id` names, as the workgroup
@@ -193,9 +303,9 @@ pub async fn remove(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
     vpc_endpoint_id: &str,
-) {
+) -> bool {
     let Some(client) = ec2_client(ctx, region) else {
-        return;
+        return false;
     };
     let answer = client
         .delete_vpc_endpoints()
@@ -203,15 +313,16 @@ pub async fn remove(
         .send()
         .await;
     match answer {
-        Ok(output) if output.unsuccessful().is_empty() => {}
-        Ok(_) => ::tracing::warn!(
-            "Amazon EC2 did not delete the managed VPC endpoint of a workgroup"
-        ),
+        Ok(output) if output.unsuccessful().is_empty() => return true,
+        Ok(_) => {
+            ::tracing::warn!("Amazon EC2 did not delete the managed VPC endpoint of a workgroup")
+        }
         Err(error) => ::tracing::warn!(
             error = %::aws_smithy_types::error::display::DisplayErrorContext(&error),
             "the managed VPC endpoint of a workgroup could not be deleted in Amazon EC2"
         ),
     }
+    false
 }
 
 /// Where a workgroup's endpoint is placed: the VPC its subnets belong to, and the subnets the
@@ -243,9 +354,7 @@ async fn placement(client: &::aws_sdk_ec2::Client, subnet_ids: &[String]) -> Opt
     let described = match answer {
         Ok(output) => output.subnets,
         Err(error) => {
-            unasked(
-                &::aws_smithy_types::error::display::DisplayErrorContext(&error).to_string(),
-            );
+            unasked(&::aws_smithy_types::error::display::DisplayErrorContext(&error).to_string());
             return None;
         }
     };
@@ -307,9 +416,7 @@ async fn interfaces(
     let described = match answer {
         Ok(output) => output.network_interfaces.unwrap_or_default(),
         Err(error) => {
-            unasked(
-                &::aws_smithy_types::error::display::DisplayErrorContext(&error).to_string(),
-            );
+            unasked(&::aws_smithy_types::error::display::DisplayErrorContext(&error).to_string());
             return Vec::new();
         }
     };
@@ -468,7 +575,12 @@ mod tests {
     fn only_a_different_set_of_subnets_moves_the_endpoint() {
         // (case, the subnets the request names, the subnets the endpoint is placed in, moves)
         let rows: [(&str, Vec<String>, Vec<String>, bool); 7] = [
-            ("the same one subnet", vec![subnet(1)], vec![subnet(1)], false),
+            (
+                "the same one subnet",
+                vec![subnet(1)],
+                vec![subnet(1)],
+                false,
+            ),
             (
                 "the same two subnets in the same order",
                 vec![subnet(1), subnet(2)],

@@ -293,7 +293,10 @@ async fn a_workgroup_reports_its_release_track_and_price_performance_target() {
         // The release and the patch level are the serving release's own, so EVERY workgroup
         // reports both, in the published form: a three-part release version and a numeric
         // patch level.
-        let release = created["workgroupVersion"].as_str().unwrap_or("").to_string();
+        let release = created["workgroupVersion"]
+            .as_str()
+            .unwrap_or("")
+            .to_string();
         let patch = created["patchVersion"].as_str().unwrap_or("").to_string();
         assert!(
             is_release_version(&release),
@@ -304,8 +307,8 @@ async fn a_workgroup_reports_its_release_track_and_price_performance_target() {
             "case {case:?}: expected a numeric patchVersion, got {patch:?}"
         );
         for member in ["workgroupVersion", "patchVersion"] {
-            let _ = reported_by_every_reader(&router, case, &workgroup_name, &created, member)
-                .await;
+            let _ =
+                reported_by_every_reader(&router, case, &workgroup_name, &created, member).await;
         }
         releases.push((release, patch));
     }
@@ -694,11 +697,7 @@ async fn deleting_a_workgroup_gives_its_managed_endpoint_back() {
         .cloned()
         .unwrap_or_default()
         .into_iter()
-        .filter_map(|interface| {
-            interface["networkInterfaceId"]
-                .as_str()
-                .map(str::to_string)
-        })
+        .filter_map(|interface| interface["networkInterfaceId"].as_str().map(str::to_string))
         .collect();
     assert_eq!(
         interface_ids.len(),
@@ -744,4 +743,209 @@ async fn deleting_a_workgroup_gives_its_managed_endpoint_back() {
              got {interfaces:?}"
         );
     }
+}
+
+async fn endpoint_group(client: &::aws_sdk_ec2::Client, vpc: &str, name: &str) -> String {
+    client
+        .create_security_group()
+        .group_name(name)
+        .vpc_id(vpc)
+        .description("Private clients")
+        .send()
+        .await
+        .unwrap()
+        .group_id()
+        .unwrap()
+        .to_owned()
+}
+
+async fn assert_attachment(client: &::aws_sdk_ec2::Client, id: &str, group: &str) -> String {
+    let details = client
+        .describe_vpc_endpoints()
+        .vpc_endpoint_ids(id)
+        .send()
+        .await
+        .unwrap();
+    let endpoint = &details.vpc_endpoints()[0];
+    assert_eq!(endpoint.groups().len(), 1);
+    assert_eq!(endpoint.groups()[0].group_id(), Some(group));
+    let rows = client
+        .describe_network_interfaces()
+        .set_network_interface_ids(Some(endpoint.network_interface_ids().to_vec()))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(rows.network_interfaces().len(), 2);
+    for row in rows.network_interfaces() {
+        assert_eq!(row.groups().len(), 1);
+        assert_eq!(row.groups()[0].group_id(), Some(group));
+    }
+    endpoint.service_name().unwrap().to_owned()
+}
+
+#[tokio::test]
+async fn client_endpoint_lifecycle_preserves_ec2_identity_and_scope() {
+    let router = emulator_with_ec2();
+    let client = ec2(&router);
+    let (a, own) = network(&client, 2).await;
+    let (b, remote) = network(&client, 2).await;
+    let first = endpoint_group(&client, &a, "warehouse").await;
+    let second = endpoint_group(&client, &b, "reporting").await;
+    let third = endpoint_group(&client, &b, "alternate").await;
+    create_namespace(&router, "owner-ns").await;
+    let wg = ok(
+        &router,
+        "CreateWorkgroup",
+        json!({
+            "workgroupName":"owner-wg", "namespaceName":"owner-ns",
+            "subnetIds":[own[0].id, own[1].id], "securityGroupIds":[first],
+        }),
+    )
+    .await;
+    let parent = &wg["workgroup"]["endpoint"]["vpcEndpoints"][0];
+    let service =
+        assert_attachment(&client, parent["vpcEndpointId"].as_str().unwrap(), &first).await;
+    let mut args = json!({"endpointName":"reader","workgroupName":"owner-wg",
+        "subnetIds":[remote[0].id,remote[1].id],"vpcSecurityGroupIds":[second]});
+    for (field, value) in [
+        ("endpointName", json!("invalid--name")),
+        ("workgroupName", json!("absent")),
+        ("vpcSecurityGroupIds", json!([first])),
+        ("subnetIds", json!([remote[0].id, own[1].id])),
+        ("subnetIds", json!([remote[0].id, remote[0].id])),
+        ("ownerAccount", json!("000011112222")),
+    ] {
+        let mut bad = args.clone();
+        bad[field] = value;
+        let (code, body) = call(&router, "CreateEndpointAccess", bad).await;
+        assert!((400..500).contains(&code), "{field} returned {code} {body}");
+    }
+    assert_eq!(
+        client
+            .describe_vpc_endpoints()
+            .send()
+            .await
+            .unwrap()
+            .vpc_endpoints()
+            .len(),
+        1
+    );
+    let created = ok(&router, "CreateEndpointAccess", args.clone()).await;
+    let get = json!({"endpointName":"reader"});
+    assert_eq!(ok(&router, "GetEndpointAccess", get.clone()).await, created);
+    let ep = &created["endpoint"];
+    assert_eq!(ep["vpcEndpoint"]["vpcId"], b);
+    assert_eq!(ep["port"], wg["workgroup"]["endpoint"]["port"]);
+    assert_eq!(ep["vpcSecurityGroups"][0]["vpcSecurityGroupId"], second);
+    let id = ep["vpcEndpoint"]["vpcEndpointId"].as_str().unwrap();
+    assert_ne!(id, parent["vpcEndpointId"]);
+    assert_eq!(assert_attachment(&client, id, &second).await, service);
+    assert_eq!(
+        call(&router, "CreateEndpointAccess", args.clone()).await.0,
+        409
+    );
+    assert_eq!(
+        call(
+            &router,
+            "DeleteWorkgroup",
+            json!({"workgroupName":"owner-wg"})
+        )
+        .await
+        .0,
+        409
+    );
+    for query in [
+        json!({"vpcId":a}),
+        json!({"workgroupName":"no-such-group"}),
+        json!({"ownerAccount":"000011112222"}),
+    ] {
+        assert_eq!(
+            ok(&router, "ListEndpointAccess", query).await["endpoints"],
+            json!([])
+        );
+    }
+    args["endpointName"] = json!("second");
+    args.as_object_mut().unwrap().remove("vpcSecurityGroupIds");
+    let other = ok(&router, "CreateEndpointAccess", args).await;
+    assert_eq!(
+        other["endpoint"]["vpcSecurityGroups"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    let mut query = json!({"workgroupName":"owner-wg","vpcId":b,"maxResults":1});
+    let page = ok(&router, "ListEndpointAccess", query.clone()).await;
+    assert_eq!(page["endpoints"], json!([ep]));
+    query["nextToken"] = page["nextToken"].clone();
+    assert_eq!(
+        ok(&router, "ListEndpointAccess", query).await["endpoints"],
+        json!([other["endpoint"]])
+    );
+    let change = json!({"endpointName":"reader","vpcSecurityGroupIds":[third]});
+    let updated = ok(&router, "UpdateEndpointAccess", change).await;
+    assert_eq!(updated["endpoint"]["vpcEndpoint"], ep["vpcEndpoint"]);
+    assert_eq!(
+        updated["endpoint"]["vpcSecurityGroups"][0]["vpcSecurityGroupId"],
+        third
+    );
+    assert_eq!(assert_attachment(&client, id, &third).await, service);
+    let bad = json!({"endpointName":"reader","vpcSecurityGroupIds":[first]});
+    assert_eq!(call(&router, "UpdateEndpointAccess", bad).await.0, 400);
+    assert_eq!(ok(&router, "GetEndpointAccess", get.clone()).await, updated);
+    ok(
+        &router,
+        "UpdateWorkgroup",
+        json!({"workgroupName":"owner-wg","port":5440}),
+    )
+    .await;
+    assert_eq!(
+        ok(&router, "GetEndpointAccess", get.clone()).await["endpoint"]["port"],
+        5440
+    );
+    let (other_vpc, nets) = network(&client, 2).await;
+    let new_group = endpoint_group(&client, &other_vpc, "moved").await;
+    let moved = ok(
+        &router,
+        "UpdateWorkgroup",
+        json!({"workgroupName":"owner-wg",
+        "subnetIds":[nets[0].id,nets[1].id],"securityGroupIds":[new_group]}),
+    )
+    .await;
+    let relocated = &moved["workgroup"]["endpoint"]["vpcEndpoints"][0];
+    assert_ne!(relocated["vpcEndpointId"], parent["vpcEndpointId"]);
+    assert_eq!(
+        assert_attachment(
+            &client,
+            relocated["vpcEndpointId"].as_str().unwrap(),
+            &new_group
+        )
+        .await,
+        service
+    );
+    assert_eq!(assert_attachment(&client, id, &third).await, service);
+    ok(&router, "DeleteEndpointAccess", get.clone()).await;
+    assert_eq!(call(&router, "GetEndpointAccess", get).await.0, 404);
+    ok(
+        &router,
+        "DeleteEndpointAccess",
+        json!({"endpointName":"second"}),
+    )
+    .await;
+    let left = client.describe_vpc_endpoints().send().await.unwrap();
+    assert_eq!(left.vpc_endpoints().len(), 1);
+    assert_eq!(
+        left.vpc_endpoints()[0].vpc_endpoint_id(),
+        relocated["vpcEndpointId"].as_str()
+    );
+    assert_eq!(
+        client
+            .describe_network_interfaces()
+            .send()
+            .await
+            .unwrap()
+            .network_interfaces()
+            .len(),
+        2
+    );
 }

@@ -139,7 +139,9 @@ pub const PERFORMANCE_TARGET_ENABLED: &str = "ENABLED";
 /// workgroup" and `CreateWorkgroup`'s `pricePerformanceTarget` is optional, so a workgroup
 /// created without one has the feature OFF — which is the modelled off value and no `level`,
 /// not an absent member. A requested target is reported as the request set it.
-pub fn reported_price_performance_target(requested: Option<PerformanceTarget>) -> PerformanceTarget {
+pub fn reported_price_performance_target(
+    requested: Option<PerformanceTarget>,
+) -> PerformanceTarget {
     requested.unwrap_or_else(|| PerformanceTarget {
         status: Some(PERFORMANCE_TARGET_DISABLED.to_string()),
         // "The target price performance level for the workgroup": a workgroup whose target is
@@ -427,9 +429,7 @@ pub fn workgroup_already_exists(name: &str) -> String {
 /// which is what the caller has to delete (or reuse) before another can take its place — the
 /// same remediation form this service words a blocked namespace delete with.
 pub fn namespace_already_has_workgroup(resident_workgroup_name: &str) -> String {
-    format!(
-        "There is already a workgroup {resident_workgroup_name} associated with the namespace."
-    )
+    format!("There is already a workgroup {resident_workgroup_name} associated with the namespace.")
 }
 
 /// How this service states that a namespace carries no compute to take a snapshot through.
@@ -609,7 +609,11 @@ pub fn snapshot_arn(region: &str, snapshot_id: &str) -> String {
 /// the environment (partition and service prefix aside): region, account and id come from
 /// the request and from state.
 pub fn usage_limit_arn(region: &str, usage_limit_id: &str) -> String {
-    ::engine::emulator_arn(ARN_NAMESPACE, region, &format!("usagelimit/{usage_limit_id}"))
+    ::engine::emulator_arn(
+        ARN_NAMESPACE,
+        region,
+        &format!("usagelimit/{usage_limit_id}"),
+    )
 }
 
 /// How this service states that a `usageLimitId` resolves to no usage limit.
@@ -900,6 +904,10 @@ pub struct ComAmazonawsRedshiftserverlessRedshiftserverlessState {
     pub namespaces: BTreeMap<String, NamespaceRecord>,
     /// Workgroups by `workgroupName`.
     pub workgroups: BTreeMap<String, WorkgroupRecord>,
+    /// Same-account client endpoints, distinct from each workgroup's own endpoint.
+    pub endpoints: BTreeMap<String, crate::ops::types::EndpointAccess>,
+    /// Serialize network mutations without holding the store across EC2 callbacks.
+    pub endpoint_writer: ::std::sync::Arc<::tokio::sync::Mutex<()>>,
     /// Snapshots by `snapshotName`.
     pub snapshots: BTreeMap<String, SnapshotRecord>,
     /// Usage limits by `usageLimitId`, which is this resource's identity in the API:
@@ -1021,7 +1029,10 @@ impl ComAmazonawsRedshiftserverlessRedshiftserverlessState {
     /// workgroup"), so it names at most one workgroup and is compared against the STORED
     /// value rather than re-derived — a name no workgroup of this account is associated with
     /// resolves to nothing.
-    pub fn workgroup_with_custom_domain(&self, custom_domain_name: &str) -> Option<&WorkgroupRecord> {
+    pub fn workgroup_with_custom_domain(
+        &self,
+        custom_domain_name: &str,
+    ) -> Option<&WorkgroupRecord> {
         self.workgroups.values().find(|record| {
             record.workgroup.custom_domain_name.as_deref() == Some(custom_domain_name)
         })
@@ -1079,9 +1090,7 @@ fn decode_page_token(token: &str) -> Result<String, String> {
     hex::decode(token)
         .ok()
         .and_then(|bytes| String::from_utf8(bytes).ok())
-        .ok_or_else(|| {
-            "nextToken is not a pagination token this service issued".to_string()
-        })
+        .ok_or_else(|| "nextToken is not a pagination token this service issued".to_string())
 }
 
 /// The page of `entries` that `next_token` and `max_results` select.
@@ -1149,8 +1158,7 @@ pub fn service_state<Eng: Send + Sync + 'static>(
 /// statements on, so the copy is taken, held and written back through that service's own
 /// seam and no SQL type crosses into this crate. See the dependency's note in
 /// `Cargo.toml`.
-pub type NamespaceData =
-    ::service_com_amazonaws_redshiftdata_redshiftdata::state::WarehouseCapture;
+pub type NamespaceData = ::service_com_amazonaws_redshiftdata_redshiftdata::state::WarehouseCapture;
 
 /// Why a namespace's data could not be copied or written back.
 pub type DataPlaneUnavailable =
@@ -1233,4 +1241,23 @@ pub fn retained_snapshot_data_pages(
         .values()
         .map(|record| record.data.pages())
         .sum()
+}
+
+pub(super) fn missing_endpoint(name: &str) -> ResourceNotFoundException {
+    ResourceNotFoundException {
+        message: format!("Endpoint {name} was not found."),
+        resource_name: Some(name.to_string()),
+    }
+}
+
+pub(super) fn endpoint_memberships(
+    groups: &[String],
+) -> Vec<crate::ops::types::VpcSecurityGroupMembership> {
+    groups
+        .iter()
+        .map(|id| crate::ops::types::VpcSecurityGroupMembership {
+            vpc_security_group_id: Some(id.clone()),
+            status: Some("active".into()),
+        })
+        .collect()
 }

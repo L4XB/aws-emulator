@@ -36,6 +36,24 @@ use ::aws_sigv4::http_request::{
 };
 use ::smithy_server_runtime::OperationContext;
 
+/// Match the server's service-specific SDK settings. In particular S3 keys
+/// already arrive URL encoded (for example partition directories containing
+/// equals signs) and path components are part of the object identity.
+fn callback_settings(service: &str) -> SigningSettings {
+    use ::aws_sigv4::http_request::{PercentEncodingMode, UriPathNormalizationMode};
+    let mut settings = SigningSettings::default();
+    settings.payload_checksum_kind = PayloadChecksumKind::NoHeader;
+    settings.excluded_headers = None;
+    if matches!(
+        service,
+        "s3" | "s3-outposts" | "s3-object-lambda" | "s3express"
+    ) {
+        settings.percent_encoding_mode = PercentEncodingMode::Single;
+        settings.uri_path_normalization_mode = UriPathNormalizationMode::Disabled;
+    }
+    settings
+}
+
 /// The provider name the signing identity carries: it names the emulator rather than any
 /// AWS credential source, and never travels on the wire.
 const PROVIDER_NAME: &str = "aws-emulator";
@@ -139,10 +157,7 @@ pub fn presigned_query_signature(
     let signable = SignableRequest::new(
         request.method,
         request.url,
-        request
-            .headers
-            .iter()
-            .map(|(name, value)| (*name, *value)),
+        request.headers.iter().map(|(name, value)| (*name, *value)),
         SignableBody::Bytes(&[]),
     )
     .ok()?;
@@ -197,9 +212,7 @@ pub async fn sign_in_process_request_as(
             .secret_access_key(secret_access_key)
             .build()
             .into();
-    let mut settings = SigningSettings::default();
-    settings.payload_checksum_kind = PayloadChecksumKind::NoHeader;
-    settings.excluded_headers = None;
+    let settings = callback_settings(signing_name);
     let params = ::aws_sigv4::sign::v4::SigningParams::builder()
         .identity(&identity)
         .region(region)
@@ -233,4 +246,28 @@ pub async fn sign_in_process_request_as(
         .into_parts();
     instructions.apply_to_request_http1x(request);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ::aws_sigv4::http_request::{PercentEncodingMode, UriPathNormalizationMode};
+
+    #[test]
+    fn only_object_services_use_literal_object_paths() {
+        for name in ["s3", "s3-outposts", "s3-object-lambda", "s3express", "glue"] {
+            let settings = callback_settings(name);
+            assert_eq!(
+                matches!(settings.percent_encoding_mode, PercentEncodingMode::Single),
+                name != "glue"
+            );
+            assert_eq!(
+                matches!(
+                    settings.uri_path_normalization_mode,
+                    UriPathNormalizationMode::Disabled
+                ),
+                name != "glue"
+            );
+        }
+    }
 }

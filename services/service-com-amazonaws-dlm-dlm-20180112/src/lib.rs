@@ -11,6 +11,7 @@ pub mod ops;
 pub mod scaffolded;
 pub mod service;
 pub mod state;
+pub mod snapshots;
 
 pub use state::ComAmazonawsDlmDlm20180112State;
 

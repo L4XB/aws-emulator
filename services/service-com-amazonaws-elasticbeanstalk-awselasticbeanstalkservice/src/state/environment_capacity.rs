@@ -31,7 +31,8 @@
 use super::*;
 
 use ::service_com_amazonaws_ec2_amazonec2::ops::types::{
-    LaunchTemplateTagSpecificationRequest, RequestLaunchTemplateData, Tag as Ec2Tag,
+    LaunchTemplateIamInstanceProfileSpecificationRequest, LaunchTemplateTagSpecificationRequest,
+    RequestLaunchTemplateData, Tag as Ec2Tag,
 };
 use ::service_com_amazonaws_ec2_amazonec2::state as ec2;
 
@@ -208,6 +209,8 @@ pub struct EnvironmentCapacitySpec {
     pub instance_types: Vec<String>,
     /// `aws:autoscaling:launchconfiguration` / `EC2KeyName`, when set.
     pub key_name: Option<String>,
+    /// Explicit profile the environment associates with its EC2 instances.
+    pub instance_profile: Option<String>,
     /// The security groups the instances come up in
     /// (`aws:autoscaling:launchconfiguration` / `SecurityGroups`), as the
     /// configuration names them.
@@ -320,6 +323,7 @@ impl ComAmazonawsElasticbeanstalkAwselasticbeanstalkserviceState {
                 environment.platform_arn.as_deref(),
             ),
             image_id: stated_option(settings, NAMESPACE_LAUNCH_CONFIGURATION, OPTION_IMAGE_ID),
+            instance_profile: associated_instance_profile(settings),
             instance_type: environment_instance_type(settings),
             instance_types: listed_option(settings, NAMESPACE_EC2_INSTANCES, OPTION_INSTANCE_TYPES),
             key_name: stated_option(
@@ -610,6 +614,7 @@ fn insert_launch_template<Eng: Send + Sync + 'static>(
         image_id: image_id.map(ToString::to_string),
         instance_type: Some(spec.instance_type.clone()),
         key_name: spec.key_name.clone(),
+        iam_instance_profile: spec.instance_profile.as_deref().map(profile_spec),
         security_group_ids: (!ids.is_empty()).then_some(ids),
         security_groups: (!names.is_empty()).then_some(names),
         tag_specifications,
@@ -920,6 +925,17 @@ fn peer_endpoint(service: &str, region: &str) -> Option<String> {
 /// for every client this service makes ([`super::callback_client`]).
 use super::callback_client::callback_client;
 
+/// Preserve the environment's identifier when handing the profile to EC2.
+fn profile_spec(value: &str) -> LaunchTemplateIamInstanceProfileSpecificationRequest {
+    let mut profile = LaunchTemplateIamInstanceProfileSpecificationRequest::default();
+    if value.starts_with("arn:") {
+        profile.arn = Some(value.to_owned());
+    } else {
+        profile.name = Some(value.to_owned());
+    }
+    profile
+}
+
 /// The Amazon EC2 Auto Scaling client this service creates the environment's
 /// group with. See [`callback_client`].
 fn autoscaling_client(
@@ -933,6 +949,17 @@ fn autoscaling_client(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn launch_profile_uses_exactly_one_ec2_identifier() {
+        let named = profile_spec("web");
+        assert_eq!(named.name.as_deref(), Some("web"));
+        assert_eq!(named.arn, None);
+        let id = "arn:aws:iam::123456789012:instance-profile/app/web";
+        let qualified = profile_spec(id);
+        assert_eq!(qualified.arn.as_deref(), Some(id));
+        assert_eq!(qualified.name, None);
+    }
 
     /// RULE: the image family an environment runs is read off its platform
     /// version's own operating system.

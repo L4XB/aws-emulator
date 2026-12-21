@@ -193,6 +193,22 @@ enum DayOfWeek {
 }
 
 impl Calendar {
+    /// Match a local civil minute against the recurring part of this calendar.
+    /// The caller handles the year range and seconds of its own dialect. Checking the
+    /// local components directly admits both occurrences of a repeated autumn hour.
+    #[must_use]
+    pub fn matches_recurring_minute<Z: TimeZone>(&self, local: &DateTime<Z>) -> bool {
+        self.occurrences.months().includes(local.month())
+            && self.occurrences.days_of_month().includes(local.day())
+            && self
+                .occurrences
+                .days_of_week()
+                .includes(local.weekday().number_from_sunday())
+            && self.occurrences.hours().includes(local.hour())
+            && self.occurrences.minutes().includes(local.minute())
+            && self.states_the_day_of(local.date_naive())
+    }
+
     /// The first occurrence this calendar names after `anchor`, read in UTC and so independent
     /// of where this emulator runs.
     ///

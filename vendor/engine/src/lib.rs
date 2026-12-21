@@ -126,6 +126,14 @@ impl InMemoryEngine {
         Arc::clone(&self.listeners)
     }
 
+    /// Observe an initialized owner without manufacturing its default resources.
+    /// A cross-service inventory read must not provision an absent service.
+    pub fn existing_state<T: Send + 'static>(&self) -> Option<ServiceState<T>> {
+        let map = self.states.lock().unwrap_or_else(PoisonError::into_inner);
+        let state = map.get(&TypeId::of::<T>())?.downcast_ref::<Arc<Mutex<T>>>()?;
+        Some(ServiceState(Arc::clone(state)))
+    }
+
     /// Get a handle to a service's state, initializing with `Default` if absent.
     ///
     /// Construct-and-insert is ATOMIC: it resolves through a single

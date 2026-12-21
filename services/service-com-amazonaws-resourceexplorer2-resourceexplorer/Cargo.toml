@@ -35,6 +35,8 @@ service-common = { path = "../common" }
 # The services that OWN the resources a Region's index holds: an index reports resources
 # this service does not own, so `crate::state::owners` reads them from those services' own
 # records rather than keeping a second copy of them here.
+service-com-amazonaws-ec2-amazonec2 = { workspace = true }
+service-com-amazonaws-rds-amazonrdsv19 = { workspace = true }
 service-com-amazonaws-sqs-amazonsqs = { workspace = true }
 service-com-amazonaws-sns-amazonsimplenotificationservice = { workspace = true }
 

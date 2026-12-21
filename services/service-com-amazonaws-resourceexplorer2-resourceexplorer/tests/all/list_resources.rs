@@ -122,6 +122,10 @@ struct Emulator {
 
 impl Emulator {
     fn new() -> Self {
+        Self::with_compute_and_database(false)
+    }
+
+    fn with_compute_and_database(include: bool) -> Self {
         let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
         let mut router = MultiServiceRouter::new();
         // These suites exercise handler behaviour, not SigV4: the `Authorization`
@@ -130,6 +134,14 @@ impl Emulator {
         router.set_request_authentication(false);
         router.register_service(explorer::EmulatedService::new(Arc::clone(&engine)));
         router.register_service(owner_sqs::EmulatedService::new(Arc::clone(&engine)));
+        if include {
+            router.register_service(service_com_amazonaws_ec2_amazonec2::EmulatedService::new(
+                Arc::clone(&engine),
+            ));
+            router.register_service(
+                service_com_amazonaws_rds_amazonrdsv19::EmulatedService::new(Arc::clone(&engine)),
+            );
+        }
         router.register_service(owner_sns::EmulatedService::new(engine));
         Self { router }
     }
@@ -330,6 +342,97 @@ impl Emulator {
         )
         .await
     }
+}
+
+/// Submit one owner API call to the same in-memory engine as the index.
+async fn owner_query(emu: &Emulator, region: &str, service: &str, params: &str) -> String {
+    let host = format!("{service}.{region}.amazonaws.com");
+    let version = match service {
+        "ec2" => "2016-11-15",
+        "rds" => "2014-10-31",
+        _ => unreachable!(),
+    };
+    let request = http::Request::builder()
+        .method("POST")
+        .uri(format!("https://{host}/"))
+        .header("host", host)
+        .header("content-type", "application/x-www-form-urlencoded")
+        .header("authorization", Emulator::authorization(region, service))
+        .body(Bytes::from(format!("Version={version}&{params}")))
+        .unwrap();
+    let response = emu.router.dispatch(request).await;
+    let xml = String::from_utf8_lossy(response.body()).into_owned();
+    assert_eq!(response.status(), 200, "{xml}");
+    xml
+}
+
+#[tokio::test]
+async fn vpc_and_db_parameter_group_filters_follow_owner_tags_and_region() {
+    let emu = &Emulator::with_compute_and_database(true);
+    emu.create_index(REGION).await;
+    let view = emu.create_view(REGION, json!({
+        "ViewName": "stages", "IncludedProperties": [{"Name": TAGS_PROPERTY}]
+    })).await;
+    emu.set_default_view(REGION, &view).await;
+    let mut local = Vec::new();
+    for region in [REGION, OTHER_REGION] {
+        let vpc = owner_query(emu, region, "ec2",
+            "Action=CreateVpc&CidrBlock=10.60.0.0%2F16&TagSpecification.1.ResourceType=vpc&TagSpecification.1.Tag.1.Key=Stage&TagSpecification.1.Tag.1.Value=blue").await;
+        let db = owner_query(emu, region, "rds",
+            "Action=CreateDBParameterGroup&DBParameterGroupName=team-blue&DBParameterGroupFamily=mysql8.0&Description=Example&Tags.Tag.1.Key=Stage&Tags.Tag.1.Value=blue").await;
+        if region == REGION {
+            local.push(format!(
+                "arn:aws:ec2:{region}:{ACCOUNT_ID}:vpc/{}",
+                xml_element(&vpc, "vpcId").unwrap()
+            ));
+            local.push(xml_element(&db, "DBParameterGroupArn").unwrap());
+        }
+    }
+    for (i, kind, cfn) in [
+        (0, "ec2:vpc", "AWS::EC2::VPC"),
+        (1, "rds:pg", "AWS::RDS::DBParameterGroup"),
+    ] {
+        let query = format!("resourcetype:{kind} tag:Stage=blue");
+        let listed = emu.list(REGION, &query).await;
+        let searched = emu
+            .explorer(REGION, "Search", json!({"QueryString":query}))
+            .await;
+        for result in [listed, searched] {
+            assert_eq!(result.arns(kind), set(&[&local[i]]));
+            let rows = result.resources(kind);
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0]["CfnResourceType"], cfn);
+            assert_eq!(rows[0]["ResourceType"], kind);
+            assert_eq!(
+                rows[0]["Properties"][0]["Data"],
+                json!([{"Key":"Stage","Value":"blue"}])
+            );
+        }
+    }
+    let id = local[0].rsplit('/').next().unwrap();
+    owner_query(
+        emu,
+        REGION,
+        "ec2",
+        &format!("Action=CreateTags&ResourceId.1={id}&Tag.1.Key=Stage&Tag.1.Value=green"),
+    )
+    .await;
+    owner_query(
+        emu,
+        REGION,
+        "rds",
+        "Action=DeleteDBParameterGroup&DBParameterGroupName=team-blue",
+    )
+    .await;
+    assert!(emu
+        .list(REGION, "tag:Stage=blue")
+        .await
+        .arns("after edits")
+        .is_empty());
+    assert_eq!(
+        emu.list(REGION, "tag:Stage=green").await.arns("retagged"),
+        set(&[&local[0]])
+    );
 }
 
 /// The text of the first `<tag>…</tag>` element of an awsQuery response.

@@ -620,7 +620,8 @@ const RELEASE_GO_AL2023: &str = "3.5.0";
 /// See [`RELEASE_DOTNET_AL2023`].
 const RELEASE_CORRETTO_AL2023: &str = "4.5.0";
 /// See [`RELEASE_DOTNET_AL2023`].
-const RELEASE_NODEJS_AL2023: &str = "6.7.0";
+/// https://docs.aws.amazon.com/elasticbeanstalk/latest/platforms/platform-history-nodejs.html
+const RELEASE_NODEJS_AL2023: &str = "6.12.7";
 /// See [`RELEASE_DOTNET_AL2023`].
 const RELEASE_PHP_AL2023: &str = "4.6.0";
 /// See [`RELEASE_DOTNET_AL2023`].

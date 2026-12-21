@@ -1166,13 +1166,13 @@ async fn an_unimplemented_operation_still_answers_501() {
     let (status, body) = harness
         .call(
             "GET",
-            &format!("/accounts/{ACCOUNT}/data-sets/dset-1/ingestions"),
+            &format!("/accounts/{ACCOUNT}/analyses"),
             None,
         )
         .await;
     assert_eq!(
         status, 501,
-        "ListIngestions is still a stub and must answer 501, got {status} with {body}"
+        "ListAnalyses is still a stub and must answer 501, got {status} with {body}"
     );
 }
 
@@ -2025,8 +2025,7 @@ struct IngestionRoute {
 
 /// Every operation this crate serves at
 /// `/accounts/{AwsAccountId}/data-sets/{DataSetId}/ingestions/{IngestionId}`: the refresh
-/// that starts an ingestion, the read, and the cancel. (`ListIngestions`, the fourth
-/// operation addressed through a data set's ingestions, is still a stub and answers 501.)
+/// that starts an ingestion, the read, and the cancel. The list operation has no job id.
 fn ingestion_routes() -> Vec<IngestionRoute> {
     vec![
         IngestionRoute {

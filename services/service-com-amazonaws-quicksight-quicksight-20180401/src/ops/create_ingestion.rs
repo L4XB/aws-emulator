@@ -203,9 +203,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        let now = std::time::SystemTime::now();
-        let created_time = crate::state::now_timestamp(now);
         let mut store = state.lock();
+        let now = store.ingestion_now();
+        let created_time = crate::state::now_timestamp(now);
 
         // An ingestion is a child of one data set, so a data set this account does not
         // hold cannot be refreshed. The refresh path names that data set the way

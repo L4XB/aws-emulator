@@ -191,6 +191,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             input.data_set_id.clone(),
             input.schedule_id.clone(),
         );
+        let now = store.ingestion_now();
+        store.materialize_refreshes(now).map_err(|why| DeleteRefreshScheduleErrorModeled::InternalFailureException(
+            InternalFailureException {
+                message: Some(why.to_string()),
+                request_id: Some(request_id.clone()),
+            }
+        ))?;
         let Some(removed) = store.refresh_schedules.remove(&key) else {
             return Err(DeleteRefreshScheduleErrorModeled::ResourceNotFoundException(
                 ResourceNotFoundException {

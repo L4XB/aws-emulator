@@ -29,6 +29,7 @@ mod group_members;
 mod identity_store;
 mod refusals;
 mod role_memberships;
+mod scheduled_ingestions;
 mod snapshot_documents;
 mod tagged_resource;
 mod user_deletions;
@@ -92,6 +93,9 @@ pub struct ComAmazonawsQuicksightQuicksight20180401State {
     pub data_sets: HashMap<(String, String), DataSetRecord>,
     /// Ingestions by `(AwsAccountId, DataSetId, IngestionId)`.
     pub ingestions: HashMap<(String, String, String), IngestionRecord>,
+    /// Data-set-scoped incremental refresh and failure settings.
+    pub refresh_properties: HashMap<(String, String), crate::ops::types::DataSetRefreshProperties>,
+    ingestion_clock: Option<SystemTime>,
     /// Refresh schedules by `(AwsAccountId, DataSetId, ScheduleId)`.
     ///
     /// A refresh schedule is a child of one data set, and its `ScheduleId` is only
@@ -1340,6 +1344,8 @@ pub fn manual_refreshes_per_window(edition: &str) -> usize {
 /// schedule the create was given.
 #[derive(Debug, Clone)]
 pub struct RefreshScheduleRecord {
+    /// Inclusive high-water mark, initialized at creation, never at the first read.
+    pub evaluated_through: SystemTime,
     pub arn: String,
     pub schedule_id: String,
     pub schedule_frequency: RefreshFrequency,

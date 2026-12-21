@@ -247,10 +247,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let region = crate::state::request_region(ctx.parts());
         let arn = crate::state::data_set_arn(&region, &input.aws_account_id, &input.data_set_id);
-        let now = std::time::SystemTime::now();
-        let created_time = crate::state::now_timestamp(now);
-
         let mut store = state.lock();
+        let now = store.ingestion_now();
+        let created_time = crate::state::now_timestamp(now);
         let key = (input.aws_account_id.clone(), input.data_set_id.clone());
         if store.data_sets.contains_key(&key) {
             return Err(CreateDataSetErrorModeled::ResourceExistsException(
@@ -325,12 +324,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
                 .into());
             };
-            if data_source.connection_failed_at(now) {
+            let source_now = std::time::SystemTime::now();
+            if data_source.connection_failed_at(source_now) {
                 return Err(CreateDataSetErrorModeled::InvalidParameterValueException(
                     InvalidParameterValueException {
                         message: Some(crate::state::data_source_status_message(
                             data_source_arn,
-                            data_source.status_at(now),
+                            data_source.status_at(source_now),
                         )),
                         request_id: Some(request_id),
                     },

@@ -1922,6 +1922,7 @@ impl ComAmazonawsQuicksightQuicksight20180401State {
         self.refresh_schedules.insert(
             key,
             RefreshScheduleRecord {
+                evaluated_through: self.ingestion_now(),
                 arn,
                 schedule_id: imported.id.to_string(),
                 schedule_frequency: definition.schedule_frequency.clone(),

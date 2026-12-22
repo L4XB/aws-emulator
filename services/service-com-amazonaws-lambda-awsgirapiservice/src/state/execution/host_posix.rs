@@ -37,7 +37,7 @@
 //! rather than a stub that pretends.
 //!
 //! What `os` re-exports as DATA is a different thing, and it is all here
-//! ([`install_data_surface`]): the `stat_result`, `uname_result` and `statvfs_result` types
+//! ([`install_data_surface`]): the `stat_result`, `terminal_size`, `uname_result` and `statvfs_result` types
 //! and the `open` flags are types and a handful of numbers, not calls, and the standard library reads them
 //! off `os` WHILE BEING IMPORTED — `shutil` (and so `tempfile`, `zipfile` and `tarfile`)
 //! reads `os.stat_result`, `glob` (and so `pathlib`) reads `os.O_RDONLY` — so a module
@@ -307,6 +307,38 @@ def _bind_fields():
 _bind_fields()
 "#;
 
+/// Non-interactive clients call `shutil.get_terminal_size` while formatting help.
+/// Its fallback still constructs a two-field `os.terminal_size`. Supplying this
+/// value type leaves the host terminal and every descriptor inaccessible.
+const TERMINAL_SIZE_SOURCE: &str = r#"
+_missing = object()
+_mapping = dict
+
+
+class terminal_size(tuple):
+    """The dimensions supplied by the caller, in columns and lines."""
+
+    __module__ = "os"
+    __slots__ = ()
+    n_fields = 2
+    n_sequence_fields = 2
+    n_unnamed_fields = 0
+
+    def __new__(cls, sequence, dict=_missing):
+        values = tuple(sequence)
+        if dict is not _missing and not isinstance(dict, _mapping):
+            raise TypeError("os.terminal_size() takes a dict as second arg, if any")
+        if len(values) != 2:
+            raise TypeError("os.terminal_size() takes a 2-sequence (%d-sequence given)" % len(values))
+        return tuple.__new__(cls, values)
+
+    columns = property(lambda self: self[0])
+    lines = property(lambda self: self[1])
+
+    def __repr__(self):
+        return "os.terminal_size(columns=%r, lines=%r)" % (self.columns, self.lines)
+"#;
+
 /// The TYPE a POSIX `uname` answers with, which `os` re-exports as `os.uname_result`.
 ///
 /// The same shape as the type above, over the five values `uname` answers: the sequence a
@@ -434,7 +466,7 @@ pub(crate) fn machine_of(architecture: &str) -> &str {
 }
 
 /// Install on the `posix` module above everything `os` re-exports from it as DATA: the
-/// [`STAT_RESULT_SOURCE`], [`UNAME_RESULT_SOURCE`] and [`STATVFS_RESULT_SOURCE`] types and
+/// [`STAT_RESULT_SOURCE`], [`TERMINAL_SIZE_SOURCE`], [`UNAME_RESULT_SOURCE`] and [`STATVFS_RESULT_SOURCE`] types and
 /// the [`POSIX_FLAGS`].
 ///
 /// Called before `os` is imported for the first time, because `os` builds itself out of the
@@ -450,6 +482,7 @@ pub(crate) fn install_data_surface(
     }
     for (name, source) in [
         ("stat_result", STAT_RESULT_SOURCE),
+        ("terminal_size", TERMINAL_SIZE_SOURCE),
         ("uname_result", UNAME_RESULT_SOURCE),
         ("statvfs_result", STATVFS_RESULT_SOURCE),
     ] {

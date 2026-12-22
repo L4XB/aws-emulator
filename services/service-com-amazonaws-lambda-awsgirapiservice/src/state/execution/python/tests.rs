@@ -2445,3 +2445,46 @@ fn the_directories_of_a_mount_are_the_ones_its_entries_sit_in() {
         "expected two entries of one directory to hold it once, got {actual:?}"
     );
 }
+
+/// Glue Python shell jobs use the same interpreter as Lambda. Construct and parse
+/// a real CLI without reading a terminal or enabling any host calls.
+#[test]
+fn argument_parser_uses_the_guest_terminal_size_value() {
+    let source = r#"
+def handler(event, context):
+    import argparse
+    import os
+    import shutil
+    parser = argparse.ArgumentParser(prog="daily-report")
+    parser.add_argument("--bucket", required=True)
+    parsed = parser.parse_args(["--bucket", "weekly"])
+    size = os.terminal_size((115, 34))
+    fallback = shutil.get_terminal_size((104, 35))
+    rejected = 0
+    for invalid in [(), (2,), (1, 2, 3)]:
+        try:
+            os.terminal_size(invalid)
+        except TypeError:
+            rejected += 1
+    try:
+        os.terminal_size((1, 2), None)
+    except TypeError:
+        rejected += 1
+    return [parsed.bucket, size.columns, size.lines, list(size), isinstance(size, tuple),
+            fallback.columns, fallback.lines, rejected, "--bucket" in parser.format_help()]
+"#;
+    let mut whole = budget();
+    whole.wall_clock = Duration::from_secs(120);
+    whole.steps = 20_000_000;
+    let finished = ran_with(
+        source,
+        "lambda_function.handler",
+        None,
+        &BTreeMap::new(),
+        whole,
+    );
+    assert_eq!(
+        returned(&finished, "command-line arguments"),
+        ::serde_json::json!(["weekly", 115, 34, [115, 34], true, 104, 35, 4, true])
+    );
+}

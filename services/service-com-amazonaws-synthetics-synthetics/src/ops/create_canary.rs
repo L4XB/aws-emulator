@@ -257,7 +257,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the one list `DescribeRuntimeVersions` reports). A version outside it names no runtime the
         // canary could ever be provisioned on, so it is refused here — before any state
         // is written, so a refused create leaves nothing behind.
-        if !is_published_runtime_version(&input.runtime_version) {
+        if !is_published_runtime_version(&input.runtime_version)
+            && !state.lock().external_runtime.is_some_and(|rt| rt.version == input.runtime_version)
+        {
             return Err(validation(unknown_runtime_version(&input.runtime_version)));
         }
         if input.resources_to_replicate_tags.is_some()

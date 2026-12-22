@@ -29,6 +29,7 @@ use crate::ops::types::{
 /// artifacts written to the canary's artifact location, under the permissions its execution
 /// role carries.
 pub mod canary_run;
+pub mod scheduled_runtime;
 
 /// The CloudWatch series a FINISHED canary run is reported as: the second place a run is
 /// observable in, beside its own record.
@@ -1214,6 +1215,8 @@ impl StoredGroup {
 /// Per-service state for com-amazonaws-synthetics-synthetics. A handler reaches it through [`service_state`].
 #[derive(Debug, Default)]
 pub struct ComAmazonawsSyntheticsSyntheticsState {
+    /// A runtime installed by the embedding application for this engine only.
+    pub external_runtime: Option<scheduled_runtime::Runtime>,
     /// Canaries by name — the identity the API addresses them by.
     pub canaries: BTreeMap<String, StoredCanary>,
     /// Groups by name. "The names for all groups in your account, across all Regions,

@@ -60,6 +60,8 @@ mod reported_grants;
 /// One revoke, from the request that asks for it to the records it trims: the path
 /// `RevokePermissions` and `BatchRevokePermissions` share.
 mod revoke_requests;
+/// Direct LF-Tags assigned to live Glue tables.
+pub(crate) mod table_tags;
 pub use access_analysis::*;
 pub use blank_members::*;
 pub use catalog_id_size::*;
@@ -421,6 +423,7 @@ pub struct ComAmazonawsLakeformationAwslakeformationState {
     /// is stable and sorted, which is what makes `ListLFTags`' exclusive-start
     /// continuation token resume exactly where the previous page stopped.
     pub lf_tags: BTreeMap<String, BTreeMap<String, LfTag>>,
+    pub(crate) table_tags: table_tags::Associations,
     /// [`grant_key`] -> the explicit grant it identifies. A `BTreeMap` for the same
     /// reason: `ListPermissions` pages through it in key order and its continuation
     /// token names the key the previous page stopped on.

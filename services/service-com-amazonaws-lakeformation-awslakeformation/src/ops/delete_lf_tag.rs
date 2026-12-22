@@ -183,6 +183,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The audit record for a state change: who, what, where, outcome. No secret and
         // no credential material — the access key id identifies the caller the way the
         // real service's trail does.
+        store.table_tags.retain_values(&catalog_id, &input.tag_key, &[]);
         tracing::info!(
             operation = "DeleteLFTag",
             akid = %akid,

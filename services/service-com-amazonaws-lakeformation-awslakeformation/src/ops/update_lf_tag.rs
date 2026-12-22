@@ -230,6 +230,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         tag.tag_values = merged;
         let values_now = tag.tag_values.len();
+        let retained = tag.tag_values.clone();
+        store.table_tags.retain_values(&catalog_id, &input.tag_key, &retained);
 
         // The audit record for a state change: who, what, where, outcome. No secret and
         // no credential material — the access key id identifies the caller the way the

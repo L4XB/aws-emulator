@@ -2839,6 +2839,9 @@ pub use recording::*;
 pub mod observed_iam;
 pub use observed_iam::*;
 
+// RDS inventory and snapshot restore attributes for the detective rules.
+mod observed_rds;
+
 // What a pass OBSERVES in AWS Certificate Manager — this Region's certificates — lives in
 // `state/observed_acm.rs`, re-exported here for the same reason.
 pub mod observed_acm;

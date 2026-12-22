@@ -61,7 +61,11 @@ pub const SQS_QUEUE_RESOURCE_TYPE: &str = "AWS::SQS::Queue";
 /// group names, so a recording group of `allSupported` records exactly these — less the
 /// GLOBAL types, which such a group covers only when it asks for them
 /// ([`super::observed_iam::is_global_resource_type`]).
-pub const OBSERVABLE_RESOURCE_TYPES: [&str; 12] = [
+pub const OBSERVABLE_RESOURCE_TYPES: [&str; 16] = [
+    super::observed_rds::INSTANCE,
+    super::observed_rds::CLUSTER,
+    super::observed_rds::SNAPSHOT,
+    super::observed_rds::CLUSTER_SNAPSHOT,
     S3_BUCKET_RESOURCE_TYPE,
     SQS_QUEUE_RESOURCE_TYPE,
     super::observed_acm::ACM_CERTIFICATE_RESOURCE_TYPE,
@@ -254,6 +258,16 @@ pub struct ManagedRule {
     pub verdict: fn(&RecordedSubject<'_>) -> &'static str,
 }
 
+impl ManagedRule {
+    /// A snapshot privacy rule has two applicable types. Its own configured
+    /// scope can further restrict those types, never extend them.
+    pub fn accepts_resource_type(&self, kind: &str) -> bool {
+        self.resource_type.is_none_or(|wanted| wanted == kind)
+            || (self.identifier == super::observed_rds::SNAPSHOT_RULE
+                && kind == super::observed_rds::CLUSTER_SNAPSHOT)
+    }
+}
+
 /// What a managed rule's check reads about ONE recorded resource: the configuration item
 /// the recorder captured for it, the tags that item was recorded with, and the
 /// requirements the rule itself states (`ConfigRule$InputParameters`).
@@ -279,7 +293,27 @@ pub struct RecordedSubject<'a> {
 /// listed here is left unevaluated — Config records no verdict for it rather than a
 /// made-up one — which is why this table is the single statement of what this emulator
 /// can judge.
-pub const MANAGED_RULES: [ManagedRule; 5] = [
+pub const MANAGED_RULES: [ManagedRule; 9] = [
+    ManagedRule {
+        identifier: "RDS_STORAGE_ENCRYPTED",
+        resource_type: Some(super::observed_rds::INSTANCE),
+        verdict: super::observed_rds::encrypted,
+    },
+    ManagedRule {
+        identifier: "RDS_INSTANCE_DELETION_PROTECTION_ENABLED",
+        resource_type: Some(super::observed_rds::INSTANCE),
+        verdict: super::observed_rds::protected,
+    },
+    ManagedRule {
+        identifier: "RDS_CLUSTER_DELETION_PROTECTION_ENABLED",
+        resource_type: Some(super::observed_rds::CLUSTER),
+        verdict: super::observed_rds::protected,
+    },
+    ManagedRule {
+        identifier: super::observed_rds::SNAPSHOT_RULE,
+        resource_type: Some(super::observed_rds::SNAPSHOT),
+        verdict: super::observed_rds::private_snapshot,
+    },
     ManagedRule {
         identifier: "S3_BUCKET_VERSIONING_ENABLED",
         resource_type: Some(S3_BUCKET_RESOURCE_TYPE),
@@ -1075,9 +1109,7 @@ impl ComAmazonawsConfigserviceStarlingdoveserviceState {
             for resource in &recorded {
                 // A rule whose check is about one kind of resource judges that kind alone;
                 // one whose check is about any resource is narrowed by its scope only.
-                if managed
-                    .resource_type
-                    .is_some_and(|wanted| wanted != resource.resource_type)
+                if !managed.accepts_resource_type(&resource.resource_type)
                     || !scope_covers_recorded(rule.scope.as_ref(), resource)
                 {
                     continue;
@@ -1266,6 +1298,13 @@ async fn observed_resources(
         if resource_type == SQS_QUEUE_RESOURCE_TYPE {
             if let Some(queues) = observed_sqs_queues(callback, region, now, only).await {
                 observed.push((resource_type, queues));
+            }
+        }
+        if super::observed_rds::TYPES.contains(&resource_type) {
+            if let Some(databases) =
+                super::observed_rds::observe(callback, region, now, only, resource_type).await
+            {
+                observed.push((resource_type, databases));
             }
         }
         if resource_type == super::observed_acm::ACM_CERTIFICATE_RESOURCE_TYPE {

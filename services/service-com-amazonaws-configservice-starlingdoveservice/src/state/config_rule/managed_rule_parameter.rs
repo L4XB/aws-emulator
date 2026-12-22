@@ -53,7 +53,23 @@ const REQUIRED_TAGS_PARAMETERS: &[&str] = &[
 /// `acm-certificate-rsa-check` and `route53-resolver-resolver-rule-tagged`. The first six
 /// are the rules this emulator EVALUATES, so the names below are the ones its own checks
 /// read (`MANAGED_RULES` and `ACCOUNT_MANAGED_RULES`).
-pub const MANAGED_RULE_PARAMETERS: [ManagedRuleParameters; 7] = [
+pub const MANAGED_RULE_PARAMETERS: [ManagedRuleParameters; 11] = [
+    ManagedRuleParameters {
+        identifier: "RDS_STORAGE_ENCRYPTED",
+        declared: &["kmsKeyId"],
+    },
+    ManagedRuleParameters {
+        identifier: "RDS_INSTANCE_DELETION_PROTECTION_ENABLED",
+        declared: &[],
+    },
+    ManagedRuleParameters {
+        identifier: "RDS_CLUSTER_DELETION_PROTECTION_ENABLED",
+        declared: &[],
+    },
+    ManagedRuleParameters {
+        identifier: "RDS_SNAPSHOTS_PUBLIC_PROHIBITED",
+        declared: &[],
+    },
     ManagedRuleParameters {
         // "Checks if RSA certificates managed by AWS Certificate Manager (ACM) have a key
         // length of at least '2048' bits": the check reads the certificate's own key

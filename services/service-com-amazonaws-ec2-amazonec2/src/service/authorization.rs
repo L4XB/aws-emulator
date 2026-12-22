@@ -442,9 +442,47 @@ pub fn authorize<Eng: Send + Sync + 'static>(
         return decide_over_any_resource(&caller, &documents, asked);
     }
     for resource in resources {
+        if operation == "ModifyInstanceMetadataOptions" {
+            let region = crate::state::request_region(ctx.parts());
+            let prefix = ::engine::emulator_arn(ACTION_PREFIX, &region, "instance/");
+            if let Some(id) = resource.strip_prefix(&prefix) {
+                let mut local = context.clone();
+                let mut keys = published.clone();
+                keys.extend(INSTANCE_TAG_FAMILIES);
+                if let Some(state) = crate::state::service_state(engine) {
+                    let store = state.lock();
+                    if let Some(instance) = crate::state::instance_record_in_region(&store, &region, id) {
+                        append_instance_tags(&mut local, &instance.tags);
+                    }
+                }
+                let scoped = Asked {
+                    conditions: &local,
+                    published: &keys,
+                    ..asked
+                };
+                decide(&caller, &documents, scoped, resource, Some(resource))?;
+                continue;
+            }
+        }
         decide(&caller, &documents, asked, resource, Some(resource))?;
     }
     Ok(())
+}
+
+/// Both condition families are supported for the instance resource by
+/// ec2:ModifyInstanceMetadataOptions in the EC2 Service Authorization Reference.
+/// Read the current resource tags independently for every addressed instance.
+const INSTANCE_TAG_FAMILIES: [&str; 2] = ["ec2:ResourceTag/", "aws:ResourceTag/"];
+
+fn append_instance_tags(
+    context: &mut Vec<(String, String)>,
+    tags: &::std::collections::BTreeMap<String, String>,
+) {
+    for (key, value) in tags {
+        for family in INSTANCE_TAG_FAMILIES {
+            context.push((format!("{family}{key}"), value.clone()));
+        }
+    }
 }
 
 /// What ONE request asks for, as every decision about it is taken over: the IAM action, and
@@ -990,6 +1028,35 @@ fn caller<Eng: Send + Sync + 'static>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn metadata_grants_depend_on_each_instances_current_tags() {
+        let action = "ec2:ModifyInstanceMetadataOptions";
+        let target = ::engine::emulator_arn("ec2", "us-east-1", "instance/i-0123456789abcdef0");
+        for family in INSTANCE_TAG_FAMILIES {
+            let document = ::serde_json::json!({
+                "Statement": [{
+                    "Effect": "Allow",
+                    "Action": action,
+                    "Resource": target,
+                    "Condition": {"StringEquals": {(format!("{family}Fleet")): "blue"}}
+                }]
+            }).to_string();
+            for (value, allowed) in [(None, false), (Some("green"), false), (Some("blue"), true)] {
+                let mut tags = ::std::collections::BTreeMap::new();
+                if let Some(value) = value {
+                    tags.insert("Fleet".to_string(), value.to_string());
+                }
+                let mut context = vec![("aws:PrincipalTag/Fleet".to_string(), "blue".to_string())];
+                append_instance_tags(&mut context, &tags);
+                let request = iam::Request::new(action, &target, &[])
+                    .with_context(&context)
+                    .with_published_keys(&INSTANCE_TAG_FAMILIES);
+                let grant = iam::identity_decision(::std::slice::from_ref(&document), &request);
+                assert_eq!(grant == Decision::Allowed, allowed, "{family} with {value:?}");
+            }
+        }
+    }
 
     /// The decision one stored document reaches about an action, through the shared
     /// evaluator this gate consults.

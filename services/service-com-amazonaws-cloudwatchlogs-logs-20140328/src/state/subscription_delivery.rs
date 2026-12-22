@@ -1074,7 +1074,9 @@ pub fn deliveries(
     let Some(group) = store.log_groups.get(log_group_name) else {
         return Vec::new();
     };
-    let owner = ::engine::emulator_account_id();
+    let Some(owner) = super::subscription_source_account(group) else {
+        return Vec::new();
+    };
     let account_level = account_level_filter(store, group);
     let filters: Vec<&super::SubscriptionFilterRecord> = group
         .subscription_filters

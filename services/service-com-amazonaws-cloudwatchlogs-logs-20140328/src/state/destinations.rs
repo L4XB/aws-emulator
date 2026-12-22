@@ -403,6 +403,59 @@ pub fn subscription_destination_refusal(
     })
 }
 
+/// Read the source account from the log group already in the engine. A fixture
+/// may seed groups from several accounts before starting the private router.
+/// No request field selects an account, and ordinary groups keep their local ID.
+pub fn subscription_source_account(group: &LogGroupRecord) -> Option<&str> {
+    let source = arn_account_id(&group.log_group_arn)?;
+    if source.len() != 12
+        || !source.bytes().all(|c| c.is_ascii_digit())
+        || group.arn.strip_suffix(":*") != Some(group.log_group_arn.as_str())
+        || !group
+            .log_group_arn
+            .ends_with(&format!(":log-group:{}", group.name))
+    {
+        return None;
+    }
+    Some(source)
+}
+
+/// Check the recipient's destination policy for a preloaded external source
+/// group. This models only resource-side permission. The fixture supplies the
+/// sender's independent identity-side prerequisite. Preserve the regular
+/// request path for the emulator's own groups and non-logical targets.
+pub fn source_subscription_refusal(
+    store: &ComAmazonawsCloudwatchlogsLogs20140328State,
+    group_name: &str,
+    destination_arn: &str,
+) -> Option<String> {
+    let Some(group) = store.log_groups.get(group_name) else {
+        return subscription_destination_refusal(store, destination_arn);
+    };
+    let Some(source) = subscription_source_account(group) else {
+        return Some("Invalid subscription source account".to_string());
+    };
+    if source == ::engine::emulator_account_id() {
+        return subscription_destination_refusal(store, destination_arn);
+    }
+    let destination = store.destination_by_arn(destination_arn)?;
+    let granted = destination.arn == destination_arn
+        && destination.access_policy.as_ref().is_some_and(|policy| {
+            use ::service_common::iam_authorization::{
+                account_principals, resource_decision, Decision, Request,
+            };
+            let principals = account_principals(&format!("arn:aws:iam::{source}:root"));
+            let request = Request::new(
+                PUT_SUBSCRIPTION_FILTER_ACTION,
+                &destination.arn,
+                &principals,
+            );
+            matches!(resource_decision(policy, &request), Decision::Allowed)
+        });
+    (!granted)
+        .then(|| not_authorized_message(source, PUT_SUBSCRIPTION_FILTER_ACTION, destination_arn))
+}
+
 /// The refusal CloudWatch Logs answers a `PutDestinationPolicy` that would replace a
 /// destination's account-granting access policy with one granting an organization without the
 /// `forceUpdate` affirmation that the senders' subscription filters have already been updated.
@@ -412,3 +465,64 @@ pub fn subscription_destination_refusal(
 pub const DESTINATION_POLICY_FORCE_UPDATE_REQUIRED: &str =
     "forceUpdate must be true to update an existing destination policy to grant permission to \
      an organization ID instead of individual accounts";
+
+#[cfg(test)]
+mod subscription_source_tests {
+    use super::*;
+
+    fn source(account: &str) -> LogGroupRecord {
+        let mut group = LogGroupRecord::new("us-east-1", "source", 0);
+        group.log_group_arn = format!("arn:aws:logs:us-east-1:{account}:log-group:source");
+        group.arn = format!("{}:*", group.log_group_arn);
+        group
+    }
+
+    #[test]
+    fn inconsistent_source_arns_are_not_accepted() {
+        let mut group = source("111122223333");
+        assert_eq!(subscription_source_account(&group), Some("111122223333"));
+        group.arn = source("444455556666").arn;
+        assert_eq!(subscription_source_account(&group), None);
+        assert_eq!(subscription_source_account(&source("wrong")), None);
+    }
+
+    #[test]
+    fn external_source_needs_the_destinations_account_grant() {
+        let mut state = ComAmazonawsCloudwatchlogsLogs20140328State::default();
+        let entry = DestinationRecord::new("us-east-1", "sink", "stream", "role", 0);
+        let arn = entry.arn.clone();
+        state.destinations.insert("sink".into(), entry);
+        state
+            .log_groups
+            .insert("source".into(), source("111122223333"));
+        assert!(source_subscription_refusal(&state, "source", &arn).is_some());
+        let policy = |effect: &str| {
+            ::serde_json::json!({
+                "Version":"2012-10-17", "Statement":[{
+                    "Effect":effect, "Principal":{"AWS":"arn:aws:iam::111122223333:root"},
+                    "Action":"logs:PutSubscriptionFilter", "Resource":arn
+                }]
+            })
+            .to_string()
+        };
+        state.destinations.get_mut("sink").unwrap().access_policy = Some(policy("Allow"));
+        assert_eq!(source_subscription_refusal(&state, "source", &arn), None);
+        state
+            .log_groups
+            .insert("source".into(), source("444455556666"));
+        assert!(source_subscription_refusal(&state, "source", &arn).is_some());
+        state
+            .log_groups
+            .insert("source".into(), source("111122223333"));
+        state.destinations.get_mut("sink").unwrap().access_policy = Some(policy("Deny"));
+        assert!(source_subscription_refusal(&state, "source", &arn).is_some());
+        state.log_groups.insert(
+            "source".into(),
+            LogGroupRecord::new("us-east-1", "source", 0),
+        );
+        assert_eq!(
+            source_subscription_refusal(&state, "source", &arn),
+            subscription_destination_refusal(&state, &arn)
+        );
+    }
+}

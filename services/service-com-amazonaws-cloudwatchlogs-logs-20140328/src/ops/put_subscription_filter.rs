@@ -18,7 +18,7 @@
 //! `destinationArn` a filter names.
 //! A put against a logical destination this account holds is first AUTHORIZED against
 //! that destination's access policy — the only thing that authorizes one
-//! ([`crate::state::subscription_destination_refusal`]) — and refused with
+//! ([`crate::state::source_subscription_refusal`]) — and refused with
 //! `AccessDeniedException` when it grants this caller nothing.
 //! A put also VALIDATES the delivery it configures the way the service does — by assuming the
 //! `roleArn` it names and test-delivering a message to the destination
@@ -592,9 +592,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> PutSubscriptionFi
             // against this destination" (`PutDestination`). So a put against a destination
             // this account holds that carries no policy — or whose policy leaves this caller
             // ungranted — is refused as unauthorized, before the filter is created, and
-            // nothing of it is stored ([`crate::state::subscription_destination_refusal`]).
+            // nothing of it is stored ([`crate::state::source_subscription_refusal`]).
             if let Some(message) =
-                crate::state::subscription_destination_refusal(&store, destination_arn)
+                crate::state::source_subscription_refusal(&store, &input.log_group_name, destination_arn)
             {
                 return Err(PutSubscriptionFilterError::access_denied(message));
             }

@@ -49,7 +49,11 @@ const REQUIRED_TAGS_PARAMETERS: &[&str] = &[
 /// Each rule's entry in *List of Config Managed Rules* declares its parameter names.
 /// A declared parameter set alone does not imply support for a particular evaluation
 /// mode. The proactive S3 implementation consumes the two logging parameters below.
-pub const MANAGED_RULE_PARAMETERS: [ManagedRuleParameters; 12] = [
+pub const MANAGED_RULE_PARAMETERS: [ManagedRuleParameters; 13] = [
+    ManagedRuleParameters {
+        identifier: "EC2_IMDSV2_CHECK",
+        declared: &[],
+    },
     ManagedRuleParameters {
         identifier: "S3_BUCKET_LOGGING_ENABLED",
         declared: &["targetBucket", "targetPrefix"],

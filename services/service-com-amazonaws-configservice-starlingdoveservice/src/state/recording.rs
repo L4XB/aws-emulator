@@ -293,7 +293,12 @@ pub struct RecordedSubject<'a> {
 /// listed here is left unevaluated — Config records no verdict for it rather than a
 /// made-up one — which is why this table is the single statement of what this emulator
 /// can judge.
-pub const MANAGED_RULES: [ManagedRule; 9] = [
+pub const MANAGED_RULES: [ManagedRule; 10] = [
+    ManagedRule {
+        identifier: "EC2_IMDSV2_CHECK",
+        resource_type: Some(super::observed_ec2::EC2_INSTANCE_RESOURCE_TYPE),
+        verdict: ec2_imdsv2_verdict,
+    },
     ManagedRule {
         identifier: "RDS_STORAGE_ENCRYPTED",
         resource_type: Some(super::observed_rds::INSTANCE),
@@ -473,6 +478,17 @@ fn stage_default_route_detailed_metrics_verdict(subject: &RecordedSubject<'_>) -
             [super::observed_apigatewayv2::ROUTE_DETAILED_METRICS_ENABLED]
             == ::serde_json::Value::Bool(true),
     )
+}
+
+/// EC2_IMDSV2_CHECK evaluates the observed token mode independently of
+/// network reachability, hop count and the caller's choice of tag scope.
+/// https://docs.aws.amazon.com/config/latest/developerguide/ec2-imdsv2-check.html
+fn ec2_imdsv2_verdict(subject: &RecordedSubject<'_>) -> &'static str {
+    match subject.recorded.configuration["metadataOptions"]["httpTokens"].as_str() {
+        Some("required") => COMPLIANCE_TYPE_COMPLIANT,
+        Some("optional") => COMPLIANCE_TYPE_NON_COMPLIANT,
+        _ => COMPLIANCE_TYPE_NOT_APPLICABLE,
+    }
 }
 
 /// How many tag requirements one `REQUIRED_TAGS` rule states: "you can check up to 6 tags
@@ -2332,6 +2348,75 @@ mod tests {
                 "case {case:?}: expected {identifier} to place the bucket at {expected}, \
                  got {placed:?}"
             );
+        }
+    }
+
+    #[test]
+    fn ec2_token_mode_comes_from_the_recorded_instance_and_scope_is_independent() {
+        use crate::state::observed_ec2::{
+            recorded_instance_configuration, EC2_INSTANCE_RESOURCE_TYPE,
+        };
+        use ::aws_sdk_ec2::types::{
+            HttpTokensState, Instance, InstanceMetadataEndpointState,
+            InstanceMetadataOptionsResponse,
+        };
+        let rule = MANAGED_RULES
+            .iter()
+            .find(|r| r.identifier == "EC2_IMDSV2_CHECK")
+            .unwrap();
+        assert!(rule.accepts_resource_type(EC2_INSTANCE_RESOURCE_TYPE));
+        assert!(!rule.accepts_resource_type(S3_BUCKET_RESOURCE_TYPE));
+        let scope = Scope {
+            compliance_resource_types: None,
+            compliance_resource_id: None,
+            service_principals: None,
+            tag_key: Some("Fleet".into()),
+            tag_value: Some("enabled".into()),
+        };
+        let parameters = RuleParameters::default();
+        for (mode, expected) in [
+            (
+                Some(HttpTokensState::Optional),
+                COMPLIANCE_TYPE_NON_COMPLIANT,
+            ),
+            (Some(HttpTokensState::Required), COMPLIANCE_TYPE_COMPLIANT),
+            (None, COMPLIANCE_TYPE_NOT_APPLICABLE),
+        ] {
+            for hop in [1, 2, 8] {
+                let options = mode.clone().map(|value| {
+                    InstanceMetadataOptionsResponse::builder()
+                        .http_tokens(value)
+                        .http_endpoint(InstanceMetadataEndpointState::Enabled)
+                        .http_put_response_hop_limit(hop)
+                        .build()
+                });
+                let instance = Instance::builder().set_metadata_options(options).build();
+                let configuration = recorded_instance_configuration(&instance);
+                if mode.is_some() {
+                    assert_eq!(
+                        configuration["metadataOptions"]["httpPutResponseHopLimit"],
+                        hop
+                    );
+                    assert_eq!(configuration["metadataOptions"]["httpEndpoint"], "enabled");
+                }
+                let mut resource = RecordedResource {
+                    resource_type: EC2_INSTANCE_RESOURCE_TYPE.into(),
+                    resource_id: "i-0123456789abcdef0".into(),
+                    recorded: RecordedConfiguration {
+                        configuration,
+                        supplementary: BTreeMap::new(),
+                    },
+                    captured_at: SystemTime::UNIX_EPOCH,
+                    tags: BTreeMap::new(),
+                };
+                assert_eq!((rule.verdict)(&resource.subject(&parameters)), expected);
+                assert!(!scope_covers_recorded(Some(&scope), &resource));
+                resource.tags.insert("Fleet".into(), "disabled".into());
+                assert!(!scope_covers_recorded(Some(&scope), &resource));
+                resource.tags.insert("Fleet".into(), "enabled".into());
+                assert!(scope_covers_recorded(Some(&scope), &resource));
+                assert_eq!((rule.verdict)(&resource.subject(&parameters)), expected);
+            }
         }
     }
 

@@ -26,6 +26,8 @@ use crate::ops::types::{
 /// arranged through: one concern, in its own file, re-exported here so every reader
 /// names one `crate::state` path.
 mod responsibility_transfers;
+/// Customer policies and their direct attachment sets.
+pub(crate) mod policies;
 pub use responsibility_transfers::*;
 
 /// The invitations to join an organization this account has received, and what accepting
@@ -108,6 +110,7 @@ pub struct ComAmazonawsOrganizationsAwsorganizationsv20161128State {
     /// Drives [`ComAmazonawsOrganizationsAwsorganizationsv20161128State::mint_suffix`];
     /// see there for how an id suffix is derived from it.
     pub id_seed: u64,
+    pub(crate) policy_records: BTreeMap<String, policies::Record>,
 }
 
 /// The store before any control plane has been mounted over it: no record of any kind, so
@@ -528,6 +531,7 @@ impl ComAmazonawsOrganizationsAwsorganizationsv20161128State {
             responsibility_transfers: BTreeMap::new(),
             invitations: BTreeMap::new(),
             id_seed: 0,
+            policy_records: BTreeMap::new(),
         }
     }
 
@@ -546,6 +550,7 @@ impl ComAmazonawsOrganizationsAwsorganizationsv20161128State {
             && self.accounts.is_empty()
             && self.responsibility_transfers.is_empty()
             && self.invitations.is_empty()
+            && self.policy_records.is_empty()
     }
 
     /// Record the environment this control plane presents, with `feature_set` the mode the
@@ -599,6 +604,10 @@ impl ComAmazonawsOrganizationsAwsorganizationsv20161128State {
     /// over whatever the slot holds.
     pub fn create_organization(&mut self, feature_set: &str) {
         let policy_types = policy_types_for(feature_set);
+        self.policy_records.clear();
+        for kind in &policy_types {
+            self.add_managed_default(&kind.policy_type);
+        }
 
         let organization_id = self.mint_organization_id();
         let root_id = self.mint_root_id();
@@ -731,6 +740,7 @@ impl ComAmazonawsOrganizationsAwsorganizationsv20161128State {
         self.organizational_units.clear();
         self.children.clear();
         self.accounts.clear();
+        self.policy_records.clear();
     }
 
     /// The organization the CALLING account belongs to, or `None` while it belongs to
@@ -797,6 +807,7 @@ impl ComAmazonawsOrganizationsAwsorganizationsv20161128State {
         if self.accounts.remove(account_id).is_none() {
             return false;
         }
+        self.forget_policy_target(account_id);
         for siblings in self.children.values_mut() {
             siblings
                 .retain(|child| !(child.id == account_id && child.child_type == CHILD_TYPE_ACCOUNT));
@@ -998,6 +1009,7 @@ impl ComAmazonawsOrganizationsAwsorganizationsv20161128State {
     /// stored. The counterpart of [`Self::insert_organizational_unit`].
     pub fn remove_organizational_unit(&mut self, id: &str) -> Option<OrganizationalUnitRecord> {
         let record = self.organizational_units.remove(id)?;
+        self.forget_policy_target(id);
         if let Some(siblings) = self.children.get_mut(&record.parent_id) {
             siblings.retain(|child| child.id != record.id);
             if siblings.is_empty() {

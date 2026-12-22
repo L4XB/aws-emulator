@@ -103,6 +103,8 @@ use crate::ops::types::{CreateTrainingJobInput, MetricData};
 /// is bounded in every direction the caller's data can grow.
 pub const MAX_OBJECT_BYTES: usize = 1_048_576;
 
+pub mod spot;
+
 /// The most objects the run reads out of ONE channel's location.
 pub const MAX_CHANNEL_OBJECTS: usize = 16;
 
@@ -863,12 +865,24 @@ pub async fn run_training_job<Eng: ::std::marker::Send + ::std::marker::Sync + '
     // emits per channel: the value the search ranked the trial by, under [`OBJECTIVE_METRIC`]
     // ([`tuned_trial_metrics`]).
     let tuned_on = tuned_trial_metrics(request, algorithm, &measured);
+    let epochs = fit_epochs(fitted_on.len(), columns);
+    let interruption = if request.enable_managed_spot_training == Some(true)
+        && request.checkpoint_config.is_some() && container.is_none()
+    {
+        super::service_state(engine).and_then(|state| state.lock().spot_interruption.take())
+    } else {
+        None
+    };
+    let restored = if let Some(hook) = interruption {
+        match hook.resume(ctx, region, request, fitted_on.clone(), algorithm, epochs).await {
+            Ok(model) => Some(model),
+            Err(reason) => return TrainingRunOutcome::failed_in_after(phases, reason, took),
+        }
+    } else {
+        None
+    };
     let fit_and_measure = ::tokio::task::spawn_blocking(move || {
-        let model = fit_under(
-            &fitted_on,
-            fit_epochs(fitted_on.len(), columns),
-            algorithm.link,
-        );
+        let model = fit_from(&fitted_on, epochs, algorithm.link, restored);
         let metrics: Vec<MetricData> = tuned_on
             .into_iter()
             .map(|tuned| MetricData {
@@ -1548,6 +1562,15 @@ pub fn fit(records: &[Record], epochs: usize) -> LinearModel {
 /// (and so predictions) orders of magnitude away from anything the targets state, while every
 /// number involved is still finite.
 pub fn fit_under(records: &[Record], epochs: usize, link: ObjectiveLink) -> LinearModel {
+    fit_from(records, epochs, link, None)
+}
+
+fn fit_from(
+    records: &[Record],
+    epochs: usize,
+    link: ObjectiveLink,
+    restored: Option<LinearModel>,
+) -> LinearModel {
     let columns = records.first().map_or(0, |record| record.features.len());
     let count = records.len().max(1) as f64;
     // The column sums and the squared deviations are accumulated by WALKING each record, so
@@ -1593,7 +1616,16 @@ pub fn fit_under(records: &[Record], epochs: usize, link: ObjectiveLink) -> Line
 
     let mut weights = vec![0.0_f64; columns];
     let mut intercept = 0.0_f64;
-    for _ in 0..epochs {
+    let mut start = 0;
+    if let Some(saved) = restored {
+        // Checkpoints use original units. The optimizer uses standardised features.
+        intercept = saved.intercept + dot(&saved.weights, &means);
+        for ((slot, value), scale) in weights.iter_mut().zip(saved.weights).zip(&deviations) {
+            *slot = value * scale;
+        }
+        start = saved.epochs;
+    }
+    for _ in start..epochs {
         let mut gradient = vec![0.0_f64; columns];
         let mut bias_gradient = 0.0_f64;
         for (row, record) in standardised.iter().zip(records) {

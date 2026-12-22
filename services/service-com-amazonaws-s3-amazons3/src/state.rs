@@ -4663,6 +4663,7 @@ mod lifecycle;
 mod lifecycle_document;
 // Which of a lifecycle configuration's members a DIRECTORY bucket's lifecycle surface serves.
 mod lifecycle_directory_bucket;
+mod directory_lifecycle_pass;
 // Where a metadata configuration's tables are really created: the S3 Tables store that owns
 // them.
 pub mod metadata_table_provisioning;
@@ -4751,6 +4752,7 @@ pub use directory_bucket_zones::*;
 pub use inline_tagging::*;
 pub use lifecycle::*;
 pub use lifecycle_directory_bucket::*;
+pub use directory_lifecycle_pass::*;
 pub use lifecycle_document::*;
 pub use metadata_table_provisioning::{
     managing_service_principal, ManagedTableBucket, MetadataTableIdentity,

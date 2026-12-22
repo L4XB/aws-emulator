@@ -377,33 +377,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .naming(crate::scaffolded::ErrorDetail::Detail(fault.detail())));
         }
 
-        // A statement's `Resource` names the resources its grant covers, and a resource is
-        // named by its ARN ([`crate::state::policy_resource_fault`] adds this service's half
-        // of that reading to the shared one). A value that is no resource of this service
-        // names nothing a bucket policy could grant on, so the document is refused.
-        if crate::state::policy_resource_fault(&input.policy).is_some() {
-            return Err(crate::scaffolded::Scaffolded::unmodeled(
-                crate::state::MALFORMED_POLICY_CODE,
-                400,
-                crate::state::INVALID_RESOURCE_MESSAGE,
-            ));
-        }
-
-        // And a bucket policy governs the BUCKET it is attached to, so those resources are
-        // that bucket's: a statement naming another general purpose bucket's bucket or object
-        // ARN grants nothing on the bucket being configured, which is the same condition and
-        // the same sentence as above ([`crate::state::policy_resource_outside_bucket`] carries
-        // which values are judged — the forms that address a bucket through an access point or
-        // an Outposts bucket are not among them). Judged before the store is read, so the
-        // policy the bucket already carries is left exactly as it was.
-        if crate::state::policy_resource_outside_bucket(&input.policy, &input.bucket).is_some() {
-            return Err(crate::scaffolded::Scaffolded::unmodeled(
-                crate::state::MALFORMED_POLICY_CODE,
-                400,
-                crate::state::INVALID_RESOURCE_MESSAGE,
-            ));
-        }
-
         // A statement holds its grant under CONDITION KEYS, and a key of this service's own
         // namespace names one the service publishes
         // ([`crate::state::policy_condition_key_fault`] is that reading, over every statement
@@ -458,6 +431,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 crate::state::NO_SUCH_BUCKET_MESSAGE,
             ));
         };
+
+        // Only the stored bucket determines the namespace and regional ARN.
+        // Validate while holding the same guard used to publish the policy.
+        if !bucket.policy_targets_bucket(&input.bucket, &input.policy) {
+            return Err(crate::scaffolded::Scaffolded::unmodeled(
+                crate::state::MALFORMED_POLICY_CODE,
+                400,
+                crate::state::INVALID_RESOURCE_MESSAGE,
+            ));
+        }
 
         // "The `s3:PutBucketPolicy` permission is required in a policy" (this operation's own
         // documentation): a signed request is authorized against the documents in force on

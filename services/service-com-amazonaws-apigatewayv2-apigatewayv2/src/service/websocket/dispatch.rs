@@ -39,16 +39,11 @@
 //! mapping to answer from — which is a fault of the api's configuration rather than of the
 //! caller: the message is answered with the gateway's own `Internal server error` frame.
 //!
-//! # What decides the CONNECTION REQUEST
+//! # Connection requests
 //!
-//! The calls such an integration answers are the calls of an ESTABLISHED connection. The
-//! CONNECTION REQUEST is not one of them: the handshake is admitted or refused by the reply
-//! the `$connect` route's integration produced, and a loopback integration invokes no backend
-//! to produce one — so a `$connect` route bound to one leaves the upgrade with nothing to
-//! admit it, and the gateway refuses the handshake whatever that integration's request
-//! templates and integration responses say ([`decides_the_connection_request`],
-//! [`admission`]). The same integration goes on serving every OTHER route of the api: what is
-//! refused is the pairing, not the type.
+//! A MOCK integration may answer a connection request when an explicit literal
+//! selector names a request template with a status and a matching integration
+//! response. The normal connection path still evaluates the resulting status.
 
 use std::collections::BTreeMap;
 
@@ -83,28 +78,29 @@ pub const JSON_TEMPLATE_KEY: &str = "application/json";
 /// and the value this dispatcher matches on cannot drift.
 pub use crate::state::MOCK_INTEGRATION_TYPE;
 
-/// Whether an integration of this type can DECIDE a WEBSOCKET api's CONNECTION REQUEST.
-///
-/// The handshake is admitted or refused by the reply the `$connect` route's integration
-/// produced, and that reply is a BACKEND's: every `IntegrationType` but one names a backend
-/// the gateway calls and reads an answer back from. The exception is `MOCK`, "for integrating
-/// the route or method request with API Gateway as a 'loopback' endpoint without invoking any
-/// backend" (`Integration$IntegrationType`) — it answers a call of an established connection
-/// from the integration's own records, and there is no backend in it to decide whether a
-/// client may connect at all. So a `$connect` route bound to one decides nothing and the
-/// upgrade is refused, however that integration's request templates and integration responses
-/// are written.
-pub fn decides_the_connection_request(integration_type: &str) -> bool {
-    integration_type != MOCK_INTEGRATION_TYPE
+/// A backend answers its own connection request. For a MOCK target require
+/// a statically selected request template with a literal success status and
+/// a corresponding integration response. A default inferred from a lone
+/// template does not establish an explicit handshake decision.
+pub fn decides_the_connection_request(integration: &Integration) -> bool {
+    if integration.integration_type != MOCK_INTEGRATION_TYPE {
+        return true;
+    }
+    let Some(key) = literal_key(integration.template_selection_expression.as_deref()) else {
+        return false;
+    };
+    let Some(template) = by_key(&integration.request_templates, &key) else {
+        return false;
+    };
+    let status = status_code_of(template);
+    is_success_status(status.as_deref())
+        && selected_integration_response(integration, status.as_deref()).is_some()
 }
 
-/// Why the connection request of a `$connect` route bound to `integration_type` was decided by
-/// nothing — for this emulator's own log, never for the client, who reads the gateway's own
-/// sentence for a connection request whose route produced no reply.
+/// Report configuration errors only to the emulator log.
 pub fn no_connect_decision_reason(integration_type: &str) -> String {
     format!(
-        "the {CONNECT_ROUTE_KEY} route's {integration_type} integration invokes no backend, so \
-         nothing decides the connection request"
+        "the {CONNECT_ROUTE_KEY} route's {integration_type} integration has no selected successful response"
     )
 }
 
@@ -230,16 +226,9 @@ pub enum Admission {
     /// ADMITTED by the configuration itself: the deployment holds no `$connect` route, so
     /// there is nothing to refuse the connection.
     Admitted,
-    /// REFUSED by the configuration itself: NOTHING can decide the connection request — the
-    /// `$connect` route targets no integration of this api, or the integration it targets
-    /// invokes no backend to decide with ([`decides_the_connection_request`]) — so the
-    /// handshake fails whatever a backend would have said. The string says which, for this
-    /// emulator's own log.
+    /// The route has no target or no usable MOCK response.
     Refused(String),
-    /// UNDECIDED by the configuration: the `$connect` route fronts a BACKEND, and the
-    /// connection is admitted or refused by the status that backend answers, which no reading
-    /// of the records can give. The caller that holds an in-process transport obtains it
-    /// ([`super::integration::perform`]).
+    /// Execute the selected integration on the socket and check its actual status.
     BackendDecides,
 }
 
@@ -256,16 +245,8 @@ pub enum Admission {
 /// * a `$connect` route whose integration produces no reply, or a reply outside `2xx`, fails
 ///   the handshake.
 ///
-/// Which of those a configuration is, before any backend is called, is decided by WHETHER
-/// THERE IS A BACKEND TO CALL. A `$connect` route that targets no integration of the api has
-/// nothing to serve the connection request with, and one bound to the loopback integration
-/// type has no backend to decide it ([`decides_the_connection_request`]): both are faults of
-/// the api's configuration — [`Admission::Refused`], the gateway's own `500`.
-///
-/// Every OTHER integration type fronts a backend, and what that backend answered is the whole
-/// decision: this reading reports [`Admission::BackendDecides`] rather than a refusal, so the
-/// gateway's `500` — the answer a configuration that cannot be served earns — is never given
-/// to a configuration whose only unknown is a reply nobody has asked the backend for yet.
+/// A backend must be consulted. A MOCK target also needs a selected
+/// success response in the deployed records before it can be invoked.
 pub fn admission(deployed: &DeployedConfiguration) -> Admission {
     let Some(route) = deployed_route(deployed, CONNECT_ROUTE_KEY) else {
         return Admission::Admitted;
@@ -276,7 +257,7 @@ pub fn admission(deployed: &DeployedConfiguration) -> Admission {
              serves the connection request"
         ));
     };
-    if !decides_the_connection_request(&integration.integration_type) {
+    if !decides_the_connection_request(integration) {
         return Admission::Refused(no_connect_decision_reason(&integration.integration_type));
     }
     Admission::BackendDecides
@@ -384,13 +365,45 @@ impl<'c> TemplateCall<'c> {
     }
 }
 
+/// Reuse the control plane's escaping and reference rules. A dynamic
+/// expression cannot supply a literal key in the absence of a frame.
+fn literal_key(expression: Option<&str>) -> Option<String> {
+    let expression = expression?.trim();
+    if expression.is_empty() {
+        return None;
+    }
+    crate::state::evaluated_selection_expression(expression, &|_| None)
+}
+
+fn by_key<'a>(templates: &'a BTreeMap<String, String>, key: &str) -> Option<&'a str> {
+    templates
+        .get(key)
+        .or_else(|| templates.get(DEFAULT_SELECTION_KEY))
+        .map(String::as_str)
+}
+
+/// Honor a literal selector before considering the catch-all. Retain the
+/// existing implicit selection for calls without a literal expression.
+fn mock_template<'a>(
+    templates: &'a BTreeMap<String, String>,
+    expression: Option<&str>,
+) -> Option<&'a str> {
+    match literal_key(expression) {
+        Some(key) => by_key(templates, &key),
+        None => keyed_template(templates),
+    }
+}
+
 /// The reply a `MOCK` integration computes for this call, from the integration's own
 /// records: the rule the module docs state, in the order API Gateway computes it.
 pub fn mock_reply(
     integration: &Integration,
     call: Option<TemplateCall<'_>>,
 ) -> Result<Reply, Unserved> {
-    let status = match keyed_template(&integration.request_templates) {
+    let status = match mock_template(
+        &integration.request_templates,
+        integration.template_selection_expression.as_deref(),
+    ) {
         Some(template) => {
             let rendered = rendered_template(template, call)?;
             status_code_of(&rendered)
@@ -399,7 +412,10 @@ pub fn mock_reply(
     };
     let selected = selected_integration_response(integration, status.as_deref())
         .ok_or(Unserved::NoSelectableResponse)?;
-    let payload = match keyed_template(&selected.response_templates) {
+    let payload = match mock_template(
+        &selected.response_templates,
+        selected.template_selection_expression.as_deref(),
+    ) {
         Some(template) => Some(rendered_template(template, call)?),
         None => None,
     };

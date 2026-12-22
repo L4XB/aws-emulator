@@ -77,8 +77,7 @@
 //!    outside `2xx` refuses the handshake with the status that integration answered and the
 //!    body it answered, because `$connect` is where a backend admits or refuses a client,
 //!    while a `$connect` route that can serve the connection request no reply AT ALL — one
-//!    targeting no integration, and one bound to an integration that invokes no backend to
-//!    decide with (`MOCK`, the loopback type) — is `500`
+//!    targeting no integration or lacking a selected MOCK response — is `500`
 //!    `{"message":"Internal server error"}`
 //!    ([`dispatch::admission`], the same rule the api's own socket applies).
 //!
@@ -749,13 +748,8 @@ fn seam_transport<Eng: Send + Sync + 'static>(
 /// The refusal the api's RECORDS ALONE owe this handshake, or `None` for a connection request
 /// they do not refuse.
 ///
-/// What the records refuse is a `$connect` route that can serve the connection request no
-/// reply at all: one targeting no integration, and one bound to an integration that invokes no
-/// backend to decide the connection with — see [`dispatch::admission`]. A route that fronts a
-/// BACKEND is not refused here: the decision is that backend's, and giving the gateway's
-/// configuration-fault status to a configuration API Gateway serves would make a correctly
-/// configured Lambda-backed `$connect` indistinguishable from one this endpoint cannot serve
-/// at all.
+/// A route without an integration, or a MOCK integration without a
+/// selected success response, cannot answer the connection request.
 fn refused_by_the_records(offered: &OfferedHandshake) -> Option<RtResponse> {
     match &offered.admission {
         dispatch::Admission::Refused(reason) => {

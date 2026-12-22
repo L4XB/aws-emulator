@@ -364,6 +364,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .ok_or_else(|| crate::scaffolded::Scaffolded::validation(crate::state::NO_STATE))?;
 
         let region = crate::state::request_region(ctx);
+        // A managed Spot wait budget includes the job's runtime (StoppingCondition).
+        if input.enable_managed_spot_training == Some(true) {
+            if let Some(limit) = &input.stopping_condition {
+                if let (Some(wait), Some(run)) =
+                    (limit.max_wait_time_in_seconds, limit.max_runtime_in_seconds)
+                {
+                    if wait < run {
+                        return Err(refuse(
+                            "MaxWaitTimeInSeconds must be at least MaxRuntimeInSeconds.",
+                        ));
+                    }
+                }
+            }
+        }
         // The ML compute the job would RUN on is settled first, before the store is
         // locked: a `ResourceConfig` that names no instance type with a count greater than
         // zero (and no heterogeneous cluster of groups that do, and no list of candidate

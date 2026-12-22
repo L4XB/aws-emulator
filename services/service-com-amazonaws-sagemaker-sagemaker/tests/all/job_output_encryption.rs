@@ -962,3 +962,6 @@ async fn assert_digest_describes(
          store must refuse a write of altered bytes declaring it: got {refused} {answered}"
     );
 }
+
+#[path = "job_output_encryption/pipeline_training.rs"]
+mod pipeline_training;

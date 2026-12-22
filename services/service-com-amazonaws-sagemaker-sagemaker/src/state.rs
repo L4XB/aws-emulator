@@ -101,6 +101,7 @@ pub use binary_json::*;
 /// The PIPELINE RUN slice: the steps a started execution dispatches, the callback work it
 /// really performs and the statuses those steps report. See `state/pipeline_run.rs`.
 pub mod pipeline_run;
+pub(crate) mod pipeline_training;
 pub use pipeline_run::*;
 
 /// The PIPELINE VERSION slice: one version of a pipeline's definition as the call that

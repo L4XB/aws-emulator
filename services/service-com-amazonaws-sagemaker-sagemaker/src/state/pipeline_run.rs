@@ -746,7 +746,7 @@ pub fn advance_pipeline_run(
 /// executing, from `now`, on its first attempt, carrying the names the definition gave it.
 /// A step whose work finishes within the call is then settled on top of this
 /// ([`PipelineStepRun::settle`]).
-fn performed_step(step: &PipelineStepDeclaration, now: SystemTime) -> PipelineStepRun {
+pub(super) fn performed_step(step: &PipelineStepDeclaration, now: SystemTime) -> PipelineStepRun {
     PipelineStepRun {
         name: step.name.clone(),
         display_name: step.display_name.clone(),

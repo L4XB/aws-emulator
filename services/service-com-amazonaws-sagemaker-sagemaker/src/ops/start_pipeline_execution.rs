@@ -306,7 +306,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 selected_steps,
             },
         )?;
-        let (arn, deliveries) = match started {
+        let (arn, deliveries, training) = match started {
             // A retry of the very call that started a run answers that run's ARN and does
             // nothing further: the work its steps owed was handed over by the call that
             // really started it.
@@ -315,8 +315,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     pipeline_execution_arn: Some(arn),
                 });
             }
-            StartedRun::Started { arn, deliveries } => (arn, deliveries),
+            StartedRun::Started { arn, deliveries, training } => (arn, deliveries, training),
         };
+
+        // No service lock is held across admission or the training job's S3 calls.
+        if let Some(launch) = training {
+            launch.submit(self.engine.clone(), ctx, arn.clone(), region.clone()).await;
+        }
 
         // The work the dispatched steps owe their queues, handed over with the store's
         // guard GIVEN UP: each delivery is another service's whole handler. A queue that
@@ -387,6 +392,7 @@ enum StartedRun {
     Started {
         arn: String,
         deliveries: Vec<crate::state::CallbackDelivery>,
+        training: Option<crate::state::pipeline_training::TrainingLaunch>,
     },
 }
 
@@ -465,6 +471,7 @@ fn start_run(
         .into());
     };
     let pipeline_arn = pipeline.arn.clone();
+    let execution_role = pipeline.role_arn.clone();
     // The reason was resolved against the role the pipeline carried a moment ago, with
     // the guard dropped. It travels on this run only if the pipeline STILL carries that
     // very role, so a pipeline whose role changed in between is never failed over a
@@ -653,7 +660,7 @@ fn start_run(
     //
     // The values the run resolved its pipeline's parameters to are also what a condition
     // step's conditions are evaluated against.
-    let dispatch = match &role_failure_reason {
+    let mut dispatch = match &role_failure_reason {
         Some(_) => crate::state::PipelineStepDispatch::nothing_dispatched(to_perform.len()),
         None => crate::state::dispatch_pipeline_steps(
             &to_perform,
@@ -663,6 +670,17 @@ fn start_run(
             now,
             &reused,
         ),
+    };
+    let training = if role_failure_reason.is_none()
+        && pipeline_role.as_deref() == Some(execution_role.as_str())
+        && selected_steps.is_empty()
+        && reused.is_empty()
+    {
+        crate::state::pipeline_training::TrainingLaunch::prepare(
+            &declared_steps, &arn, &execution_role, &mut dispatch, now,
+        )
+    } else {
+        None
     };
     // The run holds the steps it reused beside the ones it dispatched: a selective run
     // REPORTS every step of its definition, which is what `SelectiveExecutionResult` names
@@ -732,5 +750,6 @@ fn start_run(
     Ok(StartedRun::Started {
         arn,
         deliveries: dispatch.deliveries,
+        training,
     })
 }

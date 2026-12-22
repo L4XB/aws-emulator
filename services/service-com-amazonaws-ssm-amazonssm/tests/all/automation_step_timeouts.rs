@@ -366,3 +366,111 @@ async fn a_rate_controlled_automation_with_a_timed_out_child_ends_failed() {
         "case {case:?}: expected one target to have failed and one to have succeeded, got {last}"
     );
 }
+
+/// Check both callers that can first observe an expired approval. A late signal
+/// must see the same terminal state even if nobody read the execution first.
+#[tokio::test]
+async fn an_expired_approval_refuses_the_signal_and_leaves_the_next_step_pending() {
+    for read_first in [false, true] {
+        let (router, engine) = router_with_engine();
+        let name = "CollectorApproval";
+        let document = json!({
+            "schemaVersion": "0.3",
+            "mainSteps": [
+                {"name": "review", "action": "aws:approve", "inputs": {},
+                 "timeoutSeconds": 1800, "onFailure": "Abort"},
+                {"name": "after", "action": "aws:sleep", "inputs": {"Duration": "PT0S"}},
+            ],
+        });
+        runbook(&router, name, &document).await;
+        let id = started(&router, name, &json!({"DocumentName": name})).await;
+        pick_up(&engine);
+        let early = read(&router, name, &id).await;
+        assert_eq!(text(&early, "AutomationExecutionStatus"), "Waiting");
+        assert_eq!(text(&step(&early, "review"), "StepStatus"), "Waiting");
+
+        close_windows(&engine);
+        if read_first {
+            let expired = read(&router, name, &id).await;
+            assert_eq!(text(&expired, "AutomationExecutionStatus"), "TimedOut");
+        }
+        let (code, response) = call(
+            &router,
+            "SendAutomationSignal",
+            &json!({"AutomationExecutionId": &id, "SignalType": "Approve"}),
+        )
+        .await;
+        assert_eq!(code, 400, "late approval accepted: {response}");
+        let expired = read(&router, name, &id).await;
+        assert_eq!(text(&expired, "AutomationExecutionStatus"), "TimedOut");
+        assert_eq!(text(&step(&expired, "review"), "StepStatus"), "TimedOut");
+        assert_eq!(text(&step(&expired, "after"), "StepStatus"), "Pending");
+    }
+}
+
+/// Check the boundary on the same recorded clock. A gate without an explicit
+/// window has seven days. A noncritical timeout follows the runbook's own edge.
+#[tokio::test]
+async fn the_default_approval_window_closes_exactly_once_and_honours_continue() {
+    let (router, engine) = router_with_engine();
+    let name = "DefaultApproval";
+    let document = json!({
+        "schemaVersion": "0.3",
+        "mainSteps": [
+            {"name": "review", "action": "aws:approve", "inputs": {},
+             "isCritical": false, "onFailure": "Continue"},
+            {"name": "after", "action": "aws:sleep", "inputs": {"Duration": "PT0S"}},
+        ],
+    });
+    runbook(&router, name, &document).await;
+    let id = started(&router, name, &json!({"DocumentName": name})).await;
+    pick_up(&engine);
+    let early = read(&router, name, &id).await;
+    assert_eq!(text(&early, "AutomationExecutionStatus"), "Waiting");
+    {
+        let state = engine.state::<ComAmazonawsSsmAmazonssmState>();
+        let mut store = state.lock();
+        let execution = store
+            .automation_executions
+            .get_mut(&(REGION.to_string(), id.clone()))
+            .expect("execution in the test region");
+        let start = execution
+            .waiting_step()
+            .and_then(|step| step.started_at)
+            .expect("approval started");
+        let instant = start + Duration::from_secs(604_800);
+        execution.materialize_due(instant - Duration::from_millis(1));
+        assert_eq!(execution.status, "Waiting");
+        execution.materialize_due(instant);
+        execution.materialize_due(instant + Duration::from_secs(1));
+    }
+    let finished = read(&router, name, &id).await;
+    assert_eq!(text(&step(&finished, "review"), "StepStatus"), "TimedOut");
+    assert_eq!(text(&step(&finished, "after"), "StepStatus"), "Success");
+    assert_eq!(text(&finished, "AutomationExecutionStatus"), "Success");
+}
+
+/// Exercise an explicit approval deadline with an unmodified service clock.
+#[tokio::test]
+async fn a_short_approval_expires_on_the_service_clock() {
+    let (router, _engine) = router_with_engine();
+    let name = "UnansweredApproval";
+    runbook(
+        &router,
+        name,
+        &json!({
+            "schemaVersion": "0.3",
+            "mainSteps": [
+                {"name": "review", "action": "aws:approve", "inputs": {},
+                 "timeoutSeconds": 2, "onFailure": "Abort"},
+                {"name": "after", "action": "aws:sleep", "inputs": {"Duration": "PT0S"}},
+            ],
+        }),
+    )
+    .await;
+    let id = started(&router, name, &json!({"DocumentName": name})).await;
+    let done = at_rest(&router, name, &id).await;
+    assert_eq!(text(&done, "AutomationExecutionStatus"), "TimedOut");
+    assert_eq!(text(&step(&done, "review"), "StepStatus"), "TimedOut");
+    assert_eq!(text(&step(&done, "after"), "StepStatus"), "Pending");
+}

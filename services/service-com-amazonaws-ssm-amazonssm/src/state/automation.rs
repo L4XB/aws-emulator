@@ -305,6 +305,10 @@ pub const ACTION_PAUSE: &str = "aws:pause";
 /// [`ACTION_PAUSE`], the walk stops at it with the step waiting for a caller's signal.
 pub const ACTION_APPROVE: &str = "aws:approve";
 
+/// The seven-day window for an approval without an explicit step timeout.
+/// <https://docs.aws.amazon.com/systems-manager/latest/userguide/automation-action-approve.html>
+const APPROVAL_DEFAULT_SECONDS: i64 = 7 * 24 * 60 * 60;
+
 /// The `aws:approve` input listing the principals that may answer its gate: "a list of
 /// Amazon Web Services authenticated principals able to either approve or reject the
 /// action", named as an IAM user name, a user ARN, a role ARN or an assumed-role user ARN
@@ -1584,8 +1588,22 @@ impl AutomationExecutionRecord {
             self.ended_at = Some(now);
             return;
         }
-        if self.status == STATUS_WAITING || self.steps.is_empty() {
+        if self.steps.is_empty() {
             return;
+        }
+        // A signal normally resumes a waiting execution. A due approval also
+        // needs to re-enter the walk so the usual timeout and onFailure rules
+        // run before a read or a late signal can act on the outstanding gate.
+        if self.status == STATUS_WAITING {
+            let expired = self.waiting_step().is_some_and(|step| {
+                step.definition.action == ACTION_APPROVE
+                    && step.status == STATUS_WAITING
+                    && step.timeout_at.is_some_and(|deadline| deadline <= now)
+            });
+            if !expired {
+                return;
+            }
+            self.status = STATUS_IN_PROGRESS.to_string();
         }
         // A rate-controlled parent walks nothing itself: the runbook is walked once per
         // target by the children it started, and this record's own step executions report
@@ -1824,6 +1842,7 @@ impl AutomationExecutionRecord {
         // that declares one is held to it from this instant.
         let timeout_at = definition
             .timeout_seconds
+            .or_else(|| (definition.action == ACTION_APPROVE).then_some(APPROVAL_DEFAULT_SECONDS))
             .filter(|seconds| *seconds > 0)
             .and_then(|seconds| u64::try_from(seconds).ok())
             .and_then(|seconds| now.checked_add(Duration::from_secs(seconds)));

@@ -281,7 +281,11 @@ fn refusing_runtime_function(
 }
 
 /// The size of a page of this process's memory, which a faulted-page count is scaled by.
+#[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
 const PAGE_BYTES: u64 = 4_096;
+/// Native arm64 macOS uses 16 KiB pages.
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+const PAGE_BYTES: u64 = 16_384;
 
 /// The allocator every allocation of this process goes through, which is what makes the reading
 /// below possible: it counts the bytes the system allocator hands out and takes back, so memory a
@@ -324,14 +328,22 @@ pub fn process_held_bytes() -> u64 {
     }
 }
 
-/// How many bytes of memory THIS THREAD has faulted in, as the host reports it.
+/// Faulted bytes for the current thread. macOS only exposes process-wide
+/// usage, so concurrent threads may contribute to this upper bound.
 ///
 /// The interpreter exposes no allocation seam, so the memory a run holds is sampled from
 /// outside it, on the thread the run happens on. The count never falls, so the reading is an
 /// UPPER bound on what the run holds — the side to err on for a figure a bound is judged on.
 #[must_use]
 pub fn faulted_bytes() -> u64 {
-    page_bytes(::nix::sys::resource::UsageWho::RUSAGE_THREAD)
+    #[cfg(target_os = "macos")]
+    {
+        process_faulted_bytes()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        page_bytes(::nix::sys::resource::UsageWho::RUSAGE_THREAD)
+    }
 }
 
 /// How many bytes of memory THIS PROCESS has faulted in, as the host reports it.

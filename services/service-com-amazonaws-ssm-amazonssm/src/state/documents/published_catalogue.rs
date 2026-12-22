@@ -810,7 +810,15 @@ pub const PUBLISHED_DOCUMENTS: &[PublishedDocument] = &[
     runbook!("AWSConfigRemediation-EnableWAFV2Logging"),
     runbook!("AWSConfigRemediation-EncryptLambdaEnvironmentVariablesWithCMK"),
     runbook!("AWSConfigRemediation-EncryptSNSTopic"),
-    runbook!("AWSConfigRemediation-EnforceEC2InstanceIMDSv2", EC2_INSTANCE),
+    // The documented default of zero leaves the current hop limit alone.
+    // https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/automation-aws-enforce-ec2-imdsv2.html
+    authored!(
+        "AWSConfigRemediation-EnforceEC2InstanceIMDSv2",
+        AUTOMATION,
+        include_str!("enforce_imdsv2.json"),
+        CATALOGUE_PUBLISHED_MILLIS,
+        EC2_INSTANCE
+    ),
     runbook!("AWSConfigRemediation-EnforceHTTPSOnOpenSearchDomain"),
     runbook!("AWSConfigRemediation-EnforceHttpsOnEsDomain"),
     runbook!("AWSConfigRemediation-EnforceSSLOnlyConnectionsToRedshiftCluster"),
@@ -1940,6 +1948,27 @@ pub fn published_document_platform_types(name: &str) -> &'static [&'static str] 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn enforcing_imdsv2_declares_the_target_and_checks_that_same_instance() {
+        let doc = published_document("AWSConfigRemediation-EnforceEC2InstanceIMDSv2").unwrap();
+        assert_eq!(doc.target_type, EC2_INSTANCE);
+        assert!(matches!(doc.body, PublishedBody::Authored));
+        let body: ::serde_json::Value = ::serde_json::from_str(doc.content).unwrap();
+        let params = &body["parameters"];
+        assert_eq!(params.as_object().unwrap().len(), 3);
+        assert!(params["InstanceId"].get("default").is_none());
+        assert!(params["AutomationAssumeRole"].get("default").is_none());
+        assert_eq!(params["HttpPutResponseHopLimit"]["default"], 0);
+        let steps = body["mainSteps"].as_array().unwrap();
+        assert_eq!(steps.len(), 2);
+        assert_eq!(steps[0]["action"], "aws:executeScript");
+        assert_eq!(steps[1]["action"], "aws:assertAwsResourceProperty");
+        let target = &steps[0]["inputs"]["InputPayload"]["InstanceId"];
+        assert_eq!(target, "{{ InstanceId }}");
+        assert_eq!(&steps[1]["inputs"]["InstanceIds"][0], target);
+        assert_eq!(steps[1]["inputs"]["DesiredValues"][0], "required");
+    }
 
     /// RULE: the catalogue's per-document metadata tables name documents the catalogue
     /// holds, so an entry renamed or dropped cannot leave a dangling row behind, and every

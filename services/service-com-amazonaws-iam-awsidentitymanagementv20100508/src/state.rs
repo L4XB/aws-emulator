@@ -1931,6 +1931,10 @@ pub const SERVICE_LINKED_ROLE_POLICIES: &[(&str, &str)] = &[
     ("macie.amazonaws.com", "AmazonMacieServiceRolePolicy"),
     ("organizations.amazonaws.com", "AWSOrganizationsServiceTrustPolicy"),
     ("rds.amazonaws.com", "AmazonRDSServiceRolePolicy"),
+    (
+        "remediation.config.amazonaws.com",
+        "AWSConfigRemediationServiceRolePolicy",
+    ),
     ("spot.amazonaws.com", "AWSEC2SpotServiceRolePolicy"),
     ("ssm.amazonaws.com", "AmazonSSMServiceRolePolicy"),
     ("sso.amazonaws.com", "AWSSSOServiceRolePolicy"),

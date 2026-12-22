@@ -364,6 +364,12 @@ pub const PUBLISHED_SERVICE_LINKED_ROLE_NAMES: &[(&str, &str)] = &[
     // AWSServiceRoleForRedshift, the role the service creates to reach the VPC resources a
     // cluster needs.
     ("redshift.amazonaws.com", "AWSServiceRoleForRedshift"),
+    // The target role in the AWS-managed ConfigConformsServiceRolePolicy.
+    // https://docs.aws.amazon.com/aws-managed-policy/latest/reference/ConfigConformsServiceRolePolicy.html
+    (
+        "remediation.config.amazonaws.com",
+        "AWSServiceRoleForConfigRemediation",
+    ),
     // [model] service-com-amazonaws-keyspaces-keyspacesservice
     // `src/ops/update_keyspace.rs`:
     // `role/aws-service-role/replication.cassandra.amazonaws.com/AWSServiceRoleForKeyspacesReplication`.
@@ -549,4 +555,19 @@ pub fn published_service_linked_role(
         .enumerate()
         .find(|(_, (_, published))| published.eq_ignore_ascii_case(role_name))
         .map(|(row, (principal, published))| (row, *principal, *published))
+}
+
+#[cfg(test)]
+mod remediation_tests {
+    #[test]
+    fn config_remediation_uses_its_own_role_and_published_policy() {
+        let principal = "remediation.config.amazonaws.com";
+        assert_eq!(
+            super::published_service_linked_role_name(principal),
+            Some("AWSServiceRoleForConfigRemediation")
+        );
+        let policy = crate::state::service_linked_role_policy(principal).unwrap();
+        assert_eq!(policy.policy_name, "AWSConfigRemediationServiceRolePolicy");
+        assert_eq!(policy.path, "/aws-service-role/");
+    }
 }

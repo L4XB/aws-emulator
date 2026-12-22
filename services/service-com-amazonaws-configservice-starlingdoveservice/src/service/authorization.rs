@@ -215,12 +215,20 @@ pub fn authorize<Eng: Send + Sync + 'static>(
     let document = ::serde_json::from_slice::<Value>(body).unwrap_or(Value::Null);
     let addressed = addressed_resource(engine, ctx, input, &document);
     let caller = caller(engine, ctx);
+    // These two operations have no resource-level ARN in the Config service
+    // authorization reference. Their wildcard resource is the actual target.
+    let evaluation_region = matches!(
+        operation,
+        "StartResourceEvaluation" | "GetResourceEvaluationSummary"
+    )
+    .then(|| crate::state::request_region(ctx));
     let documents = iam::prepare_documents(&caller.documents);
     decide(
         &caller,
         &documents,
         &iam::iam_action(ACTION_PREFIX, operation),
         &addressed,
+        evaluation_region.as_deref(),
     )?;
     // "To use tags, you must also have permission to use the tagging action": a write that
     // carries tags needs the tagging permission as well, so either one withheld refuses the
@@ -232,6 +240,7 @@ pub fn authorize<Eng: Send + Sync + 'static>(
             &documents,
             &iam::iam_action(ACTION_PREFIX, TAG_RESOURCE_ACTION),
             &addressed,
+            None,
         )?;
     }
     Ok(())
@@ -243,11 +252,26 @@ fn decide(
     documents: &[iam::PreparedDocument],
     action: &str,
     addressed: &Addressed,
+    evaluation_region: Option<&str>,
 ) -> Result<(), Denied> {
     // The principal spellings travel with the request because that is what a statement's
     // `Principal` element would be matched against; an identity-based document states no
     // such element, so the decision below rests on the action and the resource.
     let request = iam::Request::new(action, &addressed.judged, &caller.principals);
+    let context;
+    let request = if let Some(region) = evaluation_region {
+        context = [("aws:RequestedRegion".to_string(), region.to_string())];
+        request
+            .with_context(&context)
+            .with_published_keys(&["aws:RequestedRegion"])
+    } else {
+        request
+    };
+    // Only allow the unknown-resource fallback when an ARN could be
+    // missing. It cannot evaluate conditions, including RequestedRegion.
+    let unresolved = |policies: &[iam::PreparedDocument]| {
+        evaluation_region.is_none() && may_allow(policies, action, &addressed.judged)
+    };
     let identity_said = iam::identity_decision_prepared(documents, &request);
     // The decision is taken FIRST, so an explicit `Deny` in a document that CAN be read
     // refuses the request whatever else the principal carries — including a grant this
@@ -261,7 +285,7 @@ fn decide(
         ));
     }
     let granted = iam::is_allowed(identity_said, Decision::NotStated)
-        || may_allow(documents, action, &addressed.judged)
+        || unresolved(documents)
         || caller.identity_is_unbounded();
     if !granted {
         return Err(caller.refused(action, addressed, iam::no_identity_policy_allows(action)));
@@ -278,7 +302,7 @@ fn decide(
             // identity-based policies gave.
             Decision::Denied => iam::PERMISSIONS_BOUNDARY_EXPLICIT_DENY.to_string(),
             Decision::NotStated => {
-                if may_allow(&boundary, action, &addressed.judged) {
+                if unresolved(&boundary) {
                     return Ok(());
                 }
                 iam::no_permissions_boundary_allows(action)
@@ -614,6 +638,43 @@ fn caller<Eng: Send + Sync + 'static>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn evaluation_endpoints_honor_region_on_both_policy_layers() {
+        let regional = r#"{"Statement":[{"Effect":"Allow","Action":"config:*","Resource":"*","Condition":{"StringEquals":{"aws:RequestedRegion":"eu-west-1"}}}]}"#;
+        let global = r#"{"Statement":[{"Effect":"Allow","Action":"config:*","Resource":"*"}]}"#;
+        let restricted = r#"{"Statement":[{"Effect":"Allow","Action":"config:*","Resource":"arn:aws:config:us-west-2:000000000000:config-rule/example"}]}"#;
+        for (policy, boundary, eu, us) in [
+            (regional, None, true, false),
+            (global, Some(regional), true, false),
+            (restricted, None, false, false),
+            (global, None, true, true),
+        ] {
+            let caller = Caller {
+                arn: "arn:aws:iam::000000000000:role/regional".to_string(),
+                principals: Vec::new(),
+                documents: vec![policy.to_string()],
+                boundary: boundary.map(str::to_string),
+                account_credential: false,
+                unreadable_attachment: false,
+            };
+            let documents = iam::prepare_documents(&caller.documents);
+            for action in [
+                "config:StartResourceEvaluation",
+                "config:GetResourceEvaluationSummary",
+            ] {
+                for (region, allowed) in [("eu-west-1", eu), ("us-west-2", us)] {
+                    let result =
+                        decide(&caller, &documents, action, &Addressed::any(), Some(region));
+                    assert_eq!(
+                        result.is_ok(),
+                        allowed,
+                        "{action} at {region} with {policy}"
+                    );
+                }
+            }
+        }
+    }
 
     /// The Region a row's request is signed for; its value is never asserted on, only
     /// carried into the ARN a stored-query row is judged against.

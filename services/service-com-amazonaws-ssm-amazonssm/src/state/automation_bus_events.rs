@@ -95,6 +95,61 @@ pub fn automation_definition_arn(region: &str, document_name: &str, document_ver
     )
 }
 
+
+/// The optional SNS side effect belongs only to a step entering Waiting. Keep
+/// resolved inputs separate from the public EventBridge detail.
+#[derive(Clone, Debug)]
+struct ApprovalNotice {
+    topic: String,
+    message: String,
+}
+
+impl ApprovalNotice {
+    /// Build an emulator-specific envelope for the documented topic and optional message.
+    /// <https://docs.aws.amazon.com/systems-manager/latest/userguide/automation-action-approve.html>
+    fn for_step(record: &AutomationExecutionRecord, step: &StepExecutionRecord) -> Option<Self> {
+        if step.definition.action != super::automation::ACTION_APPROVE
+            || step.status != super::automation::STATUS_WAITING
+        {
+            return None;
+        }
+        let text = |name: &str| ::serde_json::from_str::<String>(step.inputs.get(name)?).ok();
+        let topic = text("NotificationArn")?;
+        let arn = ::service_common::arn::parse_of(&topic, super::SNS_TOPIC.vendor)?;
+        if !super::SNS_TOPIC.admits(&topic) || !arn.resource.starts_with("Automation") {
+            return None;
+        }
+        let message = ::serde_json::json!({
+            "AutomationExecutionId": record.execution_id,
+            "StepExecutionId": step.step_execution_id,
+            "StepName": step.definition.name,
+            "Message": text("Message").unwrap_or_default(),
+        });
+        Some(Self {
+            topic,
+            message: message.to_string(),
+        })
+    }
+
+    /// Use the mounted SNS service after releasing the Systems Manager state lock.
+    async fn publish(&self, callback: &::smithy_server_runtime::EmbeddedEmulator, region: &str) {
+        let topic_region = ::service_common::arn::region_of(&self.topic, super::SNS_TOPIC.vendor)
+            .unwrap_or(region);
+        let sent = ::service_common::sns_client::sns_client(callback, topic_region)
+            .publish()
+            .topic_arn(&self.topic)
+            .message(&self.message)
+            .send()
+            .await;
+        if let Err(error) = sent {
+            ::tracing::warn!(
+                error = %::aws_smithy_types::error::display::DisplayErrorContext(&error),
+                "an approval notification could not be published to Amazon SNS"
+            );
+        }
+    }
+}
+
 /// ONE status an automation execution, or one step of it, really reached, waiting to be
 /// published.
 ///
@@ -117,6 +172,7 @@ pub struct AutomationEvent {
     /// WHEN the record reached it — the instant the change was made, not the instant the
     /// event happened to be published.
     pub at: SystemTime,
+    approval: Option<ApprovalNotice>,
 }
 
 impl AutomationEvent {
@@ -148,6 +204,7 @@ impl AutomationEvent {
             ),
             detail: ::serde_json::Value::Object(detail),
             at,
+            approval: None,
         }
     }
 
@@ -194,6 +251,7 @@ impl AutomationEvent {
             ),
             detail: ::serde_json::Value::Object(detail),
             at,
+            approval: ApprovalNotice::for_step(record, step),
         }
     }
 }
@@ -285,6 +343,9 @@ pub async fn publish(
     for window in events.chunks(MAX_PUT_EVENTS_ENTRIES) {
         let mut request = client.put_events();
         for event in window {
+            if let Some(notice) = &event.approval {
+                notice.publish(callback, region).await;
+            }
             let entry = ::aws_sdk_eventbridge::types::PutEventsRequestEntry::builder()
                 .event_bus_name(DEFAULT_EVENT_BUS)
                 .source(EVENT_SOURCE)

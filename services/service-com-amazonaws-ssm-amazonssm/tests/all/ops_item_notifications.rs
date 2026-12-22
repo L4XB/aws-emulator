@@ -95,7 +95,7 @@ const FORM: &AsciiSet = &NON_ALPHANUMERIC
 /// This service, Amazon SNS and Amazon SQS over ONE shared engine, as `core/router/src/lib.rs`
 /// mounts them: a notification this service publishes reaches SNS's own handler, which fans it
 /// out to the queue subscribed to the topic.
-fn router_with_sns_and_sqs() -> MultiServiceRouter {
+pub(crate) fn router_with_sns_and_sqs() -> MultiServiceRouter {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
     router.set_request_authentication(false);
@@ -197,7 +197,7 @@ async fn sqs(router: &MultiServiceRouter, case: &str, operation: &str, body: &Va
 /// The queue carries the policy AWS documents for an SQS subscriber — the queue's own policy is
 /// what admits the delivery from the topic — and the topic keeps the access policy Amazon SNS
 /// gives a new one, under which the account that owns it may publish.
-async fn given_topic_with_a_queue(
+pub(crate) async fn given_topic_with_a_queue(
     router: &MultiServiceRouter,
     case: &str,
     name: &str,
@@ -260,7 +260,7 @@ async fn given_topic_with_a_queue(
 /// received message is invisible afterwards, so the loop sees each message once. What is
 /// answered is the DOCUMENT each notification carried, parsed out of the Amazon SNS envelope
 /// the queue holds (`Message`).
-async fn drain(router: &MultiServiceRouter, case: &str, url: &str) -> Vec<Value> {
+pub(crate) async fn drain(router: &MultiServiceRouter, case: &str, url: &str) -> Vec<Value> {
     /// How many `ReceiveMessage` calls one drain makes at most.
     const MAX_RECEIVES: usize = 4;
     let mut notifications = Vec::new();
@@ -293,7 +293,7 @@ async fn drain(router: &MultiServiceRouter, case: &str, url: &str) -> Vec<Value>
 /// The case waits for the NOTIFICATIONS rather than for a span: one not delivered yet is looked
 /// for again, and one that is never delivered fails the case at the deadline rather than
 /// hanging it.
-async fn notified_at_least(
+pub(crate) async fn notified_at_least(
     router: &MultiServiceRouter,
     case: &str,
     url: &str,

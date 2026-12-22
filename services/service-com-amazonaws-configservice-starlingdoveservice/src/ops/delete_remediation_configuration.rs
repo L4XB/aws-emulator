@@ -201,6 +201,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         store.remediation_configurations.remove(name);
+        store.remediation_schedules.remove(name);
         // The executions of a remediation configuration that no longer exists have
         // nothing left to report: `DescribeRemediationExecutionStatus` answers for the
         // configuration, so they go with it rather than outliving it unreadably.

@@ -31,6 +31,9 @@ use std::time::SystemTime;
 
 use ::aws_sdk_ssm::error::ProvideErrorMetadata as _;
 
+mod governor;
+pub(crate) use governor::Schedule;
+
 use super::remediation_target::ssm_client;
 use super::{
     service_state, ComAmazonawsConfigserviceStarlingdoveserviceState, ComplianceChange,
@@ -242,8 +245,8 @@ impl ComAmazonawsConfigserviceStarlingdoveserviceState {
     /// rule finds, so what it acts on is a FINDING — a verdict that has just placed the
     /// resource at non-compliant, or one no execution of that rule has acted on for the
     /// resource yet, which is what makes a configuration attached after the rule already
-    /// found the resource act on it. A finding already acted on is not acted on again, so
-    /// a resource is remediated once per finding rather than once per pass, and a rule
+    /// found the resource act on it. Failed automatic runs are retried in subsequent
+    /// batches within the configured failure budget. A rule
     /// whose configuration remediates only on request
     /// (`RemediationConfiguration$Automatic`) is left to `StartRemediationExecution`.
     ///
@@ -272,6 +275,12 @@ impl ComAmazonawsConfigserviceStarlingdoveserviceState {
 
         // What is owed is decided from the state this pass arrived at, before any
         // execution is recorded, so a resource cannot be chosen twice.
+        self.remediation_schedules.retain(|name, _| {
+            self.remediation_configurations
+                .get(name)
+                .is_some_and(|cfg| cfg.automatic)
+        });
+        let mut exhausted = Vec::new();
         let mut owed: Vec<RemediationExecutionKey> = Vec::new();
         for (rule_name, remediation) in &self.remediation_configurations {
             if !remediation.automatic {
@@ -280,6 +289,7 @@ impl ComAmazonawsConfigserviceStarlingdoveserviceState {
             let Some(rule) = self.config_rules.get(rule_name) else {
                 continue;
             };
+            let mut eligible = BTreeSet::new();
             for result in rule.evaluation_results.values() {
                 if result.compliance_type != COMPLIANCE_TYPE_NON_COMPLIANT {
                     continue;
@@ -298,11 +308,6 @@ impl ComAmazonawsConfigserviceStarlingdoveserviceState {
                     result.resource_type.clone(),
                     result.resource_id.clone(),
                 );
-                if !moved_to_non_compliant.contains(&key)
-                    && self.remediation_executions.contains_key(&key)
-                {
-                    continue;
-                }
                 if self
                     .remediation_exceptions
                     .get(&key)
@@ -310,8 +315,48 @@ impl ComAmazonawsConfigserviceStarlingdoveserviceState {
                 {
                     continue;
                 }
-                owed.push(key);
+                eligible.insert(key);
             }
+            let fresh = eligible
+                .iter()
+                .filter(|key| {
+                    moved_to_non_compliant.contains(*key)
+                        || !self.remediation_executions.contains_key(*key)
+                })
+                .cloned()
+                .collect();
+            let history = &self.remediation_executions;
+            let batch = self
+                .remediation_schedules
+                .entry(rule_name.clone())
+                .or_default();
+            let result = batch.poll(remediation.into(), &eligible, &fresh, now, |key, at| {
+                let Some(entry) = history.get(key).filter(|entry| entry.invoked_at == at) else {
+                    // A manual replacement or eviction must not manufacture a failed run.
+                    return Some((false, now));
+                };
+                let run = entry.automation.as_ref()?;
+                if !run.is_settled() {
+                    return None;
+                }
+                Some((
+                    run.state == REMEDIATION_EXECUTION_STATE_FAILED,
+                    run.ended_at.unwrap_or(now),
+                ))
+            });
+            owed.extend(result.starts);
+            exhausted.extend(result.exceptions);
+        }
+        for (config_rule_name, resource_type, resource_id) in exhausted {
+            self.put_remediation_exception(super::RemediationExceptionEntry {
+                config_rule_name,
+                resource_type,
+                resource_id,
+                message: Some(
+                    "Maximum automatic remediation attempts reached within retry window".into(),
+                ),
+                expires_at: None,
+            });
         }
 
         let mut actions = Vec::new();

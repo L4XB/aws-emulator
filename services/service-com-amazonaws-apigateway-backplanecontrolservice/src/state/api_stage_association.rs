@@ -215,7 +215,7 @@ async fn answered(
 /// instead of being interpolated as given: `None` for a value that would name an authority
 /// the caller chose rather than the peer service this emulator asks. The client is configured
 /// exactly as this crate's other in-process clients are (see [`super::vpc_endpoints`]).
-fn apigatewayv2(
+pub(crate) fn apigatewayv2(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
 ) -> Option<::aws_sdk_apigatewayv2::Client> {

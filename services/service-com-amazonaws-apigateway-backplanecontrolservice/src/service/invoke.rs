@@ -303,6 +303,7 @@ mod onward_endpoint;
 /// Which interface VPC endpoint a request carried over a VPC link arrives at this plane
 /// through, which is what a private api's resource policy is conditioned on.
 mod private_delivery;
+mod private_link_v2;
 pub mod sigv4_authentication;
 /// Whether a request MEETS the conditions of a custom domain name's routing rule — the one
 /// matching both of the account's custom domain name front doors share, this plane's and the
@@ -2504,7 +2505,18 @@ async fn serving<Eng: Send + Sync + 'static>(
     // integration's own latency is measured around the one place this call is performed.
     let relayed = ::std::time::Instant::now();
     let served = if let Some(passed_on) = passed_on {
-        if let Some(reason) = integration.unusable_connection.clone() {
+        // V2 links live in the separate API Gateway V2 service. Resolve them
+        // after dropping the REST store lock, just before forwarding the call.
+        let unavailable = match (record, &passed_on) {
+            (Some(link), PassedThrough::Onward(request)) if private_link_v2::uses_v2(link) => {
+                private_link_v2::failure(ctx, &integration.region, link, request).await
+            }
+            (Some(link), _) if private_link_v2::uses_v2(link) => {
+                Some("A V2 link requires a load balancer endpoint".to_owned())
+            }
+            _ => integration.unusable_connection.clone(),
+        };
+        if let Some(reason) = unavailable {
             return refuse(
                 UnservedIntegration {
                     refusal: API_CONFIGURATION_ERROR,

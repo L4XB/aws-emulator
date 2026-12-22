@@ -208,7 +208,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             input
                 .jobs
                 .iter()
-                .filter_map(|id| state.jobs.get(id))
+                .filter_map(|id| state.jobs.get(id).or_else(|| state.multinode.lookup(id)))
                 .filter(|job| seen.insert(job.job_id.clone()))
                 .map(|job| JobDetail {
                     job_arn: Some(job.job_arn.clone()),
@@ -250,7 +250,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     // change event renders from that record, so the two projections of one
                     // container cannot disagree.
                     container: job.container.as_ref().map(batch::described_container),
-                    node_details: None,
+                    node_details: batch::multinode::details(job),
                     node_properties: job.node_properties.clone(),
                     // "The array properties of the job, if it's an array job"
                     // (`JobDetail$arrayProperties`): the `size` and the summary its

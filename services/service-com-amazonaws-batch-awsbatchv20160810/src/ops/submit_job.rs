@@ -633,7 +633,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     // held from that instant, not a span of work later
                     // (`state::hold_submitted_job_on_its_dependencies`).
                     state.hold_submitted_job_on_its_dependencies(&mut job);
-                    state.insert_job(job).map_err(|message| {
+                    state.submit_embedded(job).map_err(|message| {
                         SubmitJobError::from(SubmitJobErrorModeled::ClientException(
                             batch::client_exception(message),
                         ))

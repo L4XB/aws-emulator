@@ -281,11 +281,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 (None, Some(parent_id)) => {
                     state.array_children(parent_id).into_iter().cloned().collect()
                 }
-                // A multi-node parent's children, which `SubmitJob` creates none of (it
-                // answers 501 for `nodeOverrides`), so a parent that exists has no
-                // children to list and one that does not exist selects nothing: both are
-                // the same empty page.
-                (None, None) => Vec::new(),
+                (None, None) => input.multi_node_job_id.as_deref()
+                    .map(|id| state.multinode.children(id)).unwrap_or_default(),
             };
             // The summary of each selected ARRAY PARENT, counted from its children's own
             // records while the store is still held, so a parent's page entry reports the
@@ -401,6 +398,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into_iter()
             .map(|job| {
                 let array_properties = array_properties(&job, &array_summaries);
+                let node_properties = batch::multinode::summary(&job);
                 JobSummary {
                     job_arn: Some(job.job_arn),
                     job_id: job.job_id,
@@ -418,7 +416,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         reason: container.reason,
                     }),
                     array_properties,
-                    node_properties: None,
+                    node_properties,
                     job_definition: Some(job.job_definition_arn),
                     is_cancelled: Some(job.is_cancelled),
                     is_terminated: Some(job.is_terminated),

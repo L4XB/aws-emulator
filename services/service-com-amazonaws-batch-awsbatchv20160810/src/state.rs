@@ -123,6 +123,7 @@ mod job_queue_status;
 mod job_queue_type;
 mod job_retries;
 mod job_variables;
+pub mod multinode;
 mod placement;
 mod platform_capability;
 mod queue_snapshot;
@@ -2527,6 +2528,8 @@ pub struct ComAmazonawsBatchAwsbatchv20160810State {
     pub job_definitions: BTreeMap<(String, i32), JobDefinition>,
     /// Jobs by job id.
     pub jobs: HashMap<String, Job>,
+    /// Isolated multi-node runtime, disabled unless explicitly enabled by an embedder.
+    pub multinode: multinode::Groups,
     /// Consumable resources by name — the name `CreateConsumableResource` must keep
     /// unique ("The name of the consumable resource. Must be unique."). Bounded by
     /// [`limits::MAX_CONSUMABLE_RESOURCES`].
@@ -4099,6 +4102,8 @@ impl ComAmazonawsBatchAwsbatchv20160810State {
     /// Point `id`'s clock-owed transition at `due`, or clear it, keeping the due index in
     /// step so [`Self::advance_jobs`] stays proportional to what is due.
     fn set_job_due(&mut self, id: &str, due: Option<i64>) {
+        // An embedded group advances only through its isolated execution driver.
+        let due = due.filter(|_| !self.multinode.owns(id));
         let Some(job) = self.jobs.get_mut(id) else {
             return;
         };
@@ -4256,6 +4261,7 @@ impl ComAmazonawsBatchAwsbatchv20160810State {
 
     /// Forget `id` and every index entry that named it.
     fn remove_job(&mut self, id: &str) {
+        self.multinode.remove(id);
         let Some(job) = self.jobs.remove(id) else {
             return;
         };

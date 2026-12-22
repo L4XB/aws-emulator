@@ -117,7 +117,10 @@ struct Emulator {
 
 impl Emulator {
     fn new() -> Self {
-        let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
+        Self::from_engine(Arc::new(engine::InMemoryEngine::new()))
+    }
+
+    fn from_engine(engine: Arc<engine::InMemoryEngine>) -> Self {
         let mut router = MultiServiceRouter::new();
         router.set_request_authentication(false);
         router.register_service(

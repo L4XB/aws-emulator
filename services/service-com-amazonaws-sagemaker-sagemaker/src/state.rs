@@ -3132,6 +3132,8 @@ pub struct ComAmazonawsSagemakerSagemakerState {
     pub models: BTreeMap<String, Model>,
     /// Keyed by `TrainingJobName`.
     pub training_jobs: BTreeMap<String, TrainingJob>,
+    /// Optional one-shot test barrier, never set by a wire request.
+    pub spot_interruption: Option<training_run::spot::SpotInterruption>,
     /// Serialises the PUBLICATION of what this store's training runs produced
     /// ([`publish_due_artifact`]): the object a run built is CLAIMED off the job record and
     /// then written to Amazon S3, and the two together are what the stage that uploads it

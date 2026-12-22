@@ -137,3 +137,104 @@ async fn wait_can_equal_the_runtime() {
 async fn failed_publication_fails_an_admitted_job() {
     observe(true, 2400, true).await;
 }
+
+// The normal trainer reaches a different result after a change to the saved
+// weights, even though its training data did not change. With identical
+// feature columns the gradient cannot change their weight difference.
+async fn interrupted(action: &str) {
+    use service_com_amazonaws_sagemaker_sagemaker::state::{service_state, spot::SpotInterruption};
+    let engine = Arc::new(engine::InMemoryEngine::new());
+    let (hook, paused) = SpotInterruption::arm();
+    service_state(&*engine).unwrap().lock().spot_interruption = Some(hook);
+    let emulator = Emulator::from_engine(engine);
+    let bucket = "interrupted-fit";
+    let name = "interrupted";
+    emulator.given_bucket(bucket).await;
+    let role = emulator.given_job_role("training-resume", bucket).await;
+    emulator
+        .given_object(bucket, "train/data.csv", "1,2,2\n3,4,4\n5,6,6\n7,8,8\n")
+        .await;
+    let request = json!({
+        "TrainingJobName":name,
+        "RoleArn":role,
+        "AlgorithmSpecification":{"TrainingImage":own_image("linear"),"TrainingInputMode":"File"},
+        "InputDataConfig":[{"ChannelName":"train","ContentType":"text/csv","DataSource":{
+            "S3DataSource":{"S3DataType":"S3Prefix","S3Uri":format!("s3://{bucket}/train/")}
+        }}],
+        "ResourceConfig":{"InstanceType":"ml.m5.large","InstanceCount":1,"VolumeSizeInGB":20},
+        "OutputDataConfig":{"S3OutputPath":format!("s3://{bucket}/models/")},
+        "CheckpointConfig":{"S3Uri":format!("s3://{bucket}/checkpoint/")},
+        "EnableManagedSpotTraining":true,
+        "StoppingCondition":{"MaxRuntimeInSeconds":1200,"MaxWaitTimeInSeconds":2400}
+    });
+    let watch = async {
+        let (uri, resume) = tokio::time::timeout(Duration::from_secs(10), paused)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(uri.starts_with(&format!("s3://{bucket}/checkpoint/")));
+        let path = uri.strip_prefix("s3:/").unwrap();
+        let (status, _, data) = emulator.s3("GET", path, &[]).await;
+        assert_eq!(status, 200);
+        let mut state: Value = serde_json::from_slice(&data).unwrap();
+        assert_eq!(state["trainingJobName"], name);
+        assert_eq!(state["model"]["epochs"], 100);
+        if action == "shift" {
+            state["model"]["weights"] = json!([3.5, -2.5]);
+            assert_eq!(
+                emulator
+                    .s3("PUT", path, state.to_string().as_bytes())
+                    .await
+                    .0,
+                200
+            );
+        } else if action == "erase" {
+            assert_eq!(emulator.s3("DELETE", path, &[]).await.0, 204);
+        }
+        resume.send(()).unwrap();
+        path.to_owned()
+    };
+    let (_, path) = tokio::join!(
+        emulator.sagemaker_ok(name, "CreateTrainingJob", &request),
+        watch
+    );
+    let finished = emulator
+        .ended(
+            name,
+            "DescribeTrainingJob",
+            &json!({"TrainingJobName":name}),
+            "TrainingJobStatus",
+        )
+        .await;
+    if action == "erase" {
+        assert_eq!(finished["TrainingJobStatus"], "Failed", "{finished}");
+        assert!(finished["FailureReason"]
+            .as_str()
+            .unwrap()
+            .contains("checkpoint"));
+        assert!(emulator.listed_keys(bucket, "models/").await.is_empty());
+        return;
+    }
+    assert_eq!(finished["TrainingJobStatus"], "Completed", "{finished}");
+    let (status, _, data) = emulator.s3("GET", &path, &[]).await;
+    assert_eq!(status, 200);
+    let final_state: Value = serde_json::from_slice(&data).unwrap();
+    let model = &final_state["model"];
+    assert_eq!(model["epochs"], 200);
+    let w = &model["weights"];
+    let difference = w[0].as_f64().unwrap() - w[1].as_f64().unwrap();
+    let expected = if action == "shift" { 6.0 } else { 0.0 };
+    assert!((difference - expected).abs() < 1e-8, "{model}");
+}
+#[tokio::test]
+async fn restores_the_saved_state() {
+    interrupted("resume").await;
+}
+#[tokio::test]
+async fn restored_weights_influence_the_final_fit() {
+    interrupted("shift").await;
+}
+#[tokio::test]
+async fn lost_checkpoint_fails_without_a_model() {
+    interrupted("erase").await;
+}

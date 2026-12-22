@@ -126,3 +126,9 @@ mod tests {
         );
     }
 }
+
+/// The original project creator on an internal SageMaker to Service Catalog request.
+/// This extension exists only in the SDK transport and has no HTTP representation.
+/// It carries no credentials. The receiving service still resolves the portfolio paths.
+#[derive(Clone, Debug)]
+pub struct ProjectProductCaller(pub String);

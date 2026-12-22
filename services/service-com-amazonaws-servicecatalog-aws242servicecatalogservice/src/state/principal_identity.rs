@@ -252,7 +252,17 @@ pub fn request_caller_principal<Eng: Send + Sync + 'static>(
         };
     };
     let held = iam.lock();
-    let reported = iam_state::authorization::caller_principal_arn(&held, ctx);
+    // Only the in-process SageMaker project client can supply the typed extension.
+    // The usual role membership and portfolio tests apply to the original caller.
+    let extensions = &ctx.parts().extensions;
+    let project_caller = extensions
+        .get::<::smithy_server_runtime::CallbackRecursionDepth>()
+        .filter(|depth| depth.0 > 0)
+        .and_then(|_| extensions.get::<::service_common::caller_principal::ProjectProductCaller>());
+    let reported = project_caller.map_or_else(
+        || iam_state::authorization::caller_principal_arn(&held, ctx),
+        |caller| caller.0.clone(),
+    );
     let behind = identities_behind(&held, &reported);
     let mut arns = vec![reported];
     arns.extend(behind);
@@ -272,7 +282,8 @@ pub fn request_caller_principal<Eng: Send + Sync + 'static>(
 /// Nothing is invented: a principal the records hold nothing for puts no further ARN
 /// behind it.
 fn identities_behind(iam: &IamState, principal_arn: &str) -> Vec<String> {
-    if let Some(role_name) = ::service_common::iam_role::assumed_role_session_role_name(principal_arn)
+    if let Some(role_name) =
+        ::service_common::iam_role::assumed_role_session_role_name(principal_arn)
     {
         return iam
             .roles
@@ -517,7 +528,12 @@ mod tests {
         // credential, another session of the same role, another principal, and nobody the
         // store recorded.
         let rows: &[(&str, Option<&str>, Option<&ProvisioningUser>, bool)] = &[
-            ("the default level, no filter at all", None, Some(&own), true),
+            (
+                "the default level, no filter at all",
+                None,
+                Some(&own),
+                true,
+            ),
             (
                 "the account level over another principal's product",
                 Some(crate::state::ACCESS_LEVEL_KEY_ACCOUNT),

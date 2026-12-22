@@ -149,8 +149,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     type Error = CreateProjectError;
 
     const NAME: &'static str = "CreateProject";
-    const INPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::CREATE_PROJECT_INPUT_SCHEMA;
-    const OUTPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::CREATE_PROJECT_OUTPUT_SCHEMA;
+    const INPUT_SCHEMA: &'static ::aws_smithy_schema::Schema =
+        super::types::CREATE_PROJECT_INPUT_SCHEMA;
+    const OUTPUT_SCHEMA: &'static ::aws_smithy_schema::Schema =
+        super::types::CREATE_PROJECT_OUTPUT_SCHEMA;
     const SUCCESS_STATUS: u16 = 200u16;
 
     async fn handle(
@@ -196,6 +198,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Read from STS's and IAM's own records — other services' stores on the same engine
         // — BEFORE this service's store is reached.
         let created_by = crate::state::caller_user_context(&*self.engine, ctx);
+        let product_caller = created_by
+            .iam_identity
+            .as_ref()
+            .and_then(|identity| identity.arn.clone())
+            .map(::service_common::caller_principal::ProjectProductCaller);
 
         // The template providers the request names, as this service records one. An entry
         // carrying no `CfnTemplateProvider` names no provider at all: the structure holds
@@ -227,7 +234,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // and every reader reports it.
         let mut provisioning_details = input.service_catalog_provisioning_details;
         if let Some(details) = provisioning_details.as_mut() {
-            match crate::state::resolve_project_product(ctx, &region, &details.product_id).await {
+            match crate::state::resolve_project_product(
+                ctx,
+                &region,
+                &details.product_id,
+                product_caller.clone(),
+            )
+            .await
+            {
                 crate::state::ProductResolution::Launchable(versions) => {
                     if details.provisioning_artifact_id.is_none() {
                         details.provisioning_artifact_id =
@@ -254,10 +268,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 ),
             }
         }
-        let project_type = crate::state::Project::requested_type(
-            provisioning_details.as_ref(),
-            &providers,
-        );
+        let project_type =
+            crate::state::Project::requested_type(provisioning_details.as_ref(), &providers);
         {
             let mut store = state.lock();
             // The race guard for the name this create takes: the check above refused a name
@@ -363,6 +375,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 &id,
                 details,
                 details.provisioning_artifact_id.as_deref(),
+                product_caller,
             )
             .await
             {

@@ -140,11 +140,22 @@ pub async fn resolve_project_product(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
     product_id: &str,
+    caller: Option<::service_common::caller_principal::ProjectProductCaller>,
 ) -> ProductResolution {
+    let Some(caller) = caller else {
+        return ProductResolution::Unresolved;
+    };
     let Some(client) = servicecatalog(ctx, region) else {
         return ProductResolution::Unanswered(NO_SERVICE_CATALOG.to_string());
     };
-    let described = match client.describe_product().id(product_id).send().await {
+    let described = match client
+        .describe_product()
+        .id(product_id)
+        .customize()
+        .mutate_request(move |request| request.add_extension(caller.clone()))
+        .send()
+        .await
+    {
         Ok(described) => described,
         Err(error) => {
             let answered_not_reachable = matches!(
@@ -190,7 +201,9 @@ pub async fn provision_project_product(
     project_id: &str,
     details: &crate::ops::types::ServiceCatalogProvisioningDetails,
     artifact_id: Option<&str>,
+    caller: Option<::service_common::caller_principal::ProjectProductCaller>,
 ) -> Result<ProvisionedProduct, String> {
+    let caller = caller.ok_or_else(|| product_does_not_resolve(&details.product_id))?;
     let client = servicecatalog(ctx, region).ok_or_else(|| NO_SERVICE_CATALOG.to_string())?;
     let mut request = client
         .provision_product()
@@ -202,7 +215,50 @@ pub async fn provision_project_product(
         // default path, and required if the product has more than one path": passed on when
         // the request named one, and left to Service Catalog otherwise.
         .set_path_id(details.path_id.clone());
+    // A project supplies these two values when the chosen template declares them.
+    // Preserve the caller's own parameters on DescribeProject. Inject service values
+    // only into the provision operation, after reading the actual selected version.
+    // https://docs.aws.amazon.com/sagemaker/latest/dg/sagemaker-projects-templates-custom.html
+    let mut supplied = Vec::new();
+    if let Some(version) = artifact_id {
+        let reader = caller.clone();
+        let declared = client
+            .describe_provisioning_parameters()
+            .product_id(&details.product_id)
+            .provisioning_artifact_id(version)
+            .set_path_id(details.path_id.clone())
+            .customize()
+            .mutate_request(move |request| request.add_extension(reader.clone()))
+            .send()
+            .await
+            .map_err(product_failure_text)?;
+        for (key, value) in [
+            ("SageMakerProjectName", project_name),
+            ("SageMakerProjectId", project_id),
+        ] {
+            if declared
+                .provisioning_artifact_parameters()
+                .iter()
+                .any(|item| item.parameter_key() == Some(key))
+            {
+                supplied.push(key);
+                request = request.provisioning_parameters(
+                    ::aws_sdk_servicecatalog::types::ProvisioningParameter::builder()
+                        .key(key)
+                        .value(value)
+                        .build(),
+                );
+            }
+        }
+    }
     for parameter in details.provisioning_parameters.iter().flatten() {
+        if parameter
+            .key
+            .as_deref()
+            .is_some_and(|key| supplied.contains(&key))
+        {
+            continue;
+        }
         request = request.provisioning_parameters(
             ::aws_sdk_servicecatalog::types::ProvisioningParameter::builder()
                 .set_key(parameter.key.clone())
@@ -210,7 +266,12 @@ pub async fn provision_project_product(
                 .build(),
         );
     }
-    let provisioned = request.send().await.map_err(product_failure_text)?;
+    let provisioned = request
+        .customize()
+        .mutate_request(move |request| request.add_extension(caller.clone()))
+        .send()
+        .await
+        .map_err(product_failure_text)?;
     provisioned
         .record_detail
         .and_then(|record| record.provisioned_product_id)
@@ -250,7 +311,8 @@ pub async fn terminate_project_product(
     project_id: &str,
     product: &ProvisionedProduct,
 ) -> Result<(), String> {
-    let client = servicecatalog(ctx, region).ok_or_else(|| NO_SERVICE_CATALOG_TEARDOWN.to_string())?;
+    let client =
+        servicecatalog(ctx, region).ok_or_else(|| NO_SERVICE_CATALOG_TEARDOWN.to_string())?;
     client
         .terminate_provisioned_product()
         .provisioned_product_id(&product.id)
@@ -365,7 +427,11 @@ mod tests {
     #[test]
     fn a_launch_is_ready_only_when_the_product_is_available() {
         let cases: [(&str, Option<&str>, ProvisioningProgress); 6] = [
-            ("available", Some(PRODUCT_AVAILABLE), ProvisioningProgress::Ready),
+            (
+                "available",
+                Some(PRODUCT_AVAILABLE),
+                ProvisioningProgress::Ready,
+            ),
             (
                 "under change",
                 Some("UNDER_CHANGE"),
@@ -377,8 +443,16 @@ mod tests {
                 ProvisioningProgress::InFlight,
             ),
             ("unknown", None, ProvisioningProgress::InFlight),
-            ("tainted", Some(PRODUCT_TAINTED), ProvisioningProgress::Failed),
-            ("in error", Some(PRODUCT_ERROR), ProvisioningProgress::Failed),
+            (
+                "tainted",
+                Some(PRODUCT_TAINTED),
+                ProvisioningProgress::Failed,
+            ),
+            (
+                "in error",
+                Some(PRODUCT_ERROR),
+                ProvisioningProgress::Failed,
+            ),
         ];
         for (case, status, expected) in cases {
             let report = status.map(|status| ProductReport {

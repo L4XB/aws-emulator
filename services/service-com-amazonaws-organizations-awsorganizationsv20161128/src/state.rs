@@ -28,6 +28,7 @@ use crate::ops::types::{
 mod responsibility_transfers;
 /// Customer policies and their direct attachment sets.
 pub(crate) mod policies;
+mod member_accounts;
 pub use responsibility_transfers::*;
 
 /// The invitations to join an organization this account has received, and what accepting
@@ -96,6 +97,8 @@ pub struct ComAmazonawsOrganizationsAwsorganizationsv20161128State {
     /// Every account that is a member of the organization, keyed by its 12-digit id.
     /// Seeded with the management account when the organization is created.
     pub accounts: BTreeMap<String, AccountRecord>,
+    /// Terminal requests in submission order, including failed duplicate emails.
+    pub(crate) creation_requests: Vec<crate::ops::types::CreateAccountStatus>,
     /// Every responsibility transfer this organization is a participant in, keyed by its
     /// `rt-…` id — the transfers an invitation
     /// ([`ComAmazonawsOrganizationsAwsorganizationsv20161128State::invite_responsibility_transfer`])
@@ -528,6 +531,7 @@ impl ComAmazonawsOrganizationsAwsorganizationsv20161128State {
             organizational_units: BTreeMap::new(),
             children: BTreeMap::new(),
             accounts: BTreeMap::new(),
+            creation_requests: Vec::new(),
             responsibility_transfers: BTreeMap::new(),
             invitations: BTreeMap::new(),
             id_seed: 0,
@@ -548,6 +552,7 @@ impl ComAmazonawsOrganizationsAwsorganizationsv20161128State {
             && self.organizational_units.is_empty()
             && self.children.is_empty()
             && self.accounts.is_empty()
+            && self.creation_requests.is_empty()
             && self.responsibility_transfers.is_empty()
             && self.invitations.is_empty()
             && self.policy_records.is_empty()
@@ -604,6 +609,7 @@ impl ComAmazonawsOrganizationsAwsorganizationsv20161128State {
     /// over whatever the slot holds.
     pub fn create_organization(&mut self, feature_set: &str) {
         let policy_types = policy_types_for(feature_set);
+        self.creation_requests.clear();
         self.policy_records.clear();
         for kind in &policy_types {
             self.add_managed_default(&kind.policy_type);
@@ -740,6 +746,7 @@ impl ComAmazonawsOrganizationsAwsorganizationsv20161128State {
         self.organizational_units.clear();
         self.children.clear();
         self.accounts.clear();
+        self.creation_requests.clear();
         self.policy_records.clear();
     }
 

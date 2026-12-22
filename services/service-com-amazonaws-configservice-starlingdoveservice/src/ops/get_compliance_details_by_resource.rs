@@ -237,46 +237,36 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         };
 
-        // A resource falls in the scope of every rule that evaluated it, so its details
-        // are the results EVERY rule holds for it, walked in the store's own rule-name
-        // order and then in the rule's own result order — which is what lets a token
-        // hold the (rule name, evaluation mode) key the next page resumes at and survive
-        // rules or results written between pages.
+        // Execution-specific results cannot be joined on resource ID alone.
+        // Fall back to the original rule inventory only for other evaluations.
+        let frozen = input.resource_evaluation_id.as_ref()
+            .and_then(|id| store.proactive_results.get(id));
+        let now = ::std::time::SystemTime::now();
+        let scoped = frozen.filter(|batch| batch.visible(now))
+            .into_iter().flat_map(|batch| batch.results.iter());
+        let ordinary = store.config_rules.values().take_while(|_| frozen.is_none())
+            .flat_map(|rule| rule.evaluation_results.values().map(move |item| (&rule.name, item)));
         let mut page = Vec::new();
         let mut next_token = None;
-        'rules: for rule in store.config_rules.values() {
-            for (key, result) in &rule.evaluation_results {
-                if key.0 != resource_type || key.1 != resource_id {
-                    continue;
-                }
-                // An execution evaluates the resource in ITS mode, so only the results
-                // recorded in that mode are the ones it produced.
-                if only_mode.as_ref().is_some_and(|mode| &key.2 != mode) {
-                    continue;
-                }
-                if !wanted.is_empty()
-                    && !wanted
-                        .iter()
-                        .any(|compliance_type| compliance_type == &result.compliance_type)
-                {
-                    continue;
-                }
-                let resume_key = (rule.name.clone(), key.2.clone());
-                if resume_at
-                    .as_ref()
-                    .is_some_and(|resume_at| &resume_key < resume_at)
-                {
-                    continue;
-                }
-                if page.len() == crate::state::GET_COMPLIANCE_DETAILS_BY_RESOURCE_PAGE_SIZE {
-                    next_token = Some(crate::state::encode_resource_compliance_detail_token(
-                        Self::NAME,
-                        &resume_key,
-                    ));
-                    break 'rules;
-                }
-                page.push(result.to_shape(&rule.name));
+        for (name, result) in scoped.chain(ordinary) {
+            if result.resource_type != resource_type || result.resource_id != resource_id
+                || only_mode.as_ref().is_some_and(|mode| &result.evaluation_mode != mode)
+                || (!wanted.is_empty() && !wanted.contains(&result.compliance_type))
+            {
+                continue;
             }
+            let resume_key = (name.clone(), result.evaluation_mode.clone());
+            if resume_at.as_ref().is_some_and(|token| &resume_key < token) {
+                continue;
+            }
+            if page.len() == crate::state::GET_COMPLIANCE_DETAILS_BY_RESOURCE_PAGE_SIZE {
+                next_token = Some(crate::state::encode_resource_compliance_detail_token(
+                    Self::NAME,
+                    &resume_key,
+                ));
+                break;
+            }
+            page.push(result.to_shape(name));
         }
 
         Ok(GetComplianceDetailsByResourceOutput {

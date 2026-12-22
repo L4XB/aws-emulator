@@ -2177,6 +2177,8 @@ pub struct ComAmazonawsConfigserviceStarlingdoveserviceState {
     /// [`Self::record_resource_evaluation`], which drops the oldest evaluation past
     /// that bound, so repeated starts cannot grow this process's state without end.
     pub resource_evaluations: BTreeMap<String, ResourceEvaluationEntry>,
+    /// Immutable evaluations indexed and evicted with the accepted proposals.
+    pub proactive_results: BTreeMap<String, proactive_s3::Proposal>,
     /// The `ResourceEvaluationId` each `ClientToken` already started an evaluation
     /// for, so a retry with the same token is idempotent rather than a second
     /// execution.
@@ -2373,6 +2375,10 @@ impl ComAmazonawsConfigserviceStarlingdoveserviceState {
             self.resource_evaluation_tokens
                 .insert(token, entry.id.clone());
         }
+        self.proactive_results.remove(&entry.id);
+        if let Some(proposal) = proactive_s3::Proposal::start(&entry, self.config_rules.values()) {
+            self.proactive_results.insert(entry.id.clone(), proposal);
+        }
         self.resource_evaluations.insert(entry.id.clone(), entry);
 
         while self.resource_evaluations.len() > RESOURCE_EVALUATIONS_KEPT {
@@ -2392,6 +2398,7 @@ impl ComAmazonawsConfigserviceStarlingdoveserviceState {
                 break;
             };
             self.resource_evaluations.remove(&id);
+            self.proactive_results.remove(&id);
             if let Some(token) = client_token {
                 self.resource_evaluation_tokens.remove(&token);
             }
@@ -2810,6 +2817,7 @@ impl ComAmazonawsConfigserviceStarlingdoveserviceState {
 // `state/resource_evaluation.rs` and is re-exported here, so a handler reaches its
 // names as `crate::state::<name>`. Declared beside the store accessor, away from the
 // import list, the constants and the test module where other fixes land.
+pub mod proactive_s3;
 pub mod resource_evaluation;
 pub use resource_evaluation::*;
 

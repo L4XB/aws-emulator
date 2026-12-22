@@ -331,7 +331,16 @@ pub fn process_held_bytes() -> u64 {
 /// UPPER bound on what the run holds — the side to err on for a figure a bound is judged on.
 #[must_use]
 pub fn faulted_bytes() -> u64 {
-    page_bytes(::nix::sys::resource::UsageWho::RUSAGE_THREAD)
+    // macOS only exposes process-wide page faults through getrusage.
+    // Count those conservatively, including other active threads.
+    #[cfg(target_os = "macos")]
+    {
+        process_faulted_bytes()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        page_bytes(::nix::sys::resource::UsageWho::RUSAGE_THREAD)
+    }
 }
 
 /// How many bytes of memory THIS PROCESS has faulted in, as the host reports it.

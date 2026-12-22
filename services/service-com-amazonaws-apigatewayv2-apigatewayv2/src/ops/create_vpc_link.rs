@@ -211,16 +211,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // no store lock held, so a refused create writes nothing and the hop cannot block
         // a reader.
         let region = crate::state::request_region(ctx.parts());
-        if let Err(message) = crate::state::resolve_vpc_link_network(
+        let placement = crate::state::resolve_vpc_link_network(
             ctx,
             &region,
             &input.subnet_ids,
             &security_group_ids,
         )
         .await
-        {
-            return Err(bad_request(message));
-        }
+        .map_err(bad_request)?;
 
         let Some(state) = crate::state::service_state(&*self.engine) else {
             // Unreachable in the assembled emulator: the router builds one shared
@@ -231,40 +229,48 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 "CreateVpcLink",
             ));
         };
-        let mut store = state.lock();
-
-        // Links whose deprovisioning the clock already finished are no longer held by
-        // the account, so they are dropped before the quota is counted: a gone link
-        // occupies no slot.
-        store.purge_deprovisioned_vpc_links();
-
-        // Bound the growth a caller drives: API Gateway's published quota is 10 VPC
-        // links per account per Region, and `TooManyRequestsException` is the modelled
-        // error for "a limit has been exceeded" (it carries the limit's name in
-        // `LimitType`).
-        if store.vpc_links.len() >= crate::state::MAX_VPC_LINKS {
-            return Err(CreateVpcLinkErrorModeled::TooManyRequestsException(
-                TooManyRequestsException {
-                    limit_type: Some("VpcLink".to_string()),
-                    message: Some(format!(
-                        "The maximum number of VPC links ({}) for this account has been \
-                         reached.",
-                        crate::state::MAX_VPC_LINKS
-                    )),
-                },
+        let full = || -> Self::Error {
+            CreateVpcLinkErrorModeled::TooManyRequestsException(TooManyRequestsException {
+                limit_type: Some("VpcLink".to_owned()),
+                message: Some(format!(
+                    "The maximum number of VPC links ({}) for this account has been reached.",
+                    crate::state::MAX_VPC_LINKS
+                )),
+            })
+            .into()
+        };
+        let vpc_link_id = {
+            let mut store = state.lock();
+            store.purge_deprovisioned_vpc_links();
+            if store.vpc_links.len() >= crate::state::MAX_VPC_LINKS {
+                return Err(full());
+            }
+            store.mint_vpc_link_id()
+        };
+        // A standalone router may have no EC2 service. Only a resolved VPC
+        // can receive interfaces, and EC2 must allocate every one of them.
+        let interfaces = if placement.is_some() {
+            crate::state::link_interfaces::provision(
+                ctx,
+                &region,
+                &vpc_link_id,
+                &input.subnet_ids,
+                &security_group_ids,
             )
-            .into());
-        }
-
-        let vpc_link_id = store.mint_vpc_link_id();
+            .await
+            .map_err(bad_request)?
+        } else {
+            Vec::new()
+        };
         let record = crate::state::VpcLink {
+            interfaces,
             vpc_link_id: vpc_link_id.clone(),
             name: input.name,
             security_group_ids,
             subnet_ids: input.subnet_ids,
             tags: input.tags.unwrap_or_default().into_iter().collect(),
             created_date: ::std::time::SystemTime::now(),
-            // The link's interfaces are not attached when this call answers, so the
+            // The interfaces need time to become ready for routing, so the
             // record is due to become available one span from now: a transition the
             // CLOCK owes, stored as its due instant rather than slept for.
             available_at: ::std::time::Instant::now() + crate::state::VPC_LINK_CREATE_SPAN,
@@ -272,10 +278,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             deprovisioned_at: ::std::option::Option::None,
         };
 
-        // `vpc_link_id` comes from the store's own id bijection, so it names no existing
-        // link and this inserts. Taking the entry back gives the STORED record, so what
-        // the caller is told is what a later GetVpcLink will report.
-        let stored = store.vpc_links.entry(vpc_link_id).or_insert(record).to_wire();
+        // Recheck the quota after the callbacks. A competing create may
+        // have taken the last slot while EC2 was provisioning the interfaces.
+        let stored = {
+            let mut store = state.lock();
+            store.purge_deprovisioned_vpc_links();
+            if store.vpc_links.len() >= crate::state::MAX_VPC_LINKS {
+                Err(record.interfaces)
+            } else {
+                Ok(store
+                    .vpc_links
+                    .entry(vpc_link_id)
+                    .or_insert(record)
+                    .to_wire())
+            }
+        };
+        let stored = match stored {
+            Ok(stored) => stored,
+            Err(ids) => {
+                crate::state::link_interfaces::release(ctx, &region, &ids)
+                    .await
+                    .map_err(bad_request)?;
+                return Err(full());
+            }
+        };
         Ok(CreateVpcLinkOutput {
             created_date: stored.created_date,
             name: Some(stored.name),

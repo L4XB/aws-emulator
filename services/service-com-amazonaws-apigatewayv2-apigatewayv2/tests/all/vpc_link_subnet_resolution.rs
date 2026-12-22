@@ -461,3 +461,46 @@ async fn a_request_naming_more_subnets_than_one_call_resolves_is_refused_at_the_
         "neither refused create may persist a VPC link"
     );
 }
+
+#[tokio::test]
+async fn each_link_releases_only_its_own_interfaces() {
+    let emulator = emulator();
+    let subnets = network(
+        &emulator.ec2,
+        "link interfaces",
+        "10.44.0.0/16",
+        &["10.44.1.0/24", "10.44.2.0/24"],
+    ).await;
+    let snapshot = || async {
+        let response = emulator.ec2.describe_network_interfaces().send().await
+            .expect("list EC2 interfaces");
+        response.network_interfaces().iter().filter_map(|eni| {
+            let subnet = eni.subnet_id()?.to_string();
+            subnets.contains(&subnet).then(|| (eni.network_interface_id().unwrap().to_owned(), subnet))
+        }).collect::<std::collections::BTreeMap<_,_>>()
+    };
+    assert!(snapshot().await.is_empty());
+    let (status, first) = create(&emulator.router, "primary", &subnets).await;
+    assert_eq!(status, 201);
+    let primary = snapshot().await;
+    let mut placed: Vec<_> = primary.values().cloned().collect();
+    placed.sort();
+    let mut expected = subnets.clone();
+    expected.sort();
+    assert_eq!(placed, expected);
+    let (status, second) = create(&emulator.router, "secondary", &subnets).await;
+    assert_eq!(status, 201);
+    let both = snapshot().await;
+    assert_eq!(both.len(), 4);
+    for link in [&first, &second] {
+        let uri = format!("{VPC_LINKS}/{}", as_str(link, "vpcLinkId"));
+        let (status, _) = call_in_region(&emulator.router, REGION, "DELETE", &uri, None).await;
+        assert_eq!(status, 202);
+        if link == &first {
+            let mut remaining = both.clone();
+            remaining.retain(|id, _| !primary.contains_key(id));
+            assert_eq!(snapshot().await, remaining);
+        }
+    }
+    assert!(snapshot().await.is_empty());
+}

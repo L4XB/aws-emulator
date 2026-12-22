@@ -125,48 +125,41 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        let _ = ctx;
         let Some(state) = crate::state::service_state(&*self.engine) else {
             // Unreachable in the assembled emulator — see the note in `create_vpc_link`.
             return Err(crate::scaffolded::Scaffolded::not_implemented(
                 "DeleteVpcLink",
             ));
         };
-        let mut store = state.lock();
-
-        // A link whose deprovisioning the clock already finished is no longer held by
-        // the account, so it is dropped before the lookup and this request resolves the
-        // id against exactly what a reader at the same instant resolves it against.
-        store.purge_deprovisioned_vpc_links();
-
-        // The link is addressed by the `VpcLinkId` in the URI
-        // (`DELETE /v2/vpclinks/{VpcLinkId}`), so a request naming one no stored link
-        // carries has nothing to delete.
-        let Some(record) = store.vpc_links.get_mut(&input.vpc_link_id) else {
-            return Err(DeleteVpcLinkErrorModeled::NotFoundException(
-                NotFoundException {
-                    message: Some(crate::state::invalid_identifier_message(
-                        crate::state::VPC_LINK_RESOURCE,
-                    )),
-                    resource_type: ::std::option::Option::None,
-                },
-            )
-            .into());
+        let region = crate::state::request_region(ctx.parts());
+        let interfaces = {
+            let mut store = state.lock();
+            store.purge_deprovisioned_vpc_links();
+            let Some(record) = store.vpc_links.get(&input.vpc_link_id) else {
+                return Err(
+                    DeleteVpcLinkErrorModeled::NotFoundException(NotFoundException {
+                        message: Some(crate::state::invalid_identifier_message(
+                            crate::state::VPC_LINK_RESOURCE,
+                        )),
+                        resource_type: None,
+                    })
+                    .into(),
+                );
+            };
+            if record.deprovisioned_at.is_some() {
+                return Ok(DeleteVpcLinkOutput {});
+            }
+            record.interfaces.clone()
         };
-
-        // The call is ACCEPTED (HTTP 202), not completed: the link's network interfaces
-        // are still being detached, so the record stays readable and reports `DELETING`
-        // until the removal the clock owes falls due, one `VPC_LINK_DELETE_SPAN` from
-        // now. Stored as a due instant and never slept for.
-        //
-        // Deleting a link already being deleted does not restart that span — the first
-        // accepted delete is what the teardown runs from — so an already-marked record
-        // keeps its own due instant and this call is accepted again.
-        if record.deprovisioned_at.is_none() {
-            record.deprovisioned_at =
-                Some(::std::time::Instant::now() + crate::state::VPC_LINK_DELETE_SPAN);
+        crate::state::link_interfaces::release(ctx, &region, &interfaces)
+            .await
+            .map_err(crate::scaffolded::Scaffolded::validation)?;
+        let mut store = state.lock();
+        if let Some(record) = store.vpc_links.get_mut(&input.vpc_link_id) {
+            record.deprovisioned_at.get_or_insert_with(|| {
+                ::std::time::Instant::now() + crate::state::VPC_LINK_DELETE_SPAN
+            });
         }
-
         Ok(DeleteVpcLinkOutput {})
     }
 }

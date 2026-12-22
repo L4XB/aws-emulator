@@ -61,6 +61,7 @@ pub mod model_template;
 // both writers of a truststore.
 pub mod mutual_tls_truststore;
 mod network;
+pub(crate) mod link_interfaces;
 pub mod paging;
 pub mod parameter_mapping;
 pub mod patch;
@@ -3355,6 +3356,8 @@ pub use cognito_portal_authorization::*;
 /// api.
 #[derive(Debug, Clone)]
 pub struct VpcLink {
+    /// EC2 identities retained for cleanup, never part of the public record.
+    pub(crate) interfaces: Vec<String>,
     pub vpc_link_id: String,
     pub name: String,
     /// The security groups the request named, in the order it named them; empty for a

@@ -2488,3 +2488,34 @@ def handler(event, context):
         ::serde_json::json!(["weekly", 115, 34, [115, 34], true, 104, 35, 4, true])
     );
 }
+
+/// Importing urllib on macOS must not require a host SystemConfiguration binding.
+#[cfg(target_os = "macos")]
+#[test]
+fn urllib_imports_with_guest_local_proxy_defaults() {
+    let source = r#"
+def handler(event, context):
+    import _scproxy
+    import urllib.request
+    config = _scproxy._get_proxy_settings()
+    config["exceptions"].append("local")
+    return [urllib.request.getproxies_macosx_sysconf(),
+            _scproxy._get_proxy_settings(),
+            urllib.request.proxy_bypass_macosx_sysconf("local"),
+            urllib.request.proxy_bypass_macosx_sysconf("192.0.2.1")]
+"#;
+    let mut whole = budget();
+    whole.wall_clock = Duration::from_secs(120);
+    whole.steps = 20_000_000;
+    let finished = ran_with(
+        source,
+        "lambda_function.handler",
+        None,
+        &BTreeMap::new(),
+        whole,
+    );
+    assert_eq!(
+        returned(&finished, "guest proxy defaults"),
+        ::serde_json::json!([{}, {"exceptions": [], "exclude_simple": false}, false, false])
+    );
+}

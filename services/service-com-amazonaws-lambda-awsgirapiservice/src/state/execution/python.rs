@@ -2063,6 +2063,24 @@ fn prepare(vm: &VirtualMachine, session: &Arc<Session>) -> PyResult<EnvironmentS
     // And the CALLS `os` re-exports that this runtime supplies itself, installed before any
     // import of `os` for that same reason.
     install_operating_system_entry_points(vm)?;
+    // On Darwin, the embedded urllib imports _scproxy even for URL parsing.
+    // The guest has no system proxy configuration. Keep its explicit environment
+    // handling in urllib and never query the host's network preferences.
+    #[cfg(target_os = "macos")]
+    {
+        let proxy = vm.new_module("_scproxy", vm.ctx.new_dict(), None);
+        for (name, source) in [
+            ("_get_proxies", "def _get_proxies():\n    return {}\n"),
+            (
+                "_get_proxy_settings",
+                "def _get_proxy_settings():\n    return {'exclude_simple': False, 'exceptions': []}\n",
+            ),
+        ] {
+            let function = super::host_posix::built_type(vm, name, source)?;
+            proxy.as_object().set_attr(name, function, vm)?;
+        }
+        modules.set_item("_scproxy", proxy.into(), vm)?;
+    }
     // The codec registry, AFTER the installation above: whatever it imports then sees the
     // same patched `io` and the same complete `os` every later import sees, so it can hold
     // neither an unpatched way of opening a host file nor a half-built `os`.

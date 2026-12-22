@@ -198,6 +198,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
+        let roster = crate::state::managed_roster(&*self.engine);
         let store = state.lock();
         // ONE reading of the clock for the whole request: the administrator this
         // response names and the policy's scope both the named account and the
@@ -255,10 +256,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // not an empty page, which is what "the account IS in scope and no attack
         // was recorded against it" reports and which a caller must be able to
         // tell apart.
+        let scope = store.policy_scope_with_roster(&policy.policy, now, roster.as_ref());
         if input
             .member_account_id
             .as_deref()
-            .is_some_and(|account| !store.policy_applies_to_account(&policy.policy, account, now))
+            .is_some_and(|account| !scope.contains(account))
         {
             return Err(GetProtectionStatusErrorModeled::ResourceNotFoundException(
                 crate::state::resource_not_found(),
@@ -316,8 +318,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // page goes through the same resolution the named account does, so the
         // two paths of this handler cannot disagree about one (policy, account)
         // pair — the set is also the one `ListComplianceStatus` pages over.
-        let scope = store.policy_scope_accounts(&policy.policy, now);
-
         // The inventory is keyed by policy, then by the instant the attack
         // started, so this policy's attacks are a contiguous range in
         // chronological order and a page boundary is a key: resume at the first

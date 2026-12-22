@@ -108,6 +108,8 @@ mod put_admin_account_organization_membership;
 // declared here for the reason stated above and pointed at by a `#[path]` of its own.
 #[path = "management_account_only_calls/booted_emulator_gate.rs"]
 mod booted_emulator_gate;
+#[path = "management_account_only_calls/organization_unit_scope.rs"]
+mod organization_unit_scope;
 
 /// A second Region, to assert the refusal does not depend on which Region the
 /// request is signed for.

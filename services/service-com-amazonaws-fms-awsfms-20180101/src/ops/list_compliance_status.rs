@@ -173,6 +173,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
+        let roster = crate::state::managed_roster(&*self.engine);
         let store = state.lock();
         // ONE reading of the clock for the whole request: the policy's scope
         // this page is served from is clock-derived (see
@@ -224,7 +225,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // page boundary is a key: resume at the first account at or after the
         // token's. With no token the lower bound is the empty id, which sorts
         // before every account id.
-        let scope = store.policy_scope_accounts(&policy.policy, now);
+        let scope = store.policy_scope_with_roster(&policy.policy, now, roster.as_ref());
         let lower = start.unwrap_or_default();
         let mut remaining = scope.range(lower..);
 

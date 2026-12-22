@@ -173,6 +173,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
+        let roster = crate::state::managed_roster(&*self.engine);
         let store = state.lock();
         // ONE reading of the clock for the whole request: the policy's scope the
         // named account is resolved against is clock-derived (see
@@ -200,7 +201,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // there is no compliance detail of it to report, and the pair is the same
         // modelled not-found as an unknown policy — rather than an invented
         // evaluation that would contradict the summary.
-        if !store.policy_applies_to_account(&policy.policy, &input.member_account, now) {
+        if !store
+            .policy_scope_with_roster(&policy.policy, now, roster.as_ref())
+            .contains(&input.member_account)
+        {
             return Err(GetComplianceDetailErrorModeled::ResourceNotFoundException(
                 crate::state::resource_not_found(),
             )

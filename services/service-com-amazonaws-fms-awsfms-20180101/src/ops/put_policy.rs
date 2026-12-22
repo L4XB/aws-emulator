@@ -393,6 +393,24 @@ fn validate_policy_document(policy: &Policy) -> Result<(), PutPolicyError> {
         }
     }
 
+    // The Rust map shape accepts arbitrary strings. An unknown exclusion key
+    // must not silently broaden a policy to every member account.
+    for map in [&policy.include_map, &policy.exclude_map]
+        .into_iter()
+        .flatten()
+    {
+        if map.keys().any(|key| {
+            !crate::ops::types::CUSTOMER_POLICY_SCOPE_ID_TYPE_VALUES.contains(&key.as_str())
+        }) {
+            return Err(
+                PutPolicyErrorModeled::InvalidInputException(InvalidInputException {
+                    message: Some("Scope keys must be ACCOUNT or ORG_UNIT.".into()),
+                })
+                .into(),
+            );
+        }
+    }
+
     if scopes_anything(policy.include_map.as_ref()) && scopes_anything(policy.exclude_map.as_ref()) {
         return Err(PutPolicyErrorModeled::InvalidInputException(
             InvalidInputException {

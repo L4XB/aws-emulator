@@ -2030,19 +2030,9 @@ impl ComAmazonawsFmsAwsfms20180101State {
     /// Manager applies the policy to all accounts except for those specified by
     /// the `ExcludeMap`."
     ///
-    /// The accounts a scope map names are the values under its
-    /// [`SCOPE_ID_TYPE_ACCOUNT`] key that ARE account ids ([`is_account_id`]): a
-    /// `CustomerPolicyScopeId` is a free-form string, so a value that is not an
-    /// `AWSAccountId` names no account — the same reading [`Self::member_accounts`]
-    /// applies to the same maps. "All accounts" is the organisation's accounts
-    /// this store records, which is exactly that set.
-    ///
-    /// An `ORG_UNIT` key contributes no accounts: specifying an OU "is the
-    /// equivalent of specifying all accounts in the OU and in any of its child
-    /// OUs", which is membership Organizations holds and this emulator stands in
-    /// for no Organizations — so those accounts are UNKNOWN here rather than
-    /// guessed at, and a policy scoped only to OUs applies to no account this
-    /// store can name.
+    /// For callers with only FMS state, resolve explicit account IDs and
+    /// leave OUs unknown. Wire operations also supply a managed hierarchy
+    /// to `policy_scope_with_roster` when Organizations can provide one.
     ///
     /// The ADMINISTRATIVE scope in force narrows that set. An `AccountScope`
     /// "configures the accounts within the administrator's Organizations
@@ -2074,20 +2064,33 @@ impl ComAmazonawsFmsAwsfms20180101State {
     /// [`Self::governing_admin_scope`], both clock-derived: one request decides
     /// from ONE reading of a clock that is not monotonic.
     pub fn policy_scope_accounts(&self, policy: &Policy, now: SystemTime) -> BTreeSet<String> {
-        /// The account ids a scope map names, or none when it names no account.
-        fn scoped_accounts(
-            map: Option<&HashMap<String, Vec<String>>>,
-        ) -> BTreeSet<String> {
-            map.and_then(|map| map.get(SCOPE_ID_TYPE_ACCOUNT))
-                .map(|scoped| {
-                    scoped
-                        .iter()
-                        .filter(|id| is_account_id(id))
-                        .map(String::clone)
-                        .collect()
-                })
-                .unwrap_or_default()
-        }
+        self.policy_scope_with_roster(policy, now, None)
+    }
+
+    /// Apply both scope maps to the same snapshot. With no authoritative
+    /// hierarchy, preserve direct-account behavior and never infer OU members.
+    pub(crate) fn policy_scope_with_roster(
+        &self,
+        policy: &Policy,
+        now: SystemTime,
+        roster: Option<&ManagedRoster>,
+    ) -> BTreeSet<String> {
+        let scoped_accounts = |map: Option<&HashMap<String, Vec<String>>>| {
+            let mut ids: BTreeSet<String> = map
+                .and_then(|m| m.get(SCOPE_ID_TYPE_ACCOUNT))
+                .into_iter()
+                .flatten()
+                .filter(|id| is_account_id(id))
+                .cloned()
+                .collect();
+            if let Some(org) = roster {
+                ids.retain(|id| org.accounts.contains(id));
+                for unit in map.and_then(|m| m.get("ORG_UNIT")).into_iter().flatten() {
+                    ids.extend(org.members(unit).cloned());
+                }
+            }
+            ids
+        };
 
         // "If you specify an IncludeMap": a map that names nothing scopes the
         // policy to nothing (the reading `PutPolicy` applies to the same two
@@ -2101,7 +2104,8 @@ impl ComAmazonawsFmsAwsfms20180101State {
             scoped_accounts(policy.include_map.as_ref())
         } else {
             let excluded = scoped_accounts(policy.exclude_map.as_ref());
-            self.member_accounts(now)
+            roster
+                .map_or_else(|| self.member_accounts(now), |org| org.accounts.clone())
                 .into_iter()
                 .filter(|account| !excluded.contains(account))
                 .collect()

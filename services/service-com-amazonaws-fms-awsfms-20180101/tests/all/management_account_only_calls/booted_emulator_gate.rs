@@ -83,7 +83,7 @@ async fn emulator_in_a_member_account() -> MultiServiceRouter {
 
 /// One AWS Organizations call over that service's own wire (`POST /` with an
 /// `X-Amz-Target`, `awsJson1_1`), required to be served.
-async fn organizations(router: &MultiServiceRouter, operation: &str, body: &Value) -> Value {
+pub(crate) async fn organizations(router: &MultiServiceRouter, operation: &str, body: &Value) -> Value {
     let request = http::Request::builder()
         .method("POST")
         .uri("/")

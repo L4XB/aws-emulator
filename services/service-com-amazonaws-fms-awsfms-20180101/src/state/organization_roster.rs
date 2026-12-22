@@ -118,3 +118,58 @@ pub fn not_an_organization_member(member: &str, account: &str) -> InvalidInputEx
         )),
     }
 }
+
+/// One consistent view of the caller's managed hierarchy. Only direct edges
+/// supplied by Organizations establish membership. A member account cannot
+/// see the complete organization, so it cannot produce this snapshot.
+#[derive(Debug)]
+pub(crate) struct ManagedRoster {
+    pub(crate) accounts: BTreeSet<String>,
+    units: std::collections::BTreeMap<String, BTreeSet<String>>,
+}
+
+impl ManagedRoster {
+    /// Include descendants without confusing IDs that share a prefix.
+    pub(crate) fn members(&self, unit: &str) -> impl Iterator<Item = &String> {
+        self.units.get(unit).into_iter().flatten()
+    }
+}
+
+/// Read before taking the FMS lock. A later request always sees a fresh
+/// snapshot, including account moves and new OUs under a covered parent.
+pub(crate) fn managed_roster<Eng: Send + Sync + 'static>(engine: &Eng) -> Option<ManagedRoster> {
+    use ::service_com_amazonaws_organizations_awsorganizationsv20161128::state as org;
+    let state = org::service_state(engine)?;
+    let store = state.lock();
+    let organization = store.organization.as_ref()?;
+    if store.caller_organization()?.id != organization.id {
+        return None;
+    }
+    let mut roster = ManagedRoster {
+        accounts: store.accounts.keys().cloned().collect(),
+        units: Default::default(),
+    };
+    // Visit each edge once. The stored OU path includes the unit itself.
+    for (parent, children) in &store.children {
+        let Some(unit) = store.organizational_units.get(parent) else {
+            continue;
+        };
+        for segment in unit
+            .path
+            .split('/')
+            .filter(|id| store.organizational_units.contains_key(*id))
+        {
+            let accounts = roster.units.entry(segment.to_owned()).or_default();
+            accounts.extend(
+                children
+                    .iter()
+                    .filter(|child| {
+                        child.child_type == org::CHILD_TYPE_ACCOUNT
+                            && roster.accounts.contains(&child.id)
+                    })
+                    .map(|child| child.id.clone()),
+            );
+        }
+    }
+    Some(roster)
+}

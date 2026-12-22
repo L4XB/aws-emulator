@@ -163,6 +163,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
+        let roster = crate::state::managed_roster(&*self.engine);
         let store = state.lock();
         // ONE reading of the clock for the whole request: the gate and the
         // organisation's roster this page serves are both clock-derived, so they
@@ -207,7 +208,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The member accounts are ordered by account id, so a page boundary is a
         // key: resume at the first id at or after the token's. With no token the
         // lower bound is the empty id, which sorts before every account id.
-        let accounts = store.member_accounts(now);
+        let accounts = roster.map_or_else(|| store.member_accounts(now), |org| org.accounts);
         let lower = start.unwrap_or_default();
         let mut remaining = accounts.range(lower..);
 

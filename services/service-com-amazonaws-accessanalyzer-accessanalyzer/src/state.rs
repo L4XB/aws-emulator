@@ -1558,7 +1558,7 @@ pub fn resource_owner_account(resource_arn: &str, named: Option<&str>) -> String
 }
 
 /// A stored archive rule: the state `ArchiveRuleSummary` is rebuilt from.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ArchiveRule {
     pub rule_name: String,
     pub filter: HashMap<String, Criterion>,

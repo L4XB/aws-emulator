@@ -2467,3 +2467,45 @@ async fn a_finding_read_names_what_the_caller_has_to_change() {
          kind in the modelled members, got {unknown:?}"
     );
 }
+
+/// A rule created between grants must distinguish them without a prior list.
+#[tokio::test]
+async fn automatic_archiving_observes_the_rule_boundary_before_the_first_read() {
+    let case = "old and new grants before first read";
+    let emulator = Emulator::new();
+    let analyzer = emulator.analyzer(case, ARCHIVE_ANALYZER, "ACCOUNT").await;
+    let external = trust(json!({"AWS": format!("arn:aws:iam::{EXTERNAL_ACCOUNT}:root")}));
+    emulator
+        .create_role(case, "archive-before", &external)
+        .await;
+    emulator
+        .create_archive_rule(
+            case,
+            ARCHIVE_ANALYZER,
+            ARCHIVE_RULE,
+            json!({"principal.AWS": {"eq": [EXTERNAL_ACCOUNT]}}),
+        )
+        .await;
+    emulator.create_role(case, "archive-after", &external).await;
+    let first = findings_by_resource(case, &emulator, &analyzer).await;
+    assert_eq!(first.len(), 2);
+    assert!(text(&first[0], "resource").ends_with("/archive-after"));
+    assert_eq!(text(&first[0], "status"), "ARCHIVED");
+    assert_eq!(text(&first[1], "status"), "ACTIVE");
+    assert_eq!(
+        first,
+        findings_by_resource(case, &emulator, &analyzer).await
+    );
+    assert_eq!(
+        emulator
+            .apply_archive_rule(&analyzer, ARCHIVE_RULE)
+            .await
+            .status,
+        200
+    );
+    let after = findings_by_resource(case, &emulator, &analyzer).await;
+    assert_eq!(after.len(), 2);
+    assert!(after
+        .iter()
+        .all(|finding| text(finding, "status") == "ARCHIVED"));
+}

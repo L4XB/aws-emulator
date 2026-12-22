@@ -209,7 +209,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The analyzer and the rule it holds are read under this service's lock, which is
         // RELEASED (the block ends here) before any other store is read or any analysis runs.
-        let (analyzer_arn, analyzer_created_at, filter) = {
+        let (analyzer_arn, analyzer_created_at, filter, rules) = {
             let state = state.lock();
 
             // Fixed text, the ARN the caller named in the modelled `resourceId`: every
@@ -239,6 +239,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 analyzer.arn.clone(),
                 analyzer.created_at,
                 rule.filter.clone(),
+                analyzer.archive_rules.clone(),
             )
         };
 
@@ -272,10 +273,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 MAX_DERIVED_FINDINGS,
                 &mut budget,
             )
-            .map(|findings| (findings, budget))
+            .and_then(|findings| {
+                let automatic =
+                    crate::state::automatic_archive_matches(&findings, &rules, &mut budget)?;
+                Ok((findings, automatic, budget))
+            })
         })
         .await;
-        let (derived, mut budget) = match derivation {
+        let (derived, automatic, mut budget) = match derivation {
             Ok(Ok(derived)) => derived,
             Ok(Err(exhausted)) => return Err(budget_refusal(Self::NAME, ctx, exhausted)),
             Err(error) => return Err(analysis_fault(Self::NAME, ctx, &error)),
@@ -296,6 +301,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             crate::state::reconcile_reported_findings(
                 &mut analyzer.reported_findings,
                 derived,
+                automatic,
                 ::std::time::SystemTime::now(),
             )
         };

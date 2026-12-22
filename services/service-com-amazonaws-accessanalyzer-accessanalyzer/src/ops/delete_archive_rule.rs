@@ -166,6 +166,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             DeleteArchiveRuleErrorModeled::InternalServerException(crate::state::store_unavailable())
         })?;
+        let snapshot = crate::state::archive_boundary(&*self.engine, &input.analyzer_name)
+            .await
+            .map_err(DeleteArchiveRuleErrorModeled::InternalServerException)?;
         let mut state = state.lock();
 
         // The analyzer is the parent of the path, and a call under one this account does
@@ -186,6 +189,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // operation is `@idempotent`: the repeat reports the success the first delete did
         // rather than refusing work that is already done, and changes nothing — the rule
         // stays absent and the analyzer's other rules are untouched.
+        crate::state::close_archive_interval(analyzer, snapshot)
+            .map_err(DeleteArchiveRuleErrorModeled::InternalServerException)?;
         analyzer.archive_rules.remove(&input.rule_name);
         // The rule name is free again, so a create of it must not resolve through the
         // idempotency record of the create that made the deleted one.

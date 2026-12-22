@@ -132,6 +132,121 @@ impl ReportedFinding {
     }
 }
 
+/// An external analyzer derives findings lazily. Close the interval governed by the
+/// previous rules before changing them, even if nobody listed its findings yet.
+pub struct ArchiveBoundary {
+    created: SystemTime,
+    rules: BTreeMap<String, super::ArchiveRule>,
+    findings: Vec<(String, FindingSummary)>,
+    matched: BTreeSet<String>,
+}
+
+fn archive_analysis_error() -> super::InternalServerException {
+    super::InternalServerException {
+        message: "unable to reconcile findings before changing archive rules".to_string(),
+        retry_after_seconds: None,
+    }
+}
+
+/// Read the monitored services outside the analyzer lock, using the same bounds
+/// as ListFindings. Do not mutate the ledger until the writer holds its lock.
+pub async fn archive_boundary<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    name: &str,
+) -> Result<Option<ArchiveBoundary>, super::InternalServerException> {
+    let state = super::service_state(engine).ok_or_else(super::store_unavailable)?;
+    let (arn, created, rules) = {
+        let held = state.lock();
+        let Some(analyzer) = held.analyzers.get(name) else {
+            return Ok(None);
+        };
+        if analyzer.configured_access().is_some() {
+            return Ok(None);
+        }
+        (
+            analyzer.arn.clone(),
+            analyzer.created_at,
+            analyzer.archive_rules.clone(),
+        )
+    };
+    let resources = super::monitored_resources(engine, &arn);
+    ::tokio::task::spawn_blocking(move || {
+        let mut budget = super::Budget::new(500_000);
+        let findings =
+            super::external_access_findings(&arn, created, &resources, 1_000, &mut budget)?;
+        let matched = automatic_archive_matches(&findings, &rules, &mut budget)?;
+        Ok::<_, super::Exhausted>(Some(ArchiveBoundary {
+            created,
+            rules,
+            findings,
+            matched,
+        }))
+    })
+    .await
+    .map_err(|_| archive_analysis_error())?
+    .map_err(|_| archive_analysis_error())
+}
+
+/// Reject an obsolete snapshot if a concurrent writer crossed the same boundary.
+pub fn close_archive_interval(
+    analyzer: &mut super::Analyzer,
+    snapshot: Option<ArchiveBoundary>,
+) -> Result<(), super::InternalServerException> {
+    if analyzer.configured_access().is_some() {
+        return Ok(());
+    }
+    let snapshot = snapshot.ok_or_else(archive_analysis_error)?;
+    if analyzer.created_at != snapshot.created || analyzer.archive_rules != snapshot.rules {
+        return Err(archive_analysis_error());
+    }
+    reconcile_reported_findings(
+        &mut analyzer.reported_findings,
+        snapshot.findings,
+        snapshot.matched,
+        SystemTime::now(),
+    );
+    Ok(())
+}
+
+/// Evaluate stored rules on the blocking analysis pool, sharing the request budget.
+/// Only reconciliation knows which grants are new. A match here must never change
+/// an existing active finding until an explicit ApplyArchiveRule is requested.
+/// https://docs.aws.amazon.com/IAM/latest/UserGuide/access-analyzer-archive-rules.html
+pub fn automatic_archive_matches(
+    derived: &[(String, FindingSummary)],
+    rules: &BTreeMap<String, super::ArchiveRule>,
+    budget: &mut super::Budget,
+) -> Result<BTreeSet<String>, super::Exhausted> {
+    let mut matched = BTreeSet::new();
+    for rule in rules.values() {
+        // Stored filters may predate validation or refer to unsupported members.
+        // Never interpret a missing operator or unsupported filter as a wildcard.
+        if rule.filter.is_empty()
+            || rule
+                .filter
+                .values()
+                .any(|criterion| *criterion == Default::default())
+        {
+            continue;
+        }
+        let Ok(criteria) = super::finding_filter_criteria(Some(&rule.filter)) else {
+            continue;
+        };
+        'candidate: for (key, finding) in derived {
+            if matched.contains(key) {
+                continue;
+            }
+            for criterion in &criteria {
+                if !criterion.holds_for(finding, budget)? {
+                    continue 'candidate;
+                }
+            }
+            matched.insert(key.clone());
+        }
+    }
+    Ok(matched)
+}
+
 /// Bring `reported` up to date with `derived` — the findings the account's policies grant
 /// right now — and answer the findings the analyzer reports as of `now`, each paired with its
 /// derivation key.
@@ -147,6 +262,7 @@ impl ReportedFinding {
 pub fn reconcile_reported_findings(
     reported: &mut BTreeMap<String, ReportedFinding>,
     derived: Vec<(String, FindingSummary)>,
+    automatic: BTreeSet<String>,
     now: SystemTime,
 ) -> Vec<(String, FindingSummary)> {
     let mut granted_now: BTreeSet<String> = BTreeSet::new();
@@ -156,7 +272,17 @@ pub fn reconcile_reported_findings(
             // and the record keeps the instant it was created at. An access that had been
             // resolved and is granted again CHANGED at this analysis.
             Some(record) => {
-                if !record.granted {
+                // The key describes a position in a policy. A replacement at that
+                // position must never inherit an unrelated prior archive decision.
+                let old = &record.finding;
+                if !record.granted
+                    || old.principal != finding.principal
+                    || old.action != finding.action
+                    || old.condition != finding.condition
+                    || old.resource != finding.resource
+                    || old.is_public != finding.is_public
+                {
+                    record.archived_at = automatic.contains(&key).then_some(now);
                     record.changed_at = Some(now);
                     record.granted = true;
                 }
@@ -174,7 +300,7 @@ pub fn reconcile_reported_findings(
                         finding,
                         granted: true,
                         changed_at: None,
-                        archived_at: None,
+                        archived_at: automatic.contains(&key).then_some(now),
                     },
                 );
             }
@@ -258,5 +384,113 @@ fn bound_resolved_records(reported: &mut BTreeMap<String, ReportedFinding>) {
     let doomed = resolved.len() - MAX_RESOLVED_FINDINGS_PER_ANALYZER;
     for (_, key) in resolved.into_iter().take(doomed) {
         reported.remove(&key);
+    }
+}
+
+#[cfg(test)]
+mod automatic_archive_tests {
+    use super::*;
+    use crate::ops::types::Criterion;
+    use crate::state::{ArchiveRule, Budget};
+    use std::collections::HashMap;
+
+    fn event(public: bool) -> Vec<(String, FindingSummary)> {
+        let when = ::aws_smithy_types::DateTime::from(SystemTime::UNIX_EPOCH);
+        let finding = FindingSummary {
+            id: "one".into(),
+            principal: None,
+            action: None,
+            resource: Some("example".into()),
+            is_public: Some(public),
+            resource_type: "AWS::S3::Bucket".into(),
+            condition: HashMap::new(),
+            created_at: when,
+            analyzed_at: when,
+            updated_at: when,
+            status: "ACTIVE".into(),
+            resource_owner_account: "000000000000".into(),
+            error: None,
+            sources: None,
+            resource_control_policy_restriction: None,
+        };
+        vec![("slot".into(), finding)]
+    }
+
+    fn rules() -> BTreeMap<String, ArchiveRule> {
+        let filter = HashMap::from([(
+            "isPublic".into(),
+            Criterion {
+                eq: Some(vec!["false".into()]),
+                ..Default::default()
+            },
+        )]);
+        BTreeMap::from([(
+            "private".into(),
+            ArchiveRule {
+                rule_name: "private".into(),
+                created_at: SystemTime::UNIX_EPOCH,
+                updated_at: SystemTime::UNIX_EPOCH,
+                filter,
+            },
+        )])
+    }
+
+    #[test]
+    fn new_events_match_once_and_replacements_do_not_inherit_the_status() {
+        let mut ledger = BTreeMap::new();
+        let now = SystemTime::UNIX_EPOCH;
+        let mut budget = Budget::new(1_000);
+        let matches = automatic_archive_matches(&event(false), &rules(), &mut budget).unwrap();
+        let first = reconcile_reported_findings(&mut ledger, event(false), matches, now);
+        assert_eq!(first[0].1.status, "ARCHIVED");
+        let later = now + std::time::Duration::from_secs(10);
+        let repeat = reconcile_reported_findings(&mut ledger, event(false), BTreeSet::new(), later);
+        assert_eq!(repeat[0].1.status, "ARCHIVED");
+        assert_eq!(ledger["slot"].archived_at, Some(now));
+        let other = automatic_archive_matches(&event(true), &rules(), &mut budget).unwrap();
+        let changed = reconcile_reported_findings(&mut ledger, event(true), other, later);
+        assert_eq!(changed[0].1.status, "ACTIVE");
+        assert_eq!(ledger["slot"].archived_at, None);
+    }
+
+    #[test]
+    fn existing_findings_require_explicit_application() {
+        let mut ledger = BTreeMap::new();
+        let now = SystemTime::UNIX_EPOCH;
+        let first = reconcile_reported_findings(&mut ledger, event(false), BTreeSet::new(), now);
+        assert_eq!(first[0].1.status, "ACTIVE");
+        let matches =
+            automatic_archive_matches(&event(false), &rules(), &mut Budget::new(100)).unwrap();
+        let after = reconcile_reported_findings(&mut ledger, event(false), matches.clone(), now);
+        assert_eq!(after[0].1.status, "ACTIVE");
+        assert_eq!(archive_reported_findings(&mut ledger, matches, now), 1);
+        assert_eq!(ledger["slot"].reported().status, "ARCHIVED");
+        let resolved = reconcile_reported_findings(&mut ledger, Vec::new(), BTreeSet::new(), now);
+        assert_eq!(resolved[0].1.status, "RESOLVED");
+    }
+
+    #[test]
+    fn invalid_filters_do_not_match_and_exhaustion_is_an_error() {
+        assert!(automatic_archive_matches(&event(false), &rules(), &mut Budget::new(0)).is_err());
+        let mut rules = rules();
+        let rule = rules.get_mut("private").unwrap();
+        rule.filter.insert(
+            "unknown".into(),
+            Criterion {
+                eq: Some(vec!["false".into()]),
+                ..Default::default()
+            },
+        );
+        assert!(
+            automatic_archive_matches(&event(false), &rules, &mut Budget::new(100))
+                .unwrap()
+                .is_empty()
+        );
+        rules.get_mut("private").unwrap().filter.clear();
+        assert!(
+            automatic_archive_matches(&event(false), &rules, &mut Budget::new(100))
+                .unwrap()
+                .is_empty()
+        );
     }
 }

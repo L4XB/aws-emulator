@@ -175,6 +175,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 crate::state::store_unavailable(),
             )
         })?;
+        let snapshot = crate::state::archive_boundary(&*self.engine, &input.analyzer_name)
+            .await
+            .map_err(CreateArchiveRuleErrorModeled::InternalServerException)?;
         let mut state = state.lock();
 
         let analyzer = state
@@ -224,6 +227,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        crate::state::close_archive_interval(analyzer, snapshot)
+            .map_err(CreateArchiveRuleErrorModeled::InternalServerException)?;
         let now = ::std::time::SystemTime::now();
         analyzer.archive_rules.insert(
             input.rule_name.clone(),

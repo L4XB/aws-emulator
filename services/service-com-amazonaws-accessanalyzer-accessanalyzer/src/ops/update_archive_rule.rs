@@ -170,6 +170,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 crate::state::store_unavailable(),
             )
         })?;
+        let snapshot = crate::state::archive_boundary(&*self.engine, &input.analyzer_name)
+            .await
+            .map_err(UpdateArchiveRuleErrorModeled::InternalServerException)?;
         let mut state = state.lock();
 
         let analyzer = state
@@ -183,6 +186,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // An update names an EXISTING rule: nothing here creates one, so a rule name no
         // create stored answers the modelled 404 rather than springing into existence.
+        crate::state::close_archive_interval(analyzer, snapshot)
+            .map_err(UpdateArchiveRuleErrorModeled::InternalServerException)?;
         let rule = analyzer
             .archive_rules
             .get_mut(&input.rule_name)

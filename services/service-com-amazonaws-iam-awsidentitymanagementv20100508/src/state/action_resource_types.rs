@@ -482,6 +482,30 @@ const SERVICE_ARN_TEMPLATES: &[(&str, &str)] = &[
 /// resource of IAM. An action no row names is performed on its own service's resources,
 /// which is the rule the rows are the exception to.
 const ACTIONS_ON_ANOTHER_SERVICE: &[(&str, &str)] = &[
+    // The Kafka data plane uses kafka-cluster for actions and kafka for the ARN
+    // of each cluster, topic, consumer group and transactional ID.
+    // https://docs.aws.amazon.com/msk/latest/developerguide/kafka-actions.html
+    ("kafka-cluster:AlterCluster", "kafka"),
+    ("kafka-cluster:AlterClusterDynamicConfiguration", "kafka"),
+    ("kafka-cluster:AlterGroup", "kafka"),
+    ("kafka-cluster:AlterGroupDynamicConfiguration", "kafka"),
+    ("kafka-cluster:AlterTopic", "kafka"),
+    ("kafka-cluster:AlterTopicDynamicConfiguration", "kafka"),
+    ("kafka-cluster:AlterTransactionalId", "kafka"),
+    ("kafka-cluster:Connect", "kafka"),
+    ("kafka-cluster:CreateTopic", "kafka"),
+    ("kafka-cluster:DeleteGroup", "kafka"),
+    ("kafka-cluster:DeleteTopic", "kafka"),
+    ("kafka-cluster:DescribeCluster", "kafka"),
+    ("kafka-cluster:DescribeClusterDynamicConfiguration", "kafka"),
+    ("kafka-cluster:DescribeGroup", "kafka"),
+    ("kafka-cluster:DescribeGroupDynamicConfiguration", "kafka"),
+    ("kafka-cluster:DescribeTopic", "kafka"),
+    ("kafka-cluster:DescribeTopicDynamicConfiguration", "kafka"),
+    ("kafka-cluster:DescribeTransactionalId", "kafka"),
+    ("kafka-cluster:ReadData", "kafka"),
+    ("kafka-cluster:WriteData", "kafka"),
+    ("kafka-cluster:WriteDataIdempotently", "kafka"),
     // Every action of the RDS Data API is performed on the DB CLUSTER it addresses, which is
     // a resource of Amazon RDS: the reference's resource-type column for each of them names
     // RDS's `cluster`, and a policy that admits a Data API call therefore scopes it to a

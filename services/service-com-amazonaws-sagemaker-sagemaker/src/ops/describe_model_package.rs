@@ -283,10 +283,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `ModelPackageName` here is a `VersionedArnOrName`: a bare name, a
         // `<group>/<version>` pair, or the package's ARN. All three name one stored
         // package, so they resolve to one key.
+        let arn = crate::state::arn_from_name_or_arn(
+            &crate::state::request_region(ctx),
+            crate::state::MODEL_PACKAGE_KIND,
+            &input.model_package_name,
+        );
+        crate::service::authorization::authorize(&*self.engine, ctx, Self::NAME, &arn)
+            .map_err(crate::scaffolded::Scaffolded::access_denied)?;
         let key = crate::state::model_package_lookup_key(&input.model_package_name);
 
+        // The registry accepts short names across Regions. Authorize the stored ARN
+        // too when it differs, then bind the final lookup to the same record.
+        let resolved = if key == input.model_package_name {
+            state.lock().model_packages.get(key).map(|entry| entry.arn.clone())
+        } else {
+            None
+        };
+        let resource = resolved.as_deref().unwrap_or(&arn);
+        if resource != arn {
+            crate::service::authorization::authorize(&*self.engine, ctx, Self::NAME, resource)
+                .map_err(crate::scaffolded::Scaffolded::access_denied)?;
+        }
         let mut store = state.lock();
-        let Some(package) = store.model_packages.get_mut(key) else {
+        let Some(package) = store.model_packages.get_mut(key).filter(|p| p.arn == resource) else {
             // The entity and the ARN the identifier resolves to, which is the identifier a
             // successful call reports.
             return Err(crate::scaffolded::Scaffolded::validation(

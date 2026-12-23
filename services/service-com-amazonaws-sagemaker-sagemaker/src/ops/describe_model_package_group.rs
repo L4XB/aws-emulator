@@ -143,17 +143,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // `ModelPackageGroupName` is modelled `ArnOrName`: the caller may address the group
         // by name or by its full ARN, and both name the same stored record.
+        let arn = crate::state::arn_from_name_or_arn(
+            &crate::state::request_region(ctx),
+            crate::state::MODEL_PACKAGE_GROUP_ARN_KIND,
+            &input.model_package_group_name,
+        );
+        crate::service::authorization::authorize(&*self.engine, ctx, Self::NAME, &arn)
+            .map_err(crate::scaffolded::Scaffolded::access_denied)?;
         let name = crate::state::name_from_arn_or_name(&input.model_package_group_name);
 
+        // The registry accepts short names across Regions. Authorize the stored ARN
+        // too when it differs, then bind the final lookup to the same record.
+        let resolved = if name == input.model_package_group_name {
+            state.lock().model_package_groups.get(name).map(|entry| entry.arn.clone())
+        } else {
+            None
+        };
+        let resource = resolved.as_deref().unwrap_or(&arn);
+        if resource != arn {
+            crate::service::authorization::authorize(&*self.engine, ctx, Self::NAME, resource)
+                .map_err(crate::scaffolded::Scaffolded::access_denied)?;
+        }
         let store = state.lock();
-        let Some(group) = store.model_package_groups.get(name) else {
+        let Some(group) = store.model_package_groups.get(name).filter(|g| g.arn == resource) else {
             // Never a 200 with empty fields: a caller cannot tell that from a group that
             // exists and carries nothing.
-            let arn = crate::state::resource_arn(
-                &crate::state::request_region(ctx),
-                crate::state::MODEL_PACKAGE_GROUP_ARN_KIND,
-                name,
-            );
             return Err(crate::scaffolded::Scaffolded::validation(
                 crate::state::entity_does_not_exist(
                     crate::state::MODEL_PACKAGE_GROUP_ENTITY,

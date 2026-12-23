@@ -486,3 +486,151 @@ async fn a_lineage_read_is_refused_to_a_principal_iam_does_not_allow() {
         );
     }
 }
+
+/// Check the same role against two independent registry namespaces, with a policy
+/// replacement in the same STS session. Version aliases must use the package ARN.
+#[tokio::test]
+async fn registry_reads_follow_the_group_and_version_grants() {
+    let emulator = Emulator::new();
+    emulator.given_role().await;
+    let session = emulator.session_key_id().await;
+    let mut groups = Vec::new();
+    for name in ["candidate", "candidate-next"] {
+        let group = emulator
+            .sagemaker_ok(
+                "registry group",
+                "CreateModelPackageGroup",
+                &json!({"ModelPackageGroupName":name}),
+            )
+            .await;
+        let version = emulator
+            .sagemaker_ok(
+                "registered version",
+                "CreateModelPackage",
+                &json!({"ModelPackageGroupName":name,"ModelApprovalStatus":"PendingManualApproval"}),
+            )
+            .await;
+        groups.push((
+            name,
+            str_field(&group, "ModelPackageGroupArn"),
+            str_field(&version, "ModelPackageArn"),
+        ));
+    }
+    for (selected, (_, group, version)) in groups.iter().enumerate() {
+        let namespace = version.strip_suffix("/1").expect("first registration");
+        let grants = json!({
+            "Version":"2012-10-17",
+            "Statement":[
+                {"Effect":"Allow","Action":"sagemaker:DescribeModelPackageGroup","Resource":group},
+                {"Effect":"Allow","Action":"sagemaker:DescribeModelPackage","Resource":format!("{namespace}/*")}
+            ]
+        });
+        emulator.given_role_policy(Some(&grants)).await;
+        for (index, (name, group_arn, version_arn)) in groups.iter().enumerate() {
+            for (operation, input, field, expected) in [
+                (
+                    "DescribeModelPackageGroup",
+                    json!({"ModelPackageGroupName":name}),
+                    "ModelPackageGroupArn",
+                    group_arn,
+                ),
+                (
+                    "DescribeModelPackageGroup",
+                    json!({"ModelPackageGroupName":group_arn}),
+                    "ModelPackageGroupArn",
+                    group_arn,
+                ),
+                (
+                    "DescribeModelPackage",
+                    json!({"ModelPackageName":format!("{name}/1")}),
+                    "ModelPackageArn",
+                    version_arn,
+                ),
+                (
+                    "DescribeModelPackage",
+                    json!({"ModelPackageName":version_arn}),
+                    "ModelPackageArn",
+                    version_arn,
+                ),
+            ] {
+                let (status, reply) = emulator.sagemaker_as(&session, operation, &input).await;
+                if index == selected {
+                    assert_eq!(status, 200, "{operation} {input} {reply}");
+                    assert_eq!(str_field(&reply, field), *expected);
+                } else {
+                    assert_eq!(
+                        (status, error_code(&reply).as_str()),
+                        (400, "AccessDeniedException"),
+                        "{operation} {input}"
+                    );
+                    assert!(reply.get(field).is_none());
+                }
+            }
+        }
+        let denied = json!({"Version":"2012-10-17","Statement":[
+            {"Effect":"Allow","Action":"sagemaker:*","Resource":"*"},
+            {"Effect":"Deny","Action":"sagemaker:DescribeModelPackage","Resource":version}
+        ]});
+        emulator.given_role_policy(Some(&denied)).await;
+        let (status, reply) = emulator
+            .sagemaker_as(
+                &session,
+                "DescribeModelPackage",
+                &json!({"ModelPackageName":version}),
+            )
+            .await;
+        assert_eq!(
+            (status, error_code(&reply).as_str()),
+            (400, "AccessDeniedException")
+        );
+    }
+    // A grant on a foreign ARN must never resolve to the local group or version.
+    let (_, group, version) = &groups[0];
+    for (operation, param, local) in [
+        ("DescribeModelPackageGroup", "ModelPackageGroupName", group),
+        ("DescribeModelPackage", "ModelPackageName", version),
+    ] {
+        let foreign = local.replace(REGION, "eu-west-1");
+        let grant = statement("Allow", json!(format!("sagemaker:{operation}")), json!(foreign));
+        emulator.given_role_policy(Some(&grant)).await;
+        let (status, reply) = emulator
+            .sagemaker_as(&session, operation, &json!({(param):foreign}))
+            .await;
+        assert_eq!(status, 400);
+        assert_ne!(error_code(&reply), "AccessDeniedException");
+        assert!(reply.get("ModelPackageGroupArn").is_none());
+        assert!(reply.get("ModelPackageArn").is_none());
+    }
+}
+
+/// A missing record must not turn a denied read into a lookup error.
+#[tokio::test]
+async fn registry_reads_require_a_grant_before_resolving_absent_resources() {
+    let emulator = Emulator::new();
+    emulator.given_role().await;
+    let session = emulator.session_key_id().await;
+    for (op, body) in [
+        (
+            "DescribeModelPackageGroup",
+            json!({"ModelPackageGroupName":"unpublished"}),
+        ),
+        (
+            "DescribeModelPackage",
+            json!({"ModelPackageName":"unpublished/19"}),
+        ),
+        (
+            "DescribeModelPackage",
+            json!({"ModelPackageName":"independent"}),
+        ),
+    ] {
+        let (status, reply) = emulator.sagemaker_as(&session, op, &body).await;
+        assert_eq!(
+            (status, error_code(&reply).as_str()),
+            (400, "AccessDeniedException"),
+            "{op}"
+        );
+        let (owner_status, owner) = emulator.sagemaker_as(ACCOUNT_KEY_ID, op, &body).await;
+        assert_eq!(owner_status, 400);
+        assert_ne!(error_code(&owner), "AccessDeniedException");
+    }
+}

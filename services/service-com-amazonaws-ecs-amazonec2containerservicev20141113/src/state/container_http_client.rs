@@ -610,7 +610,15 @@ impl ContainerHttpClient {
             // its containers reach no workload at all: the request is one this session could
             // not make, exactly as a host that is no address at all is.
             Destination::OwnTask => self.address.clone()?,
-            Destination::Peer(address) => {
+            Destination::Mesh(endpoint)
+                if self.address.as_deref() == Some(endpoint.address.as_str()) =>
+            {
+                endpoint.address.clone()
+            }
+            Destination::Peer(address)
+            | Destination::Mesh(super::service_connect::ServiceConnectEndpoint {
+                address, ..
+            }) => {
                 match self
                     .network
                     .as_ref()
@@ -650,6 +658,21 @@ impl ContainerHttpClient {
             Destination::OwnTask => self.published_ports.get(&port).copied().unwrap_or(port),
             _ => port,
         };
+        if let Destination::Mesh(endpoint) = &destination {
+            let response =
+                self.service_connect
+                    .as_ref()?
+                    .relay(endpoint, method, &path, |verb, resource| {
+                        self.addresses.serve_from(
+                            &served_at,
+                            port,
+                            verb,
+                            resource,
+                            self.address.as_deref(),
+                        )
+                    });
+            return Some((path, RequestOutcome::of(response)));
+        }
         let answered = self.addresses.serve_from(
             &served_at,
             port,
@@ -785,7 +808,7 @@ impl ContainerHttpClient {
         };
         let host = parsed.host()?.trim_matches(|bracket| bracket == '[' || bracket == ']');
         let dialled = parsed.port_u16().map_or(default_port, i32::from);
-        let mut port = dialled;
+        let port = dialled;
         let destination = if is_task_metadata_host(host) && port == HTTP_PORT {
             // The one address inside a task that is no workload's: the link-local address
             // Amazon ECS serves the task's own endpoints at — its metadata
@@ -812,8 +835,13 @@ impl ContainerHttpClient {
                 .as_ref()
                 .and_then(|names| names.endpoint(host, dialled))
             {
-                port = endpoint.port;
-                endpoint.address
+                let path = if parsed.path().is_empty() {
+                    "/"
+                } else {
+                    parsed.path()
+                };
+                let port = endpoint.port;
+                return Some((Destination::Mesh(endpoint), port, path.to_string()));
             } else {
                 self.network.as_ref()?.resolved(host)?
             };
@@ -857,6 +885,8 @@ enum Destination {
     /// Another workload, at the address written here — reached across the account's network,
     /// which decides whether the packet arrives ([`super::task_reachability`]).
     Peer(String),
+    /// A named endpoint. Keep the publication alongside the selected IP.
+    Mesh(super::service_connect::ServiceConnectEndpoint),
 }
 
 /// Where the DOWNLOADER saves a document the invocation named no path for: the last segment of

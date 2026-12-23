@@ -273,6 +273,7 @@ pub use service_discovery::*;
 /// The names a Service Connect namespace publishes, and the task that answers a request one
 /// of the namespace's own tasks makes to such a name.
 mod service_connect;
+mod service_connect_tls;
 pub use service_connect::*;
 
 /// The CPU and memory a container instance has left once the tasks on it are accounted
@@ -4629,6 +4630,8 @@ pub struct TaskRecord {
 /// Per-service state for com-amazonaws-ecs-amazonec2containerservicev20141113. A handler reaches it through [`service_state`].
 #[derive(Debug, Default)]
 pub struct ComAmazonawsEcsAmazonec2containerservicev20141113State {
+    /// Bounded in-process delivery observations without keys or application payloads.
+    pub connect_receipts: std::collections::VecDeque<serde_json::Value>,
     /// `(region, clusterName)` -> the cluster.
     ///
     /// A cluster is a REGIONAL resource of Amazon ECS — "Amazon ECS clusters are Region

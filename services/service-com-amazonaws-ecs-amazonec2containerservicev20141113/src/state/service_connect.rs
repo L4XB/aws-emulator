@@ -75,6 +75,10 @@ const MAX_SERVICE_CONNECT_SERVICES: usize = 100;
 /// WHERE a request to a Service Connect name is forwarded: the workload that answers it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ServiceConnectEndpoint {
+    /// Published endpoint, actual task and transport selected by this mapping.
+    pub name: String,
+    pub target_task: String,
+    pub tls: Option<crate::ops::types::ServiceConnectTlsConfiguration>,
     /// The address of the task that answers — the one it is reached at
     /// ([`ComAmazonawsEcsAmazonec2containerservicev20141113State::task_reached_at`]).
     pub address: String,
@@ -88,6 +92,8 @@ pub struct ServiceConnectEndpoint {
 /// the service that answers there.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ServiceConnectName {
+    /// Encryption is selected by the publisher, never by the client program.
+    pub tls: Option<crate::ops::types::ServiceConnectTlsConfiguration>,
     /// The name as the configuration states it, lower-cased — DNS names are case-insensitive.
     pub name: String,
     /// The port a client dials that name on: the alias's own `port`, and the port the named
@@ -281,6 +287,7 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
                     declared,
                 ) {
                     if !visit(ServiceConnectName {
+                        tls: entry.tls.clone(),
                         name,
                         port,
                         namespace_name: namespace_name.clone(),
@@ -309,6 +316,16 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
         host: &str,
         port: i32,
     ) -> Option<ServiceConnectEndpoint> {
+        self.select_service_connect_endpoint(client_task_arn, host, port, 0)
+    }
+
+    fn select_service_connect_endpoint(
+        &self,
+        client_task_arn: &str,
+        host: &str,
+        port: i32,
+        cursor: usize,
+    ) -> Option<ServiceConnectEndpoint> {
         let task = self.tasks.get(client_task_arn)?;
         let service = self
             .services
@@ -321,7 +338,7 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
             if published.port != port || !published.answers(host) {
                 return true;
             }
-            answered = self.service_connect_target(&published);
+            answered = self.service_connect_target(&published, cursor);
             // A name that answers but has no task answering YET leaves the walk going: another
             // service of the namespace may publish the same name on the same port.
             answered.is_none()
@@ -342,7 +359,7 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
     }
 
     /// The task of `published`'s service that answers a request to it, and the port it answers
-    /// on — the first RUNNING task of that service, by task id, that this store holds an
+    /// on — the next RUNNING task in stable task id order for which this store holds an
     /// address and a declared mapping for.
     ///
     /// A task that is still provisioning or has stopped answers nothing, exactly as it is
@@ -350,6 +367,7 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
     fn service_connect_target(
         &self,
         published: &ServiceConnectName,
+        cursor: usize,
     ) -> Option<ServiceConnectEndpoint> {
         let mut answering: Vec<&TaskRecord> = self
             .tasks
@@ -362,6 +380,10 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
             })
             .collect();
         answering.sort_by(|left, right| left.task_id.cmp(&right.task_id));
+        if !answering.is_empty() {
+            let index = cursor % answering.len();
+            answering.rotate_left(index);
+        }
         answering.into_iter().find_map(|task| {
             let address = self.task_reached_at(task)?;
             let definition = self.revision_of_arn(&task.task_definition_arn)?;
@@ -380,7 +402,13 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
             } else {
                 self.bound_host_port(task, container_name.as_deref(), Some(container_port))?
             };
-            Some(ServiceConnectEndpoint { address, port })
+            Some(ServiceConnectEndpoint {
+                address,
+                port,
+                name: published.name.clone(),
+                target_task: task.task_arn.clone(),
+                tls: published.tls.clone(),
+            })
         })
     }
 }
@@ -424,6 +452,9 @@ pub(super) fn named_port_mapping(
 /// endpoint is kept ([`super::task_metadata_endpoint`]).
 #[derive(Clone)]
 pub struct ServiceConnectNames {
+    issuer: Option<super::service_connect_tls::Issuer>,
+    /// Clones of one container client share a cursor for each destination.
+    cursors: std::sync::Arc<std::sync::Mutex<std::collections::BTreeMap<(String, i32), usize>>>,
     /// This service's own store, where the namespace, its services and their tasks are held.
     store: ::engine::ServiceState<ComAmazonawsEcsAmazonec2containerservicev20141113State>,
     /// The task whose namespace the names are resolved in.
@@ -448,7 +479,72 @@ impl ServiceConnectNames {
         store: ::engine::ServiceState<ComAmazonawsEcsAmazonec2containerservicev20141113State>,
         task_arn: String,
     ) -> Self {
-        Self { store, task_arn }
+        Self {
+            store,
+            task_arn,
+            issuer: None,
+            cursors: Default::default(),
+        }
+    }
+
+    /// Retain only a weak handle while the task is alive.
+    pub(super) fn with_issuer<Eng: Send + Sync + 'static>(
+        mut self,
+        engine: &std::sync::Arc<Eng>,
+    ) -> Self {
+        self.issuer = Some(super::service_connect_tls::issuer(engine));
+        self
+    }
+
+    /// Dispatch an admitted exchange. A missing issuer or a failed handshake
+    /// leaves no answer and never falls back to the unencrypted path.
+    pub(super) fn relay(
+        &self,
+        endpoint: &ServiceConnectEndpoint,
+        method: &str,
+        path: &str,
+        serve: impl FnOnce(&str, &str) -> Option<service_common::served_http_addresses::AddressAnswer>,
+    ) -> Option<service_common::served_http_addresses::AddressAnswer> {
+        let mut event = serde_json::json!({"client":self.task_arn,"target":endpoint.target_task,
+            "address":endpoint.address,"port":endpoint.port,"name":endpoint.name});
+        let answer = if let Some(options) = endpoint.tls.as_ref() {
+            event["authority"] =
+                serde_json::json!(options.issuer_certificate_authority.aws_pca_authority_arn);
+            event["role"] = serde_json::json!(options.role_arn);
+            let result = self
+                .issuer
+                .as_ref()
+                .ok_or("no_issuer")
+                .and_then(|issuer| issuer(options, &endpoint.name))
+                .and_then(|id| {
+                    super::service_connect_tls::exchange(
+                        id,
+                        &endpoint.name,
+                        method,
+                        path,
+                        &mut event,
+                        serve,
+                    )
+                });
+            match result {
+                Ok(value) => Some(value),
+                Err(message) => {
+                    event["error"] = serde_json::json!(message);
+                    None
+                }
+            }
+        } else {
+            event["protocol"] = serde_json::json!("HTTP");
+            let reply = serve(method, path);
+            event["status"] = serde_json::json!(reply.as_ref().map(|r| r.status));
+            reply
+        };
+        let mut store = self.store.lock();
+        if store.connect_receipts.len() >= 256 {
+            store.connect_receipts.pop_front();
+        }
+        store.connect_receipts.push_back(event);
+        answer
     }
 
     /// WHERE a request this task makes to `host` on `port` is answered
@@ -459,9 +555,17 @@ impl ServiceConnectNames {
     /// the server at the endpoint answers.
     #[must_use]
     pub fn endpoint(&self, host: &str, port: i32) -> Option<ServiceConnectEndpoint> {
-        self.store
-            .lock()
-            .service_connect_endpoint(&self.task_arn, host, port)
+        let mut cursors = self.cursors.lock().ok()?;
+        let key = (host.to_ascii_lowercase(), port);
+        let cursor = cursors.get(&key).copied().unwrap_or_default();
+        let target = self.store.lock().select_service_connect_endpoint(
+            &self.task_arn,
+            host,
+            port,
+            cursor,
+        )?;
+        cursors.insert(key, cursor.wrapping_add(1));
+        Some(target)
     }
 }
 

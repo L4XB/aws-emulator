@@ -7,6 +7,11 @@ publish = false
 build = "build.rs"
 
 [dependencies]
+# Local proxy-to-proxy connections use the workspace TLS implementation and the
+# same embedded issuer as the ACM service. No network or filesystem transport.
+service-com-amazonaws-acmpca-acmprivateca = { workspace = true }
+rustls = { workspace = true }
+rcgen = "0.13"
 engine = { workspace = true }
 # The Elastic Load Balancing v2 service, for TWO reads of a target group a `loadBalancers`
 # entry names: its `TargetType`, which decides whether that group can carry the tasks of the

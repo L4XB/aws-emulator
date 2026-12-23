@@ -1286,6 +1286,7 @@ import base64
 import errno
 import io
 import os
+import socket
 import sys
 import traceback
 
@@ -1295,11 +1296,13 @@ import _served_program
 # The error an operation the environment this program runs in DOES NOT PROVIDE answers with:
 # the interpreter's own socket module answers it for a port to LISTEN on and for a connection
 # to accept on one, which is the operation a program that SERVES asks for.
-_OPERATION_NOT_SUPPORTED = errno.EOPNOTSUPP
+# The guest socket shim reports the Linux value even on Darwin, where the
+# interpreter's errno module may expose a different platform constant.
+_OPERATION_NOT_SUPPORTED = getattr(socket, "_EOPNOTSUPP", errno.EOPNOTSUPP)
 
 # The modules of the ENVIRONMENT whose unsupported operations are this emulator's limit rather
 # than the program's own doing: the socket interface the runtime supplies.
-_ENVIRONMENT_MODULES = ("socket.py",)
+_ENVIRONMENT_MODULES = (socket.__file__,)
 
 # The address the program's own server reads as the client's where this emulator can read none
 # for the request: a request whose source cannot be read reaches no server of a container at
@@ -1487,7 +1490,7 @@ def _unprovided(failure):
     if raised is None:
         return False
     named = raised.tb_frame.f_code.co_filename
-    return named.rsplit("/", 1)[-1] in _ENVIRONMENT_MODULES
+    return named in _ENVIRONMENT_MODULES
 
 
 def main(event, context):

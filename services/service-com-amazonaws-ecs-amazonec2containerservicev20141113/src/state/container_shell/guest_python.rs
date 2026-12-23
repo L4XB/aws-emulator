@@ -371,6 +371,18 @@ mod tests {
                 outcome: ContainerOutcome::Abandoned,
             },
             SessionCase {
+                case: "the program itself reports the socket shim's unsupported operation",
+                argv: words(&[
+                    "python3",
+                    "-c",
+                    "import errno, socket\n\
+                     print('application')\n\
+                     raise OSError(getattr(socket, '_EOPNOTSUPP', errno.EOPNOTSUPP), 'application')",
+                ]),
+                lines: words(&["application"]),
+                outcome: ContainerOutcome::Exited(1),
+            },
+            SessionCase {
                 // A program that asks the operating system for a port DIRECTLY, rather than
                 // through the server layer the runtime puts under one that binds through
                 // `socketserver`: a socket to listen on is what the one contained interpreter

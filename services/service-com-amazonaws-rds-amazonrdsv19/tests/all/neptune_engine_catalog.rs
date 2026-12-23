@@ -530,3 +530,52 @@ fn release_number(version: &str) -> (u32, u32, u32, u32) {
         parts.next().unwrap_or(0),
     )
 }
+
+#[tokio::test]
+async fn graph_members_inherit_the_selected_release_of_their_own_cluster() {
+    let router = emulator();
+    for (index, version) in ["1.4.8.1", "1.4.8.0"].into_iter().enumerate() {
+        let cluster = format!("graph-cluster-{index}");
+        let member = format!("graph-member-{index}");
+        expect_ok(
+            version,
+            call(
+                &router,
+                "CreateDBCluster",
+                &[
+                    ("DBClusterIdentifier", cluster.as_str()),
+                    ("Engine", ENGINE),
+                    ("EngineVersion", version),
+                ],
+            )
+            .await,
+        );
+        let created = expect_ok(
+            version,
+            call(
+                &router,
+                "CreateDBInstance",
+                &[
+                    ("DBInstanceIdentifier", member.as_str()),
+                    ("DBClusterIdentifier", cluster.as_str()),
+                    ("DBInstanceClass", "db.r6g.large"),
+                    ("Engine", ENGINE),
+                ],
+            )
+            .await,
+        );
+        let described = expect_ok(
+            version,
+            call(
+                &router,
+                "DescribeDBInstances",
+                &[("DBInstanceIdentifier", member.as_str())],
+            )
+            .await,
+        );
+        for body in [&created, &described] {
+            assert_eq!(text(body, "DBClusterIdentifier"), cluster);
+            assert_eq!(text(body, "EngineVersion"), version);
+        }
+    }
+}

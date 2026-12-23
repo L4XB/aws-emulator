@@ -669,7 +669,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // (a CEV) lives in this service's store rather than in that catalogue, and is a
         // version a DB instance may be created with too, so the refusal is answered under
         // the state lock below once the account's own versions have been consulted.
-        let resolved_version = crate::ops::describe_db_engine_versions::resolve_version(
+        let mut resolved_version = crate::ops::describe_db_engine_versions::resolve_version(
             &input.engine,
             input.engine_version.as_deref(),
         );
@@ -900,11 +900,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // naming a group is placed in the cluster's (see below). So does the instant
                 // the cluster became ready: a member joins a cluster that is already there,
                 // so the span it owes runs from then (`crate::state::provisioning_to`).
-                Some(cluster) => (
-                    Some(cluster.identifier.clone()),
-                    cluster.db_subnet_group_name.clone(),
-                    Some(cluster.ready_at),
-                ),
+                Some(cluster) => {
+                    // A Neptune member without an explicit version joins the release
+                    // selected by its cluster. The catalogue default may be different.
+                    if input.engine_version.is_none()
+                        && input.engine.eq_ignore_ascii_case(crate::state::NEPTUNE_ENGINE)
+                        && cluster.engine.eq_ignore_ascii_case(crate::state::NEPTUNE_ENGINE)
+                    {
+                        resolved_version = crate::ops::describe_db_engine_versions::resolve_version(
+                            &input.engine,
+                            cluster.engine_version.as_deref(),
+                        );
+                    }
+                    (
+                        Some(cluster.identifier.clone()),
+                        cluster.db_subnet_group_name.clone(),
+                        Some(cluster.ready_at),
+                    )
+                }
                 None => {
                     return Err(CreateDBInstanceErrorModeled::DBClusterNotFoundFault(
                         DBClusterNotFoundFault {

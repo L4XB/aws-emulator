@@ -68,6 +68,8 @@
 //! the verdict needs are read into a view under the guard and the guard is released before the
 //! packet is compared against them, so no caller of the register waits on an inspection.
 
+pub mod flow_logs;
+
 use ::std::net::IpAddr;
 use ::std::sync::Arc;
 
@@ -161,6 +163,16 @@ impl StoredFirewalls {
     /// guard — `None` for an id no FILTERING firewall endpoint of this account carries.
     #[must_use]
     pub fn inspection_at(&self, endpoint_id: &str) -> Option<Inspection> {
+        self.read_endpoint(endpoint_id, |view, _, _| view)
+    }
+
+    // Snapshot rules and any delivery metadata under one guard. Never hold
+    // this guard across an asynchronous delivery to CloudWatch Logs.
+    fn read_endpoint<T>(
+        &self,
+        endpoint_id: &str,
+        project: impl FnOnce(Inspection, &super::FirewallRecord, &[String]) -> T,
+    ) -> Option<T> {
         let store = self.0.lock();
         let firewall = store.firewalls.values().find(|firewall| {
             firewall.status == FIREWALL_READY
@@ -197,13 +209,14 @@ impl StoredFirewalls {
             })
             .collect();
         stateful_groups.sort_by_key(|(priority, _)| *priority);
-        Some(Inspection {
+        let view = Inspection {
             strict_rule_order: effective_rule_order(&policy) == STRICT_RULE_ORDER,
             stateless_default_actions: policy.stateless_default_actions.clone(),
             stateful_default_actions: policy.stateful_default_actions.clone().unwrap_or_default(),
             stateless_groups,
             stateful_groups,
-        })
+        };
+        Some(project(view, firewall, &policy.stateless_fragment_default_actions))
     }
 }
 

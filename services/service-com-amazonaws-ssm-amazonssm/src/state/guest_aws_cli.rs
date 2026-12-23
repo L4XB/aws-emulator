@@ -76,6 +76,8 @@
 //! socket or touches a host path, and the credential is held by host code: it is never put in the
 //! session's variables, in its storage or in anything the script writes.
 
+mod registry;
+
 use ::std::sync::Arc;
 use ::std::time::Duration;
 
@@ -250,6 +252,9 @@ impl EnvironmentPrograms for GuestAwsCli {
         // The Region the calls go to is the one the command line names, and the Region the
         // command was sent to for a line naming none — the CLI's own reading of that option.
         let region = cli::requested_region(invocation.arguments).unwrap_or_else(|| self.region.clone());
+        if let Some(read) = registry::requested(invocation.arguments) {
+            return Some(self.registry_read(&read, &region));
+        }
         // The IDENTITY this guest's calls are made as, which is the one command of the token
         // service's group this program performs.
         if let Some(call) = sts_cli::requested_get_caller_identity(invocation.arguments) {

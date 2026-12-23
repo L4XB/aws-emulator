@@ -251,6 +251,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // shutdown go on working while a query runs, and a second request does not park a
         // second worker waiting for the lock. The run holds the lock for the whole query,
         // which is what makes two concurrent writers apply one whole query at a time.
+        let directory = ::service_common::graph_db_clusters::GraphDbClusters::of(&*self.engine);
         let store = state.clone();
         let text = input.open_cypher_query.clone();
         let accepted_at = ::std::time::SystemTime::now();
@@ -261,7 +262,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // so a query that queued behind another is not refused for the time it spent
             // waiting.
             let deadline = ::std::time::Instant::now() + crate::state::QUERY_RUN_TIMEOUT;
-            let answered = crate::state::run_query(&mut held.graph, &text, parameters, deadline);
+            let source = directory.as_ref().and_then(|d| d.stream_source());
+            let data = &mut *held;
+            let answered = crate::state::run_with_commit(
+                &mut data.graph, &text, parameters, deadline,
+                |old, new| data.stream.append(source, old, new, ::std::time::SystemTime::now()),
+            );
             // A query the engine EVALUATED is one it accepted and finished within this
             // call, so it is recorded in the openCypher registry the status family reports
             // from — under the id this call minted, which is the `queryId` that family

@@ -598,6 +598,17 @@ pub fn run_query(
     parameters: BTreeMap<String, Value>,
     deadline: Instant,
 ) -> Result<Vec<Value>, QueryFailure> {
+    run_with_commit(graph, source, parameters, deadline, |_, _| Ok(()))
+}
+
+/// Publish the final write set once, after successful evaluation and rendering.
+pub(crate) fn run_with_commit(
+    graph: &mut PropertyGraph,
+    source: &str,
+    parameters: BTreeMap<String, Value>,
+    deadline: Instant,
+    commit: impl FnOnce(&PropertyGraph, &PropertyGraph) -> Result<(), QueryFailure>,
+) -> Result<Vec<Value>, QueryFailure> {
     let characters = source.chars().count();
     if characters > MAX_QUERY_CHARS {
         return Err(QueryFailure::TooLong {
@@ -654,6 +665,7 @@ pub fn run_query(
     });
     let (writes, rendered) = answered?;
     if writes {
+        commit(graph, &working)?;
         *graph = working;
     }
     Ok(rendered)

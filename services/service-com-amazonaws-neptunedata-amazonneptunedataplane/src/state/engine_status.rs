@@ -304,7 +304,7 @@ impl Default for EngineStatusRecord {
             rolling_back_trx_earliest_start_time: None,
             // Every optional engine feature is off until a cluster turns it on, and each
             // entry below says something true of this emulator: there is no DFE result
-            // cache, the stream endpoints are not implemented, no log is collected, no
+            // cache, there is no stream without a unique writer, no log is collected, no
             // cluster has asked for IAM authentication, and edge ids are not inlined. The
             // three a cluster's own configuration settles are replaced by
             // [`EngineStatusRecord::reported`].

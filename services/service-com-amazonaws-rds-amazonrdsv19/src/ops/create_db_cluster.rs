@@ -1609,7 +1609,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // whose data plane is not a graph API served here.
                 let provisioned_graph =
                     crate::state::provisioned_graph_cluster(&record).map(|configuration| {
-                        (record.identifier.clone(), configuration)
+                        let stream = record.db_cluster_parameter_group_name.as_deref()
+                            .and_then(|name| store.resolve_cluster_parameter_group(&region, name))
+                            .and_then(|group| {
+                                let setting = |name| group.parameters.get(name).map(|p| p.value.as_str());
+                                if setting("neptune_streams") != Some("1") {
+                                    return None;
+                                }
+                                let days = setting("neptune_streams_expiry_days").unwrap_or("7").parse::<u8>().ok()?;
+                                (1..=90).contains(&days).then(|| ::service_common::graph_db_clusters::GraphStreamSource {
+                                    resource_id: record.resource_id.clone(),
+                                    days,
+                                })
+                            });
+                        (record.identifier.clone(), configuration, stream)
                     });
                 let monitoring = ::service_common::db_data_sources::MonitoringConfiguration {
                     performance_insights_enabled: record
@@ -1668,9 +1681,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 }
                 // The same hand-off for a graph cluster's own data plane, under the same
                 // lock order: the RDS store is held and the directory is taken second.
-                if let Some((identifier, configuration)) = provisioned_graph {
+                if let Some((identifier, configuration, stream)) = provisioned_graph {
                     if let Some(directory) = crate::state::graph_db_clusters(&*self.engine) {
-                        directory.provision(&identifier, configuration);
+                        directory.provision_with_stream(&identifier, configuration, stream);
                     }
                 }
                 // An Amazon DocumentDB cluster's endpoints authenticate a client as its

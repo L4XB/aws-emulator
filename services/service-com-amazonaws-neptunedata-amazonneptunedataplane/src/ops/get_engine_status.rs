@@ -204,7 +204,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // version, and the features a create turned on. The engine configures none of that
         // — the control plane does — so it is read out of the shared directory and layered
         // over the stored record, which is where every value this engine process owns stays.
-        let record = stored.reported(crate::state::provisioned_cluster(&*self.engine).as_ref());
+        let mut record = stored.reported(crate::state::provisioned_cluster(&*self.engine).as_ref());
+        let source = ::service_common::graph_db_clusters::GraphDbClusters::of(&*self.engine)
+            .and_then(|d| d.stream_source());
+        record.features.insert(crate::state::STREAMS_FEATURE.into(),
+            crate::state::FeatureReport::status(state.lock().stream.available(source.as_ref())));
 
         // "If there are transactions being rolled back, this field is set to the number
         // of such transactions. If there are none, the field doesn't appear at all" — the

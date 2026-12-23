@@ -100,10 +100,21 @@ impl GraphClusterConfiguration {
 /// its own copy.
 #[derive(Debug, Default)]
 pub struct GraphDbClusterDirectory {
+    // Only the RDS front door knows the cluster's immutable ID and startup parameters.
+    streams: BTreeMap<String, GraphStreamSource>,
     /// The configurations, by the identifier the control plane keys a cluster under.
     clusters: BTreeMap<String, GraphClusterConfiguration>,
     /// Registration order, so the ceiling drops the oldest entry first.
     order: VecDeque<String>,
+}
+
+/// Startup settings of a single provisioned graph with an enabled property stream.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct GraphStreamSource {
+    /// Unique across deletion and re-creation under the same name.
+    pub resource_id: String,
+    /// Window applied to committed changes, in days.
+    pub days: u8,
 }
 
 impl GraphDbClusterDirectory {
@@ -112,6 +123,7 @@ impl GraphDbClusterDirectory {
     /// Re-recording an identifier REPLACES its configuration — which is what a cluster whose
     /// configuration was modified needs — and does not move its place in the eviction order.
     pub fn provision(&mut self, identifier: &str, configuration: GraphClusterConfiguration) {
+        self.streams.remove(identifier);
         if self
             .clusters
             .insert(identifier.to_string(), configuration)
@@ -121,6 +133,7 @@ impl GraphDbClusterDirectory {
             while self.order.len() > MAX_PROVISIONED_CLUSTERS {
                 if let Some(oldest) = self.order.pop_front() {
                     self.clusters.remove(&oldest);
+                    self.streams.remove(&oldest);
                 }
             }
         }
@@ -147,6 +160,7 @@ impl GraphDbClusterDirectory {
     /// Drop the record of `identifier`: the cluster it named is gone, so the directory no
     /// longer claims an engine for it.
     pub fn forget(&mut self, identifier: &str) {
+        self.streams.remove(identifier);
         if self.clusters.remove(identifier).is_some() {
             self.order.retain(|held| held != identifier);
         }
@@ -246,6 +260,29 @@ impl GraphDbClusters {
     #[must_use]
     pub fn configuration(&self, identifier: &str) -> Option<GraphClusterConfiguration> {
         self.0.lock().get(identifier).cloned()
+    }
+
+    /// Atomically register the optional startup stream with its cluster incarnation.
+    pub fn provision_with_stream(&self, identifier: &str, configuration: GraphClusterConfiguration,
+        source: Option<GraphStreamSource>) {
+        let mut directory = self.0.lock();
+        directory.provision(identifier, configuration);
+        if let Some(stream) = source {
+            directory.streams.insert(identifier.to_string(), stream);
+        }
+    }
+
+    /// The embedded data plane has a single graph. Never assign events by recency.
+    /// No writer, a disabled stream or ambiguous routing all leave it unavailable.
+    #[must_use]
+    pub fn stream_source(&self) -> Option<GraphStreamSource> {
+        let directory = self.0.lock();
+        if directory.len() != 1 {
+            return None;
+        }
+        let (id, cluster) = directory.clusters.first_key_value()?;
+        cluster.writer_instance_class.as_ref()?;
+        directory.streams.get(id).cloned()
     }
 
     /// The configuration of the cluster a DATA-PLANE request is answering for; see

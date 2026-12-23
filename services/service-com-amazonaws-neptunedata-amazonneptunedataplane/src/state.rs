@@ -89,6 +89,7 @@ mod ml;
 mod open_cypher;
 mod parse_refusal;
 mod property_graph;
+pub(crate) mod property_stream;
 mod rdf_summary;
 mod statistics;
 
@@ -491,6 +492,8 @@ pub struct ComAmazonawsNeptunedataAmazonneptunedataplaneState {
     /// The nodes and relationships the openCypher endpoints read and write — this
     /// engine's one copy of the graph's data.
     pub graph: PropertyGraph,
+    /// Committed openCypher changes for a single unambiguous graph incarnation.
+    pub(crate) stream: property_stream::Journal,
     /// The Neptune ML resources this engine holds, which the ML endpoints read and write.
     pub ml: MlRegistry,
     /// Every index rebuild the storage layer has admitted, keyed by rebuild id. The three
@@ -666,6 +669,7 @@ impl ComAmazonawsNeptunedataAmazonneptunedataplaneState {
             return false;
         }
         self.graph.clear();
+        self.stream = property_stream::Journal::default();
         self.gremlin_queries.cancel_all(now);
         self.open_cypher_queries.cancel_all(now);
         self.fast_reset.consume(now);

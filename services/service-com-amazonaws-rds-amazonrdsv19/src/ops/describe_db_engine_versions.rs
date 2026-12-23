@@ -1481,6 +1481,21 @@ const fn row(
     }
 }
 
+/// Limitless releases have their own minor version sequence. They must be
+/// discoverable by exact version without changing the engine or major default.
+/// See <https://docs.aws.amazon.com/AmazonRDS/latest/AuroraPostgreSQLReleaseNotes/limitless-updates.html>.
+const fn limitless_16_row(version: &'static str) -> CatalogVersion {
+    row(
+        "aurora-postgresql",
+        version,
+        "16",
+        "aurora-postgresql16-limitless",
+        STATUS_AVAILABLE,
+        DefaultLevel::Neither,
+        &AURORA_POSTGRESQL_LIMITLESS,
+    )
+}
+
 /// The catalogue row of the Amazon DocumentDB engine version `version`, read from the
 /// SHARED catalog of that engine
 /// ([`::service_common::docdb_engine_catalog::published_row`]).
@@ -1833,20 +1848,7 @@ pub(crate) const CATALOG: &[CatalogVersion] = &[
         DefaultLevel::Neither,
         &AURORA_POSTGRESQL_15,
     ),
-    // The Aurora Limitless Database build of the Aurora PostgreSQL 16 line. Its DB
-    // parameter group family is the LINE's family with the Limitless suffix
-    // ([`LIMITLESS_PARAMETER_GROUP_FAMILY_SUFFIX`]): Aurora Limitless Database has a
-    // parameter-group family of its own, so a cluster created on this build carries the
-    // default group of that family and a caller creates its own groups in it.
-    row(
-        "aurora-postgresql",
-        "16.4-limitless",
-        "16",
-        "aurora-postgresql16-limitless",
-        STATUS_AVAILABLE,
-        DefaultLevel::Neither,
-        &AURORA_POSTGRESQL_LIMITLESS,
-    ),
+    limitless_16_row("16.4-limitless"),
     row(
         "aurora-postgresql",
         "16.6",
@@ -1856,6 +1858,7 @@ pub(crate) const CATALOG: &[CatalogVersion] = &[
         DefaultLevel::Neither,
         &AURORA_POSTGRESQL_15,
     ),
+    limitless_16_row("16.6-limitless"),
     // The community PostgreSQL release between the two builds around it: an Aurora
     // PostgreSQL family packages the community releases of its line, so a line's rows are
     // the releases that line was offered in, with no release of it skipped — a client that
@@ -1870,6 +1873,7 @@ pub(crate) const CATALOG: &[CatalogVersion] = &[
         DefaultLevel::Neither,
         &AURORA_POSTGRESQL_15,
     ),
+    limitless_16_row("16.8-limitless"),
     row(
         "aurora-postgresql",
         "16.9",
@@ -1879,6 +1883,9 @@ pub(crate) const CATALOG: &[CatalogVersion] = &[
         DefaultLevel::Neither,
         &AURORA_POSTGRESQL_15,
     ),
+    limitless_16_row("16.9-limitless"),
+    limitless_16_row("16.10-limitless"),
+    limitless_16_row("16.11-limitless"),
     // The build the 16 line has moved to: the newest community PostgreSQL release of that line
     // this catalogue publishes.
     row(
@@ -1890,6 +1897,7 @@ pub(crate) const CATALOG: &[CatalogVersion] = &[
         DefaultLevel::Major,
         &AURORA_POSTGRESQL_15,
     ),
+    limitless_16_row("16.13-limitless"),
     // The current build of the Aurora PostgreSQL line, and so this engine's default: a
     // family's rows have to reach the builds the engine is being created with TODAY (see
     // the Aurora MySQL 3 row above), and a create that names no version provisions the

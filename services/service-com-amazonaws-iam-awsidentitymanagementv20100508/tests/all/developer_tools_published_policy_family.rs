@@ -546,3 +546,48 @@ async fn an_arn_aws_publishes_no_policy_under_is_refused_and_attaches_nothing() 
         "every attach was refused, so the role must carry nothing"
     );
 }
+
+#[test]
+fn server_codedeploy_policy_tracks_the_published_v12_fleet_permissions() {
+    // https://docs.aws.amazon.com/aws-managed-policy/latest/reference/AWSCodeDeployRole.html
+    let arn = "arn:aws:iam::aws:policy/service-role/AWSCodeDeployRole";
+    let entry = state::aws_managed_policy(arn).expect("published CodeDeploy service role");
+    assert_eq!(entry.default_version_id, "v12");
+    let policy: serde_json::Value =
+        serde_json::from_str(entry.document.expect("version document")).unwrap();
+    let statements = policy["Statement"].as_array().unwrap();
+    assert_eq!(statements.len(), 1);
+    let grants = &statements[0];
+    assert_eq!(grants["Effect"], "Allow");
+    assert_eq!(grants["Resource"], "*");
+    let actions: std::collections::BTreeSet<_> = grants["Action"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap())
+        .collect();
+    for action in [
+        "autoscaling:CreateAutoScalingGroup",
+        "autoscaling:AttachLoadBalancerTargetGroups",
+        "autoscaling:PutScalingPolicy",
+        "autoscaling:DeleteAutoScalingGroup",
+        "elasticloadbalancing:DescribeTargetGroupAttributes",
+        "cloudwatch:PutMetricAlarm",
+    ] {
+        assert!(actions.contains(action), "missing {action}");
+    }
+    // Launch-template permissions are supplied separately by the operator.
+    for action in [
+        "ec2:RunInstances",
+        "ec2:CreateTags",
+        "iam:PassRole",
+        "s3:GetObject",
+        "s3:GetObjectVersion",
+        "s3:ListBucket",
+        "lambda:InvokeFunction",
+    ] {
+        assert!(!actions.contains(action), "unexpected {action}");
+    }
+    assert_eq!(actions.len(), 41);
+    assert_eq!(grants["Action"].as_array().unwrap().len(), actions.len());
+}

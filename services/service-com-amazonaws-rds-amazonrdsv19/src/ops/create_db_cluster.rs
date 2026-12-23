@@ -802,6 +802,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             global_cluster_identifier,
             replication_source_arn,
             source_ready_at,
+            subnet_placement,
             _identifier_claim,
         ) = {
             let mut store = state.lock();
@@ -1078,6 +1079,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into());
             }
 
+            // Prefer a complete placement backed by actual subnet membership. Repeated
+            // subnets in a zone count once and the caller's subnet order is immaterial.
+            // Retain the regional model if the group cannot establish a full placement.
+            let subnet_placement = named_subnet_group.as_ref().and_then(|group| {
+                let zones: std::collections::BTreeSet<_> = group
+                    .subnet_ids
+                    .iter()
+                    .filter_map(|subnet| group.subnet_zones.get(subnet))
+                    .collect();
+                let count = crate::state::CLUSTER_PLACEMENT_ZONE_COUNT;
+                (zones.len() >= count).then(|| zones.into_iter().take(count).cloned().collect())
+            });
+
             // The mint the cluster's own identities are drawn from, taken last so a create
             // this scope refused draws none.
             (
@@ -1085,6 +1099,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 global_cluster_identifier,
                 replication_source_arn,
                 source_ready_at,
+                subnet_placement,
                 identifier_claim,
             )
         };
@@ -1287,15 +1302,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             port: input
                 .port
                 .unwrap_or_else(|| crate::state::default_port(&input.engine)),
-            // "A list of Availability Zones (AZs) where you specifically want to create DB
-            // instances in the DB cluster" — a cluster the request names none for spans the
-            // zones RDS picks for it, which for both cluster types is three ("the request
-            // creates a writer and two reader DB instances for you, each in a different
-            // Availability Zone"): the Region's first three
-            // ([`crate::state::cluster_placement_zones`]), whatever the number the Region
-            // itself exposes.
+            // A caller's explicit zones take precedence over automatic placement.
             availability_zones: if availability_zones.is_empty() {
-                crate::state::cluster_placement_zones(&region)
+                subnet_placement.unwrap_or_else(|| crate::state::cluster_placement_zones(&region))
             } else {
                 availability_zones
             },

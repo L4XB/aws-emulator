@@ -1501,6 +1501,9 @@ struct OriginFetch {
 /// the viewer.
 #[derive(Debug)]
 struct OriginLeg {
+    /// A snapshot of the VPC origin used to plan this specific fetch.
+    vpc: Option<VpcOriginEndpointConfig>,
+    vpc_requested: bool,
     /// The absolute URI of the origin request.
     uri: String,
     /// What the origin's ORIGIN ACCESS CONTROL makes of this fetch, or `None` for an origin
@@ -2696,6 +2699,8 @@ fn plan_resolved(
             req.headers().get("authorization").is_some(),
         );
         Some(OriginLeg {
+            vpc: vpc_endpoint.cloned(),
+            vpc_requested: origin.vpc_origin_config.is_some(),
             uri,
             access,
             headers,
@@ -3769,7 +3774,20 @@ async fn attempt_origin<Eng: Send + Sync + 'static>(
         }
     };
     let transport = ctx.callback().http_connector();
-    let answered = ::tokio::time::timeout(read_timeout, transport.call(request)).await;
+    let strict = leg.vpc_requested && super::vpc_origin_tls::enabled(engine);
+    if strict && leg.vpc.is_none() {
+        return Attempted::Unreachable {
+            status: BAD_GATEWAY,
+            detail: NO_ORIGIN_DETAIL,
+        };
+    }
+    let answered = ::tokio::time::timeout(read_timeout, async {
+        if let Some(target) = super::vpc_origin_tls::selected(engine, leg.vpc.as_ref()) {
+            return target.fetch(request).await;
+        }
+        transport.call(request).await
+    })
+    .await;
     let response = match answered {
         Err(_elapsed) => {
             ::tracing::warn!(
@@ -3789,7 +3807,7 @@ async fn attempt_origin<Eng: Send + Sync + 'static>(
                 "the configured origin could not be reached"
             );
             return Attempted::Unreachable {
-                status: GATEWAY_TIMEOUT,
+                status: if strict { BAD_GATEWAY } else { GATEWAY_TIMEOUT },
                 detail: NO_ORIGIN_CONNECTION_DETAIL,
             };
         }

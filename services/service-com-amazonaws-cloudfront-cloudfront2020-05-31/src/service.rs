@@ -111,6 +111,7 @@ pub mod absent_required_header;
 /// — the step an operation takes before it reads or writes anything.
 pub mod authorization;
 pub mod edge;
+pub mod vpc_origin_tls;
 /// What the edge REPORTS about the viewer traffic it served: the per-distribution CloudWatch
 /// series every answer it serves is counted into.
 pub mod edge_metrics;

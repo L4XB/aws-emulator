@@ -26,7 +26,8 @@ http = { workspace = true }
 # is what makes the published `DomainName` an address a viewer dials with its own client
 # (`src/state/edge_endpoint.rs`). `hyper-util` carries the tokio IO and timer adapters for
 # it, `http-body-util` the bounded body reader and the one-shot body.
-hyper = { version = "1", features = ["server", "http1"] }
+hyper = { version = "1", features = ["client", "server", "http1"] }
+tokio-rustls = "0.26"
 hyper-util = { version = "0.1", features = ["tokio"] }
 http-body-util = "0.1"
 serde_json = { workspace = true }

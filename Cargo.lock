@@ -13820,6 +13820,7 @@ dependencies = [
  "sha2 0.10.9",
  "smithy-model-embed",
  "tokio",
+ "tokio-rustls",
  "tracing",
  "x509-cert",
  "zip",

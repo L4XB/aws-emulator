@@ -9,6 +9,7 @@ mod service_deployment_rollback;
 mod started_rollouts;
 mod superseded_deployments;
 mod service_scaling;
+mod fargate_zones;
 
 impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
     /// Materialise every lifecycle transition the clock has already made due, as of
@@ -4056,9 +4057,17 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
         // The interface an `awsvpc` task is allocated is allocated to EVERY task of it,
         // whoever places it, out of the network configuration the placement runs under —
         // for a service's task, the service's own.
+        let mut task_network = placement.network_configuration.clone();
+        if placement_launch_type.as_deref() == Some(LAUNCH_TYPE_FARGATE)
+            && definition.network_mode == NETWORK_MODE_AWSVPC
+        {
+            if let Some(network) = task_network.as_mut() {
+                self.spread_fargate_task(service, network);
+            }
+        }
         let attachments = self.mint_task_attachments(
             &definition.network_mode,
-            placement.network_configuration.as_ref(),
+            task_network.as_ref(),
             container_instance_arn.as_deref(),
             now,
         );
@@ -4104,7 +4113,7 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
         // resolved above — before anything of the task was minted.
         let availability_zone = self.task_availability_zone(
             container_instance_arn.as_deref(),
-            &configured_subnets(placement.network_configuration.as_ref()),
+            &configured_subnets(task_network.as_ref()),
         );
         // The HOST ports the containers of a task placed on a container instance are bound to,
         // recorded once the host is known ([`super::host_port_bindings`]).
@@ -4207,10 +4216,7 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
             volume_configurations: Vec::new(),
             // The networking the placement runs under, which for a service's task is the
             // service's own — the placement the image fetch is decided against.
-            awsvpc_configuration: placement
-                .network_configuration
-                .as_ref()
-                .and_then(|configuration| configuration.awsvpc_configuration.clone()),
+            awsvpc_configuration: task_network.and_then(|network| network.awsvpc_configuration),
             // Whether the images this task's containers run can be fetched from that
             // placement is the launching call's to decide, with this store's guard
             // dropped ([`crate::state::evaluate_image_pulls`]).

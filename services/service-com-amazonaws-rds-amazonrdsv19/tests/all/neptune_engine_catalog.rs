@@ -327,6 +327,31 @@ async fn one_release_of_the_graph_engine_is_reported_on_its_own() {
 }
 
 #[tokio::test]
+async fn explicit_graph_patch_selection_preserves_the_engine_default() {
+    let router = emulator();
+    for (selector, value, expected) in [
+        ("EngineVersion", "1.4.8.1", "1.4.8.1"),
+        ("DefaultOnly", "true", "1.4.8.0"),
+    ] {
+        let body = expect_ok(
+            selector,
+            call(
+                &router,
+                "DescribeDBEngineVersions",
+                &[("Engine", ENGINE), (selector, value)],
+            )
+            .await,
+        );
+        let rows = subtrees(&body, "DBEngineVersion");
+        assert_eq!(rows.len(), 1, "{selector} returned {body}");
+        let scalars = scalars_of(&rows[0]);
+        assert_eq!(text(&scalars, "EngineVersion"), expected);
+        assert_eq!(text(&scalars, "DBParameterGroupFamily"), "neptune1.4");
+        assert_eq!(text(&scalars, "Status"), "available");
+    }
+}
+
+#[tokio::test]
 async fn the_graph_engine_is_orderable_for_every_version_it_publishes() {
     let router = emulator();
 

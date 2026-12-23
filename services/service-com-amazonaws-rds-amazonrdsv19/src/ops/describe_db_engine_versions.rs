@@ -2687,6 +2687,17 @@ pub(crate) const CATALOG: &[CatalogVersion] = &[
         DefaultLevel::Engine,
         &NEPTUNE,
     ),
+    // Support explicit selection without changing the existing engine default.
+    // https://docs.aws.amazon.com/neptune/latest/userguide/engine-releases-1.4.8.1.html
+    row(
+        "neptune",
+        "1.4.8.1",
+        "1.4",
+        "neptune1.4",
+        STATUS_AVAILABLE,
+        DefaultLevel::Neither,
+        &NEPTUNE,
+    ),
     // --- Oracle -----------------------------------------------------------
     row(
         "oracle-ee",

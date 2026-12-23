@@ -104,6 +104,7 @@ use aws_smithy_runtime_api::http::{Request as WireRequest, Response as WireRespo
 /// Whether IAM lets the principal a request speaks for perform the action it asks for, taken
 /// in front of every operation of this service ([`AuthorizationGate`]).
 pub mod authorization;
+pub mod device;
 
 /// The header a restJson1 client resolves an error SHAPE from.
 const ERROR_TYPE_HEADER: &str = "x-amzn-errortype";

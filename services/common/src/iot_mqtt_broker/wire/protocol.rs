@@ -368,6 +368,8 @@ pub enum Connack {
     UnsupportedProtocolVersion,
     /// The client id is not one a session can be keyed by.
     ClientIdNotValid,
+    /// A certificate-bound session was refused.
+    NotAuthorized,
     /// The broker is holding as many sessions as it will.
     ServerUnavailable,
 }
@@ -391,6 +393,7 @@ pub fn render_connack(
                 Connack::UnsupportedProtocolVersion => {
                     v4::ConnectReturnCode::RefusedProtocolVersion
                 }
+                Connack::NotAuthorized => v4::ConnectReturnCode::NotAuthorized,
                 Connack::ClientIdNotValid => v4::ConnectReturnCode::BadClientId,
                 Connack::ServerUnavailable => v4::ConnectReturnCode::ServiceUnavailable,
             };
@@ -402,6 +405,7 @@ pub fn render_connack(
                 Connack::UnsupportedProtocolVersion => {
                     v5::ConnectReturnCode::UnsupportedProtocolVersion
                 }
+                Connack::NotAuthorized => v5::ConnectReturnCode::NotAuthorized,
                 Connack::ClientIdNotValid => v5::ConnectReturnCode::ClientIdentifierNotValid,
                 Connack::ServerUnavailable => v5::ConnectReturnCode::ServerUnavailable,
             };
@@ -440,6 +444,8 @@ pub enum Grant {
     Qos(i32),
     /// The filter is no topic filter this broker will subscribe.
     TopicFilterInvalid,
+    /// The client may not subscribe to this filter.
+    NotAuthorized,
     /// The session already subscribes to as many filters as it may.
     QuotaExceeded,
 }
@@ -459,7 +465,7 @@ pub fn render_suback(
                 .iter()
                 .map(|grant| match grant {
                     Grant::Qos(qos) => v4::SubscribeReasonCode::Success(qos_of(*qos)),
-                    Grant::TopicFilterInvalid | Grant::QuotaExceeded => {
+                    Grant::NotAuthorized | Grant::TopicFilterInvalid | Grant::QuotaExceeded => {
                         v4::SubscribeReasonCode::Failure
                     }
                 })
@@ -475,6 +481,7 @@ pub fn render_suback(
                         v5::SubscribeReasonCode::QoS1
                     }
                     Grant::Qos(_at_most_once) => v5::SubscribeReasonCode::QoS0,
+                    Grant::NotAuthorized => v5::SubscribeReasonCode::NotAuthorized,
                     Grant::TopicFilterInvalid => v5::SubscribeReasonCode::TopicFilterInvalid,
                     Grant::QuotaExceeded => v5::SubscribeReasonCode::QuotaExceeded,
                 })

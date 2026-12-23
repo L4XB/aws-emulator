@@ -158,7 +158,7 @@ impl NativeHandler for MqttEndpoint {
             let stream: ListenerConn =
                 Box::new(crate::in_band_tls::Prefixed::new(first.to_vec(), conn));
             if first[0] == MQTT_CONNECT_FIRST_BYTE {
-                serve_mqtt(state, published, commands, stream).await;
+                serve_mqtt(state, published, commands, stream, None).await;
             } else {
                 super::https_plane::serve(callback, stream).await;
             }
@@ -191,12 +191,61 @@ struct SessionOpened {
     displaced: Option<lifecycle::EndedSession>,
 }
 
+/// Optional authorizer for an embedded, certificate-bound connection.
+/// The embedding supplies a server TLS configuration requiring a trusted client certificate.
+pub trait DevicePolicy: Sync + Send {
+    /// Evaluate one action against the actual peer certificate and the decoded MQTT packet.
+    fn permits(&self, peer: &[u8], client: &str, action: &str, target: &str) -> bool;
+}
+
+#[derive(Clone, Copy)]
+struct Device<'a> {
+    peer: &'a [u8],
+    policy: &'a dyn DevicePolicy,
+}
+
+/// Serve an already handshaken, in-process duplex connection. Only clean sessions
+/// with no will, persistence or retained publications are supported on this path.
+/// The standard listener and its TLS configuration are unaffected.
+pub async fn serve_device(
+    state: ::engine::ServiceState<MqttBrokerState>,
+    conn: ::tokio_rustls::server::TlsStream<::tokio::io::DuplexStream>,
+    policy: &dyn DevicePolicy,
+) {
+    let Some(leaf) = conn
+        .get_ref()
+        .1
+        .peer_certificates()
+        .and_then(|chain| chain.first())
+        .map(|cert| cert.to_vec())
+    else {
+        return;
+    };
+    let device = Device {
+        peer: &leaf,
+        policy,
+    };
+    serve_mqtt(
+        state,
+        Arc::new(OnceLock::new()),
+        None,
+        Box::new(conn),
+        Some(device),
+    )
+    .await;
+}
+
+fn refused(device: Option<Device<'_>>, client: &str, action: &str, target: &str) -> bool {
+    device.is_some_and(|d| !d.policy.permits(d.peer, client, action, target))
+}
+
 /// Serve one MQTT connection: open its session, then answer its packets until it closes.
 async fn serve_mqtt(
     state: ::engine::ServiceState<MqttBrokerState>,
     published: Arc<OnceLock<String>>,
     commands: Option<super::commands::CommandsPlane>,
     conn: ListenerConn,
+    device: Option<Device<'_>>,
 ) {
     let (mut reader, mut writer) = ::tokio::io::split(conn);
     let mut buffer = BytesMut::with_capacity(READ_CHUNK_BYTES);
@@ -221,6 +270,15 @@ async fn serve_mqtt(
     };
 
     let client_id = connect.client_id.clone();
+    if device.is_some()
+        && (!connect.clean_session
+            || connect.last_will.is_some()
+            || connect.session_expiry_seconds != 0
+            || refused(device, &client_id, "iot:Connect", &client_id))
+    {
+        let _ = write_connack(version, &mut writer, protocol::Connack::NotAuthorized).await;
+        return;
+    }
     if client_id.is_empty() {
         // A session is keyed by its client id, so a connection that names none cannot be
         // reported on at all: MQTT's own refusal for an unusable client id.
@@ -426,6 +484,9 @@ async fn serve_mqtt(
     // as a redelivery on a resumed session carries.
     let mut next_packet_id: u16 = 1;
     for message in queued {
+        if refused(device, &client_id, "iot:Receive", &message.topic) {
+            continue;
+        }
         let packet_id = next_packet_id;
         next_packet_id = next_packet_id.checked_add(1).unwrap_or(1);
         // A redelivery is a message forwarded by ordinary publishing, so its RETAIN flag
@@ -449,6 +510,7 @@ async fn serve_mqtt(
         version,
         &state,
         commands.as_ref(),
+        device,
         &client_id,
         connection_id,
         &closing,
@@ -502,6 +564,7 @@ async fn serve_session<R, W>(
     version: protocol::Version,
     state: &::engine::ServiceState<MqttBrokerState>,
     commands: Option<&super::commands::CommandsPlane>,
+    device: Option<Device<'_>>,
     client_id: &str,
     connection_id: u64,
     closing: &Notify,
@@ -535,6 +598,9 @@ where
                 // The session this connection belongs to is gone from the store when the
                 // deliveries end, so there is nothing left to serve and nothing to record.
                 let delivery = delivery?;
+                if refused(device, client_id, "iot:Receive", &delivery.message.topic) {
+                    continue;
+                }
                 let packet_id = next_packet_id;
                 next_packet_id = next_packet_id.checked_add(1).unwrap_or(1);
                 // A delivery somebody is waiting on is acknowledged by the CLIENT's own
@@ -573,6 +639,11 @@ where
                 mut message,
                 packet_id,
             } => {
+                if device.is_some()
+                    && (message.retain || refused(device, client_id, "iot:Publish", &message.topic))
+                {
+                    return Some(CONNECTION_LOST);
+                }
                 if message.qos > MAX_GRANTED_QOS {
                     // AWS IoT Core supports QoS 0 and 1 only, so there is no exchange
                     // this broker could complete for a QoS 2 publication.
@@ -666,6 +737,13 @@ where
                 }
             }
             protocol::ClientPacket::Subscribe { packet_id, filters } => {
+                // A policy can read service state. Never evaluate it under the broker lock.
+                let denied = device.map(|d| {
+                    filters
+                        .iter()
+                        .map(|filter| refused(Some(d), client_id, "iot:Subscribe", &filter.path))
+                        .collect::<Vec<_>>()
+                });
                 let mut granted = Vec::with_capacity(filters.len());
                 // The DISTINCT filters this SUBSCRIBE subscribed, each with the QoS it was
                 // granted: at most [`MAX_SUBSCRIPTIONS_PER_SESSION`] of them, however many
@@ -694,7 +772,11 @@ where
                     {
                         return None;
                     }
-                    for filter in &filters {
+                    for (index, filter) in filters.iter().enumerate() {
+                        if denied.as_ref().is_some_and(|results| results[index]) {
+                            granted.push(protocol::Grant::NotAuthorized);
+                            continue;
+                        }
                         // A filter longer than a topic can be, one that is no filter at
                         // all, and one past the session's subscription quota are each
                         // refused for that filter alone — which is what a SUBACK's
@@ -768,6 +850,9 @@ where
                 // reading one at a time is what keeps one packet from making the broker hold
                 // a copy of the whole store.
                 for (topic, qos) in answered {
+                    if refused(device, client_id, "iot:Receive", &topic) {
+                        continue;
+                    }
                     let Some(mut message) = state.lock().retained_messages.get(&topic).cloned()
                     else {
                         // The topic was cleared between the SUBACK and this write, so there

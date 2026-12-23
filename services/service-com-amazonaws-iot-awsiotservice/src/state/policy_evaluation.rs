@@ -110,6 +110,23 @@ impl SimulatedConnection {
         Self { entries }
     }
 
+    /// Evaluate non-exclusive Thing variables from registry membership at packet time.
+    /// A client ID alone cannot supply an attached Thing name.
+    pub fn for_device(client_id: &str, attached: bool) -> Self {
+        let mut connection = Self::new(Some(client_id), LOOPBACK_SOURCE_IP);
+        connection.entries.push((
+            "iot:Connection.Thing.IsAttached".into(),
+            attached.to_string(),
+        ));
+        if attached {
+            connection.entries.push((
+                "iot:Connection.Thing.ThingName".into(),
+                client_id.to_owned(),
+            ));
+        }
+        connection
+    }
+
     /// The pairs a condition clause and a policy variable are read against.
     fn context(&self) -> &[(String, String)] {
         &self.entries

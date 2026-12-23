@@ -63,9 +63,8 @@
 //! What it answers is what this emulator knows: the modelled `404` for a service
 //! whose current deployment declares no `publicEndpoint` ("If no public endpoint is
 //! specified in the currentDeployment, this URL returns a 404 response"), and `501`
-//! where one IS declared — this emulator runs no container runtime, so the deployed
-//! image's own response is not something it can produce, and synthesising a body
-//! that image never served would be inventing content.
+//! by default when one is declared. An embedding application may install a
+//! local reader for GET requests to the active HTTP deployment's root.
 //!
 //! ## The container image registry address
 //!
@@ -96,6 +95,7 @@ use smithy_server_runtime::{
 use std::sync::Arc;
 
 pub mod container_image_registry;
+pub mod runtime;
 
 /// The refusal CLASS a body the FRAMEWORK rendered carries: the modelled `code` member a
 /// Lightsail client branches on, for the one refusal no handler of this service gets to
@@ -133,6 +133,7 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     /// `self.engine` of its own; it must read the one store the operations write,
     /// not a second copy.
     engine: Arc<Eng>,
+    reader: Option<Arc<runtime::Reader>>,
 }
 
 impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
@@ -148,7 +149,14 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
                 management_events::audited_table(&engine),
             ),
             engine,
+            reader: None,
         }
+    }
+
+    /// Read live HTTP roots from a trusted local runtime for this service only.
+    pub fn with_container_reader(mut self, reader: Arc<runtime::Reader>) -> Self {
+        self.reader = Some(reader);
+        self
     }
 }
 
@@ -291,7 +299,9 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // served. Anything else keeps the framework's default.
         let path = request_path(req.uri());
         if let Some(target) = crate::state::parse_container_service_public_path(path) {
-            return Some(self.serve_container_service_endpoint(req.method(), &target));
+            let root = req.method() == "GET" && !req.uri().contains('?')
+                && matches!(path.splitn(6, '/').nth(5), None | Some(""));
+            return Some(self.serve_container_service_endpoint(req.method(), &target, root));
         }
         // The announced container image registry address is the same case: not in
         // the model, so this is where it is served.
@@ -330,35 +340,25 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
         &self,
         method: &str,
         target: &crate::state::ContainerServicePublicTarget,
+        root: bool,
     ) -> RtResponse {
-        let Some(serves_a_public_endpoint) =
-            crate::state::with_state(&*self.engine, |store| {
-                store
-                    .container_service(&target.region, &target.name)
-                    .filter(|service| service.domain_token == target.domain_token)
-                    .map(|service| {
-                        service
-                            .current_deployment()
-                            .is_some_and(|deployment| deployment.public_endpoint.is_some())
-                    })
-            })
-        else {
+        use runtime::Endpoint;
+        let reader = self.reader.as_deref().filter(|_| root);
+        let Some(endpoint) = crate::state::with_state(&*self.engine, |store| {
+            store
+                .container_service(&target.region, &target.name)
+                .filter(|service| service.domain_token == target.domain_token)
+                .map(|service| runtime::resolve(target, service, reader.is_some()))
+                .unwrap_or(Endpoint::Absent)
+        }) else {
             return endpoint_response(method, 503, STORE_UNAVAILABLE);
         };
-        match serves_a_public_endpoint {
-            // The modelled answer, from `ContainerService$url`'s own
-            // documentation: "If no public endpoint is specified in the
-            // currentDeployment, this URL returns a 404 response." A URL that names
-            // no stored service at all is the same 404: nothing is published there,
-            // and the two are not told apart, so a caller cannot probe for services
-            // it was not handed the URL of.
-            None | Some(false) => endpoint_response(method, 404, NO_PUBLIC_ENDPOINT),
-            // A public endpoint IS declared, and what belongs here is the response
-            // of the container image behind it. This emulator runs no container
-            // runtime, so that response is not something it can produce, and a body
-            // the image never served would be invented content: the honest answer is
-            // that this part is not implemented.
-            Some(true) => endpoint_response(method, 501, NO_CONTAINER_RUNTIME),
+        // Release the engine lock before calling application code.
+        match (endpoint, reader) {
+            (Endpoint::Absent, _) => endpoint_response(method, 404, NO_PUBLIC_ENDPOINT),
+            (Endpoint::Unavailable, _) => endpoint_response(method, 503, STORE_UNAVAILABLE),
+            (Endpoint::Ready(route), Some(read)) => runtime::deliver(read, &route),
+            _ => endpoint_response(method, 501, NO_CONTAINER_RUNTIME),
         }
     }
 

@@ -20,9 +20,9 @@
 //!   `Connect` request Amazon MSK's auth-token signer produces. What is checked of
 //!   either is its FORM: the documented version, that action, a signature, and a
 //!   credential scoped to this cluster's Region and to the MSK data plane's signing
-//!   name. The SIGNATURE itself is not verified and the policies behind the access key
-//!   are not evaluated — this emulator evaluates no IAM — so a payload that is not a
-//!   signed `Connect` request is refused and one that is, is served.
+//!   name. This parser does not verify the signature. The broker consults the IAM
+//!   policies for the resulting principal before accepting the connection and when
+//!   authorizing resource operations (see `super::iam_access`).
 //!
 //! Nothing here is waved through: a refusal is the protocol's own
 //! `SASL_AUTHENTICATION_FAILED`, and an exchange that has not finished leaves the

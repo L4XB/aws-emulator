@@ -22,9 +22,9 @@
 use ::bytes::{Bytes, BytesMut};
 use ::kafka_protocol::messages as wire;
 use ::kafka_protocol::messages::{
+    fetch_request::{FetchPartition, FetchTopic},
     join_group_request::JoinGroupRequestProtocol,
     produce_request::{PartitionProduceData, TopicProduceData},
-    fetch_request::{FetchPartition, FetchTopic},
     ApiKey, FetchRequest, FetchResponse, GroupId, JoinGroupRequest, JoinGroupResponse,
     ProduceRequest, ProduceResponse, SaslAuthenticateRequest, SaslAuthenticateResponse,
     SaslHandshakeRequest, SaslHandshakeResponse, TopicName,
@@ -71,7 +71,7 @@ async fn a_produce_and_a_fetch_are_each_decided_against_the_principals_policies(
             "a policy that allows the read but not the write",
             Some(policy_allowing(
                 &[CONNECT, READ_DATA, DESCRIBE_TOPIC],
-                &[cluster_wide_resource("topic")],
+                &[cluster_resource(), cluster_wide_resource("topic")],
             )),
             TOPIC,
             ResponseError::TopicAuthorizationFailed.code(),
@@ -81,7 +81,7 @@ async fn a_produce_and_a_fetch_are_each_decided_against_the_principals_policies(
             "a policy that allows both",
             Some(policy_allowing(
                 &[CONNECT, READ_DATA, WRITE_DATA, DESCRIBE_TOPIC],
-                &[cluster_wide_resource("topic")],
+                &[cluster_resource(), cluster_wide_resource("topic")],
             )),
             TOPIC,
             0,
@@ -91,15 +91,15 @@ async fn a_produce_and_a_fetch_are_each_decided_against_the_principals_policies(
             "a policy scoped to another topic",
             Some(policy_allowing(
                 &[CONNECT, READ_DATA, WRITE_DATA, DESCRIBE_TOPIC],
-                &[topic_resource(OTHER_TOPIC)],
+                &[cluster_resource(), topic_resource(OTHER_TOPIC)],
             )),
             TOPIC,
             ResponseError::TopicAuthorizationFailed.code(),
             ResponseError::TopicAuthorizationFailed.code(),
         ),
         (
-            "a principal whose permission set is empty",
-            None,
+            "a principal with only the cluster connection grant",
+            Some(policy_allowing(&[CONNECT], &[cluster_resource()])),
             TOPIC,
             ResponseError::TopicAuthorizationFailed.code(),
             ResponseError::TopicAuthorizationFailed.code(),
@@ -110,7 +110,12 @@ async fn a_produce_and_a_fetch_are_each_decided_against_the_principals_policies(
         let cluster = given_iam_cluster(&emulator, &format!("iam-dataplane-{index}")).await;
         given_topic(&emulator, &cluster, TOPIC).await;
         let access_key_id = format!("ASIAKAFKADATAPLANE{index}");
-        given_principal(&emulator, &format!("kafka-client-{index}"), &access_key_id, policy.as_ref());
+        given_principal(
+            &emulator,
+            &format!("kafka-client-{index}"),
+            &access_key_id,
+            policy.as_ref(),
+        );
 
         let authority = sasl_iam_address(&emulator, &cluster, case).await;
         let mut client = iam_client(case, &authority, &access_key_id).await;
@@ -153,7 +158,12 @@ async fn joining_a_group_is_decided_against_the_groups_own_scope() {
             },
         ],
     });
-    given_principal(&emulator, "kafka-group-client", access_key_id, Some(&policy));
+    given_principal(
+        &emulator,
+        "kafka-group-client",
+        access_key_id,
+        Some(&policy),
+    );
 
     let authority = sasl_iam_address(&emulator, &cluster, case).await;
     let mut client = iam_client(case, &authority, access_key_id).await;
@@ -237,7 +247,12 @@ async fn the_transaction_calls_are_decided_against_the_group_and_the_topic_scope
             },
         ],
     });
-    given_principal(&emulator, "kafka-transactional-client", access_key_id, Some(&policy));
+    given_principal(
+        &emulator,
+        "kafka-transactional-client",
+        access_key_id,
+        Some(&policy),
+    );
 
     let authority = sasl_iam_address(&emulator, &cluster, case).await;
     let mut client = iam_client(case, &authority, access_key_id).await;
@@ -267,10 +282,7 @@ async fn the_transaction_calls_are_decided_against_the_group_and_the_topic_scope
     // (the topic a call names, what AddPartitionsToTxn answers for it)
     let topics: &[(&str, i16)] = &[
         (TOPIC, 0),
-        (
-            OTHER_TOPIC,
-            ResponseError::TopicAuthorizationFailed.code(),
-        ),
+        (OTHER_TOPIC, ResponseError::TopicAuthorizationFailed.code()),
     ];
     for (topic, expected) in topics {
         let added = add_partitions(&mut client, case, transactional_id, producer, topic).await;
@@ -503,6 +515,15 @@ async fn sasl_iam_address(emulator: &Emulator, cluster: &str, case: &str) -> Str
 /// names: the exchange Amazon MSK's IAM access control defines, whose payload says which
 /// key signed it.
 async fn iam_client(case: &str, authority: &str, access_key_id: &str) -> Client {
+    let (client, code) = iam_exchange(case, authority, access_key_id).await;
+    assert_eq!(
+        code, 0,
+        "case {case:?}: the IAM connection must be accepted"
+    );
+    client
+}
+
+async fn iam_exchange(case: &str, authority: &str, access_key_id: &str) -> (Client, i16) {
     let mut client = Client::tls(case, authority).await;
     client.api_versions(case).await;
     let handshake: SaslHandshakeResponse = client
@@ -510,8 +531,7 @@ async fn iam_client(case: &str, authority: &str, access_key_id: &str) -> Client 
             case,
             ApiKey::SaslHandshake,
             1,
-            &SaslHandshakeRequest::default()
-                .with_mechanism(StrBytes::from_static_str(AWS_MSK_IAM)),
+            &SaslHandshakeRequest::default().with_mechanism(StrBytes::from_static_str(AWS_MSK_IAM)),
         )
         .await;
     assert_eq!(
@@ -540,12 +560,97 @@ async fn iam_client(case: &str, authority: &str, access_key_id: &str) -> Client 
                 .with_auth_bytes(Bytes::from(payload.to_string().into_bytes())),
         )
         .await;
-    assert_eq!(
-        authenticated.error_code, 0,
-        "case {case:?}: the IAM exchange must authenticate the connection, got error {}",
-        authenticated.error_code
-    );
-    client
+    (client, authenticated.error_code)
+}
+
+/// The action granting access to the cluster is separate from rights on a topic.
+#[tokio::test]
+async fn connection_requires_connect_on_this_cluster() {
+    let emulator = Emulator::with_iam();
+    let cluster = given_iam_cluster(&emulator, "iam-connect-scope").await;
+    let case = "IAM permission on the cluster";
+    let address = sasl_iam_address(&emulator, &cluster, case).await;
+    let denied = ResponseError::SaslAuthenticationFailed.code();
+    let scenarios = [
+        (None, denied),
+        (
+            Some(policy_allowing(&[CONNECT], &[topic_resource(TOPIC)])),
+            denied,
+        ),
+        (
+            Some(policy_allowing(&[CONNECT], &[format!("{cluster}-other")])),
+            denied,
+        ),
+        (
+            Some(json!({"Version":"2012-10-17","Statement":[
+                {"Effect":"Allow","Action": CONNECT,"Resource":"*"},
+                {"Effect":"Deny","Action": CONNECT,"Resource":cluster}
+            ]})),
+            denied,
+        ),
+        (
+            Some(policy_allowing(&[CONNECT], std::slice::from_ref(&cluster))),
+            0,
+        ),
+    ];
+    for (i, (policy, expected)) in scenarios.iter().enumerate() {
+        let handle = format!("ASIAKAFKACONNECT{i:06}");
+        given_principal(&emulator, &format!("connect-{i}"), &handle, policy.as_ref());
+        let (_, code) = iam_exchange(case, &address, &handle).await;
+        assert_eq!(code, *expected, "connection scope {i}");
+    }
+}
+
+/// A wildcard listing omits ungranted names. Explicit requests report the same refusal
+/// for unauthorized existing and absent names, with no partition details.
+#[tokio::test]
+async fn metadata_requires_description_rights_per_topic() {
+    use ::kafka_protocol::messages::{
+        metadata_request::MetadataRequestTopic, MetadataRequest, MetadataResponse,
+    };
+    let emulator = Emulator::with_iam();
+    let cluster = given_iam_cluster(&emulator, "iam-metadata-scope").await;
+    let case = "mixed topic metadata";
+    given_topic(&emulator, &cluster, TOPIC).await;
+    given_topic(&emulator, &cluster, OTHER_TOPIC).await;
+    let address = sasl_iam_address(&emulator, &cluster, case).await;
+    let handle = "ASIAKAFKAMETADATA001";
+    let policy = json!({"Version":"2012-10-17","Statement":[
+        {"Effect":"Allow","Action": CONNECT,"Resource":cluster},
+        {"Effect":"Allow","Action": DESCRIBE_TOPIC,"Resource":topic_resource(TOPIC)},
+        {"Effect":"Allow","Action": READ_DATA,"Resource":topic_resource(OTHER_TOPIC)}
+    ]});
+    given_principal(&emulator, "topic-visibility", handle, Some(&policy));
+    let mut client = iam_client(case, &address, handle).await;
+    let all = client.metadata(case).await;
+    assert_eq!(all.topics.len(), 1);
+    let names = [TOPIC, OTHER_TOPIC, "missing"];
+    let topics = names
+        .iter()
+        .map(|name| {
+            MetadataRequestTopic::default()
+                .with_name(Some(TopicName(StrBytes::from_string((*name).to_owned()))))
+        })
+        .collect();
+    let explicit: MetadataResponse = client
+        .call(
+            case,
+            ApiKey::Metadata,
+            9,
+            &MetadataRequest::default().with_topics(Some(topics)),
+        )
+        .await;
+    assert_eq!(explicit.topics.len(), names.len());
+    assert_eq!(all.topics[0].name, explicit.topics[0].name);
+    assert_eq!(explicit.topics[0].error_code, 0);
+    assert!(!explicit.topics[0].partitions.is_empty());
+    for topic in &explicit.topics[1..] {
+        assert_eq!(
+            topic.error_code,
+            ResponseError::TopicAuthorizationFailed.code()
+        );
+        assert!(topic.partitions.is_empty());
+    }
 }
 
 /// Produce one record to partition 0 of `topic`, answering the error code the partition

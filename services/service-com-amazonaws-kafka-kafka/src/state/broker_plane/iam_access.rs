@@ -34,6 +34,10 @@ use ::service_com_amazonaws_iam_awsidentitymanagementv20100508::state as iam_sto
 use ::service_com_amazonaws_sts_awssecuritytokenservicev20110615::state as sts_store;
 use ::service_common::iam_authorization::{self as iam, Decision};
 
+/// IAM access control scopes the authenticated connection to the cluster ARN.
+pub const ACTION_CONNECT: &str = "kafka-cluster:Connect";
+/// A metadata request independently checks every topic it describes.
+pub const ACTION_DESCRIBE_TOPIC: &str = "kafka-cluster:DescribeTopic";
 /// The action a client needs to produce to a topic, and the one it needs to consume from
 /// it (Amazon MSK IAM access control actions).
 pub const ACTION_WRITE_DATA: &str = "kafka-cluster:WriteData";

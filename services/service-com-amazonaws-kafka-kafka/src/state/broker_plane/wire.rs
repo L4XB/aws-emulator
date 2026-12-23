@@ -601,8 +601,7 @@ impl Broker {
         match self.sasl_leg(session, token.as_ref()).await {
             Ok(sasl::Leg::Continue(challenge)) => Some(challenge.to_vec()),
             Ok(sasl::Leg::Done { response, identity }) => {
-                self.authenticated(session, identity);
-                Some(response.to_vec())
+                self.authenticated(session, identity).then(|| response.to_vec())
             }
             Err(_) => None,
         }
@@ -640,7 +639,7 @@ impl Broker {
     /// allowed what that principal's policies allow and nothing else
     /// ([`iam_access`]). An exchange of any other mechanism establishes a principal the
     /// cluster's ACL bindings decide, so it carries no permission set.
-    fn authenticated(&self, session: &mut Session, identity: Authenticated) {
+    fn authenticated(&self, session: &mut Session, identity: Authenticated) -> bool {
         session.permissions = match session.mechanism {
             Some(Mechanism::AwsMskIam | Mechanism::OAuthBearer) => Some(
                 self.policies
@@ -648,7 +647,14 @@ impl Broker {
             ),
             _ => None,
         };
+        // A successful identity exchange alone does not grant access to this cluster.
+        if !self.iam_allows(session, iam_access::ACTION_CONNECT, &self.cluster_arn) {
+            session.identity = None;
+            session.permissions = None;
+            return false;
+        }
         session.identity = Some(identity);
+        true
     }
 
     /// Answer one request frame, or `None` when the connection cannot be served any
@@ -707,7 +713,7 @@ impl Broker {
             }
             ApiKey::Metadata => {
                 let request = MetadataRequest::decode(&mut body, api_version).ok()?;
-                let response = self.metadata(&request);
+                let response = self.metadata(&request, session);
                 self.encode(key, api_version, &header, &response)
             }
             ApiKey::Produce => {
@@ -1242,8 +1248,14 @@ impl Broker {
                 SaslAuthenticateResponse::default().with_auth_bytes(challenge)
             }
             Ok(sasl::Leg::Done { response, identity }) => {
-                self.authenticated(session, identity);
-                SaslAuthenticateResponse::default().with_auth_bytes(response)
+                if self.authenticated(session, identity) {
+                    SaslAuthenticateResponse::default().with_auth_bytes(response)
+                } else {
+                    let denied = sasl::Refusal::AuthenticationFailed;
+                    SaslAuthenticateResponse::default()
+                        .with_error_code(denied.code())
+                        .with_error_message(Some(StrBytes::from_static_str(denied.message())))
+                }
             }
             Err(refusal) => SaslAuthenticateResponse::default()
                 .with_error_code(refusal.code())
@@ -1744,7 +1756,7 @@ impl Broker {
     /// own index falls on, and led by the first of them — the placement Apache Kafka lays
     /// a topic out with, so a client reads back the replication the topic was created
     /// with.
-    fn metadata(&self, request: &MetadataRequest) -> MetadataResponse {
+    fn metadata(&self, request: &MetadataRequest, session: &Session) -> MetadataResponse {
         let now = SystemTime::now();
         let (held, brokers) = {
             let mut store = self.state.lock();
@@ -1774,25 +1786,38 @@ impl Broker {
                 .collect()
         });
         let controller = broker_ids.first().copied().unwrap_or(BROKER_NODE_ID);
+        let visible = |name: &str| self.iam_allows(
+            session,
+            iam_access::ACTION_DESCRIBE_TOPIC,
+            &iam_access::topic_resource(&self.cluster_arn, name),
+        );
         let reported: Vec<MetadataResponseTopic> = match wanted {
             None => held
                 .iter()
+                .filter(|topic| visible(&topic.name))
                 .map(|topic| topic_metadata(topic, &broker_ids, 0))
                 .collect(),
             Some(names) => names
                 .iter()
                 .take(MAX_REQUEST_ENTRIES)
-                .map(|name| match held.iter().find(|held| held.name == *name) {
-                    Some(topic) => topic_metadata(topic, &broker_ids, 0),
-                    None => topic_metadata(
+                .map(|name| {
+                    let error = if visible(name) {
+                        if let Some(topic) = held.iter().find(|held| held.name == *name) {
+                            return topic_metadata(topic, &broker_ids, 0);
+                        }
+                        ResponseError::UnknownTopicOrPartition
+                    } else {
+                        ResponseError::TopicAuthorizationFailed
+                    };
+                    topic_metadata(
                         &super::DataPlaneTopic {
                             name: name.clone(),
                             partitions: 0,
                             replication_factor: 1,
                         },
                         &broker_ids,
-                        ResponseError::UnknownTopicOrPartition.code(),
-                    ),
+                        error.code(),
+                    )
                 })
                 .collect(),
         };

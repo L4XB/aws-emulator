@@ -1109,3 +1109,110 @@ async fn a_conditioned_statement_is_decided_against_the_partition_and_the_sessio
          {status} {other}"
     );
 }
+
+#[tokio::test]
+async fn resource_policy_selects_the_requested_table_or_index() {
+    // The policy is stored on the table. Each statement selects its own resources.
+    // https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/rbac-examples.html
+    let router = build_router();
+    let index = "by-category";
+    let (status, body) = ddb(
+        &router,
+        AMBIENT_KEY,
+        "CreateTable",
+        json!({
+            "TableName": TABLE,
+            "BillingMode": "PAY_PER_REQUEST",
+            "KeySchema": [{"AttributeName": "pk", "KeyType": "HASH"}],
+            "AttributeDefinitions": [
+                {"AttributeName": "pk", "AttributeType": "S"},
+                {"AttributeName": "category", "AttributeType": "S"}
+            ],
+            "GlobalSecondaryIndexes": [{
+                "IndexName": index,
+                "KeySchema": [{"AttributeName": "category", "KeyType": "HASH"}],
+                "Projection": {"ProjectionType": "ALL"}
+            }]
+        }),
+    )
+    .await;
+    assert_eq!(status, 200, "CreateTable: {body}");
+    wait_until_active(&router, TABLE).await;
+
+    let table = table_arn();
+    let secondary = format!("{table}/index/{index}");
+    let mut statements = Vec::new();
+    let mut probes = Vec::new();
+    for (name, effect, resource, expected) in [
+        ("AllowBase", "Allow", table.as_str(), [200, 400]),
+        ("AllowIndex", "Allow", secondary.as_str(), [400, 200]),
+        ("AllowBoth", "Allow", &format!("{table}*"), [200, 200]),
+        ("DenyIndex", "Deny", secondary.as_str(), [200, 400]),
+        ("DenyBase", "Deny", table.as_str(), [400, 200]),
+    ] {
+        let role = create_role(&router, name).await;
+        if effect == "Deny" {
+            // The identity grant makes a missing resource-policy denial observable.
+            put_role_policy(&router, name, &policy("Allow", "dynamodb:Query", "*")).await;
+        }
+        statements.push(json!({
+            "Effect": effect,
+            "Principal": {"AWS": role},
+            "Action": "dynamodb:Query",
+            "Resource": resource,
+        }));
+        probes.push((name, assume_role(&router, &role).await, expected));
+    }
+    let (status, attached) = ddb(
+        &router,
+        AMBIENT_KEY,
+        "PutResourcePolicy",
+        json!({
+            "ResourceArn": table,
+            "Policy": json!({"Version": "2012-10-17", "Statement": statements}).to_string()
+        }),
+    )
+    .await;
+    assert_eq!(status, 200, "PutResourcePolicy: {attached}");
+    let revision = attached["RevisionId"].as_str().expect("revision");
+    let started = Instant::now();
+    loop {
+        let (status, current) = ddb(
+            &router,
+            AMBIENT_KEY,
+            "GetResourcePolicy",
+            json!({"ResourceArn": table}),
+        )
+        .await;
+        if status == 200 && current["RevisionId"] == revision {
+            break;
+        }
+        assert!(started.elapsed() < SETTLE_BUDGET, "policy did not converge");
+        tokio::time::sleep(POLL).await;
+    }
+
+    for (name, key, expected) in probes {
+        for (attr, status) in ["pk", "category"].into_iter().zip(expected) {
+            let mut query = json!({
+                "TableName": TABLE,
+                "KeyConditionExpression": "#k = :v",
+                "ExpressionAttributeNames": {"#k": attr},
+                "ExpressionAttributeValues": {":v": {"S": "example"}}
+            });
+            let address = if attr == "category" {
+                query["IndexName"] = json!(index);
+                &secondary
+            } else {
+                &table
+            };
+            let (actual, response) = ddb(&router, &key, "Query", query).await;
+            assert_eq!(actual, status, "{name} on {address}: {response}");
+            if status == 400 {
+                assert_eq!(error_code(&response), "AccessDeniedException");
+                assert!(response.to_string().contains(address));
+            } else {
+                assert_eq!(response["Count"], 0);
+            }
+        }
+    }
+}

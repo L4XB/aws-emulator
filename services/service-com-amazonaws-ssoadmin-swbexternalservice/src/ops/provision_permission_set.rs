@@ -232,6 +232,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 }
             })?;
         let revision = permission_set.definition_revision();
+        let member_snapshot = store.member.as_ref().map(|_| {
+            crate::service::member::Snapshot::new(permission_set, &region)
+        });
 
         // The TARGET, resolved to the accounts this provisioning copies into. A target of
         // one account is the account the request names — which the model leaves optional
@@ -285,8 +288,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 account_id,
                 accounts,
                 revision,
-                // Nothing fails a provisioning here, so the status walks `IN_PROGRESS` to
-                // `SUCCEEDED` and never carries a failure message.
+                member_snapshot,
                 failure_reason: None,
                 created_date: ::aws_smithy_types::DateTime::from(now),
                 // The workflow is accepted NOW and completes one span from now; both the

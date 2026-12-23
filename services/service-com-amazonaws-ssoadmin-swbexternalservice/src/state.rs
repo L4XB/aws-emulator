@@ -2718,15 +2718,16 @@ impl AssignmentOperationRecord {
 /// One PROVISIONING of a permission set into the accounts a `ProvisionPermissionSet` call
 /// targeted, tracked by the `RequestId` that call answered with.
 ///
-/// `Status` is DERIVED from [`succeeded_due`](Self::succeeded_due) rather than stored,
-/// exactly as an [`AssignmentOperationRecord`]'s is, so a read never has to write to move
-/// the status on. The COPY the provisioning carries — [`revision`](Self::revision), the
+/// The due instant and any member failure determine the terminal status.
+/// On success the copy recorded as [`revision`](Self::revision), the
 /// permission set's definition as it stood when the call was accepted — reaches the
 /// accounts in [`accounts`](Self::accounts) at that SAME instant, applied by
 /// [`ComAmazonawsSsoadminSwbexternalserviceState::materialize_due`], so an account's copy
 /// changes when the workflow completes rather than when it was asked for.
 #[derive(Debug, Clone)]
 pub struct PermissionSetProvisioningRecord {
+    /// Captured only when the embedded member account is enabled.
+    pub member_snapshot: Option<crate::service::member::Snapshot>,
     pub request_id: String,
     /// The instance the provisioning ran under. A status record belongs to one instance,
     /// like an assignment operation's, so a `RequestId` minted under another instance is
@@ -2751,24 +2752,22 @@ pub struct PermissionSetProvisioningRecord {
     pub revision: String,
     pub failure_reason: Option<String>,
     pub created_date: DateTime,
-    /// When this provisioning stops being `IN_PROGRESS` and becomes `SUCCEEDED`:
+    /// When this provisioning stops being `IN_PROGRESS` and reaches a terminal status:
     /// [`PERMISSION_SET_PROVISIONING_SPAN`] after the call that started it was accepted.
     pub succeeded_due: SystemTime,
-    /// Whether the copy has already reached the target accounts. Set when the clock makes
-    /// the provisioning due and the copy is applied, so the copy lands exactly once
-    /// however often the store is swept.
+    /// Set on the first attempt to deliver a due copy, including a failed member update.
     pub applied: bool,
 }
 
 impl PermissionSetProvisioningRecord {
-    /// `StatusValues` as of `now`: the non-terminal `IN_PROGRESS` until the provisioning's
-    /// completion is due, `SUCCEEDED` after.
+    /// A due provisioning succeeds unless delivery to the optional member failed.
     ///
-    /// The enum's third value, `FAILED`, is never reported: nothing here fails a
-    /// provisioning, which is also why [`Self::failure_reason`] stays absent.
+    /// A failed member projection leaves the previous account revision unchanged.
     pub fn status(&self, now: SystemTime) -> &'static str {
         if now < self.succeeded_due {
             STATUS_IN_PROGRESS
+        } else if self.failure_reason.is_some() {
+            "FAILED"
         } else {
             STATUS_SUCCEEDED
         }
@@ -2880,6 +2879,8 @@ struct HeldCopy<'a> {
 /// Per-service state for com-amazonaws-ssoadmin-swbexternalservice. A handler reaches it through [`service_state`].
 #[derive(Debug, Default)]
 pub struct ComAmazonawsSsoadminSwbexternalserviceState {
+    /// Opt-in member projection. Stock instances have no linked IAM store.
+    pub member: Option<crate::service::member::Member>,
     /// Instances by `InstanceArn`. The account's AMBIENT instance is enabled into this
     /// map by the first request that reaches the store (see [`Self::on_request`]); an ARN
     /// absent from it is the `ResourceNotFoundException`/`AccessDeniedException` every
@@ -3192,6 +3193,17 @@ impl ComAmazonawsSsoadminSwbexternalserviceState {
             return;
         }
         record.applied = true;
+        if let Some(member) = self.member.as_mut() {
+            let assigned = self.account_assignments.iter().any(|a| {
+                a.instance_arn == record.instance_arn
+                    && a.permission_set_arn == record.permission_set_arn
+                    && record.accounts.contains(&a.account_id)
+            });
+            if let Err(reason) = member.deliver(record, assigned) {
+                record.failure_reason = Some(reason.into());
+                return;
+            }
+        }
         let instance_arn = record.instance_arn.clone();
         let permission_set_arn = record.permission_set_arn.clone();
         let revision = record.revision.clone();

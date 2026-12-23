@@ -32,11 +32,14 @@ sha2 = { workspace = true }
 # (`iso8601_span`), which is how a permission set's `SessionDuration` is measured against
 # the window the service bounds it to.
 service-common = { path = "../common" }
+# Optional in-memory member-account projection uses the same IAM store as the IAM readers.
+service-com-amazonaws-iam-awsidentitymanagementv20100508 = { workspace = true }
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }
 
 [dev-dependencies]
+automod = { workspace = true }
 # `rand`: the generator the property-based instance-projection suite draws its accounts
 # from (`tests/all/listed_instance_state_generated_accounts.rs`) — the instance count, each
 # instance's lifecycle value, name, kind and Region, and the page size the enumeration asks

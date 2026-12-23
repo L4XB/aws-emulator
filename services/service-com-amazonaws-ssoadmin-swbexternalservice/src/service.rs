@@ -58,6 +58,7 @@
 //! [`provider_icon`]).
 
 pub mod provider_icon;
+pub mod member;
 pub mod refusal;
 
 use smithy_server_runtime::{

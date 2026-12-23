@@ -24640,6 +24640,7 @@ dependencies = [
 name = "service-com-amazonaws-ssoadmin-swbexternalservice"
 version = "0.1.0"
 dependencies = [
+ "automod",
  "aws-emulator-build-support",
  "aws-emulator-emulator-telemetry",
  "aws-emulator-engine",
@@ -24655,6 +24656,7 @@ dependencies = [
  "http",
  "rand 0.9.5",
  "serde_json",
+ "service-com-amazonaws-iam-awsidentitymanagementv20100508",
  "service-common",
  "sha2 0.10.9",
  "tokio",

@@ -331,14 +331,22 @@ pub fn process_held_bytes() -> u64 {
     }
 }
 
-/// How many bytes of memory THIS THREAD has faulted in, as the host reports it.
+// Darwin does not expose RUSAGE_THREAD through nix. Charge the process's
+// work on that platform, an upper bound which can also count other threads.
+// Keep the original per-thread accounting on supported deployment targets.
+#[cfg(target_os = "macos")]
+const RUN_USAGE: ::nix::sys::resource::UsageWho = ::nix::sys::resource::UsageWho::RUSAGE_SELF;
+#[cfg(not(target_os = "macos"))]
+const RUN_USAGE: ::nix::sys::resource::UsageWho = ::nix::sys::resource::UsageWho::RUSAGE_THREAD;
+
+/// Faulted bytes for the calling thread, process-wide on macOS.
 ///
 /// The interpreter exposes no allocation seam, so the memory a run holds is sampled from
 /// outside it, on the thread the run happens on. The count never falls, so the reading is an
 /// UPPER bound on what the run holds — the side to err on for a figure a bound is judged on.
 #[must_use]
 pub fn faulted_bytes() -> u64 {
-    page_bytes(::nix::sys::resource::UsageWho::RUSAGE_THREAD)
+    page_bytes(RUN_USAGE)
 }
 
 /// How many bytes of memory THIS PROCESS has faulted in, as the host reports it.
@@ -351,7 +359,7 @@ pub fn process_faulted_bytes() -> u64 {
     page_bytes(::nix::sys::resource::UsageWho::RUSAGE_SELF)
 }
 
-/// How much PROCESSOR time THIS THREAD has been given, in nanoseconds — the user and system time
+/// CPU time in nanoseconds (process-wide on macOS) — the user and system time
 /// the host accounts to it, together.
 ///
 /// It is the reading of a guest's own work that this host's wall clock cannot give: the wall
@@ -364,7 +372,7 @@ pub fn process_faulted_bytes() -> u64 {
 /// thread that is waiting, blocked or simply not scheduled accrues none of it.
 #[must_use]
 pub fn thread_processor_nanos() -> u64 {
-    processor_nanos(::nix::sys::resource::UsageWho::RUSAGE_THREAD)
+    processor_nanos(RUN_USAGE)
 }
 
 /// The processor time `who` reports — user and system together — in nanoseconds.

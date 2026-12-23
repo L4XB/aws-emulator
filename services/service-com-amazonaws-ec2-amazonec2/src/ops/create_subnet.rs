@@ -500,6 +500,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the `pending` VPC this subnet is created into. `SubnetState` declares `pending`
         // too, for the window AWS can report one in, but a caller that creates a subnet
         // and launches into it never has to wait for it.
+        let access = store.regional_public_access_states(&region);
         let subnet_id = store.insert_subnet(state::SubnetSpec {
             vpc_id: input.vpc_id.clone(),
             cidr_block,
@@ -534,9 +535,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
-        // The answer is the record as it was stored, so `CreateSubnet` and
-        // `DescribeSubnets` cannot drift apart.
-        let Some(subnet) = store.subnets.get(&subnet_id).cloned() else {
+        // Render account settings from the same regional source as DescribeSubnets.
+        let Some(mut subnet) = store.subnets.get(&subnet_id).cloned() else {
             return Err(state::internal_error(
                 "the subnet just created could not be read back",
             ));
@@ -551,6 +551,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .dhcp_options_in_force_for_subnet(&subnet_id)
                 .map(|dhcp_options_id| (subnet_id.clone(), dhcp_options_id)),
         );
+        subnet.block_public_access_states = Some(access);
         Ok(CreateSubnetOutput {
             subnet: Some(subnet),
         })

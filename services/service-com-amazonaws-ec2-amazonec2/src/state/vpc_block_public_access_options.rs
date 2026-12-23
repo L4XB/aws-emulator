@@ -97,6 +97,16 @@ pub struct VpcBlockPublicAccessOptionsRecord {
 }
 
 impl ComAmazonawsEc2Amazonec2State {
+    /// Project the current regional mode when rendering a VPC or subnet. The cached
+    /// network record predates later changes. Exclusions have a separate inventory.
+    pub fn regional_public_access_states(&self, region: &str) -> BlockPublicAccessStates {
+        BlockPublicAccessStates {
+            internet_gateway_block_mode: self
+                .vpc_block_public_access_options(region)
+                .internet_gateway_block_mode,
+        }
+    }
+
     /// This account's VPC BPA options in `region`, as the modelled shape both operations
     /// report them with.
     ///

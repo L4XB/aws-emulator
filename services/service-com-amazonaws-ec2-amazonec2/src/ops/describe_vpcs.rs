@@ -309,8 +309,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .and_then(|vpc| vpc.vpc_id.as_deref())
             .map(crate::state::encode_page_token);
 
+        let access = store.regional_public_access_states(&region);
+        let vpcs = page
+            .iter()
+            .take(limit)
+            .map(|vpc| {
+                let mut row = reported(vpc);
+                row.block_public_access_states = Some(access.clone());
+                row
+            })
+            .collect();
         Ok(DescribeVpcsOutput {
-            vpcs: Some(page.iter().take(limit).map(|vpc| reported(vpc)).collect()),
+            vpcs: Some(vpcs),
             next_token,
         })
     }

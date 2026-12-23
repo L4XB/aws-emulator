@@ -567,3 +567,50 @@ async fn dry_run_reports_the_permitted_outcome_without_writing() {
         );
     }
 }
+
+#[tokio::test]
+async fn network_reads_follow_the_current_regional_mode_across_updates() {
+    let (router, _engine) = super::ec2_query::emulator();
+    let case = "BPA projection on network reads";
+    let east = "us-east-1";
+    for mode in ["off", "block-ingress", "block-bidirectional", "off"] {
+        modify(case, &router, east, mode).await;
+        for (region, expected) in [(east, mode), ("us-west-2", "off")] {
+            for action in ["DescribeVpcs", "DescribeSubnets"] {
+                let body = ok(case, &router, region, action, &[]).await;
+                let doc = super::wire::document(case, &body);
+                let mut count = 0;
+                for item in doc
+                    .descendants()
+                    .filter(|n| n.has_tag_name("blockPublicAccessStates"))
+                {
+                    let actual = super::wire::child_text(item, "internetGatewayBlockMode");
+                    assert_eq!(actual.as_deref(), Some(expected), "{region} {action}");
+                    count += 1;
+                }
+                assert!(count > 0, "missing regional setting on {action}");
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn network_creates_report_the_existing_regional_mode() {
+    let (router, _engine) = super::ec2_query::emulator();
+    let case = "BPA projection at creation";
+    modify(case, &router, REGION, "block-ingress").await;
+    let vpc = ok(case, &router, REGION, "CreateVpc", &[param("CidrBlock", "10.51.0.0/16")]).await;
+    let id = element(&vpc, "vpcId").unwrap();
+    let subnet = ok(
+        case, &router, REGION, "CreateSubnet",
+        &[param("VpcId", &id), param("CidrBlock", "10.51.1.0/24")],
+    )
+    .await;
+    for body in [&vpc, &subnet] {
+        assert_eq!(
+            element(body, "internetGatewayBlockMode").as_deref(),
+            Some("block-ingress"),
+            "{case}"
+        );
+    }
+}

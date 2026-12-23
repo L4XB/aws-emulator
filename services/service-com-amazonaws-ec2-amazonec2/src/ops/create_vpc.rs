@@ -608,13 +608,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // written here).
         store.insert_default_security_group(&vpc_id, &region);
 
-        // The answer is the record as it was stored, so `CreateVpc` and `DescribeVpcs`
-        // cannot drift apart.
-        let Some(vpc) = store.vpcs.get(&vpc_id).cloned() else {
+        // Render account settings from the same regional source as DescribeVpcs.
+        let Some(mut vpc) = store.vpcs.get(&vpc_id).cloned() else {
             return Err(state::internal_error(
                 "the VPC just created could not be read back",
             ));
         };
+        vpc.block_public_access_states = Some(store.regional_public_access_states(&region));
         Ok(CreateVpcOutput { vpc: Some(vpc) })
     }
 }

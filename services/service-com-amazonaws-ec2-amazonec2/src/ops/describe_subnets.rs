@@ -315,8 +315,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }),
         );
 
+        let access = store.regional_public_access_states(&region);
+        let subnets = page
+            .iter()
+            .map(|subnet| {
+                let mut row = (*subnet).clone();
+                row.block_public_access_states = Some(access.clone());
+                row
+            })
+            .collect();
         Ok(DescribeSubnetsOutput {
-            subnets: Some(page.iter().map(|subnet| (*subnet).clone()).collect()),
+            subnets: Some(subnets),
             next_token,
         })
     }

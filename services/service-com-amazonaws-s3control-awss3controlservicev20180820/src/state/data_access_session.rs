@@ -102,6 +102,8 @@ pub const WRITE_OBJECT_ACTIONS: &[&str] = &[
 /// the token carries, how long it lasts and the name of the session itself.
 #[derive(Debug, Clone)]
 pub struct DataAccessSessionPlan {
+    /// Registry ARN of the instance that supplied the matched grant.
+    pub instance_arn: String,
     /// The `IAMRoleArn` of the registered location the matched grant narrows — the role S3
     /// Access Grants assumes for that location.
     pub role_arn: String,
@@ -171,6 +173,7 @@ pub fn vend<Eng: Send + Sync + 'static>(
         &registry,
         now,
         sts_store::NewSession {
+            s3_access_grants_instance_arn: Some(plan.instance_arn.clone()),
             // The grant-derived cap, which is the whole point of the vend.
             policies: sts_store::SessionPolicies {
                 inline: Some(session_policy(&plan.scope, &plan.permission)),

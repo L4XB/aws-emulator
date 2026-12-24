@@ -343,6 +343,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // and neither the id nor the secrets are chosen here. This service's
         // guard is given up before the stores that hold the session are reached.
         let plan = crate::state::data_access_session::DataAccessSessionPlan {
+            instance_arn: matched_instance_arn.clone(),
             role_arn: location_role_arn,
             scope: matched_grant_target.clone(),
             permission: input.permission.clone(),

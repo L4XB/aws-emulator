@@ -1096,6 +1096,7 @@ mod tests {
                     federating_user_arn: None,
                     mfa_authenticated: false,
                     federated_claims: Vec::new(),
+                    s3_access_grants_instance_arn: None,
                     trusted_identity_propagation: None,
                     web_identity_federation: None,
                     revoked: false,

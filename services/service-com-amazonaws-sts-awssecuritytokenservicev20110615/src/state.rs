@@ -256,6 +256,8 @@ pub use ::service_com_amazonaws_iam_awsidentitymanagementv20100508::state::{
 /// by the access key id it was minted under.
 #[derive(Debug, Clone)]
 pub struct Session {
+    /// Issuing S3 Access Grants instance for a direct data grant. Absent for all other sessions.
+    pub s3_access_grants_instance_arn: Option<String>,
     /// The registry key: the access key id the credential store minted.
     pub access_key_id: String,
     pub created_at: SystemTime,
@@ -357,6 +359,8 @@ impl Session {
 /// that does not come from the credential store.
 #[derive(Debug, Clone)]
 pub struct NewSession {
+    /// Issuing S3 Access Grants instance for a direct data grant. Absent for all other sessions.
+    pub s3_access_grants_instance_arn: Option<String>,
     pub duration_seconds: i32,
     pub identity: Identity,
     pub kind: SessionKind,
@@ -421,6 +425,7 @@ impl NewSession {
             federating_user_arn: None,
             mfa_authenticated: false,
             federated_claims: Vec::new(),
+            s3_access_grants_instance_arn: None,
             trusted_identity_propagation: None,
             expires_at: None,
             issued_at: None,
@@ -467,6 +472,7 @@ impl NewSession {
             federating_user_arn: self.federating_user_arn,
             mfa_authenticated: self.mfa_authenticated,
             federated_claims: self.federated_claims,
+            s3_access_grants_instance_arn: self.s3_access_grants_instance_arn,
             trusted_identity_propagation: self.trusted_identity_propagation,
             web_identity_federation: self.web_identity_federation,
             revoked: false,

@@ -396,6 +396,8 @@ fn in_flight_service_principal_calls<Eng: Send + Sync + 'static>(
 /// IAM stores are never reached while this service's state guard is held.
 #[derive(Debug, Clone, Default)]
 pub struct Caller {
+    /// Issuing S3 Access Grants instance for a direct data grant. Absent for all other sessions.
+    pub s3_access_grants_instance_arn: Option<String>,
     /// The principal's ARN, as `sts:GetCallerIdentity` reports it — what a refusal names.
     pub arn: String,
     /// Every spelling of the principal a policy may name IT by: the ARN STS reports, and the
@@ -558,42 +560,47 @@ pub fn request_caller<Eng: Send + Sync + 'static>(
         None => sts_store::ambient_identity(),
     };
     let resolved = match sts_store::service_state(engine) {
-        Some(sts) => sts_store::resolve_request_caller(
-            &mut sts.lock(),
-            &access_key_id,
-            SystemTime::now(),
-            ctx.credential_store(),
-            long_term.clone(),
-        )
-        .map(|caller| {
-            (
-                caller.identity.arn.clone(),
-                // The unique id of the principal the credential speaks for, which is what
-                // `sts:GetCallerIdentity` answers for it and what `aws:userid` is decided
-                // against — the session's own composite for a session.
-                caller.identity.user_id.clone(),
-                caller.role_arn.clone(),
-                // WHOSE identity-based documents are in force for this credential, which is
-                // not always the principal it speaks for: the role behind an assumed-role
-                // session, the IAM user behind a federated-user session, read through STS's
-                // one answer for it (`sts_store::Caller::identity_policies_arn`).
-                caller.identity_policies_arn().to_string(),
-                caller.session_policies.clone(),
-                caller.multi_factor_auth_present(),
-                // The instant the session was issued, as the registry recorded it: what the
-                // request's `aws:TokenIssueTime` key answers, rendered by STS's own one
-                // reading of it (`sts_store::Caller::token_issue_time`).
-                caller.token_issue_time(),
-                // The tags are the registry's record of the session, so they are known
-                // exactly for a credential it minted.
-                caller.kind.is_some(),
-                caller.tags.clone(),
-                // WHICH CLASS of credential signed this request, read through STS's one
-                // answer for it (`sts_store::Caller::principal_type`): the value
-                // `aws:PrincipalType` is decided against.
-                Some(caller.principal_type()),
+        Some(sts) => {
+            let mut held = sts.lock();
+            sts_store::resolve_request_caller(
+                &mut held,
+                &access_key_id,
+                SystemTime::now(),
+                ctx.credential_store(),
+                long_term.clone(),
             )
-        }),
+            .map(|caller| {
+                (
+                    caller.identity.arn.clone(),
+                    // The unique id of the principal the credential speaks for, which is what
+                    // `sts:GetCallerIdentity` answers for it and what `aws:userid` is decided
+                    // against — the session's own composite for a session.
+                    caller.identity.user_id.clone(),
+                    caller.role_arn.clone(),
+                    // WHOSE identity-based documents are in force for this credential, which is
+                    // not always the principal it speaks for: the role behind an assumed-role
+                    // session, the IAM user behind a federated-user session, read through STS's
+                    // one answer for it (`sts_store::Caller::identity_policies_arn`).
+                    caller.identity_policies_arn().to_string(),
+                    caller.session_policies.clone(),
+                    caller.multi_factor_auth_present(),
+                    // The instant the session was issued, as the registry recorded it: what the
+                    // request's `aws:TokenIssueTime` key answers, rendered by STS's own one
+                    // reading of it (`sts_store::Caller::token_issue_time`).
+                    caller.token_issue_time(),
+                    // The tags are the registry's record of the session, so they are known
+                    // exactly for a credential it minted.
+                    caller.kind.is_some(),
+                    caller.tags.clone(),
+                    // WHICH CLASS of credential signed this request, read through STS's one
+                    // answer for it (`sts_store::Caller::principal_type`): the value
+                    // `aws:PrincipalType` is decided against.
+                    Some(caller.principal_type()),
+                    held.session(&access_key_id)
+                        .and_then(|s| s.s3_access_grants_instance_arn.clone()),
+                )
+            })
+        }
         // No STS store on this engine: the credential names no session, so it speaks for the
         // long-term identity it was resolved to, and is judged on that identity's documents.
         None => Ok((
@@ -609,6 +616,7 @@ pub fn request_caller<Eng: Send + Sync + 'static>(
             // No session registry to have minted a temporary credential: the key presented
             // is a long-term one, which is the class a credential of no session is.
             Some(::service_common::temporary_credential_classes::PRINCIPAL_TYPE_USER),
+            None,
         )),
     };
     // An expired session credential speaks for nobody: it carries no documents and no
@@ -624,6 +632,7 @@ pub fn request_caller<Eng: Send + Sync + 'static>(
         tags_known,
         tags,
         principal_type,
+        s3_access_grants_instance_arn,
     )) = resolved
     else {
         return Caller {
@@ -652,6 +661,7 @@ pub fn request_caller<Eng: Send + Sync + 'static>(
         requested_region,
         multi_factor_auth_present,
         token_issue_time,
+        s3_access_grants_instance_arn,
         principal_type,
         tags,
         tags_known,
@@ -1189,6 +1199,12 @@ impl AddressedTags {
 /// account-wide action ([`account_wide_denial`]) answer the same keys.
 fn caller_conditions(caller: &Caller, conditions: &[(String, String)]) -> Vec<(String, String)> {
     let mut context = conditions.to_vec();
+    if let Some(arn) = &caller.s3_access_grants_instance_arn {
+        context.push((
+            authorization::ACCESS_GRANTS_INSTANCE_KEY.to_owned(),
+            arn.clone(),
+        ));
+    }
     context.extend(authorization::global_conditions(
         &caller.identity_arn,
         &caller.user_id,
@@ -1528,6 +1544,45 @@ mod tests {
             arn,
             documents: documents.iter().map(|text| (*text).to_string()).collect(),
             ..Caller::default()
+        }
+    }
+
+    #[test]
+    fn only_a_matching_grant_instance_satisfies_a_scoped_role() {
+        let doc = r#"{"Version":"2012-10-17","Statement":[{
+            "Effect":"Allow","Action":"s3:GetObject","Resource":"arn:aws:s3:::example/data/*",
+            "Condition":{"ArnEquals":{"s3:AccessGrantsInstanceArn":
+                "arn:aws:s3:us-east-1:123456789012:access-grants/default"}}
+        }]}"#;
+        for (instance, allowed) in [
+            (None, false),
+            (
+                Some("arn:aws:s3:us-east-1:123456789012:access-grants/default"),
+                true,
+            ),
+            (
+                Some("arn:aws:s3:us-west-2:123456789012:access-grants/default"),
+                false,
+            ),
+            (
+                Some("arn:aws:s3:us-east-1:111122223333:access-grants/default"),
+                false,
+            ),
+        ] {
+            let mut caller = named_caller(&[doc]);
+            caller.s3_access_grants_instance_arn = instance.map(str::to_owned);
+            let decision = |resource: &str| {
+                denial(
+                    &caller,
+                    None,
+                    &AddressedTags::default(),
+                    "s3:GetObject",
+                    resource,
+                    &authorization::read_conditions(),
+                )
+            };
+            assert_eq!(decision("arn:aws:s3:::example/data/a").is_none(), allowed);
+            assert!(decision("arn:aws:s3:::example/other/a").is_some());
         }
     }
 

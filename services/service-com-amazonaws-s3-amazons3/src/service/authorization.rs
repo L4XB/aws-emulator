@@ -106,6 +106,9 @@ const MAX_KEYS_KEY: &str = "s3:max-keys";
 /// list) — the key a policy scopes a caller to one folder of a bucket with.
 const PREFIX_KEY: &str = "s3:prefix";
 
+/// The issuer recorded by S3 Control for a vended data request.
+pub(super) const ACCESS_GRANTS_INSTANCE_KEY: &str = "s3:AccessGrantsInstanceArn";
+
 /// The condition key a listing's `delimiter` parameter answers (`s3:delimiter`, same
 /// published list).
 const DELIMITER_KEY: &str = "s3:delimiter";
@@ -260,6 +263,7 @@ const DATA_ACCESS_POINT_ACCOUNT_KEY: &str = "s3:DataAccessPointAccount";
 /// without them, and `the_two_published_lists_differ_by_the_caller_keys` in this module's
 /// tests holds the two to that relation.
 pub const PUBLISHED_CONDITION_KEYS: &[&str] = &[
+    ACCESS_GRANTS_INSTANCE_KEY,
     SECURE_TRANSPORT_KEY,
     SOURCE_IP_KEY,
     VIA_AWS_SERVICE_KEY,
@@ -354,6 +358,7 @@ pub const OBJECT_WRITE_CONDITION_KEYS: &[&str] = &[
 /// above; see `the_two_published_lists_differ_by_the_caller_keys`.
 #[cfg(test)]
 const CALLER_CONDITION_KEYS: &[&str] = &[
+    ACCESS_GRANTS_INSTANCE_KEY,
     PRINCIPAL_ARN_KEY,
     PRINCIPAL_ACCOUNT_KEY,
     USER_ID_KEY,

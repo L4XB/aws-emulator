@@ -729,3 +729,180 @@ async fn a_service_reports_the_resource_its_binpack_strategy_packs_on() {
         updated["service"]["placementStrategy"]
     );
 }
+
+/// Read an exact assignment only after the desired and live task sets agree.
+async fn daemon_owners(
+    router: &MultiServiceRouter,
+    cluster: &str,
+    hosts: &[&Host],
+    case: &str,
+) -> std::collections::BTreeMap<String, String> {
+    let expected: BTreeSet<_> = hosts.iter().map(|h| h.arn.clone()).collect();
+    let result = poll_until(
+        case,
+        "one running daemon per eligible container instance",
+        || async {
+            let listing = ok(
+                router,
+                "ListTasks",
+                json!({"cluster":cluster, "serviceName":"agent"}),
+                case,
+            )
+            .await;
+            let arns = list(&listing, "taskArns", case);
+            if arns.len() != hosts.len() || arns.is_empty() {
+                return json!({});
+            }
+            let described = ok(
+                router,
+                "DescribeTasks",
+                json!({"cluster":cluster,"tasks":arns}),
+                case,
+            )
+            .await;
+            let mut pairs = std::collections::BTreeMap::new();
+            for task in list(&described, "tasks", case) {
+                if task["lastStatus"] != "RUNNING" || task["desiredStatus"] != "RUNNING" {
+                    return json!({});
+                }
+                pairs.insert(
+                    string(&task, "containerInstanceArn", case),
+                    string(&task, "taskArn", case),
+                );
+            }
+            json!(pairs)
+        },
+        |pairs| {
+            pairs
+                .as_object()
+                .is_some_and(|map| map.keys().cloned().collect::<BTreeSet<_>>() == expected)
+        },
+    )
+    .await;
+    serde_json::from_value(result).expect("host to task mapping")
+}
+
+#[tokio::test]
+async fn daemon_counts_eligible_hosts_and_replaces_each_once() {
+    let case = "two eligible hosts among three";
+    let router = service();
+    let cluster = "service-daemon";
+    crate::ecs_wire::create_cluster(&router, cluster, case).await;
+    let slot = |name: &str| json!([{"name":"slot","value":name}]);
+    let other = host(&router, cluster, "i-0eeeeeeeeeeeeeee1", slot("beta"), case).await;
+    let a = host(&router, cluster, "i-0eeeeeeeeeeeeeee2", slot("alpha"), case).await;
+    let b = host(&router, cluster, "i-0eeeeeeeeeeeeeee3", slot("alpha"), case).await;
+    let revision = definition(&router, "host-agent", case).await;
+    let constraints = json!([{"type":"memberOf","expression":"attribute:slot == alpha"}]);
+    let created = ok(
+        &router,
+        "CreateService",
+        json!({
+            "serviceName":"agent","cluster":cluster,"taskDefinition":revision,
+            "schedulingStrategy":"DAEMON","launchType":"EC2",
+            "deploymentConfiguration":{"minimumHealthyPercent":0,"maximumPercent":100},
+            "placementConstraints":constraints
+        }),
+        case,
+    )
+    .await;
+    assert_eq!(created["service"]["desiredCount"], 2);
+    assert_eq!(created["service"]["placementConstraints"], constraints);
+    let initial = daemon_owners(&router, cluster, &[&a, &b], case).await;
+    ok(
+        &router,
+        "UpdateService",
+        json!({"service":"agent","cluster":cluster,"forceNewDeployment":true}),
+        case,
+    )
+    .await;
+    poll_until(
+        case,
+        "retire the previous deployment",
+        || {
+            ok(
+                &router,
+                "ListTasks",
+                json!({"cluster":cluster,"serviceName":"agent"}),
+                case,
+            )
+        },
+        |v| {
+            initial
+                .values()
+                .all(|arn| !list(v, "taskArns", case).contains(&json!(arn)))
+        },
+    )
+    .await;
+    let updated = daemon_owners(&router, cluster, &[&a, &b], case).await;
+    assert!(updated
+        .values()
+        .all(|arn| !initial.values().any(|old| old == arn)));
+    // A replacement in the eligible set keeps the desired count unchanged.
+    ok(
+        &router,
+        "PutAttributes",
+        json!({"cluster":cluster,"attributes":[
+            {"name":"slot","value":"beta","targetType":"container-instance","targetId":a.arn},
+            {"name":"slot","value":"alpha","targetType":"container-instance","targetId":other.arn}
+        ]}),
+        case,
+    )
+    .await;
+    let exchanged = daemon_owners(&router, cluster, &[&other, &b], case).await;
+    assert_eq!(exchanged[&b.arn], updated[&b.arn]);
+}
+
+#[tokio::test]
+async fn daemon_combines_revision_and_service_constraints_when_capacity_joins() {
+    let case = "revision and service require different attributes";
+    let router = service();
+    let cluster = "empty-then-eligible";
+    crate::ecs_wire::create_cluster(&router, cluster, case).await;
+    let attrs =
+        |pool: &str, role: &str| json!([{"name":"pool","value":pool},{"name":"role","value":role}]);
+    host(
+        &router,
+        cluster,
+        "i-0ddddddddddddddd1",
+        attrs("blue", "worker"),
+        case,
+    )
+    .await;
+    host(
+        &router,
+        cluster,
+        "i-0ddddddddddddddd2",
+        attrs("green", "agent"),
+        case,
+    )
+    .await;
+    let task=ok(&router,"RegisterTaskDefinition",json!({
+        "family":"dual-constraint","networkMode":"bridge","requiresCompatibilities":["EC2"],
+        "placementConstraints":[{"type":"memberOf","expression":"attribute:role == agent"}],
+        "containerDefinitions":[{"name":"app","image":IMAGE,"memory":64,"cpu":64,"essential":true,"command":["sleep","600"]}]
+    }),case).await;
+    let created=ok(&router,"CreateService",json!({
+        "serviceName":"agent","cluster":cluster,"taskDefinition":task["taskDefinition"]["taskDefinitionArn"],
+        "schedulingStrategy":"DAEMON","launchType":"EC2",
+        "placementConstraints":[{"type":"memberOf","expression":"attribute:pool == blue"}]
+    }),case).await;
+    assert_eq!(created["service"]["desiredCount"], 0);
+    let a = host(
+        &router,
+        cluster,
+        "i-0ddddddddddddddd3",
+        attrs("blue", "agent"),
+        case,
+    )
+    .await;
+    let b = host(
+        &router,
+        cluster,
+        "i-0ddddddddddddddd4",
+        attrs("blue", "agent"),
+        case,
+    )
+    .await;
+    daemon_owners(&router, cluster, &[&a, &b], case).await;
+}

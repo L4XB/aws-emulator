@@ -206,6 +206,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // ONE instant for the whole answer, so a call that straddles a transition's due
         // instant cannot report two of its own pairs at different phases.
         let observed = ::std::time::Instant::now();
+        let mut changes = Vec::new();
         let mut successful = Vec::new();
         let mut unsuccessful = Vec::new();
         for snapshot_id in &requested.snapshot_ids {
@@ -214,8 +215,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // holds nothing under is resolved against that side before it is reported
             // unresolvable. An unresolvable snapshot fails every pair it was named in, with
             // the SNAPSHOT's own cause.
-            let unresolvable = (!store.snapshots.contains_key(snapshot_id)
-                && !crate::state::direct_api_snapshot_exists(&*self.engine, snapshot_id))
+            let unresolvable = (match store.snapshots.get(snapshot_id) {
+                Some(snapshot) => snapshot.region != region,
+                None => !crate::state::direct_api_snapshot_exists(&*self.engine, snapshot_id),
+            })
             .then(|| unresolvable_snapshot_id_error(snapshot_id));
 
             // The pairs of this snapshot the call could not turn off, each under its own
@@ -237,6 +240,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         now,
                     ) {
                         Some(record) => {
+                            changes.push(record.clone());
                             successful.push(record.disable_item_at(observed, requested.zone_form));
                             None
                         }
@@ -271,6 +275,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Both sets are reported EMPTY rather than omitted when nothing landed in them: the
         // call did run, and an absent member would say instead that the service has nothing
         // to say about that channel.
+        drop(store);
+        for record in changes {
+            record.publish_restore_changes(&region, state.clone(), ctx.callback().clone());
+        }
         Ok(DisableFastSnapshotRestoresOutput {
             successful: Some(successful),
             unsuccessful: Some(unsuccessful),

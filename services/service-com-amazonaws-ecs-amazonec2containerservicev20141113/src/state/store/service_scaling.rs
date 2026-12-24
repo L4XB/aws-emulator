@@ -66,6 +66,27 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
             .collect();
         wanted.sort();
 
+        // Reconcile host identity before counting replicas. A host leaving
+        // the pool must lose its own task, even if another host just joined.
+        // Defer all writes until after the global task limit check below.
+        let mut displaced = Vec::new();
+        if service.scheduling_strategy == SCHEDULING_DAEMON {
+            let mut available = self.daemon_service_hosts(
+                &service.cluster_name,
+                Some(definition),
+                &service.placement_constraints,
+            );
+            wanted.retain(|arn| {
+                let keep = self.tasks.get(arn)
+                    .and_then(|task| task.container_instance_arn.as_ref())
+                    .is_some_and(|host| available.remove(host));
+                if !keep {
+                    displaced.push(arn.clone());
+                }
+                keep
+            });
+        }
+
         let (superseded, live): (Vec<String>, Vec<String>) = wanted.into_iter().partition(|arn| {
             self.tasks
                 .get(arn)
@@ -156,6 +177,15 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
         // the first task is touched.
         if self.tasks.len() + placements > MAX_TASKS {
             return Err(TaskCapacityExceeded);
+        }
+        if !displaced.is_empty() {
+            let reason = format!(
+                "Service {} task running on instance that does not satisfy Daemon service placement constraints",
+                service.name
+            );
+            for arn in displaced {
+                self.stop_service_task(&arn, now, &reason);
+            }
         }
         // "The scheduler may start four new tasks before stopping the four older tasks
         // (provided that the cluster resources required to do this are available)": the

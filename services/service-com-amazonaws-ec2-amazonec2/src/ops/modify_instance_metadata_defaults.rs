@@ -215,11 +215,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // "Modifies the default instance metadata service (IMDS) settings at the ACCOUNT
-        // level": the defaults are one account-level fact, and this store is per account
-        // (`crate::state`'s module docs), so nothing of the request beyond its settings and
-        // `DryRun` is read and `ctx` carries nothing this operation needs.
-        let _ = ctx;
+        let region = state::request_region(ctx.parts());
 
         // Every setting the request asks to change, resolved against the catalog the
         // response reports that setting from — so what reaches the store is a modelled
@@ -278,21 +274,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         }
 
-        // DryRun sits AFTER every refusal above and BEFORE the store is even reached: the
-        // flag asks whether the request WOULD have succeeded, so one that would have been
-        // refused is refused with that reason instead, and one that would have succeeded
-        // leaves the account's defaults exactly where they were.
-        if input.dry_run.unwrap_or(false) {
-            return Err(state::dry_run_operation());
-        }
-
         let store = state::require_service_state(&*self.engine)?;
         let mut store = store.lock();
 
         // The settings the request named are applied to the defaults as they stand, so a
         // member it left out keeps its default and `no-preference` removes one. One write,
         // after every refusal.
-        let mut defaults = store.instance_metadata_defaults();
+        let mut defaults = store.instance_metadata_defaults(&region);
         if let Some(value) = http_tokens {
             defaults.http_tokens = value;
         }
@@ -308,7 +296,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if let Some(value) = http_tokens_enforced {
             defaults.http_tokens_enforced = value;
         }
-        store.set_instance_metadata_defaults(defaults);
+        if store.would_exceed_metadata_regions(&region, &defaults) {
+            return Err(crate::scaffolded::Scaffolded::request_limit_exceeded(format!(
+                "This emulator stores instance metadata defaults for at most {} Regions",
+                state::MAX_ACCOUNT_SETTING_REGIONS
+            )));
+        }
+        if input.dry_run.unwrap_or(false) {
+            return Err(state::dry_run_operation());
+        }
+        store.set_instance_metadata_defaults(&region, defaults);
 
         // "If the request succeeds, the response returns true. If the request fails, no
         // response is returned, and instead an error message is returned" (`Return`).

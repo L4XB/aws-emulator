@@ -14,12 +14,8 @@
 //!   ACLs … fail and return a 400 error with the error code `AccessControlListNotSupported`"
 //!   (`PutObjectRequest$ACL`, and `CopyObjectRequest$ACL` says the same of a copy) — so the
 //!   setting that disables ACLs admits a write naming NO ACL and one naming a CANNED value
-//!   whose ACL leaves the bucket owner in full control of the object and grants nobody else
-//!   anything, and refuses every other, the explicit grant headers included: the sentence's
-//!   remaining form is "an equivalent form of this ACL expressed in the XML format", a document
-//!   an object write carries none of. Which grantees and permissions a canned value names comes
-//!   from the published *Canned ACL* table (Amazon S3 User Guide), whose values are the ones
-//!   `ObjectCannedACL` publishes (`smithy_query(query="shape",shape="ObjectCannedACL")`).
+//!   whose ACL leaves the bucket owner in full control. Sending an explicit private header is
+//!   distinct from omitting the header, even with one local account.
 //! * The gate belongs to the WRITE, not to one operation: `CreateMultipartUpload`'s own `ACL`
 //!   member is the same `x-amz-acl` header targeting the same enum, and "when you initiate a
 //!   multipart upload, you specify the options you want on the finished object" — so an
@@ -58,16 +54,8 @@ type AclRow = (&'static str, Vec<(&'static str, String)>, bool);
 /// The ACLs an object-creating write can name, each with whether a bucket whose ownership
 /// setting disables ACLs accepts it.
 ///
-/// The canned rows are every value `ObjectCannedACL` publishes, classified by what the
-/// published *Canned ACL* table says the row grants and to whom: `private` gives the owner
-/// `FULL_CONTROL` and "no one else has access rights", `bucket-owner-full-control` gives "both
-/// the object owner and the bucket owner" `FULL_CONTROL`, `bucket-owner-read` adds the
-/// bucket owner's `READ` to the object owner's `FULL_CONTROL`, and `aws-exec-read` adds a
-/// `READ` for an Amazon EC2 SERVICE account — each of the four leaves the
-/// bucket owner in full control and reaches no other account or group, since the setting that
-/// disables ACLs makes the bucket owner the owner of every object. `public-read` and
-/// `public-read-write` grant to `AllUsers` and `authenticated-read` to `AuthenticatedUsers`:
-/// each of those predefined groups stands for people outside the account.
+/// Exercise the published canned values, an absent ACL and explicit grants.
+/// In particular, owner enforcement rejects an explicit private header.
 ///
 /// The grant-header rows are the member's other form — "specify access permissions explicitly
 /// to … grant access permissions to specific Amazon Web Services accounts or groups"
@@ -81,7 +69,7 @@ type AclRow = (&'static str, Vec<(&'static str, String)>, bool);
 fn acl_rows() -> Vec<AclRow> {
     let owner = canonical_user_id();
     let mut rows: Vec<AclRow> = vec![
-        ("the canned ACL private", vec![("x-amz-acl", "private".to_string())], true),
+        ("the canned ACL private", vec![("x-amz-acl", "private".to_string())], false),
         (
             "the canned ACL bucket-owner-read",
             vec![("x-amz-acl", "bucket-owner-read".to_string())],
@@ -403,7 +391,7 @@ async fn a_bucket_owner_full_control_canned_acl_carries_a_copy_and_a_multipart_u
 
     // One flow per canned value a bucket with ACLs disabled admits, so the rule is pinned over
     // the whole class rather than over the one value a client happens to stamp on a copy.
-    for (index, canned) in ["bucket-owner-read", "bucket-owner-full-control", "private"]
+    for (index, canned) in ["bucket-owner-read", "bucket-owner-full-control", "aws-exec-read"]
         .into_iter()
         .enumerate()
     {

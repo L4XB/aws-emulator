@@ -833,27 +833,11 @@ pub fn append_extends_its_encryption(
     algorithm(stored) == algorithm(writing)
 }
 
-/// The `ObjectCannedACL` values that are a BUCKET OWNER FULL CONTROL ACL: they give the
-/// bucket owner `FULL_CONTROL` of the object and give no OTHER grantee anything.
-///
-/// The OBJECT rows of the published *Canned ACL* table (Amazon S3 User Guide, *Canned ACL*),
-/// read for who each row grants to and with what: `private` gives the owner `FULL_CONTROL` and
-/// "no one else has access rights", `bucket-owner-full-control` gives "both the object owner
-/// and the bucket owner" `FULL_CONTROL`, `bucket-owner-read` gives the bucket owner `READ`
-/// beside the object owner's `FULL_CONTROL`, and `aws-exec-read` gives the owner
-/// `FULL_CONTROL` beside a `READ` to an Amazon EC2 SERVICE account whose canonical user id AWS
-/// publishes nowhere — and under the Object Ownership setting that disables ACLs the bucket
-/// owner IS the object owner, so each of the four leaves that one grantee in full control and
-/// names no other. Every other value the member's enum publishes
-/// (`smithy_query(query="shape",shape="ObjectCannedACL")`: `public-read`,
-/// `public-read-write`, `authenticated-read`) grants to a predefined group that stands for
-/// people outside the account, which is a third party.
-///
-/// The CATALOG, not the decision: which ACLs a bucket whose ACLs are disabled admits is read
-/// off the grants each form describes ([`acl_leaves_the_owner_in_full_control`]), and the unit
-/// test below is what holds the two together.
-pub const OWNER_FULL_CONTROL_OBJECT_CANNED_ACLS: [&str; 4] = [
-    "private",
+/// Canned object headers accepted under bucket owner enforcement.
+/// An explicit private ACL identifies the writer's preference. Expanding it to
+/// local grants loses the distinction between that request and an omitted header.
+/// See https://docs.aws.amazon.com/AmazonS3/latest/API/API_PutObject.html
+pub const OWNER_FULL_CONTROL_OBJECT_CANNED_ACLS: [&str; 3] = [
     "bucket-owner-read",
     "bucket-owner-full-control",
     "aws-exec-read",
@@ -913,14 +897,8 @@ pub fn grants_from_headers(
 /// canned ACL or an equivalent form of this ACL expressed in the XML format … PUT requests that
 /// contain other ACLs … fail and return a 400 error with the error code
 /// `AccessControlListNotSupported`" (`PutObjectRequest$ACL`, and `CopyObjectRequest$ACL` says
-/// the same of a copy). So such a bucket admits exactly two things from a write: a request
-/// naming NO ACL, and one naming it as a CANNED value whose ACL leaves the bucket owner in full
-/// control — decided on the GRANTS that value stands for
-/// ([`acl_leaves_the_owner_in_full_control`]), expanded through the one table every write
-/// expands a canned value by ([`state::object_canned_acl_grants`]), so the decision is about
-/// the ACL the value describes and not about the spelling. A canned value the member does not
-/// publish describes no ACL at all and is refused for being outside that set, by the one place
-/// every write judges the value itself ([`crate::service::wire::rejected_canned_acl`]).
+/// the same of a copy). Check the header before reducing it to effective grants.
+/// An omitted canned header and a supplied private ACL have different semantics.
 ///
 /// The sentence's third form — "an equivalent form of this ACL expressed in the XML format" —
 /// is a document, and an object WRITE carries none: its payload is the object's bytes, so the
@@ -941,9 +919,7 @@ pub fn disabled_acl_refusal<E>(
         return None;
     }
     let admitted = match (canned, grants) {
-        // The canned value is expanded through the one table every write expands it by, so the
-        // decision is about the ACL it names and not about the spelling. A value the member
-        // does not publish names no ACL at all, which is the refusal the value itself earns.
+        (Some("private"), _) => false,
         (Some(canned), _) => state::object_canned_acl_grants(canned)
             .is_some_and(|grants| acl_leaves_the_owner_in_full_control(&grants)),
         // A request naming no ACL at all is admitted …
@@ -1119,11 +1095,7 @@ mod tests {
         }
     }
 
-    /// The canned-ACL catalog this module classifies by, so it cannot drift from the model's
-    /// own enum: every value admitted on a bucket that allows no ACLs is a published
-    /// `ObjectCannedACL`, and the published values it leaves out are the ones granting to a
-    /// predefined group standing for people outside the bucket owner's account, each of which
-    /// such a bucket refuses.
+    /// The allowlist must cover only supported values and distinguish private from omission.
     #[test]
     fn every_owner_full_control_canned_acl_is_one_the_model_publishes() {
         let published = crate::ops::types::OBJECT_CANNED_A_C_L_VALUES;
@@ -1140,20 +1112,15 @@ mod tests {
             .collect();
         assert_eq!(
             refused,
-            vec![&"authenticated-read", &"public-read", &"public-read-write"],
-            "the values left over must be exactly the published ones granting to a predefined \
-             group outside the bucket owner's account, got {refused:?} of {published:?}"
+            vec![&"authenticated-read", &"private", &"public-read", &"public-read-write"],
+            "unexpected set of disabled canned headers"
         );
-        // And the catalog says what the DECISION says: the grants each published value
-        // describes are classified the same way the catalog classifies the value.
         for canned in published {
-            let grants = state::object_canned_acl_grants(canned)
-                .unwrap_or_else(|| panic!("case {canned:?}: a published value expands to grants"));
+            let grants = state::object_canned_acl_grants(canned).expect("known canned ACL");
             assert_eq!(
-                acl_leaves_the_owner_in_full_control(&grants),
+                *canned != "private" && acl_leaves_the_owner_in_full_control(&grants),
                 OWNER_FULL_CONTROL_OBJECT_CANNED_ACLS.contains(canned),
-                "case {canned:?}: the grants {grants:?} must be classified the way the catalog \
-                 classifies the value"
+                "{canned}"
             );
         }
     }

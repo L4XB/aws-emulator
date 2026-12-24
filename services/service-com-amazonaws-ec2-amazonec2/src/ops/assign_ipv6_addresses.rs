@@ -323,7 +323,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // address is `ModifyNetworkInterfaceAttribute`'s own member, not this one's.
             primary: false,
         };
-        let assigned = store.resolve_requested_ipv6(&block, &requested)?;
+        let assigned = store.resolve_requested_ipv6(&subnet_id, &block, &requested)?;
         let assigned_addresses = assigned.addresses;
         let assigned_prefixes = assigned.prefixes;
 

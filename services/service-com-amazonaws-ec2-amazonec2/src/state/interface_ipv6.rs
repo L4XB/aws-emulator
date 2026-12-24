@@ -22,9 +22,9 @@ use crate::scaffolded::Scaffolded;
 
 use super::{
     canonical_ipv6_address, canonical_ipv6_cidr, echoed_resource_id,
-    efa_only_interface_has_no_ip_addresses, free_subnet_ipv6_addresses, free_subnet_ipv6_prefixes,
+    efa_only_interface_has_no_ip_addresses, free_subnet_ipv6_addresses, free_subnet_ipv6_prefixes_in,
     insufficient_free_ipv6_addresses, invalid_parameter_combination, invalid_parameter_value,
-    ipv6_address_is_taken, ipv6_cidr_block_contains, ipv6_prefix_is_free,
+    ipv6_address_is_taken, ipv6_cidr_bounds, ipv6_cidr_block_contains, ipv6_prefix_is_free,
     is_assignable_subnet_ipv6_address, missing_parameter, private_ips_not_assigned_to_interface,
     ComAmazonawsEc2Amazonec2State, MAX_PRIVATE_IPS_PER_NETWORK_INTERFACE,
 };
@@ -298,6 +298,7 @@ impl ComAmazonawsEc2Amazonec2State {
     /// leaves the store exactly as it found it.
     pub fn resolve_requested_ipv6<E>(
         &self,
+        subnet_id: &str,
         block: &str,
         requested: &RequestedInterfaceIpv6,
     ) -> Result<AssignedInterfaceIpv6, Scaffolded<E>> {
@@ -307,6 +308,27 @@ impl ComAmazonawsEc2Amazonec2State {
         // for plus what the account holds.
         let mut taken_addresses = self.assigned_ipv6_addresses();
         let mut taken_prefixes = self.assigned_ipv6_prefixes();
+        // Scope reservations by subnet identity as different VPCs can reuse an
+        // address range. Manual requests keep their existing validation rules.
+        let mut delegated = Vec::new();
+        let mut explicit = Vec::new();
+        for row in self.subnet_cidr_reservations.values() {
+            if row.subnet_id.as_deref() != Some(subnet_id) {
+                continue;
+            }
+            let Some(cidr) = row
+                .cidr
+                .as_deref()
+                .filter(|cidr| ipv6_cidr_block_contains(block, cidr))
+            else {
+                continue;
+            };
+            match row.reservation_type.as_deref() {
+                Some("prefix") => delegated.push(cidr.to_owned()),
+                Some("explicit") => explicit.push(cidr.to_owned()),
+                _ => {}
+            }
+        }
         let mut addresses: Vec<String> = Vec::new();
         for address in &requested.named_addresses {
             let Some(canonical) = canonical_ipv6_address(address) else {
@@ -330,8 +352,10 @@ impl ComAmazonawsEc2Amazonec2State {
         // (`Ipv6AddressCount`): the addresses the request did not name, the service chooses.
         let to_choose = requested.wanted_addresses.saturating_sub(addresses.len());
         if to_choose > 0 {
+            let mut excluded = taken_prefixes.clone();
+            excluded.extend(explicit.iter().chain(&delegated).cloned());
             let Some(chosen) =
-                free_subnet_ipv6_addresses(block, &taken_addresses, &taken_prefixes, to_choose)
+                free_subnet_ipv6_addresses(block, &taken_addresses, &excluded, to_choose)
             else {
                 return Err(insufficient_free_ipv6_addresses());
             };
@@ -372,9 +396,20 @@ impl ComAmazonawsEc2Amazonec2State {
         // block, at the one size Prefix Delegation hands out.
         let to_delegate = requested.wanted_prefixes.saturating_sub(prefixes.len());
         if to_delegate > 0 {
-            let Some(chosen) =
-                free_subnet_ipv6_prefixes(block, &taken_addresses, &taken_prefixes, to_delegate)
-            else {
+            let mut windows: Vec<_> = delegated
+                .iter()
+                .filter_map(|cidr| ipv6_cidr_bounds(cidr))
+                .collect();
+            // The local allocator consistently uses the lowest eligible block.
+            windows.sort_unstable();
+            taken_prefixes.extend(explicit);
+            let Some(chosen) = free_subnet_ipv6_prefixes_in(
+                block,
+                &taken_addresses,
+                &taken_prefixes,
+                to_delegate,
+                &windows,
+            ) else {
                 return Err(insufficient_free_ipv6_addresses());
             };
             prefixes.extend(chosen);

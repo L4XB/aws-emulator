@@ -202,10 +202,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // snapshot resource the EBS direct APIs and EC2 describe, so an id this store
             // holds nothing under is resolved against that side before it is reported
             // unresolvable.
-            if match store.snapshots.get(snapshot_id) {
-                Some(snapshot) => snapshot.region != region,
-                None => !crate::state::direct_api_snapshot_exists(&*self.engine, snapshot_id),
-            }
+            if !store.snapshots.contains_key(snapshot_id)
+                && !crate::state::direct_api_snapshot_exists(&*self.engine, snapshot_id)
             {
                 let (code, message) = unresolvable_snapshot_id_error(snapshot_id);
                 unsuccessful.push(EnableFastSnapshotRestoreErrorItem {

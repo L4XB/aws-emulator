@@ -133,7 +133,7 @@ pub(crate) async fn delivered_keys(
 
 /// The records one delivered object carries: the object fetched through
 /// `GetObject`, decompressed, one JSON document per line.
-async fn records_of(router: &MultiServiceRouter, case: &str, key: &str) -> Vec<Value> {
+pub(crate) async fn records_of(router: &MultiServiceRouter, case: &str, key: &str) -> Vec<Value> {
     use std::io::Read;
 
     let answer = s3_call(router, "GET", &format!("/{BUCKET}/{key}")).await;

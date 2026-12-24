@@ -208,6 +208,8 @@ pub struct LogGroupDestination {
     /// this crate reads it, and a reader must not take it for a permission this
     /// plane enforces.
     pub role_arn: String,
+    /// Optional per-body overflow destination for the log group.
+    pub large_data: Option<ObjectDestination>,
 }
 
 /// Put `delivery` in force for this account's invocations, or withdraw whatever
@@ -280,12 +282,10 @@ fn taken_answer() -> Option<String> {
 #[must_use]
 pub fn with_invocation_request_id_header(resp: RtResponse) -> RtResponse {
     match taken_answer() {
-        Some(answered_as) => {
-            ::service_common::query_error_envelope::with_stated_request_id_header(
-                resp,
-                &answered_as,
-            )
-        }
+        Some(answered_as) => ::service_common::query_error_envelope::with_stated_request_id_header(
+            resp,
+            &answered_as,
+        ),
         None => ::service_common::query_error_envelope::with_request_id_header(resp),
     }
 }
@@ -576,8 +576,8 @@ pub fn delivered_records(object: &[u8]) -> Option<Vec<::serde_json::Value>> {
 /// Nothing at all happens while no configuration is in force, which is what makes
 /// an account that enabled logging distinguishable from one that did not. ONE
 /// record is composed for the call and then delivered in each destination's own
-/// form — an object for the bucket, a log event for the log group — so the two
-/// readings of one invocation cannot differ.
+/// form. The invocation identity is shared. Each destination can have a
+/// different data prefix for oversized input and output bodies.
 ///
 /// The record is composed, framed and written with NO guard of this service's
 /// store held, and a write a destination's own service refuses is traced rather
@@ -611,15 +611,110 @@ pub async fn deliver<Eng: Send + Sync + 'static>(
         &request_id,
         caller_identity_arn(engine, ctx.parts()).as_deref(),
     );
-    if let Some(destination) = delivery.object_destination.as_ref() {
-        deliver_object(ctx, destination, invocation, &record, &request_id).await;
+    // Prepare distinct copies if the two destinations disagree about
+    // where data belongs. A common target must get only one data object.
+    let mut event = record;
+    let group = delivery.log_group_destination.as_ref();
+    let overflow = group.and_then(|g| g.large_data.as_ref());
+    let archive_target = delivery.object_destination.as_ref();
+    if let Some(destination) = archive_target {
+        if group.is_none() || overflow == archive_target {
+            deliver_large_bodies(ctx, archive_target, invocation, &request_id, &mut event).await;
+            deliver_object(ctx, destination, invocation, &event, &request_id).await;
+        } else {
+            let mut archive = event.clone();
+            deliver_large_bodies(ctx, archive_target, invocation, &request_id, &mut archive).await;
+            deliver_object(ctx, destination, invocation, &archive, &request_id).await;
+        }
     }
-    if let Some(destination) = delivery.log_group_destination.as_ref() {
-        deliver_log_event(ctx, destination, invocation, &record).await;
+    if let Some(destination) = group {
+        if archive_target.is_none() || archive_target != overflow {
+            deliver_large_bodies(ctx, overflow, invocation, &request_id, &mut event).await;
+        }
+        deliver_log_event(ctx, destination, invocation, &event).await;
     }
     // Last, with nothing awaited after it: the report that answers this call is one
     // poll away on this very thread (see [`ANSWERED_AS`]).
     answer_as(&request_id);
+}
+
+/// Each destination stores oversized JSON bodies separately.
+/// Count serialized UTF-8 bytes for each body, before gzip, without metadata.
+// The emulator interprets 100 KB as 100 KiB. Tests on both sides
+// outside the ambiguous band avoid inferring a production boundary.
+// https://docs.aws.amazon.com/bedrock/latest/userguide/model-invocation-logging.html
+const INLINE_JSON_BYTES: usize = 100 * 1024;
+
+fn large_body(record: &::serde_json::Value, part: &str) -> Option<String> {
+    let value = record.get(part)?.get(format!("{part}BodyJson"))?;
+    let encoded = value.to_string();
+    (encoded.len() > INLINE_JSON_BYTES).then_some(encoded)
+}
+
+fn data_key(
+    prefix: Option<&str>,
+    account_id: &str,
+    region: &str,
+    at_millis: i64,
+    request_id: &str,
+    part: &str,
+) -> String {
+    let at = ::chrono::DateTime::<::chrono::Utc>::from_timestamp_millis(at_millis)
+        .unwrap_or(::chrono::DateTime::<::chrono::Utc>::UNIX_EPOCH);
+    let hour = at.format("%Y/%m/%d/%H");
+    let base = record_key_prefix(prefix, account_id, region);
+    format!("{base}{hour}/data/{request_id}_{part}.json.gz")
+}
+
+/// The pointer is evidence of a successful write. On delivery failure send
+/// only the metadata, without a dangling pointer or an oversized inline body.
+fn replace_body(record: &mut ::serde_json::Value, part: &str, location: Option<String>) {
+    if let Some(fields) = record.get_mut(part).and_then(|item| item.as_object_mut()) {
+        fields.remove(&format!("{part}BodyJson"));
+        if let Some(uri) = location {
+            fields.insert(
+                format!("{part}BodyS3Path"),
+                ::serde_json::Value::String(uri),
+            );
+        }
+    }
+}
+
+async fn deliver_large_bodies(
+    ctx: &::smithy_server_runtime::OperationContext<'_>,
+    destination: Option<&ObjectDestination>,
+    invocation: &LoggedInvocation,
+    request_id: &str,
+    record: &mut ::serde_json::Value,
+) {
+    for part in ["input", "output"] {
+        let Some(body) = large_body(record, part) else {
+            continue;
+        };
+        let Some(destination) = destination else {
+            // CloudWatch has no overflow destination. Keep the event metadata.
+            replace_body(record, part, None);
+            continue;
+        };
+        let key = data_key(
+            destination.key_prefix.as_deref(),
+            ::engine::emulator_account_id(),
+            &invocation.region,
+            invocation.at_millis,
+            request_id,
+            part,
+        );
+        let written = ::service_common::vended_logs::delivered_object(
+            ctx,
+            &invocation.region,
+            &destination.bucket,
+            &key,
+            ::std::slice::from_ref(&body),
+        )
+        .await;
+        let uri = written.then(|| format!("s3://{}/{key}", destination.bucket));
+        replace_body(record, part, uri);
+    }
 }
 
 /// Write one invocation's `record` into the object destination, as the vended-log
@@ -694,6 +789,79 @@ mod tests {
     use ::std::io::Read;
 
     use super::*;
+
+    #[test]
+    fn large_body_checked_before_compression_per_direction() {
+        let exact = "a".repeat(INLINE_JSON_BYTES - 2);
+        let mut sample = ::serde_json::json!({
+            "input": {"inputBodyJson": exact},
+            "output": {"outputBodyJson": "ü".repeat(INLINE_JSON_BYTES / 2)}
+        });
+        assert!(large_body(&sample, "input").is_none());
+        assert!(large_body(&sample, "output").is_some());
+        replace_body(&mut sample, "output", None);
+        assert!(sample["output"].get("outputBodyJson").is_none());
+        assert!(sample["output"].get("outputBodyS3Path").is_none());
+        assert_eq!(sample["input"]["inputBodyJson"], exact);
+    }
+
+    #[test]
+    fn large_body_reference_is_scoped_to_invocation_and_hour() {
+        let key = data_key(
+            Some("/prefix/"),
+            "100000000000",
+            "us-west-2",
+            at_millis(),
+            "abc",
+            "input",
+        );
+        assert_eq!(
+            key,
+            "prefix/AWSLogs/100000000000/BedrockModelInvocationLogs/us-west-2/2026/11/02/10/data/abc_input.json.gz"
+        );
+        let mut sample = ::serde_json::json!({
+            "input": {"inputBodyJson": {"a": 1}, "inputContentType": "application/json"}
+        });
+        let uri = format!("s3://example/{key}");
+        replace_body(&mut sample, "input", Some(uri.clone()));
+        assert!(sample["input"].get("inputBodyJson").is_none());
+        assert_eq!(sample["input"]["inputBodyS3Path"], uri);
+        assert_eq!(sample["input"]["inputContentType"], "application/json");
+        assert!(large_body(&sample, "output").is_none());
+    }
+
+    #[tokio::test]
+    async fn no_overflow_target_preserves_small_output_and_removes_only_large_input() {
+        let local = ::smithy_server_runtime::EmbeddedEmulator::from_router(
+            ::smithy_server_runtime::MultiServiceRouter::new(),
+        );
+        let identity = ::smithy_server_runtime::ServiceIdentity::new(
+            "com.amazonaws.bedrockruntime#AmazonBedrockFrontendService",
+            "bedrock",
+        );
+        let (parts, _) = ::http::Request::new(()).into_parts();
+        let ctx = ::smithy_server_runtime::OperationContext::new(&parts, &identity, local);
+        for target in [
+            None,
+            Some(ObjectDestination {
+                bucket: "missing-log-bucket".into(),
+                key_prefix: None,
+            }),
+        ] {
+            let mut sample = ::serde_json::json!({
+                "requestId":"one",
+                "input":{"inputBodyJson":"x".repeat(INLINE_JSON_BYTES), "inputContentType":"application/json"},
+                "output":{"outputBodyJson":{"ok":true}},
+            });
+            deliver_large_bodies(&ctx, target.as_ref(), &invocation(), "one", &mut sample).await;
+            assert_eq!(sample["requestId"], "one");
+            assert_eq!(
+                sample["input"],
+                ::serde_json::json!({"inputContentType":"application/json"})
+            );
+            assert_eq!(sample["output"]["outputBodyJson"]["ok"], true);
+        }
+    }
 
     /// An instant with a known UTC calendar rendering: 2026-11-02T10:23:43Z.
     fn at_millis() -> i64 {
@@ -770,11 +938,7 @@ mod tests {
                 "case {case:?}: expected {expected:?}, got {actual:?}"
             );
             assert!(
-                actual.starts_with(&record_key_prefix(
-                    key_prefix,
-                    "000000000000",
-                    "us-west-2"
-                )),
+                actual.starts_with(&record_key_prefix(key_prefix, "000000000000", "us-west-2")),
                 "case {case:?}: expected the key under the record prefix, got {actual:?}"
             );
         }
@@ -810,8 +974,8 @@ mod tests {
                 "case {count} records: expected one line each, got {decoded:?}"
             );
             for (index, line) in decoded_lines.iter().enumerate() {
-                let document: ::serde_json::Value = ::serde_json::from_str(line)
-                    .unwrap_or_else(|error| {
+                let document: ::serde_json::Value =
+                    ::serde_json::from_str(line).unwrap_or_else(|error| {
                         panic!("case {count} records: line {index} is not JSON: {error}")
                     });
                 assert_eq!(

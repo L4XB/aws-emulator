@@ -3091,6 +3091,21 @@ pub struct VaultLock {
 }
 
 impl VaultLock {
+    /// Compare the backup lifetime with both inclusive destination bounds.
+    /// A request for indefinite storage exceeds every finite ceiling.
+    /// https://docs.aws.amazon.com/aws-backup/latest/devguide/API_PutBackupVaultLockConfiguration.html
+    pub fn rejects_retention(&self, lifecycle: Option<&Lifecycle>) -> bool {
+        // In this store an absent expiry leaves the point indefinitely.
+        let days = lifecycle
+            .and_then(|policy| policy.delete_after_days)
+            .unwrap_or(INDEFINITE_LIFECYCLE_DAYS);
+        if days == INDEFINITE_LIFECYCLE_DAYS {
+            return self.max_retention_days.is_some();
+        }
+        self.min_retention_days.is_some_and(|min| days < min)
+            || self.max_retention_days.is_some_and(|max| days > max)
+    }
+
     /// Whether this configuration can no longer be changed or deleted: the
     /// model documents that "on and after the lock date, the Vault Lock becomes
     /// immutable and cannot be changed or deleted".

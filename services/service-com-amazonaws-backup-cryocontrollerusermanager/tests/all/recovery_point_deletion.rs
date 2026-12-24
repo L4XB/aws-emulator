@@ -586,6 +586,18 @@ async fn a_vault_lock_retains_a_recovery_point_until_its_retention_elapses() {
             status, 200,
             "case {case:?}: setup CreateBackupVault should succeed, got {status} {created:?}"
         );
+        // A finite maximum cannot admit a new non-expiring point. Create
+        // those points before installing the lock, retaining the same delete
+        // assertions for the vault's pre-existing inventory.
+        let pre_existing = lock.is_some()
+            && matches!(lifecycle, None | Some(r#"{"DeleteAfterDays":-1}"#));
+        let existing = if pre_existing {
+            let arn = start_point(&router, "locked-vault", &resource, lifecycle).await;
+            std::thread::sleep(PAST_SETTLE);
+            Some(arn)
+        } else {
+            None
+        };
         if let Some(lock) = lock {
             let (status, applied) = call(
                 &router,
@@ -599,8 +611,14 @@ async fn a_vault_lock_retains_a_recovery_point_until_its_retention_elapses() {
                 "case {case:?}: setup PutBackupVaultLockConfiguration should succeed, got {status} {applied:?}"
             );
         }
-        let arn = start_point(&router, "locked-vault", &resource, lifecycle).await;
-        std::thread::sleep(PAST_SETTLE);
+        let arn = match existing {
+            Some(arn) => arn,
+            None => {
+                let arn = start_point(&router, "locked-vault", &resource, lifecycle).await;
+                std::thread::sleep(PAST_SETTLE);
+                arn
+            }
+        };
         age_point(&engine, &arn, aged_days);
 
         let (status, answered) = delete_point(&router, "locked-vault", &arn).await;

@@ -68,6 +68,21 @@ pub fn applies_to_resource(action: &str, resource: &str) -> bool {
 #[must_use]
 pub fn names_a_resource_of_the_action(action: &str, resource: &str) -> bool {
     match (resource_service(action), arn_service(resource)) {
+        // Both UseConnection actions can address either generation of connection ARN.
+        // Only the service compatibility check changes. The policy must still allow the
+        // exact requested action on the original, unmodified ARN.
+        // https://docs.aws.amazon.com/codepipeline/latest/userguide/action-reference-CodestarConnectionSource.html
+        (Some(acts_on), Some(named))
+            if !named.eq_ignore_ascii_case(acts_on)
+                && (action.eq_ignore_ascii_case("codeconnections:UseConnection")
+                    || action.eq_ignore_ascii_case("codestar-connections:UseConnection"))
+                && (named.eq_ignore_ascii_case("codeconnections")
+                    || named.eq_ignore_ascii_case("codestar-connections")) =>
+        {
+            ::service_common::arn::resource(resource)
+                .and_then(|value| value.strip_prefix("connection/"))
+                .is_some_and(|id| !id.is_empty() && !id.contains('/'))
+        }
         (Some(acts_on), Some(named)) => named.eq_ignore_ascii_case(acts_on),
         _ => true,
     }
@@ -669,6 +684,37 @@ mod tests {
                 "every catalog row names a service and an action, got {action:?}"
             );
         }
+    }
+
+    /// CodePipeline calls the same connection using either service action prefix.
+    #[test]
+    fn use_connection_accepts_both_service_names_for_the_same_connection_only() {
+        for service in ["codeconnections", "codestar-connections"] {
+            let resource = format!("arn:aws:{service}:us-east-1:123456789012:connection/one");
+            for action in [
+                "codeconnections:UseConnection",
+                "codestar-connections:UseConnection",
+                "CodeConnections:USECONNECTION",
+            ] {
+                assert!(applies_to_resource(action, &resource));
+            }
+        }
+        let current = "arn:aws:codeconnections:us-east-1:123456789012:connection/one";
+        let action = "codestar-connections:UseConnection";
+        assert!(!applies_to_resource(
+            "codestar-connections:GetConnection",
+            current
+        ));
+        assert!(!applies_to_resource("unrelated:UseConnection", current));
+        assert!(!applies_to_resource(
+            action,
+            &current.replace("connection/", "host/")
+        ));
+        assert!(!applies_to_resource(
+            action,
+            &current.replace("codeconnections", "codebuild")
+        ));
+        assert!(!applies_to_resource(action, &current.replace("/one", "/")));
     }
 
     /// RULE: a catalogued action applies to the wildcard resource alone, while every other

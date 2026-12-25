@@ -8,6 +8,8 @@ use super::*;
 /// Per-service state for com-amazonaws-s3-amazons3. A handler reaches it through [`service_state`].
 #[derive(Debug)]
 pub struct ComAmazonawsS3Amazons3State {
+    /// Independent daily report clock, advanced explicitly by the local engine.
+    pub(super) analytics_clock: Option<SystemTime>,
     /// Buckets by name.
     ///
     /// Keyed by name ALONE because that is the scope of S3's bucket namespace: "General
@@ -181,6 +183,7 @@ impl Default for ComAmazonawsS3Amazons3State {
     /// for a managed name.
     fn default() -> Self {
         let mut store = Self {
+            analytics_clock: None,
             buckets: BTreeMap::new(),
             minted_versions: 0,
             minted_notification_configuration_ids: 0,

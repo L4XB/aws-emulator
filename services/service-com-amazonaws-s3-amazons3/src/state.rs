@@ -4664,6 +4664,8 @@ pub mod account_public_access_block;
 mod bucket;
 // The schema an analytics configuration document has to validate against, and how S3
 // refuses one that does not.
+mod analytics;
+mod service_delivery;
 mod analytics_document;
 // The schema an `AccessControlPolicy` document has to validate against before any of it is
 // read.

@@ -41,6 +41,21 @@
 use std::collections::BTreeMap;
 use std::time::SystemTime;
 
+#[cfg(feature = "test-stage-clock")]
+static STAGE_TIME: std::sync::OnceLock<SystemTime> = std::sync::OnceLock::new();
+
+/// Pin the instant of condition evaluation for one isolated test process.
+/// Has no effect on action, request, polling or storage clocks.
+#[cfg(feature = "test-stage-clock")]
+pub fn pin_stage_time(instant: SystemTime) -> Result<(), SystemTime> {
+    STAGE_TIME.set(instant)
+}
+
+#[cfg(feature = "test-stage-clock")]
+pub(super) fn stage_time(now: SystemTime) -> SystemTime {
+    STAGE_TIME.get().copied().unwrap_or(now)
+}
+
 use crate::ops::types::{
     Condition, ErrorDetails, RuleDeclaration, RuleExecutionDetail, RuleExecutionInput,
     RuleExecutionOutput, RuleExecutionResult, RuleTypeId,

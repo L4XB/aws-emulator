@@ -6,6 +6,10 @@ license.workspace = true
 publish = false
 build = "build.rs"
 
+[features]
+# Local integration tests can supply fixed instants to the condition evaluator.
+test-stage-clock = []
+
 [dependencies]
 engine = { workspace = true }
 # The shared validation-message rules: `unanchored` is the staged home for rendering a

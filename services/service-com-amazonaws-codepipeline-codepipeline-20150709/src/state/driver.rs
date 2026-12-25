@@ -714,7 +714,10 @@ fn settle_conditions(
         condition_type,
         &conditions,
         &variables,
+        #[cfg(not(feature = "test-stage-clock"))]
         now,
+        #[cfg(feature = "test-stage-clock")]
+        super::rules::stage_time(now),
     );
     record.last_update_time = now;
     let ConditionOutcome::Met { result, detail } = outcome else {

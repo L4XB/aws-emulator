@@ -224,7 +224,7 @@ const RATE_UNITS: [(&str, Duration); 6] = [
 ];
 
 /// How many fields a snapshot schedule's cron DEFINITION carries: the minute,
-/// the hour and the day-of-month, and no more.
+/// the hour and the day of the week, and no more.
 ///
 /// Source: `smithy_query(query="doc", shape="CreateSnapshotScheduleMessage",
 /// member="ScheduleDefinitions")` — "for example \"cron(30 12 *)\"", the
@@ -459,13 +459,16 @@ fn parse_cron_expression(
     definition: &str,
     body: &str,
 ) -> Result<SnapshotScheduleDefinition, ScheduleDefinitionRefusal> {
-    let fields = body.split_whitespace().count();
-    if fields != CRON_FIELDS_IN_DEFINITION {
+    let fields: Vec<_> = body.split_whitespace().collect();
+    let [minute, hour, weekday] = fields.as_slice() else {
         return Err(ScheduleDefinitionRefusal::Invalid(
-            schedule_definition_field_count_message(definition, fields),
+            schedule_definition_field_count_message(definition, fields.len()),
         ));
-    }
-    let schedule = parse_cron_body(body)
+    };
+    // Redshift's compact snapshot syntax ends in a weekday. Leave the
+    // separate scheduled-action grammar and the caller's stored text intact.
+    // https://docs.aws.amazon.com/redshift/latest/mgmt/working-with-snapshots.html
+    let schedule = parse_cron_body(&format!("{minute} {hour} ? * {weekday} *"))
         .ok_or_else(|| ScheduleDefinitionRefusal::Invalid(invalid_schedule_message(definition)))?;
     Ok(SnapshotScheduleDefinition::Cron(Box::new(schedule)))
 }

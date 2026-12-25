@@ -268,8 +268,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     type Error = CreateFileSystemError;
 
     const NAME: &'static str = "CreateFileSystem";
-    const INPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::CREATE_FILE_SYSTEM_INPUT_SCHEMA;
-    const OUTPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::CREATE_FILE_SYSTEM_OUTPUT_SCHEMA;
+    const INPUT_SCHEMA: &'static ::aws_smithy_schema::Schema =
+        super::types::CREATE_FILE_SYSTEM_INPUT_SCHEMA;
+    const OUTPUT_SCHEMA: &'static ::aws_smithy_schema::Schema =
+        super::types::CREATE_FILE_SYSTEM_OUTPUT_SCHEMA;
     const SUCCESS_STATUS: u16 = 200u16;
 
     async fn handle(
@@ -278,10 +280,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let Some(state) = crate::state::service_state(&*self.engine) else {
-            return Err(CreateFileSystemErrorModeled::InternalServerError(InternalServerError {
-                message: Some("the FSx file-system store is unavailable".to_string()),
-            })
-            .into());
+            return Err(
+                CreateFileSystemErrorModeled::InternalServerError(InternalServerError {
+                    message: Some("the FSx file-system store is unavailable".to_string()),
+                })
+                .into(),
+            );
         };
 
         // AWS documents the token as a REQUIREMENT of this operation, not an option:
@@ -366,9 +370,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if let Some(existing) = check(&mut state.lock())? {
             return Ok(existing);
         }
-        let interfaces = crate::state::ontap_interfaces(ctx, &region, &input).await.map_err(|_| {
+        let interfaces = crate::state::placement_interfaces(ctx, &region, &input, &resolved_subnets).await.map_err(|_| {
             CreateFileSystemErrorModeled::InvalidNetworkSettings(InvalidNetworkSettings {
-                message: Some("Could not place the ONTAP network interfaces in the requested subnet and security groups.".to_string()),
+                message: Some("Could not place the FSx network interfaces in the requested subnet and security groups.".to_string()),
                 ..Default::default()
             })
         })?;
@@ -502,7 +506,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(
                 CreateFileSystemErrorModeled::InternalServerError(InternalServerError {
                     message: Some(
-                        "Could not release the uncommitted ONTAP network interfaces.".to_owned(),
+                        "Could not release the uncommitted FSx network interfaces.".to_owned(),
                     ),
                 })
                 .into(),
@@ -634,4 +638,3 @@ fn create_parameter_fingerprint(input: &CreateFileSystemInput) -> String {
     );
     hex::encode(Sha256::digest(rendered.as_bytes()))
 }
-

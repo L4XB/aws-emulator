@@ -276,51 +276,88 @@ pub async fn placement_has_dedicated_tenancy(
     false
 }
 
-// For single-AZ ONTAP, EC2 is the authority for both the subnet and its groups.
-// Keep this limited to explicit group placement. Other deployment types have
-// different topologies, and are not represented by these ENIs.
-pub(crate) async fn ontap_interfaces(
+/// EC2 owns explicit placement. Lustre models a single endpoint in its subnet,
+/// not the topology of individual storage servers. Windows uses an endpoint
+/// per selected AZ. ONTAP models both members of each single-AZ pair.
+pub(crate) async fn placement_interfaces(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
     input: &crate::ops::types::CreateFileSystemInput,
+    resolved: &[super::SubnetRecord],
 ) -> Result<Vec<String>, ()> {
-    let Some(ontap) = input.ontap_configuration.as_ref() else {
-        return Ok(Vec::new());
-    };
     let groups = input.security_group_ids.as_deref().unwrap_or_default();
-    if input.file_system_type != "ONTAP"
-        || groups.is_empty()
-        || !matches!(
-            ontap.deployment_type.as_str(),
-            "SINGLE_AZ_1" | "SINGLE_AZ_2"
-        )
-    {
+    if groups.is_empty() {
         return Ok(Vec::new());
     }
-    let [subnet] = input.subnet_ids.as_slice() else {
-        return Err(());
+    let subnets = input.subnet_ids.as_slice();
+    let (description, targets) = match input.file_system_type.as_str() {
+        "LUSTRE" => {
+            let [subnet] = subnets else {
+                return Err(());
+            };
+            ("Amazon FSx for Lustre", vec![subnet])
+        }
+        "WINDOWS" => {
+            let config = input.windows_configuration.as_ref().ok_or(())?;
+            let multi = config.deployment_type.as_deref() == Some("MULTI_AZ_1");
+            if subnets.len() != if multi { 2 } else { 1 }
+                || config
+                    .preferred_subnet_id
+                    .as_ref()
+                    .is_some_and(|id| !subnets.contains(id))
+                || (multi
+                    && (resolved[0].vpc_id != resolved[1].vpc_id
+                        || resolved[0].availability_zone == resolved[1].availability_zone))
+            {
+                return Err(());
+            }
+            (
+                "Amazon FSx for Windows File Server",
+                subnets.iter().collect(),
+            )
+        }
+        "ONTAP" => {
+            let Some(ontap) = input.ontap_configuration.as_ref() else {
+                return Ok(Vec::new());
+            };
+            if !matches!(
+                ontap.deployment_type.as_str(),
+                "SINGLE_AZ_1" | "SINGLE_AZ_2"
+            ) {
+                return Ok(Vec::new());
+            }
+            let [subnet] = input.subnet_ids.as_slice() else {
+                return Err(());
+            };
+            let pairs = ontap.ha_pairs.unwrap_or(1);
+            let limit = if ontap.deployment_type == "SINGLE_AZ_1" {
+                1
+            } else {
+                12
+            };
+            if !(1..=limit).contains(&pairs)
+                || ontap
+                    .preferred_subnet_id
+                    .as_ref()
+                    .is_some_and(|id| id != subnet)
+            {
+                return Err(());
+            }
+
+            (
+                "Amazon FSx for NetApp ONTAP",
+                vec![subnet; 2 * pairs as usize],
+            )
+        }
+        _ => return Ok(Vec::new()),
     };
-    let pairs = ontap.ha_pairs.unwrap_or(1);
-    let limit = if ontap.deployment_type == "SINGLE_AZ_1" {
-        1
-    } else {
-        12
-    };
-    if !(1..=limit).contains(&pairs)
-        || ontap
-            .preferred_subnet_id
-            .as_ref()
-            .is_some_and(|id| id != subnet)
-    {
-        return Err(());
-    }
     let client = ec2(ctx, region).ok_or(())?;
     let mut ids = Vec::new();
-    for _ in 0..2 * pairs {
+    for subnet in targets {
         let reply = client
             .create_network_interface()
             .subnet_id(subnet)
-            .description("Amazon FSx for NetApp ONTAP")
+            .description(description)
             .set_groups(Some(groups.to_vec()))
             .send()
             .await;

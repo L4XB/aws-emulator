@@ -872,6 +872,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let expiration = store
             .bucket(&input.bucket)
             .and_then(|bucket| bucket.object_expiration_header(&input.key, object));
+        let log_read = input.range.is_none() && input.part_number.is_none() && input.version_id.is_none()
+            && store.bucket(&input.bucket).is_some_and(|bucket| bucket.logging().is_some());
         let object = object.clone();
         drop(store);
 
@@ -1001,6 +1003,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // beside it for the header to report the date the version is locked to.
         crate::service::wire::note_reported_retain_until_date(lock.retain_until);
 
+        if log_read {
+            // Bind the delivered record to the identifier returned to this client. No awaits
+            // between publishing the correlation and handing the response to the serializer.
+            let correlation = crate::state::request_ids::RequestCorrelation::mint();
+            let _ = state.lock().deliver_access_log(&input.bucket, &input.key, body.len(), now, &correlation);
+            correlation.answer();
+        }
         Ok(GetObjectOutput {
             // `Content-Length` is the length of the body actually being returned, which for
             // a part- or range-scoped read is the span's own length rather than the object's.

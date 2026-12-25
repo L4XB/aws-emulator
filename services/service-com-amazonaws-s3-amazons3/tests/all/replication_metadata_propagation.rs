@@ -257,6 +257,16 @@ async fn an_sse_kms_object_is_replicated_only_where_the_rule_opts_in() {
             text(&replica)
         );
         if row.replicated {
+            let key_header = "x-amz-server-side-encryption-aws-kms-key-id";
+            let kms = matches!(row.encryption, Some("aws:kms" | "aws:kms:dsse"));
+            assert_eq!(
+                replica.header(key_header).as_deref(),
+                kms.then_some(REPLICA_KEY),
+                "case {case:?}: a replica must use the destination key only for KMS writes"
+            );
+            let original = get_object(&router, &source, key, "", &[]).await;
+            assert_eq!(original.status, 200);
+            assert_ne!(original.header(key_header).as_deref(), Some(REPLICA_KEY));
             assert_eq!(
                 replica.header(STATUS_HEADER).as_deref(),
                 Some(REPLICATION_STATUS_REPLICA),

@@ -1166,7 +1166,7 @@ impl ComAmazonawsS3Amazons3State {
             }
             let replica = replication::replica_of(
                 &source_version,
-                target.storage_class.as_deref(),
+                &target,
                 SystemTime::now(),
                 self.bucket(&target.bucket)
                     .is_some_and(Bucket::object_lock_enabled),

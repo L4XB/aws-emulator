@@ -526,6 +526,10 @@ pub struct ReplicationTarget {
     /// By default, Amazon S3 uses the storage class of the source object to create the
     /// object replica", so `None` is "keep the source's class" rather than a default class.
     pub storage_class: Option<String>,
+    /// Destination key specified by this particular rule for KMS replicas.
+    pub replica_kms_key_id: Option<String>,
+    /// Prefer the source key for multi-Region KMS keys when explicitly enabled.
+    pub prefer_source_mrk: bool,
     /// Whether the rule asks for its delete markers to be replicated
     /// ([`replicates_delete_markers`]).
     pub delete_markers: bool,
@@ -578,7 +582,18 @@ pub fn destinations(
         let Some(bucket) = destination_bucket(&rule.destination.bucket) else {
             continue;
         };
+        let encryption = rule.destination.encryption_configuration.as_ref();
         let target = ReplicationTarget {
+            replica_kms_key_id: encryption
+                .and_then(|cfg| cfg.replica_kms_key_id.as_ref())
+                .filter(|id| !id.trim().is_empty())
+                .cloned(),
+            prefer_source_mrk: encryption
+                .and_then(|cfg| cfg.use_source_multi_region_key.as_ref())
+                .is_some_and(|key| {
+                    key.status
+                        == super::replication_configuration::USE_SOURCE_MULTI_REGION_KEY_ENABLED
+                }),
             bucket: bucket.to_string(),
             storage_class: rule.destination.storage_class.clone(),
             delete_markers: replicates_delete_markers(rule),
@@ -603,8 +618,8 @@ pub fn destinations(
 ///
 /// "The object in the destination bucket is a replica"
 /// (`HeadObjectOutput$ReplicationStatus`) — and a replica is byte-identical to its source,
-/// which is why nothing here is recomputed: the entity tag, the checksum, the encryption
-/// configuration, the metadata and the tag set are the source version's own. The storage
+/// so it keeps the entity tag and checksum. A winning rule can name a different KMS
+/// key for the replica. This models the returned key identifier only. The storage
 /// class is the rule's where it names one and the source's where it does not
 /// (`Destination$StorageClass`).
 ///
@@ -620,16 +635,30 @@ pub fn destinations(
 /// its annotations) are not copied: they belong to the version they were placed on.
 pub fn replica_of(
     source_version: &Object,
-    storage_class: Option<&str>,
+    target: &ReplicationTarget,
     at: std::time::SystemTime,
     object_lock_enabled: bool,
     copy_tags: bool,
 ) -> Object {
+    let mut encryption = source_version.encryption.clone();
+    if encryption.uses_kms() {
+        let source_mrk = encryption
+            .kms_key_id
+            .as_deref()
+            .is_some_and(|id| id.starts_with("mrk-") || id.contains(":key/mrk-"));
+        if !(target.prefer_source_mrk && source_mrk) {
+            if let Some(key) = &target.replica_kms_key_id {
+                encryption.kms_key_id = Some(key.clone());
+            }
+        }
+    }
     Object {
+        encryption,
         replication: Some(ObjectReplication::replica(at)),
         tags: if copy_tags { source_version.tags.clone() } else { Vec::new() },
-        storage_class: storage_class
-            .map(str::to_string)
+        storage_class: target
+            .storage_class
+            .clone()
             .unwrap_or_else(|| source_version.storage_class.clone()),
         retention: object_lock_enabled
             .then(|| source_version.retention.clone())

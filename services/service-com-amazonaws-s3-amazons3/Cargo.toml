@@ -7,6 +7,7 @@ publish = false
 build = "build.rs"
 
 [dependencies]
+flate2 = "1"
 engine = { workspace = true }
 # The shared ARN parse: a notification destination's stored ARN is read for the Region it
 # names and the queue it addresses through the one parse every service reads an ARN with.

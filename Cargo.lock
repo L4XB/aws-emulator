@@ -23188,6 +23188,7 @@ dependencies = [
  "chrono-tz",
  "crc-fast",
  "data-encoding",
+ "flate2",
  "futures-util",
  "hex",
  "hmac 0.12.1",

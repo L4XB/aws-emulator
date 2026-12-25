@@ -150,7 +150,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })?;
         let mut store = state.lock();
         store.visible_vault(&region, &input.backup_vault_name, account)?;
-        let now = store.plan_clock.now();
+        let now = ::std::time::SystemTime::now();
         store.settle_recovery_points_in(&region, &input.backup_vault_name, now);
         let point = store
             .stored_recovery_point(&region, &input.backup_vault_name, &input.recovery_point_arn)

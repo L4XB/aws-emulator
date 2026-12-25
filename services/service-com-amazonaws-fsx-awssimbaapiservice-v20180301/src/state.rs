@@ -856,7 +856,7 @@ pub fn fsx_arn(region: &str, resource_type: &str, resource_id: &str) -> String {
 /// everything else here.
 mod ec2_subnets;
 mod lustre;
-pub(crate) use ec2_subnets::{ontap_interfaces, release_interfaces};
+pub(crate) use ec2_subnets::{placement_interfaces, release_interfaces};
 pub use ec2_subnets::{
     placement_has_dedicated_tenancy, resolve_requested_subnets, DEDICATED_TENANCY_MESSAGE,
 };

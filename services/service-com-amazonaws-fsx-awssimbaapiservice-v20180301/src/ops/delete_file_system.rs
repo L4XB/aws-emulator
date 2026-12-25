@@ -188,8 +188,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     type Error = DeleteFileSystemError;
 
     const NAME: &'static str = "DeleteFileSystem";
-    const INPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::DELETE_FILE_SYSTEM_INPUT_SCHEMA;
-    const OUTPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::DELETE_FILE_SYSTEM_OUTPUT_SCHEMA;
+    const INPUT_SCHEMA: &'static ::aws_smithy_schema::Schema =
+        super::types::DELETE_FILE_SYSTEM_INPUT_SCHEMA;
+    const OUTPUT_SCHEMA: &'static ::aws_smithy_schema::Schema =
+        super::types::DELETE_FILE_SYSTEM_OUTPUT_SCHEMA;
     const SUCCESS_STATUS: u16 = 200u16;
 
     async fn handle(
@@ -201,101 +203,103 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // request metadata.
         let region = crate::state::request_region(&ctx.parts().headers);
         let Some(state) = crate::state::service_state(&*self.engine) else {
-            return Err(DeleteFileSystemErrorModeled::InternalServerError(InternalServerError {
-                message: Some("the FSx file-system store is unavailable".to_string()),
-            })
-            .into());
-        };
-
-        // Only a live ONTAP allocation owns these ENIs. Never submit the
-        // identifiers to a different region or wait for EC2 under a store lock.
-        let interfaces = {
-            let mut store = state.lock();
-            store.settle_due_transitions();
-            match store.file_systems.get(&input.file_system_id) {
-                Some(fs) if !fs.network_interface_ids.is_empty() => {
-                    if fs.resource_arn.split(':').nth(3) != Some(region.as_str()) {
-                        return Err(DeleteFileSystemErrorModeled::FileSystemNotFound(
-                            FileSystemNotFound {
-                                message: Some(deleted_file_system_not_found_message(
-                                    &input.file_system_id,
-                                )),
-                            },
-                        )
-                        .into());
-                    }
-                    if fs.lifecycle == LIFECYCLE_DELETING {
-                        Vec::new()
-                    } else {
-                        fs.network_interface_ids.clone()
-                    }
-                }
-                _ => Vec::new(),
-            }
-        };
-        if !crate::state::release_interfaces(ctx, &region, &interfaces).await {
             return Err(
                 DeleteFileSystemErrorModeled::InternalServerError(InternalServerError {
-                    message: Some("Could not release the ONTAP network interfaces.".to_owned()),
-                })
-                .into(),
-            );
-        }
-
-        let mut store = state.lock();
-        store.settle_due_transitions();
-
-        // Whether the file system still has a data repository task in progress, asked before
-        // the record is borrowed mutably below.
-        let has_task_in_progress = store
-            .data_repository_task_in_progress_on_file_system(&input.file_system_id)
-            .is_some();
-
-        let Some(record) = store.file_systems.get_mut(&input.file_system_id) else {
-            return Err(
-                DeleteFileSystemErrorModeled::FileSystemNotFound(FileSystemNotFound {
-                    // Built from the id the request named: on this operation FSx's `Message` is
-                    // that id alone.
-                    message: Some(deleted_file_system_not_found_message(&input.file_system_id)),
+                    message: Some("the FSx file-system store is unavailable".to_string()),
                 })
                 .into(),
             );
         };
 
-        // The ONE refusal this operation documents, and it is not about the file system's own
-        // lifecycle: "if a data repository task is in a `PENDING` or `EXECUTING` state,
-        // deleting an Amazon FSx for Lustre file system will fail with an HTTP status code 400
-        // (Bad Request)". Exactly those two lifecycles refuse it, which is what the message
-        // states; a task already on its way out of them does not.
-        if has_task_in_progress {
-            return Err(DeleteFileSystemErrorModeled::BadRequest(BadRequest {
-                message: Some(data_repository_task_blocks_deletion_message()),
-            })
-            .into());
-        }
+        // Reserve deletion before crossing into EC2. A rejected delete must
+        // leave every interface in place. Retry a failed release on the next
+        // delete, without scheduling removal until all interfaces are gone.
+        let (output, interfaces) = {
+            let mut store = state.lock();
+            store.settle_due_transitions();
 
-        // A delete is otherwise NOT gated on the file system's lifecycle. In particular a file
-        // system that is still coming up is deleted like any other: "the `DeleteFileSystem`
-        // operation returns while the file system has the `DELETING` status", which is the
-        // whole of what it reports.
-        //
-        // `@idempotent`: a delete of a file system already on its way out reports the same
-        // lifecycle again and does not restart the removal the clock already owes.
-        if record.lifecycle != LIFECYCLE_DELETING {
-            record.lifecycle = LIFECYCLE_DELETING.to_string();
-            record.pending = Some(PendingTransition::due_now_plus_span(
-                TransitionTarget::Removed,
-            ));
-        }
+            // Whether the file system still has a data repository task in progress, asked before
+            // the record is borrowed mutably below.
+            let has_task_in_progress = store
+                .data_repository_task_in_progress_on_file_system(&input.file_system_id)
+                .is_some();
 
-        Ok(DeleteFileSystemOutput {
-            file_system_id: Some(record.file_system_id.clone()),
-            lifecycle: Some(record.lifecycle.clone()),
-            // The final-backup responses belong to `CreateBackup` / `DescribeBackups`,
-            // which are still 501: no backup is taken, so none is reported.
-            windows_response: None,
-            lustre_response: None,
-            open_zfs_response: None,
-        })
+            let Some(record) = store.file_systems.get_mut(&input.file_system_id) else {
+                return Err(
+                    DeleteFileSystemErrorModeled::FileSystemNotFound(FileSystemNotFound {
+                        // Built from the id the request named: on this operation FSx's `Message` is
+                        // that id alone.
+                        message: Some(deleted_file_system_not_found_message(&input.file_system_id)),
+                    })
+                    .into(),
+                );
+            };
+
+            if !record.network_interface_ids.is_empty()
+                && record.resource_arn.split(':').nth(3) != Some(region.as_str())
+            {
+                return Err(
+                    DeleteFileSystemErrorModeled::FileSystemNotFound(FileSystemNotFound {
+                        message: Some(deleted_file_system_not_found_message(&input.file_system_id)),
+                    })
+                    .into(),
+                );
+            }
+            // The ONE refusal this operation documents, and it is not about the file system's own
+            // lifecycle: "if a data repository task is in a `PENDING` or `EXECUTING` state,
+            // deleting an Amazon FSx for Lustre file system will fail with an HTTP status code 400
+            // (Bad Request)". Exactly those two lifecycles refuse it, which is what the message
+            // states; a task already on its way out of them does not.
+            if has_task_in_progress {
+                return Err(DeleteFileSystemErrorModeled::BadRequest(BadRequest {
+                    message: Some(data_repository_task_blocks_deletion_message()),
+                })
+                .into());
+            }
+
+            if record.lifecycle != LIFECYCLE_DELETING {
+                record.lifecycle = LIFECYCLE_DELETING.to_owned();
+                record.pending = None;
+            }
+            let interfaces = if record.pending.is_none() {
+                record.network_interface_ids.clone()
+            } else {
+                Vec::new()
+            };
+            if interfaces.is_empty() && record.pending.is_none() {
+                record.pending = Some(PendingTransition::due_now_plus_span(
+                    TransitionTarget::Removed,
+                ));
+            }
+            (
+                DeleteFileSystemOutput {
+                    file_system_id: Some(record.file_system_id.clone()),
+                    lifecycle: Some(record.lifecycle.clone()),
+                    windows_response: None,
+                    lustre_response: None,
+                    open_zfs_response: None,
+                },
+                interfaces,
+            )
+        };
+        if !interfaces.is_empty() {
+            if !crate::state::release_interfaces(ctx, &region, &interfaces).await {
+                return Err(DeleteFileSystemErrorModeled::InternalServerError(
+                    InternalServerError {
+                        message: Some("Could not release the FSx network interfaces.".to_owned()),
+                    },
+                )
+                .into());
+            }
+            let mut store = state.lock();
+            if let Some(record) = store.file_systems.get_mut(&input.file_system_id) {
+                if record.lifecycle == LIFECYCLE_DELETING && record.pending.is_none() {
+                    record.pending = Some(PendingTransition::due_now_plus_span(
+                        TransitionTarget::Removed,
+                    ));
+                }
+            }
+        }
+        Ok(output)
     }
 }

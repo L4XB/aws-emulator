@@ -106,6 +106,8 @@ service-common = { path = "../common" }
 emulator-core-build-support = { workspace = true }
 
 [dev-dependencies]
+# Embed S3 in the backup and restore integration test router.
+service-com-amazonaws-s3-amazons3 = { workspace = true }
 # Declares tests/all/main.rs's suite modules, one per tests/all/<name>.rs.
 automod = { workspace = true }
 sha2 = { workspace = true }

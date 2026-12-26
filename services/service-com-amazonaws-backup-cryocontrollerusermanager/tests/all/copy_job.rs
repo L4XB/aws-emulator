@@ -36,8 +36,8 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::vault_and_backup_job::{
-    call, call_in_region, create_vault, create_vault_in, error_code, router, start_job, string_at,
-    ACCOUNT, PAST_SETTLE, REGION,
+    call, call_in_region, create_vault, create_vault_in, error_code, router, router_with_engine,
+    start_job, string_at, ACCOUNT, PAST_SETTLE, REGION,
 };
 
 /// The source vault every case backs a resource up into.
@@ -333,7 +333,7 @@ async fn a_started_copy_job_is_stored_and_read_back_from_the_destination_vault()
 /// condition: 400 `ResourceNotFoundException` — and nothing is copied.
 #[tokio::test]
 async fn a_copy_that_names_no_stored_resource_is_refused_as_not_found() {
-    let router = router();
+    let (router, engine) = router_with_engine();
     create_both_vaults(&router, REGION).await;
     let resource = format!("arn:aws:dynamodb:{REGION}:{ACCOUNT}:table/demo");
     let stored = settled_source_point(&router, &resource).await;
@@ -351,6 +351,9 @@ async fn a_copy_that_names_no_stored_resource_is_refused_as_not_found() {
     .await;
     assert_eq!(status, 200, "setup: the second StartBackupJob should succeed");
     let unfinished = string_at(&running, "RecoveryPointArn");
+    // The backup this emulator performs is complete when the start answers, so the row about a
+    // point whose backup has NOT finished holds that backup open rather than racing a span.
+    crate::vault_and_backup_job::hold_point_backup_in_flight(&engine, &unfinished);
 
     let fabricated = format!("arn:aws:backup:{REGION}:{ACCOUNT}:recovery-point:does-not-exist");
     let destination = vault_arn(REGION, DESTINATION_VAULT);

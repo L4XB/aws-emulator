@@ -34,10 +34,10 @@
 use serde_json::Value;
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::recovery_point_deletion::{age_point, listed_points, router_with_engine, start_point};
+use crate::recovery_point_deletion::{age_point, listed_points, start_point};
 use crate::vault_and_backup_job::{
-    call, create_vault, error_code, router, start_job, string_at, ACCOUNT, PAST_SETTLE,
-    POLL_DEADLINE, POLL_WAIT, REGION,
+    call, create_vault, error_code, router, router_with_engine, start_job, string_at, ACCOUNT,
+    PAST_SETTLE, POLL_DEADLINE, POLL_WAIT, REGION,
 };
 use crate::vault_read_visibility::DENIED_MESSAGE;
 
@@ -333,9 +333,10 @@ async fn a_stored_recovery_point_reads_back_through_describe() {
             creation.is_some(),
             "case {name:?}: a stored point reports its creation instant, got {read:?}"
         );
-        assert!(
-            completion > creation,
-            "case {name:?}: the settled point completed after it was created, got {read:?}"
+        assert_eq!(
+            completion, creation,
+            "case {name:?}: the backup's capture and its completion are one instant, \
+             got {read:?}"
         );
         // Nothing in this slice copies a point from another Region or account,
         // and `SourceBackupVaultArn` is `null` exactly then (its model doc).
@@ -404,13 +405,16 @@ async fn a_recovery_point_whose_backup_has_not_finished_is_not_found_yet() {
     ];
 
     for resource in resources {
-        let router = router();
+        let (router, engine) = router_with_engine();
         let (status, _) = create_vault(&router, "creating-rp", "{}").await;
         assert_eq!(
             status, 200,
             "case {resource:?}: setup CreateBackupVault should succeed"
         );
         let arn = start_point(&router, "creating-rp", &resource, None).await;
+        // The backup this emulator performs is complete when the start answers, so the case
+        // about a backup that is still RUNNING holds that one open rather than racing a span.
+        crate::vault_and_backup_job::hold_point_backup_in_flight(&engine, &arn);
 
         // Straight after the start the backup is still running: the read finds
         // nothing, and no number of reads brings the point forward.
@@ -455,7 +459,7 @@ async fn a_recovery_point_whose_backup_has_not_finished_is_not_found_yet() {
             "case {resource:?}: the reserved point is still stored, got {listed:?}"
         );
 
-        std::thread::sleep(PAST_SETTLE);
+        crate::vault_and_backup_job::release_held_point_backup(&engine, &arn);
         let (status, settled) = describe_point(&router, "creating-rp", &arn, None).await;
         assert_eq!(
             (status, string_at(&settled, "Status").as_str()),

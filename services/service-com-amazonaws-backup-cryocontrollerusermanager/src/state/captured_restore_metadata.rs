@@ -19,7 +19,9 @@
 //! One arm per resource type whose owning service this emulator can ask; the first is Amazon
 //! DynamoDB, whose `DescribeTable` reports the table's name, key schema, capacity,
 //! encryption, secondary indexes and stream, beside the auto scaling settings in force on
-//! its capacity, which belong to Application Auto Scaling. A type with no arm here, and a
+//! its capacity, which belong to Application Auto Scaling. The second is Amazon EFS, whose
+//! `DescribeFileSystems` reports the file system's own configuration
+//! ([`super::captured_file_system`]). A type with no arm here, and a
 //! hop that answers nothing, capture NOTHING: the recovery point then reports only the pairs
 //! it can answer from its own stored members ([`super::restore_metadata_of`]), rather than a
 //! configuration nobody read.
@@ -83,6 +85,11 @@ pub async fn captured_restore_metadata<Eng: Send + Sync + 'static>(
     match super::resource_type_of(resource_arn).as_deref() {
         Some(super::RESOURCE_TYPE_DYNAMODB) => {
             captured_dynamodb_table(engine, callback, region, resource_arn).await
+        }
+        // The file system's own configuration, as Amazon EFS reports it
+        // ([`super::captured_file_system`]).
+        Some(super::RESOURCE_TYPE_EFS) => {
+            super::captured_file_system(callback, region, resource_arn).await
         }
         // A type whose owning service this emulator cannot ask for a configuration captures
         // nothing.

@@ -371,10 +371,9 @@ async fn a_jobs_terminal_state_follows_what_its_role_is_allowed_to_create() {
             case.name
         );
         assert_eq!(
-            described.get("State").and_then(Value::as_str),
-            Some("CREATED"),
-            "case {:?}: a started job is in its transient state before it settles, got \
-             {described:?}",
+            string_at(&described, "IamRoleArn"),
+            role_arn,
+            "case {:?}: the stored job is the one started under this role, got {described:?}",
             case.name
         );
         started.push((job_id, point_arn, role_arn));

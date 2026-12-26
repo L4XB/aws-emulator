@@ -29,8 +29,8 @@ use serde_json::Value;
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::vault_and_backup_job::{
-    call, create_vault, error_code, router, settled_backup_job, start_job, string_at, ACCOUNT,
-    REGION,
+    call, create_vault, error_code, router_with_engine, settled_backup_job, start_job, string_at,
+    ACCOUNT, REGION,
 };
 
 /// `BackupJobState` of a job whose cancellation is under way, and the one it comes to rest in
@@ -58,10 +58,18 @@ async fn describe_job(router: &MultiServiceRouter, job_id: &str) -> (u16, Value)
     call(router, "GET", &format!("/backup-jobs/{job_id}"), None).await
 }
 
-/// Start one job of `resource_arn` into `vault`, answering its `BackupJobId` and the ARN of
-/// the recovery point the start says it writes.
+/// Start one job of `resource_arn` into `vault` and hold its backup in flight, answering its
+/// `BackupJobId` and the ARN of the recovery point the start says it writes.
+///
+/// The hold is what makes it a job a stop can cancel: this emulator performs the whole backup
+/// inside the start call, so a job it accepted has no work outstanding and has reached its
+/// terminal state by the time any read sees it — the cancellation this suite is about applies
+/// to a job whose backup is still being PERFORMED, which
+/// [`crate::vault_and_backup_job::hold_backup_in_flight`] holds open for as long as the case
+/// needs instead of racing a span.
 async fn started_job(
     router: &MultiServiceRouter,
+    engine: &engine::InMemoryEngine,
     case: &str,
     vault: &str,
     resource_arn: &str,
@@ -76,10 +84,9 @@ async fn started_job(
         status, 200,
         "setup {case:?}: expected StartBackupJob 200, got {status} {started:?}"
     );
-    (
-        string_at(&started, "BackupJobId"),
-        string_at(&started, "RecoveryPointArn"),
-    )
+    let job_id = string_at(&started, "BackupJobId");
+    crate::vault_and_backup_job::hold_backup_in_flight(engine, &job_id);
+    (job_id, string_at(&started, "RecoveryPointArn"))
 }
 
 /// How many recovery points the vault holds, as the vault's own read and its listing report
@@ -143,13 +150,14 @@ async fn a_stopped_job_is_cancelled_and_its_backup_leaves_no_recovery_point() {
     ];
 
     for (case, resource_arn) in cases {
-        let router = router();
+        let (router, engine) = router_with_engine();
         let (status, created) = create_vault(&router, "cancel-vault", "{}").await;
         assert_eq!(
             status, 200,
             "setup {case:?}: expected CreateBackupVault 200, got {status} {created:?}"
         );
-        let (job_id, point_arn) = started_job(&router, case, "cancel-vault", &resource_arn).await;
+        let (job_id, point_arn) =
+            started_job(&router, &engine, case, "cancel-vault", &resource_arn).await;
 
         let (status, stopped) = stop_job(&router, &job_id).await;
         assert_eq!(
@@ -242,20 +250,24 @@ async fn a_job_that_has_come_to_rest_cannot_be_cancelled() {
     ];
 
     for (case, cancel_first, resting) in cases {
-        let router = router();
+        let (router, engine) = router_with_engine();
         let (status, created) = create_vault(&router, "rested-vault", "{}").await;
         assert_eq!(
             status, 200,
             "setup {case:?}: expected CreateBackupVault 200, got {status} {created:?}"
         );
         let resource_arn = format!("arn:aws:dynamodb:{REGION}:{ACCOUNT}:table/demo");
-        let (job_id, _) = started_job(&router, case, "rested-vault", &resource_arn).await;
+        let (job_id, _) = started_job(&router, &engine, case, "rested-vault", &resource_arn).await;
         if cancel_first {
             let (status, stopped) = stop_job(&router, &job_id).await;
             assert_eq!(
                 status, 200,
                 "setup {case:?}: expected the first StopBackupJob 200, got {status} {stopped:?}"
             );
+        } else {
+            // The row about a job the CLOCK completed: the backup held in flight above is let
+            // go, so the completion it is owed falls due.
+            crate::vault_and_backup_job::release_held_backup(&engine, &job_id);
         }
         let settled = settled_backup_job(&router, case, &job_id).await;
         assert_eq!(
@@ -304,7 +316,7 @@ async fn a_job_that_has_come_to_rest_cannot_be_cancelled() {
 /// from what is stored rather than answered for everything.
 #[tokio::test]
 async fn an_id_naming_no_stored_job_is_refused_as_absent() {
-    let router = router();
+    let (router, engine) = router_with_engine();
     let (status, created) = create_vault(&router, "absent-vault", "{}").await;
     assert_eq!(
         status, 200,
@@ -351,6 +363,7 @@ async fn an_id_naming_no_stored_job_is_refused_as_absent() {
 
     let (job_id, _) = started_job(
         &router,
+        &engine,
         "the id this emulator minted",
         "absent-vault",
         &resource_arn,
@@ -423,13 +436,14 @@ async fn the_resource_types_the_operation_does_not_support_are_refused() {
     ];
 
     for (case, resource_arn, resource_type, supported) in cases {
-        let router = router();
+        let (router, engine) = router_with_engine();
         let (status, created) = create_vault(&router, "support-vault", "{}").await;
         assert_eq!(
             status, 200,
             "setup {case:?}: expected CreateBackupVault 200, got {status} {created:?}"
         );
-        let (job_id, _) = started_job(&router, case, "support-vault", &resource_arn).await;
+        let (job_id, _) =
+            started_job(&router, &engine, case, "support-vault", &resource_arn).await;
         let (status, described) = describe_job(&router, &job_id).await;
         assert_eq!(
             (status, string_at(&described, "ResourceType")),

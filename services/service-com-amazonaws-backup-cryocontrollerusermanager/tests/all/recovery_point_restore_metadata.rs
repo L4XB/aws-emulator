@@ -765,10 +765,13 @@ async fn a_pair_that_names_no_visible_stored_point_is_refused() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_point_whose_backup_has_not_finished_has_no_metadata_yet() {
     let case = "a running backup";
-    let router = emulator();
+    let (router, engine) = crate::restore_job::emulator_with_engine();
     given_vault(&router, case, VAULT).await;
     let resource = source_table(&router, "restore-metadata-running", true).await;
     let point = start_point(&router, VAULT, &resource, None).await;
+    // The backup this emulator performs is complete when the start answers, so the case about
+    // one still being performed holds that backup open rather than racing a span.
+    crate::vault_and_backup_job::hold_point_backup_in_flight(&engine, &point);
 
     for attempt in 0..3 {
         let (status, refused) = restore_metadata(&router, VAULT, &point, None).await;

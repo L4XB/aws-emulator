@@ -577,6 +577,7 @@ impl Restoring {
                 source_tags: &self.source_tags,
                 copy_source_tags: self.copy_source_tags,
                 contents: &self.contents,
+                restore_job_id: &self.restore_job_id,
             },
         )
         .await;
@@ -589,6 +590,15 @@ impl Restoring {
             match outcome {
                 crate::state::RestoreOutcome::Created(created_resource_arn) => {
                     job.created_resource_arn = Some(created_resource_arn);
+                    // THE RESTORE'S WORK IS DONE: the resource this job was started for now
+                    // exists in the service that owns it, so there is nothing of the restore
+                    // left outstanding and its terminal status is due at THIS instant rather
+                    // than a span later — the span is what the work takes, and the work ended
+                    // here. The status is not written here: the move is still the clock's, so
+                    // the settle every reader makes is the one that materialises it
+                    // (`crate::state::settle_restore_job`), and the completion it records is
+                    // this instant.
+                    job.settles_at = now;
                 }
                 crate::state::RestoreOutcome::Failed(reason) => {
                     job.status = crate::state::RESTORE_JOB_STATUS_FAILED.to_string();

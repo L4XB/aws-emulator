@@ -293,6 +293,12 @@ pub use composite_backup::*;
 mod stack_template_restore;
 pub use stack_template_restore::*;
 
+/// The Amazon EFS arm of a backup: the file system's own configuration, as that service
+/// reports it, and the file system a restore of its recovery point creates there.
+/// Re-exported for the reason given on `events`.
+mod efs_file_system;
+pub use efs_file_system::*;
+
 use crate::ops::types::{
     AdvancedBackupSetting, AlreadyExistsException, BackupPlan, BackupPlanInput,
     BackupPlansListMember, BackupRule,
@@ -568,14 +574,20 @@ pub const MAX_DEFAULT_ENCRYPTION_KEYS: usize = 64;
 /// with the request count.
 pub const IDEMPOTENCY_TOKEN_TTL: Duration = Duration::from_secs(24 * 60 * 60);
 
-/// How long after `StartBackupJob` the emulated job settles from `CREATED` to
-/// `COMPLETED`.
+/// How long after the call that accepted it a job whose work is still OUTSTANDING
+/// settles into the state that work came to: the `CREATED` -> `COMPLETED` of a COPY
+/// job, whose copy this emulator performs after answering, and the `ABORTING` ->
+/// `ABORTED` of a job whose cancellation a stop accepted ([`job_cancellation`]).
 ///
-/// A CHOSEN span, not a documented one: AWS takes as long as copying the
-/// protected resource needs. It is deliberately non-zero so a caller that
-/// describes the job straight after starting it still observes the transient
-/// `CREATED` state, and the due instant is stored on the job
-/// ([`BackupJob::settles_at`]) so no handler ever sleeps for it.
+/// A CHOSEN span, not a documented one: AWS takes as long as moving the backup
+/// needs. It is deliberately non-zero so a caller that reads the job straight after
+/// the call still observes the transient state, and the due instant is stored on the
+/// job ([`BackupJob::settles_at`]) so no handler ever sleeps for it.
+///
+/// A BACKUP job has no such span: the backup it performs is the capture
+/// `StartBackupJob` already took of the protected resource, so nothing of it is
+/// outstanding once that call answers and its completion is due at the instant it
+/// was taken (`crate::ops::start_backup_job`).
 pub const JOB_SETTLE_AFTER: Duration = Duration::from_millis(500);
 
 /// How far back a backup-job listing reaches: "Returns a list of existing

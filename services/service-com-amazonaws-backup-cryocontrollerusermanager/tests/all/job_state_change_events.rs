@@ -37,9 +37,7 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::vault_and_backup_job::{
-    call, create_vault, start_job, string_at, ACCOUNT, PAST_SETTLE, REGION,
-};
+use crate::vault_and_backup_job::{call, create_vault, start_job, string_at, ACCOUNT, REGION};
 
 /// How long a poll loop looks for something the CLOCK owes before failing the case.
 ///
@@ -924,7 +922,7 @@ async fn a_settled_job_reaches_every_target_of_every_rule_whose_pattern_matches(
 #[tokio::test]
 async fn a_state_nothing_moved_into_publishes_nothing() {
     let case = "no move, no event";
-    let router = emulator();
+    let (router, engine) = emulator_with_engine();
     for vault in [SOURCE_VAULT, DESTINATION_VAULT] {
         let (status, created) = create_vault(&router, vault, "{}").await;
         assert_eq!(
@@ -958,6 +956,10 @@ async fn a_state_nothing_moved_into_publishes_nothing() {
         "case {case:?}: StartBackupJob answered {status} {started}"
     );
     let backup_job_id = string_at(&started, "BackupJobId");
+    // The backup this emulator performs is complete when the start answers, so the state the
+    // start stored is held in place while this case reads it
+    // (`crate::vault_and_backup_job::hold_backup_in_flight`).
+    crate::vault_and_backup_job::hold_backup_in_flight(&engine, &backup_job_id);
 
     // The job is still in the state the start stored, which that call's own response
     // already reported.
@@ -971,7 +973,7 @@ async fn a_state_nothing_moved_into_publishes_nothing() {
     // Once the settle span has passed, the ONE move the job made is the one envelope on
     // the queue: no envelope reports the state the start stored, whichever call or the
     // clock itself materialised the move.
-    std::thread::sleep(PAST_SETTLE);
+    crate::vault_and_backup_job::release_held_backup(&engine, &backup_job_id);
     let settled = describe_backup_job(&router, &backup_job_id).await;
     assert_eq!(
         settled.get("State").and_then(Value::as_str),

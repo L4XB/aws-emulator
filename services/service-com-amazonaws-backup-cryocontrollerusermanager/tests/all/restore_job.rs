@@ -184,11 +184,10 @@ async fn a_recovery_point_arn_that_names_no_stored_point_is_one_parameter_refusa
         );
     }
     let resource = format!("arn:aws:dynamodb:{REGION}:{ACCOUNT}:table/demo");
-    // A point whose backup is still running, started last so it is still
-    // unsettled when the cases run.
+    // Two points whose backups the starts below have already taken: one stays stored, the other
+    // is deleted, so a row can address a point that is gone.
     let settled = start_point(&router, "restore-source", &resource, None).await;
     let gone = start_point(&router, "other-vault", &resource, None).await;
-    sleep(PAST_SETTLE);
     let (status, _) = call(
         &router,
         "DELETE",
@@ -198,13 +197,13 @@ async fn a_recovery_point_arn_that_names_no_stored_point_is_one_parameter_refusa
     .await;
     assert_eq!(status, 200, "setup: the second point should be deletable");
     let unsettled = start_point(&router, "restore-source", &resource, None).await;
+    // The backup this emulator performs is complete when the start answers, so the row about a
+    // backup that has NOT finished holds that one open rather than racing a span.
+    crate::vault_and_backup_job::hold_point_backup_in_flight(&engine, &unsettled);
 
     let fabricated = format!("arn:aws:backup:{REGION}:{ACCOUNT}:recovery-point:does-not-exist");
     let other_partition = format!("arn:aws-cn:backup:{REGION}:{ACCOUNT}:recovery-point:1EB3B5E7");
     let cases: Vec<(&str, &str)> = vec![
-        // The unsettled point comes first: the clock settles it 500 ms after
-        // its backup started, so the row that needs it unsettled runs before
-        // the rest.
         ("a backup that has not finished", unsettled.as_str()),
         ("an ARN nothing answers to", fabricated.as_str()),
         ("an ARN of another partition", other_partition.as_str()),
@@ -297,6 +296,14 @@ async fn a_recovery_point_arn_that_is_not_an_arn_is_a_bad_parameter_value() {
 /// resolved against the service that owns it, so that suite needs the same two
 /// services on one engine rather than a second copy of this router.
 pub(crate) fn emulator() -> MultiServiceRouter {
+    emulator_with_engine().0
+}
+
+/// The same emulator BESIDE the engine its stores live in, for a case that has to reach the
+/// stored state the handlers read — a backup whose work is still outstanding, which this
+/// emulator otherwise completes inside the start call
+/// (`crate::vault_and_backup_job::hold_backup_in_flight`).
+pub(crate) fn emulator_with_engine() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
     let engine = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
     router.set_request_authentication(false);
@@ -306,9 +313,9 @@ pub(crate) fn emulator() -> MultiServiceRouter {
         )),
     );
     router.register_service(
-        service_com_amazonaws_dynamodb_dynamodb_20120810::EmulatedService::new(engine),
+        service_com_amazonaws_dynamodb_dynamodb_20120810::EmulatedService::new(Arc::clone(&engine)),
     );
-    router
+    (router, engine)
 }
 
 /// One DynamoDB operation (`awsJson1_0`, target prefix `DynamoDB_20120810`), the

@@ -1,15 +1,17 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListRecoveryPointsByResource
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListRecoveryPointsByResource`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListRecoveryPointsByResource::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Reports the recovery points this account holds OF ONE PROTECTED RESOURCE, whichever vault
+//! of the Region holds each of them: a recovery point records the resource it was taken of
+//! ([`crate::state::RecoveryPoint`]), so this listing is that record read the other way round
+//! — a resource nothing was backed up of answers an empty page rather than a refusal, and a
+//! point whose backup has not finished is not among them, exactly as it is not addressable
+//! through a read that names it.
+//!
+//! `BackupVaultName` is reported only for a point of a resource type AWS reports it for ("only
+//! Amazon EFS and Amazon EC2 recovery points return BackupVaultName", the model's doc for
+//! `ListRecoveryPointsByResourceOutput$RecoveryPoints`).
 //!
 //! ## Shape of an operation
 //!
@@ -163,18 +165,145 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListRecoveryPointsByResource` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListRecoveryPointsByResourceErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
+        let region = crate::state::request_region(ctx);
+        let now = ::std::time::SystemTime::now();
+        // A page size outside the model's `@range` is this service's own parameter-value
+        // refusal, answered before anything is resolved — the one reading of that rule every
+        // listing of this service shares.
+        if let Some(refusal) = crate::state::rejected_max_results(input.max_results) {
+            return Err(
+                ListRecoveryPointsByResourceErrorModeled::InvalidParameterValueException(refusal)
+                    .into(),
+            );
+        }
+        // The model types `ResourceArn` as `ARN` with no pattern, so the framework cannot
+        // refuse a malformed one; AWS does, rather than answering an empty page for a filter it
+        // could never match. The check and its sentence are `crate::state`'s, shared with every
+        // other member this service types as an ARN.
+        if let Some(refusal) = crate::state::rejected_arn("ResourceArn", &input.resource_arn) {
+            return Err(
+                ListRecoveryPointsByResourceErrorModeled::InvalidParameterValueException(refusal)
+                    .into(),
+            );
+        }
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            ListRecoveryPointsByResourceErrorModeled::ServiceUnavailableException(
+                ServiceUnavailableException {
+                    message: Some("the backup vault store is unavailable".to_string()),
+                    ..Default::default()
+                },
+            )
+        })?;
+
+        let mut store = state.lock();
+        // The ONE write a read performs: a recovery point whose settle instant has passed
+        // completed then, whether or not anybody looked. Every vault, because this listing is
+        // scoped to a resource rather than to one of them.
+        store.settle_recovery_points(now);
+
+        // The points of this account in this Region that were taken of the resource asked
+        // about, in the order the vaults hold them. A point whose backup has not finished is
+        // left out for the same reason a read that names it is refused: the backup has reserved
+        // its ARN, but there is no recovery point to report yet.
         //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListRecoveryPointsByResource"))
+        // `ManagedByAWSBackupOnly` filters nothing here: every recovery point this service
+        // holds was written by a backup job of this account, so it is managed by Backup — the
+        // points the member admits when it is false ("all recovery points associated with the
+        // selected resource, except for EBS snapshots copied within the same Region and
+        // account", its model doc) are not records this service keeps.
+        let matching: Vec<&crate::state::RecoveryPoint> = store
+            .recovery_points_by_vault
+            .iter()
+            .filter(|((point_region, _), _)| point_region == &region)
+            .flat_map(|(_, arns)| arns.iter())
+            .filter_map(|arn| store.recovery_points.get(arn))
+            .filter(|point| {
+                point.resource_arn == input.resource_arn
+                    && point.status != crate::state::RECOVERY_POINT_STATUS_CREATING
+            })
+            .collect();
+
+        // The cursor names the first item of the page being asked for, as every paged read of
+        // this service vends one (`crate::state::encode_page_token`).
+        let start = match input.next_token.as_deref() {
+            None => 0,
+            Some(token) => {
+                let key = crate::state::decode_page_token(token);
+                let position =
+                    key.and_then(|key| matching.iter().position(|point| point.arn == key));
+                let Some(position) = position else {
+                    return Err(
+                        ListRecoveryPointsByResourceErrorModeled::InvalidParameterValueException(
+                            InvalidParameterValueException {
+                                message: Some(
+                                    "NextToken does not name a page of this result set"
+                                        .to_string(),
+                                ),
+                                ..Default::default()
+                            },
+                        )
+                        .into(),
+                    );
+                };
+                position
+            }
+        };
+        let page_size = input
+            .max_results
+            .and_then(|max| usize::try_from(max).ok())
+            .unwrap_or(crate::state::MAX_PAGE_SIZE)
+            .clamp(1, crate::state::MAX_PAGE_SIZE);
+        let end = start.saturating_add(page_size).min(matching.len());
+        let next_token = matching
+            .get(end)
+            .map(|point| crate::state::encode_page_token(&point.arn));
+
+        let recovery_points: Vec<RecoveryPointByResource> = matching[start..end]
+            .iter()
+            .map(|point| {
+                // The ONE recovery-point read projection, so a point this page reports and the
+                // same point read on its own can never disagree about it.
+                let view = store.recovery_point_view(point, now);
+                RecoveryPointByResource {
+                    recovery_point_arn: Some(view.arn),
+                    creation_date: Some(crate::state::modelled_timestamp(view.creation_date)),
+                    status: Some(view.status),
+                    encryption_key_arn: view.encryption_key_arn,
+                    encryption_key_type: view.encryption_key_type,
+                    backup_size_bytes: Some(view.backup_size_in_bytes),
+                    // Reported only for the resource types AWS reports it for (the module
+                    // docs), read off the point's own vault rather than restated here.
+                    backup_vault_name: view
+                        .resource_type
+                        .as_deref()
+                        .filter(|resource_type| {
+                            VAULT_NAMING_RESOURCE_TYPES.contains(resource_type)
+                        })
+                        .map(|_| view.backup_vault_name),
+                    is_parent: view.is_parent,
+                    parent_recovery_point_arn: view.parent_recovery_point_arn,
+                    resource_name: view.resource_name,
+                    vault_type: view.vault_type,
+                    index_status: view.index_status,
+                    // A point this service stores carries no status message, no index status
+                    // message and no malware-scan result: each belongs to machinery this slice
+                    // does not have.
+                    status_message: None,
+                    index_status_message: None,
+                    aggregated_scan_result: None,
+                }
+            })
+            .collect();
+
+        Ok(ListRecoveryPointsByResourceOutput {
+            recovery_points: Some(recovery_points),
+            next_token,
+        })
     }
 }
+
+/// The protected-resource types whose recovery points report the vault holding them in THIS
+/// listing: "only Amazon EFS and Amazon EC2 recovery points return `BackupVaultName`" (the
+/// model's doc for `ListRecoveryPointsByResourceOutput$RecoveryPoints`), spelled as this
+/// service's own resource types (`crate::state::resource_type_of`).
+const VAULT_NAMING_RESOURCE_TYPES: &[&str] = &["EC2", "EFS"];

@@ -57,7 +57,8 @@ pub const RESTORE_JOB_STATUS_COMPLETED: &str = "COMPLETED";
 /// `COMPLETED` for a restore that produced nothing.
 pub const RESTORE_JOB_STATUS_FAILED: &str = "FAILED";
 
-/// How long after `StartRestoreJob` the stored job reaches its terminal status.
+/// How long after `StartRestoreJob` the stored job is EXPECTED to reach its terminal status,
+/// which is the instant it is owed that status until the restore's own work has ended.
 ///
 /// A CHOSEN span, not a documented one: AWS takes as long as materialising the
 /// protected resource needs. It is deliberately non-zero so a caller that reads
@@ -67,6 +68,12 @@ pub const RESTORE_JOB_STATUS_FAILED: &str = "FAILED";
 /// same span this service gives the other transitions whose work is not a
 /// single store write ([`super::LEGAL_HOLD_SETTLE_AFTER`],
 /// [`super::FRAMEWORK_SETTLE_AFTER`]).
+///
+/// It is not what decides WHEN the job ends: the restore is performed as a task of its own
+/// (`crate::ops::start_restore_job`), and the instant that task finishes creating the resource
+/// is the instant the job's terminal status falls due — the work is what the span stands for,
+/// so a restore whose work ended sooner owes no further wait, and one still working owes no
+/// completion however long ago it started.
 pub const RESTORE_JOB_SETTLE_AFTER: Duration = Duration::from_secs(3);
 
 /// `PercentDone` of a restore job that has not ended yet.

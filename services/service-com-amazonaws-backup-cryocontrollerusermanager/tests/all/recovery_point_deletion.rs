@@ -29,7 +29,6 @@
 //! past the retention its lifecycle sets (a retention is counted in days, so no
 //! test can wait one out).
 
-use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use serde_json::Value;
@@ -39,26 +38,14 @@ use smithy_server_runtime::MultiServiceRouter;
 use crate::vault_and_backup_job::{
     call, create_vault, error_code, start_job, string_at, ACCOUNT, PAST_SETTLE, REGION,
 };
+/// Re-exported so the sibling suites that reached the router-and-engine seam through this
+/// module keep doing so: it lives beside the rest of the shared harness now
+/// (`crate::vault_and_backup_job::router_with_engine`), rather than in a second copy here.
+pub(crate) use crate::vault_and_backup_job::router_with_engine;
 
 /// Seconds in a day, for aging a stored recovery point by whole days — the unit
 /// `Lifecycle`'s day counts are expressed in.
 const SECONDS_PER_DAY: u64 = 24 * 60 * 60;
-
-/// The router plus the engine it was built on, so a case can age the state the
-/// handlers read. The shared `router()` keeps no handle on its engine.
-///
-/// `pub(crate)` so the sibling suite covering the recovery-point READ
-/// (`recovery_point_read.rs`) ages a stored point through the same seam rather
-/// than growing a second copy of it.
-pub(crate) fn router_with_engine() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
-    let engine = Arc::new(engine::InMemoryEngine::new());
-    let mut router = MultiServiceRouter::new();
-    router.set_request_authentication(false);
-    router.register_service(
-        service_com_amazonaws_backup_cryocontrollerusermanager::EmulatedService::new(engine.clone()),
-    );
-    (router, engine)
-}
 
 /// `DELETE /backup-vaults/{BackupVaultName}/recovery-points/{RecoveryPointArn}`,
 /// as the model binds this operation.
@@ -384,15 +371,18 @@ async fn a_recovery_point_whose_backup_has_not_finished_is_not_found_yet() {
     ];
 
     for resource in resources {
-        let (router, _engine) = router_with_engine();
+        let (router, engine) = router_with_engine();
         let (status, created) = create_vault(&router, "unsettled", "{}").await;
         assert_eq!(
             status, 200,
             "case {resource:?}: setup CreateBackupVault should succeed, got {status} {created:?}"
         );
         let arn = start_point(&router, "unsettled", &resource, None).await;
+        // The backup this emulator performs is complete when the start answers, so the case
+        // about one still being performed holds that backup open rather than racing a span.
+        crate::vault_and_backup_job::hold_point_backup_in_flight(&engine, &arn);
 
-        // Straight after the start the backup is still running.
+        // While the backup is still running.
         let (status, refused) = delete_point(&router, "unsettled", &arn).await;
         assert_eq!(
             (
@@ -414,7 +404,7 @@ async fn a_recovery_point_whose_backup_has_not_finished_is_not_found_yet() {
             "case {resource:?}: the reserved point is still stored, got {points:?}"
         );
 
-        std::thread::sleep(PAST_SETTLE);
+        crate::vault_and_backup_job::release_held_point_backup(&engine, &arn);
         let (status, deleted) = delete_point(&router, "unsettled", &arn).await;
         assert_eq!(
             (status, error_code(&deleted).as_str()),

@@ -103,6 +103,9 @@ pub struct RestoreRequest<'r> {
     /// The contents the backup captured, which the restore writes back
     /// ([`super::CapturedContents`]).
     pub contents: &'r super::CapturedContents,
+    /// The restore job performing it, which is what a resource created per restore is made
+    /// unique by (`super::efs_file_system`).
+    pub restore_job_id: &'r str,
 }
 
 /// Re-create the protected resource `restore` names, as its restore metadata asks
@@ -117,6 +120,9 @@ pub async fn perform_restore(
 ) -> RestoreOutcome {
     match restore.resource_type {
         Some(RESOURCE_TYPE_DYNAMODB) => restore_dynamodb_table(callback, &restore).await,
+        // An Amazon EFS file system is created back in Amazon EFS, from the configuration the
+        // backup captured of it ([`super::restore_file_system`]).
+        Some(super::RESOURCE_TYPE_EFS) => super::restore_file_system(callback, &restore).await,
         // An application STACK's template is proposed back to CloudFormation as a CHANGE
         // SET, which is what that service takes a template back as
         // ([`super::restore_stack_template`]).

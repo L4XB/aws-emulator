@@ -16,7 +16,6 @@
 //! * the listing reaches back only as far as the operation documents, while a
 //!   read naming the job still reports it.
 
-use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use serde_json::Value;
@@ -24,8 +23,8 @@ use service_com_amazonaws_backup_cryocontrollerusermanager::ComAmazonawsBackupCr
 use smithy_server_runtime::MultiServiceRouter;
 
 use super::vault_and_backup_job::{
-    call, create_vault, error_code, router, settled_backup_job, start_job, string_at, ACCOUNT,
-    REGION,
+    call, create_vault, error_code, hold_backup_in_flight, release_held_backup, router,
+    router_with_engine, settled_backup_job, start_job, string_at, ACCOUNT, REGION,
 };
 
 /// Seconds in a day, for the day offsets the listing-window cases backdate by.
@@ -36,21 +35,6 @@ const SECONDS_PER_DAY: u64 = 24 * 60 * 60;
 /// satisfies the member's `^[0-9]{12}$` pattern, so the request reaches the
 /// handler.
 const OTHER_ACCOUNT: &str = "999988887777";
-
-/// A router plus the engine behind it, so a case can age a stored job the way
-/// only the clock otherwise could. The shared [`router`] helper owns its engine,
-/// which is all every other case needs.
-fn router_with_engine() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
-    let engine = Arc::new(engine::InMemoryEngine::new());
-    let mut router = MultiServiceRouter::new();
-    router.set_request_authentication(false);
-    router.register_service(
-        service_com_amazonaws_backup_cryocontrollerusermanager::EmulatedService::new(Arc::clone(
-            &engine,
-        )),
-    );
-    (router, engine)
-}
 
 /// Start one job on `resource` in `vault` and return its `BackupJobId`.
 async fn start_job_on(router: &MultiServiceRouter, vault: &str, resource: &str) -> String {
@@ -267,11 +251,14 @@ async fn every_modelled_filter_narrows_the_listing_to_the_stored_jobs_it_names()
 /// shows in the listing exactly as it does in the describe.
 #[tokio::test]
 async fn a_listed_job_is_the_stored_job_and_settles_with_it() {
-    let router = router();
+    let (router, engine) = router_with_engine();
     let (status, _) = create_vault(&router, "agree-vault", "{}").await;
     assert_eq!(status, 200, "setup: CreateBackupVault should succeed");
     let resource = format!("arn:aws:dynamodb:{REGION}:{ACCOUNT}:table/agree");
     let job_id = start_job_on(&router, "agree-vault", &resource).await;
+    // The backup this emulator performs is complete when the start answers, so the side of the
+    // transition where the job is still running is held open rather than raced for.
+    hold_backup_in_flight(&engine, &job_id);
 
     // Straight after the call, before the settle span: the listing reports the
     // transient state and no completion instant.
@@ -292,6 +279,7 @@ async fn a_listed_job_is_the_stored_job_and_settles_with_it() {
 
     // The settle falls due on the clock, so the job is looked at again until it reports the
     // state the clock owes it; the listing then reports that same stored job.
+    release_held_backup(&engine, &job_id);
     let described = settled_backup_job(&router, "after the settle span", &job_id).await;
 
     let (status, listed, _, body) = list_jobs(&router, "").await;

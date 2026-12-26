@@ -26,7 +26,8 @@ use serde_json::Value;
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::vault_and_backup_job::{
-    call, call_reported, create_vault, error_code, router, start_job, string_at, ACCOUNT, REGION,
+    call, call_reported, create_vault, error_code, hold_backup_in_flight, router_with_engine,
+    start_job, string_at, ACCOUNT, REGION,
 };
 
 /// The error class AWS answers a `BackupJobId` it cannot read with, and the class it answers
@@ -62,8 +63,19 @@ async fn stop_job(router: &MultiServiceRouter, job_id: &str) -> (u16, String, Va
     call_reported(router, "POST", &format!("/backup-jobs/{job_id}"), None).await
 }
 
-/// Start one job of a DynamoDB table into `vault`, answering its `BackupJobId`.
-async fn started_job(router: &MultiServiceRouter, case: &str, vault: &str) -> String {
+/// Start one job of a DynamoDB table into `vault` and hold its backup in flight, answering its
+/// `BackupJobId`.
+///
+/// The hold is what leaves the job cancellable: this emulator performs the whole backup inside
+/// the start call, so a job it accepted has come to rest by the time any read sees it, and the
+/// cases below are about a stop that reaches a job still being performed
+/// ([`hold_backup_in_flight`]).
+async fn started_job(
+    router: &MultiServiceRouter,
+    engine: &engine::InMemoryEngine,
+    case: &str,
+    vault: &str,
+) -> String {
     let payload = serde_json::json!({
         "BackupVaultName": vault,
         "ResourceArn": format!("arn:aws:dynamodb:{REGION}:{ACCOUNT}:table/demo"),
@@ -74,7 +86,9 @@ async fn started_job(router: &MultiServiceRouter, case: &str, vault: &str) -> St
         status, 200,
         "setup {case:?}: expected StartBackupJob 200, got {status} {started:?}"
     );
-    string_at(&started, "BackupJobId")
+    let job_id = string_at(&started, "BackupJobId");
+    hold_backup_in_flight(engine, &job_id);
+    job_id
 }
 
 /// The `Code` member of an error body, or `"<unset>"`.
@@ -90,13 +104,19 @@ fn member_code(body: &Value) -> String {
 /// resolved: the job the same emulator holds is left running and can still be cancelled.
 #[tokio::test]
 async fn a_malformed_backup_job_id_is_refused_as_a_parameter_value() {
-    let router = router();
+    let (router, engine) = router_with_engine();
     let (status, created) = create_vault(&router, "grammar-vault", "{}").await;
     assert_eq!(
         status, 200,
         "setup: expected CreateBackupVault 200, got {status} {created:?}"
     );
-    let job_id = started_job(&router, "the id this emulator minted", "grammar-vault").await;
+    let job_id = started_job(
+        &router,
+        &engine,
+        "the id this emulator minted",
+        "grammar-vault",
+    )
+    .await;
 
     // The rows differ in HOW the value misses the hyphenated 8-4-4-4-12 hex grammar.
     let malformed = [
@@ -183,13 +203,19 @@ async fn a_malformed_backup_job_id_is_refused_as_a_parameter_value() {
 /// The rows vary the case and the version of the UUID, which the grammar admits alike.
 #[tokio::test]
 async fn an_unknown_well_formed_backup_job_id_is_refused_as_absent_with_its_code() {
-    let router = router();
+    let (router, engine) = router_with_engine();
     let (status, created) = create_vault(&router, "absent-code-vault", "{}").await;
     assert_eq!(
         status, 200,
         "setup: expected CreateBackupVault 200, got {status} {created:?}"
     );
-    let job_id = started_job(&router, "the id this emulator minted", "absent-code-vault").await;
+    let job_id = started_job(
+        &router,
+        &engine,
+        "the id this emulator minted",
+        "absent-code-vault",
+    )
+    .await;
 
     let unknown = [
         (

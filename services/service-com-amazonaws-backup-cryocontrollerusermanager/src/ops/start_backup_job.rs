@@ -849,12 +849,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> StartBackupJob<En
         let point_arn = native_recovery_point_arn
             .unwrap_or_else(|| crate::state::recovery_point_arn(region, &point_id));
         let resource_type = crate::state::resource_type_of(&input.resource_arn);
-        // Checked arithmetic here too, for consistency with `start_by` below: a
-        // clock that cannot express the due instant settles the job at once
-        // rather than panicking.
-        let settles_at = now
-            .checked_add(crate::state::JOB_SETTLE_AFTER)
-            .unwrap_or(now);
+        // WHEN THE BACKUP IS DONE, which is what the job's terminal state and the
+        // status of the point it wrote are owed at: a backup job is performed by
+        // COPYING the protected resource, and this emulator copies it inside THIS
+        // call — the resource's original configuration, its contents and the size
+        // its own service reports for it are all read above, before anything is
+        // stored. So a job this call accepted has no part of its backup
+        // outstanding by the time it answers, and the instant that work came to an
+        // end is the instant it was taken: the completion is due THEN, not a span
+        // later, and a client that reads the job (or the recovery point it wrote)
+        // after the start sees the backup that was performed rather than one
+        // nothing is still working on. A job whose work IS outstanding keeps its
+        // span: a copy this service performs after answering, and a cancellation a
+        // stop accepted (`crate::state::JOB_SETTLE_AFTER`).
+        let settles_at = now;
         let backup_options: ::std::collections::BTreeMap<String, String> = input
             .backup_options
             .unwrap_or_default()

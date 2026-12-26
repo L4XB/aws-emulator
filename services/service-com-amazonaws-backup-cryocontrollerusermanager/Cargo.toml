@@ -55,6 +55,12 @@ aws-sdk-dynamodb = { version = "1", default-features = false }
 # (`state::ec2_recovery_point`). Only the generated client is needed — the emulator supplies
 # the transport.
 aws-sdk-ec2 = { version = "1", default-features = false }
+# The AWS SDK for Amazon EFS, driven over the same in-process callback: a backup of a file
+# system captures the configuration Amazon EFS reports for it, and the restore of that
+# recovery point creates the file system back in Amazon EFS, so the restored resource is one
+# that service holds (`state::efs_file_system`). Only the generated client is needed — the
+# emulator supplies the transport.
+aws-sdk-efs = { version = "1", default-features = false }
 # The AWS SDK for CloudFormation, driven over the in-process callback: the restore of a
 # CloudFormation template recovery point creates a CHANGE SET on a stack, which is that
 # service's own `CreateChangeSet` — the one call that undoes nothing and proposes the
@@ -121,6 +127,10 @@ service-com-amazonaws-sns-amazonsimplenotificationservice = { workspace = true }
 # the protected resource in the service that owns it, so the table a restore
 # creates is read back through DynamoDB's own wire.
 service-com-amazonaws-dynamodb-dynamodb-20120810 = { workspace = true }
+# Amazon EFS is mounted beside Backup for the same reason in the file-system suite: a backup
+# captures the configuration Amazon EFS reports for a file system and a restore creates one
+# back there, so both are read through that service's own wire.
+service-com-amazonaws-efs-magnolioapiservice-v20150201 = { workspace = true }
 # Multi-party approval is mounted beside Backup in the approval-team suite: the team a
 # vault is put under is resolved through that service's own read, so the team a case
 # associates is one created through its create and read back through its get.

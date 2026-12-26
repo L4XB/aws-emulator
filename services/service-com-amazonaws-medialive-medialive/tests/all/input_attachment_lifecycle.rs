@@ -45,7 +45,7 @@ use service_com_amazonaws_medialive_medialive::state::{
 };
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::support::{channel_encoder_settings, resolved_input_body};
+use crate::support::{channel_encoder_settings, resolved_input_body, stored_channel_member};
 use crate::wire::{call, error_code, error_message, medialive, Medialive, ACCOUNT};
 
 /// How long a poll waits for a state the clock owes before giving up. Generous
@@ -133,7 +133,16 @@ async fn input_in_state(
 
 /// The channel `id`, read back once its `State` is `expected`, for the same
 /// reason as [`input_in_state`].
-async fn channel_in_state(router: &MultiServiceRouter, case: &str, id: &str, expected: &str) {
+///
+/// The settled channel is HANDED BACK, so a caller that also asserts on what the
+/// settled record reports reads it out of the poll's own last response rather
+/// than describing the channel a second time.
+async fn channel_in_state(
+    router: &MultiServiceRouter,
+    case: &str,
+    id: &str,
+    expected: &str,
+) -> Value {
     let started = Instant::now();
     let mut last = Value::Null;
     while started.elapsed() < POLL_DEADLINE {
@@ -143,7 +152,7 @@ async fn channel_in_state(router: &MultiServiceRouter, case: &str, id: &str, exp
             "case {case:?}: DescribeChannel({id}): expected 200, got {status}: {described}"
         );
         if described["state"] == json!(expected) {
-            return;
+            return described;
         }
         last = described;
         tokio::time::sleep(POLL_INTERVAL).await;
@@ -1150,11 +1159,15 @@ struct Convergence {
     case: &'static str,
     input_type: &'static str,
     /// The `ChannelClass` the creates name, or `None` to leave the member out
-    /// and let the service apply its own default. A row that names one carries a
-    /// destination with one per-encoder `Settings` entry per pipeline of that
-    /// class beside it ([`per_pipeline_settings`]), so the create describes a
-    /// channel whose outputs the class can feed.
+    /// and let the service apply its own default. A row that names one carries
+    /// `destinations` destinations beside it, each with one per-encoder
+    /// `Settings` entry per pipeline of that class ([`per_pipeline_settings`]),
+    /// so the create describes a channel whose outputs the class can feed.
     channel_class: Option<&'static str>,
+    /// How many `Destinations` entries the creates of a row that names a class
+    /// declare — none, one, or several, because what a channel delivers to is no
+    /// part of which channel holds its input.
+    destinations: usize,
     /// Whether the creates name the role the channel RUNS AS (`Channel$RoleArn`,
     /// "An optional Amazon Resource Name (ARN) of the role to assume when
     /// running the Channel"), which is resolved against this account's IAM
@@ -1173,18 +1186,32 @@ struct Convergence {
     settle_the_holder: bool,
 }
 
-/// One per-encoder `Settings` entry per pipeline of `class`: two for `STANDARD`
-/// and one for `SINGLE_PIPELINE` (`smithy_query(query="shape",
-/// shape="ChannelClass")`: "A standard channel has two encoding pipelines and a
-/// single pipeline channel only has one"), which is what a channel write
-/// requires of every destination that declares the member —
+/// How many encoding pipelines a channel class gives a channel: one for
+/// `SINGLE_PIPELINE` and two for `STANDARD`, the two values the model declares
+/// (`smithy_query(query="shape", shape="ChannelClass")`: "A standard channel has
+/// two encoding pipelines and a single pipeline channel only has one").
+///
+/// It decides both how many per-encoder `Settings` entries a destination carries
+/// ([`per_pipeline_settings`]) and how many `EgressEndpoints` — "The endpoints
+/// where outgoing connections initiate from" — the channel reports.
+fn pipelines_of(class: &str) -> usize {
+    match class {
+        "SINGLE_PIPELINE" => 1,
+        "STANDARD" => 2,
+        other => panic!("no such ChannelClass: {other:?}"),
+    }
+}
+
+/// One per-encoder `Settings` entry per pipeline of `class`
+/// ([`pipelines_of`]), which is what a channel write requires of every
+/// destination that declares the member —
 /// `crate::channel_class_destination_settings` is the suite about THAT rule.
 fn per_pipeline_settings(class: &str) -> Value {
-    if class == "SINGLE_PIPELINE" {
-        json!([{ "url": "s3://bucket/a" }])
-    } else {
-        json!([{ "url": "s3://bucket/a" }, { "url": "s3://bucket/b" }])
-    }
+    Value::Array(
+        (0..pipelines_of(class))
+            .map(|pipeline| json!({ "url": format!("s3://bucket/pipeline-{pipeline}") }))
+            .collect(),
+    )
 }
 
 /// The role a row that names one runs its channels as, spelled as an IAM role
@@ -1217,7 +1244,16 @@ fn channel_body(
     });
     if let Some(class) = row.channel_class {
         body["channelClass"] = json!(class);
-        body["destinations"] = json!([{ "id": "out", "settings": per_pipeline_settings(class) }]);
+        body["destinations"] = Value::Array(
+            (0..row.destinations)
+                .map(|slot| {
+                    json!({
+                        "id": format!("out-{slot}"),
+                        "settings": per_pipeline_settings(class),
+                    })
+                })
+                .collect(),
+        );
     }
     if row.names_a_role {
         body["roleArn"] = json!(channel_role_arn());
@@ -1249,20 +1285,26 @@ fn channel_body(
 /// pulls from, an endpoint an upstream system pushes to, a MediaConnect flow) —
 /// the sequence is about the attachment, not about how the stream arrives — and
 /// the SHAPE of the channel write it is driven with: the class the creates name
-/// (with a destination carrying one per-encoder settings entry per pipeline of
-/// that class), whether they name the role the channel runs as, which is
-/// resolved against IAM before anything is stored, and whether the refused
-/// create and the create that repeats it carry the same `@idempotencyToken`
-/// `RequestId` — the way a client that retries one prepared body does, which the
-/// refusal must not have spent, or the repeat would resolve to a channel it
-/// never created.
+/// (with however many destinations the row declares, each carrying one
+/// per-encoder settings entry per pipeline of that class), whether they name the
+/// role the channel runs as, which is resolved against IAM before anything is
+/// stored, and whether the refused create and the create that repeats it carry
+/// the same `@idempotencyToken` `RequestId` — the way a client that retries one
+/// prepared body does, which the refusal must not have spent, or the repeat
+/// would resolve to a channel it never created.
+///
+/// A row that names a class reads the recreated channel back for that class, for
+/// the destinations it declared and for one `EgressEndpoints` entry per pipeline
+/// of the class, so it proves a real channel of its own shape was created rather
+/// than anything carried over from the refused request.
 #[tokio::test]
 async fn every_leg_of_the_exclusivity_sequence_is_answered_from_settled_state() {
-    let table: [Convergence; 6] = [
+    let table: [Convergence; 8] = [
         Convergence {
             case: "url pull, inside the DELETING window",
             input_type: "URL_PULL",
             channel_class: None,
+            destinations: 0,
             names_a_role: false,
             pinned_request_id: None,
             settle_the_holder: false,
@@ -1271,6 +1313,7 @@ async fn every_leg_of_the_exclusivity_sequence_is_answered_from_settled_state() 
             case: "url pull, once the delete settled",
             input_type: "URL_PULL",
             channel_class: None,
+            destinations: 0,
             names_a_role: false,
             pinned_request_id: None,
             settle_the_holder: true,
@@ -1279,6 +1322,7 @@ async fn every_leg_of_the_exclusivity_sequence_is_answered_from_settled_state() 
             case: "rtmp push, inside the DELETING window",
             input_type: "RTMP_PUSH",
             channel_class: None,
+            destinations: 0,
             names_a_role: false,
             pinned_request_id: None,
             settle_the_holder: false,
@@ -1287,6 +1331,7 @@ async fn every_leg_of_the_exclusivity_sequence_is_answered_from_settled_state() 
             case: "mediaconnect, once the delete settled",
             input_type: "MEDIACONNECT",
             channel_class: None,
+            destinations: 0,
             names_a_role: false,
             pinned_request_id: None,
             settle_the_holder: true,
@@ -1295,6 +1340,7 @@ async fn every_leg_of_the_exclusivity_sequence_is_answered_from_settled_state() 
             case: "url pull, single pipeline with a destination and a role, one pinned token",
             input_type: "URL_PULL",
             channel_class: Some("SINGLE_PIPELINE"),
+            destinations: 1,
             names_a_role: true,
             pinned_request_id: Some("rollout-token"),
             settle_the_holder: true,
@@ -1304,6 +1350,26 @@ async fn every_leg_of_the_exclusivity_sequence_is_answered_from_settled_state() 
                    window",
             input_type: "RTMP_PUSH",
             channel_class: Some("STANDARD"),
+            destinations: 1,
+            names_a_role: true,
+            pinned_request_id: Some("rollout-token"),
+            settle_the_holder: false,
+        },
+        Convergence {
+            case: "url pull, single pipeline delivering to no destination at all",
+            input_type: "URL_PULL",
+            channel_class: Some("SINGLE_PIPELINE"),
+            destinations: 0,
+            names_a_role: false,
+            pinned_request_id: None,
+            settle_the_holder: true,
+        },
+        Convergence {
+            case: "url pull, standard class delivering to two destinations, inside the DELETING \
+                   window",
+            input_type: "URL_PULL",
+            channel_class: Some("STANDARD"),
+            destinations: 2,
             names_a_role: true,
             pinned_request_id: Some("rollout-token"),
             settle_the_holder: false,
@@ -1332,6 +1398,10 @@ async fn every_leg_of_the_exclusivity_sequence_is_answered_from_settled_state() 
 
         // Leg two: the second create is refused, and creates nothing.
         let body = channel_body(&row, "replacement", &input_id, row.pinned_request_id);
+        // The shape the repeated create asks for, read back from the channel it
+        // creates in leg five once that body has been sent.
+        let requested_destinations = body["destinations"].clone();
+        let requested_role = body.get("roleArn").cloned().unwrap_or(Value::Null);
         let (status, refusal) = create_channel(&router, body.clone()).await;
         assert_eq!(
             status, 409,
@@ -1424,18 +1494,37 @@ async fn every_leg_of_the_exclusivity_sequence_is_answered_from_settled_state() 
             "case {case:?}: expected the repeat to create a channel of its own, got the holder \
              {holder_id} back: {recreated}"
         );
-        // And it is the channel the request described: the class it asked for —
-        // the one the destination it carries can feed.
+        // And it is the channel the request described: the class it asked for,
+        // the destinations it declared, the role it runs as, and one egress
+        // endpoint per pipeline of that class — read out of the settled record.
+        let settled = channel_in_state(&router, case, &recreated_id, "IDLE").await;
         if let Some(class) = row.channel_class {
             assert_eq!(
-                recreated["channel"]["channelClass"],
+                settled["channelClass"],
                 json!(class),
                 "case {case:?}: expected the recreated channel to carry the class it asked for, \
                  got {:?}",
-                recreated["channel"]["channelClass"]
+                settled["channelClass"]
+            );
+            let expected = stored_channel_member("destinations", &requested_destinations);
+            assert_eq!(
+                settled["destinations"], expected,
+                "case {case:?}: expected the destinations {expected}, got {:?}",
+                settled["destinations"]
+            );
+            assert_eq!(
+                settled["roleArn"], requested_role,
+                "case {case:?}: expected the recreated channel to run under the role the body \
+                 named ({requested_role}), got {:?}",
+                settled["roleArn"]
+            );
+            assert_eq!(
+                settled["egressEndpoints"].as_array().map(Vec::len),
+                Some(pipelines_of(class)),
+                "case {case:?}: expected one egress endpoint per pipeline of the class, got {:?}",
+                settled["egressEndpoints"]
             );
         }
-        channel_in_state(&router, case, &recreated_id, "IDLE").await;
         let read = describe_input(&router, case, &input_id).await;
         assert_eq!(
             read["attachedChannels"],

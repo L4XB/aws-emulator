@@ -68,6 +68,16 @@ service-com-amazonaws-s3-amazons3 = { workspace = true }
 # engine. DEV-ONLY, like the EC2 crate above.
 service-com-amazonaws-kms-trentservice = { workspace = true }
 
+# IAM, mounted beside this one in the test harness: a resource that RUNS AS a
+# caller-supplied role may only be created under a role this account's IAM holds whose trust
+# policy admits this service, so that check is driven end to end against the document IAM
+# itself persisted. DEV-ONLY, like the service crates above.
+service-com-amazonaws-iam-awsidentitymanagementv20100508 = { workspace = true }
+# The AWS SDK for IAM, driven over the router's own in-process callback, so the roles those
+# rows stand on are created through IAM's own `CreateRole` rather than through a hand-written
+# awsQuery client.
+aws-sdk-iam = { version = "1", default-features = false, features = ["rt-tokio", "behavior-version-latest"] }
+
 # Seeded generator for the test that drives the app block builder's one-app-block slot
 # over randomized orders of associate/disassociate requests.
 rand = "0.9"

@@ -2268,6 +2268,16 @@ pub struct ComAmazonawsConfigserviceStarlingdoveserviceState {
     /// existing name is updated in place, so no sequence of calls can grow this map
     /// further.
     pub organization_conformance_packs: BTreeMap<String, OrganizationConformancePackEntry>,
+    /// Organization Config rules deployed from this account, keyed by
+    /// `OrganizationConfigRuleName` — unique per account, which is what one engine's
+    /// store stands for. A `BTreeMap` so `DescribeOrganizationConfigRules` pages over a
+    /// stable ordering (the rules' name ordering) and a page token survives rules
+    /// created and deleted between pages.
+    ///
+    /// BOUNDED at [`ORGANIZATION_CONFIG_RULES_QUOTA`] entries:
+    /// `PutOrganizationConfigRule` refuses a NEW rule past that quota and an existing
+    /// name is updated in place, so no sequence of calls can grow this map further.
+    pub organization_config_rules: BTreeMap<String, OrganizationConfigRuleEntry>,
     /// When set, the instant the next recording-and-evaluation pass of this account's
     /// running configuration recorder falls due. Written through
     /// [`Self::owe_recording_pass`] and taken by
@@ -4845,6 +4855,10 @@ mod conformance_pack;
 // record of a conformance pack deployment — and the identifiers, ARNs and refusal texts
 // its read paths are built from.
 mod organization_conformance_pack;
+// One organization Config rule deployed from this account — the ORGANIZATION-level record
+// of a Config rule deployment — and the identifiers, ARNs and refusal texts its read paths
+// are built from.
+mod organization_config_rule;
 mod delivery_channel;
 mod discovered_resource;
 // How the ids above are DRAWN, in one place, so no mint derives one from a counter.
@@ -4877,6 +4891,7 @@ pub use aggregator::*;
 pub use config_rule::*;
 pub use conformance_pack::*;
 pub use connector::*;
+pub use organization_config_rule::*;
 pub use organization_conformance_pack::*;
 pub use delivery_channel::*;
 pub use discovered_resource::*;

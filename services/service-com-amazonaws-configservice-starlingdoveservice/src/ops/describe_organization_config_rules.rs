@@ -1,15 +1,38 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DescribeOrganizationConfigRules
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DescribeOrganizationConfigRules`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DescribeOrganizationConfigRules::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Reports the stored CONFIGURATION of the organization Config rules deployed from this
+//! account: each rule's name and ARN, the metadata of the ONE kind of rule it deploys
+//! (managed, Custom Lambda or Custom Policy), the accounts excluded from it and when its
+//! deployment was last requested. How far a deployment has got in each member account is
+//! what the organization Config rule STATUS reads report.
+//!
+//! What this handler enforces, and where each rule comes from:
+//!
+//! * "The names of organization Config rules for which you want details. If you do not
+//!   specify any names, Config returns details for all your organization Config rules": a
+//!   request naming no rule reports every rule this account deployed, and a request naming
+//!   rules reports those, in the rules' own name ordering;
+//! * this operation models `NoSuchOrganizationConfigRuleException`, so a name this account
+//!   holds no organization Config rule for is REFUSED rather than skipped, and the refusal
+//!   names every such name the request carried;
+//! * every reported member is read back out of the rule the deployment stored
+//!   ([`crate::state::OrganizationConfigRuleEntry::to_organization_config_rule`]), so this
+//!   read changes nothing and a rule reports what it was last deployed with — a Custom
+//!   Policy rule without the Guard policy text, which this listing's member type
+//!   (`OrganizationCustomPolicyRuleMetadataNoPolicy`) does not carry;
+//! * "When you specify the limit and the next token, you receive a paginated response":
+//!   `Limit` is the page size, with the modelled default of 0 meaning the documented default
+//!   ([`crate::state::DESCRIBE_ORGANIZATION_CONFIG_RULES_PAGE_SIZE`]), and a limit outside
+//!   the modelled range is `InvalidLimitException`; `NextToken` resumes at the rule name the
+//!   previous page stopped at, and a token outside the opaque form this service issues is
+//!   `InvalidNextTokenException`;
+//! * "Limit and next token are not applicable if you specify organization Config rule names.
+//!   It is only applicable, when you request all the organization Config rules": a request
+//!   that names rules reports exactly those, in one page with no `NextToken`.
+//!
+//! The rules those reads report are the ones `PutOrganizationConfigRule` deployed.
 //!
 //! ## Shape of an operation
 //!
@@ -175,18 +198,113 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DescribeOrganizationConfigRules` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DescribeOrganizationConfigRulesErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DescribeOrganizationConfigRules"))
+        let _ = ctx;
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            crate::scaffolded::Scaffolded::validation(crate::state::STATE_UNAVAILABLE)
+        })?;
+
+        let names = input.organization_config_rule_names.unwrap_or_default();
+
+        // "The maximum number of organization Config rules returned on each page. If you do
+        // no specify a number, Config uses the default. The default is 100." The modelled
+        // range (0..100) is refused at the request boundary where the boundary enforces it;
+        // the check stands so a limit outside it answers this operation's own modelled
+        // `InvalidLimitException` either way, with a message BUILT FROM THE REQUEST. A limit
+        // of 0 is the modelled default — "unspecified" — which is the documented default
+        // page size.
+        let requested = input.limit;
+        let page_size = match usize::try_from(requested) {
+            Ok(0) => crate::state::DESCRIBE_ORGANIZATION_CONFIG_RULES_PAGE_SIZE,
+            Ok(limit) if limit <= crate::state::DESCRIBE_ORGANIZATION_CONFIG_RULES_PAGE_SIZE => {
+                limit
+            }
+            _ => {
+                return Err(
+                    DescribeOrganizationConfigRulesErrorModeled::InvalidLimitException(
+                        InvalidLimitException {
+                            message: Some(format!(
+                                "Value '{requested}' at 'limit' failed to satisfy constraint: \
+                                 Member must be between 0 and {}",
+                                crate::state::DESCRIBE_ORGANIZATION_CONFIG_RULES_PAGE_SIZE,
+                            )),
+                        },
+                    )
+                    .into(),
+                );
+            }
+        };
+
+        // The token is opaque: anything this service did not issue is not a page of this
+        // listing, whatever it decodes to.
+        let resume_at = match input.next_token.as_deref() {
+            None => None,
+            Some(token) => match crate::state::decode_page_token(Self::NAME, token) {
+                Some(resume_at) => Some(resume_at),
+                None => {
+                    return Err(
+                        DescribeOrganizationConfigRulesErrorModeled::InvalidNextTokenException(
+                            InvalidNextTokenException {
+                                message: Some(
+                                    crate::state::INVALID_NEXT_TOKEN_MESSAGE.to_string(),
+                                ),
+                            },
+                        )
+                        .into(),
+                    );
+                }
+            },
+        };
+
+        let store = state.lock();
+
+        // A name that resolves to no organization Config rule is REFUSED rather than
+        // skipped, and the refusal names every such name the request carried, so a caller
+        // can fix them all at once. The check is over the whole request, so which page is
+        // being served does not change it.
+        let missing: Vec<String> = names
+            .iter()
+            .filter(|name| !store.organization_config_rules.contains_key(*name))
+            .cloned()
+            .collect();
+        if !missing.is_empty() {
+            return Err(
+                DescribeOrganizationConfigRulesErrorModeled::NoSuchOrganizationConfigRuleException(
+                    NoSuchOrganizationConfigRuleException {
+                        message: Some(crate::state::no_such_organization_config_rule_message(
+                            &missing,
+                        )),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        // Page over the store's own name ordering, so a token holds the NAME the next page
+        // resumes at and survives rules created or deleted between pages. "Limit and next
+        // token are not applicable if you specify organization Config rule names. It is only
+        // applicable, when you request all the organization Config rules": a request that
+        // names rules reports exactly those, in one page, so the page size and the resume
+        // point govern only the listing of them all.
+        let paginated = names.is_empty();
+        let mut page = Vec::new();
+        let mut next_token = None;
+        for (name, entry) in &store.organization_config_rules {
+            if paginated && resume_at.as_ref().is_some_and(|resume_at| name < resume_at) {
+                continue;
+            }
+            if !paginated && !names.iter().any(|requested| requested == name) {
+                continue;
+            }
+            if paginated && page.len() == page_size {
+                next_token = Some(crate::state::encode_page_token(Self::NAME, name));
+                break;
+            }
+            page.push(entry.to_organization_config_rule());
+        }
+
+        Ok(DescribeOrganizationConfigRulesOutput {
+            organization_config_rules: Some(page),
+            next_token,
+        })
     }
 }

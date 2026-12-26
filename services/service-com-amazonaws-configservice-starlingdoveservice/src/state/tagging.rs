@@ -123,6 +123,13 @@ impl ComAmazonawsConfigserviceStarlingdoveserviceState {
         {
             return Some(&pack.tags);
         }
+        if let Some(rule) = self
+            .organization_config_rules
+            .values()
+            .find(|entry| entry.arn == arn)
+        {
+            return Some(&rule.tags);
+        }
         if let Some(connector) = self.connectors.values().find(|entry| entry.arn == arn) {
             return Some(&connector.tags);
         }
@@ -172,6 +179,13 @@ impl ComAmazonawsConfigserviceStarlingdoveserviceState {
             .find(|entry| entry.arn == arn)
         {
             return Some(&mut pack.tags);
+        }
+        if let Some(rule) = self
+            .organization_config_rules
+            .values_mut()
+            .find(|entry| entry.arn == arn)
+        {
+            return Some(&mut rule.tags);
         }
         if let Some(connector) = self.connectors.values_mut().find(|entry| entry.arn == arn) {
             return Some(&mut connector.tags);

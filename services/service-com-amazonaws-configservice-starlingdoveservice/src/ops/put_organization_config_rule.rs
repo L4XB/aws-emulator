@@ -1,15 +1,31 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op PutOrganizationConfigRule
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `PutOrganizationConfigRule`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`PutOrganizationConfigRule::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Deploys an organization Config rule from this account: the ORGANIZATION-level record of
+//! a Config rule deployment, carrying the metadata of the ONE kind of rule the deployment
+//! named and the accounts excluded from it. The Config rules it deploys live in the
+//! organization's member accounts, which one engine's store does not hold.
+//!
+//! What this handler enforces, and where each rule comes from:
+//!
+//! * "Make sure to specify one of either OrganizationCustomPolicyRuleMetadata for Custom
+//!   Policy rules, OrganizationCustomRuleMetadata for Custom Lambda rules, or
+//!   OrganizationManagedRuleMetadata for managed rules": all three members are optional on
+//!   their own, so a request carrying none of them, or more than one, is the modelled
+//!   `ValidationException` ([`crate::state::ONE_ORGANIZATION_RULE_METADATA_MESSAGE`]);
+//! * "Adds or updates an Config rule for your entire organization": a name this account
+//!   already holds a rule for is REDEPLOYED from what this call carries, keeping the
+//!   identity (the ARN) and the tags it was created with, so no call creates a duplicate;
+//! * "For information on how many organization Config rules you can have per account, see
+//!   Service Limits": only a NEW rule has to fit under this account's quota
+//!   ([`crate::state::ORGANIZATION_CONFIG_RULES_QUOTA`]), past which the deployment answers
+//!   `MaxNumberOfOrganizationConfigRulesExceededException`;
+//! * the ARN is Config's to assign ([`crate::state::organization_config_rule_arn`]), never
+//!   read off the request, and the tags the deployment carries are judged by the same
+//!   content rules every tag write of this service is judged by before anything is stored.
+//!
+//! What the deployment stored is read back by `DescribeOrganizationConfigRules`.
 //!
 //! ## Shape of an operation
 //!
@@ -240,18 +256,110 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `PutOrganizationConfigRule` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(PutOrganizationConfigRuleErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("PutOrganizationConfigRule"))
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            crate::scaffolded::Scaffolded::validation(crate::state::STATE_UNAVAILABLE)
+        })?;
+
+        // "Make sure to specify one of either OrganizationCustomPolicyRuleMetadata for
+        // Custom Policy rules, OrganizationCustomRuleMetadata for Custom Lambda rules, or
+        // OrganizationManagedRuleMetadata for managed rules." Each member is optional on
+        // its own, so the request walk cannot refuse a request that carries NONE of them or
+        // SEVERAL: both name no one rule to deploy, which is the modelled
+        // `ValidationException` ("You will see this exception if there are missing required
+        // fields or if the input value fails the validation").
+        let metadata = match (
+            input.organization_managed_rule_metadata,
+            input.organization_custom_rule_metadata,
+            input.organization_custom_policy_rule_metadata,
+        ) {
+            (Some(managed), None, None) => {
+                crate::state::OrganizationConfigRuleMetadata::Managed(managed)
+            }
+            (None, Some(custom), None) => {
+                crate::state::OrganizationConfigRuleMetadata::CustomLambda(custom)
+            }
+            (None, None, Some(policy)) => {
+                crate::state::OrganizationConfigRuleMetadata::CustomPolicy(policy)
+            }
+            _ => {
+                return Err(PutOrganizationConfigRuleErrorModeled::ValidationException(
+                    ValidationException {
+                        message: Some(
+                            crate::state::ONE_ORGANIZATION_RULE_METADATA_MESSAGE.to_string(),
+                        ),
+                    },
+                )
+                .into());
+            }
+        };
+
+        // The tags a create carries are judged by the same content rules every tag write of
+        // this service is judged by, before anything is stored.
+        if let Some(message) =
+            crate::state::tag_list_refusal(input.tags.as_deref().unwrap_or_default())
+        {
+            return Err(PutOrganizationConfigRuleErrorModeled::ValidationException(
+                ValidationException {
+                    message: Some(message.to_string()),
+                },
+            )
+            .into());
+        }
+
+        let name = input.organization_config_rule_name;
+        let region = crate::state::request_region(ctx);
+        let now = ::std::time::SystemTime::now();
+
+        let mut store = state.lock();
+
+        // "Adds or updates an Config rule for your entire organization": a rule this account
+        // already holds is REDEPLOYED from what this call carries, keeping the identity (the
+        // ARN) and the tags it was created with. Only a NEW rule has to fit under this
+        // account's organization Config rule quota.
+        let (arn, tags) = match store.organization_config_rules.get(&name) {
+            Some(rule) => (rule.arn.clone(), rule.tags.clone()),
+            None => {
+                if store.organization_config_rules.len()
+                    >= crate::state::ORGANIZATION_CONFIG_RULES_QUOTA
+                {
+                    return Err(
+                        PutOrganizationConfigRuleErrorModeled::MaxNumberOfOrganizationConfigRulesExceededException(
+                            MaxNumberOfOrganizationConfigRulesExceededException {
+                                message: Some(format!(
+                                    "this account already has the maximum of {} organization \
+                                     Config rules",
+                                    crate::state::ORGANIZATION_CONFIG_RULES_QUOTA,
+                                )),
+                            },
+                        )
+                        .into(),
+                    );
+                }
+                // The ARN is Config's to assign, never read off the request.
+                let id = crate::state::mint_organization_config_rule_id();
+                (
+                    crate::state::organization_config_rule_arn(&region, &name, &id),
+                    // The tags a create carries are this resource's tag set, reached by the
+                    // tagging operations through the store's one ARN-to-tags path.
+                    crate::state::tag_set(input.tags.as_deref().unwrap_or_default()),
+                )
+            }
+        };
+
+        store.organization_config_rules.insert(
+            name.clone(),
+            crate::state::OrganizationConfigRuleEntry {
+                name,
+                arn: arn.clone(),
+                metadata,
+                excluded_accounts: input.excluded_accounts.unwrap_or_default(),
+                last_update_requested_at: now,
+                tags,
+            },
+        );
+
+        Ok(PutOrganizationConfigRuleOutput {
+            organization_config_rule_arn: Some(arn),
+        })
     }
 }

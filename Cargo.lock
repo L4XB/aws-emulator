@@ -26060,6 +26060,7 @@ dependencies = [
  "aws-smithy-types",
  "bytes",
  "data-encoding",
+ "flate2",
  "hex",
  "http",
  "opentelemetry-proto",

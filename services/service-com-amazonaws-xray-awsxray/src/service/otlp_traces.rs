@@ -217,8 +217,17 @@ fn path_of(req: &RtRequest) -> &str {
 /// encodings cannot be read as two different protocols here. The media type decides which is
 /// tried first and the other is still tried, because an exporter that mislabels its payload
 /// has still sent one of the two.
+///
+/// Either encoding may have TRAVELLED compressed — "the client MAY gzip the content and in
+/// that case MUST include `Content-Encoding: gzip` request header" (the same specification),
+/// which is what an exporter configured to compress its exports sends — so the body is read
+/// with the content coding it declares undone, through the tree's one bounded reading of such
+/// a body (`service_common::transport_decoded_body`). The coding is how the export travelled
+/// rather than part of what it says, so a compressed export carries exactly the batch the same
+/// export sent uncompressed carries.
 fn decoded_export(req: &RtRequest) -> Option<ExportTraceServiceRequest> {
-    let body = req.body().bytes()?;
+    let body = ::service_common::transport_decoded_body::decoded(req)?;
+    let body: &[u8] = &body;
     let json_first = req
         .headers()
         .get("content-type")

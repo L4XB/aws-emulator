@@ -890,3 +890,151 @@ async fn an_export_is_authorized_for_the_log_group_it_names() {
         }
     }
 }
+
+/// The media type the protocol's JSON encoding of an export is carried under, which OTLP/HTTP
+/// defines beside the protobuf one.
+const OTLP_JSON: &str = "application/json";
+
+/// The header an exporter states the content codings its body travelled under in.
+const CONTENT_ENCODING_HEADER: &str = "content-encoding";
+
+/// `payload` as a gzip stream: what an exporter configured to compress its exports ships.
+fn gzipped(payload: &[u8]) -> Vec<u8> {
+    use std::io::Write as _;
+
+    let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    encoder.write_all(payload).expect("the payload compresses");
+    encoder.finish().expect("the gzip stream")
+}
+
+/// RULE: a content coding is how an export TRAVELLED rather than part of what it says — "the
+/// client MAY gzip the content and in that case MUST include `Content-Encoding: gzip` request
+/// header" (the OpenTelemetry protocol) — so an export whose body is compressed carries exactly
+/// the spans the same export sent uncompressed carries, and is taken in as those spans.
+///
+/// The rows span what the rule generalises over: which of the protocol's two encodings the body
+/// is in, whether it travelled compressed at all, and how the request SPELLS the coding — on its
+/// own, in another case, among a list of codings, and as repeated header fields.
+#[tokio::test]
+async fn a_compressed_export_carries_the_spans_the_uncompressed_one_does() {
+    let xray = Xray::new();
+
+    // (case, the media type the body is carried under, the codings stated, whether it is
+    // compressed)
+    let rows: Vec<(&str, &str, &[&str], bool)> = vec![
+        ("the protobuf encoding, uncompressed", PROTOBUF, &[], false),
+        ("the protobuf encoding, gzipped", PROTOBUF, &["gzip"], true),
+        (
+            "the coding named in another case",
+            PROTOBUF,
+            &["GZIP"],
+            true,
+        ),
+        (
+            "the coding named among a list",
+            PROTOBUF,
+            &["identity, gzip"],
+            true,
+        ),
+        (
+            "the coding named in repeated header fields",
+            PROTOBUF,
+            &["identity", "gzip"],
+            true,
+        ),
+        ("the JSON encoding, uncompressed", OTLP_JSON, &[], false),
+        ("the JSON encoding, gzipped", OTLP_JSON, &["gzip"], true),
+    ];
+
+    for (index, (case, content_type, codings, compress)) in rows.iter().enumerate() {
+        let trace: [u8; 16] = [u8::try_from(index).expect("the index fits") + 0xc0; 16];
+        let span_id: [u8; 8] = [u8::try_from(index).expect("the index fits") + 0xd0; 8];
+        let spans = vec![span(trace, span_id, Vec::new(), ENDED_NANOS)];
+        let document = if *content_type == OTLP_JSON {
+            let request = ExportTraceServiceRequest {
+                resource_spans: vec![ResourceSpans {
+                    resource: Some(Resource {
+                        attributes: vec![KeyValue {
+                            key: "service.name".to_string(),
+                            value: Some(AnyValue {
+                                value: Some(any_value::Value::StringValue("checkout".to_string())),
+                            }),
+                            ..KeyValue::default()
+                        }],
+                        ..Resource::default()
+                    }),
+                    scope_spans: vec![ScopeSpans {
+                        spans,
+                        ..ScopeSpans::default()
+                    }],
+                    ..ResourceSpans::default()
+                }],
+            };
+            serde_json::to_vec(&request).expect("the export encodes as the protocol's JSON")
+        } else {
+            export("checkout", spans)
+        };
+        let body = if *compress {
+            gzipped(&document)
+        } else {
+            document
+        };
+        let headers: Vec<(&str, &str)> = codings
+            .iter()
+            .map(|coding| (CONTENT_ENCODING_HEADER, *coding))
+            .collect();
+
+        let answered = xray
+            .post_bytes(
+                DEFAULT_ACCESS_KEY_ID,
+                EXPORT_PATH,
+                content_type,
+                &headers,
+                body,
+            )
+            .await;
+        assert_eq!(
+            answered.status, 200,
+            "case {case:?}: the export must be taken whichever coding it travelled under, got \
+             {answered:?}"
+        );
+        assert!(
+            exported(&answered).partial_success.is_none(),
+            "case {case:?}: the span was accepted, so no partial success is reported, got \
+             {answered:?}"
+        );
+
+        // The span is the segment it records, read back through the API: a body read as the
+        // octets it travelled as would have carried no span at all.
+        let id = xray_trace_id(trace);
+        let read = xray.batch_get(std::slice::from_ref(&id), None).await;
+        let traces = array(&read.body, "Traces");
+        assert_eq!(
+            traces.len(),
+            1,
+            "case {case:?}: the exported span must be readable as one trace, got {:?}",
+            read.body
+        );
+        let document: Value = array(&traces[0], "Segments")
+            .first()
+            .and_then(|segment| segment.get("Document"))
+            .and_then(Value::as_str)
+            .map(|document| serde_json::from_str(document).expect("a stored JSON document"))
+            .unwrap_or(Value::Null);
+        assert_eq!(
+            (
+                document.get("name").and_then(Value::as_str),
+                document.get("trace_id").and_then(Value::as_str),
+                document.get("start_time").and_then(Value::as_f64),
+                document.get("end_time").and_then(Value::as_f64),
+            ),
+            (
+                Some("checkout"),
+                Some(id.as_str()),
+                Some(1_700_000_400.0),
+                Some(1_700_000_401.5),
+            ),
+            "case {case:?}: the stored segment must carry what the span recorded, got {document}"
+        );
+    }
+}

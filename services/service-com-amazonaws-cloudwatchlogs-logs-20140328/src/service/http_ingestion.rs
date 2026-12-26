@@ -480,7 +480,18 @@ impl<Eng: Send + Sync + 'static> HttpIngestion<Eng> {
                 ),
             };
         }
-        let read = ingestion::read_records(endpoint, req.body().bytes().unwrap_or_default());
+        // WHAT the body carries, read with the content coding it TRAVELLED under undone: a
+        // client shipping records to one of these endpoints may compress its body and state
+        // the coding it applied ("the client MAY gzip the content and in that case MUST
+        // include `Content-Encoding: gzip` request header", the OpenTelemetry protocol, and
+        // the same of a body a collector posts to either record-shaped form), and the coding
+        // is how the batch travelled rather than part of what it says — so a compressed
+        // request carries exactly the records the same request sent uncompressed carries.
+        // Read through the tree's one bounded reading of such a body
+        // (`service_common::transport_decoded_body`), so this endpoint cannot disagree with
+        // any other layer about what a compressed body is.
+        let body = ::service_common::transport_decoded_body::decoded(req).unwrap_or_default();
+        let read = ingestion::read_records(endpoint, &body);
         let carried = read.records.len() + read.unreadable;
         // What one batch may hold bounds what one request may carry, so a request over that
         // maximum is refused before anything of it is ingested.

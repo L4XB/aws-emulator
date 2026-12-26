@@ -91,6 +91,10 @@ tokio = { workspace = true, features = ["time", "test-util"] }
 # through, mounted beside it on one engine so the key the configuration reports
 # is the key KMS holds.
 service-com-amazonaws-kms-trentservice = { workspace = true }
+# `flate2`: the suite about the OTLP trace export ships a body that travelled
+# COMPRESSED, so it writes the gzip stream an exporter configured to compress its
+# exports sends with the maintained encoder.
+flate2 = "1"
 
 [lints]
 workspace = true

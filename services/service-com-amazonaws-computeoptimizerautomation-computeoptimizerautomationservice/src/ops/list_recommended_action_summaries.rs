@@ -203,7 +203,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `ListRecommendedActions` cannot drift apart over which actions they
         // report, which requests they refuse or how they word the refusal. A
         // selection neither can evaluate — a filter carrying no value to select
-        // on — is refused there rather than answered with a row that reads as an
+        // on, or a value the dimension it selects on names no comparand for — is
+        // refused there rather than answered with a row that reads as an
         // authoritative total. The OU restriction is read there by MEMBERSHIP,
         // so two spellings of one restriction continue ONE page walk, and a
         // request naming none restricts nothing.

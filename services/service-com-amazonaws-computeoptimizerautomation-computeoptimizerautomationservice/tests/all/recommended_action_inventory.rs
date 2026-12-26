@@ -380,11 +380,27 @@ async fn the_inventory_is_deterministic_and_unchanged_by_reading_it() {
     );
 }
 
+/// The values to probe the `name` dimension with BESIDE the ones the inventory
+/// holds, so a filter that selects everything would be caught.
+///
+/// A dimension compared as the string it is accepts any spelling, so a string
+/// nothing carries probes it. The two whose member documents the FORM their
+/// values take take a value OF that form instead, since one naming no comparand
+/// is refused rather than selecting nothing
+/// ([`crate::unreadable_filter_values`]): a number of days the inventory holds
+/// for no action, and each of the two spellings a boolean can name.
+fn absent_probe_values(name: &str) -> &'static [&'static str] {
+    match name {
+        "LookBackPeriodInDays" => &["4242"],
+        "RestartNeeded" => &["true", "false"],
+        _ => &["no-action-carries-this"],
+    }
+}
+
 /// Every `RecommendedActionFilterName` selects over the inventory the account
 /// got by enrolling: for each distinct value the inventory holds for that field,
 /// the filter reports exactly the actions carrying it.
-#[tokio::test]
-async fn every_filter_selects_over_the_analysed_inventory() {
+#[tokio::test]async fn every_filter_selects_over_the_analysed_inventory() {
     let router = opted_in_emulator("filters").await;
     let all = listed_actions(&router, &json!({}), "filters").await;
     assert!(
@@ -461,7 +477,7 @@ async fn every_filter_selects_over_the_analysed_inventory() {
         // Every value the inventory holds for this field, plus one it holds for
         // nothing, so a filter that selects everything would be caught.
         let mut values: BTreeSet<String> = all.iter().flat_map(selector).collect();
-        values.insert("no-action-carries-this".to_string());
+        values.extend(absent_probe_values(name).iter().map(|probe| (*probe).to_string()));
         for value in &values {
             let case = format!("{name}={value}");
             let expected: Vec<String> = all

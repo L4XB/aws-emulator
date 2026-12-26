@@ -411,11 +411,6 @@ async fn filters_select_on_the_field_they_name() {
             vec![action_id(2), action_id(3)],
         ),
         (
-            "LookBackPeriodInDays-not-a-number",
-            json!([{"name": "LookBackPeriodInDays", "values": ["fourteen"]}]),
-            vec![],
-        ),
-        (
             "CurrentResourceDetailsEbsVolumeType-gp2",
             json!([{"name": "CurrentResourceDetailsEbsVolumeType", "values": ["gp2"]}]),
             vec![action_id(1), action_id(2)],

@@ -106,11 +106,16 @@ fn accepted_name<'a>(declared: &[&'a str]) -> &'a str {
 /// A dimension whose own filter member documents which values are valid for it
 /// refuses a value outside that set instead of selecting nothing, so a probe of
 /// that dimension has to come from the set — the rule itself is asserted in
-/// [`crate::documented_filter_value_sets`]. Every other dimension documents no
-/// value set, so an account id nothing in this store carries probes it.
+/// [`crate::documented_filter_value_sets`]; so does a dimension whose member
+/// documents the FORM its values are spelled in, whose probe has to name a value
+/// of that form ([`crate::unreadable_filter_values`]). Every other dimension
+/// compares the value as the string it is, so an account id nothing in this store
+/// carries probes it.
 fn probe_value(name: &str) -> &'static str {
     match name {
         "EventStatus" => "Complete",
+        "LookBackPeriodInDays" => "365",
+        "RestartNeeded" => "true",
         _ => "111111111111",
     }
 }

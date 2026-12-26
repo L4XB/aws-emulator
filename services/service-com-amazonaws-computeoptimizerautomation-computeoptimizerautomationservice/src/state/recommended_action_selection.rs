@@ -52,7 +52,10 @@ impl<'req> RecommendedActionSelection<'req> {
     /// the other serves or word one refusal differently.
     ///
     /// * a filter carrying no value states a condition nothing satisfies, and
-    ///   the protocol boundary admits one ([`filters_violation`]).
+    ///   the protocol boundary admits one ([`filters_violation`]); so does a
+    ///   value the dimension it selects on can read no comparand out of \u2014 a
+    ///   lookback period that names no number, a restart flag that names no
+    ///   boolean.
     ///
     /// A request naming no filter narrows nothing and one naming no OU restricts
     /// nothing, so neither is refusable. The OU restriction is read by

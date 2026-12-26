@@ -100,6 +100,16 @@ mod replayed_event;
 mod observed_organization;
 pub use observed_organization::*;
 
+// What one filter value MEANS to the filter carrying it — the comparand the
+// dimension's documented form reads out of it — and the refusal for a value that
+// names none: one concern, so one file, and one home, so a walk, a page token
+// and a refusal cannot read a filter value three different ways. Nothing outside
+// this module reads a filter value, so the module's own readers stay internal to
+// it and only the judgements built on them ([`filters_violation`],
+// [`canonical_filters`]) are what a handler reaches.
+mod filter_value_judgement;
+use filter_value_judgement::*;
+
 /// The ARN namespace this service stamps on a rule ARN, from the model's
 /// `aws.api#service` trait (`arnNamespace: compute-optimizer`). The `RuleArn`
 /// pattern (`^arn:aws:compute-optimizer::[0-9]{12}:automation-rule/[a-zA-Z0-9_-]+$`)
@@ -796,8 +806,9 @@ fn documented_event_filter_values(name: &str) -> Option<&'static [&'static str]>
     }
 }
 
-/// The reading of a filter member that documents NO valid-value set for any of
-/// its dimensions, so no value of it can be refused against one.
+/// The reading of a filter member that documents no set of valid SPELLINGS for
+/// any of its dimensions, so no value of it can be refused against one as
+/// written.
 ///
 /// `Filter$values` documents "The list of values to filter by for the specified
 /// filter field"
@@ -805,8 +816,13 @@ fn documented_event_filter_values(name: &str) -> Option<&'static [&'static str]>
 /// `RecommendedActionFilter$values` documents how each of its dimensions is
 /// matched — exactly, anywhere inside a composite, as "a number of days", as
 /// `true` or `false`
-/// (`smithy_query(query="doc",shape="RecommendedActionFilter",member="values")`) —
-/// and enumerates valid values for none of them.
+/// (`smithy_query(query="doc",shape="RecommendedActionFilter",member="values")`).
+/// The two it documents a FORM for are judged by whether that form reads a
+/// comparand out of the value rather than by membership of a spelling set
+/// ([`unreadable_filter_value_violation`]), which is what lets a value naming the
+/// comparand in another spelling — a differently cased boolean, a padded number —
+/// keep selecting on it; the rest leave the spelling to be the compared value, so
+/// a value nothing carries selects nothing and is no refusal.
 fn no_documented_filter_values(_name: &str) -> Option<&'static [&'static str]> {
     None
 }
@@ -849,60 +865,15 @@ pub fn canonical_filters<F: SelectionFilter>(filters: &[F]) -> Vec<F> {
     canonical
 }
 
-/// ONE filter value as the filter of `name` COMPARES it, or `None` when that
-/// comparison can read no comparand out of it.
-///
-/// A filter value arrives as a string, but a filter over a member that is not
-/// one is not compared as a string: `LookBackPeriodInDays` "matches when the
-/// lookback period of the recommended action EQUALS the value", spelled as "a
-/// number of days", and `RestartNeeded` matches on "whether implementing them
-/// requires a resource restart", spelled `true` or `false`
-/// (`smithy_query(query="doc",shape="RecommendedActionFilter",member="values")`),
-/// so the one reads the number the value names and the other the boolean it
-/// names ([`recommended_action_matches_filters`]). Every other name of the three
-/// filter sets is compared as the string itself — exactly, "including case", or
-/// as a substring of a composite — so for those the spelling IS the compared
-/// value.
-///
-/// This is the reading a page token digests ([`canonical_filters`]), the same
-/// way a date-typed query member is digested as the instant it names
-/// ([`instant_key`]): two spellings of one compared value — a differently cased
-/// boolean, a number written with padding or leading zeros, one of them repeated
-/// beside the other — perform the identical selection over the identical
-/// sequence, so they continue ONE walk, while a value that really compares
-/// differently still digests differently. A value the comparison reads nothing
-/// from is one the filter matches nothing by, so it is digested as the absent
-/// alternative it is.
-fn canonical_filter_value(name: &str, value: &str) -> Option<String> {
-    match name {
-        "LookBackPeriodInDays" => look_back_period_filter_value(value).map(|days| days.to_string()),
-        "RestartNeeded" => restart_needed_filter_value(value).map(|needed| needed.to_string()),
-        _ => Some(value.to_string()),
-    }
-}
-
-/// The number a `LookBackPeriodInDays` filter value names: its decimal
-/// rendering, read past surrounding whitespace. A value naming no number is no
-/// comparand at all.
-fn look_back_period_filter_value(value: &str) -> Option<i32> {
-    value.trim().parse::<i32>().ok()
-}
-
-/// The boolean a `RestartNeeded` filter value names, read past surrounding
-/// whitespace and without regard to case, so neither JSON's nor the console's
-/// spelling is rejected. A value naming no boolean is no comparand at all.
-fn restart_needed_filter_value(value: &str) -> Option<bool> {
-    value.trim().to_ascii_lowercase().parse::<bool>().ok()
-}
-
 /// Why this listing's `filters` cannot narrow it, if they cannot: one of them
 /// carries no value to select on, or one carries a value its own member
-/// documents as not valid for the dimension it selects on.
+/// documents as not valid for the dimension it selects on, or one carries a
+/// value that dimension's comparison can read no comparand out of.
 ///
 /// A filter's `values` are the alternatives it accepts for its dimension, and
 /// every filter evaluator of this service requires ALL of the request's filters
 /// to hold ([`rule_matches_filters`], [`event_matches_filters`],
-/// [`recommended_action_matches_filters`]), so EITHER of those states a
+/// [`recommended_action_matches_filters`]), so ANY of those states a
 /// condition nothing can satisfy: the request is refused rather than answered
 /// with an empty page that reads as an authoritative result set — the one
 /// outcome a caller cannot tell apart from "the account holds nothing like
@@ -930,10 +901,17 @@ fn restart_needed_filter_value(value: &str) -> Option<bool> {
 ///   ([`SelectionFilter::documented_filter_values`]), so a dimension whose
 ///   member enumerates no value set keeps selecting nothing for a value nothing
 ///   carries.
+/// * A filter value the dimension it selects on can read NO comparand out of —
+///   a dimension whose values the member documents as spelled in another form
+///   than the string itself, and a value that names nothing of that form — is
+///   refused for the same reason, worded the way that form documents what to
+///   send instead ([`unreadable_filter_value_violation`]). A dimension compared
+///   as the string it is carries no such value: there the spelling IS the
+///   comparand, so a value nothing carries merely selects nothing.
 ///
-/// One home for both clauses, so every operation that filters — over rules, over
-/// recommended actions and over events — judges a filter list the same way and
-/// words the refusal the same way.
+/// One home for all three clauses, so every operation that filters — over rules,
+/// over recommended actions and over events — judges a filter list the same way
+/// and words the refusal the same way.
 pub fn filters_violation<F: SelectionFilter>(filters: &[F]) -> Option<String> {
     filters.iter().enumerate().find_map(|(index, filter)| {
         empty_value_list_violation(
@@ -941,29 +919,8 @@ pub fn filters_violation<F: SelectionFilter>(filters: &[F]) -> Option<String> {
             filter.filter_values().len(),
         )
         .or_else(|| undocumented_filter_value_violation(filter))
+        .or_else(|| unreadable_filter_value_violation(filter))
     })
-}
-
-/// The refusal for the FIRST value of `filter` that lies outside the set its
-/// member documents as valid for the dimension it selects on, or `None` when the
-/// member documents no such set or every value is in it.
-///
-/// The message is this service's own wording for a value outside a modelled
-/// value set ([`invalid_enum_value_message`]): the dimension the value was sent
-/// for, the value exactly as sent — a caller that sent several of them needs to
-/// know which one is being refused — and the valid values, so the caller is told
-/// what to send instead.
-fn undocumented_filter_value_violation<F: SelectionFilter>(filter: &F) -> Option<String> {
-    let documented = filter.documented_filter_values()?;
-    let refused = filter
-        .filter_values()
-        .iter()
-        .find(|value| !documented.contains(&value.as_str()))?;
-    Some(invalid_enum_value_message(
-        filter.filter_name(),
-        refused,
-        documented,
-    ))
 }
 
 // ---------------------------------------------------------------------------
@@ -4401,10 +4358,10 @@ pub fn recommended_action_matches_filters(
                     .any(|field| contains_any(field, &filter.values));
             }
             // An integer member: the filter carries its decimal rendering, so
-            // the comparison is numeric and a value that is not a number
-            // matches nothing rather than matching by spelling
-            // (`canonical_filter_value`, which digests the same reading into a
-            // page token).
+            // the comparison is numeric and a value naming no number is refused
+            // before the walk rather than compared by spelling
+            // ([`unreadable_filter_value_violation`], the same reading
+            // `canonical_filter_value` digests into a page token).
             "LookBackPeriodInDays" => {
                 let Some(days) = action.look_back_period_in_days else {
                     return false;
@@ -4416,8 +4373,9 @@ pub fn recommended_action_matches_filters(
                     .any(|wanted| wanted == days);
             }
             // A boolean member: `true`/`false`, matched without regard to case
-            // so neither JSON's nor the console's spelling is rejected (again
-            // the reading `canonical_filter_value` digests).
+            // so neither JSON's nor the console's spelling is rejected, and a
+            // value naming no boolean is refused before the walk (again the
+            // reading `canonical_filter_value` digests).
             "RestartNeeded" => {
                 let Some(restart_needed) = action.restart_needed else {
                     return false;

@@ -23,13 +23,17 @@
 //! reading normalises the value (a boolean's case, a number's padding and
 //! leading zeros, a case-insensitive criterion's case), the form of the
 //! re-spelling (upper case, mixed case, surrounding whitespace, a leading zero,
-//! an explicit sign, the same comparand repeated in both spellings, a value the
-//! comparison can read nothing from), how many filters carry it, and the
+//! an explicit sign, the same comparand repeated in both spellings), how many
+//! filters carry it, and the
 //! operation it is driven through — the listing whose pages are the selected
 //! actions, the one that reduces them to a summary row, and the preview that
 //! selects by criteria. Each row is driven the way a client drives it: an
 //! awsJson1_0 `POST /` through the same [`MultiServiceRouter`] the emulator
 //! binary mounts.
+//!
+//! A value the comparison can read NOTHING out of is no spelling of a comparand
+//! and names no selection at all, so it is refused rather than digested — the
+//! `unreadable_filter_values` suite covers that side.
 
 use std::sync::Arc;
 
@@ -175,9 +179,8 @@ fn region_criteria(comparison: &str, values: Value) -> Value {
 /// Every row names filters that compare the same values, so each pair selects
 /// the identical actions: the boolean filter re-cased, padded and repeated in
 /// both spellings; the integer filter re-spelled with padding, a leading zero,
-/// an explicit sign and a repeat; a value neither comparison can read anything
-/// out of, which the filter matches nothing by and so adds no alternative; and
-/// two filters carrying both readings at once.
+/// an explicit sign and a repeat; and two filters carrying both readings at
+/// once.
 fn equivalent_filter_spellings() -> Vec<(&'static str, Value, Value)> {
     vec![
         (
@@ -209,11 +212,6 @@ fn equivalent_filter_spellings() -> Vec<(&'static str, Value, Value)> {
             "both boolean alternatives re-cased and permuted",
             filtered(json!([filter("RestartNeeded", json!(["true", "false"]))])),
             filtered(json!([filter("RestartNeeded", json!(["False", "TRUE"]))])),
-        ),
-        (
-            "a boolean filter value the comparison reads nothing from",
-            filtered(json!([filter("RestartNeeded", json!(["true"]))])),
-            filtered(json!([filter("RestartNeeded", json!(["true", "yes"]))])),
         ),
         (
             "an integer filter value with leading whitespace",
@@ -248,14 +246,6 @@ fn equivalent_filter_spellings() -> Vec<(&'static str, Value, Value)> {
             filtered(json!([filter(
                 "LookBackPeriodInDays",
                 json!(["014", " 7 "])
-            )])),
-        ),
-        (
-            "an integer filter value the comparison reads nothing from",
-            filtered(json!([filter("LookBackPeriodInDays", json!(["14"]))])),
-            filtered(json!([filter(
-                "LookBackPeriodInDays",
-                json!(["14", "fourteen"])
             )])),
         ),
         (

@@ -264,6 +264,17 @@ pub fn function_url_host_in_zone(region: &str, url_id: &str, zone: &str) -> Stri
 /// `Host` — the address the socket serving the URL admits
 /// ([`super::function_url_endpoint`]) and the address this plane resolves the URL by
 /// ([`published_function_url`], beside the path the value carries).
+///
+/// So wherever this process answers at an address of its own, the endpoint HOST this plane also
+/// RESOLVES ([`function_url_host_parts`]) is announced in no zone — neither AWS's own nor the
+/// loopback one: nothing on the machine a client runs on resolves a name composed of that
+/// layout, and the one certificate every listener of this process presents names the loopback
+/// interface's own spellings alone, so a client that verifies it cannot complete a handshake to
+/// such a name even where a resolver answered. The documented form is announced only where this
+/// process answers at no address of its own — the last reading above, a client that resolves
+/// AWS's own hosts reaching an emulator served on no port — or where the served form would not
+/// fit the member's own length constraint. A consumer that ADDRESSES the documented host is
+/// served either way, because this plane claims it ([`named_endpoint`]).
 #[must_use]
 pub fn announced_function_url(
     ctx: &::smithy_server_runtime::OperationContext<'_>,

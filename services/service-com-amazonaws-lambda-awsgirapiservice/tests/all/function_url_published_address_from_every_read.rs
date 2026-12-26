@@ -154,7 +154,11 @@ fn reads() -> Vec<Read> {
 /// The handler every backend runs: it reports the marker of the function it is, the path the
 /// event carried and the query beside it, so every assertion below is about a document the
 /// RUN produced.
-fn reporting_handler(marker: &str) -> String {
+///
+/// Shared with `function_url_announced_address_is_the_one_served`, which drives the same
+/// reporting handler over the configuration's lifecycle, so the two suites read one handler
+/// rather than a copy each.
+pub(crate) fn reporting_handler(marker: &str) -> String {
     format!(
         r#"
 def lambda_handler(event, context):

@@ -406,12 +406,15 @@ fn rows() -> Vec<Row> {
                 1.0,
             )
         },
-        // The asynchronous DOCUMENT-ANALYSIS start, the second row of the async class.
+        // The asynchronous DOCUMENT-ANALYSIS start, the second row of the async class — one
+        // of the rows AWS publishes the quota-calculator sentence after the class's own.
         Row {
             description: Some(
                 "The maximum number of transactions per second for the StartDocumentAnalysis \
                  asynchronous API that you can perform in this account in the current \
-                 region.",
+                 region. You can use Textract Service quota calculator \
+                 (https://console.aws.amazon.com/textract/home#/quotaCalculator) to estimate \
+                 the required value of this limit.",
             ),
             period: PER_SECOND,
             call_count: Some((TEXTRACT_USAGE_SERVICE, "StartDocumentAnalysis")),

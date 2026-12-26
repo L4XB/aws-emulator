@@ -71,6 +71,16 @@ fn trusted_advisor_rate_description(api_name: &str) -> String {
 /// be sourced.
 const TRUSTED_ADVISOR_REQUEST_RATE: f64 = 10.0;
 
+/// The requests per second AWS Trusted Advisor publishes the rate of a recommendation
+/// LIFECYCLE update at.
+///
+/// SOURCE: the recorded default-quota listing of `trustedadvisor`, which states this rate for
+/// the two rows of the lifecycle plane: the lifecycle update of a recommendation
+/// (`L-5E4F09B0`) and of an ORGANIZATION recommendation (`L-F3925B4D`). It is a figure of that
+/// plane's own rather than the one the rest of this service's rows carry
+/// ([`TRUSTED_ADVISOR_REQUEST_RATE`]), so it is stated once here rather than per row.
+const TRUSTED_ADVISOR_LIFECYCLE_UPDATE_RATE: f64 = 2.0;
+
 /// AWS Trusted Advisor's published default-quota catalog.
 ///
 /// SOURCE: AWS's published Service Quotas data for the `trustedadvisor` service code (what
@@ -78,13 +88,22 @@ const TRUSTED_ADVISOR_REQUEST_RATE: f64 = 10.0;
 /// reports), and the recorded default-quota listing of that code for which `QuotaCode`
 /// names which operation's rate and what that rate is.
 ///
-/// Every row is published under the `L-` code AWS mints for it, in code order. The rest of
-/// that listing's codes name no operation this catalog can cite — the service publishes
-/// one rate row per API operation and the code is the only thing that says which operation
-/// a row is for — so they are left to the default-quota-set gap rather than bound to an
-/// operation guessed at here.
+/// Every row is published under the `L-` code AWS mints for it, in code order. This catalog
+/// covers the whole of that listing: a replay of the recorded `ListAWSDefaultServiceQuotas`
+/// response for this service code matches every row of it member for member, which is the
+/// evidence behind each binding below, the rate of each row and the operation each code
+/// publishes.
 pub(in crate::state) fn trusted_advisor_quotas() -> Vec<QuotaRow> {
     vec![
+        // The RECOMMENDATION-RESOURCE listing, published under the code the recorded listing
+        // states the operation, the one-second window, the adjustability, the metered call
+        // count and its own rate of.
+        trusted_advisor_request_rate("ListRecommendationResources", TRUSTED_ADVISOR_REQUEST_RATE)
+            .code("L-1F974317"),
+        // The RECOMMENDATION listing, published under the code that listing states the
+        // operation, the window, the adjustability, the call count and its own rate of.
+        trusted_advisor_request_rate("ListRecommendations", TRUSTED_ADVISOR_REQUEST_RATE)
+            .code("L-220FC39B"),
         // The single RECOMMENDATION read, published under the code the recorded listing
         // states the operation and its own rate of.
         trusted_advisor_request_rate("GetRecommendation", TRUSTED_ADVISOR_REQUEST_RATE)
@@ -97,6 +116,20 @@ pub(in crate::state) fn trusted_advisor_quotas() -> Vec<QuotaRow> {
             TRUSTED_ADVISOR_REQUEST_RATE,
         )
         .code("L-49DFB93E"),
+        // The recommendation LIFECYCLE update, published under the code that listing states
+        // the operation of, at the rate it states for the lifecycle plane
+        // ([`TRUSTED_ADVISOR_LIFECYCLE_UPDATE_RATE`]) rather than at the figure the rest of
+        // this service's rows carry.
+        trusted_advisor_request_rate(
+            "UpdateRecommendationLifecycle",
+            TRUSTED_ADVISOR_LIFECYCLE_UPDATE_RATE,
+        )
+        .code("L-5E4F09B0"),
+        // The ORGANIZATION-RECOMMENDATION read, published under the code the recorded listing
+        // states the operation, the one-second window, the adjustability, the metered call
+        // count and its own rate of.
+        trusted_advisor_request_rate("GetOrganizationRecommendation", TRUSTED_ADVISOR_REQUEST_RATE)
+            .code("L-9421C87F"),
         // The RESOURCES of an organization recommendation, published under the code that
         // listing states the operation, the window, the adjustability and its own rate of.
         trusted_advisor_request_rate(
@@ -104,6 +137,14 @@ pub(in crate::state) fn trusted_advisor_quotas() -> Vec<QuotaRow> {
             TRUSTED_ADVISOR_REQUEST_RATE,
         )
         .code("L-851C195A"),
+        // The ACCOUNTS of one organization recommendation, published under the code that
+        // listing states the operation, the window, the adjustability, the metered call count
+        // and its own rate of.
+        trusted_advisor_request_rate(
+            "ListOrganizationRecommendationAccounts",
+            TRUSTED_ADVISOR_REQUEST_RATE,
+        )
+        .code("L-BB6B7E8A"),
         // The recommendation-resource EXCLUSION update, published under the code that
         // listing states the operation, the window, the metered call count and its own rate
         // of.
@@ -116,9 +157,13 @@ pub(in crate::state) fn trusted_advisor_quotas() -> Vec<QuotaRow> {
         trusted_advisor_request_rate("ListChecks", TRUSTED_ADVISOR_REQUEST_RATE)
             .code("L-EACA07A4"),
         // The LIFECYCLE update of an organization recommendation, published under the code
-        // and at the rate that listing states for it — a figure of its own rather than the
-        // one the rest of its plane carries.
-        trusted_advisor_request_rate("UpdateOrganizationRecommendationLifecycle", 2.0)
-            .code("L-F3925B4D"),
+        // and at the rate that listing states for it — the figure of the lifecycle plane
+        // ([`TRUSTED_ADVISOR_LIFECYCLE_UPDATE_RATE`]) rather than the one the rest of this
+        // service's rows carry.
+        trusted_advisor_request_rate(
+            "UpdateOrganizationRecommendationLifecycle",
+            TRUSTED_ADVISOR_LIFECYCLE_UPDATE_RATE,
+        )
+        .code("L-F3925B4D"),
     ]
 }

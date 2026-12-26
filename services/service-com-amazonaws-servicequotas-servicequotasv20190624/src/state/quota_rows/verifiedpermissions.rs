@@ -137,6 +137,17 @@ pub(in crate::state) fn verified_permissions_quotas() -> Vec<QuotaRow> {
         // operation, its own rate and its adjustability of.
         verified_permissions_request_rate("CreatePolicyTemplate", VERIFIED_PERMISSIONS_REQUEST_RATE)
             .code("L-8D5CB09F"),
+        // The POLICY TEMPLATES of one policy store, the one COUNTED plane of this catalog:
+        // published under the code the recorded listing states the plane and its own limit of,
+        // through the catalog's shared counted-plane class ([`counted_plane`]), which words the
+        // sentence and leaves out the window and the usage series this service's rows carry
+        // neither of.
+        counted_plane(
+            "Policy templates per policy store",
+            "policy templates per policy store",
+            40.0,
+        )
+        .code("L-97BDA0CF"),
         // The policy-store ALIAS read, published under the code that listing states the
         // operation and the policy-store plane of. That listing states no figure of its own
         // for the row, so it carries the rate of the policy-store operations whose figure it
@@ -144,6 +155,11 @@ pub(in crate::state) fn verified_permissions_quotas() -> Vec<QuotaRow> {
         // is replaced the moment this code's own figure can be sourced.
         verified_permissions_request_rate("GetPolicyStoreAlias", VERIFIED_PERMISSIONS_REQUEST_RATE)
             .code("L-B45950D5"),
+        // The single POLICY read, published under the code the recorded listing states the
+        // operation, the policy-store plane its name states, the sentence that names that
+        // plane, its adjustability and its own rate of.
+        verified_permissions_request_rate("GetPolicy", VERIFIED_PERMISSIONS_REQUEST_RATE)
+            .code("L-C9736881"),
         // The POLICY-TEMPLATE update, the second row of that plane, published at the rate
         // the recorded listing states for it.
         verified_permissions_request_rate("UpdatePolicyTemplate", VERIFIED_PERMISSIONS_REQUEST_RATE)

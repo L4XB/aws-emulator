@@ -1344,6 +1344,19 @@ fn resource_count_plane(
         ))
 }
 
+/// One quota published as a COUNT of a plane CloudWatch publishes no usage series for: the
+/// plane's own phrase is the `QuotaName` and the `Description` is that phrase in the
+/// counted-plane sentence ([`maximum_number_phrase`]) closed with a full stop, over no window
+/// and with no metric at all.
+///
+/// `counted` is the plane as its own sentence words it, which is the name in the lower case a
+/// sentence states it in. It is [`resource_count_plane`] without the measurement block, for the
+/// services whose recorded rows publish a counted plane with neither, so the two classes are
+/// built here rather than once per service module.
+fn counted_plane(quota_name: &str, counted: &str, resources: f64) -> QuotaRow {
+    quota(quota_name, resources).describe(&format!("{}.", maximum_number_phrase(counted)))
+}
+
 /// One per-API REQUEST-RATE quota of a service that publishes its API throttles under
 /// the name `Rate of <Api> requests`: a rate, so it carries the one-second window AWS
 /// publishes such a quota over and the `AWS/Usage` `CallCount` metric of the API it

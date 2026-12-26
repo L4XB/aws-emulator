@@ -392,13 +392,30 @@ const COUNT_ROWS: &[(&str, &str, &str)] = &[
 /// SOURCE: AWS's published Service Quotas data for the service code, as
 /// `src/state/quota_rows/agent_registry.rs` carries it: AWS Agent Registry publishes the
 /// registries of an account as a metered count beside its per-operation rates, over the
-/// five-minute window a resource count is published over.
-const METERED_COUNT_ROWS: &[(&str, &str, (i64, &str), &str)] = &[(
-    "agent-registry",
-    "Registries per Account",
-    (5, "MINUTE"),
-    "Registry",
-)];
+/// five-minute window a resource count is published over. The same holds of the ACME planes
+/// AWS Certificate Manager publishes beside its own per-operation rates
+/// (`src/state/quota_rows/acm.rs`), whose domain-validation row the recorded default-quota
+/// listing of `acm` states member for member.
+const METERED_COUNT_ROWS: &[(&str, &str, (i64, &str), &str)] = &[
+    (
+        "agent-registry",
+        "Registries per Account",
+        (5, "MINUTE"),
+        "Registry",
+    ),
+    (
+        "acm",
+        "ACME domain validations per ACME endpoint",
+        (5, "MINUTE"),
+        "AcmeDomainValidation",
+    ),
+    (
+        "acm",
+        "ACME endpoints per account",
+        (5, "MINUTE"),
+        "AcmeEndpoint",
+    ),
+];
 
 /// The display name AWS's integrated-service inventory reports for a `ServiceCode`.
 ///

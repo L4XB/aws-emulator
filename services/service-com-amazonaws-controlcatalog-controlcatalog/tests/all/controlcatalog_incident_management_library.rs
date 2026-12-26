@@ -136,7 +136,7 @@ const PUBLISHED_SETS: &[PublishedSet] = &[
             },
             PublishedRow {
                 identifier: "2bszf09njsuc63yca8q0adybi",
-                name: None,
+                name: Some("Root cause analysis and interviews"),
             },
         ],
         served_in_full: true,

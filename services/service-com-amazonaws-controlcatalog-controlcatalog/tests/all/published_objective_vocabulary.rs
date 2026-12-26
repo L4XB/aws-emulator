@@ -25,9 +25,9 @@
 //! crate records them in `src/state/published_ontology.rs`
 //! (`PUBLISHED_CATALOG_IDENTIFIERS`, whose comments carry each set's provenance). The rows
 //! span what the rule generalises over: published sets of two, three, four, five and
-//! eleven records, four published domains, an objective whose whole published set this
-//! crate can name and one whose set is larger than the records it can name, and records
-//! whose published paragraph is one sentence, several, or not held here at all.
+//! eleven records, four published domains, objectives whose whole published set this crate
+//! can name, and records whose published paragraph is one sentence, two, three, four, or
+//! not held here at all.
 
 use std::collections::BTreeSet;
 
@@ -67,9 +67,10 @@ struct PublishedSet {
 
 /// The published common-control sets this suite drives the rule over.
 const PUBLISHED_SETS: &[PublishedSet] = &[
-    // The authentication objective: eleven published identifiers, of which this crate can
-    // name seven — the published set is the whole membership the page may carry, and the
-    // named records are the ones whose published text is known.
+    // The authentication objective: eleven published identifiers, every one of them named
+    // by the recorded page and ten of them quoted in full — the published set is the whole
+    // membership the page may carry, and the named records are the ones whose published
+    // text is known.
     PublishedSet {
         objective_identifier: "ed77in07qyp1nr2ccgkcrz7km",
         objective_name: "Authentication and access control",
@@ -155,10 +156,48 @@ const PUBLISHED_SETS: &[PublishedSet] = &[
                      use, and disallows reuse of a specified number of previous passwords.",
                 ),
             },
+            // The three records of this set whose published wording the recording settles
+            // beyond the seven above: a page that keys any of them to a neighbouring
+            // record's row, or clips a paragraph to its opening clause, re-publishes control
+            // text the library never published under that ARN.
+            PublishedRecord {
+                identifier: "9ch3lky4z93wpq0nr30mlp0do",
+                name: "Multi-factor authentication (MFA)",
+                description: Some(
+                    "Require multi-factor authentication for user identity verification \
+                     using multiple evidence types: something they know (password), have \
+                     (token/smartcard), or are (biometrics). Use to layer defense between \
+                     networks, systems, or applications.",
+                ),
+            },
+            PublishedRecord {
+                identifier: "78507vps26hk5pt0o5ognwi0g",
+                name: "Secrets generation and vaulting",
+                description: Some(
+                    "Define and implement unique password and secret generation processes, \
+                     and implement vaulting mechanisms for secure storage and retrieval.",
+                ),
+            },
+            PublishedRecord {
+                identifier: "54f38wcns10dy8fgjoqvr4qhq",
+                name: "Access control segmentation",
+                description: Some(
+                    "Restrict access to data and resources by applying identity and access \
+                     management controls to further segment environments based on user \
+                     identity, device type, or other identity and authentication criteria.",
+                ),
+            },
+            // The one record of this set the recording names without quoting its paragraph
+            // in full, so only its published name is read back here.
+            PublishedRecord {
+                identifier: "ae752lw2nxmap2m7cr6j3pygu",
+                name: "Secure session management",
+                description: None,
+            },
         ],
     },
-    // The identity-governance objective of the same domain: five published identifiers, of
-    // which this crate can name three.
+    // The identity-governance objective of the same domain: five published identifiers,
+    // every one of them named and quoted by the recorded page that carries the set.
     PublishedSet {
         objective_identifier: "9ucn0zcov6v75qgybs43bqlb8",
         objective_name: "Identity governance and administration (IGA)",
@@ -197,6 +236,36 @@ const PUBLISHED_SETS: &[PublishedSet] = &[
                     "Require and enable mechanisms that allow users to request access to \
                      resources or information to ensure that access requests are properly \
                      logged, reviewed, and approved.",
+                ),
+            },
+            // The two remaining records of this set: one with the longest published
+            // paragraph in the suite — four sentences, a length a clipped paragraph is
+            // visible at — and one the page keys to the identifier beside it.
+            PublishedRecord {
+                identifier: "3qh8ua1f3crgbqq5o5oacp183",
+                name: "Access control policies and permissions management",
+                description: Some(
+                    "Implement and manage centralized access control systems for managing \
+                     user and system-level access policies and permissions to \
+                     infrastructure, systems, applications, and data. Configure settings, \
+                     behaviors, and privileges for users and computers, including remote \
+                     user access settings and user account lockout policies based on an \
+                     organization defined number of failed logon attempts. Permissions \
+                     should be set to deny-all by default unless explicitly allowed ensuring \
+                     least privilege is enforced. Document, implement and enforce strong \
+                     user and system-level access and entitlement policies using technical \
+                     automations and workflows where feasible.",
+                ),
+            },
+            PublishedRecord {
+                identifier: "4szpn1bel7rlb23itzc3twr04",
+                name: "System-level account interactive logon",
+                description: Some(
+                    "Implement policies allowing interactive login for system and \
+                     application accounts only by exception with business justification. \
+                     Enforce limited usage times, user attribution controls, and management \
+                     approval. Prevent hard-coded passwords or secrets in code, scripts, and \
+                     configurations.",
                 ),
             },
         ],
@@ -260,7 +329,7 @@ const PUBLISHED_SETS: &[PublishedSet] = &[
         ],
     },
     // The investigation objective of the incident management domain: four published
-    // identifiers, of which the recorded page names three.
+    // identifiers, every one of them named by the recorded page.
     PublishedSet {
         objective_identifier: "h9ksc6g04mhzx2ewthrtktco",
         objective_name: "Incident investigation and response",
@@ -296,6 +365,18 @@ const PUBLISHED_SETS: &[PublishedSet] = &[
                     "Develop, document, and implement procedures for identifying and \
                      preserving digital and physical evidence, and maintaining chain of \
                      custody during a security incident response activity.",
+                ),
+            },
+            // The fourth record of this set, whose published paragraph runs past the
+            // sentence that opens it.
+            PublishedRecord {
+                identifier: "2bszf09njsuc63yca8q0adybi",
+                name: "Root cause analysis and interviews",
+                description: Some(
+                    "Conduct and document stakeholder interviews and analyze relevant \
+                     evidence to identify and understand security incident root causes. \
+                     Document all analysis and root cause findings and make available to \
+                     relevant teams.",
                 ),
             },
         ],

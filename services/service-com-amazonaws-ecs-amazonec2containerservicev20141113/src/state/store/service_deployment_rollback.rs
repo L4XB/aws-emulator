@@ -231,6 +231,19 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
         let timestamp = reported_instant(at);
         let deployment_id = self.next_deployment_id();
         let redeployment_id = deployment_id.clone();
+        // Whether the rollout being undone was holding the revision the rollback goes back to
+        // in place: a traffic-shifting rollout runs the two revisions beside each other and
+        // keeps the one production is served out of running until its clean-up
+        // ([`Self::holds_unshifted_task_set`]), so the revision the rollback returns to is one
+        // that is still SERVING. Read before the shift is taken off below, since taking it off
+        // is what ends that hold.
+        let holds_rollback_target = self
+            .services
+            .get(&key)
+            .and_then(|service| service.traffic_shift.as_ref())
+            .is_some_and(|shift| {
+                shift.deployment_id == record.deployment_id && !shift.cleaned_up
+            });
         // The TRAFFIC SHIFT the rollout being undone started is over: a rollback puts the
         // previous service revision back, so the revision that was being deployed is the one
         // whose task set is now replaced and the production traffic stays where it stood —
@@ -265,9 +278,17 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
         // `Rollback$serviceRevisionArn` names: "The ARN of the service revision deployed as
         // part of the rollback."
         service.service_revision_arn = source.target_service_revision_arn.clone();
+        // The revision a rollback goes back to is still RUNNING when the rollout being undone
+        // was holding it in place: "rolls back the deployment to the previous service revision"
+        // is then a return to the task set that is already serving, so the redeployment ADOPTS
+        // it rather than releasing it again ([`Self::retain_rolled_back_task_set`]).
+        if holds_rollback_target {
+            self.retain_rolled_back_task_set(&key, &record.deployment_id, &definition.arn);
+        }
         // The scheduler brings the task set back in line with the revision the service runs
-        // again. A placement this emulator cannot hold leaves the task set alone; the
-        // rollback itself is recorded either way, as the deployment it undoes is over.
+        // again — placing only what the retained tasks leave short, and retiring the tasks the
+        // rollout being undone placed. A placement this emulator cannot hold leaves the task set
+        // alone; the rollback itself is recorded either way, as the deployment it undoes is over.
         let _ = self.scale_service(&key, &definition, &record.region, at);
         self.redeploy_rolled_back_revision(&key, timestamp, at);
         // Written AFTER that redeployment: this rollout did not merely stop, it was rolled
@@ -300,6 +321,64 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
             });
         }
         Ok(())
+    }
+
+    /// Hand the tasks of the revision a rollback puts back to the redeployment that puts it
+    /// back: every task of `key`'s service that is still wanted running, runs the revision
+    /// `revision_arn`, and was not placed by the rollout `undone_deployment_id` being rolled
+    /// back.
+    ///
+    /// "ROLLBACK - Rolls back the deployment to the previous service revision": the rollback
+    /// target is the revision the service was running BEFORE the rollout being undone, and a
+    /// rollout that SHIFTS traffic keeps that revision running and serving production until its
+    /// clean-up stage ("CLEAN_UP - The stage when the blue service revision has completely
+    /// scaled down to 0 running tasks"). Going back to it before then is therefore a return to
+    /// tasks that are already serving, not a release of new ones: the redeployment takes them
+    /// over, so they keep running under their own addresses, with the load balancer
+    /// registrations and the health the groups have already returned for them, and the
+    /// scheduler places only what they leave the desired count short of. Replacing them instead
+    /// would recycle the very capacity the rollback is protecting.
+    ///
+    /// Ownership of a service's task is `Task$startedBy` — "if an Amazon ECS service started
+    /// the task, the `startedBy` parameter contains the deployment ID of that service" — so a
+    /// task taken over carries the id of the rollout that now holds it, which is what every
+    /// reader of a deployment's task set reads it by ([`Self::scale_service`]).
+    fn retain_rolled_back_task_set(
+        &mut self,
+        key: &(String, String),
+        undone_deployment_id: &str,
+        revision_arn: &str,
+    ) {
+        let (cluster_name, service_name) = key;
+        let Some(service) = self.services.get(key) else {
+            return;
+        };
+        // Only the ECS scheduler's own rollout places the tasks of a service revision: the
+        // other deployment controllers' tasks belong to a task set, which is what their
+        // `startedBy` names ([`ServiceRecord::places_tasks`]).
+        if !service.places_tasks() {
+            return;
+        }
+        let deployment_id = service.deployment_id.clone();
+        let retained: Vec<String> = self
+            .tasks
+            .values()
+            .filter(|task| {
+                task.cluster_name == *cluster_name
+                    && task.service_name.as_deref() == Some(service_name.as_str())
+                    && task.desired_status == STATUS_RUNNING
+                    && task.is_active()
+                    && task.task_definition_arn == revision_arn
+                    && task.started_by.as_deref() != Some(undone_deployment_id)
+                    && task.started_by.as_deref() != Some(deployment_id.as_str())
+            })
+            .map(|task| task.task_arn.clone())
+            .collect();
+        for arn in &retained {
+            if let Some(task) = self.tasks.get_mut(arn) {
+                task.started_by = Some(deployment_id.clone());
+            }
+        }
     }
 
     /// Run the revision a rollback puts back as a `Deployment` of `key`'s service, at `at`:

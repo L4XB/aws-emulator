@@ -35,6 +35,18 @@
 //! so a rollout paused at a hook configured for that stage reports the deployment stage the
 //! hook occurs before — `PRODUCTION_TRAFFIC_SHIFT`.
 //!
+//! The last rows are about what a ROLLBACK of such a rollout leaves — **rolling one back puts
+//! the previous service revision back by RETURNING to the task set that is already running it,
+//! so those tasks keep running at the same addresses, with the registrations and the health
+//! their groups have already returned for them, while the tasks the undone rollout scaled up
+//! are the ones torn down.** The grounds are what a rollback IS: `ContinueServiceDeployment`
+//! "roll[s] back to the previous service revision" and `StopServiceDeployment$stopType`
+//! `ROLLBACK` "rolls back the deployment to the previous service revision", and a rollout that
+//! has not reached its clean-up still holds that revision's task set — "CLEAN_UP — the stage
+//! when the blue service revision has completely scaled down to 0 running tasks" — so the
+//! revision being gone back to is the one already serving and there is nothing about it to
+//! release again.
+//!
 //! Three crates are mounted on ONE shared engine for it, the way the production router mounts
 //! them: this service places the tasks, registers them and runs the rollout, Amazon EC2 owns the
 //! network and the security-group rule that lets a check arrive, and Elastic Load Balancing v2
@@ -885,4 +897,258 @@ async fn a_canary_rollout_invokes_its_production_shift_hook_at_every_step() {
         events[0]["executionId"], events[1]["executionId"],
         "case {case:?}: expected a hook execution of its own per step, got {events:?}"
     );
+}
+
+/// The `ServiceDeploymentStatus` a rollout that was rolled back ends in.
+const ROLLBACK_SUCCESSFUL: &str = "ROLLBACK_SUCCESSFUL";
+
+/// How a caller asks for the rollback — the two calls that mean "Rolls back the deployment to
+/// the previous service revision", which is what the rows below generalise over beside the
+/// stage the rollout is held at when it is asked for.
+#[derive(Clone, Copy)]
+enum AskedThrough {
+    /// `ContinueServiceDeployment$action` `ROLLBACK`, on the hook the rollout waits at.
+    HookAction,
+    /// `StopServiceDeployment$stopType` `ROLLBACK`.
+    StopType,
+}
+
+/// One row of the rollback rule: the fixtures it runs over, the stage its rollout is held at
+/// and the call that rolls it back.
+struct RollbackRow {
+    case: &'static str,
+    /// Names the network, the front door and its two groups, one set per row.
+    label: &'static str,
+    family: &'static str,
+    service: &'static str,
+    /// The `DeploymentLifecycleHookStage` the PAUSE hook holds the rollout at.
+    stage: &'static str,
+    asked_through: AskedThrough,
+}
+
+/// The ARNs of the tasks `service_name` is running, sorted — the task SET behind the service,
+/// which is what tells a revision that was kept from one that was replaced.
+async fn running_task_arns(
+    router: &MultiServiceRouter,
+    service_name: &str,
+    case: &str,
+) -> Vec<String> {
+    let listed = ok(
+        router,
+        "ListTasks",
+        json!({ "cluster": CLUSTER, "serviceName": service_name, "desiredStatus": "RUNNING" }),
+        case,
+    )
+    .await;
+    let mut arns: Vec<String> = list(&listed, "taskArns", case)
+        .iter()
+        .filter_map(|arn| arn.as_str().map(str::to_string))
+        .collect();
+    arns.sort();
+    arns
+}
+
+/// `Service$taskDefinition`, as `DescribeServices` reports it.
+async fn reported_revision(router: &MultiServiceRouter, service_name: &str, case: &str) -> String {
+    let described = ok(
+        router,
+        "DescribeServices",
+        json!({ "cluster": CLUSTER, "services": [service_name] }),
+        case,
+    )
+    .await;
+    let services = list(&described, "services", case);
+    let reported = services
+        .first()
+        .unwrap_or_else(|| panic!("case {case:?}: the service must be described"));
+    string(reported, "taskDefinition", case)
+}
+
+/// Ask for the rollback of the rollout `deployment` is holding, through the call `through`
+/// names.
+async fn roll_back(
+    router: &MultiServiceRouter,
+    deployment: &Value,
+    through: AskedThrough,
+    case: &str,
+) {
+    let arn = string(deployment, "serviceDeploymentArn", case);
+    match through {
+        AskedThrough::HookAction => {
+            let hook = deployment["lifecycleHookDetails"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|hook| hook["status"].as_str() == Some(AWAITING_ACTION))
+                .unwrap_or_else(|| panic!("case {case:?}: the rollout must be waiting at a hook"))
+                .clone();
+            ok(
+                router,
+                "ContinueServiceDeployment",
+                json!({
+                    "serviceDeploymentArn": arn,
+                    "hookId": string(&hook, "hookId", case),
+                    "action": "ROLLBACK",
+                }),
+                case,
+            )
+            .await;
+        }
+        AskedThrough::StopType => {
+            ok(
+                router,
+                "StopServiceDeployment",
+                json!({ "serviceDeploymentArn": arn, "stopType": "ROLLBACK" }),
+                case,
+            )
+            .await;
+        }
+    }
+}
+
+/// RULE: rolling a traffic-shifting rollout back puts the previous service revision back by
+/// RETURNING to the task set that is already running it — the tasks of that revision keep
+/// running, at the same addresses and with the registrations and health their groups have
+/// already returned for them — while the tasks the rollout being undone scaled up are the ones
+/// torn down.
+///
+/// Driven over one row: every row creates a service on a blue revision, releases a green one
+/// behind a PAUSE hook, rolls the release back from that pause, and reads the production group,
+/// the task set and the service back afterwards.
+async fn a_rollback_returns_to_the_running_revision(row: &RollbackRow) {
+    let case = row.case;
+    let router = emulator();
+    let network = network(&router, row.label, case).await;
+    create_cluster(&router, CLUSTER, case).await;
+    let door = front_door(&router, &network, row.label, case).await;
+    let blue_revision = register(&router, row.family, "BLUE-REVISION", case).await;
+    create_service(
+        &router,
+        &network,
+        &door,
+        row.service,
+        &blue_revision,
+        json!({ "strategy": "BLUE_GREEN", "bakeTimeInMinutes": 0 }),
+        case,
+    )
+    .await;
+
+    // What production is serving before the release: one healthy target in the production group
+    // and the one task behind it. This is the revision the rollback goes back to.
+    let blue_addresses = healthy_reaching(&router, &door.blue, 1, case).await;
+    deployment_reaching(&router, row.service, 1, SUCCESSFUL, case).await;
+    let blue_tasks = running_task_arns(&router, row.service, case).await;
+    assert_eq!(
+        blue_tasks.len(),
+        1,
+        "case {case:?}: expected the service to run the one task it wants, got {blue_tasks:?}"
+    );
+
+    // The release that is going to be rolled back, held at the row's own stage with its task
+    // scaled up in the alternate group.
+    let green_revision = register(&router, row.family, "GREEN-REVISION", case).await;
+    ok(
+        &router,
+        "UpdateService",
+        json!({
+            "cluster": CLUSTER,
+            "service": row.service,
+            "taskDefinition": green_revision,
+            "deploymentConfiguration": {
+                "strategy": "BLUE_GREEN",
+                "bakeTimeInMinutes": 0,
+                "lifecycleHooks": [pause_hook(&[row.stage])],
+            },
+        }),
+        case,
+    )
+    .await;
+    let green_addresses = healthy_reaching(&router, &door.green, 1, case).await;
+    assert_ne!(
+        green_addresses, blue_addresses,
+        "case {case:?}: the alternate group holds the released revision's own task, got \
+         {green_addresses:?} beside {blue_addresses:?}"
+    );
+    let held = paused(&router, row.service, case).await;
+
+    // Rolled back from that pause, the rollout ends in a terminal rollback and the task it
+    // scaled up leaves the group it filled.
+    roll_back(&router, &held, row.asked_through, case).await;
+    deployment_reaching(&router, row.service, 2, ROLLBACK_SUCCESSFUL, case).await;
+    healthy_reaching(&router, &door.green, 0, case).await;
+
+    // And the revision put back is the one that was already running: the SAME task, still
+    // registered and healthy at the SAME address in the production group, under the service's
+    // own reading of the revision it runs.
+    let serving = healthy_in(&router, &door.blue, case).await;
+    assert_eq!(
+        serving, blue_addresses,
+        "case {case:?}: expected the production group to still hold the address it was serving \
+         out of, got {serving:?} where {blue_addresses:?} was healthy before the release"
+    );
+    let running = running_task_arns(&router, row.service, case).await;
+    assert_eq!(
+        running, blue_tasks,
+        "case {case:?}: expected the rollback to keep the task set it went back to, got \
+         {running:?} where {blue_tasks:?} was running before the release"
+    );
+    let reported = reported_revision(&router, row.service, case).await;
+    assert_eq!(
+        reported, blue_revision,
+        "case {case:?}: expected the service to run the revision the rollback put back, got \
+         {reported}"
+    );
+    let production = shares(&router, &door, &door.production_listener, case).await;
+    assert_eq!(
+        production,
+        (100, 0),
+        "case {case:?}: expected the production path to stay on the revision it was serving, got \
+         {production:?}"
+    );
+}
+
+/// The row the recorded client drives: a rollback asked for through the hook action at the pause
+/// after the scale-up, before any traffic has been shifted at all.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_rollback_at_the_post_scale_up_pause_returns_to_the_running_revision() {
+    a_rollback_returns_to_the_running_revision(&RollbackRow {
+        case: "a ROLLBACK action on the hook holding a rollout after its scale-up",
+        label: "rbsu",
+        family: "rbsufamily",
+        service: "rbsuservice",
+        stage: "POST_SCALE_UP",
+        asked_through: AskedThrough::HookAction,
+    })
+    .await;
+}
+
+/// The same rule one stage later: the TEST path has already been pointed at the released
+/// revision's group, so the rollout is further along — and the production task set is still the
+/// one the rollback returns to.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_rollback_at_the_test_traffic_shift_pause_returns_to_the_running_revision() {
+    a_rollback_returns_to_the_running_revision(&RollbackRow {
+        case: "a ROLLBACK action on the hook holding a rollout after its test traffic shift",
+        label: "rbts",
+        family: "rbtsfamily",
+        service: "rbtsservice",
+        stage: "POST_TEST_TRAFFIC_SHIFT",
+        asked_through: AskedThrough::HookAction,
+    })
+    .await;
+}
+
+/// And the same rule through the OTHER call that rolls a rollout back, which is what makes the
+/// retained task set the rollback's own rather than the hook action's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stop_with_the_rollback_stop_type_returns_to_the_running_revision() {
+    a_rollback_returns_to_the_running_revision(&RollbackRow {
+        case: "a StopServiceDeployment with the ROLLBACK stop type over a held rollout",
+        label: "rbst",
+        family: "rbstfamily",
+        service: "rbstservice",
+        stage: "POST_SCALE_UP",
+        asked_through: AskedThrough::StopType,
+    })
+    .await;
 }

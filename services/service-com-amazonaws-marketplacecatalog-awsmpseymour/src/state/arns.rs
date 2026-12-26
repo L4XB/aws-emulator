@@ -59,36 +59,31 @@ pub fn is_assessment_id(value: &str) -> bool {
     }
 }
 
-/// The fields an ARN of THIS service's namespace carries beside the two fixed
-/// ones: its partition, region, account and resource portion.
+/// The fields an ARN of THIS service's namespace carries: its partition, region,
+/// account and resource portion, beside the vendor field [`service_arn`] has
+/// already held to [`ARN_NAMESPACE`].
 ///
-/// The two fixed fields are not members of this struct because a value that does
-/// not carry them is no ARN of this service at all, so [`service_arn`] answers
-/// `None` for it rather than reporting what they held.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ServiceArn<'a> {
-    /// The partition field: where, in AWS's own partitioning, the resource lives.
-    pub partition: &'a str,
-    /// The region field, which an ARN of this service may leave empty.
-    pub region: &'a str,
-    /// The account field: which account the resource belongs to.
-    pub account: &'a str,
-    /// Everything after the account field, separators included — the resource
-    /// portion [`entity_arn`] and [`change_set_arn`] write as
-    /// `<catalog>/<type>/<id>`.
-    pub resource: &'a str,
-}
+/// This is the shared ARN parse's own struct, under the name this crate reads an
+/// ARN of its namespace by: the fields a service reads off one are exactly the
+/// fields that parse reports, so there is nothing for a second struct to say.
+pub type ServiceArn<'a> = ::service_common::arn::Arn<'a>;
 
-/// The variable fields of `value` when it is an ARN of this service's own
-/// `arnNamespace` — the literal `arn`, then five `:`-separated fields of which
-/// the second names [`ARN_NAMESPACE`] — or `None` when it is not one at all.
+/// The fields of `value` when it is an ARN of this service's own `arnNamespace`
+/// — the literal `arn`, then five `:`-separated fields of which the second names
+/// [`ARN_NAMESPACE`] — or `None` when it is not one at all.
 ///
-/// This is the one place this service decides what an ARN of its own namespace
-/// is, so every surface addressed by one ([`assessment_id_of`],
-/// [`is_resource_arn`], [`parse_resource_arn`]) agrees on the question and adds
-/// only its OWN further conditions on the fields it gets back: the characters
-/// each field may carry, which account owns the resource, or which resource the
-/// resource portion names.
+/// The question "what counts as an ARN, and which of its fields is which" is the
+/// shared parse's, which answers it for every service of this emulator, so this
+/// reads an ARN of this namespace through it rather than splitting the value
+/// again. Beside the namespace, that parse states two conditions on an ARN —
+/// a non-empty partition and a non-empty resource portion — which every surface
+/// here already imposed on the fields it got back ([`assessment_id_of`],
+/// [`is_resource_arn`], [`parse_resource_arn`]).
+///
+/// Every surface addressed by an ARN reads it from here, so they agree on the
+/// question and add only their OWN further conditions on the fields: the
+/// characters each field may carry, which account owns the resource, or which
+/// resource the resource portion names.
 ///
 /// The resource portion is everything after the account field, so a resource
 /// carrying `:` of its own stays whole.
@@ -97,31 +92,7 @@ pub struct ServiceArn<'a> {
 /// resource portion of an ARN of ANY namespace, including one this service never
 /// minted, so requiring this namespace there would change what it answers.
 pub fn service_arn(value: &str) -> Option<ServiceArn<'_>> {
-    let mut fields = value.splitn(6, ':');
-    let (
-        Some("arn"),
-        Some(partition),
-        Some(ARN_NAMESPACE),
-        Some(region),
-        Some(account),
-        Some(resource),
-    ) = (
-        fields.next(),
-        fields.next(),
-        fields.next(),
-        fields.next(),
-        fields.next(),
-        fields.next(),
-    )
-    else {
-        return None;
-    };
-    Some(ServiceArn {
-        partition,
-        region,
-        account,
-        resource,
-    })
+    ::service_common::arn::parse_of(value, ARN_NAMESPACE)
 }
 
 /// The assessment `identifier` names, for an identifier of either form

@@ -494,3 +494,67 @@ async fn only_what_was_published_while_the_topic_archives_is_replayed() {
         "a subscription of a topic that archives nothing is still created, got {answer}"
     );
 }
+
+/// A finite replay pauses only that subscription. A later unbounded policy
+/// can backfill the missed interval and restore live fan-out. See "Understanding
+/// the EndingPoint" in the SNS FIFO subscriber guide.
+/// https://docs.aws.amazon.com/sns/latest/dg/message-archiving-and-replay-subscriber.html
+#[tokio::test]
+async fn a_bounded_replay_pauses_live_fanout_until_an_open_replay_resumes_it() {
+    let emulator = emulator();
+    let (topic, start) = given_archiving_topic(&emulator, "cutoff", "1").await;
+    publish(&emulator, &topic, "history", "archived").await;
+    tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+    let end = now_rfc3339();
+    let (url, arn) = given_fifo_queue(&emulator, "window").await;
+    let (other, sibling) = given_fifo_queue(&emulator, "normal").await;
+    let bounded = replay_policy(&start, Some(&end));
+    let sub = subscribe(&emulator, &topic, &arn, Some(&bounded)).await;
+    subscribe(&emulator, &topic, &sibling, None).await;
+    tokio::time::sleep(REPLAY_SETTLES_AFTER + std::time::Duration::from_millis(75)).await;
+    assert_eq!(
+        replay_status(&emulator, &sub).await.as_deref(),
+        Some(REPLAY_STATUS_COMPLETED)
+    );
+
+    // Use different groups for each phase. An outstanding receive from a
+    // prior phase must never hide an unwanted live delivery.
+    publish(&emulator, &topic, "pause", "single").await;
+    sns(
+        &emulator,
+        "PublishBatch",
+        &[
+            ("TopicArn", &topic),
+            ("PublishBatchRequestEntries.member.1.Id", "item"),
+            ("PublishBatchRequestEntries.member.1.Message", "batch"),
+            (
+                "PublishBatchRequestEntries.member.1.MessageGroupId",
+                "pause",
+            ),
+        ],
+    )
+    .await;
+    async fn bodies(emulator: &Emulator, url: &str) -> Vec<String> {
+        drain(emulator, url)
+            .await
+            .into_iter()
+            .map(|(body, _)| body)
+            .collect()
+    }
+    assert_eq!(bodies(&emulator, &other).await, ["single", "batch"]);
+    assert_eq!(bodies(&emulator, &url).await, ["archived"]);
+    sns(
+        &emulator,
+        "SetSubscriptionAttributes",
+        &[
+            ("SubscriptionArn", &sub),
+            ("AttributeName", "ReplayPolicy"),
+            ("AttributeValue", &replay_policy(&end, None)),
+        ],
+    )
+    .await;
+    assert_eq!(bodies(&emulator, &url).await, ["single", "batch"]);
+    publish(&emulator, &topic, "resume", "new").await;
+    assert_eq!(bodies(&emulator, &url).await, ["new"]);
+    assert_eq!(bodies(&emulator, &other).await, ["new"]);
+}

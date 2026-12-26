@@ -88,10 +88,15 @@ fn written_as_a_handle_token(value: &str) -> bool {
 }
 
 /// The whole sentence the entry of `operation` carrying `value` is reported in, by the rule the
-/// surface states: quoted back where the value is written as a token, and otherwise the fixed
-/// sentence the record path that operation addresses words the fault with — the dead-letter
-/// operations are the four whose names say so.
+/// surface states: the two ACKNOWLEDGEMENT batches word every handle the queue holds no record
+/// under in one fixed sentence, whatever the value looks like, while the visibility updates and the
+/// restore quote a value written as a token back and otherwise state the fixed sentence the record
+/// path that operation addresses words the fault with — the dead-letter operations are the four
+/// whose names say so.
 fn unissued_handle_message(operation: &str, value: &str) -> String {
+    if operation.starts_with("Acknowledge") {
+        return UNISSUED_HANDLE_MESSAGE.to_string();
+    }
     if written_as_a_handle_token(value) {
         return not_a_valid_handle_message(value);
     }
@@ -588,10 +593,11 @@ async fn every_slot_of_a_batch_states_the_one_sentence_whatever_the_batch_carrie
 /// every batch operation of the surface, every way a handle names no record, and every way a
 /// handle can be written.
 ///
-/// How the value is WRITTEN selects the SENTENCE: a value written as one of the opaque tokens a
-/// receive hands a handle out as is quoted back, and any other value earns the fixed sentence the
-/// record path the operation addresses words that fault with. Which of several handles was
-/// rejected is read off the `ReceiptHandle` the entry reports beside it either way.
+/// WHICH sentence depends on the operation family: the two acknowledgements word the whole class in
+/// one fixed sentence, while the visibility updates and the restore quote a value written as one of
+/// the opaque tokens a receive hands a handle out as and state the fixed sentence of the record path
+/// they address for any other value. Which of several handles was rejected is read off the
+/// `ReceiptHandle` the entry reports beside it either way.
 #[tokio::test]
 async fn a_receipt_handle_the_queue_never_issued_fails_its_entry_rather_than_the_request() {
     let emulator = Emulator::new();
@@ -674,12 +680,13 @@ async fn a_receipt_handle_the_queue_never_issued_fails_its_entry_rather_than_the
                 "case {case}: expected {expected:?}, got {response}"
             );
             // The same requirement read the other way: the sentence names the value the entry
-            // presented exactly where the rule quotes it, and withholds it everywhere else.
+            // presented exactly where the rule quotes it, and withholds it everywhere else — so an
+            // acknowledgement entry never carries it, whatever the value looks like.
             assert_eq!(
                 expected.contains(handle.as_str()),
-                written_as_a_handle_token(&handle),
+                written_as_a_handle_token(&handle) && !operation.starts_with("Acknowledge"),
                 "case {case}: expected the rejected value quoted only where it is written as a \
-                 token, got {expected:?}"
+                 token and the operation quotes it, got {expected:?}"
             );
         }
     }

@@ -183,6 +183,17 @@ fn a_handle_addresses_its_record_through_the_path_that_record_is_on() {
             ),
             "case {case:?}: expected the sentence to name the receive of the record's own path"
         );
+        // The acknowledgement batches word that same fact identically: the other-path sentence
+        // is not the one this fix changed.
+        assert_eq!(
+            acknowledgement_entry_failure_message(refused),
+            format!(
+                "The receipt handle was returned by {}.",
+                expected.receive_operation()
+            ),
+            "case {case:?}: expected the acknowledgement to name the receive of the record's \
+             own path"
+        );
         // And the operation of its own path acts on it, which is what was not consumed.
         let acted = held.acknowledge_on(expected, "handle", now);
         assert_eq!(
@@ -400,10 +411,12 @@ fn delivery_begins_at_the_configured_position_raised_to_the_trim_horizon() {
 
 /// RULE: a receipt handle a queue holds no record under resolves on NEITHER record path, however
 /// the value is written — so the entry carrying it fails — and the sentence it is reported in is
-/// selected by how that value is WRITTEN and by the record path the operation addresses: a value
-/// written as one of the opaque tokens a receive hands a handle out as is quoted back, every
-/// other value is the invalid input handle on the queue's own record path, and the handle that is
-/// not valid on the dead-letter path.
+/// the one the OPERATION FAMILY that reports it words that fault with: the two acknowledgement
+/// batches state one fixed sentence for the whole class, while the visibility updates and the
+/// restore select theirs by how the value is WRITTEN and by the record path the operation
+/// addresses — a value written as one of the opaque tokens a receive hands a handle out as is
+/// quoted back, every other value is the invalid input handle on the queue's own record path, and
+/// the handle that is not valid on the dead-letter path.
 #[test]
 fn a_handle_the_queue_holds_no_record_under_resolves_on_no_path_and_earns_one_sentence() {
     // The three sentences, spelled out rather than rebuilt: the fixed text is what a client
@@ -519,6 +532,14 @@ fn a_handle_the_queue_holds_no_record_under_resolves_on_no_path_and_earns_one_se
             assert_eq!(
                 stated, expected,
                 "case {case:?}: expected the entry to state {expected:?}, got {stated:?}"
+            );
+            // ...and the one sentence the ACKNOWLEDGEMENT batches state for the same miss, on
+            // either path and whatever the value looks like: the whole table earns the identical
+            // literal, so nothing of the request can be in it.
+            let acknowledged = acknowledgement_entry_failure_message(RecordEntry::HandleNotValid);
+            assert_eq!(
+                acknowledged, "The receipt handle is not valid.",
+                "case {case:?}: expected the acknowledgement sentence, got {acknowledged:?}"
             );
             // The contrast on the same queue: the handle it DID issue names its record on that
             // path, so the misses above are misses of the VALUE and not of the path.

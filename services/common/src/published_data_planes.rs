@@ -160,6 +160,44 @@ impl PublishedPlanes {
             .get(&key(authority))
             .and_then(|answering| answering.plane_kind.clone())
     }
+
+    /// Every address published on the INTERFACE `host` names, in the order the register holds
+    /// them.
+    ///
+    /// The register is keyed by `host:port`, because one address per listener is its point, so
+    /// a reader holding only a HOST — a client handed an endpoint's hostname, which is all a
+    /// member carrying no port can give it — cannot ask it anything. This is that question:
+    /// which addresses of this emulator stand on the interface that host names.
+    ///
+    /// A spelling of the LOOPBACK interface matches every other spelling of it
+    /// ([`crate::data_plane_addressing::names_the_loopback_interface`], the tree's one reading
+    /// of that interface), because the listener was opened on one of them and all of them name
+    /// it — the same reading [`crate::dialable_data_planes::DialablePlanes::dialable`] makes of
+    /// an address a client dialled. Every other host matches only itself, without regard to
+    /// case (RFC 4343), so an address on another interface answers for nobody here.
+    #[must_use]
+    pub fn authorities_on_interface(&self, host: &str) -> Vec<String> {
+        let held = self.0.lock();
+        held.answering
+            .keys()
+            .filter(|authority| on_the_same_interface(authority, host))
+            .cloned()
+            .collect()
+    }
+}
+
+/// Whether `authority` stands on the interface `host` names — the one reading both registers
+/// answer [`PublishedPlanes::authorities_on_interface`] by.
+#[must_use]
+pub(crate) fn on_the_same_interface(authority: &str, host: &str) -> bool {
+    use crate::data_plane_addressing::{host_only, names_the_loopback_interface};
+
+    let held = host_only(authority).trim_matches(['[', ']'].as_slice());
+    let asked = host_only(host).trim_matches(['[', ']'].as_slice());
+    if names_the_loopback_interface(asked) {
+        return names_the_loopback_interface(held);
+    }
+    held.eq_ignore_ascii_case(asked)
 }
 
 /// Whether the address a request was SENT TO is one this emulator published for the data plane

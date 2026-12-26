@@ -41,7 +41,11 @@
 //! blocks answers a probe exactly as it answers Route 53's own. An endpoint nothing here
 //! serves is one no checker of this emulator can connect to, and it is reported as the
 //! transport failure it is
-//! ([`STATUS_CONNECTION_FAILED`]) rather than as a success nothing observed. The one endpoint
+//! ([`STATUS_CONNECTION_FAILED`]) rather than as a success nothing observed. A configuration
+//! that names only an endpoint's HOST holds half of a published address, and the probe is
+//! carried to the whole of it ([`at_the_published_plane`]), since this emulator cannot bind the
+//! port a scheme is served on and publishes each plane at a port of its own.
+//! The one endpoint
 //! a checker does not dial is the API that HOLDS the health check ([`aimed_at_this_service`],
 //! which reads both the address the request is dialled at and the name it carries):
 //! a checker is a client outside the service it reports to, so a probe is never a call back
@@ -195,6 +199,15 @@ pub struct ProbeTarget {
     /// address the probe reached, which is what a rejected answer's description names
     /// ([`reached_endpoint_address`]).
     pub port: i32,
+    /// The port the SCHEME this probe's REQUEST is sent over is served on — 443 for the types
+    /// that negotiate TLS and 80 for the other request types ([`HTTPS_PORT`], [`HTTP_PORT`]) —
+    /// and `None` for a `TCP` check, which "tries to establish a TCP connection" and nothing
+    /// more, so it names a port of its own and has no scheme to take a default from.
+    ///
+    /// It is what tells a configuration that named a PARTICULAR socket from one that named
+    /// none: a value equal to it is the port a client holding only a HOST dials, so it picks
+    /// out no listener of its own ([`at_the_published_plane`]).
+    pub scheme_port: Option<i32>,
     /// The CHECKER's own address the probe is made from: the address of the first health
     /// checker the observation is reported under ([`super::checker_address`]), which is an
     /// address inside a block `GetCheckerIpRanges` publishes. `None` only for a configuration
@@ -267,6 +280,7 @@ pub fn probe_target(config: &HealthCheckConfig) -> Option<ProbeTarget> {
         host,
         endpoint,
         port,
+        scheme_port: (kind != HEALTH_CHECK_TYPE_TCP).then_some(scheme_port),
         checker: checker_source_address(config),
     })
 }
@@ -352,6 +366,10 @@ pub async fn probe(
     if aimed_at_this_service(&target) {
         return Some(ProbeReport::failed(STATUS_CONNECTION_FAILED.to_string()));
     }
+    // A configuration that names only the HOST of an endpoint this emulator published holds
+    // half of that address, and the probe is carried to the whole of it
+    // ([`at_the_published_plane`]).
+    let target = at_the_published_plane(served, target);
     // An endpoint this emulator serves NOTHING at is one no checker of it can connect to, so
     // nothing is dialled for it: a request carried to an address nobody published can only be
     // answered by whichever mounted service happens to claim the shape of that request, and
@@ -368,6 +386,74 @@ pub async fn probe(
             assess(config, status, body.as_deref(), served, &target)
         }
     })
+}
+
+/// `target` with the ADDRESS of the plane this emulator published for the endpoint it names,
+/// for a configuration that named only that endpoint's HOST — and `target` unchanged for every
+/// other one.
+///
+/// A client is handed an endpoint of this emulator as the `host:port` of the listener the
+/// owning service opened, and a member that carries no port of its own — a hostname a client
+/// read out of such a value, a `FullyQualifiedDomainName` beside a `Port` — can only carry the
+/// host. Such a client dials the port its SCHEME is served on
+/// ([`ProbeTarget::scheme_port`]); AWS serves every endpoint of its own there, while this
+/// emulator could not bind it, because one port serves one listener and it has a listener per
+/// resource. So the address the configuration names and the address the endpoint answers at are
+/// the same endpoint written two ways, and the probe is carried to the one a listener is really
+/// open on ([`ServedPlanes::sole_plane_on_interface`], which answers nothing where the host
+/// names more than one plane and so names no one of them).
+///
+/// Only a configuration that named NO port of its own is read this way: a port is half of an
+/// address, so a value carrying one names that socket and nothing else — and an address a plane
+/// IS published at is already whole, which is why the register is asked for it first.
+///
+/// What travels is then the request a client dialling that address sends: its authority and its
+/// `Host` are the published ones, which is what the owning plane resolves its resource by
+/// (several of them serve one resource per address), while the PATH, the scheme and the
+/// checker's own address are the configuration's as before.
+fn at_the_published_plane(served: &ServedPlanes, target: ProbeTarget) -> ProbeTarget {
+    if target.scheme_port != Some(target.port)
+        || served.serves(&format!("{}:{}", target.endpoint, target.port))
+    {
+        return target;
+    }
+    let Some(published) = served.sole_plane_on_interface(&target.endpoint) else {
+        return target;
+    };
+    // Never onto a plane of THIS service: a checker is a client outside the service it reports
+    // to ([`aimed_at_this_service`] keeps a probe off this plane by the names it carries, and
+    // an address this service published is the same plane by another name).
+    if served.served_by(&published).as_deref() == Some(OWN_ENDPOINT_PREFIX) {
+        return target;
+    }
+    let host = ::service_common::data_plane_addressing::host_only(&published).to_string();
+    let Some(port) = ::service_common::data_plane_addressing::addressed_port(Some(&published))
+    else {
+        return target;
+    };
+    // The probe's own URI, re-addressed: the scheme the type's request is made over and the
+    // path the configuration asks for are its own, and only the authority moves.
+    let (scheme, rest) = match target.uri.split_once("://") {
+        Some(split) => split,
+        None => return target,
+    };
+    let path = rest
+        .find('/')
+        .map_or(DEFAULT_RESOURCE_PATH, |opens| &rest[opens..])
+        .to_string();
+    let authority = if host.contains(':') {
+        format!("[{host}]")
+    } else {
+        host.clone()
+    };
+    let uri = format!("{scheme}://{authority}:{port}{path}");
+    ProbeTarget {
+        uri,
+        host: published,
+        endpoint: host,
+        port,
+        ..target
+    }
 }
 
 /// Whether a probe of `target` would reach THIS service's own API at all.
@@ -408,6 +494,10 @@ fn aimed_at_this_service(target: &ProbeTarget) -> bool {
 /// of the request, and that answer describes that service rather than the endpoint, so a probe
 /// of such an endpoint observes the connection nothing made instead of fabricating a status
 /// out of a stray answer.
+///
+/// The address is the one the probe is really carried to, which for a configuration naming only
+/// an endpoint's HOST is the address the owning service published for it
+/// ([`at_the_published_plane`], asked before this reading).
 fn served_by_this_emulator(served: &ServedPlanes, target: &ProbeTarget) -> bool {
     use ::service_common::data_plane_addressing::addresses_an_aws_endpoint;
 
@@ -1394,6 +1484,270 @@ mod tests {
                 served_by_this_emulator(&ServedPlanes::default(), &target),
                 served,
                 "case {case:?}: expected served by this emulator {served}, got {target:?}"
+            );
+        }
+    }
+
+    /// A configuration that names only an endpoint's HOST is probed at the ADDRESS the owning
+    /// service published for that endpoint: this emulator cannot bind the port a scheme is
+    /// served on, so each plane answers at a port of its own, and a client holding only the host
+    /// dials that scheme's port. A configuration that names a port of its own names that socket
+    /// and is probed there; an interface carrying more than one plane names no one of them.
+    #[test]
+    fn a_configuration_naming_only_the_host_is_probed_at_the_published_plane() {
+        /// One row: what the configuration names, what this emulator has published, and the
+        /// authority the probe is carried to (`None` where the configuration's own address
+        /// stands).
+        struct Row {
+            case: &'static str,
+            kind: &'static str,
+            address: &'static str,
+            domain: &'static str,
+            port: Option<i32>,
+            resource_path: &'static str,
+            published: &'static [&'static str],
+            probed: Option<&'static str>,
+            served: bool,
+        }
+        // The rows differ along what the rule generalises over: the scheme the type's request
+        // is sent over and so the port that scheme is served on, the spelling of the interface
+        // (its literal and the name RFC 6761 reserves for it), the path the check requests, how
+        // many planes stand on the interface, a port the configuration names of its own, and an
+        // endpoint of the caller's own. The interface is named in `FullyQualifiedDomainName`
+        // throughout, because `IPAddress` is the member whose own documentation forbids a
+        // non-routable address (`super::super::public_endpoint_address` refuses one), so no
+        // stored configuration names this interface there.
+        let rows: &[Row] = &[
+            Row {
+                case: "an https endpoint named by host alone, one plane on that interface",
+                kind: "HTTPS",
+                address: "",
+                domain: "127.0.0.1",
+                port: Some(443),
+                resource_path: "/",
+                published: &["127.0.0.1:46867"],
+                probed: Some("127.0.0.1:46867"),
+                served: true,
+            },
+            Row {
+                case: "the same endpoint with the configuration naming no port at all",
+                kind: "HTTPS",
+                address: "",
+                domain: "127.0.0.1",
+                port: None,
+                resource_path: "/",
+                published: &["127.0.0.1:46867"],
+                probed: Some("127.0.0.1:46867"),
+                served: true,
+            },
+            Row {
+                case: "an http endpoint of the same interface, at its own scheme's port",
+                kind: "HTTP",
+                address: "",
+                domain: "127.0.0.1",
+                port: Some(80),
+                resource_path: "/",
+                published: &["127.0.0.1:46867"],
+                probed: Some("127.0.0.1:46867"),
+                served: true,
+            },
+            Row {
+                case: "the interface under the name RFC 6761 reserves for it",
+                kind: "HTTPS",
+                address: "",
+                domain: "localhost",
+                port: Some(443),
+                resource_path: "/",
+                published: &["127.0.0.1:46867"],
+                probed: Some("127.0.0.1:46867"),
+                served: true,
+            },
+            Row {
+                // The PATH the check requests is the configuration's, wherever the address
+                // behind it came from.
+                case: "a check requesting a path of its own",
+                kind: "HTTPS_STR_MATCH",
+                address: "",
+                domain: "127.0.0.1",
+                port: Some(443),
+                resource_path: "/probe?page=2",
+                published: &["127.0.0.1:46867"],
+                probed: Some("127.0.0.1:46867"),
+                served: true,
+            },
+            Row {
+                // An address the configuration names WHOLE is the address it names: the
+                // register answers for it already.
+                case: "the published address, port and all",
+                kind: "HTTPS",
+                address: "",
+                domain: "127.0.0.1",
+                port: Some(46_867),
+                resource_path: "/",
+                published: &["127.0.0.1:46867"],
+                probed: None,
+                served: true,
+            },
+            Row {
+                case: "a port of that interface nothing is published on",
+                kind: "HTTPS",
+                address: "",
+                domain: "127.0.0.1",
+                port: Some(8443),
+                resource_path: "/",
+                published: &["127.0.0.1:46867"],
+                probed: None,
+                served: false,
+            },
+            Row {
+                // Two planes stand there, so the host alone names no one of them.
+                case: "two planes published on the same interface",
+                kind: "HTTPS",
+                address: "",
+                domain: "127.0.0.1",
+                port: Some(443),
+                resource_path: "/",
+                published: &["127.0.0.1:46867", "127.0.0.1:46868"],
+                probed: None,
+                served: false,
+            },
+            Row {
+                case: "an interface this emulator has published nothing on",
+                kind: "HTTPS",
+                address: "",
+                domain: "127.0.0.1",
+                port: Some(443),
+                resource_path: "/",
+                published: &[],
+                probed: None,
+                served: false,
+            },
+            Row {
+                // "TCP: Route 53 tries to establish a TCP connection" and nothing more, so the
+                // port it names is a port of its own rather than a scheme's default.
+                case: "a TCP check of the interface at the port the request types' scheme uses",
+                kind: "TCP",
+                address: "",
+                domain: "127.0.0.1",
+                port: Some(80),
+                resource_path: "/",
+                published: &["127.0.0.1:46867"],
+                probed: None,
+                served: false,
+            },
+            Row {
+                case: "another machine's address at the same port",
+                kind: "HTTPS",
+                address: "198.51.100.7",
+                domain: "",
+                port: Some(443),
+                resource_path: "/",
+                published: &["127.0.0.1:46867"],
+                probed: None,
+                served: false,
+            },
+            Row {
+                case: "a name of the caller's own at the same port",
+                kind: "HTTPS",
+                address: "",
+                domain: "origin.example.test",
+                port: Some(443),
+                resource_path: "/",
+                published: &["127.0.0.1:46867"],
+                probed: None,
+                served: false,
+            },
+        ];
+
+        for row in rows {
+            let engine = ::engine::InMemoryEngine::new();
+            let planes = ::service_common::published_data_planes::PublishedPlanes::of(&engine)
+                .expect("the shared engine vends the register of published planes");
+            for address in row.published {
+                planes.publish(address, "lambda");
+            }
+            let served = ServedPlanes::of(&engine);
+            let config = HealthCheckConfig {
+                r#type: row.kind.to_string(),
+                ip_address: (!row.address.is_empty()).then(|| row.address.to_string()),
+                fully_qualified_domain_name: (!row.domain.is_empty())
+                    .then(|| row.domain.to_string()),
+                port: row.port,
+                resource_path: Some(row.resource_path.to_string()),
+                search_string: (row.kind.ends_with("STR_MATCH")).then(|| "SERVING".to_string()),
+                ..HealthCheckConfig::default()
+            };
+            let named = probe_target(&config)
+                .unwrap_or_else(|| panic!("case {:?}: an endpoint check has a target", row.case));
+            let target = at_the_published_plane(&served, named.clone());
+            let named_address = format!("{}:{}", named.endpoint, named.port);
+            let expected = row.probed.unwrap_or(named_address.as_str()).to_string();
+            assert_eq!(
+                format!("{}:{}", target.endpoint, target.port),
+                expected,
+                "case {:?}: expected the probe to be carried to {expected:?}, got {target:?}",
+                row.case
+            );
+            // The request carried there is the one a client dialling that address sends: its
+            // authority and `Host` are that address, and the path is the configuration's.
+            assert_eq!(
+                target.uri,
+                format!(
+                    "{scheme}://{expected}{path}",
+                    scheme = if row.kind.starts_with("HTTPS") {
+                        SECURE_SCHEME
+                    } else {
+                        PLAINTEXT_SCHEME
+                    },
+                    path = row.resource_path
+                ),
+                "case {:?}: expected the probe's own URI, got {target:?}",
+                row.case
+            );
+            if row.probed.is_some() {
+                assert_eq!(
+                    target.host, expected,
+                    "case {:?}: a request dialling a published address states it, got {target:?}",
+                    row.case
+                );
+            }
+            assert_eq!(
+                served_by_this_emulator(&served, &target),
+                row.served,
+                "case {:?}: expected served by this emulator {}, got {target:?}",
+                row.case,
+                row.served
+            );
+        }
+    }
+
+    /// The plane a probe is carried to is never one of THIS service's own: a checker is a client
+    /// outside the service it reports to, so an address this service published on the interface
+    /// leaves the configuration's own address standing, while another service's is resolved.
+    #[test]
+    fn a_plane_this_service_published_is_not_the_one_a_probe_is_carried_to() {
+        for (case, publisher, resolved) in [
+            ("another service's own plane", "lambda", true),
+            ("a plane of the service that holds the check", OWN_ENDPOINT_PREFIX, false),
+        ] {
+            let engine = ::engine::InMemoryEngine::new();
+            ::service_common::published_data_planes::PublishedPlanes::of(&engine)
+                .expect("the shared engine vends the register of published planes")
+                .publish("127.0.0.1:46867", publisher);
+            let served = ServedPlanes::of(&engine);
+            let config = HealthCheckConfig {
+                r#type: "HTTPS".to_string(),
+                fully_qualified_domain_name: Some("127.0.0.1".to_string()),
+                port: Some(443),
+                ..HealthCheckConfig::default()
+            };
+            let named = probe_target(&config).expect("an endpoint check has a target");
+            let target = at_the_published_plane(&served, named);
+            assert_eq!(
+                target.port == 46_867,
+                resolved,
+                "case {case:?}: expected the probe to be carried to the published plane \
+                 {resolved}, got {target:?}"
             );
         }
     }

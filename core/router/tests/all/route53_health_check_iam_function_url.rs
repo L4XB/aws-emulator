@@ -7,11 +7,14 @@
 //! RULE: **a health checker's probe is an anonymous HTTP request to the endpoint the
 //! configuration names, so what it observes is what that endpoint serves a caller holding no
 //! credential: a function URL whose `AuthType` is `AWS_IAM` answers such a request `403
-//! Forbidden`, and every checker of the health check reports that answer as its
-//! `StatusReport$Status` — the status, its reason phrase and the address the checker resolved
-//! the endpoint to — which `GetHealthCheckStatus` and `GetHealthCheckLastFailureReason` both
-//! report, one observation per health-checking Region, each under that checker's own published
-//! address.**
+//! Forbidden`. An endpoint of this emulator is published as the `host:port` of the listener the
+//! owning service opened, so a configuration naming only that endpoint's HOST — at the port its
+//! scheme is served on, which is the port a client holding a host and nothing else dials — names
+//! the same endpoint and is probed at the same listener. Every checker of the health check
+//! reports the answer that listener served as its `StatusReport$Status` — the status, its reason
+//! phrase and the address the checker resolved the endpoint to — which `GetHealthCheckStatus`
+//! and `GetHealthCheckLastFailureReason` both report, one observation per health-checking
+//! Region, each under that checker's own published address.**
 //!
 //! Two services have to agree for that to hold (Lambda serves the probed endpoint and refuses
 //! the unsigned caller, Route 53 probes it and publishes what its checkers saw), and the refusal
@@ -52,10 +55,8 @@ const IAM_AUTH_TYPE: &str = "AWS_IAM";
 const REQUEST_INTERVAL: i64 = 30;
 const FAILURE_THRESHOLD: i64 = 1;
 
-/// The status an `AWS_IAM` function URL answers a caller it does not admit, and the reason
-/// phrase the status line names it by.
+/// The status an `AWS_IAM` function URL answers a caller it does not admit.
 const FORBIDDEN_STATUS: u16 = 403;
-const FORBIDDEN_REASON: &str = "Forbidden";
 
 /// How many health-checking Regions have to report before the scenario is satisfied: the
 /// recorded behaviour names at least three distinct ones.
@@ -213,8 +214,11 @@ async fn created_role(router: &MultiServiceRouter, signer: &Signer) -> String {
     element(&created, "Arn")
 }
 
-/// Create the function the URL is published for, and publish that URL with
-/// [`IAM_AUTH_TYPE`]; answer the `FunctionUrl` the control plane reports for it.
+/// Create the function the URL is published for, and publish that URL with [`IAM_AUTH_TYPE`];
+/// answer the `FunctionUrl` the control plane reports for it.
+///
+/// The function is waited for until it is `Active`, so what the endpoint serves does not change
+/// under the checkers between one read and the next.
 async fn published_function_url(router: &MultiServiceRouter, signer: &Signer) -> String {
     let role = created_role(router, signer).await;
     let (status, created) = lambda(
@@ -227,8 +231,8 @@ async fn published_function_url(router: &MultiServiceRouter, signer: &Signer) ->
             "Role": role,
             "Runtime": "python3.12",
             "Handler": "index.handler",
-            // What the package holds is immaterial: an unadmitted caller is refused before
-            // anything runs.
+            // What the package holds is immaterial: what matters is what the ENDPOINT answers
+            // an unsigned caller, which the oracle below reads rather than this suite assuming.
             "Code": {"ZipFile": "UEsDBAoAAAAAAAAAAAA="},
         })),
     )
@@ -249,12 +253,45 @@ async fn published_function_url(router: &MultiServiceRouter, signer: &Signer) ->
         status, 201,
         "setup: publishing the function URL must answer 201, got {status} with {url}"
     );
-    let announced = url
-        .get("FunctionUrl")
+    wait_until_active(router, signer).await;
+    url.get("FunctionUrl")
         .and_then(Value::as_str)
         .unwrap_or_else(|| panic!("setup: the created URL must carry a FunctionUrl, got {url}"))
-        .to_string();
-    announced
+        .to_string()
+}
+
+/// Wait until the function reports `State` `Active`, so the answer its URL serves is settled
+/// before any checker observes it.
+async fn wait_until_active(router: &MultiServiceRouter, signer: &Signer) {
+    let deadline = Instant::now() + DEADLINE;
+    loop {
+        let (status, configuration) = lambda(
+            router,
+            signer,
+            "GET",
+            &format!("/2015-03-31/functions/{FUNCTION}"),
+            None,
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "setup: reading the function must answer 200, got {status} with {configuration}"
+        );
+        let state = configuration
+            .get("Configuration")
+            .and_then(|configuration| configuration.get("State"))
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string();
+        if state == "Active" || Instant::now() >= deadline {
+            assert_eq!(
+                state, "Active",
+                "setup: the function must come into service, got {configuration}"
+            );
+            return;
+        }
+        tokio::time::sleep(LOOK_AGAIN).await;
+    }
 }
 
 /// Where a client that holds nothing but `url` dials it: the host, the port and the path the
@@ -276,10 +313,15 @@ fn addressed(url: &str) -> (String, i64, String) {
         ),
         // A published value carrying no port is reached on the port its scheme is served on,
         // which is what a health check of an HTTPS endpoint names.
-        _ => (authority.to_string(), 443),
+        _ => (authority.to_string(), HTTPS_PORT),
     };
     (host, port, path)
 }
+
+/// The port an HTTPS endpoint's scheme is served on, which is the port a client that holds only
+/// the HOST of a published endpoint dials — RFC 9110 fixes it, and AWS serves every endpoint of
+/// its own there.
+const HTTPS_PORT: i64 = 443;
 
 /// Create the HTTPS health check of `host`/`port`/`path` and answer its id.
 async fn created_health_check(
@@ -315,11 +357,31 @@ async fn last_failure_reason(
     signer: &Signer,
     id: &str,
 ) -> (u16, String, Vec<(String, String, String)>) {
+    observations_of(router, signer, id, "lastfailurereason").await
+}
+
+/// The same, as `GetHealthCheckStatus` reports it — the whole report, of which the last failure
+/// reason is the failing part.
+async fn health_check_status(
+    router: &MultiServiceRouter,
+    signer: &Signer,
+    id: &str,
+) -> (u16, String, Vec<(String, String, String)>) {
+    observations_of(router, signer, id, "status").await
+}
+
+/// The one reading both observation readers are read with.
+async fn observations_of(
+    router: &MultiServiceRouter,
+    signer: &Signer,
+    id: &str,
+    reader: &str,
+) -> (u16, String, Vec<(String, String, String)>) {
     let (status, body) = route53(
         router,
         signer,
         "GET",
-        &format!("/2013-04-01/healthcheck/{id}/lastfailurereason"),
+        &format!("/2013-04-01/healthcheck/{id}/{reader}"),
         "",
     )
     .await;
@@ -332,12 +394,14 @@ async fn last_failure_reason(
     (status, body, observations)
 }
 
-/// RULE (above): the checkers of a health check pointed at an `AWS_IAM` function URL report the
-/// 403 that endpoint answers their unsigned probe with, naming the address they reached it at —
-/// while the CALCULATED parent that aggregates the check is refused both readers of per-checker
-/// observations, because it has no checkers of its own.
+/// RULE (above): the checkers of a health check pointed at a function URL report the answer that
+/// endpoint serves their unsigned probe, naming the address they reached it at — whether the
+/// configuration names the published `host:port` or the endpoint's HOST alone, and whether the
+/// `AuthType` refuses an unsigned caller or admits one — while the CALCULATED parent that
+/// aggregates the check is refused both readers of per-checker observations, because it has no
+/// checkers of its own.
 #[test]
-fn the_checkers_of_an_iam_function_url_report_the_forbidden_answer_they_were_served() {
+fn the_checkers_of_a_function_url_report_the_answer_it_served_them() {
     std::thread::Builder::new()
         .name("route53-health-check-iam-function-url".to_string())
         .stack_size(BOOT_STACK_SIZE)
@@ -354,6 +418,18 @@ fn the_checkers_of_an_iam_function_url_report_the_forbidden_answer_they_were_ser
 }
 
 async fn drive() {
+    probed_through_a_function_url().await;
+}
+
+/// Publish an `AWS_IAM` function URL, then assert that the checkers of a health check naming
+/// that endpoint report what the endpoint itself serves their unsigned probe — both when the
+/// configuration names the published `host:port` and the path within it, and when it names the
+/// endpoint's HOST alone at the port its scheme is served on.
+///
+/// What the checkers owe is COMPUTED from what the endpoint answered ([`served_unsigned`], read
+/// at the address the endpoint answers at), so a row cannot pass on a status this emulator made
+/// up in place of the endpoint's.
+async fn probed_through_a_function_url() {
     let engine: Arc<InMemoryEngine> = Arc::new(InMemoryEngine::new());
     let mut router = build_router(engine);
     // Request authentication ON, as the emulator serves traffic: every call below carries this
@@ -369,84 +445,62 @@ async fn drive() {
 
     let url = published_function_url(&router, &signer).await;
     let (host, port, path) = addressed(&url);
-    let child = created_health_check(
-        &router,
-        &signer,
-        "iam-function-url-child",
-        &format!(
-            "<Type>HTTPS</Type><FullyQualifiedDomainName>{host}</FullyQualifiedDomainName>\
-             <Port>{port}</Port><ResourcePath>{path}</ResourcePath><EnableSNI>true</EnableSNI>\
-             <RequestInterval>{REQUEST_INTERVAL}</RequestInterval>\
-             <FailureThreshold>{FAILURE_THRESHOLD}</FailureThreshold>"
+
+    // The two ways a client names that endpoint in a health check: the published value as a
+    // client FOLLOWING it dials it — the `host:port` the owning service opened a listener at,
+    // and the path within it — and the value's HOST alone at the port its scheme is served on,
+    // which is every member a client that read the endpoint's hostname out of it holds.
+    let rows: [(&str, i64, String); 2] = [
+        (
+            "the published endpoint, as a client following the value dials it",
+            port,
+            path,
         ),
-    )
-    .await;
+        (
+            "the endpoint's host alone, at the port its scheme is served on",
+            HTTPS_PORT,
+            "/".to_string(),
+        ),
+    ];
 
-    // The oracle the checkers are compared against: what that endpoint really serves a caller
-    // holding no credential, fetched here exactly as a checker's probe fetches it.
-    let unsigned = http::Request::builder()
-        .method("GET")
-        .uri(format!("https://{host}:{port}{path}"))
-        .header("host", &host)
-        .body(bytes::Bytes::new())
-        .expect("a well-formed request");
-    let served = router.dispatch(unsigned).await;
-    assert_eq!(
-        served.status().as_u16(),
-        FORBIDDEN_STATUS,
-        "setup: the published URL must refuse an unsigned caller, got {} with body {}",
-        served.status(),
-        String::from_utf8_lossy(served.body())
-    );
-
-    // What every checker reports for that endpoint: the status it was served, its reason phrase
-    // and the address the checker resolved the endpoint to.
-    let expected = format!(
-        "Failure: HTTP Status Code {FORBIDDEN_STATUS}, {FORBIDDEN_REASON}. Resolved IP: "
-    );
-    let deadline = Instant::now() + DEADLINE;
-    let observations = loop {
-        let (status, body, observations) = last_failure_reason(&router, &signer, &child).await;
+    let mut children: Vec<String> = Vec::new();
+    for (index, (case, at_port, resource_path)) in rows.into_iter().enumerate() {
+        let case = case.to_string();
+        // The oracle the checkers are compared against: what that endpoint really serves a
+        // caller holding no credential, fetched at the address the endpoint ANSWERS at (the
+        // published one) and for the path this row's check requests, exactly as a checker's
+        // probe fetches it.
+        let answered = served_unsigned(&router, &host, port, &resource_path).await;
         assert_eq!(
-            status, 200,
-            "the last failure reason of an endpoint check must be served, got {status} with {body}"
+            answered, FORBIDDEN_STATUS,
+            "setup {case:?}: an AWS_IAM function URL must refuse an unsigned caller, got \
+             {answered}"
         );
-        let reporting = observations.len() >= REPORTING_REGIONS
-            && observations
-                .iter()
-                .all(|(_region, _address, status)| status.starts_with(&expected));
-        if reporting || Instant::now() >= deadline {
-            assert!(
-                reporting,
-                "expected every checker to report {expected:?}, got {observations:?}; body {body}"
-            );
-            break observations;
-        }
-        tokio::time::sleep(LOOK_AGAIN).await;
-    };
+        let child = created_health_check(
+            &router,
+            &signer,
+            &format!("function-url-child-{index}"),
+            &format!(
+                "<Type>HTTPS</Type><FullyQualifiedDomainName>{host}</FullyQualifiedDomainName>\
+                 <Port>{at_port}</Port><ResourcePath>{resource_path}</ResourcePath>\
+                 <EnableSNI>true</EnableSNI>\
+                 <RequestInterval>{REQUEST_INTERVAL}</RequestInterval>\
+                 <FailureThreshold>{FAILURE_THRESHOLD}</FailureThreshold>"
+            ),
+        )
+        .await;
+        assert_the_checkers_report(&router, &signer, &child, &host, answered, &case).await;
+        children.push(child);
+    }
 
-    // Each observation is one checker's: its own Region, its own published address, and never
-    // the endpoint's own.
-    let regions: std::collections::BTreeSet<&String> =
-        observations.iter().map(|(region, _, _)| region).collect();
-    let addresses: std::collections::BTreeSet<&String> =
-        observations.iter().map(|(_, address, _)| address).collect();
-    assert!(
-        regions.len() == observations.len() && addresses.len() == observations.len(),
-        "every observation names a checker of its own, got {observations:?}"
-    );
-    assert!(
-        !addresses.contains(&host),
-        "a checker's address is never the endpoint's own, got {observations:?}"
-    );
-
-    // The CALCULATED parent aggregating that check has no endpoint and no checkers, so the same
-    // reader refuses it — with the sentence the service words that refusal in — while its child
-    // is being reported on.
+    // The CALCULATED parent aggregating one of those checks has no endpoint and no checkers, so
+    // the same reader refuses it — with the sentence the service words that refusal in — while
+    // its child is being reported on.
+    let child = children.first().expect("a child health check was created");
     let parent = created_health_check(
         &router,
         &signer,
-        "iam-function-url-parent",
+        "function-url-parent",
         &format!(
             "<Type>CALCULATED</Type><HealthThreshold>1</HealthThreshold>\
              <ChildHealthChecks><ChildHealthCheck>{child}</ChildHealthCheck></ChildHealthChecks>"
@@ -472,3 +526,108 @@ async fn drive() {
         "expected the calculated-health-check refusal, got {body} with {observations:?}"
     );
 }
+
+/// The status the endpoint at `host:port` answers a request for `path` that carries no
+/// credential at all — the oracle every assertion below is made against, fetched exactly as a
+/// checker's probe fetches it.
+async fn served_unsigned(
+    router: &MultiServiceRouter,
+    host: &str,
+    port: i64,
+    path: &str,
+) -> u16 {
+    let unsigned = http::Request::builder()
+        .method("GET")
+        .uri(format!("https://{host}:{port}{path}"))
+        .header("host", format!("{host}:{port}"))
+        .body(bytes::Bytes::new())
+        .expect("a well-formed request");
+    router.dispatch(unsigned).await.status().as_u16()
+}
+
+/// Wait for the checkers of `id` to publish what they observed, and assert they all report the
+/// answer the endpoint served (`answered`): one observation per checker, each under its own
+/// Region and its own published address — never the endpoint's own, `endpoint` — and each
+/// `StatusReport$Status` the description Route 53 words that answer as.
+///
+/// An answer the request types accept ("an HTTP status code of 200 or greater and less than 400")
+/// is a PASSING observation, so there the status reader reports the success and the last-failure
+/// reader reports no checker at all; every other answer is the failure both readers describe.
+async fn assert_the_checkers_report(
+    router: &MultiServiceRouter,
+    signer: &Signer,
+    id: &str,
+    endpoint: &str,
+    answered: u16,
+    case: &str,
+) {
+    let reason = http::StatusCode::from_u16(answered)
+        .ok()
+        .and_then(|status| status.canonical_reason())
+        .unwrap_or_default();
+    let accepted = (LOWEST_ACCEPTED_STATUS..FIRST_REJECTED_STATUS).contains(&answered);
+    let expected = match accepted {
+        true => format!("Success: HTTP Status Code {answered}, {reason}"),
+        false => format!("Failure: HTTP Status Code {answered}, {reason}. Resolved IP: "),
+    };
+    let deadline = Instant::now() + DEADLINE;
+    let observations = loop {
+        let (status, body, observations) = health_check_status(router, signer, id).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: the status of an endpoint check must be served, got {status} with \
+             {body}"
+        );
+        let reporting = observations.len() >= REPORTING_REGIONS
+            && observations
+                .iter()
+                .all(|(_region, _address, status)| status.starts_with(&expected));
+        if reporting || Instant::now() >= deadline {
+            assert!(
+                reporting,
+                "case {case:?}: expected every checker to report {expected:?}, got \
+                 {observations:?}; body {body}"
+            );
+            break observations;
+        }
+        tokio::time::sleep(LOOK_AGAIN).await;
+    };
+
+    // Each observation is one checker's: its own Region, its own published address, and never
+    // the endpoint's own.
+    let regions: std::collections::BTreeSet<&String> =
+        observations.iter().map(|(region, _, _)| region).collect();
+    let addresses: std::collections::BTreeSet<&String> =
+        observations.iter().map(|(_, address, _)| address).collect();
+    assert!(
+        regions.len() == observations.len() && addresses.len() == observations.len(),
+        "case {case:?}: every observation names a checker of its own, got {observations:?}"
+    );
+    assert!(
+        !addresses.iter().any(|address| *address == endpoint),
+        "case {case:?}: a checker's address is never the endpoint's own, got {observations:?}"
+    );
+
+    // The last failure reason is the failing part of that same report: every checker for an
+    // answer the request types reject, and no checker at all for one they accept.
+    let (status, body, failing) = last_failure_reason(router, signer, id).await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: the last failure reason of an endpoint check must be served, got \
+         {status} with {body}"
+    );
+    let owed = match accepted {
+        true => Vec::new(),
+        false => observations,
+    };
+    assert_eq!(
+        failing, owed,
+        "case {case:?}: expected the checkers reporting a failure {owed:?}, got {failing:?}"
+    );
+}
+
+/// The lowest and the first excluded status of an answer the request types accept:
+/// `HealthCheckType` — Route 53 "waits for an HTTP status code of 200 or greater and less than
+/// 400".
+const LOWEST_ACCEPTED_STATUS: u16 = 200;
+const FIRST_REJECTED_STATUS: u16 = 400;

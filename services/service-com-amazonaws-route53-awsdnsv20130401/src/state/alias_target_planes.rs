@@ -130,6 +130,42 @@ impl ServedPlanes {
         self.served_by(target).is_some()
     }
 
+    /// The ONE address this emulator published on the interface `host` names, and `None` where
+    /// it published none there or published more than one.
+    ///
+    /// A resource of this emulator is published as the `host:port` a client dials, and the port
+    /// is part of it: the core cannot bind the port a scheme is served on — one port serves one
+    /// listener — so each plane answers at a port of its own. A client handed only the HOST of
+    /// such an endpoint (a member that carries no port, a hostname read out of a published URL)
+    /// therefore holds half the address, and the half it holds names a plane only where ONE
+    /// stands on that interface. Where two or more do, the host names no one of them, and this
+    /// answers `None` rather than picking: nothing of this emulator is the endpoint such a
+    /// caller named.
+    ///
+    /// Both registers are asked ([`::service_common::dialable_data_planes`] and
+    /// [`::service_common::published_data_planes`], each by the same reading of one interface's
+    /// spellings), and an address held in both is one address.
+    #[must_use]
+    pub fn sole_plane_on_interface(&self, host: &str) -> Option<String> {
+        let mut found: Vec<String> = self
+            .dialable
+            .as_ref()
+            .map(|planes| planes.authorities_on_interface(host))
+            .unwrap_or_default();
+        found.extend(
+            self.published
+                .as_ref()
+                .map(|planes| planes.authorities_on_interface(host))
+                .unwrap_or_default(),
+        );
+        found.sort_unstable();
+        found.dedup();
+        match found.as_slice() {
+            [sole] => Some(sole.clone()),
+            _ => None,
+        }
+    }
+
     /// The ADDRESS the endpoint `target` names is reached at, for a target this emulator
     /// serves a plane at — and `None` for every other target, whose addresses nothing here
     /// knows.

@@ -438,6 +438,26 @@ impl DialablePlanes {
         })
     }
 
+    /// Every address open on the INTERFACE `host` names, in the order the register holds them.
+    ///
+    /// The register is keyed by `host:port`, so a reader holding only a HOST — a client handed
+    /// an endpoint's hostname, which is all a member carrying no port can give it — cannot ask
+    /// it which address that endpoint stands at. This is that question, read by the same
+    /// reading of one interface's spellings [`Self::dialable`] makes
+    /// (`crate::published_data_planes::PublishedPlanes::authorities_on_interface` is its twin
+    /// over the other register).
+    #[must_use]
+    pub fn authorities_on_interface(&self, host: &str) -> Vec<String> {
+        let held = self.0.lock();
+        held.open
+            .keys()
+            .filter(|authority| {
+                crate::published_data_planes::on_the_same_interface(authority, host)
+            })
+            .cloned()
+            .collect()
+    }
+
     /// How many addresses are open, for a caller that reports on the register itself.
     #[must_use]
     pub fn len(&self) -> usize {

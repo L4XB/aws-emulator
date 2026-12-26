@@ -58,6 +58,9 @@
 //! error is reported — in the payload, as the `AWS_KINESISVIDEO_ERROR_CODE` /
 //! `AWS_KINESISVIDEO_ERROR_ID` pair of the chunk framing — because the response of a
 //! streaming operation has already been answered 200 by the time its media is produced.
+//! A payload is Matroska, so that pair reaches the client the way Matroska carries it: as
+//! a level-1 `Tags` element inside a level-0 `Segment`, which for a session that carries
+//! no chunk is a Segment the payload opens for it.
 //! A request this handler cannot place on the stream at all never starts a session, and is
 //! still refused with the modelled error for it.
 //!
@@ -746,9 +749,15 @@ fn fragment_number_order(left: &str, right: &str) -> std::cmp::Ordering {
 //
 // Stored bytes that are not such a document have no tree to carry the element in, and
 // the error that stops a session belongs to no chunk at all: those are the one `Tags`
-// element written OUTSIDE a document, from fixed Matroska elements whose ids the
+// element this handler writes itself, from fixed Matroska elements whose ids the
 // Matroska specification defines and whose sizes are EBML variable-size integers
-// (RFC 8794 section 4).
+// (RFC 8794 section 4). The payload a stopped session answers carries no media bytes at
+// all, so it is the Matroska DOCUMENT that element is read as — the element inside a
+// level-0 `Segment` opened for it ([`inside_a_segment`]), since a reader places a
+// level-1 element inside a Segment and refuses one written at the top level, which is
+// the same reason the ingest plane opens a Segment for a container that carried none
+// ([`crate::service::matroska`]).
+
 
 /// Matroska `Tags` (level-1 master element). Element ids are written verbatim: an id
 /// is itself already an EBML variable-size integer.
@@ -764,8 +773,8 @@ pub const ID_TAG_NAME: &[u8] = &[0x45, 0xA3];
 /// Matroska `TagString` (the pair's value, UTF-8).
 pub const ID_TAG_STRING: &[u8] = &[0x44, 0x87];
 /// Matroska `Segment` (level 0): the parent the Matroska element hierarchy places a
-/// level-1 element inside, so the parent a `Tags` element is READ inside
-/// ([`tags_tree`]).
+/// level-1 element inside, so the parent a `Tags` element is SERVED and READ inside
+/// ([`inside_a_segment`]).
 pub const ID_SEGMENT: &[u8] = &[0x18, 0x53, 0x80, 0x67];
 
 /// How much media one `GetMedia` session carries before it ends and hands back the
@@ -855,15 +864,34 @@ fn kvs_tag_pairs(
     ]
 }
 
-/// The `Tags` element that ends a session an error stopped, carrying the other pair
-/// `GetMediaOutput$Payload` documents — "The following tags will be present if an error
-/// occurs: AWS_KINESISVIDEO_ERROR_CODE … AWS_KINESISVIDEO_ERROR_ID" — for the condition
-/// that stopped it.
-fn kvs_error_tags_element(stop: SessionStop) -> Vec<u8> {
-    tags_element(&[
+/// The whole payload a session an error stopped answers with: the `Tags` element carrying
+/// the other pair `GetMediaOutput$Payload` documents — "The following tags will be present
+/// if an error occurs: AWS_KINESISVIDEO_ERROR_CODE … AWS_KINESISVIDEO_ERROR_ID" — for the
+/// condition that stopped it, as a Matroska document of its own.
+///
+/// That payload carries no chunk whose Segment the element could be carried into, so the
+/// document opens a Segment for it ([`inside_a_segment`]): the payload is "Matroska (MKV)
+/// tags", and `Tags` is a level-1 element a reader places inside a Segment and refuses at
+/// the top level, so a client demuxing this payload reads the reported condition only
+/// inside one.
+fn kvs_error_tags_document(stop: SessionStop) -> Vec<u8> {
+    inside_a_segment(&tags_element(&[
         ("AWS_KINESISVIDEO_ERROR_CODE", stop.code.to_string()),
         ("AWS_KINESISVIDEO_ERROR_ID", stop.id.to_string()),
-    ])
+    ]))
+}
+
+/// The bytes of a level-1 `element` as the Matroska document that element is read as:
+/// inside the level-0 `Segment` the Matroska element hierarchy places it in.
+///
+/// The ONE statement of that framing, used wherever this handler needs the element as a
+/// document rather than as a child of a stored chunk's own Segment: the payload a stopped
+/// session answers with ([`kvs_error_tags_document`]) and the bytes the element is read
+/// back out of as the tree a chunk's Segment carries ([`tags_tree`]).
+fn inside_a_segment(element: &[u8]) -> Vec<u8> {
+    let mut document = Vec::new();
+    push_ebml_element(&mut document, ID_SEGMENT, element);
+    document
 }
 
 /// One Matroska `Tags` element over `pairs`: a single `Tag` holding one `SimpleTag` per
@@ -872,8 +900,9 @@ fn kvs_error_tags_element(stop: SessionStop) -> Vec<u8> {
 /// The ONE statement of this operation's framing, whichever of its two forms a chunk is
 /// served in: written straight as bytes for the element that sits OUTSIDE any document —
 /// media that is not a Matroska document this can carry it into, and the error that stops
-/// a session, which belongs to no chunk — and read back out of those same bytes as the
-/// element tree [`tags_tree`] carries into a chunk's Segment.
+/// a session, whose payload is that element as a document of its own
+/// ([`kvs_error_tags_document`]) — and read back out of those same bytes as the element
+/// tree [`tags_tree`] carries into a chunk's Segment.
 fn tags_element(pairs: &[(&str, String)]) -> Vec<u8> {
     let mut tag_body = Vec::new();
     // What the tag describes, stated as Matroska states "the whole Segment": an empty
@@ -906,11 +935,10 @@ fn tags_tree(pairs: &[(&str, String)]) -> Option<Vec<MatroskaSpec>> {
     // `Tags` is a level-1 element, which the reader reads as the child of a Segment it is:
     // the element's own bytes inside a Segment opened for this read alone, whose own two
     // elements are left out of the tree that comes back.
-    let mut inside_a_segment = Vec::new();
-    push_ebml_element(&mut inside_a_segment, ID_SEGMENT, &tags_element(pairs));
+    let document = inside_a_segment(&tags_element(pairs));
     let mut tree: Vec<MatroskaSpec> = Vec::new();
     let mut reached = false;
-    for read in WebmIterator::new(Cursor::new(inside_a_segment.as_slice()), &[]) {
+    for read in WebmIterator::new(Cursor::new(document.as_slice()), &[]) {
         let element = read.ok()?;
         reached |= matches!(element, MatroskaSpec::Tags(Master::Start));
         let ends = matches!(element, MatroskaSpec::Tags(Master::End));
@@ -1518,7 +1546,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 );
                 return Ok(GetMediaOutput {
                     content_type: Some(content_type),
-                    payload: kvs_error_tags_element(stop),
+                    payload: kvs_error_tags_document(stop),
                 });
             }
         };
@@ -1786,15 +1814,6 @@ mod tests {
         run
     }
 
-    /// The bytes of a level-1 `element` as a document the reader walks: inside the Segment
-    /// the Matroska element hierarchy places it in, which is where a chunk's own framing is
-    /// read from too.
-    fn inside_a_segment(element: &[u8]) -> Vec<u8> {
-        let mut document = Vec::new();
-        push_ebml_element(&mut document, ID_SEGMENT, element);
-        document
-    }
-
     /// The name/value pairs a run of elements states, in document order.
     fn run_pairs(case: &str, run: &[MatroskaSpec]) -> Vec<(String, String)> {
         let mut pairs: Vec<(String, String)> = Vec::new();
@@ -1889,8 +1908,10 @@ mod tests {
         }
     }
 
-    /// RULE, through the third writer of the framing: the element that ends a session an
-    /// error stopped is that one element shape too, over the catalog's conditions.
+    /// RULE, through the third writer of the framing: the payload that ends a session an
+    /// error stopped carries that one element shape too, over the catalog's conditions, and
+    /// carries it where Matroska places a level-1 element — inside a level-0 `Segment`, so
+    /// a client demuxing the payload reads the condition that stopped the session.
     #[test]
     fn a_stopped_sessions_element_is_that_one_element() {
         // Conditions of the catalog `GetMediaOutput$Payload` documents
@@ -1909,7 +1930,20 @@ mod tests {
             },
         ] {
             let case = format!("stop {}", stop.id);
-            let run = tags_run(&case, &inside_a_segment(&kvs_error_tags_element(stop)));
+            let payload = kvs_error_tags_document(stop);
+            // The payload a client demuxes: one `Tags` element, inside the Segment the
+            // element hierarchy places it in, and no media.
+            assert_eq!(
+                walk(&case, &payload),
+                Walked {
+                    inside_a_segment: 1,
+                    outside_a_segment: 0,
+                    frames: 0,
+                },
+                "case {case:?}: a stopped session's payload is a Matroska document whose \
+                 framing sits inside its Segment"
+            );
+            let run = tags_run(&case, &payload);
             assert_eq!(
                 run_pairs(&case, &run),
                 vec![

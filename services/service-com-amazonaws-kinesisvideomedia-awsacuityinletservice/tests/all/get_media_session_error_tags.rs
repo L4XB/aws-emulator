@@ -9,7 +9,10 @@
 //! > session it answered is reported in the payload rather than as an HTTP status: the
 //! > `Tags` element the session ends with carries `AWS_KINESISVIDEO_ERROR_CODE`, the
 //! > documented description of the condition, and `AWS_KINESISVIDEO_ERROR_ID`, the integer
-//! > the payload's catalog assigns it. A start selector that names a fragment of the
+//! > the payload's catalog assigns it — and because the payload is Matroska and `Tags` is a
+//! > level-1 element, that element is served inside a level-0 `Segment`, which for a
+//! > session carrying no chunk is a Segment the payload opens for it. A start selector that
+//! > names a fragment of the
 //! > addressed stream which its media no longer holds stops a session that way — the
 //! > catalog's "4000 - Requested fragment is not found" — while a selector this service
 //! > cannot place on the stream at all starts no session and is still refused with the
@@ -29,13 +32,16 @@
 //! (`ingest_fragment`), which is what bounds a stream's media log and therefore the only
 //! writer that drops a fragment off its oldest end.
 
+use std::io::Cursor;
 use std::time::{Duration, SystemTime};
 
 use service_com_amazonaws_kinesisvideomedia_awsacuityinletservice as media;
+use webm_iterable::matroska_spec::{Master, MatroskaSpec};
+use webm_iterable::WebmIterator;
 
 use crate::control_plane_stream_reads::{error_code, status, Harness, REGION};
 use crate::get_media::{
-    assert_same_media_apart_from_credentials, read_ebml_element, read_kvs_tags,
+    assert_same_media_apart_from_credentials, read_ebml_element, read_kvs_tags, ID_SEGMENT,
 };
 use crate::refusal_message_fidelity::message;
 
@@ -113,13 +119,23 @@ fn ingest(harness: &Harness, stream_name: &str, from: usize, count: usize) -> Ve
         .collect()
 }
 
-/// The `Tags` element at the very start of `payload`, when the payload is exactly that one
-/// element and nothing else: the shape a session that stopped before any chunk answers.
-/// `None` when the payload carries anything else.
+/// The `AWS_KINESISVIDEO_*` pairs of the one `Tags` element `payload` carries, when the
+/// payload is exactly the Matroska document a session that stopped before any chunk answers:
+/// one level-0 `Segment` and nothing else, holding that element and nothing else. `None`
+/// when the payload carries anything else.
+///
+/// `Tags` is a level-1 Matroska element — a child of the `Segment` — so the document the
+/// payload is reads the reported condition only inside one, which
+/// [`a_stopped_sessions_payload_is_a_matroska_document_the_reader_walks`] walks with the
+/// maintained Matroska reader the way a client's demuxer does.
 fn only_tags_element(payload: &[u8]) -> Option<Vec<(String, String)>> {
-    let (_, _, used) = read_ebml_element(payload)?;
-    let tags = read_kvs_tags(payload);
-    (used == payload.len() && !tags.is_empty()).then_some(tags)
+    let (id, segment, used) = read_ebml_element(payload)?;
+    if id != ID_SEGMENT || used != payload.len() {
+        return None;
+    }
+    let (_, _, inside) = read_ebml_element(segment)?;
+    let tags = read_kvs_tags(segment);
+    (inside == segment.len() && !tags.is_empty()).then_some(tags)
 }
 
 /// The value of `name` in `tags`, or the empty string when the element does not carry it.
@@ -346,6 +362,179 @@ async fn a_session_stopped_by_a_missing_fragment_reports_the_documented_error_ta
                     );
                 }
             }
+        }
+    }
+}
+
+/// What one walk of a payload with the maintained Matroska reader sees — what a client's
+/// demuxer gets when it reads the payload as the "Matroska (MKV) tags" the payload
+/// documentation describes.
+#[derive(Debug, Default)]
+struct WalkedPayload {
+    /// How many level-0 `Segment` masters the payload opens.
+    segments: usize,
+    /// How many `Tags` masters sit INSIDE a Segment — where the Matroska element hierarchy
+    /// places a level-1 element.
+    tags_inside_a_segment: usize,
+    /// How many `Tags` masters sit at level 0, outside every Segment. `Tags` is a level-1
+    /// element, so this is zero.
+    tags_outside_a_segment: usize,
+    /// How many `Cluster` masters the payload carries: a session that stopped before any
+    /// chunk delivers no media.
+    clusters: usize,
+    /// The `TagName`/`TagString` pairs the payload states, in document order.
+    pairs: Vec<(String, String)>,
+}
+
+/// Walk `payload` with the maintained Matroska reader, the way a client's demuxer does.
+/// Panics when the bytes do not read as Matroska at all.
+fn walk(case: &str, payload: &[u8]) -> WalkedPayload {
+    let mut seen = WalkedPayload::default();
+    // How many Segments are open: the LEVEL the element being read sits at.
+    let mut depth = 0usize;
+    let mut name: Option<String> = None;
+    for read in WebmIterator::new(Cursor::new(payload), &[]) {
+        let element = read.unwrap_or_else(|error| {
+            panic!(
+                "case {case:?}: the payload must read as Matroska, got {error:?} after \
+                 {} segment(s)",
+                seen.segments
+            )
+        });
+        match &element {
+            MatroskaSpec::Segment(Master::Start) => {
+                depth += 1;
+                seen.segments += 1;
+            }
+            MatroskaSpec::Segment(Master::End) => depth = depth.saturating_sub(1),
+            MatroskaSpec::Cluster(Master::Start) => seen.clusters += 1,
+            MatroskaSpec::Tags(Master::Start) => {
+                if depth == 0 {
+                    seen.tags_outside_a_segment += 1;
+                } else {
+                    seen.tags_inside_a_segment += 1;
+                }
+            }
+            MatroskaSpec::TagName(value) => name = Some(value.clone()),
+            MatroskaSpec::TagString(value) => {
+                let held = name.take().unwrap_or_else(|| {
+                    panic!("case {case:?}: a TagString with no TagName in front of it")
+                });
+                seen.pairs.push((held, value.clone()));
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(
+        depth, 0,
+        "case {case:?}: every Segment the payload opens must be closed, {depth} left open"
+    );
+    seen
+}
+
+/// RULE: the payload a stopped session answers with is a Matroska DOCUMENT — the error
+/// framing is a level-1 `Tags` element, so it sits inside a level-0 `Segment` the payload
+/// opens for it, and a client demuxing the payload reads the documented
+/// `AWS_KINESISVIDEO_ERROR_CODE` / `AWS_KINESISVIDEO_ERROR_ID` pair out of it.
+///
+/// The rows span what the rule generalises over: WHICH identifier names the fragment that
+/// is gone (a fragment number and a continuation token), WHERE in the run of fragments that
+/// are gone it sits (the stream's first, the last one dropped, one between them), and both
+/// identifier forms the request addresses the stream with.
+#[tokio::test]
+async fn a_stopped_sessions_payload_is_a_matroska_document_the_reader_walks() {
+    let harness = Harness::new();
+    let name = "error-tag-document-probe";
+    let arn = harness.create_stream(name).await;
+
+    // Fill the log exactly to its ceiling, read it once to be handed a cursor for every
+    // chunk it holds, then produce past the ceiling so the oldest fragments — and the
+    // cursors that named them — are dropped.
+    let ceiling = media::state::MAX_STORED_FRAGMENTS_PER_STREAM;
+    let filled = ingest(&harness, name, 0, ceiling);
+    let seeded: Vec<Vec<u8>> = (0..ceiling).map(chunk_bytes).collect();
+    let tokens = cursors_of_the_whole_log(&harness, name, &seeded).await;
+    ingest(&harness, name, ceiling, OVERSHOOT);
+
+    let dropped_numbers = &filled[..OVERSHOOT];
+    let dropped_cursors = &tokens[..OVERSHOOT - 1];
+
+    // (case, the start selector naming a fragment the log no longer holds)
+    let rows: Vec<(&str, serde_json::Value)> = vec![
+        (
+            "the stream's first fragment number, since dropped",
+            fragment_number_selector(&dropped_numbers[0]),
+        ),
+        (
+            "a fragment number between the ends of the run that was dropped",
+            fragment_number_selector(&dropped_numbers[OVERSHOOT / 2]),
+        ),
+        (
+            "the newest fragment number that was dropped",
+            fragment_number_selector(&dropped_numbers[OVERSHOOT - 1]),
+        ),
+        (
+            "a cursor minted for the stream's first chunk, since dropped",
+            continuation_token_selector(&dropped_cursors[0]),
+        ),
+        (
+            "a cursor minted for the last chunk that was dropped",
+            continuation_token_selector(&dropped_cursors[OVERSHOOT - 2]),
+        ),
+    ];
+
+    let addressings: Vec<(&str, serde_json::Value)> = vec![
+        ("by name", serde_json::json!({ "StreamName": name })),
+        ("by ARN", serde_json::json!({ "StreamARN": arn.clone() })),
+    ];
+
+    for (row_case, selector) in &rows {
+        for (addressing_case, addressing) in &addressings {
+            let case = format!("{row_case}, addressed {addressing_case}");
+            let response = harness.get_media(addressing, selector.clone()).await;
+            assert_eq!(
+                status(&response),
+                200,
+                "case {case:?}: a session that stopped is still answered 200, got {} ({})",
+                status(&response),
+                error_code(&response)
+            );
+            let read = walk(&case, response.body());
+            assert_eq!(
+                read.tags_outside_a_segment, 0,
+                "case {case:?}: Tags is a level-1 element, so none of the payload's framing \
+                 may sit outside a Segment, got {} at level 0",
+                read.tags_outside_a_segment
+            );
+            assert_eq!(
+                read.segments, 1,
+                "case {case:?}: expected the one Segment the error framing is carried in, \
+                 got {}",
+                read.segments
+            );
+            assert_eq!(
+                read.tags_inside_a_segment, 1,
+                "case {case:?}: expected exactly one Tags element inside that Segment, got {}",
+                read.tags_inside_a_segment
+            );
+            assert_eq!(
+                read.clusters, 0,
+                "case {case:?}: a session that stopped before any chunk carries no media, \
+                 got {} Cluster(s)",
+                read.clusters
+            );
+            assert_eq!(
+                read.pairs,
+                vec![
+                    (
+                        ERROR_CODE_TAG.to_string(),
+                        FRAGMENT_NOT_FOUND_DESCRIPTION.to_string()
+                    ),
+                    (ERROR_ID_TAG.to_string(), FRAGMENT_NOT_FOUND_ID.to_string()),
+                ],
+                "case {case:?}: expected the documented error pair, got {:?}",
+                read.pairs
+            );
         }
     }
 }

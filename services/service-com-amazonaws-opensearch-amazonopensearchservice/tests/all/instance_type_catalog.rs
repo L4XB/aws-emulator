@@ -18,8 +18,10 @@
 //!   not list at all, carries every value it does list, and leaves out a family the
 //!   release does not offer;
 //! * each entry's `InstanceRole` is the set of node roles an instance of its FAMILY
-//!   serves — the same for every size of a family and on every release that offers it,
-//!   never a coordinator without a master, never the warm role beside another — and
+//!   serves, narrowed to the sizes the service publishes a role on — the same for every
+//!   size of a family up to the published coordinator ceiling and on every release that
+//!   offers it, never a coordinator without a master, never the warm role beside another —
+//!   and
 //!   each feature member follows the engine release the feature is available from AND
 //!   what the family can serve; a feature available on one release stays available on a
 //!   later one;
@@ -321,6 +323,25 @@ fn size_rank(instance_type: &str) -> usize {
         .unwrap_or_else(|| {
             panic!("case {instance_type}: expected a published instance size, got {size}")
         })
+}
+
+/// The largest size the catalog publishes the dedicated-coordinator role on: the recorded
+/// listings carry the role on the sizes up to this one and the two other hot-tier roles
+/// alone on the larger sizes of the very same family.
+///
+/// Shared with the sibling suites that read an entry's roles back.
+pub(crate) const COORDINATOR_CEILING_SIZE: &str = "12xlarge";
+
+/// Whether the catalog publishes the dedicated-coordinator role on `instance_type`'s SIZE
+/// — a size at or below [`COORDINATOR_CEILING_SIZE`] among the published sizes.
+///
+/// Shared with the sibling suites that read an entry's roles back.
+pub(crate) fn coordinator_size(instance_type: &str) -> bool {
+    let ceiling = SIZES_SMALLEST_FIRST
+        .iter()
+        .position(|candidate| *candidate == COORDINATOR_CEILING_SIZE)
+        .expect("the published sizes carry the ceiling");
+    size_rank(instance_type) <= ceiling
 }
 
 /// Which bucket of the table the CATALOG holds its entries in `instance_type` sits in: the
@@ -793,17 +814,27 @@ async fn roles_and_features_follow_the_family_and_the_engine_release() {
                  got {reported:?}"
             );
 
-            // The roles are the family's: every size of it, on every release that offers
-            // it, reports the same set.
-            let remembered = roles_by_family
-                .entry(family.to_string())
-                .or_insert_with(|| (case.clone(), reported.clone()));
-            assert_eq!(
-                reported, remembered.1,
-                "case {case}: expected the roles the family serves, the same as {}, got \
-                 {reported:?}",
-                remembered.0
-            );
+            // The roles are the family's, narrowed to the sizes the service publishes the
+            // coordinator role on: every size of a family at or below the published ceiling
+            // reports the same set, on every release that offers it, and a size above the
+            // ceiling reports that set without the coordinator role.
+            if coordinator_size(&instance_type) {
+                let remembered = roles_by_family
+                    .entry(family.to_string())
+                    .or_insert_with(|| (case.clone(), reported.clone()));
+                assert_eq!(
+                    reported, remembered.1,
+                    "case {case}: expected the roles the family serves, the same as {}, got \
+                     {reported:?}",
+                    remembered.0
+                );
+            } else {
+                assert!(
+                    !has("coordinator"),
+                    "case {case}: expected no dedicated-coordinator role above the published \
+                     ceiling of {COORDINATOR_CEILING_SIZE}, got {reported:?}"
+                );
+            }
 
             assert!(
                 entry["AvailabilityZones"].is_null(),
@@ -818,7 +849,7 @@ async fn roles_and_features_follow_the_family_and_the_engine_release() {
     // one row per published set, each naming a family of its own.
     for (family, expected) in [
         ("m6g", vec!["data", "master", "coordinator"]),
-        ("c6g", vec!["data", "master"]),
+        ("c6g", vec!["data", "master", "coordinator"]),
         ("r5", vec!["data", "master", "coordinator"]),
         ("r6gd", vec!["data", "master"]),
         ("i3", vec!["data", "master"]),
@@ -937,7 +968,7 @@ async fn anchored_entries_are_reported_exactly() {
                 "AppLogsEnabled": true,
                 "AdvancedSecurityEnabled": true,
                 "WarmEnabled": true,
-                "InstanceRole": ["data", "master"],
+                "InstanceRole": ["data", "master", "coordinator"],
             }),
         ),
         (

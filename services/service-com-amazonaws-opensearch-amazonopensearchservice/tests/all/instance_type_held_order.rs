@@ -82,7 +82,7 @@ const CATALOG_LEADS_WITH: &str = "m7i.2xlarge.search";
 
 /// The entries the catalog's walk puts after [`CATALOG_LEADS_WITH`], in that order.
 const CATALOG_FOLLOWS: [&str; 4] = [
-    "r5.24xlarge.search",
+    "c8g.12xlarge.search",
     "oi2.8xlarge.search",
     "r7i.12xlarge.search",
     "i4g.16xlarge.search",

@@ -11,17 +11,21 @@
 //! second copy of them, and states the rules neither of them does:
 //!
 //! * `InstanceTypeDetails$InstanceRole` is the role set the service publishes for the entry's
-//!   FAMILY — read off the service's own listings, exactly as the sizes a family is offered
-//!   in and the releases that offer it are, and not derived from the family's instance class
-//!   or from where its data sits. The recorded listings carry the dedicated-coordinator role
-//!   for the general-purpose line and for most of the memory-optimized one, carry it for no
-//!   family of the compute-optimized line, and publish one memory-optimized generation for
-//!   the data tier alone. What IS a rule about them, and is asserted here over whole
-//!   listings, is that the set belongs to the family: every published size of a family
-//!   reports it, and every release that offers the family reports the same one;
+//!   FAMILY, narrowed to the sizes it publishes a role on — read off the service's own
+//!   listings, exactly as the sizes a family is offered in and the releases that offer it are,
+//!   and not derived from the family's instance class or from where its data sits. The
+//!   recorded listings carry the dedicated-coordinator role for the general-purpose line, for
+//!   the compute-optimized line and for most of the memory-optimized one, publish one
+//!   memory-optimized generation for the data tier alone, and carry the two hot-tier roles
+//!   alone on a size above the published coordinator ceiling of a family that publishes the
+//!   role on its smaller sizes. What IS a rule about them, and is asserted here over whole
+//!   listings, is that the set belongs to the family up to that ceiling: every published size
+//!   of a family at or below it reports the same set, every release that offers the family
+//!   reports it, and a larger size reports that set less the coordinator role;
 //! * two entries the table holds in ONE bucket are read in the order the catalog was entered
-//!   into it, which is family by family BY NAME with no generation grouping above it: a
-//!   previous generation sharing a bucket with a current one is therefore listed first.
+//!   into it, which is family by family in the order the service ADDED them — a family's
+//!   generation is what dates it — so an older family sharing a bucket with a newer one is
+//!   listed first.
 //!
 //! A family the service does not publish is absent from both surfaces however the compute
 //! service publishes its generation, which the last case holds.
@@ -29,13 +33,17 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::domain_lifecycle::{error_code, Emulator};
-use super::instance_type_catalog::{catalog_bucket, family, instance_types, roles, whole_listing};
+use super::instance_type_catalog::{
+    catalog_bucket, coordinator_size, family, instance_types, roles, whole_listing,
+    COORDINATOR_CEILING_SIZE,
+};
 use super::instance_type_limits::{describe_limits, storage_type_names};
 
 /// The roles a family the service publishes the dedicated-coordinator role for serves.
 const DATA_MASTER_COORDINATOR: &[&str] = &["data", "master", "coordinator"];
 
-/// The roles a master-eligible family the coordinator role is not published for serves.
+/// The roles a master-eligible family the coordinator role is not published for serves, and
+/// the roles a size above the published ceiling of a coordinator-capable family serves.
 const DATA_AND_MASTER: &[&str] = &["data", "master"];
 
 /// The role a family published for the DATA TIER alone serves.
@@ -72,11 +80,12 @@ const RELEASES: [&str; 5] = [
 
 /// One row per published role set and per class of the catalog, each naming a different
 /// family and a different published size. Source of the sets: the recorded listings of this
-/// operation, which carry the coordinator role for the general-purpose line and for the
-/// EBS-backed and Graviton3 NVMe-backed memory families, withhold it from the
-/// compute-optimized line and from the Graviton2 NVMe-backed one, and publish the Graviton4
-/// NVMe-backed memory family for the data tier alone.
-const ROLE_TABLE: [(&str, &[&str]); 17] = [
+/// operation, which carry the coordinator role for the general-purpose line, for the
+/// compute-optimized line and for the EBS-backed and Graviton3 NVMe-backed memory families,
+/// withhold it from the Graviton2 NVMe-backed one, publish the Graviton4 NVMe-backed memory
+/// family for the data tier alone, and withhold it from a size above the published ceiling
+/// (`c7i.16xlarge.search`, whose own family publishes it on every smaller size).
+const ROLE_TABLE: [(&str, &[&str]); 19] = [
     // General purpose, every processor line of it: the role is published for all of them.
     ("m7i.2xlarge.search", DATA_MASTER_COORDINATOR),
     ("m8g.xlarge.search", DATA_MASTER_COORDINATOR),
@@ -90,10 +99,13 @@ const ROLE_TABLE: [(&str, &[&str]); 17] = [
     ("r7gd.4xlarge.search", DATA_MASTER_COORDINATOR),
     ("r6g.4xlarge.search", DATA_MASTER_COORDINATOR),
     ("r6gd.16xlarge.search", DATA_AND_MASTER),
-    // Compute optimized, which the role is published for on no processor line.
+    // Compute optimized, which the role is published for on every processor line of it — and
+    // the size above the ceiling of one of those families, which publishes it no longer.
+    ("c8g.12xlarge.search", DATA_MASTER_COORDINATOR),
+    ("c7i.2xlarge.search", DATA_MASTER_COORDINATOR),
     ("c7i.16xlarge.search", DATA_AND_MASTER),
-    ("c6g.2xlarge.search", DATA_AND_MASTER),
-    ("c5.4xlarge.search", DATA_AND_MASTER),
+    ("c6g.2xlarge.search", DATA_MASTER_COORDINATOR),
+    ("c5.4xlarge.search", DATA_MASTER_COORDINATOR),
     // Storage optimized: the generations that predate the engine fork stay
     // master-eligible, the ones that arrived after it are published for the data tier.
     ("i4g.16xlarge.search", DATA_AND_MASTER),
@@ -117,12 +129,12 @@ const GRAVITON_STORAGE_LADDER: [&str; 6] = [
 ];
 
 /// Values that name a family of the compute service the SEARCH catalog does not publish, so
-/// they name no instance type at all: two sizes of the Graviton4 compute-optimized family,
+/// they name no instance type at all: two sizes of the Graviton3 compute-optimized family,
 /// which the recorded listings of the current releases carry at none of their positions, and
 /// a burstable Graviton size the catalog publishes no entry for.
 const OUTSIDE_THE_CATALOG: [&str; 3] = [
-    "c8g.12xlarge.search",
-    "c8g.8xlarge.search",
+    "c7g.12xlarge.search",
+    "c7g.8xlarge.search",
     "t4g.2xlarge.search",
 ];
 
@@ -165,15 +177,18 @@ async fn an_entry_reports_the_role_set_published_for_its_family() {
     );
 }
 
-/// RULE, as an invariant over whole listings: the role set belongs to the FAMILY — every
-/// published size of a family reports it, and every release that offers the family reports
-/// the same one, so neither a size nor a release moves it.
+/// RULE, as an invariant over whole listings: the role set belongs to the FAMILY up to the
+/// size the service publishes the coordinator role to — every published size of a family at
+/// or below that ceiling reports it, every release that offers the family reports the same
+/// one, and a larger size reports that set less the coordinator role, so neither a release
+/// nor a size inside the ceiling moves it.
 #[tokio::test]
 async fn the_role_set_is_the_familys_on_every_size_and_every_release() {
     let emulator = Emulator::new();
 
     let mut by_family: BTreeMap<String, (String, Vec<String>)> = BTreeMap::new();
     let mut entries = 0_usize;
+    let mut above_the_ceiling = 0_usize;
     for release in RELEASES {
         let listing = whole_listing(&emulator, release, "").await;
         assert!(
@@ -189,6 +204,15 @@ async fn the_role_set_is_the_familys_on_every_size_and_every_release() {
                 "case {case}: expected the roles an instance of the family serves, got none"
             );
             entries += 1;
+            if !coordinator_size(&instance_type) {
+                above_the_ceiling += 1;
+                assert!(
+                    !reported.iter().any(|role| role == "coordinator"),
+                    "case {case}: expected no dedicated-coordinator role above the published \
+                     ceiling of {COORDINATOR_CEILING_SIZE}, got {reported:?}"
+                );
+                continue;
+            }
             let remembered = by_family
                 .entry(family(&instance_type).to_owned())
                 .or_insert_with(|| (case.clone(), reported.clone()));
@@ -201,11 +225,12 @@ async fn the_role_set_is_the_familys_on_every_size_and_every_release() {
         }
     }
 
-    // The invariant really spans the catalog: several releases, every family, many sizes.
+    // The invariant really spans the catalog: several releases, every family, many sizes —
+    // and sizes on both sides of the published ceiling.
     assert!(
-        entries > 400 && by_family.len() > 20,
+        entries > 400 && by_family.len() > 20 && above_the_ceiling > 20,
         "case the release table: expected the rule asserted over the whole catalog, got \
-         {entries} entries across {} families",
+         {entries} entries across {} families, {above_the_ceiling} of them above the ceiling",
         by_family.len()
     );
 }
@@ -313,8 +338,9 @@ async fn a_family_the_service_does_not_publish_names_no_instance_type() {
 }
 
 /// RULE: two entries one bucket of the table holds are read in the order the catalog was
-/// ENTERED into it — family by family by name — so a bucket holding a previous generation
-/// beside a current one lists the previous generation first.
+/// ENTERED into it — family by family in the order the service ADDED them, a family's
+/// generation being what dates it — so a bucket holding an older family beside a newer one
+/// lists the older one first.
 #[tokio::test]
 async fn one_buckets_entries_are_read_in_the_order_the_catalog_was_entered() {
     let emulator = Emulator::new();
@@ -341,7 +367,7 @@ async fn one_buckets_entries_are_read_in_the_order_the_catalog_was_entered() {
             for pair in held.windows(2) {
                 let (before, after) = (family(&pair[0]), family(&pair[1]));
                 assert!(
-                    before <= after,
+                    entered_rank(before) <= entered_rank(after),
                     "case {release}: expected bucket {bucket} read in the order the catalog \
                      was entered, got the {before} family's {} before the {after} family's {}",
                     pair[0],
@@ -360,4 +386,18 @@ async fn one_buckets_entries_are_read_in_the_order_the_catalog_was_entered() {
         "case the release table: expected buckets holding several families, got \
          {shared_buckets} shared buckets and {crossings} family crossings"
     );
+}
+
+/// Where one family sits in the order the catalog was entered into the table: its
+/// GENERATION, which is the number its name carries and what dates the family, and its name
+/// to separate two families of one generation.
+fn entered_rank(family: &str) -> (u32, String) {
+    let generation = family
+        .chars()
+        .skip_while(|character| !character.is_ascii_digit())
+        .take_while(char::is_ascii_digit)
+        .fold(0, |generation, digit| {
+            generation * 10 + digit.to_digit(10).unwrap_or_default()
+        });
+    (generation, family.to_owned())
 }

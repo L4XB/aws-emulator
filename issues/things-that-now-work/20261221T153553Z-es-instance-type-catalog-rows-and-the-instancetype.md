@@ -63,3 +63,46 @@ None of these three clusters carries a `stub_path` or an `owned_by` entry in the
 2. Replay fixture `es-engine-version-and-instance-catalog`, step `task#3`: GET /2021-01-01/opensearch/instanceTypeDetails/<EngineVersion> on the `es` endpoint and diff the InstanceTypeDetails list row-by-row against the recorded page — the InstanceType at each index, its InstanceRole list, and WarmEnabled/AdvancedSecurityEnabled diverge from index [2] onwards.
 3. Replay fixture `opensearch-domain-version-capacity-and-software-update-management`, step `task#5`: the same GET performed during the domain version/capacity flow, and diff InstanceTypeDetails the same way — the same substitutions appear.
 4. Replay fixture `es-engine-version-and-instance-catalog`, step `task#5`: GET /2021-01-01/opensearch/instanceTypeLimits/<EngineVersion>/t9.nonexistent.search. The response is 400 as recorded, but compare `$.message` to the recorded one: the bracketed enum value set after "Member must satisfy enum value set: " is not the OpenSearchPartitionInstanceType enum's membership/order.
+
+## Resolution
+
+Fixed in the `es`/`opensearch` instance-type catalog
+(`services/service-com-amazonaws-opensearch-amazonopensearchservice/src/state/instance_types.rs`), which both
+reads project:
+
+1. The catalog publishes the compute-optimized half of its newest Graviton generation (`c8g`,
+   `large` .. `24xlarge`) beside the general-purpose and memory-optimized halves it already
+   published, so a generation is published whole. The recorded pages name `c8g.12xlarge.search`
+   and `c8g.8xlarge.search`, and the recorded accepted-value set names `c8g.16xlarge.search`.
+2. The dedicated-coordinator role is published for the compute-optimized line as well, and per
+   instance TYPE rather than per family alone: a coordinator-capable family publishes it on the
+   sizes up to `12xlarge` and reports the two other hot-tier roles alone above that. That is the
+   one rule fitting every recorded role row available — `c5.large`, `c5.4xlarge`, `c7i.2xlarge`,
+   `c8g.8xlarge`, `c8g.12xlarge`, `m7i.2xlarge` and `r7i.12xlarge` carry the role, while
+   `c7i.16xlarge`, whose own family publishes it on every smaller size, does not.
+3. The table holding the catalog is filled family by family in the order the service ADDED the
+   families (a family's generation dates it) rather than by family name, so a bucket holding an
+   older family beside a newer one lists the older one first. Required by the recorded pages:
+   `r4.2xlarge.search` precedes `c8g.12xlarge.search` in the bucket they share and
+   `om2.2xlarge.search` precedes `c8g.8xlarge.search` in theirs, while the previously recorded
+   pairing of `r4.xlarge.search` ahead of `r6gd.16xlarge.search` holds under either order.
+
+NOT closed by this change, so a later fixer can decide deliberately rather than re-discover. The
+catalog's ORDER rule is confirmed and is not the open part: the table is 512 buckets wide, keyed on
+the legacy `<family>.<size>.elasticsearch` spelling for the listing and on the hardware name
+`<family>.<size>` for the accepted-value set, with a bucket's chain read oldest family first — the
+recorded `c8g.12xlarge.search` hashes to the bucket `r4.2xlarge.search` sits in and
+`c8g.8xlarge.search` to the one `om2.2xlarge.search` sits in, exactly where the recorded pages carry
+them. What is open is MEMBERSHIP: the recorded pages place `c5.4xlarge.search` two rows and
+`c7i.2xlarge.search` six rows EARLIER than this catalog does, so AWS publishes a few instance types
+fewer than this catalog does in the buckets ahead of those rows (and accordingly in the refusal's
+value set). Index arithmetic over the recorded anchors points at the bucket holding
+`r4.2xlarge.search`, `r5.24xlarge.search` and `ultrawarm1.xlarge.search` — the recorded pages appear
+to carry only two entries where this catalog publishes three, and the recorded row at [3] is the
+entry of the NEXT bucket — but no recorded row names either of those two sizes, and both are values
+the modelled `OpenSearchPartitionInstanceType` set declares, so nothing here establishes that the
+service has stopped publishing them; a recording of one full page would settle both that and the
+rest of the surplus.
+
+Held by `tests/all/instance_type_size_scope.rs` (the generation's publication and the coordinator
+ceiling) and the sibling catalog suites.

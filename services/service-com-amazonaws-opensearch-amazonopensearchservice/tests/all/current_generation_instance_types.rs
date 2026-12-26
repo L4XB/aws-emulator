@@ -41,8 +41,8 @@ use super::instance_type_catalog::list_type;
 const DATA_MASTER_COORDINATOR: &[&str] = &["data", "master", "coordinator"];
 
 /// The roles a master-eligible family the dedicated-coordinator role is not published for
-/// serves — the service publishes that role per family, and the compute-optimized line and
-/// the Graviton2 NVMe-backed memory family are published without it.
+/// serves — the service publishes that role per family and per size, and the Graviton2
+/// NVMe-backed memory family is published without it.
 const DATA_AND_MASTER: &[&str] = &["data", "master"];
 
 /// The role a family published for the DATA TIER alone serves — the OpenSearch-optimized
@@ -61,9 +61,9 @@ const DATA_ONLY: &[&str] = &["data"];
 const CURRENT_GENERATION: [(&str, &str, &str, &[&str]); 5] = [
     // The Graviton2 families, offered from the Graviton prerequisite onwards — so from an
     // Elasticsearch release and on every OpenSearch one. The compute-optimized family of
-    // the generation is published without the dedicated-coordinator role, so the two rows
-    // span both role sets of one generation.
-    ("c6g.xlarge.search", "Elasticsearch_7.9", "Elasticsearch_7.8", DATA_AND_MASTER),
+    // the generation is published with the dedicated-coordinator role on this size, as the
+    // general-purpose one is.
+    ("c6g.xlarge.search", "Elasticsearch_7.9", "Elasticsearch_7.8", DATA_MASTER_COORDINATOR),
     ("m6g.4xlarge.search", "Elasticsearch_7.9", "Elasticsearch_7.8", DATA_MASTER_COORDINATOR),
     // Both halves of the memory-optimized generation the service publishes as a pair: the
     // EBS-backed family and the NVMe-backed one, which the service publishes without the

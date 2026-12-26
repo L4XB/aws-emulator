@@ -36,9 +36,10 @@ use super::instance_type_limits::{describe_limits, limits_by_role};
 const DATA_MASTER_COORDINATOR: &[&str] = &["data", "master", "coordinator"];
 
 /// The roles a master-eligible family the coordinator role is not published for serves: the
-/// service publishes the role per family ([`super::instance_type_role_and_fill_order`] holds
-/// which families), and the compute-optimized line, the burstable families, the previous
-/// generations and the Graviton2 NVMe-backed memory family report these two.
+/// service publishes the role per family and per size
+/// ([`super::instance_type_role_and_fill_order`] holds which families and which sizes), and
+/// the burstable families, the previous generations and the Graviton2 NVMe-backed memory
+/// family report these two.
 const DATA_AND_MASTER: &[&str] = &["data", "master"];
 
 /// The role a family published for the DATA TIER alone serves: its instances hold the
@@ -102,7 +103,7 @@ const ROWS: [Row; 6] = [
     },
     Row {
         instance_type: "c6g.8xlarge.search",
-        roles: DATA_AND_MASTER,
+        roles: DATA_MASTER_COORDINATOR,
         storage: STORAGE_EBS,
         offered_on: "Elasticsearch_7.9",
         before: "Elasticsearch_7.8",

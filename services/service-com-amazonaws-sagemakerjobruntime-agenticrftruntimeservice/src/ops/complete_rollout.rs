@@ -246,8 +246,10 @@ fn service_quota_exceeded(message: String) -> CompleteRolloutError {
     .into()
 }
 
-/// This operation's own modelled 404 `ResourceNotFoundException`, which is how it reports
-/// a `JobArn` that names no job of this account, so the pair names no trajectory of one.
+/// This operation's own modelled 404 `ResourceNotFoundException`. WHICH absence it reports
+/// is stated once, with the shared resolution that is this class's only producer
+/// ([`crate::state::serve_rollout_trajectory`]): the `(JobArn, TrajectoryId)` pair names no
+/// trajectory this service holds a record under, this path resolving no job.
 fn not_found(message: String) -> CompleteRolloutError {
     CompleteRolloutErrorModeled::ResourceNotFoundException(ResourceNotFoundException { message })
         .into()
@@ -385,6 +387,10 @@ mod tests {
     use super::{enum_violation, COMPLETION_STATUS_SET};
     use crate::ops::types::COMPLETION_STATUS_VALUES;
     use crate::service::LARGEST_QUOTED_VALUE_BYTES;
+    // The two job categories a row addresses a job under, and the engine it stands that job
+    // up on: the ONE unit-test job setup of this crate (`crate::state::test_jobs`), a job
+    // existing only because the control plane registered it in the shared directory.
+    use crate::state::test_jobs::{engine_with_job, EVALUATION_CATEGORY, ROLLOUT_CATEGORY};
 
     /// The value the refusal's message quotes, read by stripping the clause's fixed halves
     /// (never by splitting on a quote, so a value carrying the delimiter is read whole).
@@ -510,6 +516,104 @@ mod tests {
                 "case {case:?}: expected a prefix at the {LARGEST_QUOTED_VALUE_BYTES} byte \
                  ceiling, got {} bytes",
                 prefix.len()
+            );
+        }
+    }
+
+    /// RULE: the only absence a rollout-lifecycle call reports is the trajectory's, so the
+    /// 404 this operation words reports exactly one condition — the
+    /// `(JobArn, TrajectoryId)` pair naming no trajectory this service holds a record under
+    /// — whatever the shared job directory holds, this path resolving no job.
+    ///
+    /// Driven the way `handle` drives it, through the shared resolution both
+    /// rollout-lifecycle operations are served by and rendered through THIS operation's own
+    /// modelled error constructors, for a seal that can only be served by a record that
+    /// already stands.
+    ///
+    /// Rows differ along what the rule generalises over: whether the control plane created
+    /// the job the ARN names, the job's category and name, and the trajectory id — from one
+    /// character up to the modelled 256-character maximum of `TrajectoryId`.
+    #[test]
+    fn the_modelled_404_reports_the_trajectory_and_never_the_job() {
+        let at_max_id = "t".repeat(256);
+        for (case, category, name, trajectory_id, created) in [
+            (
+                "a job no create ever minted",
+                ROLLOUT_CATEGORY,
+                "run-1",
+                "traj-1",
+                false,
+            ),
+            (
+                "the same pair once the control plane created the job",
+                ROLLOUT_CATEGORY,
+                "run-1",
+                "traj-1",
+                true,
+            ),
+            (
+                "an evaluation job, trajectory id at the modelled maximum",
+                EVALUATION_CATEGORY,
+                "run-2",
+                at_max_id.as_str(),
+                true,
+            ),
+            (
+                "an evaluation job, a one-character trajectory id",
+                EVALUATION_CATEGORY,
+                "r",
+                "t",
+                false,
+            ),
+        ] {
+            let (engine, job_arn) = engine_with_job(category, name, created);
+            let state = crate::state::service_state(&engine)
+                .expect("the engine holds this service's own store");
+            let refusal = crate::state::serve_rollout_trajectory(
+                &state,
+                crate::state::DEFAULT_REGION,
+                &job_arn,
+                trajectory_id,
+                // The seal `handle` asks for when the request names no `Status`: a claim
+                // about a rollout that ran, served only by a record that stands.
+                crate::state::MissingTrajectory::for_seal(super::DEFAULT_COMPLETION_STATUS),
+                // This operation invents no check about the request's own values.
+                || None,
+                |_trajectory, _now| (),
+            )
+            .expect_err("a pair this store holds no trajectory under is refused");
+
+            let error = refusal.into_modelled_error(
+                super::service_quota_exceeded,
+                super::validation,
+                super::not_found,
+            );
+            let crate::scaffolded::Scaffolded::Modeled(
+                super::CompleteRolloutErrorModeled::ResourceNotFoundException(reported),
+            ) = &error
+            else {
+                panic!(
+                    "case {case:?}: expected this operation's modelled ResourceNotFoundException, \
+                     got {error:?}"
+                );
+            };
+            assert_eq!(
+                reported.message,
+                crate::state::trajectory_not_found_message(trajectory_id),
+                "case {case:?}: expected the trajectory-absent sentence, got {:?}",
+                reported.message
+            );
+            assert_ne!(
+                reported.message,
+                crate::state::job_not_found_message(&job_arn),
+                "case {case:?}: expected the 404 to report nothing about the job, got {:?}",
+                reported.message
+            );
+            let held = state.lock().trajectories.len();
+            assert_eq!(
+                held, 0,
+                "case {case:?}: expected the refused call to write nothing, got {held} \
+                 trajectory/ies"
             );
         }
     }

@@ -17,7 +17,10 @@
 //! Six crates have to agree for that to hold — CloudFormation drives the deployment, and
 //! DynamoDB, DynamoDB Streams, IAM, Lambda and CloudWatch each own one of the declarations — so
 //! only the assembled emulator can ask it. The failure side of the same deployment, where one
-//! declaration is refused, is `cfn_ddb_stream_lambda_pipeline_diag.rs`.
+//! declaration is refused and the stack records that resource's own reason, is read in the
+//! CloudFormation crate's own target, by `lambda_event_source_mapping_refused_reason.rs`,
+//! `dynamodb_table_key_schema_declaration.rs` and `lambda_function_refused_runtime_reason.rs`
+//! there; `cfn_ddb_stream_lambda_pipeline_diag.rs` beside this file names each of them.
 //!
 //! Every observation is one a client makes: `DescribeStacks`, `DescribeStackResources`, the
 //! stack's own outputs, and the owning services' own reads of what the stack declared.

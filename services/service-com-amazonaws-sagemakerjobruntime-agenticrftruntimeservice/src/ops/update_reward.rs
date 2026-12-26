@@ -179,8 +179,10 @@ fn service_quota_exceeded(message: String) -> UpdateRewardError {
     .into()
 }
 
-/// This operation's own modelled 404 `ResourceNotFoundException`, which is how it reports
-/// a `(JobArn, TrajectoryId)` pair that names no trajectory of an existing job.
+/// This operation's own modelled 404 `ResourceNotFoundException`. WHICH absence it reports
+/// is stated once, with the shared resolution that is this class's only producer
+/// ([`crate::state::serve_rollout_trajectory`]): the `(JobArn, TrajectoryId)` pair names no
+/// trajectory this service holds a record under, this path resolving no job.
 fn not_found(message: String) -> UpdateRewardError {
     UpdateRewardErrorModeled::ResourceNotFoundException(ResourceNotFoundException { message })
         .into()
@@ -347,5 +349,150 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         .map_err(|refusal| {
             refusal.into_modelled_error(service_quota_exceeded, validation, not_found)
         })?
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    // The two job categories a row addresses a job under, and the engine it stands that job
+    // up on: the ONE unit-test job setup of this crate (`crate::state::test_jobs`), a job
+    // existing only because the control plane registered it in the shared directory.
+    use crate::state::test_jobs::{engine_with_job, EVALUATION_CATEGORY, ROLLOUT_CATEGORY};
+
+    /// RULE: the only absence a rollout-lifecycle call reports is the trajectory's, so the
+    /// 404 this operation words reports exactly one condition — the
+    /// `(JobArn, TrajectoryId)` pair naming no trajectory this service holds a record under
+    /// — whatever the shared job directory holds, this path resolving no job. What this
+    /// operation itself refuses about the submission it carries is the OTHER class, its 400,
+    /// taken before the pair is looked up at all.
+    ///
+    /// Driven the way `handle` drives it, through the shared resolution both
+    /// rollout-lifecycle operations are served by, with this operation's own check on the
+    /// submitted scores and rendered through its own modelled error constructors.
+    ///
+    /// Rows differ along what the rule generalises over: whether the control plane created
+    /// the job the ARN names, the job's category and name, the trajectory id — from one
+    /// character up to the modelled 256-character maximum of `TrajectoryId` — and the scores
+    /// submitted, a submission carrying none being the one this operation refuses itself.
+    #[test]
+    fn the_modelled_404_reports_the_trajectory_and_never_the_job() {
+        let at_max_id = "t".repeat(256);
+        for (case, category, name, trajectory_id, created, rewards) in [
+            (
+                "a job no create ever minted",
+                ROLLOUT_CATEGORY,
+                "run-1",
+                "traj-1",
+                false,
+                vec![1.0],
+            ),
+            (
+                "the same pair once the control plane created the job",
+                ROLLOUT_CATEGORY,
+                "run-1",
+                "traj-1",
+                true,
+                vec![1.0],
+            ),
+            (
+                "an evaluation job, trajectory id at the modelled maximum",
+                EVALUATION_CATEGORY,
+                "run-2",
+                at_max_id.as_str(),
+                true,
+                vec![0.0, -1.5, 2.25],
+            ),
+            (
+                "an evaluation job, a one-character trajectory id",
+                EVALUATION_CATEGORY,
+                "r",
+                "t",
+                false,
+                vec![0.5, 0.5],
+            ),
+            (
+                "a submission carrying no score at all, which this operation refuses itself",
+                ROLLOUT_CATEGORY,
+                "run-3",
+                "traj-3",
+                true,
+                vec![],
+            ),
+        ] {
+            let (engine, job_arn) = engine_with_job(category, name, created);
+            let state = crate::state::service_state(&engine)
+                .expect("the engine holds this service's own store");
+            let refusal = crate::state::serve_rollout_trajectory(
+                &state,
+                crate::state::DEFAULT_REGION,
+                &job_arn,
+                trajectory_id,
+                // This operation SCORES a trajectory rather than establishing one, so it is
+                // served only by a record that stands.
+                crate::state::MissingTrajectory::Refuse,
+                // This operation's OWN check on the submitted scores, as `handle` states it.
+                || {
+                    rewards
+                        .is_empty()
+                        .then(|| super::EMPTY_REWARDS_MESSAGE.to_string())
+                },
+                |_trajectory, _now| (),
+            )
+            .expect_err("a pair this store holds no trajectory under is refused");
+
+            let error = refusal.into_modelled_error(
+                super::service_quota_exceeded,
+                super::validation,
+                super::not_found,
+            );
+            // A submission with nothing to record is refused for what the REQUEST carries,
+            // which is this operation's own 400, before the pair is looked up; every other
+            // row reaches the lookup and is answered for the trajectory.
+            if rewards.is_empty() {
+                let crate::scaffolded::Scaffolded::Modeled(
+                    super::UpdateRewardErrorModeled::ValidationException(reported),
+                ) = &error
+                else {
+                    panic!(
+                        "case {case:?}: expected this operation's modelled ValidationException, \
+                         got {error:?}"
+                    );
+                };
+                assert_eq!(
+                    reported.message,
+                    super::EMPTY_REWARDS_MESSAGE,
+                    "case {case:?}: expected the scoreless-submission sentence, got {:?}",
+                    reported.message
+                );
+            } else {
+                let crate::scaffolded::Scaffolded::Modeled(
+                    super::UpdateRewardErrorModeled::ResourceNotFoundException(reported),
+                ) = &error
+                else {
+                    panic!(
+                        "case {case:?}: expected this operation's modelled \
+                         ResourceNotFoundException, got {error:?}"
+                    );
+                };
+                assert_eq!(
+                    reported.message,
+                    crate::state::trajectory_not_found_message(trajectory_id),
+                    "case {case:?}: expected the trajectory-absent sentence, got {:?}",
+                    reported.message
+                );
+                assert_ne!(
+                    reported.message,
+                    crate::state::job_not_found_message(&job_arn),
+                    "case {case:?}: expected the 404 to report nothing about the job, got {:?}",
+                    reported.message
+                );
+            }
+            let held = state.lock().trajectories.len();
+            assert_eq!(
+                held, 0,
+                "case {case:?}: expected the refused call to write nothing, got {held} \
+                 trajectory/ies"
+            );
+        }
     }
 }

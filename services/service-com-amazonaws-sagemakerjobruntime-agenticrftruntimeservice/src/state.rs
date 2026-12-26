@@ -1984,6 +1984,49 @@ pub fn sample_stream_response_body(
     ))
 }
 
+/// What a UNIT test of an OPERATION module of this crate needs to stand one job up, stated
+/// once so the two rollout handlers do not each state it: a job comes to exist only because
+/// the SageMaker control plane registered it in the shared directory ([`job_directory`]),
+/// and the categories it can be registered under are that control plane's own
+/// (`::service_common::agentic_rft_jobs::JOB_CATEGORIES`).
+#[cfg(test)]
+pub(crate) mod test_jobs {
+    /// The two entries of the shared catalog a unit test addresses a job under.
+    pub(crate) const ROLLOUT_CATEGORY: &str = ::service_common::agentic_rft_jobs::JOB_CATEGORIES[0];
+    pub(crate) const EVALUATION_CATEGORY: &str =
+        ::service_common::agentic_rft_jobs::JOB_CATEGORIES[3];
+
+    /// An engine holding this service's own store and, when `created`, the job
+    /// `category` / `name` in the shared directory the control plane writes — the only
+    /// thing that makes a `JobArn` resolve in this data plane. Answers the engine and the
+    /// ARN a call addresses that job by: the ARN this emulator mints for the job resource
+    /// (`::engine::emulator_arn`, which carries the one account every emulated service
+    /// presents), in the Region such a call is served in ([`super::DEFAULT_REGION`]).
+    pub(crate) fn engine_with_job(
+        category: &str,
+        name: &str,
+        created: bool,
+    ) -> (::engine::InMemoryEngine, String) {
+        let engine = ::engine::InMemoryEngine::new();
+        let job_arn = ::engine::emulator_arn(
+            "sagemaker",
+            super::DEFAULT_REGION,
+            &format!("job/{category}/{name}"),
+        );
+        if created {
+            engine
+                .state::<::service_common::agentic_rft_jobs::JobDirectory>()
+                .lock()
+                .register(::service_common::agentic_rft_jobs::JobRecord {
+                    name: name.to_string(),
+                    category: category.to_string(),
+                    arn: job_arn.clone(),
+                });
+        }
+        (engine, job_arn)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::time::SystemTime;

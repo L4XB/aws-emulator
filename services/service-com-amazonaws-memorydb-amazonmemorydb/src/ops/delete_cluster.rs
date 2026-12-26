@@ -5,11 +5,8 @@
 //! as it stood, marked `deleting`, so the next `DescribeClusters` reports it gone. The
 //! deletion is also recorded as a `cluster` event, which `DescribeEvents` reports.
 //!
-//! `FinalSnapshotName` and `MultiRegionClusterName` are REFUSED rather than accepted
-//! and dropped: taking a final snapshot needs the snapshot slice and a multi-Region
-//! cluster needs the multi-Region slice, and both are still scaffolded, so a caller
-//! asking for either is told so (400 `InvalidParameterValueException`) instead of
-//! getting a success that did neither.
+//! A regional member must name the parent it is leaving. A request to take
+//! a final snapshot is still refused before any change.
 //!
 //! ## Shape of an operation
 //!
@@ -187,13 +184,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        // Refused BEFORE anything is removed, so a request this emulator cannot serve
-        // faithfully leaves the cluster exactly where it was. A final snapshot would
-        // have to be a real snapshot (the operation even models
-        // `SnapshotAlreadyExistsFault` for a colliding name), and this slice has no
-        // snapshot store — `CreateSnapshot`/`DescribeSnapshots` are still scaffolded —
-        // so the alternative would be a 200 that silently took no snapshot. Likewise
-        // `MultiRegionClusterName` names a resource the multi-Region slice owns.
+        // Neither a final snapshot nor an unrelated parent can be silently ignored.
         if let Some(final_snapshot_name) = input.final_snapshot_name.as_deref() {
             return Err(DeleteClusterErrorModeled::InvalidParameterValueException(
                 InvalidParameterValueException {
@@ -206,16 +197,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         }
-        if let Some(multi_region_cluster_name) = input.multi_region_cluster_name.as_deref() {
+        let supplied = input.multi_region_cluster_name.as_deref().map(crate::state::fold_name);
+        if state.clusters[&cluster_name].multi_region_cluster_name != supplied {
             return Err(DeleteClusterErrorModeled::InvalidParameterValueException(
                 InvalidParameterValueException {
-                    message: Some(format!(
-                        "MultiRegionClusterName {multi_region_cluster_name} cannot be honoured: \
-                         this emulator does not implement multi-Region clusters yet."
-                    )),
+                    message: Some("MultiRegionClusterName must match the cluster's membership.".into()),
                 },
-            )
-            .into());
+            ).into());
         }
 
         let mut cluster = state

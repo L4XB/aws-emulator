@@ -300,6 +300,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // is compared exactly as the request spelled it: an engine this service does not
         // run is a value it cannot serve, and a version belonging to ANOTHER engine is a
         // combination that names no engine version at all.
+        let mut input = input;
+        // A missing shard count inherits the parent's layout before sizing the nodes.
+        // Recheck the snapshot under the insertion lock below.
+        let parent = if let Some(name) = input.multi_region_cluster_name.as_deref() {
+            let name = crate::state::fold_name(name);
+            let Some(parent) = state.lock().multi_region_clusters.get(&name).cloned() else {
+                return Err(CreateClusterErrorModeled::MultiRegionClusterNotFoundFault(
+                    MultiRegionClusterNotFoundFault {
+                        message: Some(format!("Multi-Region Cluster {name} does not exist.")),
+                    },
+                ).into());
+            };
+            if let Err(message) = parent.configure(&mut input) {
+                return Err(CreateClusterErrorModeled::InvalidParameterCombinationException(
+                    InvalidParameterCombinationException { message: Some(message.into()) },
+                ).into());
+            }
+            Some(parent)
+        } else {
+            None
+        };
         let engine = input.engine.clone();
         // Every MemoryDB cluster is a REPLICATED cluster, so an engine that does not
         // replicate can back none of them: that is a combination of what was asked for
@@ -496,21 +517,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into());
             }
         }
-        // A cluster joining a multi-Region cluster can only join one that exists:
-        // `MultiRegionClusterName` names a resource, so it too is resolved against the
-        // store before the ACL. This service keeps no multi-Region clusters (that write
-        // path is still scaffolded), so no name names one.
-        if let Some(multi_region_cluster_name) = input.multi_region_cluster_name.as_deref() {
-            return Err(
-                CreateClusterErrorModeled::MultiRegionClusterNotFoundFault(
-                    MultiRegionClusterNotFoundFault {
-                        message: Some(format!(
-                            "Multi-Region Cluster {multi_region_cluster_name} does not exist."
-                        )),
+        if let Some(parent) = &parent {
+            if state.multi_region_clusters.get(&parent.name) != Some(parent)
+                || parent.occupied(&state, Some(&region))
+            {
+                return Err(CreateClusterErrorModeled::InvalidParameterCombinationException(
+                    InvalidParameterCombinationException {
+                        message: Some("Multi-Region cluster changed or already has a member in this Region.".into()),
                     },
-                )
-                .into(),
-            );
+                ).into());
+            }
         }
         // A cluster runs in the subnets of a subnet group that exists:
         // `SubnetGroupName` names a resource too, so it is resolved against the store

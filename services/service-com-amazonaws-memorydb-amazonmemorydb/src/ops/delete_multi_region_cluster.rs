@@ -1,15 +1,7 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DeleteMultiRegionCluster
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DeleteMultiRegionCluster`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DeleteMultiRegionCluster::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Multi-Region Valkey control plane. Membership is derived from regional clusters.
 //!
 //! ## Shape of an operation
 //!
@@ -95,7 +87,8 @@ pub enum DeleteMultiRegionClusterErrorModeled {
 /// This operation's error channel, as the generated `impl Operation` names it
 /// (`crate::ops::delete_multi_region_cluster::DeleteMultiRegionClusterError`). Wrapping the modeled enum is what
 /// lets a scaffolded operation answer 501 for one whose model declares no errors at all.
-pub type DeleteMultiRegionClusterError = crate::scaffolded::Scaffolded<DeleteMultiRegionClusterErrorModeled>;
+pub type DeleteMultiRegionClusterError =
+    crate::scaffolded::Scaffolded<DeleteMultiRegionClusterErrorModeled>;
 
 /// Lets `?` and `.into()` lift a modeled failure into the error channel, so an
 /// implemented handler writes `Err(SomeModeledError.into())` rather than naming the
@@ -134,8 +127,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     type Error = DeleteMultiRegionClusterError;
 
     const NAME: &'static str = "DeleteMultiRegionCluster";
-    const INPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::DELETE_MULTI_REGION_CLUSTER_INPUT_SCHEMA;
-    const OUTPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::DELETE_MULTI_REGION_CLUSTER_OUTPUT_SCHEMA;
+    const INPUT_SCHEMA: &'static ::aws_smithy_schema::Schema =
+        super::types::DELETE_MULTI_REGION_CLUSTER_INPUT_SCHEMA;
+    const OUTPUT_SCHEMA: &'static ::aws_smithy_schema::Schema =
+        super::types::DELETE_MULTI_REGION_CLUSTER_OUTPUT_SCHEMA;
     const SUCCESS_STATUS: u16 = 200u16;
 
     async fn handle(
@@ -143,18 +138,38 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DeleteMultiRegionCluster` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DeleteMultiRegionClusterErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DeleteMultiRegionCluster"))
+        let Some(store) = crate::state::service_state(&*self.engine) else {
+            return Err(crate::scaffolded::Scaffolded::validation(
+                "the MemoryDB store is unreachable on this engine",
+            ));
+        };
+        use DeleteMultiRegionClusterErrorModeled as E;
+        let _ = ctx;
+        let name = crate::state::fold_name(&input.multi_region_cluster_name);
+        let mut state = store.lock();
+        let Some(parent) = state.multi_region_clusters.get(&name) else {
+            return Err(
+                E::MultiRegionClusterNotFoundFault(MultiRegionClusterNotFoundFault {
+                    message: Some(format!("Multi-Region cluster {name} does not exist.")),
+                })
+                .into(),
+            );
+        };
+        if parent.occupied(&state, None) {
+            return Err(E::InvalidMultiRegionClusterStateFault(
+                InvalidMultiRegionClusterStateFault {
+                    message: Some("Remove the regional members first.".into()),
+                },
+            )
+            .into());
+        }
+        let mut result = parent.describe(&state, true);
+        result.status = Some("deleting".into());
+        let arn = parent.arn.clone();
+        state.tags.remove(&arn);
+        state.multi_region_clusters.remove(&name);
+        Ok(DeleteMultiRegionClusterOutput {
+            multi_region_cluster: Some(result),
+        })
     }
 }

@@ -1,15 +1,7 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DescribeMultiRegionClusters
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DescribeMultiRegionClusters`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DescribeMultiRegionClusters::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Multi-Region Valkey control plane. Membership is derived from regional clusters.
 //!
 //! ## Shape of an operation
 //!
@@ -100,7 +92,8 @@ pub enum DescribeMultiRegionClustersErrorModeled {
 /// This operation's error channel, as the generated `impl Operation` names it
 /// (`crate::ops::describe_multi_region_clusters::DescribeMultiRegionClustersError`). Wrapping the modeled enum is what
 /// lets a scaffolded operation answer 501 for one whose model declares no errors at all.
-pub type DescribeMultiRegionClustersError = crate::scaffolded::Scaffolded<DescribeMultiRegionClustersErrorModeled>;
+pub type DescribeMultiRegionClustersError =
+    crate::scaffolded::Scaffolded<DescribeMultiRegionClustersErrorModeled>;
 
 /// Lets `?` and `.into()` lift a modeled failure into the error channel, so an
 /// implemented handler writes `Err(SomeModeledError.into())` rather than naming the
@@ -139,8 +132,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     type Error = DescribeMultiRegionClustersError;
 
     const NAME: &'static str = "DescribeMultiRegionClusters";
-    const INPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::DESCRIBE_MULTI_REGION_CLUSTERS_INPUT_SCHEMA;
-    const OUTPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::DESCRIBE_MULTI_REGION_CLUSTERS_OUTPUT_SCHEMA;
+    const INPUT_SCHEMA: &'static ::aws_smithy_schema::Schema =
+        super::types::DESCRIBE_MULTI_REGION_CLUSTERS_INPUT_SCHEMA;
+    const OUTPUT_SCHEMA: &'static ::aws_smithy_schema::Schema =
+        super::types::DESCRIBE_MULTI_REGION_CLUSTERS_OUTPUT_SCHEMA;
     const SUCCESS_STATUS: u16 = 200u16;
 
     async fn handle(
@@ -148,18 +143,55 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DescribeMultiRegionClusters` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DescribeMultiRegionClustersErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DescribeMultiRegionClusters"))
+        let Some(store) = crate::state::service_state(&*self.engine) else {
+            return Err(crate::scaffolded::Scaffolded::validation(
+                "the MemoryDB store is unreachable on this engine",
+            ));
+        };
+        use crate::state;
+        use DescribeMultiRegionClustersErrorModeled as E;
+        let _ = ctx;
+        let invalid = |message: String| {
+            E::InvalidParameterValueException(InvalidParameterValueException {
+                message: Some(message),
+            })
+        };
+        if let Some(message) = state::CLUSTER_PAGE_SIZE_WINDOW.rejection(input.max_results) {
+            return Err(invalid(message).into());
+        }
+        let mut state = store.lock();
+        state.settle(std::time::Instant::now());
+        let details = input.show_cluster_details.unwrap_or(false);
+        let selected = input
+            .multi_region_cluster_name
+            .as_deref()
+            .map(state::fold_name);
+        if let Some(name) = &selected {
+            if !state.multi_region_clusters.contains_key(name) {
+                return Err(
+                    E::MultiRegionClusterNotFoundFault(MultiRegionClusterNotFoundFault {
+                        message: Some(format!("Multi-Region cluster {name} does not exist.")),
+                    })
+                    .into(),
+                );
+            }
+        }
+        let entries = state
+            .multi_region_clusters
+            .iter()
+            .filter(|(name, _)| selected.as_ref().is_none_or(|s| s == *name))
+            .map(|(name, global)| (name.clone(), global.describe(&state, details)))
+            .collect();
+        let Some((groups, next_token)) = state::paginate(
+            entries,
+            state::page_limit(input.max_results),
+            input.next_token.as_deref(),
+        ) else {
+            return Err(invalid("Invalid NextToken.".into()).into());
+        };
+        Ok(DescribeMultiRegionClustersOutput {
+            multi_region_clusters: Some(groups),
+            next_token,
+        })
     }
 }

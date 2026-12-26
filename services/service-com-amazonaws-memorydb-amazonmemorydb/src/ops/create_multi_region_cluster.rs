@@ -1,15 +1,7 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op CreateMultiRegionCluster
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `CreateMultiRegionCluster`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`CreateMultiRegionCluster::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Multi-Region Valkey control plane. Membership is derived from regional clusters.
 //!
 //! ## Shape of an operation
 //!
@@ -120,7 +112,8 @@ pub enum CreateMultiRegionClusterErrorModeled {
 /// This operation's error channel, as the generated `impl Operation` names it
 /// (`crate::ops::create_multi_region_cluster::CreateMultiRegionClusterError`). Wrapping the modeled enum is what
 /// lets a scaffolded operation answer 501 for one whose model declares no errors at all.
-pub type CreateMultiRegionClusterError = crate::scaffolded::Scaffolded<CreateMultiRegionClusterErrorModeled>;
+pub type CreateMultiRegionClusterError =
+    crate::scaffolded::Scaffolded<CreateMultiRegionClusterErrorModeled>;
 
 /// Lets `?` and `.into()` lift a modeled failure into the error channel, so an
 /// implemented handler writes `Err(SomeModeledError.into())` rather than naming the
@@ -159,8 +152,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     type Error = CreateMultiRegionClusterError;
 
     const NAME: &'static str = "CreateMultiRegionCluster";
-    const INPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::CREATE_MULTI_REGION_CLUSTER_INPUT_SCHEMA;
-    const OUTPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::CREATE_MULTI_REGION_CLUSTER_OUTPUT_SCHEMA;
+    const INPUT_SCHEMA: &'static ::aws_smithy_schema::Schema =
+        super::types::CREATE_MULTI_REGION_CLUSTER_INPUT_SCHEMA;
+    const OUTPUT_SCHEMA: &'static ::aws_smithy_schema::Schema =
+        super::types::CREATE_MULTI_REGION_CLUSTER_OUTPUT_SCHEMA;
     const SUCCESS_STATUS: u16 = 200u16;
 
     async fn handle(
@@ -168,18 +163,90 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `CreateMultiRegionCluster` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(CreateMultiRegionClusterErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("CreateMultiRegionCluster"))
+        let Some(store) = crate::state::service_state(&*self.engine) else {
+            return Err(crate::scaffolded::Scaffolded::validation(
+                "the MemoryDB store is unreachable on this engine",
+            ));
+        };
+        use crate::state::{self, multi_region as global};
+        use CreateMultiRegionClusterErrorModeled as E;
+        let invalid = |message: String| {
+            E::InvalidParameterValueException(InvalidParameterValueException {
+                message: Some(message),
+            })
+        };
+        let name = global::global_name(
+            &state::request_region(ctx),
+            &input.multi_region_cluster_name_suffix,
+        );
+        if let Some(message) = state::resource_name_rejection(
+            state::ResourceKind::MultiRegionCluster,
+            &input.multi_region_cluster_name_suffix,
+        )
+        .or_else(|| {
+            state::resource_name_length_rejection(state::ResourceKind::MultiRegionCluster, &name)
+        })
+        .or_else(|| state::description_rejection(input.description.as_deref()))
+        .or_else(|| state::node_type_rejection(&input.node_type))
+        .or_else(|| state::tags_rejection(input.tags.as_ref()))
+        {
+            return Err(invalid(message).into());
+        }
+        let shards = input.num_shards.unwrap_or(state::DEFAULT_NUM_SHARDS);
+        if !(state::MIN_SHARDS_PER_CLUSTER..=state::MAX_SHARDS_PER_CLUSTER).contains(&shards) {
+            return Err(invalid("Invalid multi-Region shard count.".into()).into());
+        }
+        if !input.node_type.starts_with("db.r7g.")
+            || input.node_type == "db.r7g.large"
+            || input.engine.as_deref().is_some_and(|e| e != global::ENGINE)
+            || input
+                .engine_version
+                .as_deref()
+                .is_some_and(|v| v != global::VERSION)
+        {
+            return Err(invalid("This multi-Region catalog supports Valkey 7.3 on db.r7g.xlarge and larger R7g nodes.".into()).into());
+        }
+        if input
+            .multi_region_parameter_group_name
+            .as_deref()
+            .is_some_and(|g| g != global::DEFAULT_GROUP)
+        {
+            return Err(E::MultiRegionParameterGroupNotFoundFault(
+                MultiRegionParameterGroupNotFoundFault {
+                    message: Some("Unknown multi-Region parameter group.".into()),
+                },
+            )
+            .into());
+        }
+        let mut state = store.lock();
+        if state.multi_region_clusters.contains_key(&name) {
+            return Err(E::MultiRegionClusterAlreadyExistsFault(
+                MultiRegionClusterAlreadyExistsFault {
+                    message: Some(format!("Multi-Region cluster {name} already exists.")),
+                },
+            )
+            .into());
+        }
+        if state.multi_region_clusters.len() >= state::MAX_RESOURCES_PER_KIND {
+            return Err(E::ClusterQuotaForCustomerExceededFault(
+                ClusterQuotaForCustomerExceededFault {
+                    message: Some("Multi-Region cluster limit reached.".into()),
+                },
+            )
+            .into());
+        }
+        let parent = global::GlobalCluster::new(
+            name.clone(),
+            input.description,
+            input.node_type,
+            shards,
+            state::tls_enabled_or_default(input.tls_enabled),
+        );
+        let result = parent.describe(&state, true);
+        state.set_tags(&parent.arn, state::tag_map(input.tags.as_ref()));
+        state.multi_region_clusters.insert(name, parent);
+        Ok(CreateMultiRegionClusterOutput {
+            multi_region_cluster: Some(result),
+        })
     }
 }

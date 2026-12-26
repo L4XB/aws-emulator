@@ -356,6 +356,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         }
+        if state.clusters[&cluster_name].multi_region_cluster_name.is_some()
+            && (input.shard_configuration.is_some() || input.engine.is_some()
+                || input.engine_version.is_some() || input.node_type.is_some()
+                || input.parameter_group_name.is_some())
+        {
+            return Err(UpdateClusterErrorModeled::InvalidParameterCombinationException(
+                InvalidParameterCombinationException {
+                    message: Some("Change shared settings on the multi-Region cluster.".into()),
+                },
+            ).into());
+        }
         // WHICH STATUS THE CLUSTER IS IN, before what the request asks of it: MemoryDB
         // modifies a cluster only while it is serving, so a cluster that is still
         // `creating`, is already `updating` from a change the clock has not settled, or is

@@ -236,27 +236,32 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The authorization decision this call takes before anything is read or written: see
-        // [`crate::service::authorization`] for the rule and the documents it reads. A copy
-        // addresses TWO repositories — it reads the source and writes the destination — and
-        // the resource the action is judged against is the addressed PACKAGE in each of them,
-        // so the decision is reached once per repository.
-        for repository in [&input.source_repository, &input.destination_repository] {
-            crate::service::authorization::authorize_package_action(
-                &*self.engine,
-                ctx,
-                Self::NAME,
-                &input.domain,
-                input.domain_owner.as_deref(),
-                &crate::service::authorization::AddressedPackage {
-                    repository,
-                    format: &input.format,
-                    namespace: input.namespace.as_deref(),
-                    package: &input.package,
-                },
-            )
-            .map_err(CopyPackageVersionsErrorModeled::AccessDeniedException)?;
-        }
+        // A copy reads its source and writes a package at its destination. Both
+        // decisions must be made before accessing either repository.
+        // https://docs.aws.amazon.com/codeartifact/latest/ug/copy-package.html
+        crate::service::authorization::authorize_repository_action(
+            &*self.engine,
+            ctx,
+            "ReadFromRepository",
+            &input.domain,
+            input.domain_owner.as_deref(),
+            &input.source_repository,
+        )
+        .map_err(CopyPackageVersionsErrorModeled::AccessDeniedException)?;
+        crate::service::authorization::authorize_package_action(
+            &*self.engine,
+            ctx,
+            Self::NAME,
+            &input.domain,
+            input.domain_owner.as_deref(),
+            &crate::service::authorization::AddressedPackage {
+                repository: &input.destination_repository,
+                format: &input.format,
+                namespace: input.namespace.as_deref(),
+                package: &input.package,
+            },
+        )
+        .map_err(CopyPackageVersionsErrorModeled::AccessDeniedException)?;
 
         // The store's own work holds this service's lock and contains no await, so the
         // guard cannot outlive it: a lock over state shared between requests must not be

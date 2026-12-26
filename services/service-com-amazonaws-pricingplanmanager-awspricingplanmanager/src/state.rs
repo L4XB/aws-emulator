@@ -91,7 +91,7 @@ pub use subscription_identity::{
 };
 
 pub use subscription_change_admission::{
-    admits as status_admits_change, refusal as status_admission_refusal, SubscriptionChange,
+    refusal_if_not_admitted as status_admission_refusal, SubscriptionChange,
     CHANGE_ADMITTING_STATUS,
 };
 
@@ -672,7 +672,7 @@ pub fn scheduled_change_pending(arn: &str) -> ConflictException {
 /// it.
 ///
 /// The sibling halves of the same admission question are stated once in the same spirit:
-/// [`subscription_change_admission::admits`] owns the record's STATUS, and
+/// [`subscription_change_admission::refusal_if_not_admitted`] owns the record's STATUS, and
 /// [`PreconditionFailure::into_operation_error`] the precondition the call was weighed under.
 pub fn pending_change_refusal(
     record: &SubscriptionRecord,

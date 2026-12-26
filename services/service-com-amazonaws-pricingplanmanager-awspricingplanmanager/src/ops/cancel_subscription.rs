@@ -238,18 +238,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // — A change is being applied to the subscription. Wait for the operation to complete
         // before making additional changes." So the status is weighed before anything is
         // written, by the same rule every other mutator of a subscription asks.
-        if !crate::state::status_admits_change(
+        if let Some(refusal) = crate::state::status_admission_refusal(
             crate::state::SubscriptionChange::Cancellation,
+            &arn,
             record.status,
         ) {
-            return Err(CancelSubscriptionErrorModeled::ValidationException(
-                crate::state::status_admission_refusal(
-                    crate::state::SubscriptionChange::Cancellation,
-                    &arn,
-                    record.status,
-                ),
-            )
-            .into());
+            return Err(CancelSubscriptionErrorModeled::ValidationException(refusal).into());
         }
 
         // A change is never stacked on one the record already has pending: "You cannot

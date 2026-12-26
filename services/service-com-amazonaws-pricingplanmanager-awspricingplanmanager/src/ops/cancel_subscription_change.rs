@@ -256,18 +256,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // than of a record that has none: a subscription carrying nothing to cancel is
         // answered above with the fixed sentence this operation's own class has, in whatever
         // status it stands.
-        if !crate::state::status_admits_change(
+        if let Some(refusal) = crate::state::status_admission_refusal(
             crate::state::SubscriptionChange::PendingChange,
+            &arn,
             record.status,
         ) {
-            return Err(CancelSubscriptionChangeErrorModeled::ValidationException(
-                crate::state::status_admission_refusal(
-                    crate::state::SubscriptionChange::PendingChange,
-                    &arn,
-                    record.status,
-                ),
-            )
-            .into());
+            return Err(CancelSubscriptionChangeErrorModeled::ValidationException(refusal).into());
         }
 
         // "You cannot cancel a scheduled change close to its effective date. If the

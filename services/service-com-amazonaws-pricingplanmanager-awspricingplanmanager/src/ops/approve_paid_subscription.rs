@@ -238,18 +238,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // change already in flight on it. The status is weighed by the same rule every other
         // mutator of a subscription asks, so no two of them read one record's state
         // differently.
-        if !crate::state::status_admits_change(
+        if let Some(refusal) = crate::state::status_admission_refusal(
             crate::state::SubscriptionChange::Approval,
+            &arn,
             record.status,
         ) {
-            return Err(ApprovePaidSubscriptionErrorModeled::ValidationException(
-                crate::state::status_admission_refusal(
-                    crate::state::SubscriptionChange::Approval,
-                    &arn,
-                    record.status,
-                ),
-            )
-            .into());
+            return Err(ApprovePaidSubscriptionErrorModeled::ValidationException(refusal).into());
         }
 
         // A change is never stacked on one the record already has pending: "You cannot

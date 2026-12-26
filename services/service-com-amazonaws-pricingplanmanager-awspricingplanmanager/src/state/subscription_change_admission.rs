@@ -167,6 +167,24 @@ pub fn refusal(change: SubscriptionChange, arn: &str, status: Status) -> Validat
     }
 }
 
+/// Whether a subscription in `status` is refused `change`: `None` when the status admits it
+/// ([`admits`]), and the refusal naming `arn` ([`refusal`]) when it does not.
+///
+/// The GATE every operation that changes a subscription asks, so the question and the answer
+/// are one call rather than a branch each handler composes for itself: a handler names only
+/// its own `ValidationException` variant, and cannot ask about one kind of change and word
+/// the refusal with another, or weigh one status and quote a different one. It is the status
+/// half of the admission question in the shape its sibling half already has
+/// ([`super::pending_change_refusal`]), so a condition added here, or a change of how the
+/// refusal is worded, is made in a single place instead of in each handler.
+pub fn refusal_if_not_admitted(
+    change: SubscriptionChange,
+    arn: &str,
+    status: Status,
+) -> Option<ValidationException> {
+    (!admits(change, status)).then(|| refusal(change, arn, status))
+}
+
 /// The admitting statuses as one English list: "ACTIVE", "ACTIVE or PENDING_APPROVAL", and
 /// so on, so one sentence states however many statuses a change is admitted in.
 fn admitted_wording(statuses: &[Status]) -> String {
@@ -407,6 +425,58 @@ mod tests {
                 status.wire(),
                 answered.resource_id
             );
+        }
+    }
+
+    /// The gate is the two halves asked as one: over EVERY kind of change and EVERY modelled
+    /// status, it answers nothing exactly where the status admits the change and the refusal
+    /// worded for that same change and that same status everywhere else — so a caller cannot
+    /// weigh one pair and be handed the refusal of another.
+    #[test]
+    fn the_gate_answers_the_refusal_for_exactly_the_change_and_status_it_weighed() {
+        const ARN: &str = "arn:aws:pricingplanmanager::123456789012:subscription:sub_gate";
+
+        let changes = [
+            SubscriptionChange::Resources,
+            SubscriptionChange::Cancellation,
+            SubscriptionChange::Approval,
+            SubscriptionChange::PlanTier,
+            SubscriptionChange::PendingChange,
+        ];
+        // Every modelled `Status` value (`smithy_query(query="shape", shape="Status")`).
+        let statuses = [
+            Status::PendingApproval,
+            Status::Active,
+            Status::SyncInProgress,
+            Status::Failed,
+        ];
+
+        for change in changes {
+            for status in statuses {
+                let gated = refusal_if_not_admitted(change, ARN, status);
+                let case = format!("{change:?} in {}", status.wire());
+                if admits(change, status) {
+                    assert!(
+                        gated.is_none(),
+                        "case {case}: an admitted change is refused by nothing, got {:?}",
+                        gated.map(|refused| refused.message)
+                    );
+                    continue;
+                }
+                let refused = gated.unwrap_or_else(|| {
+                    panic!("case {case}: a status that admits no change answers the refusal")
+                });
+                let worded = refusal(change, ARN, status);
+                assert_eq!(
+                    (refused.message.as_str(), refused.resource_id.as_deref()),
+                    (worded.message.as_str(), worded.resource_id.as_deref()),
+                    "case {case}: expected the refusal {:?}/{:?}, got {:?}/{:?}",
+                    worded.message,
+                    worded.resource_id,
+                    refused.message,
+                    refused.resource_id
+                );
+            }
         }
     }
 }

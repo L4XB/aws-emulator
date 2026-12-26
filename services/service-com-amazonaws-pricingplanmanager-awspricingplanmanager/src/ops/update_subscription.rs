@@ -248,18 +248,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // change is being applied to the subscription. Wait for the operation to complete
         // before making additional changes." So the status is weighed before anything is
         // written, by the same rule every other mutator of a subscription asks.
-        if !crate::state::status_admits_change(
+        if let Some(refusal) = crate::state::status_admission_refusal(
             crate::state::SubscriptionChange::PlanTier,
+            &arn,
             record.status,
         ) {
-            return Err(UpdateSubscriptionErrorModeled::ValidationException(
-                crate::state::status_admission_refusal(
-                    crate::state::SubscriptionChange::PlanTier,
-                    &arn,
-                    record.status,
-                ),
-            )
-            .into());
+            return Err(UpdateSubscriptionErrorModeled::ValidationException(refusal).into());
         }
 
         // The tier a subscription moves to has to be one the plan it is on OFFERS: the

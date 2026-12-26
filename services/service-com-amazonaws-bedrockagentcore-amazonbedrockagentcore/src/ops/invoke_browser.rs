@@ -21,9 +21,9 @@
 //! carries `BrowserActionStatus` `FAILED` and the `error` sentence saying why: the ACTION
 //! failed, while the request that asked for it was well formed. The modelled errors below are
 //! for the REQUEST: the browser, the session, a session that is no longer one an action can be
-//! performed on at all, and an action naming a point that is not on the session's screen
-//! ([`crate::state::action_outside_the_viewport`]) — which addresses nothing the session could
-//! receive it at, so none of it is performed.
+//! performed on at all, and an action naming a point that does not lie strictly inside the
+//! session's viewport ([`crate::state::action_outside_the_viewport`]) — which addresses nothing
+//! the session could receive it at, so none of it is performed.
 //!
 //! A browser is NOT this data plane's resource, so the `browserIdentifier` is resolved
 //! against the component that owns browsers ([`crate::state::resolve_browser`]) before

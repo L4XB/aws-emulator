@@ -55,7 +55,8 @@ const REGION: &str = "us-east-1";
 const DAY: Duration = Duration::from_secs(86_400);
 
 /// The emulator: the AgentCore data plane, the control plane that owns the browsers and code
-/// interpreters a session runs on, and Secrets Manager, over ONE engine.
+/// interpreters a session runs on, Secrets Manager, and the two services that own the identity a
+/// request speaks for (STS) and the policies in force on it (IAM), over ONE engine.
 fn emulator() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
@@ -63,13 +64,36 @@ fn emulator() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
     router.register_service(agentcore::EmulatedService::new(Arc::clone(&engine)));
     router.register_service(agentcorecontrol::EmulatedService::new(Arc::clone(&engine)));
     router.register_service(secretsmanager::EmulatedService::new(Arc::clone(&engine)));
+    router.register_service(
+        service_com_amazonaws_iam_awsidentitymanagementv20100508::EmulatedService::new(Arc::clone(
+            &engine,
+        )),
+    );
+    router.register_service(
+        service_com_amazonaws_sts_awssecuritytokenservicev20110615::EmulatedService::new(
+            Arc::clone(&engine),
+        ),
+    );
     (router, engine)
 }
 
-/// One `restJson1` call to the AgentCore signing name.
-async fn agentcore(router: &MultiServiceRouter, path: &str, body: Value) -> (u16, Value) {
+/// The access key id a request signs with when the case says nothing about WHO calls: the
+/// account's own published credential, which holds no IAM policies of its own.
+const ACCOUNT_KEY: &str = "AKIDEXAMPLE";
+
+/// One `restJson1` call to the AgentCore signing name, signed with `access_key_id`.
+async fn agentcore_as(
+    router: &MultiServiceRouter,
+    access_key_id: &str,
+    method: &str,
+    path: &str,
+    body: Option<Value>,
+) -> (u16, Value) {
+    let payload = body.map_or_else(bytes::Bytes::new, |body| {
+        bytes::Bytes::from(body.to_string())
+    });
     let request = http::Request::builder()
-        .method("PUT")
+        .method(method)
         .uri(format!(
             "https://bedrock-agentcore.{REGION}.amazonaws.com{path}"
         ))
@@ -77,17 +101,22 @@ async fn agentcore(router: &MultiServiceRouter, path: &str, body: Value) -> (u16
         .header(
             "authorization",
             format!(
-                "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20260101/{REGION}/bedrock-agentcore/\
+                "AWS4-HMAC-SHA256 Credential={access_key_id}/20260101/{REGION}/bedrock-agentcore/\
                  aws4_request, SignedHeaders=host, Signature=abc"
             ),
         )
         .header("content-type", "application/json")
-        .body(bytes::Bytes::from(body.to_string()))
+        .body(payload)
         .expect("a well-formed request");
     let response = router.dispatch(request).await;
     let status = response.status().as_u16();
     let parsed = serde_json::from_slice(response.body()).unwrap_or(Value::Null);
     (status, parsed)
+}
+
+/// One `restJson1` call to the AgentCore signing name, as the account's own credential.
+async fn agentcore(router: &MultiServiceRouter, path: &str, body: Value) -> (u16, Value) {
+    agentcore_as(router, ACCOUNT_KEY, "PUT", path, Some(body)).await
 }
 
 /// One Secrets Manager call (`awsJson1_1`, `secretsmanager.<Operation>`).
@@ -292,6 +321,13 @@ fn not_a_certificate_said(secret: &str) -> String {
         "{CERTIFICATE_SETUP_REFUSAL}Certificate content is not valid PEM/X.509 format: \
          {secret}. Check your certificate format in Secrets Manager."
     )
+}
+
+/// Likewise for a secret the holding service served that carries NO STRING VALUE: a certificate
+/// is installed from the string value, so such a secret holds no certificate at all — which is a
+/// different fact from certificate bytes that do not parse, and is worded as such.
+fn no_certificate_value_said(secret: &str) -> String {
+    format!("{CERTIFICATE_SETUP_REFUSAL}Certificate secret not found in Secrets Manager: {secret}")
 }
 
 /// Likewise for credentials that do not state `field` as a non-empty string — fixed text but
@@ -1179,19 +1215,22 @@ async fn a_start_stands_only_on_material_the_holding_service_served() {
             "a browser session on a certificate held as a binary secret value",
             Start::Browser,
             json!({"certificates": [certificate(&binary_pem)]}),
-            (certificate_member(0), not_a_certificate_said(&binary_pem)),
+            (certificate_member(0), no_certificate_value_said(&binary_pem)),
         ),
         (
             "a code interpreter session on a certificate held as a binary secret value",
             Start::CodeInterpreter,
             json!({"certificates": [certificate(&binary_pem)]}),
-            (certificate_member(0), not_a_certificate_said(&binary_pem)),
+            (certificate_member(0), no_certificate_value_said(&binary_pem)),
         ),
         (
             "a binary secret whose bytes are no text",
             Start::Browser,
             json!({"certificates": [certificate(&binary_blob)]}),
-            (certificate_member(0), not_a_certificate_said(&binary_blob)),
+            (
+                certificate_member(0),
+                no_certificate_value_said(&binary_blob),
+            ),
         ),
         (
             "a second certificate held as bytes, beside a usable first one",
@@ -1199,7 +1238,7 @@ async fn a_start_stands_only_on_material_the_holding_service_served() {
             json!({
                 "certificates": [certificate(&usable), certificate(&binary_pem)],
             }),
-            (certificate_member(1), not_a_certificate_said(&binary_pem)),
+            (certificate_member(1), no_certificate_value_said(&binary_pem)),
         ),
         (
             "a certificate secret the holding service will not serve",
@@ -1272,4 +1311,261 @@ fn unreadable_said(secret: &str) -> String {
 /// it.
 fn certificate_member(position: usize) -> String {
     format!("certificates[{position}].location.secretsManager.secretArn")
+}
+
+/// Creating the caller a case signs as — an IAM role with an inline policy, assumed through STS
+/// — is the identity fixture this crate's suites share, so it is reached for rather than copied
+/// ([`super::workload_access_token_authorization`]).
+use super::workload_access_token_authorization::{assumed_role, put_role_policy};
+
+/// An identity-based policy with one statement over `secretsmanager:GetSecretValue`.
+fn secret_read_policy(effect: &str, resources: &[&str]) -> String {
+    json!({
+        "Version": "2012-10-17",
+        "Statement": [{
+            "Effect": effect,
+            "Action": "secretsmanager:GetSecretValue",
+            "Resource": resources,
+        }],
+    })
+    .to_string()
+}
+
+/// The fixed frame a start refuses a certificate secret THIS CALLER may not read in, up to and
+/// including the holding service's own denial — everything of the sentence but the envelope
+/// naming the relayed call, whose request id belongs to that call.
+fn read_denied_head(secret: &str, denial: &str) -> String {
+    format!(
+        "{CERTIFICATE_SETUP_REFUSAL}Unexpected error fetching certificate: {secret} \
+         [AccessDeniedException]. Check your certificate config in Secrets Manager and provide a \
+         valid certificate. Reason: {denial}"
+    )
+}
+
+/// Secrets Manager's own sentence for a read no identity-based policy in force on `principal`
+/// allows, and the one for a read a document DENIES — the two clauses IAM states such a refusal
+/// with (`service_common::iam_authorization`).
+fn not_authorized(principal: &str, secret: &str, clause: &str) -> String {
+    format!(
+        "User: {principal} is not authorized to perform: secretsmanager:GetSecretValue on \
+         resource: {secret} {clause}"
+    )
+}
+
+/// What a row of [`a_certificate_secret_is_read_with_the_callers_own_permission`] expects.
+enum ReadExpectation {
+    /// The start is served, and the session it creates reports the certificate.
+    Started,
+    /// The start is refused, quoting this denial clause for the secret named.
+    Denied(&'static str),
+}
+
+/// RULE: the certificates a start installs live in the CALLER's own Secrets Manager secrets and
+/// are read with the caller's permission, so a start naming a secret the identity-based policies
+/// in force on the caller do not let it read
+/// (`secretsmanager:GetSecretValue` on that secret's ARN) is refused with the modelled
+/// `ValidationException` wrapping Secrets Manager's own `AccessDeniedException`, and no session
+/// is created — while the identical start, once the policy covers the secret, is served and the
+/// session reports that certificate.
+///
+/// The rows span what the rule generalises over: which secret of two the start names, which start
+/// operation is called, and the shape of the grant in force (one secret allowed, every secret
+/// allowed, an explicit deny over the secret, and the account's own credential, which holds no
+/// policies at all).
+#[tokio::test]
+async fn a_certificate_secret_is_read_with_the_callers_own_permission() {
+    let (router, engine) = emulator();
+    let (usable_pem, _) = usable_authority("caller-read-ca");
+    let granted = given_secret(&router, "session-ca-granted", &usable_pem).await;
+    let withheld = given_secret(&router, "session-ca-withheld", &usable_pem).await;
+
+    // The caller: a role allowed to read ONE of the two secrets.
+    let (caller_key, caller_arn) = assumed_role(
+        &router,
+        "browser-start-caller",
+        Some(&secret_read_policy("Allow", &[granted.as_str()])),
+    )
+    .await;
+    // And a caller a document explicitly DENIES the read to, whatever else it allows.
+    let (denied_key, denied_arn) = assumed_role(
+        &router,
+        "browser-start-denied",
+        Some(
+            &json!({
+                "Version": "2012-10-17",
+                "Statement": [
+                    {
+                        "Effect": "Allow",
+                        "Action": "secretsmanager:GetSecretValue",
+                        "Resource": "*",
+                    },
+                    {
+                        "Effect": "Deny",
+                        "Action": "secretsmanager:GetSecretValue",
+                        "Resource": withheld.as_str(),
+                    },
+                ],
+            })
+            .to_string(),
+        ),
+    )
+    .await;
+
+    // (case, the access key id signing the start, the principal a refusal names, which start,
+    //  the secret the certificate names, what the start must answer)
+    let rows: Vec<(&str, &str, &str, Start, &str, ReadExpectation)> = vec![
+        (
+            "the secret the caller's policy names",
+            caller_key.as_str(),
+            caller_arn.as_str(),
+            Start::Browser,
+            granted.as_str(),
+            ReadExpectation::Started,
+        ),
+        (
+            "a secret the caller's policy does not name",
+            caller_key.as_str(),
+            caller_arn.as_str(),
+            Start::Browser,
+            withheld.as_str(),
+            ReadExpectation::Denied(
+                "because no identity-based policy allows the secretsmanager:GetSecretValue action",
+            ),
+        ),
+        (
+            "the same on the code interpreter plane",
+            caller_key.as_str(),
+            caller_arn.as_str(),
+            Start::CodeInterpreter,
+            withheld.as_str(),
+            ReadExpectation::Denied(
+                "because no identity-based policy allows the secretsmanager:GetSecretValue action",
+            ),
+        ),
+        (
+            "a secret an explicit deny withholds from a caller allowed every other one",
+            denied_key.as_str(),
+            denied_arn.as_str(),
+            Start::Browser,
+            withheld.as_str(),
+            ReadExpectation::Denied("with an explicit deny in an identity-based policy"),
+        ),
+        (
+            "a secret that same caller IS allowed to read",
+            denied_key.as_str(),
+            denied_arn.as_str(),
+            Start::Browser,
+            granted.as_str(),
+            ReadExpectation::Started,
+        ),
+        (
+            "the account's own credential, which holds no identity policies",
+            ACCOUNT_KEY,
+            ACCOUNT_KEY,
+            Start::Browser,
+            withheld.as_str(),
+            ReadExpectation::Started,
+        ),
+    ];
+
+    for (case, key, principal, start, secret, expected) in rows {
+        let held_before = session_count(&engine);
+        let body = json!({"certificates": [certificate(secret)]});
+        let path = match start {
+            Start::Browser => format!("/browsers/{SYSTEM_BROWSER}/sessions/start"),
+            Start::CodeInterpreter => {
+                format!("/code-interpreters/{SYSTEM_INTERPRETER}/sessions/start")
+            }
+        };
+        let (status, answer) = agentcore_as(&router, key, "PUT", &path, Some(body)).await;
+        match expected {
+            ReadExpectation::Started => {
+                assert_eq!(
+                    status, 200,
+                    "case {case:?}: expected the start to be served, got {status} with {answer}"
+                );
+                assert_eq!(
+                    session_count(&engine),
+                    held_before + 1,
+                    "case {case:?}: a served start creates one session"
+                );
+            }
+            ReadExpectation::Denied(clause) => {
+                assert_eq!(
+                    status, 400,
+                    "case {case:?}: expected HTTP 400, got {status} with {answer}"
+                );
+                assert_eq!(
+                    error_code(&answer),
+                    "ValidationException",
+                    "case {case:?}: expected the modelled input failure, got {answer}"
+                );
+                let said = message(&answer);
+                let head = read_denied_head(secret, &not_authorized(principal, secret, clause));
+                assert!(
+                    said.starts_with(&head),
+                    "case {case:?}: expected {head:?} at the head, got {said:?}"
+                );
+                assert!(
+                    said[head.len()..]
+                        .starts_with(" (Service: SecretsManager, Status Code: 400, Request ID: "),
+                    "case {case:?}: expected the relayed call's envelope after the denial, got \
+                     {said:?}"
+                );
+                assert_eq!(
+                    answer["fieldList"][0]["name"].as_str(),
+                    Some(certificate_member(0).as_str()),
+                    "case {case:?}: expected the fieldList to name the reference, got {answer}"
+                );
+                assert_eq!(
+                    session_count(&engine),
+                    held_before,
+                    "case {case:?}: a refused start must create no session"
+                );
+            }
+        }
+    }
+
+    // Widen the caller's own policy to the secret it was refused, and make the IDENTICAL start
+    // again: it is served, and the session reports the certificate it asked for.
+    put_role_policy(
+        &router,
+        "browser-start-caller",
+        &secret_read_policy("Allow", &[granted.as_str(), withheld.as_str()]),
+    )
+    .await;
+    let case = "the identical start once the policy covers the secret";
+    let (status, started) = agentcore_as(
+        &router,
+        &caller_key,
+        "PUT",
+        &format!("/browsers/{SYSTEM_BROWSER}/sessions/start"),
+        Some(json!({"certificates": [certificate(&withheld)]})),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected the start to be served, got {status} with {started}"
+    );
+    let session_id = started["sessionId"]
+        .as_str()
+        .unwrap_or_else(|| panic!("case {case:?}: the start reports a sessionId: {started}"));
+    let (status, read) = agentcore_as(
+        &router,
+        &caller_key,
+        "GET",
+        &format!("/browsers/{SYSTEM_BROWSER}/sessions/get?sessionId={session_id}"),
+        None,
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected the session to be readable back, got {status} with {read}"
+    );
+    assert_eq!(
+        read["certificates"][0]["location"]["secretsManager"]["secretArn"].as_str(),
+        Some(withheld.as_str()),
+        "case {case:?}: expected the session to report the certificate it was started with, got \
+         {read}"
+    );
 }

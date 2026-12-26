@@ -171,15 +171,26 @@ fn grouped_digits(value: u64) -> String {
 }
 
 /// The fixed text the refusal of an EXTENSION object the store serves as something other than a
-/// zip archive carries, around the same two values.
+/// zip archive carries, around the bucket and key the request named and the content type the
+/// store states for the object.
 ///
 /// A browser extension is loaded from a zip archive, so an object the store states another
 /// content type for is one no extension could be loaded from — the fourth fact about an address
-/// this resolution establishes, worded in the same form as the others.
+/// this resolution establishes. The sentence names BOTH types a caller has to act on: the one an
+/// extension object must be served as, and the one this object actually is served as, so the
+/// remedy (re-store the same bytes under the archive type) is readable off the refusal.
 #[must_use]
-pub fn s3_object_not_a_zip_message(bucket: &str, key: &str) -> String {
-    format!("S3 object is not a zip archive - bucket: {bucket}, key: {key}")
+pub fn s3_object_not_a_zip_message(bucket: &str, key: &str, served_as: &str) -> String {
+    format!(
+        "File must have {REQUIRED_EXTENSION_CONTENT_TYPE} content type for bucket: {bucket}, key: \
+         {key}. Found: {served_as}"
+    )
 }
+
+/// The content type an extension archive must be served as, which the refusal above names: the
+/// archive media type registered for `.zip` (IANA media types), the first of
+/// [`ZIP_CONTENT_TYPES`].
+const REQUIRED_EXTENSION_CONTENT_TYPE: &str = "application/zip";
 
 /// The content types an object holding a ZIP archive is served as.
 ///
@@ -337,8 +348,15 @@ async fn refused_location(
         // as: a configuration loaded from an archive cannot be loaded from an object the store
         // states another content type for.
         ResolvedObject::Readable { content_type, .. } => {
+            // The type the store states is what the refusal reports as the one it FOUND, so a
+            // caller reads what the object is served as beside what it has to be served as.
+            let served_as = content_type.as_deref().unwrap_or_default();
             if configured.must_be_a_zip() && !served_as_a_zip(content_type.as_deref()) {
-                s3_object_not_a_zip_message(location.bucket.trim(), location.prefix.trim())
+                s3_object_not_a_zip_message(
+                    location.bucket.trim(),
+                    location.prefix.trim(),
+                    served_as.trim(),
+                )
             } else {
                 return Ok(());
             }
@@ -519,8 +537,23 @@ mod tests {
             ),
             (
                 "an extension object the store serves as something other than an archive",
-                s3_object_not_a_zip_message("extensions", "bundle.tar.gz"),
-                "S3 object is not a zip archive - bucket: extensions, key: bundle.tar.gz",
+                s3_object_not_a_zip_message(
+                    "extensions",
+                    "bundle.tar.gz",
+                    "application/octet-stream",
+                ),
+                "File must have application/zip content type for bucket: extensions, key: \
+                 bundle.tar.gz. Found: application/octet-stream",
+            ),
+            (
+                "the same for an object the store serves as a document, at a nested key",
+                s3_object_not_a_zip_message(
+                    "extensions",
+                    "browser/addons/manifest.json",
+                    "application/json",
+                ),
+                "File must have application/zip content type for bucket: extensions, key: \
+                 browser/addons/manifest.json. Found: application/json",
             ),
         ] {
             assert_eq!(

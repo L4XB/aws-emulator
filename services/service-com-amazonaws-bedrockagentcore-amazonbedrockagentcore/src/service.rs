@@ -86,6 +86,10 @@ pub(crate) mod payload_bounds;
 /// before anything reads it.
 pub(crate) mod memory_write_size;
 
+/// How LARGE a TOOL-INVOCATION request this endpoint reads at all, judged the same way and for
+/// the same reason. Public because the figure it states is the endpoint's own published cap.
+pub mod tool_invocation_size;
+
 /// The ONE address of this service no modelled operation describes: the page a USER authorizes
 /// an OAuth2 resource-token flow at, which `GetResourceOauth2Token` hands out in
 /// `authorizationUrl`.
@@ -216,7 +220,12 @@ fn addressed_session_read(path: &str) -> Option<SessionRead> {
 /// which the router consults FIRST, before the generated table.
 pub struct EmulatedService<Eng: Send + Sync + 'static> {
     entry: crate::ServiceDefinition<Eng>,
-    invoke_code_interpreter: EventStreamRoute<InvokeCodeInterpreter<Eng>>,
+    /// The tool invocation, served behind this endpoint's own content-length cap for that
+    /// route: a body past [`tool_invocation_size::MAX_TOOL_INVOCATION_BYTES`] is refused with
+    /// the 413 naming that limit before any tool runs, which is read from the request and so
+    /// cannot be judged by the handler.
+    invoke_code_interpreter:
+        front_door::ContentLengthCapped<EventStreamRoute<InvokeCodeInterpreter<Eng>>>,
     invoke_harness: EventStreamRoute<InvokeHarness<Eng>>,
     invoke_agent_runtime_command: EventStreamRoute<InvokeAgentRuntimeCommand<Eng>>,
     /// The agent INVOCATION, held here as well as in the entry's table because it is served in
@@ -265,9 +274,10 @@ impl EmulatedService<::engine::InMemoryEngine> {
         let invoke_browser_action = browser_action_union::BrowserActionUnion::serving(&entry);
         Self {
             entry,
-            invoke_code_interpreter: EventStreamRoute(InvokeCodeInterpreter::new(Arc::clone(
-                &engine,
-            ))),
+            invoke_code_interpreter: front_door::ContentLengthCapped::new(
+                EventStreamRoute(InvokeCodeInterpreter::new(Arc::clone(&engine))),
+                tool_invocation_size::MAX_TOOL_INVOCATION_BYTES,
+            ),
             invoke_harness: EventStreamRoute(InvokeHarness::new(Arc::clone(&engine))),
             invoke_agent_runtime_command: EventStreamRoute(InvokeAgentRuntimeCommand::new(
                 Arc::clone(&engine),

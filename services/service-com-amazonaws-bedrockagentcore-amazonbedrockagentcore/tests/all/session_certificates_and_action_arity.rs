@@ -305,7 +305,7 @@ async fn a_start_may_name_at_most_the_services_quota_of_certificates() {
                 "case {case:?}: expected ValidationException, got {answer}"
             );
             let expected = format!(
-                "Number of certificates ({count}) exceeds the maximum allowed ({quota}). You can \
+                "Number of certificates ({count}) exceeds the maximum allowed ({quota}), You can \
                  add a maximum of {quota} certificates."
             );
             assert_eq!(

@@ -310,6 +310,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         //
         // Read with no state guard held: this awaits another service.
         let trusted_authorities = crate::state::session_secret_material(
+            &*self.engine,
             ctx,
             &request_region,
             input.certificates.as_deref(),

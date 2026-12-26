@@ -1,7 +1,7 @@
 Issue-Severity: HIGH
 Issue-Corpus: simparity-behavioral-aws-v1
 Issue-Corpus-Kind: behavioral
-Issue-Trace-Ids: bedrock-agentcore.browser-session-binary-certificate-secret-rejected bedrock-agentcore.browser-session-certificate-secret-unreadable-by-caller-rejected bedrock-agentcore.browser-session-eleventh-certificate-rejected bedrock-agentcore.browser-session-extension-non-zip-content-type-rejected bedrock-agentcore.invoke-browser-mouse-move-outside-session-viewport-rejected bedrock-agentcore.invoke-browser-mouse-drag-end-outside-session-viewport-rejected bedrock-agentcore.code-interpreter-python-imports-preinstalled-data-libraries bedrock-agentcore.code-interpreter-write-files-body-over-hundred-million-bytes-rejected bedrock-agentcore.process-payment-ignores-unmodelled-connector-id-member
+Issue-Trace-Ids: bedrock-agentcore.browser-session-binary-certificate-secret-rejected bedrock-agentcore.browser-session-certificate-secret-unreadable-by-caller-rejected bedrock-agentcore.browser-session-eleventh-certificate-rejected bedrock-agentcore.browser-session-extension-non-zip-content-type-rejected bedrock-agentcore.invoke-browser-mouse-move-outside-session-viewport-rejected bedrock-agentcore.invoke-browser-mouse-drag-end-outside-session-viewport-rejected bedrock-agentcore.process-payment-ignores-unmodelled-connector-id-member
 Issue-Shape-Id: com.amazonaws.bedrockagentcore#AmazonBedrockAgentCore
 Issue-Key: bedrock-agentcore.browser-session-binary-certificate-secret-rejected|run#17|AssertionError|assert graded == ("ValidationException",
 Issue-Key: bedrock-agentcore.browser-session-certificate-secret-unreadable-by-caller-rejected|_refusal#23|AssertionError|raise AssertionError(f"expected a refusal, but a session started: {answer.get('sessionId')!r}")
@@ -9,8 +9,6 @@ Issue-Key: bedrock-agentcore.browser-session-eleventh-certificate-rejected|run#1
 Issue-Key: bedrock-agentcore.browser-session-extension-non-zip-content-type-rejected|run#17|AssertionError|assert message.startswith(
 Issue-Key: bedrock-agentcore.invoke-browser-mouse-move-outside-session-viewport-rejected|run#10|AssertionError|assert got == want, f"a move one past the bound to ({x}, {y}) was answered {got!r}"
 Issue-Key: bedrock-agentcore.invoke-browser-mouse-drag-end-outside-session-viewport-rejected|run#10|AssertionError|assert got == ("ValidationException", f"Coordinates (endX={_WIDTH - 1}, endY=300) must be "
-Issue-Key: bedrock-agentcore.code-interpreter-python-imports-preinstalled-data-libraries|run#7|AssertionError|assert not failed, f"importing pandas, numpy and matplotlib failed: {text[:800]!r}"
-Issue-Key: bedrock-agentcore|InvokeCodeInterpreter|413
 Issue-Key: bedrock-agentcore.process-payment-ignores-unmodelled-connector-id-member|run#22|AssertionError|assert control_answer == expected, f"the modelled body answered {control_answer!r}"
 Issue-Finder-Service: com.amazonaws.bedrockagentcore#AmazonBedrockAgentCore
 Issue-Trace-Services: com.amazonaws.bedrockagentcore#AmazonBedrockAgentCore
@@ -19,6 +17,12 @@ Issue-Commit: 039e20fddbafd376dd0581af48db95dce0f801b7
 # bedrock-agentcore: 8 net-new browser/code-interpreter/payments causes — certificate and viewport refusals missing or misworded, code-interpreter sandbox and body cap wrong, ProcessPayment misclassified
 
 > _Note: this issue was identified against the code base at commit `039e20fddbafd376dd0581af48db95dce0f801b7`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
+
+> _Resolved: causes 1-5 and 8 (the certificate, extension and viewport refusals and the
+> ProcessPayment classification). Causes 6 and 7 — the code-interpreter sandbox's preinstalled
+> data libraries, and the 100,000,000-byte request body AWS serves — are NOT resolved here and
+> stay filed as open work, with their own trace ids and keys, in
+> `issues/things-that-do-not-work/20261221T142207Z-bedrock-agentcore-code-interpreter-sandbox-libraries-and-request-body-cap.md`._
 
 ## Operation
 StartBrowserSession
@@ -61,19 +65,9 @@ Why: a client that relies on AWS refusing coordinates outside the viewport silen
 Fix: validation in the InvokeBrowser handler — bound every mouse action's coordinates against the session's stored viewPort before dispatching it.
 Traces: bedrock-agentcore.invoke-browser-mouse-move-outside-session-viewport-rejected, bedrock-agentcore.invoke-browser-mouse-drag-end-outside-session-viewport-rejected.
 
-Cause 6 of 8: the code-interpreter Python sandbox has no preinstalled data libraries.
-AWS: the aws.codeinterpreter.v1 sandbox ships pandas, numpy and matplotlib preinstalled, so an executeCode call that imports them and prints their versions succeeds with isError false. Recorded behavior only (Smithy models InvokeCodeInterpreter's stream but not the sandbox's contents).
-Emulator: the same code fails inside the sandbox — the stream carries isError with "Traceback (most recent call last): File \"code_interpreter_kernel.py\", line 374, in execute ... ModuleNotFoundError: No module named 'pandas'".
-Why: any agent that does data work in the code interpreter — the primary use of the tool — fails here while succeeding on AWS.
-Fix: the code-interpreter sandbox image/environment the InvokeCodeInterpreter handler executes code in (its preinstalled package set).
-Traces: bedrock-agentcore.code-interpreter-python-imports-preinstalled-data-libraries.
+Cause 6 of 8: the code-interpreter Python sandbox has no preinstalled data libraries. NOT RESOLVED HERE — re-filed as open work (see the note at the top of this report).
 
-Cause 7 of 8: InvokeCodeInterpreter refuses a request body AWS accepts, and its 413 carries no error message.
-AWS: the InvokeCodeInterpreter request body limit is 100,000,000 bytes INCLUSIVE — a body of exactly 100000000 bytes is accepted and the file it writes is stored whole, while a body of 100000001 bytes is refused before any tool runs, with HTTP status 413, error code "413" and the message "HTTP content length exceeded 100000000 bytes." Fixed text: "HTTP content length exceeded 100000000 bytes."; the limit is the only value in it.
-Emulator: the check never reaches its over-limit step — an InvokeCodeInterpreter writeFiles call inside the accepted range is refused with HTTP 413 and an EMPTY message ("An error occurred (413) when calling the InvokeCodeInterpreter operation:" with nothing after the colon). So the cap is applied to bodies AWS accepts, and the refusal carries none of AWS's text.
-Why: a client writing large files through the code interpreter is refused work AWS performs, and when it is refused it gets no message naming the limit it crossed.
-Fix: the InvokeCodeInterpreter handler's request-body size gate — make the bound inclusive of 100000000 bytes and emit AWS's 413 body (code "413", message "HTTP content length exceeded 100000000 bytes.").
-Traces: bedrock-agentcore.code-interpreter-write-files-body-over-hundred-million-bytes-rejected.
+Cause 7 of 8: InvokeCodeInterpreter refuses a request body AWS accepts, and its 413 carries no error message. NOT RESOLVED HERE — re-filed as open work (see the note at the top of this report).
 
 Cause 8 of 8: ProcessPayment reports an unknown payment instrument as ResourceNotFoundException instead of ValidationException.
 AWS: ProcessPayment naming a paymentInstrumentId that exists for no instrument of the given user and payment manager is refused with ValidationException, HTTP 400 (Smithy: ProcessPayment errors include ValidationException httpError 400 AND ResourceNotFoundException httpError 404 — AWS chooses the former here), message "Payment instrument not found: <paymentInstrumentId> for the given user and manager." Fixed text: "Payment instrument not found: ", " for the given user and manager."; the variable part is the instrument id from the request.
@@ -93,9 +87,9 @@ Cause 4 — expected ('ValidationException', 'File must have application/zip con
 
 Cause 5 — mouseMove to (0, 1) on a 1024x768 session: expected ('ValidationException', 'Coordinates (x=0, y=1) must be strictly within viewport bounds (1 to 1022, 1 to 766)'); actual {'status': 'SUCCESS'}. mouseDrag ending at (799, 300) on an 800x600 session: expected ('ValidationException', 'Coordinates (endX=799, endY=300) must be strictly within viewport bounds (1 to 798, 1 to 598)'); actual {'status': 'SUCCESS'}. In both checks the in-bound control actions did succeed, so the session itself was live.
 
-Cause 6 — expected an executeCode run importing pandas/numpy/matplotlib to report isError false with two version strings; actual isError with "ModuleNotFoundError: No module named 'pandas'" raised from code_interpreter_kernel.py line 374.
+Cause 6 — re-filed as open work; see the note at the top of this report.
 
-Cause 7 — expected: a 100000000-byte body accepted and stored, then a 100000001-byte body refused as ('413', 'HTTP content length exceeded 100000000 bytes.', 413). Actual: botocore.exceptions.ClientError: An error occurred (413) when calling the InvokeCodeInterpreter operation: <empty message> — raised uncaught from a writeFiles call inside the accepted range, so the check never reached its over-limit assertion.
+Cause 7 — re-filed as open work; see the note at the top of this report.
 
 Cause 8 — expected ('ValidationException', 'Payment instrument not found: <instrument-id> for the given user and manager.'); actual ('ResourceNotFoundException', 'Payment instrument not found: <instrument-id> for the given user and manager.'). AssertionError: "the modelled body answered ('ResourceNotFoundException', ...)". The same misclassification also breaks bedrock-agentcore__iam.process-payment-explicit-deny-in-management-policy-overrides-allow (filed separately under that service heading).
 
@@ -105,6 +99,6 @@ Cause 8 — expected ('ValidationException', 'Payment instrument not found: <ins
 3. Cause 3: create 11 secrets each holding a distinct PEM CA certificate; StartBrowserSession with the first 10 (accepted, all 10 reported back), then with all 11; compare the refusal message byte for byte.
 4. Cause 4: PutObject an extension zip with ContentType="application/octet-stream", StartBrowserSession with extensions=[{location:{s3:{bucket,prefix}}}]; read the message. Re-PutObject the same bytes with ContentType="application/zip" and repeat: a READY session starts.
 5. Cause 5: StartBrowserSession with viewPort={width:1024,height:768}; InvokeBrowser action={"mouseMove":{x:1,y:1}} and {x:1022,y:766} (both succeed), then (0,1), (1023,1), (1,0) and (1,767). Repeat with action={"mouseDrag":...} on a 800x600 session, moving each end one step past an edge.
-6. Cause 6: StartCodeInterpreterSession on aws.codeinterpreter.v1, then InvokeCodeInterpreter name="executeCode" running `import pandas, numpy, matplotlib` and printing their versions; read isError and the stream text.
-7. Cause 7: in a code-interpreter session, InvokeCodeInterpreter name="writeFiles" with content sized so the serialized request body is exactly 100000000 bytes (must be accepted and the file readable back), then 100000001 bytes (must be refused 413 with the quoted message, leaving the sandbox unchanged).
+6. Cause 6: re-filed as open work; see the note at the top of this report.
+7. Cause 7: re-filed as open work; see the note at the top of this report.
 8. Cause 8: CreatePaymentManager and CreatePaymentSession, then ProcessPayment with a syntactically valid paymentInstrumentId that was never created; read the error code and HTTP status.

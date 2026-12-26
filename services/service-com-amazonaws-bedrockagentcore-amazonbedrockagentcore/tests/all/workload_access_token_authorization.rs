@@ -175,24 +175,31 @@ impl Harness {
     pub(crate) fn create_workload_identity(&self, workload: &str) {
         super::harness::create_workload_identity(&self.engine, REGION, workload);
     }
+}
 
-    /// One awsQuery call to IAM or STS: `signing_name` picks the service, `version` its API
-    /// version.
-    async fn query(
-        &self,
-        signing_name: &str,
-        version: &str,
-        action: &str,
-        params: &[(&str, String)],
-    ) -> (u16, String) {
-        let mut body = format!("Action={action}&Version={version}");
-        for (name, value) in params {
-            body.push('&');
-            body.push_str(name);
-            body.push('=');
-            body.push_str(&form_encoded(value));
-        }
-        let request = http::Request::builder()
+/// One awsQuery call to IAM or STS through `router`, signed as the account's own credential:
+/// `signing_name` picks the service and `version` its API version.
+///
+/// A free function rather than a method, and `pub(crate)`, because the identity fixtures of this
+/// crate's other suites are built over the same wire: one reading of it is shared instead of a
+/// copy per suite.
+pub(crate) async fn awsquery_call(
+    router: &MultiServiceRouter,
+    signing_name: &str,
+    version: &str,
+    action: &str,
+    params: &[(&str, String)],
+) -> (u16, String) {
+    let mut body = format!("Action={action}&Version={version}");
+    for (name, value) in params {
+        body.push('&');
+        body.push_str(name);
+        body.push('=');
+        // The one percent-encoder this crate's suites share, which escapes everything outside
+        // RFC 3986's unreserved set exactly as an AWS SDK does.
+        body.push_str(&super::harness::label(value));
+    }
+    let request = http::Request::builder()
             .method("POST")
             .uri(format!("https://{signing_name}.amazonaws.com/"))
             .header("content-type", "application/x-www-form-urlencoded")
@@ -205,89 +212,23 @@ impl Harness {
             )
             .body(Bytes::from(body))
             .expect("the test request builds");
-        let response = self.router.dispatch(request).await;
-        (
-            response.status().as_u16(),
-            String::from_utf8_lossy(&response.into_body()).to_string(),
-        )
-    }
+    let response = router.dispatch(request).await;
+    (
+        response.status().as_u16(),
+        String::from_utf8_lossy(&response.into_body()).to_string(),
+    )
+}
 
+impl Harness {
     /// Create an IAM role carrying `policy` as its inline policy (when one is given), assume
     /// it through STS, and answer the access key id of the session together with the
-    /// principal ARN STS reports for it — the credential a caller then signs with, and the
-    /// principal a refusal names.
+    /// principal ARN STS reports for it ([`assumed_role`]).
     pub(crate) async fn assumed_role(
         &self,
         role_name: &str,
         policy: Option<&str>,
     ) -> (String, String) {
-        let account = engine::EMULATOR_ACCOUNT_ID;
-        let trust = json!({
-            "Version": "2012-10-17",
-            "Statement": [{
-                "Effect": "Allow",
-                "Principal": { "AWS": format!("arn:aws:iam::{account}:root") },
-                "Action": "sts:AssumeRole",
-            }],
-        })
-        .to_string();
-        let (status, body) = self
-            .query(
-                "iam",
-                "2010-05-08",
-                "CreateRole",
-                &[
-                    ("RoleName", role_name.to_string()),
-                    ("AssumeRolePolicyDocument", trust),
-                ],
-            )
-            .await;
-        assert_eq!(
-            status, 200,
-            "setup: creating the role {role_name:?} must succeed, got {status} {body}"
-        );
-        if let Some(policy) = policy {
-            let (status, body) = self
-                .query(
-                    "iam",
-                    "2010-05-08",
-                    "PutRolePolicy",
-                    &[
-                        ("RoleName", role_name.to_string()),
-                        ("PolicyName", "inline".to_string()),
-                        ("PolicyDocument", policy.to_string()),
-                    ],
-                )
-                .await;
-            assert_eq!(
-                status, 200,
-                "setup: putting the inline policy of {role_name:?} must succeed, got {status} \
-                 {body}"
-            );
-        }
-        let (status, body) = self
-            .query(
-                "sts",
-                "2011-06-15",
-                "AssumeRole",
-                &[
-                    (
-                        "RoleArn",
-                        format!("arn:aws:iam::{account}:role/{role_name}"),
-                    ),
-                    ("RoleSessionName", "probe".to_string()),
-                ],
-            )
-            .await;
-        assert_eq!(
-            status, 200,
-            "setup: assuming {role_name:?} must succeed, got {status} {body}"
-        );
-        let key = xml_element(&body, "AccessKeyId")
-            .unwrap_or_else(|| panic!("setup: AssumeRole must answer an AccessKeyId, got {body}"));
-        let arn = xml_element(&body, "Arn")
-            .unwrap_or_else(|| panic!("setup: AssumeRole must answer the session Arn, got {body}"));
-        (key, arn)
+        assumed_role(&self.router, role_name, policy).await
     }
 
     /// How many issuances this service holds — the check that a refused call minted nothing.
@@ -298,22 +239,94 @@ impl Harness {
     }
 }
 
-/// One form field, percent-encoded the way an awsQuery body carries it.
-fn form_encoded(value: &str) -> String {
-    let mut encoded = String::new();
-    for byte in value.bytes() {
-        match byte {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
-                encoded.push(byte as char)
-            }
-            other => encoded.push_str(&format!("%{other:02X}")),
-        }
+/// Create an IAM role through `router` carrying `policy` as its inline policy (when one is
+/// given), assume it through STS, and answer `(the access key id of the session, the principal
+/// ARN STS reports for it)` — the credential a caller then signs with, and the principal a
+/// refusal names.
+///
+/// `pub(crate)` and a free function for the reason [`awsquery_call`] is one: every suite of this
+/// crate that drives a call AS A ROLE builds its caller this one way.
+pub(crate) async fn assumed_role(
+    router: &MultiServiceRouter,
+    role_name: &str,
+    policy: Option<&str>,
+) -> (String, String) {
+    let account = engine::EMULATOR_ACCOUNT_ID;
+    let trust = json!({
+        "Version": "2012-10-17",
+        "Statement": [{
+            "Effect": "Allow",
+            "Principal": { "AWS": format!("arn:aws:iam::{account}:root") },
+            "Action": "sts:AssumeRole",
+        }],
+    })
+    .to_string();
+    let (status, body) = awsquery_call(
+        router,
+        "iam",
+        "2010-05-08",
+        "CreateRole",
+        &[
+            ("RoleName", role_name.to_string()),
+            ("AssumeRolePolicyDocument", trust),
+        ],
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "setup: creating the role {role_name:?} must succeed, got {status} {body}"
+    );
+    if let Some(policy) = policy {
+        put_role_policy(router, role_name, policy).await;
     }
-    encoded
+    let (status, body) = awsquery_call(
+        router,
+        "sts",
+        "2011-06-15",
+        "AssumeRole",
+        &[
+            (
+                "RoleArn",
+                format!("arn:aws:iam::{account}:role/{role_name}"),
+            ),
+            ("RoleSessionName", "probe".to_string()),
+        ],
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "setup: assuming {role_name:?} must succeed, got {status} {body}"
+    );
+    let key = xml_element(&body, "AccessKeyId")
+        .unwrap_or_else(|| panic!("setup: AssumeRole must answer an AccessKeyId, got {body}"));
+    let arn = xml_element(&body, "Arn")
+        .unwrap_or_else(|| panic!("setup: AssumeRole must answer the session Arn, got {body}"));
+    (key, arn)
+}
+
+/// Record `policy` as the inline policy of the role `role_name`, the way `iam:PutRolePolicy`
+/// does — which is also how a suite WIDENS or narrows what a caller may do between two calls.
+pub(crate) async fn put_role_policy(router: &MultiServiceRouter, role_name: &str, policy: &str) {
+    let (status, body) = awsquery_call(
+        router,
+        "iam",
+        "2010-05-08",
+        "PutRolePolicy",
+        &[
+            ("RoleName", role_name.to_string()),
+            ("PolicyName", "inline".to_string()),
+            ("PolicyDocument", policy.to_string()),
+        ],
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "setup: putting the inline policy of {role_name:?} must succeed, got {status} {body}"
+    );
 }
 
 /// The text of the first `<name>` element of an awsQuery XML response.
-fn xml_element(body: &str, name: &str) -> Option<String> {
+pub(crate) fn xml_element(body: &str, name: &str) -> Option<String> {
     let open = format!("<{name}>");
     let close = format!("</{name}>");
     let start = body.find(&open)? + open.len();

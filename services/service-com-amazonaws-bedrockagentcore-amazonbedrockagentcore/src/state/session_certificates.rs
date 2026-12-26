@@ -37,12 +37,13 @@ pub const CERTIFICATES_MEMBER: &str = "certificates";
 /// request carried and the quota it passed, then the sentence a caller acts on.
 ///
 /// FIXED text around two values — the submitted count, which is the request's own, and the
-/// quota, which is this service's ([`MAX_SESSION_CERTIFICATES`]).
+/// quota, which is this service's ([`MAX_SESSION_CERTIFICATES`]). The two clauses are joined by
+/// a COMMA, as the recorded refusal of an over-quota start punctuates them.
 #[must_use]
 pub fn too_many_certificates_message(submitted: usize) -> String {
     format!(
         "Number of certificates ({submitted}) exceeds the maximum allowed \
-         ({MAX_SESSION_CERTIFICATES}). You can add a maximum of {MAX_SESSION_CERTIFICATES} \
+         ({MAX_SESSION_CERTIFICATES}), You can add a maximum of {MAX_SESSION_CERTIFICATES} \
          certificates."
     )
 }
@@ -187,7 +188,7 @@ mod tests {
             );
             if let Err(said) = answered {
                 let expected = format!(
-                    "Number of certificates ({}) exceeds the maximum allowed (10). You can add a \
+                    "Number of certificates ({}) exceeds the maximum allowed (10), You can add a \
                      maximum of 10 certificates.",
                     count.unwrap_or_default()
                 );

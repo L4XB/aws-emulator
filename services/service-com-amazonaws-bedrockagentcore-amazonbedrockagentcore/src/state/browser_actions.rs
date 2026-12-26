@@ -7,10 +7,12 @@
 //! action, a keyboard action, or a screenshot. Every one of them is performed against the
 //! session's own viewport ([`BrowserSurface`]) — the visible area the start asked for,
 //! which is "the visible area of the web content" the session renders. So a screenshot is
-//! encoded at exactly those dimensions, and a point outside them is not on this session's
-//! screen at all: an action naming one addresses nothing the session can receive it at, so the
-//! REQUEST is refused ([`action_outside_the_viewport`]) and nothing of the action is performed
-//! — the pointer stays where the last delivered action left it.
+//! encoded at exactly those dimensions, and a point a pointer action may name has to lie
+//! STRICTLY INSIDE them ([`BrowserSurface::admits`]): the edge pixels of the frame are not points
+//! the session receives an action at, so an action naming one — or anything further out —
+//! addresses nothing it can be performed on, and the REQUEST is refused
+//! ([`action_outside_the_viewport`]) with nothing of the action performed: the pointer stays
+//! where the last delivered action left it.
 //!
 //! What a pointer or keyboard action leaves behind is the session's
 //! [`BrowserInputState`]: where its pointer stands, how far the wheel has scrolled it and
@@ -117,12 +119,42 @@ impl BrowserSurface {
         }
     }
 
-    /// Whether the point `(x, y)` lies on this surface. The origin is its top-left corner,
-    /// so a negative coordinate, or one at or past a dimension, is off the screen.
+    /// The SMALLEST coordinate a pointer action may name on either axis.
+    ///
+    /// A point a pointer action is performed at lies strictly inside the viewport, so the frame's
+    /// own first row and column (0) are outside what an action may address, exactly as its last
+    /// row and column are ([`Self::max_x`]).
+    pub const MIN_POINTER_COORDINATE: u32 = 1;
+
+    /// The LARGEST horizontal coordinate a pointer action may name: two short of the width, the
+    /// last column strictly inside the frame.
+    ///
+    /// RECORDED: the usable range of a session's viewport is 1 to `width - 2` by 1 to
+    /// `height - 2`, so a coordinate one step further out in any direction addresses nothing the
+    /// session can receive an action at. A surface narrower than three pixels admits no
+    /// coordinate at all, which the saturating arithmetic states rather than wrapping.
     #[must_use]
-    pub fn contains(&self, x: i32, y: i32) -> bool {
-        u32::try_from(x).is_ok_and(|x| x < self.width)
-            && u32::try_from(y).is_ok_and(|y| y < self.height)
+    pub const fn max_x(&self) -> u32 {
+        self.width.saturating_sub(2)
+    }
+
+    /// The largest vertical coordinate one may name, from the same rule.
+    #[must_use]
+    pub const fn max_y(&self) -> u32 {
+        self.height.saturating_sub(2)
+    }
+
+    /// Whether a pointer action may be performed at the point `(x, y)`: whether it lies strictly
+    /// inside this surface, which is `Self::MIN_POINTER_COORDINATE` to [`Self::max_x`] by the
+    /// same range vertically. A negative coordinate, the frame's own edges, and anything past a
+    /// dimension are all outside it.
+    #[must_use]
+    pub fn admits(&self, x: i32, y: i32) -> bool {
+        let inside = |value: i32, highest: u32| {
+            u32::try_from(value)
+                .is_ok_and(|value| (Self::MIN_POINTER_COORDINATE..=highest).contains(&value))
+        };
+        inside(x, self.max_x()) && inside(y, self.max_y())
     }
 
     /// This surface as a PNG image, exactly [`Self::width`] by [`Self::height`] pixels,
@@ -367,12 +399,14 @@ fn named_coordinates(action: &BrowserAction) -> Vec<[(&'static str, i32); 2]> {
     }
 }
 
-/// The sentence refusing `action` when one of the points it names does not lie on `surface`,
-/// or `None` when every point it names does.
+/// The sentence refusing `action` when one of the points it names does not lie strictly inside
+/// `surface`, or `None` when every point it names does.
 ///
-/// The screen a session's pointer actions happen on is its own viewport, so a point outside it
-/// addresses nothing the session can receive an action at: the action is refused and NOTHING of
-/// it is performed — the pointer stays where the last delivered action left it.
+/// The screen a session's pointer actions happen on is its own viewport, and the points it can
+/// receive one at are the ones strictly inside that frame ([`BrowserSurface::admits`]), so a
+/// coordinate on an edge or beyond it addresses nothing the session can receive an action at: the
+/// action is refused and NOTHING of it is performed — the pointer stays where the last delivered
+/// action left it.
 #[must_use]
 pub fn action_outside_the_viewport(
     action: &BrowserAction,
@@ -380,25 +414,28 @@ pub fn action_outside_the_viewport(
 ) -> Option<String> {
     named_coordinates(action)
         .into_iter()
-        .find(|[(_, x), (_, y)]| !surface.contains(*x, *y))
+        .find(|[(_, x), (_, y)]| !surface.admits(*x, *y))
         .map(|named| coordinates_outside_message(named, surface))
 }
 
 /// How that refusal is worded: the coordinates the request named, under the member names it
-/// named them with, and the viewport they have to lie within.
+/// named them with, and the range of the session's viewport they have to lie strictly within.
 ///
-/// FIXED text around those values — the pair is the request's own and the dimensions are the
-/// session's, so nothing of this sentence is invented per call. The origin of a viewport is its
-/// top-left corner, so the points it admits are `0..width` by `0..height`.
+/// FIXED text around those values — the pair is the request's own and the bounds are derived from
+/// the session's viewport ([`BrowserSurface::max_x`]), so nothing of this sentence is invented
+/// per call.
 fn coordinates_outside_message(
     named: [(&str, i32); 2],
     surface: BrowserSurface,
 ) -> String {
     let [(first, first_value), (second, second_value)] = named;
     format!(
-        "Coordinates ({first}={first_value}, {second}={second_value}) must be within viewport \
-         bounds ({}x{})",
-        surface.width, surface.height
+        "Coordinates ({first}={first_value}, {second}={second_value}) must be strictly within \
+         viewport bounds ({} to {}, {} to {})",
+        BrowserSurface::MIN_POINTER_COORDINATE,
+        surface.max_x(),
+        BrowserSurface::MIN_POINTER_COORDINATE,
+        surface.max_y()
     )
 }
 

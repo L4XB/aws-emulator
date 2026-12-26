@@ -10,7 +10,9 @@
 //! to have installed, and the `basicAuth` credentials its proxies are reached with, are ARNs
 //! of Secrets Manager secrets. Each one's material is READ out of the service that holds it
 //! and checked before any session state is allocated
-//! ([`crate::state::session_secret_material`]), so a start naming a certificate whose
+//! ([`crate::state::session_secret_material`]), with the read made as the CALLER — a secret
+//! the policies in force on the caller do not let it read starts no session — so a start naming
+//! a certificate whose
 //! validity window does not cover now, material that is no certificate, or credentials that
 //! are not the published `username`/`password` object is the modelled input failure rather
 //! than a session that would run without the material it asked for.
@@ -339,6 +341,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         //
         // Read with no state guard held: this awaits another service.
         if let Err(unusable) = crate::state::session_secret_material(
+            &*self.engine,
             ctx,
             &crate::state::request_region(ctx.parts()),
             input.certificates.as_deref(),

@@ -46,6 +46,19 @@
 //! call that could not be dispatched, establishes nothing about the reference and is nobody's
 //! fault, so it refuses nothing — which is the rule every cross-service pre-condition of this
 //! tree follows.
+//!
+//! # A secret THIS CALLER may not read
+//!
+//! The material is the CALLER's, kept in the caller's own secret, and the read is made as the
+//! caller: a start naming a secret the identity-based policies in force on the caller do not let
+//! it read is refused, whether or not this emulator could itself have fetched it
+//! ([`super::authorization::secret_read_denial`], decided against
+//! [`super::authorization::SECRET_READ_ACTION`] on the secret ARN the request carried). A session
+//! granted a certificate its caller has no permission to read would be a session standing on
+//! material its caller could never have supplied. What such a refusal QUOTES is Secrets Manager's
+//! own denial, inside the frame this plane states around a failed fetch
+//! ([`certificate_read_denied`]), so a caller reads the authorization failure as the holding
+//! service worded it.
 
 use ::aws_smithy_types::error::metadata::ProvideErrorMetadata;
 use std::time::SystemTime;
@@ -103,10 +116,13 @@ pub struct UnusableSecretMaterial {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CertificateMaterialFault {
     /// The value holds no PEM-encoded X.509 certificate at all, or holds PEM that does not
-    /// decode as one. A secret whose value is held as BINARY bytes rather than as a string is
-    /// this fault too: a certificate is installed from the secret's STRING value, so bytes are
-    /// no certificate material.
+    /// decode as one.
     NotACertificate,
+    /// The holding service served the secret and it carries NO STRING VALUE: a certificate is
+    /// installed from the secret's string value, so a secret holding only binary bytes holds no
+    /// certificate for this start to install — which is a secret carrying no certificate rather
+    /// than certificate bytes that do not parse.
+    NoCertificateValue,
     /// The holding service would not serve the secret at all: there is no such secret, or this
     /// caller may not read it.
     Unreadable,
@@ -188,7 +204,8 @@ enum SecretRead {
 /// secrets are read at all is held to [`MAX_SECRETS_READ_PER_START`].
 ///
 /// Call it with NO state guard held — it awaits.
-pub async fn session_secret_material(
+pub async fn session_secret_material<Eng: Send + Sync + 'static>(
+    engine: &Eng,
     ctx: &::smithy_server_runtime::OperationContext<'_>,
     request_region: &str,
     certificates: Option<&[Certificate]>,
@@ -204,6 +221,15 @@ pub async fn session_secret_material(
         let CertificateLocation::secretsManager(location) = &certificate.location;
         let secret_arn = location.secret_arn.as_str();
         read = read.saturating_add(1);
+        // The read is made AS THE CALLER, so what the caller may read decides it before anything
+        // is fetched: a secret the policies in force on this caller do not grant it is no
+        // material this start may stand on, whatever the secret holds.
+        if let Some(denial) = super::authorization::secret_read_denial(engine, ctx, secret_arn) {
+            return Err(UnusableSecretMaterial {
+                member: certificate_member_path(position),
+                message: certificate_read_denied(secret_arn, &denial),
+            });
+        }
         let value = match secret_value(ctx, request_region, secret_arn).await {
             SecretRead::Held(value) => value,
             // The secret was served and holds no string value, so it holds no certificate; and
@@ -214,7 +240,7 @@ pub async fn session_secret_material(
                     member: certificate_member_path(position),
                     message: certificate_refusal(
                         secret_arn,
-                        CertificateMaterialFault::NotACertificate,
+                        CertificateMaterialFault::NoCertificateValue,
                     ),
                 });
             }
@@ -242,6 +268,16 @@ pub async fn session_secret_material(
             break;
         }
         read = read.saturating_add(1);
+        // Read as the caller too: the credentials a proxy is reached with are the caller's own
+        // secret, and the browser start's model states the permission that read requires. A
+        // caller the policies do not grant it is told what a read it may not make is told
+        // ([`BasicAuthMaterialFault::Unreadable`]) — nothing of the secret is established.
+        if super::authorization::secret_read_denial(engine, ctx, &secret_arn).is_some() {
+            return Err(UnusableSecretMaterial {
+                member: basic_auth_member_path(position),
+                message: basic_auth_refusal(BasicAuthMaterialFault::Unreadable),
+            });
+        }
         let value = match secret_value(ctx, request_region, &secret_arn).await {
             SecretRead::Held(value) => value,
             SecretRead::NoStringValue => {
@@ -473,6 +509,12 @@ fn certificate_refusal(secret_arn: &str, fault: CertificateMaterialFault) -> Str
             "Certificate content is not valid PEM/X.509 format: {secret_arn}. Check your \
              certificate format in Secrets Manager."
         ),
+        // The secret was served and holds no string value at all, so there is no certificate in
+        // it to find — which is what the caller has to act on, rather than anything about a
+        // format nothing was read in.
+        CertificateMaterialFault::NoCertificateValue => {
+            format!("Certificate secret not found in Secrets Manager: {secret_arn}")
+        }
         // The material was never served, so nothing is said about what it IS: what the caller
         // has to act on is the reference and the read of it.
         CertificateMaterialFault::Unreadable => format!(
@@ -490,6 +532,43 @@ fn certificate_refusal(secret_arn: &str, fault: CertificateMaterialFault) -> Str
     };
     format!("{CERTIFICATE_SETUP_REFUSAL}{said}")
 }
+
+/// How a start refuses a certificate secret THIS CALLER may not read: the same setup-step text
+/// every certificate refusal opens with, the frame this plane states around a failed FETCH of the
+/// material — the secret the request named, the class the holding service refused under and what
+/// the caller has to go back to — and then `denial`, which is Secrets Manager's own sentence,
+/// inside the envelope an SDK states around the call that came back refused
+/// ([`::service_common::relayed_refusal`]).
+///
+/// The variable parts are the secret ARN the request carried and the denial the authorization
+/// decision worded (which names the principal that signed, the action and the same ARN); the
+/// envelope's request id belongs to the relayed call, so one is minted per call and nothing in it
+/// is derived from the request.
+fn certificate_read_denied(secret_arn: &str, denial: &str) -> String {
+    format!(
+        "{CERTIFICATE_SETUP_REFUSAL}Unexpected error fetching certificate: {secret_arn} \
+         [{SECRET_READ_DENIED_CLASS}]. Check your certificate config in Secrets Manager and \
+         provide a valid certificate. Reason: {denial}{}",
+        ::service_common::relayed_refusal::relay_envelope(
+            ::service_common::relayed_refusal::RelayedCall::once(
+                SECRETS_MANAGER_SERVICE,
+                SECRET_READ_DENIED_STATUS,
+            )
+        )
+    )
+}
+
+/// The error class Secrets Manager refuses an unauthorized read under, as the frame above names
+/// it: the class every call of that service is authorized against (source: smithy_query
+/// query="operation" operation="GetSecretValue" on that service's model, beside
+/// [`SECRET_UNREADABLE_CODES`]).
+const SECRET_READ_DENIED_CLASS: &str = "AccessDeniedException";
+
+/// The HTTP status that refusal carries, and the name the SDK layer that relayed the call reports
+/// the holding service under — the two facts the relayed envelope states about the call.
+const SECRET_READ_DENIED_STATUS: u16 = 400;
+/// See [`SECRET_READ_DENIED_STATUS`].
+const SECRETS_MANAGER_SERVICE: &str = "SecretsManager";
 
 /// A validity bound as a refusal quotes it: the instant to the second, `YYYY-MM-DDThh:mm:ssZ`.
 ///
@@ -835,6 +914,25 @@ mod tests {
                 true,
             ),
             (
+                "a secret served with no string value, which holds no certificate",
+                certificate_refusal(secret, CertificateMaterialFault::NoCertificateValue),
+                format!(
+                    "Failed to set up certificate. Validate your certificate config: \
+                     Certificate secret not found in Secrets Manager: {secret}"
+                ),
+                true,
+            ),
+            (
+                "a reference the holding service would not serve",
+                certificate_refusal(secret, CertificateMaterialFault::Unreadable),
+                format!(
+                    "Failed to set up certificate. Validate your certificate config: Unable to \
+                     retrieve certificate from Secrets Manager: {secret}. Verify that the secret \
+                     exists and that you have permission to read it."
+                ),
+                true,
+            ),
+            (
                 "a window that has closed",
                 certificate_refusal(secret, CertificateMaterialFault::Expired(closed)),
                 format!(
@@ -913,5 +1011,58 @@ mod tests {
             "proxyConfiguration.proxies[0].externalProxy.credentials.basicAuth.secretArn",
             "case \"a proxy credential reference\": the member a fieldList entry names"
         );
+    }
+
+    /// RULE: a certificate secret THIS CALLER may not read is refused in the setup-step text, the
+    /// frame this plane states around a failed fetch — the secret, the class the holding service
+    /// refused under, and what to go back to — and then the holding service's own denial, inside
+    /// the envelope naming the relayed call.
+    ///
+    /// The rows span what the rule generalises over: the secret the request named and the denial
+    /// the decision worded, both of which are variable parts; the frame around them is fixed.
+    #[test]
+    fn a_certificate_the_caller_may_not_read_quotes_the_holding_services_denial() {
+        // (case, the secret the request named, the denial the decision worded)
+        let rows: [(&str, &str, &str); 2] = [
+            (
+                "a role denied the read account-wide",
+                "arn:aws:secretsmanager:us-east-1:000000000000:secret:ca-AbCdEf",
+                "User: arn:aws:sts::000000000000:assumed-role/browser-start/session is not \
+                 authorized to perform: secretsmanager:GetSecretValue on resource: \
+                 arn:aws:secretsmanager:us-east-1:000000000000:secret:ca-AbCdEf because no \
+                 identity-based policy allows the secretsmanager:GetSecretValue action",
+            ),
+            (
+                "another secret, denied by an explicit deny",
+                "arn:aws:secretsmanager:eu-west-1:000000000000:secret:other-GhIjKl",
+                "User: arn:aws:iam::000000000000:user/operator is not authorized to perform: \
+                 secretsmanager:GetSecretValue on resource: \
+                 arn:aws:secretsmanager:eu-west-1:000000000000:secret:other-GhIjKl with an \
+                 explicit deny in an identity-based policy",
+            ),
+        ];
+        for (case, secret, denial) in rows {
+            let said = certificate_read_denied(secret, denial);
+            let expected_head = format!(
+                "Failed to set up certificate. Validate your certificate config: Unexpected error \
+                 fetching certificate: {secret} [AccessDeniedException]. Check your certificate \
+                 config in Secrets Manager and provide a valid certificate. Reason: {denial}"
+            );
+            assert!(
+                said.starts_with(&expected_head),
+                "case {case:?}: expected {expected_head:?} at the head, got {said:?}"
+            );
+            // What follows is the relayed call alone: the holding service, the status it refused
+            // with, and that call's own identifier — which is minted per call, so only its form
+            // is asserted.
+            let envelope = said
+                .strip_prefix(&expected_head)
+                .unwrap_or_else(|| panic!("case {case:?}: the head was just asserted"));
+            assert!(
+                envelope.starts_with(" (Service: SecretsManager, Status Code: 400, Request ID: ")
+                    && envelope.ends_with(") (SDK Attempt Count: 1)"),
+                "case {case:?}: expected the relayed call's own envelope, got {envelope:?}"
+            );
+        }
     }
 }

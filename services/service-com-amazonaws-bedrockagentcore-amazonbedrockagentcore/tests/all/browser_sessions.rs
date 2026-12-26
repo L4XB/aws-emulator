@@ -1066,10 +1066,10 @@ async fn a_screenshot_is_a_png_of_the_sessions_own_viewport() {
 }
 
 /// The session's viewport is the screen EVERY action happens on: a pointer action at a
-/// point on it is performed, one naming a point OFF it is refused with the modelled 400 naming
-/// the coordinates and the viewport they must lie within, and a keyboard action naming no key
-/// is reported FAILED in band. Neither a refused nor a FAILED action delivers anything, so each
-/// leaves the session's input state where it was.
+/// point STRICTLY INSIDE it is performed, one naming a point on its frame or beyond is refused
+/// with the modelled 400 naming the coordinates and the range they must lie strictly within, and
+/// a keyboard action naming no key is reported FAILED in band. Neither a refused nor a FAILED
+/// action delivers anything, so each leaves the session's input state where it was.
 #[tokio::test]
 async fn an_action_is_performed_only_where_the_session_can_receive_it() {
     let (router, engine) = emulator();
@@ -1077,41 +1077,65 @@ async fn an_action_is_performed_only_where_the_session_can_receive_it() {
         started_session(&router, json!({"viewPort": {"width": 800, "height": 600}})).await;
 
     // Rows differ along the action, the point it names relative to the 800x600 screen
-    // (its corners, the pixel past each edge, a negative coordinate), and the keys a
-    // keyboard action sends.
+    // (the first and last point strictly inside it, its own frame, the pixel past each edge, a
+    // negative coordinate), and the keys a keyboard action sends.
     let cases: Vec<(&str, &str, Value, ActionOutcome)> = vec![
+        (
+            "move-to-the-first-point-inside-the-screen",
+            "mouseMove",
+            json!({"mouseMove": {"x": 1, "y": 1}}),
+            ActionOutcome::Performed,
+        ),
         (
             "move-to-the-screens-origin",
             "mouseMove",
             json!({"mouseMove": {"x": 0, "y": 0}}),
+            ActionOutcome::Refused(
+                "Coordinates (x=0, y=0) must be strictly within viewport bounds (1 to 798, 1 to \
+                 598)",
+            ),
+        ),
+        (
+            "click-the-last-point-strictly-inside-the-screen",
+            "mouseClick",
+            json!({"mouseClick": {"x": 798, "y": 598, "button": "LEFT", "clickCount": 2}}),
             ActionOutcome::Performed,
         ),
         (
             "click-the-last-pixel-of-the-screen",
             "mouseClick",
-            json!({"mouseClick": {"x": 799, "y": 599, "button": "LEFT", "clickCount": 2}}),
-            ActionOutcome::Performed,
+            json!({"mouseClick": {"x": 799, "y": 599}}),
+            ActionOutcome::Refused(
+                "Coordinates (x=799, y=599) must be strictly within viewport bounds (1 to 798, 1 \
+                 to 598)",
+            ),
         ),
         (
             "click-one-pixel-past-the-right-edge",
             "mouseClick",
             json!({"mouseClick": {"x": 800, "y": 599}}),
-            ActionOutcome::Refused("Coordinates (x=800, y=599) must be within viewport bounds \
-                                    (800x600)"),
+            ActionOutcome::Refused(
+                "Coordinates (x=800, y=599) must be strictly within viewport bounds (1 to 798, 1 \
+                 to 598)",
+            ),
         ),
         (
             "click-one-pixel-past-the-bottom-edge",
             "mouseClick",
             json!({"mouseClick": {"x": 799, "y": 600}}),
-            ActionOutcome::Refused("Coordinates (x=799, y=600) must be within viewport bounds \
-                                    (800x600)"),
+            ActionOutcome::Refused(
+                "Coordinates (x=799, y=600) must be strictly within viewport bounds (1 to 798, 1 \
+                 to 598)",
+            ),
         ),
         (
             "move-to-a-negative-coordinate",
             "mouseMove",
             json!({"mouseMove": {"x": -1, "y": 10}}),
-            ActionOutcome::Refused("Coordinates (x=-1, y=10) must be within viewport bounds \
-                                    (800x600)"),
+            ActionOutcome::Refused(
+                "Coordinates (x=-1, y=10) must be strictly within viewport bounds (1 to 798, 1 \
+                 to 598)",
+            ),
         ),
         (
             "scroll-at-a-point-on-the-screen",
@@ -1123,8 +1147,10 @@ async fn an_action_is_performed_only_where_the_session_can_receive_it() {
             "scroll-at-a-point-off-the-screen",
             "mouseScroll",
             json!({"mouseScroll": {"x": 400, "y": 1_200, "deltaY": 10}}),
-            ActionOutcome::Refused("Coordinates (x=400, y=1200) must be within viewport bounds \
-                                    (800x600)"),
+            ActionOutcome::Refused(
+                "Coordinates (x=400, y=1200) must be strictly within viewport bounds (1 to 798, \
+                 1 to 598)",
+            ),
         ),
         (
             "drag-between-two-points-on-the-screen",
@@ -1133,11 +1159,22 @@ async fn an_action_is_performed_only_where_the_session_can_receive_it() {
             ActionOutcome::Performed,
         ),
         (
+            "drag-that-ends-on-the-screens-own-edge",
+            "mouseDrag",
+            json!({"mouseDrag": {"startX": 10, "startY": 20, "endX": 799, "endY": 300}}),
+            ActionOutcome::Refused(
+                "Coordinates (endX=799, endY=300) must be strictly within viewport bounds (1 to \
+                 798, 1 to 598)",
+            ),
+        ),
+        (
             "drag-that-ends-off-the-screen",
             "mouseDrag",
             json!({"mouseDrag": {"startX": 10, "startY": 20, "endX": 900, "endY": 500}}),
-            ActionOutcome::Refused("Coordinates (endX=900, endY=500) must be within viewport \
-                                    bounds (800x600)"),
+            ActionOutcome::Refused(
+                "Coordinates (endX=900, endY=500) must be strictly within viewport bounds (1 to \
+                 798, 1 to 598)",
+            ),
         ),
         (
             "type-text-through-the-keyboard",
@@ -1260,9 +1297,9 @@ enum ActionOutcome {
     Refused(&'static str),
 }
 
-/// A pointer action naming a point off the screen is refused, and the refusal names the
-/// coordinates the request carried and the viewport they have to lie within — for sessions whose
-/// screens differ.
+/// A pointer action naming a point that does not lie strictly inside the screen is refused, and
+/// the refusal names the coordinates the request carried and the range they have to lie strictly
+/// within — for sessions whose screens differ.
 #[tokio::test]
 async fn a_pointer_action_off_the_screen_names_the_point_and_the_screen() {
     let (router, _engine) = emulator();
@@ -1273,7 +1310,15 @@ async fn a_pointer_action_off_the_screen_names_the_point_and_the_screen() {
             "past-the-width-of-a-small-screen",
             json!({"viewPort": {"width": 320, "height": 240}}),
             320,
-            0,
+            1,
+            320,
+            240,
+        ),
+        (
+            "on-the-last-column-of-a-small-screen",
+            json!({"viewPort": {"width": 320, "height": 240}}),
+            319,
+            1,
             320,
             240,
         ),
@@ -1286,10 +1331,18 @@ async fn a_pointer_action_off_the_screen_names_the_point_and_the_screen() {
             1_080,
         ),
         (
+            "at-the-origin-of-a-wide-screen",
+            json!({"viewPort": {"width": 1_920, "height": 1_080}}),
+            0,
+            0,
+            1_920,
+            1_080,
+        ),
+        (
             "past-the-surface-this-emulator-assigns-a-session-with-no-viewport",
             json!({}),
             i32::try_from(agentcore::state::DEFAULT_SURFACE_WIDTH).unwrap_or(i32::MAX),
-            0,
+            1,
             agentcore::state::DEFAULT_SURFACE_WIDTH,
             agentcore::state::DEFAULT_SURFACE_HEIGHT,
         ),
@@ -1313,8 +1366,12 @@ async fn a_pointer_action_off_the_screen_names_the_point_and_the_screen() {
             "ValidationException",
             "case {case:?}: expected ValidationException, got {body:?}"
         );
-        let expected =
-            format!("Coordinates (x={x}, y={y}) must be within viewport bounds ({width}x{height})");
+        let expected = format!(
+            "Coordinates (x={x}, y={y}) must be strictly within viewport bounds (1 to {}, 1 to \
+             {})",
+            width - 2,
+            height - 2
+        );
         assert_eq!(
             message(&body),
             expected,

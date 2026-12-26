@@ -212,6 +212,47 @@ fn action_of(operation: &str) -> String {
     format!("{}:{operation}", super::ARN_SERVICE)
 }
 
+/// The IAM action READING a secret's value requires: "Required permissions:
+/// `secretsmanager:GetSecretValue`" (that service's own `GetSecretValue`).
+///
+/// A start that installs a certificate, or reaches a proxy with credentials, names a secret the
+/// CALLER keeps the material in, and the service reads it with the caller's credentials — the
+/// browser start's own model says so of the credentials half ("Requires
+/// secretsmanager:GetSecretValue IAM permission for the specified secret ARNs", `smithy_query`
+/// `query="operation" operation="StartBrowserSession"`, member `proxyConfiguration`). So that read
+/// is decided against the caller's policies before it is made ([`secret_read_denial`]), and a
+/// caller no document in force entitles to the secret cannot start a session on it.
+pub const SECRET_READ_ACTION: &str = "secretsmanager:GetSecretValue";
+
+/// `Some(IAM's own sentence)` when the identity-based policies in force on THIS caller do not let
+/// it read the secret `secret_arn`, and `None` when they do.
+///
+/// The same decision every other gate of this service takes ([`decide`]), against the Secrets
+/// Manager action a value read requires ([`SECRET_READ_ACTION`]) and against the secret's own ARN
+/// as the REQUEST carried it, so a grant scoped to one secret admits a start naming that secret
+/// and no other. The sentence is the one the holding service would itself have answered, so a
+/// caller reads the same account of the denial whether it called this plane or that one.
+///
+/// Answers the sentence rather than a modelled error: which error carries it, and the frame it is
+/// quoted inside, belong to the material the reference stands for
+/// ([`super::session_secret_material`]).
+#[must_use]
+pub fn secret_read_denial<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    ctx: &::smithy_server_runtime::OperationContext<'_>,
+    secret_arn: &str,
+) -> Option<String> {
+    decide(
+        engine,
+        ctx,
+        SECRET_READ_ACTION,
+        secret_arn,
+        &PublishedConditions::none(),
+    )
+    .err()
+    .and_then(|refused| not_authorized(&refused, SECRET_READ_ACTION, secret_arn).message)
+}
+
 /// Authorize this request on `resource`, where `operation` is the operation's own name
 /// ([`smithy_server_runtime::Operation::NAME`]).
 ///

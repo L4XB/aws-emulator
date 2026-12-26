@@ -729,7 +729,15 @@ async fn an_extension_is_loaded_only_from_an_object_the_store_serves_as_an_archi
         .given_object(BUCKET, "typed/untyped.zip", b"PK\x03\x04")
         .await;
 
-    let not_a_zip = |key: &str| format!("S3 object is not a zip archive - bucket: {BUCKET}, key: {key}");
+    // The sentence names the type an extension object must be served as and the one the store
+    // actually serves it as; the untyped object is served as the type Amazon S3 stores for a
+    // write that named none.
+    let not_a_zip = |key: &str, served_as: &str| {
+        format!(
+            "File must have application/zip content type for bucket: {BUCKET}, key: {key}. Found: \
+             {served_as}"
+        )
+    };
     let extension_member = "extensions.1.member.location.s3";
 
     // (case, the body the start carries, what it must answer)
@@ -748,7 +756,7 @@ async fn an_extension_is_loaded_only_from_an_object_the_store_serves_as_an_archi
             "an extension the store states no type for, which states nothing about its content",
             with_extension(location(BUCKET, "typed/untyped.zip", None)),
             Expected::Refused {
-                message: not_a_zip("typed/untyped.zip"),
+                message: not_a_zip("typed/untyped.zip", "binary/octet-stream"),
                 member: extension_member.to_string(),
             },
         ),
@@ -756,7 +764,7 @@ async fn an_extension_is_loaded_only_from_an_object_the_store_serves_as_an_archi
             "an extension served as plain text",
             with_extension(location(BUCKET, "typed/plain.txt", None)),
             Expected::Refused {
-                message: not_a_zip("typed/plain.txt"),
+                message: not_a_zip("typed/plain.txt", "text/plain"),
                 member: extension_member.to_string(),
             },
         ),
@@ -764,7 +772,7 @@ async fn an_extension_is_loaded_only_from_an_object_the_store_serves_as_an_archi
             "an extension served as a JSON document",
             with_extension(location(BUCKET, "typed/document.json", None)),
             Expected::Refused {
-                message: not_a_zip("typed/document.json"),
+                message: not_a_zip("typed/document.json", "application/json"),
                 member: extension_member.to_string(),
             },
         ),
@@ -772,7 +780,7 @@ async fn an_extension_is_loaded_only_from_an_object_the_store_serves_as_an_archi
             "an extension served as another archive format",
             with_extension(location(BUCKET, "typed/tarball.tgz", None)),
             Expected::Refused {
-                message: not_a_zip("typed/tarball.tgz"),
+                message: not_a_zip("typed/tarball.tgz", "application/gzip"),
                 member: extension_member.to_string(),
             },
         ),

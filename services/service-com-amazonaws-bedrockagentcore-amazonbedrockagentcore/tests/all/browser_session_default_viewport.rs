@@ -266,27 +266,29 @@ async fn the_default_viewport_is_the_screen_a_session_started_without_one_acts_o
     );
 
     // And the same pair bounds the screen a pointer action is delivered on: the last point
-    // inside it is on the screen, and each dimension's first point past it is not — which the
-    // REQUEST is refused for, naming the coordinates it carried and the viewport they have to
-    // lie within.
+    // STRICTLY INSIDE it is one the session receives an action at, while the frame's own edge and
+    // everything past it is not — which the REQUEST is refused for, naming the coordinates it
+    // carried and the range they have to lie strictly within.
     let on_screen = invoke(
         case,
         &router,
         &session_id,
         "mouseClick",
-        json!({"x": DEFAULT_VIEWPORT_WIDTH - 1, "y": DEFAULT_VIEWPORT_HEIGHT - 1}),
+        json!({"x": DEFAULT_VIEWPORT_WIDTH - 2, "y": DEFAULT_VIEWPORT_HEIGHT - 2}),
     )
     .await;
     assert_eq!(
         on_screen.pointer("/status").and_then(Value::as_str),
         Some("SUCCESS"),
-        "case {case:?}: expected the last point of the default viewport to be on the screen, \
-         got {on_screen}"
+        "case {case:?}: expected the last point strictly inside the default viewport to be on \
+         the screen, got {on_screen}"
     );
 
     for (point_case, x, y) in [
-        ("one-past-the-default-width", DEFAULT_VIEWPORT_WIDTH, 0),
-        ("one-past-the-default-height", 0, DEFAULT_VIEWPORT_HEIGHT),
+        ("the-default-viewports-own-edge", DEFAULT_VIEWPORT_WIDTH - 1, 1),
+        ("one-past-the-default-width", DEFAULT_VIEWPORT_WIDTH, 1),
+        ("one-past-the-default-height", 1, DEFAULT_VIEWPORT_HEIGHT),
+        ("the-frames-origin", 0, 0),
     ] {
         let (status, answered) = dispatch(
             &router,
@@ -301,8 +303,10 @@ async fn the_default_viewport_is_the_screen_a_session_started_without_one_acts_o
             "case {point_case:?}: expected ({x}, {y}) to be refused, got {status} with {answered}"
         );
         let expected = format!(
-            "Coordinates (x={x}, y={y}) must be within viewport bounds \
-             ({DEFAULT_VIEWPORT_WIDTH}x{DEFAULT_VIEWPORT_HEIGHT})"
+            "Coordinates (x={x}, y={y}) must be strictly within viewport bounds (1 to {}, 1 to \
+             {})",
+            DEFAULT_VIEWPORT_WIDTH - 2,
+            DEFAULT_VIEWPORT_HEIGHT - 2
         );
         assert_eq!(
             answered.pointer("/message").and_then(Value::as_str),

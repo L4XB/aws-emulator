@@ -37,6 +37,7 @@ pub mod authorization;
 /// answers — the step `InvokeEndpoint` and `InvokeEndpointWithResponseStream` share, so the
 /// two cannot disagree about which model a request routes to or what it computed.
 pub mod inference;
+mod warm_models;
 
 use std::collections::VecDeque;
 use std::time::{Duration, SystemTime};
@@ -554,6 +555,8 @@ pub struct ComAmazonawsSagemakerruntimeAmazonsagemakerruntimeState {
     /// Every invocation this service served, oldest first, capped at
     /// [`MAX_RECORDED_INVOCATIONS`].
     invocations: VecDeque<EndpointInvocation>,
+    /// Per-engine deployments share model artifacts only when caching is enabled.
+    warm_models: warm_models::WarmModels,
     /// Every asynchronous submission this service accepted, oldest first, capped at
     /// [`MAX_QUEUED_ASYNC_INVOCATIONS`].
     async_invocations: VecDeque<AsyncInvocation>,

@@ -270,12 +270,26 @@ pub async fn serve<Eng: Send + Sync + 'static>(
     };
     // A load or an inference that could not be PERFORMED at all is a fault of this process
     // rather than an answer about the artifact, so it is reported as one.
-    let loaded = sagemaker::state::load_served_artifact(ctx, region, variant)
-        .await
-        .ok_or(NoInference::Fault(
-            sagemaker::state::INTERNAL_FAILURE_REASON,
-        ))?;
-    let model = loaded.map_err(NoInference::Refused)?;
+    let target = super::warm_models::Target::resolved(engine, region, endpoint_name, variant);
+    let warm = target.and_then(|key| super::service_state(engine).map(|state| (state, key)));
+    let resident = warm
+        .as_ref()
+        .and_then(|(state, key)| state.lock().warm_models.get(key));
+    let model = match resident {
+        Some(found) => found,
+        None => {
+            let loaded = sagemaker::state::load_served_artifact(ctx, region, variant)
+                .await
+                .ok_or(NoInference::Fault(
+                    sagemaker::state::INTERNAL_FAILURE_REASON,
+                ))?;
+            let artifact = std::sync::Arc::new(loaded.map_err(NoInference::Refused)?);
+            match warm {
+                Some((state, key)) => state.lock().warm_models.publish(key, artifact),
+                None => artifact,
+            }
+        }
+    };
     // Applying the model to the payload's records is CPU-bound work bounded by the model's
     // own ceilings, so it runs off this worker too.
     let answered = sagemaker::state::serve_inference_off_worker(

@@ -229,6 +229,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let published = crate::state::published_resources(&*self.engine);
 
         let now = SystemTime::now();
+        // What the alarms have already made due for the practice runs in progress,
+        // materialised before this store is locked: a practice run an alarm ended no longer
+        // holds the resource, so the conflict check below sees it as it really is.
+        crate::state::settle_practice_runs(&*self.engine, now);
+
         let mut store = state.lock();
         // A shift whose expiry the clock has passed is EXPIRED whether or not anybody
         // called, so the conflict check below sees the resource as it really is.

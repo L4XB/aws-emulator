@@ -206,6 +206,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // ARC models no operation that registers a managed resource.
         let published = crate::state::published_resources(&*self.engine);
 
+        // Reporting only: materialises the practice-run ends the alarms have already
+        // brought about, read out of the store that owns those alarms before this one is
+        // locked, so a read never reports a run that was over before this call.
+        crate::state::settle_practice_runs(&*self.engine, SystemTime::now());
+
         let mut store = state.lock();
         // Reporting only: the one write here materialises the status change the clock
         // already made due — a shift past its expiry time is EXPIRED, and so is no

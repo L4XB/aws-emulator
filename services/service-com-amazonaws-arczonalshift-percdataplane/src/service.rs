@@ -178,38 +178,34 @@ fn without_end_anchor(pattern: &str) -> Option<&str> {
     (escapes % 2 == 0).then_some(body)
 }
 
-/// The two enumerations ARC NAMES differently from the enum its public model publishes,
-/// as (what the model declares, what the service names) pairs.
+/// The enumeration ARC NAMES differently from the enum its public model publishes, as
+/// (what the model declares, what the service names) pairs.
 ///
 /// The declared set is what identifies the shape here: the walk hands this seam an enum
 /// violation's value SET, not the shape that declared it, and no other enum of this
-/// service declares either set below
+/// service declares the set below
 /// (`smithy_query(query="shape", shape="ZonalShiftStatus,AutoshiftExecutionStatus,\
 /// ZonalAutoshiftStatus,AutoshiftObserverNotificationStatus,ControlConditionType,\
 /// AppliedStatus,AutoshiftAppliedStatus,ShiftType,PracticeRunOutcome,\
-/// ConflictExceptionReason,ValidationExceptionReason")`). Each pair is a property of the
+/// ConflictExceptionReason,ValidationExceptionReason")`). The pair is a property of the
 /// SERVICE's own enumeration rather than of one request, so it is the same for every
-/// member that reaches the shape and for every operation that takes one:
+/// member that reaches the shape and for every operation that takes one: ARC names the
+/// zonal-shift status expired-first, not in the order the model declares, and a refusal
+/// about any member of that shape (`ListZonalShifts.status` and the status of a shift a
+/// read reports) names it that way.
 ///
-/// * the zonal-shift status — ARC names it expired-first, not in the order the model
-///   declares, and a refusal about any member of that shape (`ListZonalShifts.status`
-///   and the status of a shift a read reports) names it that way;
-/// * the practice-run control-condition type — ARC's enumeration of alarm sources
-///   carries one the public model does not publish, and a refusal about a control
-///   condition's `type` (the outcome alarms and the blocking alarms of either
-///   practice-run configuration operation, both reaching `ControlCondition.type`) names
-///   the whole of it, so a client reading the admissible values out of the message is not
-///   told that source is inadmissible.
-const NAMED_BY_THE_SERVICE: [(&[&str], &[&str]); 2] = [
-    (
-        &["ACTIVE", "EXPIRED", "CANCELED"],
-        &["EXPIRED", "ACTIVE", "CANCELED"],
-    ),
-    (&["CLOUDWATCH"], &["CARNAVAL", "CLOUDWATCH"]),
-];
+/// The other enumeration the service names its own way — the practice-run control
+/// condition's `type`, whose set carries an alarm source the public model does not publish
+/// — is not restated here: the service ADMITS that token, so the set is declared where the
+/// shape is (`crate::ops::types::control_condition_types`) and the walk refuses a value
+/// against the admitted set already.
+const NAMED_BY_THE_SERVICE: [(&[&str], &[&str]); 1] = [(
+    &["ACTIVE", "EXPIRED", "CANCELED"],
+    &["EXPIRED", "ACTIVE", "CANCELED"],
+)];
 
 /// The admissible set a refusal states for an enumerated member whose model-declared set
-/// is `declared`: the set ARC names for it, which for every enum but the two in
+/// is `declared`: the set ARC names for it, which for every enum but the one in
 /// [`NAMED_BY_THE_SERVICE`] is the model's own set in its declaration order.
 fn advertised(declared: &[String]) -> Vec<String> {
     for (model_names, service_names) in NAMED_BY_THE_SERVICE {
@@ -499,7 +495,10 @@ mod tests {
         };
         let inside_a_collection = Violation {
             path: "outcomeAlarms.1.member.type".to_string(),
-            kind: ViolationKind::EnumValue(vec!["CLOUDWATCH".to_string()]),
+            kind: ViolationKind::EnumValue(vec![
+                "CARNAVAL".to_string(),
+                "CLOUDWATCH".to_string(),
+            ]),
             value: Some("BOGUS_TYPE".to_string()),
             sensitive: false,
         };
@@ -567,7 +566,9 @@ mod tests {
     /// `type` — is stated by position alone.
     #[test]
     fn the_subject_follows_what_the_refused_value_is() {
-        let enumerated = || ViolationKind::EnumValue(vec!["CLOUDWATCH".to_string()]);
+        let enumerated = || {
+            ViolationKind::EnumValue(vec!["CARNAVAL".to_string(), "CLOUDWATCH".to_string()])
+        };
         let cases: [(&str, &str, ViolationKind, bool); 10] = [
             ("a URI label", "zonalShiftId", ViolationKind::MinLength(6), false),
             ("a query parameter", "status", enumerated(), false),
@@ -637,14 +638,15 @@ mod tests {
 
     /// Every enum this service's model declares, as a refusal states its set: the model's
     /// values in the model's declaration order, except the zonal-shift status, which ARC
-    /// names expired-first, and the control-condition type, whose set also names the alarm
-    /// source the model does not publish. The declared rows are quoted from the model
+    /// names expired-first. The control-condition type is declared with the set the service
+    /// ADMITS, so a refusal about it states that set unchanged. The declared rows are quoted
+    /// from the model
     /// (`smithy_query(query="shape", shape="ZonalShiftStatus,AutoshiftExecutionStatus,\
     /// ZonalAutoshiftStatus,AutoshiftObserverNotificationStatus,ControlConditionType,\
     /// AppliedStatus,ShiftType,PracticeRunOutcome")`), and cover enums no refusal recorded
     /// from this service has named.
     #[test]
-    fn an_enum_set_is_the_models_except_the_two_the_service_names_itself() {
+    fn an_enum_set_is_the_models_except_the_one_the_service_names_itself() {
         let cases: [(&str, &[&str], &[&str]); 8] = [
             (
                 "ZonalShiftStatus",
@@ -653,7 +655,7 @@ mod tests {
             ),
             (
                 "ControlConditionType",
-                &["CLOUDWATCH"],
+                &["CARNAVAL", "CLOUDWATCH"],
                 &["CARNAVAL", "CLOUDWATCH"],
             ),
             (

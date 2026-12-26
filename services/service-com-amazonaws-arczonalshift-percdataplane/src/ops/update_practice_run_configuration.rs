@@ -183,7 +183,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        let _ = ctx;
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             UpdatePracticeRunConfigurationError::from(
                 UpdatePracticeRunConfigurationErrorModeled::InternalServerException(
@@ -197,6 +196,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // this store is locked: a resource registered through one of them is as much a
         // target of this call as one this store was seeded with.
         let published = crate::state::published_resources(&*self.engine);
+
+        // What Amazon CloudWatch answers about the alarms this change names, asked of the
+        // plane that OWNS them before this store is locked. Only the conditions the REQUEST
+        // carries are asked about: a list it leaves out stays exactly as the resource
+        // already held it, and nothing was said about those alarms.
+        let resolved = {
+            let conditions: Vec<&ControlCondition> = input
+                .outcome_alarms
+                .iter()
+                .flatten()
+                .chain(input.blocking_alarms.iter().flatten())
+                .collect();
+            crate::state::resolved_alarms(
+                ctx.callback(),
+                crate::state::alarm_region(&input.resource_identifier).unwrap_or_default(),
+                &conditions,
+            )
+            .await
+        };
 
         let mut store = state.lock();
 
@@ -229,6 +247,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             input.blocked_windows,
             input.allowed_windows,
             input.blocked_dates,
+            &resolved,
         )
         .map_err(|refused| {
             UpdatePracticeRunConfigurationErrorModeled::ValidationException(ValidationException {

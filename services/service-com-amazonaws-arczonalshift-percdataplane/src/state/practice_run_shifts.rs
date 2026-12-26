@@ -297,39 +297,49 @@ pub fn practice_run_blocker(
 
 /// Which of the alarms `configuration` watches Amazon CloudWatch reports in the
 /// `ALARM` state, named as the configuration names them.
-///
-/// ONE read of that store per call, taken with THIS service's own store UNLOCKED:
-/// the two stores are never held at once, so two services cannot invert the order
-/// between them. An alarm the store holds nothing for is not in the `ALARM` state.
 #[must_use]
 pub fn alarms_in_alarm_state<Eng: Send + Sync + 'static>(
     engine: &Eng,
     configuration: &PracticeRunConfiguration,
 ) -> BTreeSet<String> {
-    let watched: BTreeSet<&str> = configuration
+    let watched: BTreeSet<String> = configuration
         .blocking_alarms
         .iter()
         .flatten()
         .chain(configuration.outcome_alarms.iter())
-        .map(|condition| condition.alarm_identifier.as_str())
+        .map(|condition| condition.alarm_identifier.clone())
         .collect();
+    alarms_in_alarm_state_of(engine, &watched)
+}
+
+/// Which of `watched` — alarm identifiers as a practice run configuration names them —
+/// Amazon CloudWatch reports in the `ALARM` state.
+///
+/// ONE read of that store per call, taken with THIS service's own store UNLOCKED:
+/// the two stores are never held at once, so two services cannot invert the order
+/// between them. An alarm the store holds nothing for is not in the `ALARM` state.
+#[must_use]
+pub fn alarms_in_alarm_state_of<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    watched: &BTreeSet<String>,
+) -> BTreeSet<String> {
     let Some(state) = cloudwatch::state::service_state(engine) else {
         // No CloudWatch beside this service: no alarm sounds, so none blocks.
         return BTreeSet::new();
     };
     let store = state.lock();
     watched
-        .into_iter()
+        .iter()
         .filter(|identifier| {
             store.alarm_state_value(identifier).as_deref()
                 == Some(cloudwatch::state::ALARM_STATE_ALARM)
         })
-        .map(str::to_string)
+        .cloned()
         .collect()
 }
 
 /// Whether any of `conditions` names an alarm that is in the `ALARM` state.
-fn sounds(conditions: &[ControlCondition], red_alarms: &BTreeSet<String>) -> bool {
+pub(super) fn sounds(conditions: &[ControlCondition], red_alarms: &BTreeSet<String>) -> bool {
     conditions
         .iter()
         .any(|condition| red_alarms.contains(&condition.alarm_identifier))

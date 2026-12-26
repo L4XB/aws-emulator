@@ -189,8 +189,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ))
         })?;
 
+        let now = SystemTime::now();
+        // What the alarms have already made due for the practice runs in progress,
+        // materialised before this store is locked, so this call acts on the shifts as they
+        // really are.
+        crate::state::settle_practice_runs(&*self.engine, now);
+
         let mut store = state.lock();
-        store.expire_due_shifts(SystemTime::now());
+        store.expire_due_shifts(now);
 
         // The caller's authorization on the named target is decided BEFORE the
         // target is resolved: a zonalShiftId ARC holds no shift for is refused 403

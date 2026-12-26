@@ -20,6 +20,10 @@
 pub mod access_denied_types;
 pub mod cancel_practice_run_types;
 pub mod cancel_zonal_shift_types;
+/// The control condition a practice run configuration names an alarm with, generated from
+/// the overlay model beside the snapshot: the service admits a `type` value the snapshot
+/// does not publish (see `smithy-model/LOCAL-ADDITIONS.md`).
+pub mod control_condition_types;
 pub mod create_practice_run_configuration_types;
 pub mod delete_practice_run_configuration_types;
 pub mod get_autoshift_observer_notification_status_types;
@@ -45,6 +49,8 @@ pub use access_denied_types::*;
 pub use cancel_practice_run_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use cancel_zonal_shift_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use control_condition_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use create_practice_run_configuration_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]

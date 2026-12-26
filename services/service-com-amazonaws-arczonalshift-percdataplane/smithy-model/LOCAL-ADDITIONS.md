@@ -6,10 +6,12 @@ third-party artefact consumed at build time by `#[smithy_macros::smithy]`, so an
 edit there would be invisible to a reader of the crate's source and lost on the
 next refresh.
 
-AWS answers some operations with members that snapshot does not declare, and
-names one of them differently from the way the snapshot declares it. Each is
+AWS answers some operations with members that snapshot does not declare, names
+one of them differently from the way the snapshot declares it, and admits one
+member value the snapshot does not publish. Each is
 declared in this crate's own source instead, from a small overlay model beside
-the snapshot (`local-additions.json`, `access-denial.json`), so the declaration
+the snapshot (`local-additions.json`, `access-denial.json`,
+`control-condition.json`), so the declaration
 is generated the same way every modelled shape is — one member list, one set of
 constraint traits, no hand-written schema or serializer. The same mechanism is
 used by `services/service-com-amazonaws-workspaces-workspacesservice`
@@ -85,3 +87,38 @@ wire, over every operation of this service that can be driven to a denial, and
 pins the boundary: an error the operation itself answers keeps the protocol's own
 envelope. If the snapshot is ever refreshed with a `@jsonName` on that member,
 the local declaration should give way to the modelled shape.
+
+## The control condition's `type`
+
+- **What AWS does**: the service's own validator ADMITS one alarm-source token
+  beyond the one the snapshot publishes. A request carrying it passes the
+  boundary's enum check and is refused where the condition is RESOLVED — 400
+  `ValidationException` with the message `Invalid resource identifier.` — and a
+  request carrying any OTHER value outside the set is refused by the enum
+  constraint itself, whose message states the admitted set
+  (`[CARNAVAL, CLOUDWATCH]`), recorded on `CreatePracticeRunConfiguration` in the
+  `simparity-behavioral-aws-v1` checks
+  `arc-zonal-shift__cloudwatch.create-practice-run-configuration-non-cloudwatch-type-rejected`
+  and the `simparity-wire-aws-v1` fixture
+  `arc-zonal-shift-practice-run-configuration-validation-errors`.
+- **What the snapshot declares**: `ControlConditionType` with the single value
+  `CLOUDWATCH`, and `ControlCondition` with the two required members `type` and
+  `alarmIdentifier`.
+- **Where it is declared**: `src/ops/types/control_condition_types.rs`, generated
+  from `control-condition.json`, which restates `ControlCondition` exactly as the
+  snapshot declares it — with its own member targets, so `alarmIdentifier` keeps
+  the `MetricIdentifier` length and pattern the snapshot spells — and declares the
+  type's value set as the one the service admits. The other half is the refusal
+  the RESOLUTION answers, which belongs to the condition rather than to a member
+  list: `src/state/alarm_conditions.rs`.
+- **Why it is its own overlay file**: `local-additions.json` is restated against
+  the snapshot shape by shape by `tests/all/zonal_shift_az_group.rs`, which is
+  what keeps the `azGroupId` overlay honest; this shape differs from the snapshot
+  in a value SET rather than by an added member, so it is declared beside it.
+
+`tests/all/practice_run_alarm_conditions.rs` pins the refusal the admitted token
+is answered with, and `tests/all/refusal_message_rules.rs`,
+`tests/all/refusal_disclosure.rs` and `tests/all/over_long_refused_value.rs` pin
+the enum-constraint message for a value outside the admitted set. If the snapshot
+is ever refreshed with that value set, the local declaration should give way to
+the modelled shape.

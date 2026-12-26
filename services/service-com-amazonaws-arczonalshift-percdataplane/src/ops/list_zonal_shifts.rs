@@ -171,6 +171,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ))
         })?;
 
+        // Reporting only: materialises the practice-run ends the alarms have already
+        // brought about, read out of the store that owns those alarms before this one is
+        // locked, so a listing never reports a run that was over before this call.
+        crate::state::settle_practice_runs(&*self.engine, SystemTime::now());
+
         let mut store = state.lock();
         // The key this store mints and verifies its tokens under, taken off the store
         // before the shifts it is about to report are borrowed: `PageTokenKey` is `Copy`,

@@ -139,7 +139,10 @@ async fn every_practice_run_blocker_states_arcs_own_sentence_for_its_reason() {
         },
         Row {
             case: "allowed windows the call falls outside of",
-            alarms: &[],
+            alarms: &[
+                ("wording-windowed-outcome", "OK"),
+                ("wording-windowed-second", "OK"),
+            ],
             members: vec![
                 (
                     "outcomeAlarms",

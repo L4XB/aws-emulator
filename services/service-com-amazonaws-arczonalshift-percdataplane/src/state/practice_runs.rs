@@ -26,6 +26,12 @@
 //! * a blocked date is a calendar date in UTC — "Specify blocked dates, in UTC, in the
 //!   format `YYYY-MM-DD`" (`PracticeRunConfiguration$blockedDates`) — so a value of that
 //!   shape that names no day of a month is not one;
+//! * a control condition names an ALARM ARC can evaluate — `ControlCondition.alarmIdentifier`
+//!   is "The Amazon Resource Name (ARN) for an Amazon CloudWatch alarm that you specify as a
+//!   control condition for a practice run" — so a condition whose `type` names no alarm
+//!   source ARC resolves against, and one whose identifier the plane that owns the alarm
+//!   answers it holds none for, is refused before anything is stored
+//!   ([`super::alarm_conditions`]);
 //! * a configuration can only be REMOVED once the authorization that rests on it is
 //!   withdrawn — "Before you can delete a practice run configuration for a resource[,] you
 //!   must disable zonal autoshift for the resource"
@@ -37,6 +43,11 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use chrono::{DateTime, Datelike, NaiveDate, NaiveTime, Utc, Weekday};
 
+use super::alarm_conditions::{
+    ResolvedAlarms, CLOUDWATCH_CONDITION_TYPE, INVALID_ALARM_CONDITION_MESSAGE,
+    INVALID_ALARM_CONDITION_REASON, INVALID_CONDITION_IDENTIFIER_MESSAGE,
+    INVALID_CONDITION_IDENTIFIER_REASON,
+};
 use super::{
     ComAmazonawsArczonalshiftPercdataplaneState as ZonalShiftState, ManagedResource,
     ZonalAutoshiftStatus,
@@ -164,13 +175,28 @@ const WINDOW_TIME_FORMAT: &str = "%H:%M";
 /// of them can accept a configuration another would refuse. Each list is kept as the
 /// caller gave it — an absent optional list stays absent — except `blockedDates`, whose
 /// model default is the empty list.
+///
+/// `resolved` is what Amazon CloudWatch answered about the alarms the REQUEST named
+/// ([`super::alarm_conditions::resolved_alarms`]), read before this service's own store was
+/// locked: a condition that plane answered it holds no alarm for names an alarm ARC could
+/// never evaluate, so the configuration is refused rather than stored.
 pub fn requested_practice_run_configuration(
     outcome_alarms: Vec<ControlCondition>,
     blocking_alarms: Option<Vec<ControlCondition>>,
     blocked_windows: Option<Vec<String>>,
     allowed_windows: Option<Vec<String>>,
     blocked_dates: Option<Vec<String>>,
+    resolved: &ResolvedAlarms,
 ) -> Result<PracticeRunConfiguration, PracticeRunConfigurationRefused> {
+    // Every condition of the configuration carries the same rule, whichever list it sits
+    // in: the two are checked together, the blocking alarms after the outcome alarms the
+    // model requires.
+    check_alarm_conditions(
+        outcome_alarms
+            .iter()
+            .chain(blocking_alarms.iter().flatten()),
+        resolved,
+    )?;
     // The two window members carry the same rule and are refused with the reason named
     // for each (`ValidationExceptionReason`: `InvalidPracticeAllowedWindow` for the
     // allowed windows, `InvalidPracticeWindows` for the blocked ones).
@@ -225,6 +251,7 @@ pub fn updated_practice_run_configuration(
     blocked_windows: Option<Vec<String>>,
     allowed_windows: Option<Vec<String>>,
     blocked_dates: Option<Vec<String>>,
+    resolved: &ResolvedAlarms,
 ) -> Result<PracticeRunConfiguration, PracticeRunConfigurationRefused> {
     requested_practice_run_configuration(
         outcome_alarms.unwrap_or(held.outcome_alarms),
@@ -234,7 +261,41 @@ pub fn updated_practice_run_configuration(
         // `blockedDates` is the one list the model defaults to the empty list rather than
         // leaving absent, so what is held for it is always a list.
         Some(blocked_dates.unwrap_or(held.blocked_dates)),
+        resolved,
     )
+}
+
+/// Refuse a control condition that names no alarm ARC can evaluate.
+///
+/// Two rules, in the order ARC takes them: WHICH alarm source the condition names, and then
+/// what that source answers about the identifier. A `type` outside the one source ARC
+/// resolves against ([`CLOUDWATCH_CONDITION_TYPE`]) leaves the identifier with no resolver
+/// at all, which is refused as an identifier that resolves to nothing; an identifier of
+/// that source the owning plane answered it holds no alarm for is refused as an invalid
+/// alarm condition. An identifier that plane said nothing about grounds neither
+/// ([`ResolvedAlarms::answered_absent`]).
+fn check_alarm_conditions<'conditions>(
+    conditions: impl Iterator<Item = &'conditions ControlCondition>,
+    resolved: &ResolvedAlarms,
+) -> Result<(), PracticeRunConfigurationRefused> {
+    let conditions: Vec<&ControlCondition> = conditions.collect();
+    for condition in &conditions {
+        if condition.r#type != CLOUDWATCH_CONDITION_TYPE {
+            return Err(PracticeRunConfigurationRefused {
+                reason: INVALID_CONDITION_IDENTIFIER_REASON,
+                message: INVALID_CONDITION_IDENTIFIER_MESSAGE.to_string(),
+            });
+        }
+    }
+    for condition in &conditions {
+        if resolved.answered_absent(&condition.alarm_identifier) {
+            return Err(PracticeRunConfigurationRefused {
+                reason: INVALID_ALARM_CONDITION_REASON,
+                message: INVALID_ALARM_CONDITION_MESSAGE.to_string(),
+            });
+        }
+    }
+    Ok(())
 }
 
 /// Whether `date`, written the way a `blockedDates` entry is, names the calendar day

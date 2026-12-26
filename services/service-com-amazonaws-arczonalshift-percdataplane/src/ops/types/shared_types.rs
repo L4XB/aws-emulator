@@ -46,6 +46,10 @@ pub struct AutoshiftInResource {
     pub start_time: ::aws_smithy_types::DateTime,
 }
 
+// `ControlCondition` is in `control_condition_types`: the service admits a `type` value the
+// model snapshot does not publish, so it is generated from the overlay model beside it (see
+// `smithy-model/LOCAL-ADDITIONS.md`).
+
 #[smithy_macros::smithy(shape = "com.amazonaws.arczonalshift#PracticeRunConfiguration")]
 #[derive(Debug, Clone, Default)]
 pub struct PracticeRunConfiguration {
@@ -54,13 +58,6 @@ pub struct PracticeRunConfiguration {
     pub blocked_windows: Option<Vec<String>>,
     pub allowed_windows: Option<Vec<String>>,
     pub blocked_dates: Vec<String>,
-}
-
-#[smithy_macros::smithy(shape = "com.amazonaws.arczonalshift#ControlCondition")]
-#[derive(Debug, Clone, Default)]
-pub struct ControlCondition {
-    pub r#type: String,
-    pub alarm_identifier: String,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.arczonalshift#ResourceNotFoundException")]
@@ -101,6 +98,10 @@ pub const CONFLICT_EXCEPTION_REASON_VALUES: &[&str] = &["AutoShiftEnabled", "Pra
 
 
 /// The values `ControlConditionType` accepts on the wire.
+///
+/// The snapshot's set. The service admits one more token than the snapshot publishes, so
+/// the shape is declared from the overlay model beside it
+/// (`control_condition_types`), and this constant is the snapshot's own.
 pub const CONTROL_CONDITION_TYPE_VALUES: &[&str] = &["CLOUDWATCH"];
 
 

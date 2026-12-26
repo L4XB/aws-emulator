@@ -1,0 +1,47 @@
+{
+  "smithy": "2.0",
+  "shapes": {
+    "com.amazonaws.arczonalshift#ControlCondition": {
+      "type": "structure",
+      "members": {
+        "type": {
+          "target": "com.amazonaws.arczonalshift#ControlConditionType",
+          "traits": {
+            "smithy.api#documentation": "<p>The type of alarm specified for a practice run. You can only specify Amazon CloudWatch alarms for practice runs, so the only valid value is <code>CLOUDWATCH</code>.</p>",
+            "smithy.api#required": {}
+          }
+        },
+        "alarmIdentifier": {
+          "target": "com.amazonaws.arczonalshift#MetricIdentifier",
+          "traits": {
+            "smithy.api#documentation": "<p>The Amazon Resource Name (ARN) for an Amazon CloudWatch alarm that you specify as a control condition for a practice run.</p>",
+            "smithy.api#required": {}
+          }
+        }
+      },
+      "traits": {
+        "smithy.api#documentation": "<p>A control condition is an alarm that you specify for a practice run.</p>"
+      }
+    },
+    "com.amazonaws.arczonalshift#ControlConditionType": {
+      "type": "enum",
+      "members": {
+        "CARNAVAL": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "CARNAVAL" }
+        },
+        "CLOUDWATCH": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "CLOUDWATCH" }
+        }
+      }
+    },
+    "com.amazonaws.arczonalshift#MetricIdentifier": {
+      "type": "string",
+      "traits": {
+        "smithy.api#length": { "min": 8, "max": 1024 },
+        "smithy.api#pattern": "^.*$"
+      }
+    }
+  }
+}

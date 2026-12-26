@@ -17,8 +17,10 @@
 //!
 //! The rows differ along what the rule generalises over: WHICH list the sounding alarm is
 //! in (blocking, outcome, both), WHICH state it is in (`ALARM`, `OK`,
-//! `INSUFFICIENT_DATA`), how MANY alarms the list holds and which of them sounds, and
-//! whether the alarm the configuration names exists in CloudWatch at all.
+//! `INSUFFICIENT_DATA`), and how MANY alarms the list holds and which of them sounds. Every
+//! alarm a configuration names exists in CloudWatch, because a configuration naming one it
+//! does not hold is refused (`practice_run_alarm_conditions.rs`); the run blocked by an
+//! alarm CloudWatch stops holding is the case below the table.
 
 use std::sync::Arc;
 
@@ -139,8 +141,9 @@ struct Row {
     outcome_alarms: &'static [&'static str],
     /// The alarms its `blockingAlarms` names, if it names any.
     blocking_alarms: &'static [&'static str],
-    /// The alarms CREATED in CloudWatch, each with the state it is forced into; an alarm
-    /// the configuration names and this list does not is one CloudWatch holds nothing for.
+    /// The alarms CREATED in CloudWatch, each with the state it is forced into. Every alarm
+    /// a configuration names is one of them: a configuration naming an alarm CloudWatch
+    /// holds nothing for is refused (`practice_run_alarm_conditions.rs`).
     alarms: &'static [(&'static str, &'static str)],
     /// The `ConflictExceptionReason` and sentence the start is refused with, or `None`
     /// when the run is admitted.
@@ -208,13 +211,6 @@ async fn a_practice_run_is_blocked_while_one_of_its_alarms_is_in_the_alarm_state
             outcome_alarms: &["unknown-outcome"],
             blocking_alarms: &[],
             alarms: &[("unknown-outcome", "INSUFFICIENT_DATA")],
-            refusal: None,
-        },
-        Row {
-            case: "an alarm CloudWatch holds nothing for, which sounds for nothing",
-            outcome_alarms: &["absent-outcome"],
-            blocking_alarms: &["absent-blocking"],
-            alarms: &[],
             refusal: None,
         },
         Row {
@@ -300,6 +296,58 @@ async fn a_practice_run_is_blocked_while_one_of_its_alarms_is_in_the_alarm_state
             ),
         }
     }
+}
+
+/// RULE: the alarm state a run is blocked by is read where it LIVES, so an alarm CloudWatch
+/// stops holding sounds for nothing and blocks nothing — a configuration keeps naming it,
+/// because only a WRITE of a configuration resolves the alarms it names
+/// (`practice_run_alarm_conditions.rs`).
+#[tokio::test]
+async fn a_run_is_admitted_once_cloudwatch_no_longer_holds_the_sounding_alarm() {
+    let (router, engine) = emulator_with_cloudwatch();
+    let zones = ["use1-az1", "use1-az2"];
+    let resource = "arn:aws:eks:us-east-1:000000000000:cluster/alarm-deleted";
+    register(&engine, resource, "alarm-deleted", &zones);
+    given_alarm(&router, "deleted-outcome", "ALARM").await;
+    let (status, created) = super::zonal_shift_lifecycle::call(
+        &router,
+        "POST",
+        "/configuration",
+        &json!({
+            "resourceIdentifier": resource,
+            "outcomeAlarms": [condition("deleted-outcome")],
+        })
+        .to_string(),
+    )
+    .await;
+    assert_eq!(
+        status, 201,
+        "setup: the configuration must be created, got {status} {created}"
+    );
+    let (status, refused) = start_practice_run(&router, resource, zones[0], "while red").await;
+    assert_eq!(
+        status, 409,
+        "case while the outcome alarm sounds: expected the run blocked, got {status} {refused}"
+    );
+
+    // The alarm goes, in the store that owns it: the configuration still names it, and
+    // nothing is left to sound.
+    cloudwatch_ok(
+        &router,
+        "DeleteAlarms",
+        json!({"AlarmNames": ["deleted-outcome"]}),
+    )
+    .await;
+    assert_eq!(
+        alarm_state(&router, "deleted-outcome").await,
+        None,
+        "case once the alarm is deleted: CloudWatch holds nothing for it"
+    );
+    let (status, started) = start_practice_run(&router, resource, zones[0], "once gone").await;
+    assert_eq!(
+        status, 200,
+        "case once the alarm is deleted: expected the run admitted, got {status} {started}"
+    );
 }
 
 /// RULE: the alarm state a run is blocked by is read where it LIVES, so a run blocked at

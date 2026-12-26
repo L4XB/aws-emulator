@@ -212,6 +212,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let published = crate::state::published_resources(&*self.engine);
 
         let now = SystemTime::now();
+        // What the alarms have already made due for the runs in progress, materialised
+        // before this store is locked: a practice run an outcome or blocking alarm ended is
+        // over, so the resource it ran against is free again.
+        crate::state::settle_practice_runs(&*self.engine, now);
         // What the run would be run against, resolved under THIS store's lock alone: the
         // alarms the configuration watches belong to another service, and its store is
         // read with this one released, so the two are never held at once.
@@ -311,8 +315,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             status: ZonalShiftStatus::Active,
             comment: input.comment,
             shift_type: ShiftType::PracticeRun,
-            // A practice run that has just started has reached no outcome yet.
-            practice_run_outcome: None,
+            // A practice run that has just started is in progress, which is the outcome
+            // `PENDING` names: every read of the run reports that verdict until an alarm or
+            // the clock decides another one.
+            practice_run_outcome: Some(crate::state::PRACTICE_RUN_OUTCOME_PENDING.to_string()),
         };
         store.zonal_shifts.insert(zonal_shift_id, shift.clone());
         // This is one of the sites that adds a record, so it is where the store is

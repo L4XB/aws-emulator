@@ -189,11 +189,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ))
         })?;
 
+        let now = SystemTime::now();
+        // What the alarms have already made due, materialised before this store is locked:
+        // a run one of them ended is no longer in progress, so there is nothing left for
+        // this call to cancel.
+        crate::state::settle_practice_runs(&*self.engine, now);
+
         let mut store = state.lock();
         // A practice run whose 30 minutes are up is EXPIRED, and one still running has its
         // expiry renewed, whether or not anybody called — so the status checked below is
         // the one the clock has already made due.
-        store.expire_due_shifts(SystemTime::now());
+        store.expire_due_shifts(now);
 
         // The caller's authorization on the named target is decided BEFORE the target is
         // resolved: a zonalShiftId ARC holds no shift for is refused 403
@@ -229,6 +235,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The resource's applied weights and shifts in progress are derived from this
         // status, so moving it is the whole of the cancel.
         shift.status = ZonalShiftStatus::Canceled;
+        // A run the caller cancels is stopped before the 30 minutes it would otherwise run
+        // for, which is the outcome `INTERRUPTED` names ("the practice run was stopped
+        // before the expected 30 minute zonal shift duration", `PracticeRunOutcome`).
+        shift.practice_run_outcome =
+            Some(crate::state::PRACTICE_RUN_OUTCOME_INTERRUPTED.to_string());
 
         let canceled = CancelPracticeRunOutput {
             zonal_shift_id: shift.zonal_shift_id.clone(),

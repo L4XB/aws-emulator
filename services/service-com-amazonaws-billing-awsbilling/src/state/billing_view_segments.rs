@@ -120,7 +120,8 @@ impl BillingViewSegment {
     }
 
     /// The key this segment is stored under: its view's ARN, then the instant
-    /// it began, left-padded to a fixed width so instants order numerically.
+    /// it began, rendered by [`instant_key`] so instants order chronologically
+    /// and no two distinct instants render alike.
     ///
     /// The parts are joined with the ASCII unit separator (`0x1f`), which sorts
     /// below every character an ARN can carry, so ascending key order is one
@@ -129,11 +130,12 @@ impl BillingViewSegment {
     /// A segment with no lower bound began before every one that has one, and
     /// sorts first.
     pub fn key(&self) -> String {
-        let began = self
-            .begin_date_inclusive
-            .map(|at| epoch_secs(at).max(0.0) as u64)
-            .unwrap_or_default();
-        format!("{}\u{1f}{began:0>20}", self.billing_view_arn)
+        let began = self.begin_date_inclusive.map_or(0.0, epoch_secs);
+        format!(
+            "{}\u{1f}{}",
+            self.billing_view_arn,
+            instant_key(began)
+        )
     }
 
     /// The lowest [`BillingViewSegment::key`] of the billing view `arn`, and the
@@ -239,16 +241,54 @@ impl BillingViewSegment {
 }
 
 /// The key one reported entry is walked under: the store key of the record it
-/// comes from, then the instant the entry begins, left-padded the way
-/// [`BillingViewSegment::key`] pads one.
+/// comes from, then the instant the entry begins, rendered the way
+/// [`BillingViewSegment::key`] renders one ([`instant_key`]).
 ///
 /// A record can report as several entries, so a cursor naming only the record
 /// would resume a page before entries the previous one already returned. Keys
 /// built this way rise strictly through the walk — record key first, then the
 /// entry's own begin — which is the order the pages are cut in.
 fn entry_key(record_key: &str, begin_secs: f64) -> String {
-    let began = begin_secs.max(0.0) as u64;
-    format!("{record_key}\u{1f}{began:0>20}")
+    format!("{record_key}\u{1f}{}", instant_key(begin_secs))
+}
+
+/// Nanoseconds in one second: the resolution [`instant_key`] renders an instant
+/// at, which is the resolution the modeled `Timestamp` on the wire carries
+/// (`::aws_smithy_types::DateTime::subsec_nanos`).
+const NANOS_PER_SECOND: u64 = 1_000_000_000;
+
+/// One instant on [`epoch_secs`]' scale as the component a key orders instants
+/// by: whole seconds left-padded to a fixed width, then the sub-second part in
+/// nanoseconds, also fixed width, so ascending lexicographic order of the
+/// rendering is ascending chronological order of the instant.
+///
+/// The whole sub-second part is rendered because these keys do two jobs that
+/// both need DISTINCT instants to render DISTINCTLY: they separate the records
+/// of one view's timeline in the store, and they are the cut points a page
+/// resumes strictly after. Rendering only whole seconds would make a pair of
+/// instants inside one second one key — collapsing two records into one, and
+/// dropping the second of two entries from a resumed page — and both the
+/// instants a segment is recorded at and the relationship changes that cut one
+/// into several carry sub-second precision.
+///
+/// An instant before the epoch is no instant this store holds (nothing is
+/// recorded over a period that has not begun), and renders as the epoch itself,
+/// the lowest key — as does a figure that is no instant at all.
+fn instant_key(secs: f64) -> String {
+    // `f64::max` answers the other side of a comparison against NaN, so a figure
+    // that is no instant renders as the epoch rather than as nothing.
+    let secs = secs.max(0.0);
+    let whole = secs.trunc();
+    // Saturating, as every float-to-integer cast in Rust is: an instant past
+    // what the rendering can hold is the highest key rather than a wrapped one.
+    let mut seconds = whole as u64;
+    let mut nanos = ((secs - whole) * NANOS_PER_SECOND as f64).round() as u64;
+    // A sub-second part that rounds up to a whole second is that next second.
+    if nanos >= NANOS_PER_SECOND {
+        seconds = seconds.saturating_add(1);
+        nanos -= NANOS_PER_SECOND;
+    }
+    format!("{seconds:0>20}.{nanos:0>9}")
 }
 
 /// Seconds since the epoch as the modeled `Timestamp` the wire carries — the
@@ -370,4 +410,106 @@ fn pieces(
         }
     }
     pieces
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The instants one second holds, as the sub-second parts a key has to tell
+    /// apart: the whole second itself and five parts inside it, up to the last
+    /// millisecond. The second is far enough from the epoch that the store's
+    /// seconds scale resolves below a microsecond but not below a nanosecond
+    /// there, which is the resolution the rendering states.
+    const SECOND: f64 = 1_739_188_800.0;
+    const SUBSECOND_PARTS: [(&str, f64); 6] = [
+        ("the second itself", 0.0),
+        ("a microsecond in", 0.000_001),
+        ("a millisecond in", 0.001),
+        ("a quarter in", 0.25),
+        ("halfway in", 0.5),
+        ("the last millisecond", 0.999),
+    ];
+
+    #[test]
+    fn instants_inside_one_second_are_distinct_rising_keys() {
+        let keys: Vec<(&str, String)> = SUBSECOND_PARTS
+            .iter()
+            .map(|(case, part)| (*case, instant_key(SECOND + part)))
+            .collect();
+        for pair in keys.windows(2) {
+            let (earlier_case, earlier) = &pair[0];
+            let (later_case, later) = &pair[1];
+            assert!(
+                earlier < later,
+                "case {later_case:?}: the key must rise above {earlier_case:?}'s \
+                 {earlier:?}, got {later:?}"
+            );
+        }
+        // Every key of one second stays below the next second's, so the
+        // rendering orders whole seconds as it always did.
+        let next_second = instant_key(SECOND + 1.0);
+        for (case, key) in &keys {
+            assert!(
+                key < &next_second,
+                "case {case:?}: the key must stay below the next second's \
+                 {next_second:?}, got {key:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_instant_a_key_cannot_hold_renders_as_a_bound_of_the_range() {
+        for (case, secs, want) in [
+            ("the epoch", 0.0, "00000000000000000000.000000000"),
+            ("before the epoch", -1.5, "00000000000000000000.000000000"),
+            ("no instant at all", f64::NAN, "00000000000000000000.000000000"),
+            (
+                "a whole second",
+                2.0,
+                "00000000000000000002.000000000",
+            ),
+            (
+                "a sub-second part that rounds up to the next second",
+                2.999_999_999_9,
+                "00000000000000000003.000000000",
+            ),
+        ] {
+            let got = instant_key(secs);
+            assert_eq!(got, want, "case {case:?}: expected {want:?}, got {got:?}");
+        }
+    }
+
+    #[test]
+    fn two_records_of_one_view_inside_one_second_are_two_store_keys() {
+        let arn = "arn:aws:billing::000000000000:billingview/primary";
+        let keys: Vec<(&str, String)> = SUBSECOND_PARTS
+            .iter()
+            .map(|(case, part)| {
+                let record = BillingViewSegment {
+                    begin_date_inclusive: Some(
+                        std::time::UNIX_EPOCH
+                            + std::time::Duration::from_secs_f64(SECOND + part),
+                    ),
+                    ..BillingViewSegment::in_effect(arn, BILLING_DOMAIN_BILLABLE)
+                };
+                (*case, record.key())
+            })
+            .collect();
+        let (low, high) = BillingViewSegment::arn_key_bounds(arn);
+        for (index, (case, key)) in keys.iter().enumerate() {
+            assert!(
+                key > &low && key < &high,
+                "case {case:?}: the key must fall inside this view's range \
+                 {low:?}..{high:?}, got {key:?}"
+            );
+            assert!(
+                keys.iter()
+                    .skip(index + 1)
+                    .all(|(_, other)| other != key),
+                "case {case:?}: no other record of the second may share this key, \
+                 got {key:?} among {keys:?}"
+            );
+        }
+    }
 }

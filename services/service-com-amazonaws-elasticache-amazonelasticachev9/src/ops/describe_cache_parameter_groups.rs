@@ -175,14 +175,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
             }
         };
+        // A `Marker` names a POSITION in the order these records are listed in,
+        // judged by the identifier grammar this service states for it
+        // (`crate::state::marker_position`).
         let resume_from = match input.marker.as_deref() {
-            Some(marker) => match crate::state::decode_marker(marker) {
-                Some(key) => Some(key),
-                None => {
+            Some(marker) => match crate::state::marker_position(marker) {
+                Ok(position) => Some(position),
+                Err(message) => {
                     return Err(
                         DescribeCacheParameterGroupsErrorModeled::InvalidParameterValueException(
                             InvalidParameterValueException {
-                                message: Some(format!("Invalid value {marker} for Marker.")),
+                                message: Some(message),
                             },
                         )
                         .into(),
@@ -226,10 +229,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let mut page: Vec<CacheParameterGroup> = Vec::new();
         let mut marker = None;
-        // A `Marker` carries the inclusive start key of its page, so the page
-        // is a RANGE of the stored order rather than a scan of all of it.
-        let start = match resume_from.as_deref() {
-            Some(key) => ::std::ops::Bound::Included(key),
+        // A `Marker` carries the position its page opens at, so the page is a
+        // RANGE of the stored order rather than a scan of all of it.
+        let start = match resume_from.as_ref() {
+            Some(position) => position.start_bound(),
             None => ::std::ops::Bound::Unbounded,
         };
         for (key, group) in store

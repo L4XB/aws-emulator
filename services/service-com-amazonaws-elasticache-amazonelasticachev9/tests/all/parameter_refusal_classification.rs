@@ -12,11 +12,14 @@
 //!    required member in turn.
 //!
 //! 2. UNSERVEABLE — a `MaxRecords` outside what its own member documents, and a `Marker`
-//!    this service did not mint, are values a paginated describe cannot serve a page for,
-//!    and every describe of this service refuses one with the same
+//!    that names no position at all, are values a paginated describe cannot serve a page
+//!    for, and every describe of this service refuses one with the same
 //!    `InvalidParameterValue`. The rows span the describes whose modelled error list omits
-//!    that fault, each published bound of the window and one past it, and a marker no
-//!    `Marker` this service issues could be.
+//!    that fault, each published bound of the window and one past it, and each way a value
+//!    can miss the identifier grammar a `Marker` is judged by. The cursor refusal states
+//!    that rule and nothing of the request (see
+//!    `tests/all/pagination_cursor_refusal_wording.rs`), so the row reads the same sentence
+//!    whatever token it sent.
 //!
 //! Every assertion goes over the wire through the same router the production emulator
 //! mounts; only the status, the `awsQuery` error code and the message are read.
@@ -187,9 +190,9 @@ async fn a_page_a_describe_cannot_serve_is_refused_as_a_bad_parameter_value() {
             }
         }
 
-        // The axis: a `Marker` no token this service mints could be — not hex, an odd
-        // number of hex digits, and hex that decodes to nothing this service issued.
-        for marker in ["not-a-marker", "abc", "zzzz"] {
+        // The axis: a `Marker` that is no position at all — each way a value can miss the
+        // identifier grammar this service judges the parameter by.
+        for marker in ["not--a-marker", "marker-", "9marker", "not_a_marker"] {
             let case = format!("{action} / Marker {marker:?}");
             let refused = emulator
                 .call(action, &params(&[("Marker", marker)]))
@@ -205,7 +208,9 @@ async fn a_page_a_describe_cannot_serve_is_refused_as_a_bad_parameter_value() {
                 "case {case}: expected {INVALID_PARAMETER_VALUE}, got {}",
                 refused.body
             );
-            let expected = format!("Invalid value {marker} for Marker.");
+            let expected = "The parameter Marker is not a valid identifier. Identifiers must \
+                 begin with a letter; must contain only ASCII letters, digits, and hyphens; and \
+                 must not end with a hyphen or contain two consecutive hyphens.";
             assert_eq!(
                 refused.error_message(),
                 expected,

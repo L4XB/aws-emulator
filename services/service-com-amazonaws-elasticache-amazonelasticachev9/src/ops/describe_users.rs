@@ -194,17 +194,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // carries (`crate::state::capped_page_size`).
         let page_size =
             crate::state::capped_page_size(input.max_records).map_err(invalid_parameter_value)?;
-        let resume_from = match input.marker.as_deref() {
-            Some(marker) => match crate::state::decode_marker(marker) {
-                Some(key) => Some(key),
-                None => {
-                    return Err(invalid_parameter_value(format!(
-                        "Invalid value {marker} for Marker."
-                    )))
-                }
-            },
-            None => None,
-        };
+        // A `Marker` names a POSITION in the order these records are listed in,
+        // judged by the identifier grammar this service states for it
+        // (`crate::state::marker_position`).
+        let resume_from = input
+            .marker
+            .as_deref()
+            .map(crate::state::marker_position)
+            .transpose()
+            .map_err(invalid_parameter_value)?;
         // "The property being filtered. For example, UserId": a filter names a
         // property of the resource being reported, so each `Name` is RESOLVED to
         // that property ([`filter_property`]) and one that names no property of
@@ -292,7 +290,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .users
             .iter()
             .filter(|(key, user)| {
-                resume_from.as_ref().is_none_or(|from| *key >= from) && matches(user)
+                resume_from.as_ref().is_none_or(|from| from.holds(key)) && matches(user)
             })
         {
             if page.len() == page_size {

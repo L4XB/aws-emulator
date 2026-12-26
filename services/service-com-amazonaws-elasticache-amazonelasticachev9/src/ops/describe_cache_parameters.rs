@@ -231,20 +231,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )));
         };
 
-        // The marker names the record the previous page ended at, so a token
-        // that is not one of this service's, or that names a parameter this
-        // family publishes none of, resumes nothing.
+        // The marker names the record the previous page ended at: either as the
+        // token this read mints, which has to name a record this group's family
+        // publishes, or as that record's own name, which is a position in the
+        // catalog's order (`crate::state::parameter_marker_position`).
         let resume_after = match input.marker.as_deref() {
-            Some(marker) => match crate::state::parameter_marker_name(marker)
-                .filter(|name| store.family_parameter(&group.family, name).is_some())
-            {
-                Some(name) => Some(name),
-                None => {
-                    return Err(invalid_parameter_value(format!(
-                        "Invalid value {marker} for Marker."
-                    )))
-                }
-            },
+            Some(marker) => Some(
+                crate::state::parameter_marker_position(marker, |name| {
+                    store.family_parameter(&group.family, name).is_some()
+                })
+                .map_err(invalid_parameter_value)?,
+            ),
             None => None,
         };
 

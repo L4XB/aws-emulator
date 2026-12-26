@@ -248,23 +248,28 @@ async fn a_value_the_describe_cannot_serve_is_refused() {
     let emulator = emulator_with_users().await;
 
     // The axis: which parameter carries a value the service cannot serve — a
-    // page size that is no page, and a `Marker` that is not a token this
-    // service could have minted at all (a non-hex character, an odd number of
-    // hex digits, nothing hex about it). Each is refused with the
+    // page size that is no page, and a `Marker` that is no position at all,
+    // which for this parameter means a value outside the identifier grammar the
+    // service judges it by (a doubled hyphen, a trailing hyphen, a leading
+    // digit, a character outside the set). Each is refused with the
     // `InvalidParameterValue` every paginated describe of this service answers
     // such a value with.
-    let rows: [(&str, &[(&str, &str)]); 5] = [
+    let rows: [(&str, &[(&str, &str)]); 6] = [
         ("MaxRecords 0", &[("MaxRecords", "0")]),
         ("MaxRecords -5", &[("MaxRecords", "-5")]),
         (
-            "marker with a non-hex character",
-            &[("Marker", "not-a-marker")],
+            "marker with two consecutive hyphens",
+            &[("Marker", "not--a-marker")],
         ),
         (
-            "marker of an odd number of hex digits",
-            &[("Marker", "abc")],
+            "marker ending in a hyphen",
+            &[("Marker", "not-a-marker-")],
         ),
-        ("marker that is not hex at all", &[("Marker", "zzzz")]),
+        ("marker starting with a digit", &[("Marker", "9marker")]),
+        (
+            "marker with a character outside the set",
+            &[("Marker", "not_a_marker")],
+        ),
     ];
     for (case, pairs) in rows {
         let reply = emulator.call("DescribeUsers", &params(pairs)).await;

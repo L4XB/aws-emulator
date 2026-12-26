@@ -1394,13 +1394,13 @@ async fn describe_replication_groups_pages_the_stored_groups() {
     let bad_marker = emulator
         .call(
             "DescribeReplicationGroups",
-            &params(&[("Marker", "not-a-marker")]),
+            &params(&[("Marker", "not--a-marker")]),
         )
         .await;
     assert_eq!(
         (bad_marker.status, bad_marker.error_code()),
         (400, "InvalidParameterValue"),
-        "a marker this service did not mint is refused, got {} {}",
+        "a marker that names no position is refused, got {} {}",
         bad_marker.status,
         bad_marker.body
     );

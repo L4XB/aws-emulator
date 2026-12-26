@@ -2264,6 +2264,32 @@ pub fn parameter_marker_name(marker: &str) -> Option<String> {
     String::from_utf8(decoded).ok()
 }
 
+/// The record a parameter read's `Marker` names as the position to resume AFTER,
+/// or the sentence a value that names no record of the catalog is refused with.
+///
+/// Two forms name one, as they do for the listings keyed by a resource identifier
+/// (`crate::state::marker_position`): the token this read mints, which is the
+/// base64 of the record its page ended at, and that record's own NAME, which is a
+/// value inside the identifier grammar this service judges the parameter by
+/// (`crate::state::invalid_marker_message`) — a parameter's name is one of those
+/// identifiers. Either way the value has to name a record the requested family
+/// PUBLISHES, which is what `published` answers: the catalog a position indexes
+/// into is the one the request itself selects, so a reference to a record that
+/// catalog does not hold resumes nothing.
+pub fn parameter_marker_position(
+    marker: &str,
+    published: impl Fn(&str) -> bool,
+) -> Result<String, String> {
+    if let Some(name) = parameter_marker_name(marker).filter(|name| published(name)) {
+        return Ok(name);
+    }
+    let named = marker.to_ascii_lowercase();
+    if is_valid_identifier(marker, PARAMETER_GROUP_NAME_MAX_LEN) && published(&named) {
+        return Ok(named);
+    }
+    Err(invalid_marker_message())
+}
+
 /// One page of a family's parameter catalog.
 pub struct ParameterPage<'a> {
     /// The records of the page, in the catalog's published order. Each goes into

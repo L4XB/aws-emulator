@@ -1047,12 +1047,12 @@ async fn describe_pages_over_the_stored_users() {
         );
     }
 
-    // A page size that cannot be one, and a marker this service did not mint,
-    // are refused rather than silently served.
+    // A page size that cannot be one, and a marker that names no position at
+    // all, are refused rather than silently served.
     for (case, pairs) in [
         ("zero", &[("MaxRecords", "0")][..]),
         ("negative", &[("MaxRecords", "-1")][..]),
-        ("a foreign marker", &[("Marker", "not-a-marker")][..]),
+        ("a marker outside the identifier form", &[("Marker", "not--a-marker")][..]),
     ] {
         let reply = emulator.call("DescribeUsers", &params(pairs)).await;
         assert_eq!(

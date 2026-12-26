@@ -189,9 +189,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             Some(token) => match crate::state::decode_marker(token) {
                 Some(key) => Some(key),
                 None => {
-                    return Err(invalid_value(format!(
-                        "Invalid value {token} for NextToken."
-                    )))
+                    return Err(invalid_value(crate::state::invalid_next_token_message()))
                 }
             },
             None => None,

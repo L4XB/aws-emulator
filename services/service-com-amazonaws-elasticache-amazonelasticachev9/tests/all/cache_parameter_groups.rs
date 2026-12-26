@@ -402,9 +402,10 @@ async fn created_groups_are_reported_and_pages_are_bounded_and_resumable() {
         }
     }
 
-    // A `Marker` this service did not mint is refused rather than silently
-    // serving the first page.
-    for token in ["not-a-marker", "zz"] {
+    // A `Marker` that is no position at all — a value outside the identifier
+    // grammar this service judges the parameter by — is refused rather than
+    // silently serving the first page.
+    for token in ["not--a-marker", "marker-", "9marker", "not_a_marker"] {
         let bogus = emulator
             .call(
                 "DescribeCacheParameterGroups",

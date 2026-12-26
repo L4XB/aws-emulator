@@ -34,6 +34,12 @@ const INVALID_PARAMETER_COMBINATION: &str = "InvalidParameterCombination";
 /// The awsQuery error code ElastiCache names a bad parameter value with.
 const INVALID_PARAMETER_VALUE: &str = "InvalidParameterValue";
 
+/// How this service refuses a `Marker` that names no position at all: the identifier rule a
+/// cursor is judged by, stated over the parameter, with nothing of the request in it.
+const MALFORMED_MARKER: &str = "The parameter Marker is not a valid identifier. Identifiers must \
+     begin with a letter; must contain only ASCII letters, digits, and hyphens; and must not end \
+     with a hyphen or contain two consecutive hyphens.";
+
 /// One paginated report, the member of it that selects a single resource, and what the
 /// service answers for the two together.
 struct ExclusiveWithMarker {
@@ -234,8 +240,8 @@ async fn a_selector_and_a_marker_are_refused_as_an_incompatible_pair() {
         );
 
         // The token ALONE is judged as a token: one this service minted resumes a page, and
-        // one it did not is the bad parameter VALUE it is. That is the answer the combination
-        // rule displaced, so the two surfaces stay observable apart.
+        // one that names no position at all is the bad parameter VALUE it is. That is the
+        // answer the combination rule displaced, so the two surfaces stay observable apart.
         let resumed = emulator
             .call(rule.action, &params(&[("Marker", minted.as_str())]))
             .await;
@@ -245,14 +251,14 @@ async fn a_selector_and_a_marker_are_refused_as_an_incompatible_pair() {
             rule.action, resumed.status, resumed.body
         );
         let unminted = emulator
-            .call(rule.action, &params(&[("Marker", "page-marker")]))
+            .call(rule.action, &params(&[("Marker", "page--marker")]))
             .await;
         assert_refusal(
-            &format!("{} / an unminted token alone", rule.action),
+            &format!("{} / a malformed token alone", rule.action),
             &unminted,
             400,
             INVALID_PARAMETER_VALUE,
-            "Invalid value page-marker for Marker.",
+            MALFORMED_MARKER,
         );
 
         // And a selector sent EMPTY supplies nothing — an awsQuery client filtering on
@@ -261,15 +267,15 @@ async fn a_selector_and_a_marker_are_refused_as_an_incompatible_pair() {
         let empty = emulator
             .call(
                 rule.action,
-                &params(&[(rule.selector, ""), ("Marker", "page-marker")]),
+                &params(&[(rule.selector, ""), ("Marker", "page--marker")]),
             )
             .await;
         assert_refusal(
-            &format!("{} / an empty selector beside an unminted token", rule.action),
+            &format!("{} / an empty selector beside a malformed token", rule.action),
             &empty,
             400,
             INVALID_PARAMETER_VALUE,
-            "Invalid value page-marker for Marker.",
+            MALFORMED_MARKER,
         );
     }
 }

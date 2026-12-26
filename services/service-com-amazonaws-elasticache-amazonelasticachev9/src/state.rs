@@ -1484,10 +1484,20 @@ fn identifier_rule_refusal(
     if is_valid_identifier(value, max_len) {
         return None;
     }
-    Some(format!(
+    Some(identifier_rule_message(lead_in))
+}
+
+/// `lead_in` followed by the grammar every identifier of this service satisfies: the
+/// identifier-form refusal, whichever subject the member's own lead-in names.
+///
+/// Stated once here so no surface of this service words that grammar its own way — the
+/// identifier templates above and the pagination-cursor refusals below read the one
+/// sentence.
+pub fn identifier_rule_message(lead_in: &str) -> String {
+    format!(
         "{lead_in} Identifiers must begin with a letter; must contain only ASCII letters, \
          digits, and hyphens; and must not end with a hyphen or contain two consecutive hyphens."
-    ))
+    )
 }
 
 /// How `CreateSnapshot` words the cache cluster it is asked to snapshot when
@@ -2035,20 +2045,146 @@ pub fn request_region(parts: &::http::request::Parts) -> String {
         .unwrap_or_else(|| DEFAULT_REGION.to_string())
 }
 
-/// The pagination `Marker` for a page that starts at `key`.
+/// The pagination cursor for a page that starts at `key`.
 ///
 /// Hex of the key rather than the key itself, so a caller cannot read structure
-/// into the token and has nothing to build one from: a `Marker` is opaque and
-/// only ever travels back unchanged. Encoding the key (rather than an offset)
-/// is what makes a page resumable after the records before it changed.
+/// into the token: a cursor is opaque and only ever travels back unchanged.
+/// Encoding the key (rather than an offset) is what makes a page resumable after
+/// the records before it changed. The hex of the key carries [`marker_tag`] after
+/// it, so a value this service did not compose does not decode as one of its own
+/// tokens — which is what lets the `NextToken` reads, whose cursor is nothing but
+/// a token they issued, tell the two apart.
 pub fn encode_marker(key: &str) -> String {
-    ::hex::encode(key.as_bytes())
+    format!("{}{}", ::hex::encode(key.as_bytes()), marker_tag(key))
 }
 
-/// The inclusive start key a marker minted by [`encode_marker`] carries, or
-/// `None` when the token was not minted by this service.
+/// How many bytes of the digest a cursor's issuance tag carries: enough that a
+/// value a caller composed is not read as one of this service's tokens by
+/// accident, while keeping the token short.
+const MARKER_TAG_BYTES: usize = 4;
+
+/// The issuance tag the cursor for `key` ends with: hex of the leading
+/// [`MARKER_TAG_BYTES`] bytes of a SHA-256 digest over this service's namespace
+/// and the key, so the tag is derived from the key alone and the same page is
+/// always named by the same token. It is a short derivation of the key rather
+/// than a secret: what it keeps out of the token is structure, not information.
+fn marker_tag(key: &str) -> String {
+    use ::sha2::Digest;
+    let mut hasher = ::sha2::Sha256::new();
+    hasher.update(format!("{ARN_NAMESPACE}|marker|{key}").as_bytes());
+    ::hex::encode(&hasher.finalize()[..MARKER_TAG_BYTES])
+}
+
+/// The inclusive start key a cursor minted by [`encode_marker`] carries, or
+/// `None` when the value is not one of this service's own tokens.
 pub fn decode_marker(marker: &str) -> Option<String> {
-    String::from_utf8(::hex::decode(marker).ok()?).ok()
+    // The token this service mints is hex, so anything else cannot be one — and
+    // a split inside a multi-byte character cannot be taken.
+    if !marker.is_ascii() {
+        return None;
+    }
+    let (body, tag) = marker.split_at(marker.len().checked_sub(MARKER_TAG_BYTES * 2)?);
+    let key = String::from_utf8(::hex::decode(body).ok()?).ok()?;
+    (marker_tag(&key) == tag).then_some(key)
+}
+
+/// How ElastiCache refuses a `Marker` it cannot read as a position: the
+/// identifier-form refusal worded for the parameter itself, `The parameter
+/// Marker is not a valid identifier.` followed by the grammar every identifier of
+/// this service satisfies.
+///
+/// The whole sentence is fixed text — the rejected token is NOT interpolated,
+/// because the service reports the rule the parameter must satisfy rather than
+/// the value it was sent. The rule it reports is the IDENTIFIER rule, which is
+/// what a `Marker` of this service is judged by (see [`marker_position`]), and
+/// every paginated read that resumes from a `Marker` answers the one sentence.
+pub fn invalid_marker_message() -> String {
+    identifier_rule_message("The parameter Marker is not a valid identifier.")
+}
+
+/// Where a paginated read resumes: a position in the listing's own key order.
+///
+/// A `Marker` names a POSITION rather than a page, which is why one travels back
+/// unchanged and why a listing whose earlier records changed still resumes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ResumePosition {
+    /// The key of the first record the previous page did not return — what a
+    /// token this service minted carries — so the record AT that key opens this
+    /// page.
+    At(String),
+    /// The record a caller named by its identifier as the position to resume
+    /// from: "the response includes only records BEYOND the marker"
+    /// (`DescribeReplicationGroups$Marker`), so the record at that key is behind
+    /// the page rather than in it.
+    After(String),
+}
+
+impl ResumePosition {
+    /// Whether the record keyed `key` falls inside the page this position opens,
+    /// in the listing's own ascending key order.
+    pub fn holds(&self, key: &str) -> bool {
+        match self {
+            Self::At(from) => key >= from.as_str(),
+            Self::After(from) => key > from.as_str(),
+        }
+    }
+
+    /// The same question for a listing whose published order runs the other way
+    /// round — the event log, newest record first — where the records beyond a
+    /// position are the ones whose key sorts BELOW it.
+    pub fn holds_reversed(&self, key: &str) -> bool {
+        match self {
+            Self::At(from) => key <= from.as_str(),
+            Self::After(from) => key < from.as_str(),
+        }
+    }
+
+    /// The lower bound of the key range this position opens, for a read that
+    /// walks its store's order as a range rather than filtering it.
+    pub fn start_bound(&self) -> ::std::ops::Bound<&str> {
+        match self {
+            Self::At(from) => ::std::ops::Bound::Included(from.as_str()),
+            Self::After(from) => ::std::ops::Bound::Excluded(from.as_str()),
+        }
+    }
+}
+
+/// The position a `Marker` resumes a listing from, or the sentence a value that
+/// is no position at all is refused with.
+///
+/// ElastiCache judges this parameter by its IDENTIFIER grammar — that is the rule
+/// its own refusal states ([`invalid_marker_message`]) — and the records of these
+/// listings are ordered by the identifier each is named by, so a value inside
+/// that grammar names a position in the order whether or not this service minted
+/// it: the response then holds only the records beyond it. A token this service
+/// DID mint carries the key of the first record its page did not reach, so that
+/// record opens the next page. The identifier is read case-insensitively, as
+/// every identifier of this service is, because the keys the position is compared
+/// against are the stored lower-case ones.
+pub fn marker_position(marker: &str) -> Result<ResumePosition, String> {
+    if let Some(key) = decode_marker(marker) {
+        return Ok(ResumePosition::At(key));
+    }
+    // The broadest bound this service publishes for one of its names
+    // ([`PARAMETER_GROUP_NAME_MAX_LEN`]): a position can name a record of any of
+    // these listings, so the only length that disqualifies one is a length no
+    // name of this service can have.
+    if is_valid_identifier(marker, PARAMETER_GROUP_NAME_MAX_LEN) {
+        return Ok(ResumePosition::After(marker.to_ascii_lowercase()));
+    }
+    Err(invalid_marker_message())
+}
+
+/// How it refuses a `NextToken` it did not issue: the same rule over the
+/// cursor's own prose subject, `Next Token specified is not a valid identifier.`
+///
+/// The newer reads carry `NextToken` rather than `Marker`, and the service names
+/// that cursor in prose where it names `Marker` as the parameter — the two
+/// lead-ins are observable apart on the live service, which is why the cursor
+/// member picks the sentence (see [`invalid_marker_message`]). Nothing of the
+/// request appears in either.
+pub fn invalid_next_token_message() -> String {
+    identifier_rule_message("Next Token specified is not a valid identifier.")
 }
 
 /// The page size a describe serves, or the reason the page-size member is

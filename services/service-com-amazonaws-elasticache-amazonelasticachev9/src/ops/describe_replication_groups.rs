@@ -175,16 +175,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
             }
         };
-        // A `Marker` only ever travels back unchanged, so one this service did
-        // not mint is a bad parameter value rather than an empty page.
+        // A `Marker` names a POSITION in the order these records are listed in,
+        // judged by the identifier grammar this service states for it: a value
+        // outside that grammar is no position at all and is refused
+        // (`crate::state::marker_position`).
         let resume_from = match input.marker.as_deref() {
-            Some(marker) => match crate::state::decode_marker(marker) {
-                Some(key) => Some(key),
-                None => {
+            Some(marker) => match crate::state::marker_position(marker) {
+                Ok(position) => Some(position),
+                Err(message) => {
                     return Err(
                         DescribeReplicationGroupsErrorModeled::InvalidParameterValueException(
                             InvalidParameterValueException {
-                                message: Some(format!("Invalid value {marker} for Marker.")),
+                                message: Some(message),
                             },
                         )
                         .into(),
@@ -258,7 +260,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         for (key, group) in store
             .replication_groups
             .iter()
-            .filter(|(key, _)| resume_from.as_ref().is_none_or(|from| *key >= from))
+            .filter(|(key, _)| resume_from.as_ref().is_none_or(|from| from.holds(key)))
         {
             if page.len() == page_size {
                 // More records exist than `MaxRecords`, so the response carries

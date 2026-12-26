@@ -181,19 +181,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // passes anything and the bounds are enforced here.
         let page_size =
             crate::state::page_size(input.max_records).map_err(invalid_parameter_value)?;
-        // A `Marker` only ever travels back unchanged, so one this service did
-        // not mint is a bad parameter value rather than an empty page.
-        let resume_from = match input.marker.as_deref() {
-            Some(marker) => match crate::state::decode_marker(marker) {
-                Some(key) => Some(key),
-                None => {
-                    return Err(invalid_parameter_value(format!(
-                        "Invalid value {marker} for Marker."
-                    )))
-                }
-            },
-            None => None,
-        };
+        // A `Marker` names a POSITION in the order these records are listed in,
+        // judged by the identifier grammar this service states for it
+        // (`crate::state::marker_position`).
+        let resume_from = input
+            .marker
+            .as_deref()
+            .map(crate::state::marker_position)
+            .transpose()
+            .map_err(invalid_parameter_value)?;
 
         let store = state.lock();
 
@@ -283,7 +279,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut marker = None;
         for (key, version) in selected
             .into_iter()
-            .filter(|(key, _)| resume_from.as_ref().is_none_or(|from| *key >= from))
+            .filter(|(key, _)| resume_from.as_ref().is_none_or(|from| from.holds(key)))
         {
             if page.len() == page_size {
                 // More records exist than `MaxRecords`, so the response carries

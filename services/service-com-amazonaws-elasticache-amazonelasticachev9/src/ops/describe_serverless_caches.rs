@@ -188,7 +188,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     return Err(
                         DescribeServerlessCachesErrorModeled::InvalidParameterValueException(
                             InvalidParameterValueException {
-                                message: Some(format!("Invalid value {token} for NextToken.")),
+                                message: Some(crate::state::invalid_next_token_message()),
                             },
                         )
                         .into(),

@@ -554,12 +554,17 @@ async fn a_value_the_describe_cannot_serve_is_refused_with_invalid_parameter_val
     let emulator = Emulator::new();
 
     // The axis: which parameter carries a value the service cannot serve — a
-    // page size that is no page, and a marker this service never minted.
+    // page size that is no page, and a marker that is no position at all (a
+    // value outside the identifier grammar this service judges the parameter
+    // by).
     let rows: [(&str, &[(&str, &str)]); 4] = [
         ("MaxRecords 0", &[("MaxRecords", "0")]),
         ("MaxRecords -5", &[("MaxRecords", "-5")]),
-        ("marker not minted here", &[("Marker", "not-a-marker")]),
-        ("marker of an odd length", &[("Marker", "zzzz")]),
+        (
+            "marker with two consecutive hyphens",
+            &[("Marker", "not--a-marker")],
+        ),
+        ("marker ending in a hyphen", &[("Marker", "marker-")]),
     ];
     for (case, pairs) in rows {
         let reply = emulator

@@ -378,8 +378,8 @@ async fn filter_values_outside_their_documented_sets_are_refused() {
         ("page size at the published maximum", &[("MaxRecords", "100")], 200, ""),
         ("page size one above the maximum", &[("MaxRecords", "101")], 400, "InvalidParameterValue"),
         (
-            "marker this service did not mint",
-            &[("Marker", "not-a-marker")],
+            "marker that names no position at all",
+            &[("Marker", "not--a-marker")],
             400,
             "InvalidParameterValue",
         ),

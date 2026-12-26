@@ -177,19 +177,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the window is the one `crate::state::capped_page_size` states.
         let page_size =
             crate::state::capped_page_size(input.max_records).map_err(invalid_parameter_value)?;
-        // A `Marker` only ever travels back unchanged, so one this service did
-        // not mint is a bad parameter value rather than an empty page.
-        let resume_from = match input.marker.as_deref() {
-            Some(marker) => match crate::state::decode_marker(marker) {
-                Some(key) => Some(key),
-                None => {
-                    return Err(invalid_parameter_value(format!(
-                        "Invalid value {marker} for Marker."
-                    )))
-                }
-            },
-            None => None,
-        };
+        // A `Marker` names a POSITION in the order these records are listed in,
+        // judged by the identifier grammar this service states for it
+        // (`crate::state::marker_position`).
+        let resume_from = input
+            .marker
+            .as_deref()
+            .map(crate::state::marker_position)
+            .transpose()
+            .map_err(invalid_parameter_value)?;
 
         // `Engine` is "the Elasticache engine to which the update applies.
         // Either Valkey, Redis OSS or Memcached" — a plain string the boundary
@@ -324,7 +320,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     continue;
                 }
                 let key = page_key(name, target);
-                if resume_from.as_ref().is_some_and(|from| key < *from) {
+                if resume_from.as_ref().is_some_and(|from| !from.holds(&key)) {
                     continue;
                 }
                 if page.len() == page_size {

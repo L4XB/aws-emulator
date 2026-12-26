@@ -733,8 +733,8 @@ async fn a_value_the_describe_cannot_serve_is_refused_with_invalid_parameter_val
     }
 
     let markers = [
-        ("marker not minted here", "not-a-marker"),
-        ("marker of an odd length", "zzzz"),
+        ("marker with two consecutive hyphens", "not--a-marker"),
+        ("marker ending in a hyphen", "marker-"),
         ("marker spelling a version", "7.1"),
     ];
     for (case, marker) in markers {

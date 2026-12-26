@@ -180,17 +180,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // (`crate::state::capped_page_size`).
         let page_size =
             crate::state::capped_page_size(input.max_records).map_err(invalid_parameter_value)?;
-        let resume_from = match input.marker.as_deref() {
-            Some(marker) => match crate::state::decode_marker(marker) {
-                Some(key) => Some(key),
-                None => {
-                    return Err(invalid_parameter_value(format!(
-                        "Invalid value {marker} for Marker."
-                    )))
-                }
-            },
-            None => None,
-        };
+        // A `Marker` names a POSITION in the order these records are listed in,
+        // judged by the identifier grammar this service states for it
+        // (`crate::state::marker_position`).
+        let resume_from = input
+            .marker
+            .as_deref()
+            .map(crate::state::marker_position)
+            .transpose()
+            .map_err(invalid_parameter_value)?;
 
         // A report answers the state the clock owes the records AS OF NOW, and waits
         // for nothing: a change the clock has not made due yet is still outstanding,
@@ -223,7 +221,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         for (key, group) in store
             .user_groups
             .iter()
-            .filter(|(key, _)| resume_from.as_ref().is_none_or(|from| *key >= from))
+            .filter(|(key, _)| resume_from.as_ref().is_none_or(|from| from.holds(key)))
         {
             if page.len() == page_size {
                 marker = Some(crate::state::encode_marker(key));

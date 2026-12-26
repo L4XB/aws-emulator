@@ -791,12 +791,13 @@ async fn describe_pagination_is_bounded_resumable_and_complete() {
         }
     }
 
-    // A marker this service did not mint is a bad parameter value, not an
-    // empty page.
+    // A marker that is no position at all — a value outside the identifier
+    // grammar this service judges the parameter by — is a bad parameter value,
+    // not an empty page.
     let bogus = emulator
         .call(
             "DescribeCacheClusters",
-            &params(&[("Marker", "not-a-marker")]),
+            &params(&[("Marker", "not--a-marker")]),
         )
         .await;
     assert_eq!(

@@ -77,9 +77,9 @@ const ERROR_CASES: &[ErrorCase] = &[
         code: "InvalidParameterValue",
     },
     ErrorCase {
-        case: "a handler refusal: a Marker this service never issued",
+        case: "a handler refusal: a Marker that is no position at all",
         action: "DescribeCacheParameterGroups",
-        params: &[("Marker", "not-a-marker-this-service-issued")],
+        params: &[("Marker", "not--a-marker")],
         status: 400,
         code: "InvalidParameterValue",
     },

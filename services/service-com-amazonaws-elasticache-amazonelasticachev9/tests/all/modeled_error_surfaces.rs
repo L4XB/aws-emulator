@@ -2403,14 +2403,15 @@ async fn a_page_the_describes_serve_resumes_where_it_ended() {
         second.body
     );
 
-    // A marker this service did not mint is a bad parameter value, not an empty
-    // page.
+    // A marker that is no position at all — a value outside the identifier
+    // grammar this service judges the parameter by — is a bad parameter value,
+    // not an empty page.
     let bogus = emulator
-        .call("DescribeUsers", &params(&[("Marker", "not-a-marker")]))
+        .call("DescribeUsers", &params(&[("Marker", "not--a-marker")]))
         .await;
     assert_eq!(
         bogus.status, 400,
-        "a marker this service did not mint must be refused, got {}",
+        "a marker that names no position must be refused, got {}",
         bogus.body
     );
 

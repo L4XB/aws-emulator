@@ -199,19 +199,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             Ok(size) => size,
             Err(message) => return Err(invalid_parameter_value(message)),
         };
-        // A `Marker` only ever travels back unchanged, so one this service did
-        // not mint is a bad parameter value rather than an empty page.
-        let resume_from = match input.marker.as_deref() {
-            Some(marker) => match crate::state::decode_marker(marker) {
-                Some(key) => Some(key),
-                None => {
-                    return Err(invalid_parameter_value(format!(
-                        "Invalid value {marker} for Marker."
-                    )))
-                }
-            },
-            None => None,
-        };
+        // A `Marker` names a POSITION in the order these records are listed in,
+        // judged by the identifier grammar this service states for it
+        // (`crate::state::marker_position`).
+        let resume_from = input
+            .marker
+            .as_deref()
+            .map(crate::state::marker_position)
+            .transpose()
+            .map_err(invalid_parameter_value)?;
         // `Duration` is "specified in years or seconds" with its own valid
         // values, and `OfferingType` has its own documented value set; neither
         // carries a modelled constraint, so a value outside the set is refused
@@ -289,14 +285,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let mut page: Vec<ReservedCacheNode> = Vec::new();
         let mut marker = None;
-        // `range` resumes at the marker's key in the store's own order, so a
-        // later page costs no scan of the pages before it, and the bound
-        // borrows the decoded key rather than copying it
+        // `range` resumes at the position the marker names in the store's own
+        // order, so a later page costs no scan of the pages before it, and the
+        // bound borrows the position's key rather than copying it
         // (`String: Borrow<str>`).
         let resumed = store.reserved_cache_nodes.range::<str, _>((
             resume_from
-                .as_deref()
-                .map_or(::std::ops::Bound::Unbounded, ::std::ops::Bound::Included),
+                .as_ref()
+                .map_or(::std::ops::Bound::Unbounded, crate::state::ResumePosition::start_bound),
             ::std::ops::Bound::Unbounded,
         ));
         for (key, reservation) in resumed

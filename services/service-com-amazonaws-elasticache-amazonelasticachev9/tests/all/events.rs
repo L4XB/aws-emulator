@@ -918,8 +918,8 @@ async fn describe_events_refuses_a_value_it_cannot_serve() {
             "InvalidParameterValue",
         ),
         (
-            "a Marker this service did not mint",
-            &[("Marker", "not-a-marker")],
+            "a Marker that is no position at all",
+            &[("Marker", "not--a-marker")],
             400,
             "InvalidParameterValue",
         ),

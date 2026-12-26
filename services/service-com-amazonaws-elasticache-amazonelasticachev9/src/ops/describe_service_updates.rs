@@ -171,17 +171,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // service does not serve.
         let page_size =
             crate::state::capped_page_size(input.max_records).map_err(invalid_parameter_value)?;
-        let resume_from = match input.marker.as_deref() {
-            Some(marker) => match crate::state::decode_marker(marker) {
-                Some(key) => Some(key),
-                None => {
-                    return Err(invalid_parameter_value(format!(
-                        "Invalid value {marker} for Marker."
-                    )))
-                }
-            },
-            None => None,
-        };
+        // A `Marker` names a POSITION in the order these records are listed in,
+        // judged by the identifier grammar this service states for it
+        // (`crate::state::marker_position`).
+        let resume_from = input
+            .marker
+            .as_deref()
+            .map(crate::state::marker_position)
+            .transpose()
+            .map_err(invalid_parameter_value)?;
 
         // `ServiceUpdateStatus` filters the answer down to the statuses it
         // names. Its member is a modelled enum, so a filter naming a value
@@ -224,7 +222,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut page: Vec<ServiceUpdate> = Vec::new();
         let mut marker = None;
         for (key, update) in store.service_updates.iter().filter(|(key, update)| {
-            resume_from.as_ref().is_none_or(|from| *key >= from) && matches_status(update)
+            resume_from.as_ref().is_none_or(|from| from.holds(key)) && matches_status(update)
         }) {
             if page.len() == page_size {
                 // More records exist than `MaxRecords`, so the response carries

@@ -210,15 +210,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into())
             }
         };
-        // A `Marker` only ever travels back unchanged, so one this service did
-        // not mint is a bad parameter value rather than an empty page.
+        // A `Marker` names a POSITION in the order these records are listed in,
+        // judged by the identifier grammar this service states for it
+        // (`crate::state::marker_position`).
         let resume_from = match input.marker.as_deref() {
-            Some(marker) => match crate::state::decode_marker(marker) {
-                Some(key) => Some(key),
-                None => {
+            Some(marker) => match crate::state::marker_position(marker) {
+                Ok(position) => Some(position),
+                Err(message) => {
                     return Err(DescribeSnapshotsErrorModeled::InvalidParameterValueException(
                         InvalidParameterValueException {
-                            message: Some(format!("Invalid value {marker} for Marker.")),
+                            message: Some(message),
                         },
                     )
                     .into())
@@ -315,12 +316,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let mut page: Vec<Snapshot> = Vec::new();
         let mut marker = None;
-        // The marker names the key the next page resumes at, so the walk starts
-        // there rather than rescanning the records before it.
-        let start = resume_from.unwrap_or_default();
+        // The marker names the position the next page opens at, so the walk
+        // starts there rather than rescanning the records before it.
+        let start = match resume_from.as_ref() {
+            Some(position) => position.start_bound(),
+            None => ::std::ops::Bound::Unbounded,
+        };
         for (key, snapshot) in store
             .snapshots
-            .range(start..)
+            .range::<str, _>((start, ::std::ops::Bound::Unbounded))
             .filter(|(key, _)| name_filter.as_ref().is_none_or(|name| *key == name))
             .filter(|(_, snapshot)| {
                 cluster_filter

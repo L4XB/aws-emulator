@@ -760,9 +760,9 @@ async fn requests_outside_the_documented_sets_are_refused() {
             "InvalidParameterValue",
         ),
         (
-            "marker this service did not mint",
+            "marker that names no position at all",
             DESCRIBE,
-            &[("Marker", "not-a-marker")],
+            &[("Marker", "not--a-marker")],
             400,
             "InvalidParameterValue",
         ),

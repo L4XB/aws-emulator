@@ -463,8 +463,8 @@ async fn a_describe_naming_what_the_store_does_not_hold_is_refused() {
             "InvalidParameterValue",
         ),
         (
-            "a Marker this service did not mint",
-            &[("Marker", "not-a-marker")],
+            "a Marker that is no position at all",
+            &[("Marker", "not--a-marker")],
             400,
             "InvalidParameterValue",
         ),

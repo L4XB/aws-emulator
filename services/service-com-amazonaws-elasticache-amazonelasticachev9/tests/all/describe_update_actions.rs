@@ -1091,7 +1091,7 @@ async fn a_value_the_describe_cannot_serve_is_refused() {
     /// `awsQuery` error code it must be refused with.
     type Row = (&'static str, Vec<(String, String)>, &'static str);
     // The axis: which parameter carries a value the service cannot serve — a
-    // page size that is no page, a marker this service never minted, an
+    // page size that is no page, a marker that is no position at all, an
     // `Engine` naming no cache engine, a time range whose two bounds cannot
     // hold together, a status outside the modelled enum, and a status filter
     // sent without the service update it belongs to.
@@ -1099,13 +1099,13 @@ async fn a_value_the_describe_cannot_serve_is_refused() {
         ("MaxRecords 0", params(&[("MaxRecords", "0")]), "InvalidParameterValue"),
         ("MaxRecords -5", params(&[("MaxRecords", "-5")]), "InvalidParameterValue"),
         (
-            "marker not minted here",
-            params(&[("Marker", "not-a-marker")]),
+            "marker with two consecutive hyphens",
+            params(&[("Marker", "not--a-marker")]),
             "InvalidParameterValue",
         ),
         (
-            "marker of an odd length",
-            params(&[("Marker", "zzzz")]),
+            "marker ending in a hyphen",
+            params(&[("Marker", "marker-")]),
             "InvalidParameterValue",
         ),
         ("Engine mysql", params(&[("Engine", "mysql")]), "InvalidParameterValue"),

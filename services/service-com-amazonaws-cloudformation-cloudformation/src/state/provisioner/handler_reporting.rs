@@ -375,6 +375,24 @@ impl Provisioner {
         {
             return super::provisioning::HANDLER_ERROR_SERVICE_FAILED;
         }
+        // The `AWS::AmazonMQ::Configuration` provider maps none of Amazon MQ's own refusals of
+        // the calls it makes — an engine version that service does not offer for the declared
+        // engine is one — so the plugin reports it under its class for a service that failed.
+        // Recorded behaviour, read from the reason of the failed configuration of a stack
+        // declaring such a version (in the behavioral corpus `simparity-behavioral-aws-v1`,
+        // check `cloudformation__mq.deploy-amazonmq-configuration-invalid-engine-version-\
+        // rejected`, whose reason closes `HandlerErrorCode: GeneralServiceException`), and
+        // decided — as everywhere here — by the CODE that service answered rather than by its
+        // message, so every refusal it answers under that code is reported this way whichever
+        // property earned it. The BROKER of the same service is NOT named here: its own
+        // provider maps that refusal, and the recorded reason of a broker declaring the very
+        // same version carries the class the code falls in (the same corpus, check
+        // `cloudformation__mq.deploy-amazonmq-broker-engine-version-rejected-then-config-\
+        // association-verified`, whose reason closes `HandlerErrorCode: InvalidRequest`) —
+        // which class a refusal is filed under is the TYPE's provider's own, not its service's.
+        if matches!(self, Self::MqConfiguration) && code == MQ_BAD_REQUEST {
+            return super::provisioning::HANDLER_ERROR_SERVICE_FAILED;
+        }
         // Each `AWS::AmplifyUIBuilder::*` provider maps none of Amplify UI Builder's
         // validation refusals either — an entity name that service does not accept is one —
         // and the plugin those three providers are written against falls back to its own

@@ -22,12 +22,14 @@
 //! of its own, naming that logical resource, whose `ResourceStatusReason` is the resource
 //! handler's envelope around the exception that service's SDK raised — its own sentence, that
 //! SDK's diagnostic of the refused call (the SDK's name for the service, the HTTP status, the
-//! id of the call and the attempts it made) and the `HandlerErrorCode` class the refusal falls
-//! in** — because that row and that reason are the only place a client reading
-//! `DescribeStackEvents` learns WHICH resource failed a deployment and why. Those rows differ
-//! along which resource of a multi-resource estate is the refused one (the broker, the
-//! configuration) and along what that service refused about it, and the control beside them
-//! deploys the same estate with a version Amazon MQ does offer.
+//! id of the call and the attempts it made) and the `HandlerErrorCode` class THAT TYPE's own
+//! provider files the refusal under** — because that row and that reason are the only place a
+//! client reading `DescribeStackEvents` learns WHICH resource failed a deployment and why.
+//! Those rows differ along which resource of a multi-resource estate is the refused one (the
+//! broker, the configuration) and along what that service refused about it — and therefore
+//! along the class too, since which class a refusal is filed under is the TYPE's provider's own
+//! and not its service's — and the control beside them deploys the same estate with a version
+//! Amazon MQ does offer.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -391,10 +393,17 @@ async fn a_broker_amazon_mq_refuses_rolls_the_stack_back() {
 /// The resource status a resource whose create the owning service refused records.
 const CREATE_FAILED: &str = "CREATE_FAILED";
 
-/// The `HandlerErrorCode` class a refusal of the REQUEST falls in — a value of
-/// CloudFormation's own `HandlerErrorCode` enum
+/// The `HandlerErrorCode` class the `AWS::AmazonMQ::Broker` provider files a refusal of the
+/// REQUEST under — a value of CloudFormation's own `HandlerErrorCode` enum
 /// (`smithy_query(query="shape",shape="HandlerErrorCode")`).
 const INVALID_REQUEST: &str = "InvalidRequest";
+
+/// The class for a called service that would not carry the call out, another value of that same
+/// enum: what a provider which maps none of the owning service's exceptions has a refusal
+/// reported under, whatever class the service's own error code would fall in. The
+/// `AWS::AmazonMQ::Configuration` provider is one of those, where the `AWS::AmazonMQ::Broker`
+/// provider of the same service maps the refusal and keeps [`INVALID_REQUEST`].
+const SERVICE_FAILED: &str = "GeneralServiceException";
 
 /// The HTTP status Amazon MQ answers a call it will not carry out with.
 const REFUSED_STATUS: u16 = 400;
@@ -419,6 +428,9 @@ struct EventRow {
     /// A fragment of that service's own sentence the quoted message must carry — its FIXED
     /// text, the variable parts being the declaration's own.
     sentence: &'static str,
+    /// The `HandlerErrorCode` class the refused resource's OWN provider files the refusal
+    /// under, which is per type rather than per error code.
+    class: &'static str,
 }
 
 /// An ActiveMQ `broker.xml` a configuration can be created from.
@@ -520,6 +532,7 @@ const EVENT_ROWS: &[EventRow] = &[
         },
         logical_id: "Broker",
         sentence: "is invalid for broker engine type",
+        class: INVALID_REQUEST,
     },
     EventRow {
         case: "a broker declaring more subnets than its deployment mode admits",
@@ -532,6 +545,7 @@ const EVENT_ROWS: &[EventRow] = &[
         },
         logical_id: "Broker",
         sentence: "deployment requires 1 subnet(s)",
+        class: INVALID_REQUEST,
     },
     EventRow {
         case: "a configuration whose declared document is not the base64 the member takes",
@@ -544,14 +558,15 @@ const EVENT_ROWS: &[EventRow] = &[
         },
         logical_id: "Configuration",
         sentence: "configuration data is base64-encoded",
+        class: SERVICE_FAILED,
     },
 ];
 
 /// Every row: the rolled-back stack's event stream carries exactly ONE `CREATE_FAILED` row for
 /// the resource whose create Amazon MQ refused, and that row's `ResourceStatusReason` is the
 /// resource handler's envelope around that service's own answer — its sentence, the SDK's
-/// diagnostic of the refused call (the service, the status and the call's id) and the handler
-/// class the refusal falls in.
+/// diagnostic of the refused call (the service, the status and the call's id) and the class
+/// that resource type's own provider files the refusal under.
 #[tokio::test]
 async fn the_resource_amazon_mq_refused_carries_its_own_create_failed_event() {
     let region = "us-east-2";
@@ -602,8 +617,10 @@ async fn the_resource_amazon_mq_refused_carries_its_own_create_failed_event() {
             panic!("case {case:?}: expected the envelope's request token, got {reason:?}")
         });
         assert!(
-            trailer.ends_with(&format!(", HandlerErrorCode: {INVALID_REQUEST})")),
-            "case {case:?}: expected the {INVALID_REQUEST} class, got {reason:?}"
+            trailer.ends_with(&format!(", HandlerErrorCode: {})", row.class)),
+            "case {case:?}: expected the {} class this type's provider files the refusal under, \
+             got {reason:?}",
+            row.class
         );
         let (sentence, diagnostic) = quoted.rsplit_once(" (Service: ").unwrap_or_else(|| {
             panic!("case {case:?}: expected the SDK's diagnostic of the call, got {reason:?}")

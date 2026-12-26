@@ -28,6 +28,18 @@ pub(crate) const MQ_CONFIGURATIONS_URI: &str = "/v1/configurations";
 /// holds a create to.
 pub(crate) const MQ_CONFIGURATION_NAME_LENGTH: usize = 150;
 
+/// The error code Amazon MQ answers when it will not carry out a call on a configuration as
+/// the request worded it: `BadRequestException`, the modelled 400 of `CreateConfiguration`
+/// and of `UpdateConfiguration` — the two calls this type's provider makes
+/// (`smithy_query(query="operation", operation="CreateConfiguration,UpdateConfiguration")` on
+/// that service's model) — and the one that service answers an engine version it does not
+/// offer for the declared engine with.
+///
+/// Read by [`crate::state::provisioner::Provisioner::handler_error_class`]: this type's own
+/// provider is what decides the class such a refusal is filed under, and it maps none of that
+/// service's exceptions.
+pub(crate) const MQ_BAD_REQUEST: &str = "BadRequestException";
+
 /// The members `CreateConfiguration` takes whose value goes through unchanged, as
 /// (property, member) pairs: the type's `AuthenticationStrategy`, `EngineType` and
 /// `EngineVersion` are that call's own members with their initial letter lower-cased

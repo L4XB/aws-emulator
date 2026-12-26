@@ -283,6 +283,16 @@ pub fn service_placement_constraints(
 ) -> Vec<PlacementConstraint> {
     let mut constraints = revision_placement_constraints(&definition.placement_constraints);
     constraints.extend(service.placement_constraints.iter().cloned());
+    // Uniqueness is internal to the scheduler. Preserve the exact user policy
+    // for DescribeServices and keep other services' tasks out of this group.
+    if service.scheduling_strategy == SCHEDULING_DAEMON
+        && !requires_distinct_instances(&constraints)
+    {
+        constraints.push(PlacementConstraint {
+            r#type: Some(PLACEMENT_CONSTRAINT_DISTINCT_INSTANCE.to_string()),
+            expression: None,
+        });
+    }
     constraints
 }
 
@@ -383,6 +393,30 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
         groups.sort();
         groups.dedup();
         groups
+    }
+
+    /// Hosts owed a task by a DAEMON service, even when an existing task
+    /// already occupies the resources needed to place its replacement.
+    pub fn daemon_service_hosts(
+        &self,
+        cluster: &str,
+        definition: Option<&TaskDefinitionRecord>,
+        service_constraints: &[PlacementConstraint],
+    ) -> BTreeSet<String> {
+        let mut constraints = definition
+            .map(|revision| revision_placement_constraints(&revision.placement_constraints))
+            .unwrap_or_default();
+        constraints.extend_from_slice(service_constraints);
+        let policy = PlacementPolicy::of(&constraints, &[]);
+        self.container_instances
+            .values()
+            .filter(|host| {
+                host.cluster_name == cluster
+                    && host.accepts_task_placement()
+                    && self.instance_satisfies_constraints(host, policy.query())
+            })
+            .map(|host| host.arn.clone())
+            .collect()
     }
 
     /// Whether `instance` is a candidate under the prepared `query`: every `memberOf`

@@ -1,15 +1,30 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DeleteGameServerGroup
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DeleteGameServerGroup`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DeleteGameServerGroup::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Deletes the FleetIQ game server group AND, unless the request asks for it to be retained,
+//! the Amazon EC2 Auto Scaling group it is linked to: "[t]his operation might affect these
+//! resources: The game server group[,] The corresponding Auto Scaling group[,] All game servers
+//! that are currently running in the group". The group record is this service's own
+//! ([`crate::state::GameServerGroupRecord`]); the Auto Scaling group is deleted by calling the
+//! service that OWNS Auto Scaling groups over the in-process callback
+//! ([`crate::state::release_auto_scaling_group`]), so the group a client reads in that service
+//! is really gone.
+//!
+//! "Game server groups can only be deleted if they are in ACTIVE or ERROR status", and a
+//! successful request answers the group "with status updated to DELETE_SCHEDULED". The series
+//! of operations that follows is what the clock owes: the group reaches `DELETING` while its
+//! hosts are released and its record is gone once the deletion has completed
+//! ([`crate::state::settle_due_deletions`]), or settles in `ERROR` when one of the delete
+//! operations failed.
+//!
+//! WHAT `SAFE_DELETE` AND `FORCE_DELETE` DIFFER OVER is the game servers running in the group:
+//! the safe delete terminates the group "only when it has no game servers that are in UTILIZED
+//! status", the forced one "including all active game servers regardless of their utilization
+//! status". No game server is registered with a group anywhere in this service yet —
+//! `RegisterGameServer` and `ClaimGameServer` are still scaffolds — so no group holds one and
+//! the two delete the same resources; the status a game server is in is that operation's to
+//! store, and the wait belongs here once it does.
 //!
 //! ## Shape of an operation
 //!
@@ -169,18 +184,119 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DeleteGameServerGroup` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DeleteGameServerGroupErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DeleteGameServerGroup"))
+        use crate::state::{
+            game_server_group_name_of, game_server_group_not_deletable_message,
+            game_server_group_not_found_message, release_auto_scaling_group,
+            DEFAULT_DELETE_OPTION, DELETABLE_GAME_SERVER_GROUP_STATUSES, DELETE_OPTION_RETAIN,
+            GAME_SERVER_GROUP_STATUS_DELETE_SCHEDULED, WORKFLOW_DELAY,
+        };
+
+        // "The type of delete to perform": a request that states none performs the one the
+        // member documents as the default, so the delete this call carries out is decided here
+        // rather than being left absent.
+        let delete_option = input
+            .delete_option
+            .as_deref()
+            .unwrap_or(DEFAULT_DELETE_OPTION)
+            .to_string();
+        // "A unique identifier for the game server group. Use either the name or ARN value":
+        // either form names the same group, and the identifier the CALLER supplied is what a
+        // refusal quotes back.
+        let selector = input.game_server_group_name.clone();
+
+        // What the delete has to act on BEYOND this service's own store: the Region both groups
+        // live in, and the Auto Scaling group this one is linked to. Read while the guard is
+        // held, and released before the peer service is called (the lock order
+        // `crate::state::game_server_groups` documents).
+        let (name, region, auto_scaling_group_arn, scheduled) = {
+            let Some(state) = crate::state::service_state(&*self.engine) else {
+                return Err(DeleteGameServerGroupErrorModeled::InternalServiceException(
+                    InternalServiceException {
+                        message: Some("the GameLift emulator state is unavailable".to_string()),
+                    },
+                )
+                .into());
+            };
+            let mut state = state.lock();
+            let now = ::std::time::SystemTime::now();
+            state.tick(now);
+
+            let Some(group) = state
+                .game_server_groups
+                .get_mut(game_server_group_name_of(&selector))
+            else {
+                return Err(DeleteGameServerGroupErrorModeled::NotFoundException(
+                    NotFoundException {
+                        message: Some(game_server_group_not_found_message(&selector)),
+                    },
+                )
+                .into());
+            };
+
+            // "Game server groups can only be deleted if they are in ACTIVE or ERROR status."
+            // A group still being created, or one whose deletion is already under way, is in
+            // neither: the request names a group this delete cannot be performed on, which is
+            // what `InvalidRequestException` reports, and the group is left exactly as it was.
+            if !DELETABLE_GAME_SERVER_GROUP_STATUSES.contains(&group.status.as_str()) {
+                return Err(DeleteGameServerGroupErrorModeled::InvalidRequestException(
+                    InvalidRequestException {
+                        message: Some(game_server_group_not_deletable_message(
+                            &selector,
+                            &group.status,
+                        )),
+                    },
+                )
+                .into());
+            }
+
+            // "If the delete request is successful, a series of operations are kicked off. The
+            // game server group status is changed to DELETE_SCHEDULED, which prevents new game
+            // servers from being registered and stops automatic scaling activity." The record
+            // is kept in that status until the hosts have been released (`DELETING`) and the
+            // group's own resources are gone, which is when the record this operation
+            // "permanently deletes" leaves the store ([`crate::state::settle_due_deletions`]).
+            group.status = GAME_SERVER_GROUP_STATUS_DELETE_SCHEDULED.to_string();
+            group.status_reason = None;
+            group.last_updated_time = now;
+            group.deleting_at = Some(now + WORKFLOW_DELAY);
+            group.deleted_at = Some(now + 2 * WORKFLOW_DELAY);
+            (
+                group.game_server_group_name.clone(),
+                group.region.clone(),
+                group.auto_scaling_group_arn.clone(),
+                // Reported from the STORED record, so this response and a describe that
+                // follows it can only agree.
+                group.to_modelled(),
+            )
+        };
+
+        // "RETAIN - Does a safe delete of the game server group but retains the Amazon EC2 Auto
+        // Scaling group as is", so only the other two delete options release it — and only a
+        // group that HAS one has anything to release: a group whose activation never created
+        // one is linked to nothing.
+        if delete_option != DELETE_OPTION_RETAIN && auto_scaling_group_arn.is_some() {
+            if let Err(reason) = release_auto_scaling_group(ctx, &region, &name).await {
+                ::tracing::warn!(
+                    game_server_group = %name,
+                    %reason,
+                    "the game server group's Auto Scaling group could not be deleted"
+                );
+                // "If any of the delete operations fail, the game server group is placed in
+                // ERROR status" — which the deletion settles into instead of taking the record
+                // with it. A group a concurrent call already took is not resurrected by
+                // recording an outcome on it.
+                if let Some(state) = crate::state::service_state(&*self.engine) {
+                    if let Some(group) = state.lock().game_server_groups.get_mut(&name) {
+                        group.deletion_failure = Some(reason);
+                    }
+                }
+            }
+        }
+
+        Ok(DeleteGameServerGroupOutput {
+            // "An object that describes the deleted game server group resource, with status
+            // updated to DELETE_SCHEDULED."
+            game_server_group: Some(scheduled),
+        })
     }
 }

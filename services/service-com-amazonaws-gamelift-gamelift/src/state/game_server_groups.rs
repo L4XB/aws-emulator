@@ -41,6 +41,35 @@ pub const GAME_SERVER_GROUP_STATUS_ACTIVE: &str = "ACTIVE";
 /// "`ERROR` - The asynchronous processes of activating or deleting a game server group has
 /// failed, resulting in an error state."
 pub const GAME_SERVER_GROUP_STATUS_ERROR: &str = "ERROR";
+/// "`DELETE_SCHEDULED` - A request to delete the game server group has been received."
+pub const GAME_SERVER_GROUP_STATUS_DELETE_SCHEDULED: &str = "DELETE_SCHEDULED";
+/// "`DELETING` - Amazon GameLift Servers FleetIQ has received a valid
+/// `DeleteGameServerGroup()` request and is processing it. Amazon GameLift Servers FleetIQ must
+/// first complete and release hosts before it deletes the Auto Scaling group and the game
+/// server group."
+pub const GAME_SERVER_GROUP_STATUS_DELETING: &str = "DELETING";
+
+/// The delete a request that states no `DeleteOption` performs.
+///
+/// `DeleteGameServerGroupInput$DeleteOption`: "`SAFE_DELETE` – (default) Terminates the game
+/// server group and Amazon EC2 Auto Scaling group only when it has no game servers that are in
+/// `UTILIZED` status."
+pub const DEFAULT_DELETE_OPTION: &str = "SAFE_DELETE";
+
+/// The delete option that keeps the Auto Scaling group the group is linked to.
+///
+/// `DeleteGameServerGroupInput$DeleteOption`: "`RETAIN` – Does a safe delete of the game server
+/// group but retains the Amazon EC2 Auto Scaling group as is."
+pub const DELETE_OPTION_RETAIN: &str = "RETAIN";
+
+/// The statuses a game server group may be deleted FROM.
+///
+/// `DeleteGameServerGroup`'s own doc: "Game server groups can only be deleted if they are in
+/// `ACTIVE` or `ERROR` status."
+pub const DELETABLE_GAME_SERVER_GROUP_STATUSES: [&str; 2] = [
+    GAME_SERVER_GROUP_STATUS_ACTIVE,
+    GAME_SERVER_GROUP_STATUS_ERROR,
+];
 
 /// The balancing strategy a group that names none is created with.
 ///
@@ -103,6 +132,15 @@ pub struct GameServerGroupRecord {
     /// Why the activation failed, for a group whose Auto Scaling group could not be created:
     /// what it settles into `ERROR` with.
     pub activation_failure: Option<String>,
+    /// When the deletion this group is in the middle of begins releasing its hosts, or `None`
+    /// for a group with no deletion scheduled ([`settle_due_deletions`]).
+    pub deleting_at: Option<SystemTime>,
+    /// When the record a deletion "permanently deletes" leaves this store, or `None` for a
+    /// group that is not being deleted.
+    pub deleted_at: Option<SystemTime>,
+    /// Why one of the delete operations failed, for a group whose Auto Scaling group could not
+    /// be released: what it settles into `ERROR` with instead of being deleted.
+    pub deletion_failure: Option<String>,
 }
 
 impl GameServerGroupRecord {
@@ -119,9 +157,12 @@ impl GameServerGroupRecord {
             // `CreateGameServerGroupOutput$GameServerGroup`: "The Amazon EC2 Auto Scaling
             // group ARN is initially null, since the group has not yet been created. This
             // value is added once the game server group status reaches ACTIVE."
+            // A group that has not reached `ACTIVE` yet reports none; one that has keeps
+            // reporting the identifier its linked group was created under, the deletion that
+            // group is being released by included.
             auto_scaling_group_arn: match self.status.as_str() {
-                GAME_SERVER_GROUP_STATUS_ACTIVE => self.auto_scaling_group_arn.clone(),
-                _ => None,
+                GAME_SERVER_GROUP_STATUS_NEW => None,
+                _ => self.auto_scaling_group_arn.clone(),
             },
             status: Some(self.status.clone()),
             status_reason: self.status_reason.clone(),
@@ -160,6 +201,20 @@ pub fn game_server_group_name_of(name_or_arn: &str) -> &str {
 /// two forms the member accepts selects the same group.
 pub fn game_server_group_not_found_message(name_or_arn: &str) -> String {
     format!("Game server group {name_or_arn} is not found")
+}
+
+/// What the service answers when a group is asked to be deleted from a status it cannot be
+/// deleted from — the message of the modelled `InvalidRequestException` ("[o]ne or more
+/// parameter values in the request are invalid").
+///
+/// The fixed part is the rule `DeleteGameServerGroup` states, "Game server groups can only be
+/// deleted if they are in ACTIVE or ERROR status"; the variable parts are the identifier the
+/// CALLER supplied and the status the stored group is really in.
+pub fn game_server_group_not_deletable_message(name_or_arn: &str, status: &str) -> String {
+    format!(
+        "Game server group {name_or_arn} is in {status} status and cannot be deleted. Game \
+         server groups can only be deleted if they are in ACTIVE or ERROR status."
+    )
 }
 
 /// The instance type an `InstanceDefinitions` list names more than once, or `None` when every
@@ -224,6 +279,44 @@ pub fn settle_due_activations(
         // the instant a caller happened to look.
         group.last_updated_time = due;
     }
+}
+
+/// Carry every deletion the clock has already made due one step further: a group whose hosts
+/// are being released reaches `DELETING`, a group whose Auto Scaling group could not be
+/// released reaches `ERROR` with the reason instead, and a group whose deletion has completed
+/// leaves the store.
+///
+/// `DeleteGameServerGroup` "[t]erminates a game server group and permanently deletes the game
+/// server group record": "[i]f the delete request is successful, a series of operations are
+/// kicked off. The game server group status is changed to `DELETE_SCHEDULED` [...] Once all
+/// game servers in the game server group are deregistered, Amazon GameLift Servers FleetIQ can
+/// begin deleting resources. If any of the delete operations fail, the game server group is
+/// placed in `ERROR` status."
+///
+/// Called from [`crate::state::ComAmazonawsGameliftGameliftState::tick`], so every handler
+/// reads the state the service would be in at that instant whether or not anybody called in
+/// between.
+pub fn settle_due_deletions(groups: &mut HashMap<String, GameServerGroupRecord>, now: SystemTime) {
+    groups.retain(|_, group| {
+        if let Some(due) = group.deleting_at.filter(|due| now >= *due) {
+            group.deleting_at = None;
+            group.last_updated_time = due;
+            match group.deletion_failure.take() {
+                // "If any of the delete operations fail, the game server group is placed in
+                // ERROR status" — so the record stays, in that status, rather than going.
+                Some(reason) => {
+                    group.status = GAME_SERVER_GROUP_STATUS_ERROR.to_string();
+                    group.status_reason = Some(reason);
+                    group.deleted_at = None;
+                }
+                None => group.status = GAME_SERVER_GROUP_STATUS_DELETING.to_string(),
+            }
+        }
+        // "DELETED - The game server group has been successfully deleted": the record this
+        // operation "permanently deletes" is gone from that instant on, so the group is no
+        // longer a group any read of this store answers.
+        !group.deleted_at.is_some_and(|due| now >= due)
+    });
 }
 
 impl ComAmazonawsGameliftGameliftState {
@@ -391,6 +484,46 @@ pub async fn provision_auto_scaling_group(
             failure_reason(&format!(
                 "Amazon EC2 Auto Scaling reported no group named {}",
                 spec.group_name
+            ))
+        })
+}
+
+/// RELEASE the Auto Scaling group this game server group is linked to, in the service that owns
+/// it — or answer the reason it could not be released, which is what the group settles into
+/// `ERROR` with.
+///
+/// `DeleteGameServerGroup` deletes "[t]he corresponding Auto Scaling group" along with the game
+/// server group and "[a]ll game servers that are currently running in the group", and
+/// `GameServerGroup$Status` states the order it does it in: FleetIQ "must first complete and
+/// release hosts before it deletes the Auto Scaling group and the game server group". The group
+/// is a resource of the service that OWNS Auto Scaling groups, so it is deleted by calling that
+/// service's own `DeleteAutoScalingGroup` over the in-process callback — and with the hosts
+/// already released, which is that operation's own `ForceDelete` ("the group is to be deleted
+/// along with all instances associated with the group"): a game server group's instances are
+/// ended by the delete rather than left for the caller to scale in first.
+///
+/// Called with NO guard of this service's store held (see this module's own documentation).
+pub async fn release_auto_scaling_group(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    group_name: &str,
+) -> Result<(), String> {
+    let Some(endpoint) = peer_endpoint(region) else {
+        return Err(failure_reason(&format!(
+            "{region} is not a Region Amazon EC2 Auto Scaling is reachable in"
+        )));
+    };
+    autoscaling_client(ctx, &endpoint, region)
+        .delete_auto_scaling_group()
+        .auto_scaling_group_name(group_name)
+        .force_delete(true)
+        .send()
+        .await
+        .map(|_| ())
+        .map_err(|error| {
+            failure_reason(&format!(
+                "the Auto Scaling group {group_name} could not be deleted: {}",
+                service_error_detail(&error)
             ))
         })
 }

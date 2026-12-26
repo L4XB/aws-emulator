@@ -74,6 +74,10 @@ percent-encoding = "2"
 # launch template Amazon EC2 holds (`tests/all/game_server_group_auto_scaling_group.rs`).
 service-com-amazonaws-autoscaling-autoscaling-2011-01-01 = { workspace = true }
 service-com-amazonaws-ec2-amazonec2 = { workspace = true }
+# CloudFormation, mounted beside GameLift on one engine so a stack that declares one of this
+# service's resource types really creates it HERE, through that service's own deployment
+# (`tests/all/cloudformation_declared_estate.rs`).
+service-com-amazonaws-cloudformation-cloudformation = { workspace = true }
 # The account's IAM roles live in that service's own store, which is where a suite seeds the
 # role a caller-owned storage location names and the trust document it carries
 # (`state::storage_location_trust`).

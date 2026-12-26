@@ -92,7 +92,7 @@ const LOOK_INTERVAL: Duration = Duration::from_millis(25);
 /// service that owns Auto Scaling groups and the service that owns launch templates — the way
 /// `core/router/src/lib.rs` mounts them. Each claims only requests scoped to its own signing
 /// name, so every call below reaches the service it is addressed to.
-fn router() -> MultiServiceRouter {
+pub(crate) fn router() -> MultiServiceRouter {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
     // Signature verification is the front door's concern, not this suite's.
@@ -112,7 +112,11 @@ fn router() -> MultiServiceRouter {
 }
 
 /// Call one Amazon GameLift Servers operation over the awsJson1_1 wire its model declares.
-async fn gamelift(router: &MultiServiceRouter, operation: &str, body: &Value) -> (u16, Value) {
+pub(crate) async fn gamelift(
+    router: &MultiServiceRouter,
+    operation: &str,
+    body: &Value,
+) -> (u16, Value) {
     let request = http::Request::builder()
         .method("POST")
         .uri("/")
@@ -133,7 +137,7 @@ async fn gamelift(router: &MultiServiceRouter, operation: &str, body: &Value) ->
 }
 
 /// One Amazon GameLift Servers operation that must succeed.
-async fn gamelift_ok(
+pub(crate) async fn gamelift_ok(
     router: &MultiServiceRouter,
     case: &str,
     operation: &str,
@@ -148,7 +152,7 @@ async fn gamelift_ok(
 }
 
 /// One Amazon EC2 action that must succeed.
-async fn ec2(
+pub(crate) async fn ec2(
     router: &MultiServiceRouter,
     case: &str,
     action: &str,
@@ -163,7 +167,7 @@ async fn ec2(
 }
 
 /// One Amazon EC2 Auto Scaling action that must succeed.
-async fn autoscaling(
+pub(crate) async fn autoscaling(
     router: &MultiServiceRouter,
     case: &str,
     action: &str,

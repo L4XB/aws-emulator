@@ -16,6 +16,8 @@
 //! for documents this emulator itself produced: machine-generated element trees with no
 //! comments, no CDATA and no same-name nesting except where [`nested_members_of`] tracks it.
 
+use std::collections::BTreeMap;
+
 use bytes::Bytes;
 use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
 use smithy_server_runtime::MultiServiceRouter;
@@ -74,8 +76,79 @@ pub(crate) async fn query(
 
 /// Percent-encode one form component, leaving RFC 3986's unreserved bytes literal
 /// ([`UNRESERVED`]).
-fn form_encode(value: &str) -> String {
+pub(crate) fn form_encode(value: &str) -> String {
     utf8_percent_encode(value, UNRESERVED).to_string()
+}
+
+/// EVERY `<name …>…</name>` block of an XML answer, in document order — the repeated-element
+/// counterpart of [`block_of`].
+///
+/// For a document that repeats a CONTAINER (a stack event, a stack resource): a suite reading
+/// one member out of each entry has to scope the read to that entry, or every read finds the
+/// first entry's member. The tag matches only where the NAME ends, and the blocks read through
+/// this carry no block of the same name inside one.
+pub(crate) fn blocks_of<'a>(body: &'a str, name: &str) -> Vec<&'a str> {
+    let (open, close) = (format!("<{name}"), format!("</{name}>"));
+    let mut found = Vec::new();
+    let mut rest = body;
+    while let Some((block, tail)) = next_block(rest, &open, &close) {
+        found.push(block);
+        rest = tail;
+    }
+    found
+}
+
+/// The text of EVERY `<name>…</name>` element of an XML answer, in document order, with the
+/// five entities this emulator's XML serializer escapes decoded back — so a value that is
+/// itself a document (a reason carrying quoted text, a policy) compares as the service wrote it
+/// rather than as its escaping.
+///
+/// The repeated-element and decoding counterpart of [`opt_element`], for a suite reading a LIST
+/// of a tag (every `<OutputValue>`).
+pub(crate) fn elements(body: &str, name: &str) -> Vec<String> {
+    let (open, close) = (format!("<{name}>"), format!("</{name}>"));
+    let mut found = Vec::new();
+    let mut rest = body;
+    while let Some(start) = rest.find(&open) {
+        let after = &rest[start + open.len()..];
+        let Some(end) = after.find(&close) else { break };
+        found.push(unescape(&after[..end]));
+        rest = &after[end + close.len()..];
+    }
+    found
+}
+
+/// Decode the five entities an XML text node cannot carry literally, so a value is compared as
+/// the service wrote it. `&amp;` is decoded LAST, so an escaped entity in the value itself
+/// (`&amp;lt;`) comes back as the text it stood for rather than as a decoded tag.
+fn unescape(text: &str) -> String {
+    text.replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&apos;", "'")
+        .replace("&amp;", "&")
+}
+
+/// One pair of elements per list member, as the map a client reads a keyed list as.
+///
+/// Each pair is read from the member that carries BOTH, rather than by zipping two
+/// document-ordered lists: a member that ever omitted one of them would silently misalign the
+/// two lists, so a suite would compare the wrong pair instead of failing. A member carrying
+/// only one half contributes nothing.
+pub(crate) fn pairs_of(xml: &str, key: &str, value: &str) -> BTreeMap<String, String> {
+    members_of(xml)
+        .into_iter()
+        .filter_map(|member| {
+            let key = elements(member, key).into_iter().next()?;
+            let value = elements(member, value).into_iter().next()?;
+            Some((key, value))
+        })
+        .collect()
+}
+
+/// A `DescribeStacks` answer's `Outputs`, as the key/value map a client reads it as.
+pub(crate) fn outputs_of(xml: &str) -> BTreeMap<String, String> {
+    pairs_of(xml, "OutputKey", "OutputValue")
 }
 
 /// The text of the first `<name>…</name>` element of an XML answer, or `None` when the answer

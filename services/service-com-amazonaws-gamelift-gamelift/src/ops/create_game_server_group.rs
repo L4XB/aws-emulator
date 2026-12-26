@@ -406,6 +406,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 last_updated_time: now,
                 active_at: Some(now + WORKFLOW_DELAY),
                 activation_failure: None,
+                // Nothing is being deleted: this group is being created
+                // ([`crate::state::settle_due_deletions`]).
+                deleting_at: None,
+                deleted_at: None,
+                deletion_failure: None,
             };
             state.game_server_groups.insert(name.clone(), record);
 

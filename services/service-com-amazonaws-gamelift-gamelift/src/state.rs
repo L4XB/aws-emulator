@@ -3265,6 +3265,9 @@ impl ComAmazonawsGameliftGameliftState {
         // A game server group whose activation has come due reaches the status that
         // activation left it in ([`game_server_groups::settle_due_activations`]).
         settle_due_activations(&mut self.game_server_groups, now);
+        // And one whose deletion has come due is carried further through it, up to the
+        // instant its record is gone ([`game_server_groups::settle_due_deletions`]).
+        settle_due_deletions(&mut self.game_server_groups, now);
 
         // A deletion that has completed takes the fleet and everything placed on it.
         let purged: Vec<String> = self

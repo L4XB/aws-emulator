@@ -8,7 +8,7 @@
 //! principal ([`DELIVERY_SERVICE_PRINCIPAL`]). So the grant that makes a definition
 //! deliverable is one the BUCKET's own policy carries, and the service evaluates it before
 //! it accepts a definition at all: it reads the bucket's ACL and policy and writes the
-//! report's files under the definition's prefix ([`BUCKET_DELIVERY_ACTIONS`],
+//! report's manifest at the key that delivery targets ([`BUCKET_DELIVERY_ACTIONS`],
 //! [`OBJECT_DELIVERY_ACTION`]), and a bucket whose policy grants its principal none of
 //! that is a bucket the service could never deliver to.
 //!
@@ -48,7 +48,8 @@ pub const DELIVERY_SERVICE_PRINCIPAL: &str = "billingreports.amazonaws.com";
 pub const BUCKET_DELIVERY_ACTIONS: &[&str] = &["s3:GetBucketAcl", "s3:GetBucketPolicy"];
 
 /// The Amazon S3 action the delivery performs on the bucket's CONTENTS: it writes the
-/// report's files under the definition's `S3Prefix`.
+/// report's files under the definition's `S3Prefix`, at the key [`super::manifest_key`]
+/// names.
 ///
 /// SOURCE: the same published policy, whose object-level statement grants the report
 /// service principal `s3:PutObject` on the bucket's objects.
@@ -202,22 +203,26 @@ fn grants_delivery(policy: &str, definition: &ReportDefinition) -> bool {
         })
 }
 
-/// The ARN of the objects a delivery of `definition` writes: the destination bucket and the
-/// prefix the report's files are written below ("The prefix that Amazon Web Services adds to
-/// the report name when Amazon Web Services delivers the report" — the modelled doc for
-/// `S3Prefix`).
+/// The ARN of the object a delivery of `definition` writes: the destination bucket and the
+/// very key the delivery puts its object at ([`super::manifest_key`]), not a directory above
+/// it.
 ///
-/// Spelled through Amazon S3's own object-ARN helper, so this service names an object the
-/// way that service names one, and ending in the key separator because what is written under
-/// the prefix is a path and not the prefix itself: a policy that grants the bucket's objects
-/// (`arn:aws:s3:::<bucket>/*`) covers it, while one that grants an unrelated prefix does not.
-/// The prefix itself is the one the delivery writes below
-/// ([`super::delivery_prefix`]), so the path the grant is judged on is the path the report's
-/// files land under.
+/// In a resource policy the document's `Resource` element is the PATTERN and the request's
+/// resource is the VALUE it is matched against, so the grant has to be asked about the exact
+/// object the write targets: a policy naming the report's own delivery path
+/// (`arn:aws:s3:::<bucket>/<S3Prefix>/<ReportName>/*`) permits that write and so must decide
+/// Allowed, while a policy naming only a path the write does not reach must not. Judging a
+/// path ABOVE the object instead would turn both of those round, because a key never matches
+/// a pattern that stops short of it.
+///
+/// Spelled through Amazon S3's own object-ARN helper, so this service names an object the way
+/// that service names one; the key itself is the one the delivery writes
+/// ([`super::manifest_key`]), so the path the grant is judged on is the path the delivery's
+/// own `PutObject` goes to.
 fn delivered_object_arn(definition: &ReportDefinition) -> String {
     ::service_com_amazonaws_s3_amazons3::state::object_arn(
         &definition.s3_bucket,
-        &super::delivery_prefix(definition),
+        &super::manifest_key(definition),
     )
 }
 

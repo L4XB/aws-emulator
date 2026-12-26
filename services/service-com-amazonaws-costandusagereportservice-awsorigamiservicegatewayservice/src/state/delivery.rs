@@ -87,8 +87,9 @@ pub const LAST_STATUS_ERROR_NO_BUCKET: &str = "ERROR_NO_BUCKET";
 /// "The prefix that Amazon Web Services adds to the report name when Amazon Web Services
 /// delivers the report" (the modelled doc for `S3Prefix`). The separators are this
 /// service's, so a prefix written with leading or trailing slashes names the same place as
-/// one without them. Shared with the grant check, so the path a delivery is judged on is the
-/// path it writes under ([`super::validate_delivery_grant`]).
+/// one without them. The key a delivery actually writes is this prefix plus the report's own
+/// path under it ([`manifest_key`]), which is the key the grant check is judged on
+/// ([`super::validate_delivery_grant`]).
 pub fn delivery_prefix(definition: &ReportDefinition) -> String {
     match definition.s3_prefix.trim_matches('/') {
         "" => String::new(),
@@ -318,7 +319,11 @@ const MANIFEST_SUFFIX: &str = "-Manifest.json";
 /// The prefix comes first ([`delivery_prefix`]), the report's own name under it, and the
 /// manifest is named after the report: that is where a Cost and Usage Report's manifest is
 /// delivered, so a client that knows the definition knows the key without being told it.
-fn manifest_key(definition: &ReportDefinition) -> String {
+///
+/// The ONE statement of where a delivery writes: the grant check judges the destination's
+/// policy on this very key ([`super::validate_delivery_grant`]), so the object the policy is
+/// asked about and the object the delivery puts cannot name two different paths.
+pub(crate) fn manifest_key(definition: &ReportDefinition) -> String {
     format!(
         "{}{}/{}{MANIFEST_SUFFIX}",
         delivery_prefix(definition),

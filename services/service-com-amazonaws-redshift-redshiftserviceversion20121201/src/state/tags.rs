@@ -282,19 +282,61 @@ pub fn tag_value_length_message(length: usize) -> String {
     )
 }
 
+/// The symbols a tag key may carry besides letters, digits and whitespace.
+///
+/// Source: the Amazon Redshift Cluster Management Guide, "Tagging resources in
+/// Amazon Redshift" — its tag restrictions admit "unicode letters, digits,
+/// whitespace, or one of these symbols: _ . : / = + - @" in a key. The model
+/// constrains the member not at all (`smithy_query(query="shape",
+/// shape="Tag")` targets plain `String`), so the guide is the only published
+/// character set.
+pub const TAG_SYMBOLS: &[char] = &['_', '.', ':', '/', '=', '+', '-', '@'];
+
+/// Whether every character of `key` is one the published tag key character set
+/// admits ([`TAG_SYMBOLS`]).
+///
+/// Letters and digits are tested as UNICODE classes, not as ASCII: the guide
+/// admits "unicode letters, digits", so a key spelled in another script is as
+/// valid as one spelled in Latin.
+pub fn is_tag_key_text(key: &str) -> bool {
+    key.chars().all(|character| {
+        character.is_alphanumeric()
+            || character.is_whitespace()
+            || TAG_SYMBOLS.contains(&character)
+    })
+}
+
+/// Why a tag key carrying a character outside the published set is refused.
+///
+/// The sentence has NO variable part — it states the admitted set and never
+/// echoes the key, the same way the length refusals report the length rather
+/// than the value.
+pub fn tag_key_character_message() -> String {
+    format!(
+        "Tag keys may only contain unicode letters, digits, whitespace, or one of these symbols: {}",
+        TAG_SYMBOLS
+            .iter()
+            .map(|symbol| symbol.to_string())
+            .collect::<Vec<_>>()
+            .join(" ")
+    )
+}
+
 /// Check one request's tags against the published restrictions, reporting which
 /// class of refusal the first offending tag earns ([`TagRefusal`]).
 ///
-/// The restrictions: a key is present, no longer than [`TAG_KEY_MAX_LEN`] and
-/// outside the reserved namespace; a value is no longer than
-/// [`TAG_VALUE_MAX_LEN`] and outside it too; and no key appears twice in one
-/// call. Length is counted in CHARACTERS, not bytes: the guide bounds a key at
-/// 128 and a value at 256 Unicode characters, so a multi-byte value is bounded
-/// by what it spells and not by how UTF-8 encodes it.
+/// The restrictions: a key is present, no longer than [`TAG_KEY_MAX_LEN`],
+/// spelled out of the published character set and outside the reserved
+/// namespace; a value is no longer than [`TAG_VALUE_MAX_LEN`] and outside that
+/// namespace too; and no key appears twice in one call. Length is counted in
+/// CHARACTERS, not bytes: the guide bounds a key at 128 and a value at 256
+/// Unicode characters, so a multi-byte value is bounded by what it spells and
+/// not by how UTF-8 encodes it.
 ///
 /// ONE validator for every operation of this service that takes a `TagList`, so
 /// the same tag set is admitted — or refused on the same class — whichever
-/// operation carries it.
+/// operation carries it. Every operation runs it BEFORE it writes anything, so
+/// one offending tag refuses the whole batch and none of it is applied.
 pub fn check_tags(tags: &[crate::ops::types::Tag]) -> Result<(), TagRefusal> {
     // The keys this call has already named, so one repeated key is found in one
     // pass over the request rather than by comparing every pair of its tags.
@@ -310,6 +352,9 @@ pub fn check_tags(tags: &[crate::ops::types::Tag]) -> Result<(), TagRefusal> {
             return Err(TagRefusal::InvalidTag(tag_key_length_message(
                 key.chars().count(),
             )));
+        }
+        if !is_tag_key_text(key) {
+            return Err(TagRefusal::InvalidTag(tag_key_character_message()));
         }
         if key.to_lowercase().starts_with(RESERVED_TAG_PREFIX) {
             return Err(TagRefusal::SystemTag);

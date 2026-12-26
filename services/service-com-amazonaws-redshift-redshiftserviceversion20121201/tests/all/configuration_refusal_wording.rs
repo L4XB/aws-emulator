@@ -671,8 +671,13 @@ async fn every_authentication_profile_lookup_answers_its_operations_sentence_nam
                 PROFILE_NOT_FOUND_ON_WRITE,
             ),
             (
-                "ModifyAuthenticationProfile with a nested document",
-                modify_profile(&emulator, name, r#"{"Profile":{"Region":"eu-west-1"}}"#).await,
+                "ModifyAuthenticationProfile with several settings",
+                modify_profile(
+                    &emulator,
+                    name,
+                    r#"{"AllowDBUserOverride":"1","App_ID":"example","Port":5439}"#,
+                )
+                .await,
                 PROFILE_NOT_FOUND_ON_WRITE,
             ),
             (
@@ -715,13 +720,14 @@ async fn profile_content_outside_the_documented_profile_map_is_refused() {
         created.status, created.body
     );
 
-    // Rows differing along HOW the content fails to be one profile map carrying
-    // settings: text that is no JSON document at all, a truncated document, a
-    // member with no value, nothing at all, two documents, text quoted the way
-    // JSON does not admit, documents that are not maps (an array, a string, a
-    // number, a boolean, null) and a map with no setting in it. The profile the
-    // modify names EXISTS, so the refusal is about the document the request
-    // carried.
+    // Rows differing along HOW the content fails to be one FLAT profile map
+    // carrying settings: text that is no JSON document at all, a truncated
+    // document, a member with no value, nothing at all, two documents, text
+    // quoted the way JSON does not admit, documents that are not maps (an array,
+    // a string, a number, a boolean, null), a map with no setting in it, and
+    // maps whose settings are not single values (a nested map, an array, each in
+    // the first and in a later position). The profile the modify names EXISTS,
+    // so the refusal is about the document the request carried.
     for (case, content) in [
         ("plain text", "not json at all"),
         ("a truncated object", "{"),
@@ -735,6 +741,23 @@ async fn profile_content_outside_the_documented_profile_map_is_refused() {
         ("a JSON boolean rather than a map", "true"),
         ("a JSON null rather than a map", "null"),
         ("a map carrying no setting", "{}"),
+        (
+            "a setting whose value is a nested map",
+            r#"{"sslmode":{"mode":"require"}}"#,
+        ),
+        (
+            "a nested map after a scalar setting",
+            r#"{"App_Name":"etl-runner","sslmode":{"mode":"require"}}"#,
+        ),
+        ("a setting whose value is an array", r#"{"Ports":[5439,5440]}"#),
+        (
+            "an array after a scalar setting",
+            r#"{"App_Name":"etl-runner","Ports":[5439,5440]}"#,
+        ),
+        (
+            "a setting whose value is an empty map",
+            r#"{"Options":{}}"#,
+        ),
     ] {
         let modified = modify_profile(&emulator, "ap-existing", content).await;
         let modify_case = format!("ModifyAuthenticationProfile with {case}");
@@ -785,8 +808,9 @@ async fn profile_content_outside_the_documented_profile_map_is_refused() {
         "AuthenticationProfileNotFoundFault",
     );
 
-    // The rule refuses content that is not one profile map, not every profile
-    // map: a map carrying settings is still served, whatever its values are.
+    // The rule refuses content that is not one flat profile map, not every
+    // profile map: a map whose settings are single values is still served,
+    // whichever JSON scalar type each value has.
     for (case, content) in [
         ("one setting", r#"{"AllowDBUserOverride":"1"}"#),
         (
@@ -794,8 +818,8 @@ async fn profile_content_outside_the_documented_profile_map_is_refused() {
             r#"{"AllowDBUserOverride":"1","Client_ID":"probe","App_ID":"example"}"#,
         ),
         (
-            "settings whose values are a nested map and an array",
-            r#"{"Profile":{"Region":"eu-central-1"},"Ports":[5439,5440]}"#,
+            "settings whose values are a number and a boolean",
+            r#"{"Port":5439,"Ssl":true}"#,
         ),
     ] {
         let served = modify_profile(&emulator, "ap-existing", content).await;

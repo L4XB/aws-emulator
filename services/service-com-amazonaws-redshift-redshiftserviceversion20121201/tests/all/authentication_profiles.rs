@@ -16,8 +16,10 @@
 //! modify REPLACING the content while leaving the profile where it was; a delete
 //! making the profile absent from every later read, leaving the records around it
 //! where they were and freeing its name; the modelled name syntax; and content
-//! outside the documented JSON form, or larger than this service stores under one
-//! profile, being refused with nothing written.
+//! outside the documented JSON form — text that is no flat profile map, a
+//! setting that is not a single value, a setting carrying sensitive data, or
+//! content larger than this service stores under one profile — being refused
+//! with nothing written.
 //!
 //! Tables rather than a generated corpus, for the reason the crate's
 //! `Cargo.toml` records: a property-based generator would add an entry to the
@@ -167,9 +169,9 @@ fn content_of_length(len: usize) -> String {
 
 /// The create table: rows differing along everything the rule generalises over —
 /// the shape of the name (letters, mixed case, digits, hyphens, the modelled
-/// length bound) and the shape of the profile map the content carries (one
-/// setting, several, a nested document, a value that is an array, text needing
-/// XML escaping, a large document).
+/// length bound) and the shape of the flat profile map the content carries (one
+/// setting, several, each JSON scalar type a value may have, an empty value,
+/// text needing XML escaping, a large document).
 fn create_table() -> Vec<ProfileCase> {
     vec![
         ProfileCase {
@@ -183,14 +185,14 @@ fn create_table() -> Vec<ProfileCase> {
             content: r#"{"AllowDBUserOverride":"1"}"#.to_string(),
         },
         ProfileCase {
-            case: "a nested document",
-            name: "nested".to_string(),
-            content: r#"{"AuthProfile":{"Region":"eu-central-1","Ports":[5439,5440]}}"#.to_string(),
+            case: "several settings, each a value of its own JSON scalar type",
+            name: "scalars".to_string(),
+            content: r#"{"App_ID":"example","Port":5439,"Ssl":true}"#.to_string(),
         },
         ProfileCase {
-            case: "a setting whose value is an array",
-            name: "arrayform".to_string(),
-            content: r#"{"Keys":[{"Key":"a"},{"Key":"b"}]}"#.to_string(),
+            case: "a setting whose value is the empty string",
+            name: "emptyvalue".to_string(),
+            content: r#"{"App_ID":""}"#.to_string(),
         },
         ProfileCase {
             case: "content whose text needs XML escaping",
@@ -395,13 +397,12 @@ async fn a_modify_replaces_the_content_and_keeps_the_profile_where_it_was() {
     create(&emulator, "last", r#"{"Who":"last"}"#).await;
 
     // Rows differing along the shape of the replacement: fewer settings, more
-    // settings, a nested document, a value that is an array and one setting
-    // again.
+    // settings, a number, a boolean and one setting again.
     for (case, content) in [
         ("one setting", r#"{"Step":"1"}"#),
         ("several settings", r#"{"Step":"2","Extra":true,"Count":7}"#),
-        ("a nested document", r#"{"Step":{"Phase":"3"}}"#),
-        ("a setting whose value is an array", r#"{"Steps":["4"]}"#),
+        ("a numeric value", r#"{"Step":3}"#),
+        ("a boolean value", r#"{"Step":false}"#),
         ("one setting again", r#"{"Step":"5"}"#),
     ] {
         let answer = modify(&emulator, "target", content).await;
@@ -530,8 +531,8 @@ async fn content_outside_the_documented_json_form_is_refused_with_nothing_writte
     let kept = r#"{"Kept":"1"}"#;
     create(&emulator, "existing", kept).await;
 
-    // Rows differing along HOW the content fails to be one profile map: not
-    // JSON at all, truncated, missing a value, empty, two documents,
+    // Rows differing along HOW the content fails to be one flat profile map:
+    // not JSON at all, truncated, missing a value, empty, two documents,
     // single-quoted (which JSON does not admit), a document that is no map, and
     // a map carrying no setting.
     for (case, content) in [
@@ -613,6 +614,271 @@ async fn a_name_outside_the_modelled_syntax_is_refused_before_anything_is_writte
             stored_names(&emulator)
         );
     }
+}
+
+/// A profile map whose settings are not SINGLE values is refused by the create
+/// and by the modify alike, with the same fixed sentence a document that is no
+/// profile map at all earns, and nothing is written.
+///
+/// A profile map is the set of connection options a driver applies and an option
+/// takes one value, so a setting whose value is a nested object or an array is
+/// not an option the profile could ever apply.
+#[tokio::test]
+async fn a_setting_that_is_not_a_single_value_is_refused_with_nothing_written() {
+    let emulator = Emulator::new();
+    let kept = r#"{"Kept":"1"}"#;
+    create(&emulator, "existing", kept).await;
+
+    // Rows differing along the KIND of the non-scalar value (a nested map, an
+    // empty map, an array of scalars, an array of maps, an array of arrays), its
+    // POSITION in the map (only, first, last, between two scalars) and its DEPTH
+    // (one level, two).
+    for (case, content) in [
+        (
+            "the only setting is a nested map",
+            r#"{"sslmode":{"mode":"require"}}"#,
+        ),
+        (
+            "a nested map after a scalar setting",
+            r#"{"App_Name":"etl-runner","sslmode":{"mode":"require"}}"#,
+        ),
+        (
+            "a nested map before a scalar setting",
+            r#"{"sslmode":{"mode":"require"},"App_Name":"etl-runner"}"#,
+        ),
+        (
+            "a nested map between two scalar settings",
+            r#"{"App_Name":"etl-runner","sslmode":{"mode":"require"},"Port":5439}"#,
+        ),
+        ("the only setting is an empty map", r#"{"Options":{}}"#),
+        (
+            "a map nested two levels deep",
+            r#"{"Outer":{"Inner":{"mode":"require"}}}"#,
+        ),
+        ("the only setting is an array", r#"{"Ports":[5439,5440]}"#),
+        ("the only setting is an empty array", r#"{"Ports":[]}"#),
+        (
+            "an array of maps after a scalar setting",
+            r#"{"App_Name":"etl-runner","Keys":[{"Key":"a"},{"Key":"b"}]}"#,
+        ),
+        ("an array of arrays", r#"{"Ranges":[[1,2],[3,4]]}"#),
+    ] {
+        let created = create(&emulator, "rejected", content).await;
+        assert_refused(
+            case,
+            &created,
+            400,
+            "InvalidAuthenticationProfileRequestFault",
+        );
+        assert_eq!(
+            created.text("Message").as_deref(),
+            Some(state::AUTHENTICATION_PROFILE_MAP_NOT_JSON),
+            "case {case}: expected the profile-map sentence, got {:?}",
+            created.text("Message")
+        );
+        assert!(
+            stored_content(&emulator, "rejected").is_none(),
+            "case {case}: expected the refused create to store nothing, got {:?}",
+            stored_content(&emulator, "rejected")
+        );
+
+        let modified = modify(&emulator, "existing", content).await;
+        assert_refused(
+            case,
+            &modified,
+            400,
+            "InvalidAuthenticationProfileRequestFault",
+        );
+        assert_eq!(
+            modified.text("Message").as_deref(),
+            Some(state::AUTHENTICATION_PROFILE_MAP_NOT_JSON),
+            "case {case}: expected the profile-map sentence, got {:?}",
+            modified.text("Message")
+        );
+        assert_eq!(
+            stored_content(&emulator, "existing").as_deref(),
+            Some(kept),
+            "case {case}: expected the refused modify to write nothing, got {:?}",
+            stored_content(&emulator, "existing")
+        );
+    }
+
+    assert_eq!(
+        stored_names(&emulator),
+        vec!["existing".to_string()],
+        "case the store after every refused write: expected the one profile, got {:?}",
+        stored_names(&emulator)
+    );
+}
+
+/// A profile map carrying SENSITIVE data is refused naming every field that
+/// carries it, by the create and by the modify alike, and nothing is written: a
+/// profile is a readable control-plane object every later read reports back, so
+/// a secret placed in one would be published rather than protected.
+#[tokio::test]
+async fn a_profile_map_carrying_sensitive_fields_is_refused_naming_them() {
+    let emulator = Emulator::new();
+    let kept = r#"{"Kept":"1"}"#;
+    create(&emulator, "existing", kept).await;
+
+    // Every field the service refuses, each one in a map of its own and in a map
+    // beside admissible settings, and each spelled in the case the request sent
+    // it in: the option names are matched without regard to case, so the
+    // refusal has to name the spelling the REQUEST used rather than the one the
+    // catalog lists.
+    for sensitive in state::SENSITIVE_PROFILE_FIELDS {
+        let spellings = [
+            (*sensitive).to_string(),
+            sensitive.to_lowercase(),
+            sensitive.to_uppercase(),
+        ];
+        for field in spellings {
+            for (case, content, named) in [
+                (
+                    format!("{field} as the only setting"),
+                    format!(r#"{{"{field}":"s3cret"}}"#),
+                    vec![field.clone()],
+                ),
+                (
+                    format!("{field} after admissible settings"),
+                    format!(
+                        r#"{{"App_Name":"bi-dashboard","DbUser":"report_reader","{field}":"s3cret"}}"#
+                    ),
+                    vec![field.clone()],
+                ),
+                (
+                    format!("{field} before an admissible setting"),
+                    format!(r#"{{"{field}":"s3cret","App_Name":"bi-dashboard"}}"#),
+                    vec![field.clone()],
+                ),
+            ] {
+                let expected = state::sensitive_profile_fields_message(&named);
+
+                let created = create(&emulator, "rejected", &content).await;
+                assert_refused(
+                    &case,
+                    &created,
+                    400,
+                    "InvalidAuthenticationProfileRequestFault",
+                );
+                assert_eq!(
+                    created.text("Message").as_deref(),
+                    Some(expected.as_str()),
+                    "case {case}: expected the sentence {expected:?}, got {:?}",
+                    created.text("Message")
+                );
+                assert!(
+                    !created.body.contains("s3cret"),
+                    "case {case}: the refusal must not echo the secret, got body {}",
+                    created.body
+                );
+                assert!(
+                    stored_content(&emulator, "rejected").is_none(),
+                    "case {case}: expected the refused create to store nothing, got {:?}",
+                    stored_content(&emulator, "rejected")
+                );
+
+                let modified = modify(&emulator, "existing", &content).await;
+                assert_refused(
+                    &case,
+                    &modified,
+                    400,
+                    "InvalidAuthenticationProfileRequestFault",
+                );
+                assert_eq!(
+                    modified.text("Message").as_deref(),
+                    Some(expected.as_str()),
+                    "case {case}: expected the sentence {expected:?}, got {:?}",
+                    modified.text("Message")
+                );
+                assert_eq!(
+                    stored_content(&emulator, "existing").as_deref(),
+                    Some(kept),
+                    "case {case}: expected the refused modify to write nothing, got {:?}",
+                    stored_content(&emulator, "existing")
+                );
+            }
+        }
+    }
+
+    // A map carrying SEVERAL sensitive fields is refused naming all of them, in
+    // the order its own document listed them — the caller clears them in one
+    // edit rather than one refusal at a time.
+    for (case, content, named) in [
+        (
+            "two sensitive fields",
+            r#"{"DbUser":"reader","Password":"s3cret","SessionToken":"t"}"#,
+            vec!["Password".to_string(), "SessionToken".to_string()],
+        ),
+        (
+            "two sensitive fields in the other order",
+            r#"{"SessionToken":"t","Password":"s3cret"}"#,
+            vec!["SessionToken".to_string(), "Password".to_string()],
+        ),
+        (
+            "every sensitive field at once",
+            r#"{"AccessKeyID":"a","ClientSecret":"b","Password":"c","PWD":"d","SecretAccessKey":"e","SessionToken":"f"}"#,
+            state::SENSITIVE_PROFILE_FIELDS
+                .iter()
+                .map(|field| (*field).to_string())
+                .collect(),
+        ),
+    ] {
+        let expected = state::sensitive_profile_fields_message(&named);
+        let created = create(&emulator, "rejected", content).await;
+        assert_refused(
+            case,
+            &created,
+            400,
+            "InvalidAuthenticationProfileRequestFault",
+        );
+        assert_eq!(
+            created.text("Message").as_deref(),
+            Some(expected.as_str()),
+            "case {case}: expected the sentence {expected:?}, got {:?}",
+            created.text("Message")
+        );
+        assert!(
+            stored_content(&emulator, "rejected").is_none(),
+            "case {case}: expected the refused create to store nothing, got {:?}",
+            stored_content(&emulator, "rejected")
+        );
+    }
+
+    // The rule refuses the fields that carry sensitive data, not every field
+    // that mentions one: a setting naming the USER, or a field the catalog does
+    // not list, is an ordinary connection option.
+    for (case, content) in [
+        (
+            "the user a profile logs on as",
+            r#"{"DbUser":"report_reader"}"#,
+        ),
+        (
+            "a setting whose name merely contains one",
+            r#"{"PasswordPolicy":"strict"}"#,
+        ),
+        ("an ordinary option", r#"{"App_Name":"bi-dashboard"}"#),
+    ] {
+        let served = modify(&emulator, "existing", content).await;
+        assert_eq!(
+            served.status, 200,
+            "case {case}: expected the option to be served with 200, got {} with body {}",
+            served.status, served.body
+        );
+        assert_eq!(
+            stored_content(&emulator, "existing").as_deref(),
+            Some(content),
+            "case {case}: expected the store to hold the content verbatim, got {:?}",
+            stored_content(&emulator, "existing")
+        );
+    }
+
+    assert_eq!(
+        stored_names(&emulator),
+        vec!["existing".to_string()],
+        "case the store after every refused write: expected the one profile, got {:?}",
+        stored_names(&emulator)
+    );
 }
 
 /// Content is accepted exactly up to the size this service stores under one

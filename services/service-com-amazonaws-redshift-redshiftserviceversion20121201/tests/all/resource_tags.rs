@@ -622,6 +622,135 @@ async fn a_tag_outside_the_published_restrictions_is_refused_and_persists_nothin
     }
 }
 
+/// A tag KEY spelled outside the published character set is refused with the
+/// modelled `InvalidTagFault`, and the refusal takes the WHOLE batch with it: a
+/// request carrying one offending key leaves the resource exactly as it was,
+/// however many admissible tags travelled beside it and wherever in the batch
+/// the offending one sits.
+#[tokio::test]
+async fn a_tag_key_spelled_outside_the_published_character_set_refuses_the_whole_batch() {
+    let emulator = Emulator::new();
+    let arn = seeded_cluster(&emulator, "charset-cluster").await;
+
+    // What the resource carries before any refused batch, so "none of it was
+    // applied" is a comparison against a non-empty record.
+    let seeded = [("stage", "blue"), ("region-owner", "data-eng")];
+    let tagged = create_tags(&emulator, &arn, &seeded).await;
+    assert_eq!(
+        tagged.status, 200,
+        "case seed the tags the refusals must not disturb: expected 200, got {} with body {}",
+        tagged.status, tagged.body
+    );
+    let untouched = tag_report_order(&seeded);
+
+    // Rows differing along WHICH character outside the published set the tag
+    // carries — the set admits unicode letters, digits, whitespace and
+    // `_ . : / = + - @`, so every row below is one character it does not list.
+    for (case, character) in [
+        ("a number sign", '#'),
+        ("an exclamation mark", '!'),
+        ("a percent sign", '%'),
+        ("an ampersand", '&'),
+        ("a comma", ','),
+        ("an asterisk", '*'),
+        ("a question mark", '?'),
+        ("a left brace", '{'),
+        ("a backslash", '\\'),
+        ("a dollar sign", '$'),
+    ] {
+        let offending = format!("build{character}number");
+        // Rows differing along WHERE the offending key sits in the batch:
+        // alone, last, first, and between two admissible tags.
+        let batches: Vec<(String, Vec<(&str, &str)>)> = vec![
+            (
+                format!("{case}, alone"),
+                vec![(offending.as_str(), "7")],
+            ),
+            (
+                format!("{case}, last of a batch"),
+                vec![
+                    ("stage", "green"),
+                    ("team", "data eng"),
+                    (offending.as_str(), "7"),
+                ],
+            ),
+            (
+                format!("{case}, first of a batch"),
+                vec![(offending.as_str(), "7"), ("stage", "green")],
+            ),
+            (
+                format!("{case}, between two admissible tags"),
+                vec![
+                    ("stage", "green"),
+                    (offending.as_str(), "7"),
+                    ("team", "data-eng"),
+                ],
+            ),
+        ];
+
+        let expected = state::tag_key_character_message();
+        for (batch_case, tags) in batches {
+            let answer = create_tags(&emulator, &arn, &tags).await;
+            assert_eq!(
+                (answer.status, answer.error_code()),
+                (400, Some("InvalidTagFault".to_string())),
+                "case {batch_case}: expected 400 InvalidTagFault, got {} / {:?} with body {}",
+                answer.status,
+                answer.error_code(),
+                answer.body
+            );
+            assert_eq!(
+                answer.text("Message").as_deref(),
+                Some(expected.as_str()),
+                "case {batch_case}: expected the sentence {expected:?}, got {:?}",
+                answer.text("Message")
+            );
+            let after = tags_in(&describe_tags_of(&emulator, &arn).await.body);
+            assert_eq!(
+                after, untouched,
+                "case {batch_case}: expected the refused batch to apply none of its tags, \
+                 leaving {untouched:?}, got {after:?}"
+            );
+        }
+    }
+
+    // The rule refuses what the published set leaves out, not everything beside
+    // a letter: every symbol the set lists, whitespace, digits and a letter
+    // outside the Latin script are all admitted in a key.
+    let symbols: String = state::TAG_SYMBOLS.iter().collect();
+    let admitted: Vec<(String, String)> = vec![
+        ("every symbol the set lists".to_string(), symbols.clone()),
+        (
+            "whitespace inside the key".to_string(),
+            "cost center".to_string(),
+        ),
+        ("digits".to_string(), "2026".to_string()),
+        (
+            "a letter outside the Latin script".to_string(),
+            "проект".to_string(),
+        ),
+    ];
+    let mut expected = seeded
+        .iter()
+        .map(|(key, value)| (*key, *value))
+        .collect::<Vec<_>>();
+    for (case, key) in &admitted {
+        let answer = create_tags(&emulator, &arn, &[(key.as_str(), "admitted")]).await;
+        assert_eq!(
+            answer.status, 200,
+            "case {case}: expected the published set to admit the key {key:?}, got {} with body {}",
+            answer.status, answer.body
+        );
+        expected.push((key.as_str(), "admitted"));
+        let after = tags_in(&describe_tags_of(&emulator, &arn).await.body);
+        let want = tag_report_order(&expected);
+        assert_eq!(
+            after, want,
+            "case {case}: expected the admitted tag to be applied, leaving {want:?}, got {after:?}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn one_resource_carries_no_more_tags_than_the_quota() {
     let emulator = Emulator::new();

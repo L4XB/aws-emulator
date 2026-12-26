@@ -175,7 +175,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             st::check_authentication_profile_content(&input.authentication_profile_content)
         {
             return Err(match refusal {
-                st::AuthenticationProfileContentRefusal::NotJson(message) => {
+                st::AuthenticationProfileContentRefusal::Invalid(message) => {
                     ModifyAuthenticationProfileErrorModeled::InvalidAuthenticationProfileRequestFault(
                         InvalidAuthenticationProfileRequestFault {
                             message: Some(message),

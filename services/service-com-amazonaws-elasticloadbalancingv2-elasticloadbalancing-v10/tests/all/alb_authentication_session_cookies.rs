@@ -45,7 +45,7 @@ use std::collections::BTreeSet;
 
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::alb_data_plane::{send, Answered};
+use crate::alb_data_plane::{send, Answered, OWN_401_PAGE};
 use crate::alb_https_listener_tls::{emulator, import, make_active, mint};
 use crate::provisioning_loop::{action, call, p, REGION};
 
@@ -187,7 +187,8 @@ fn guards() -> Vec<Guard> {
             session_cookie_name: Some(STATED_SESSION_COOKIE),
             status: 401,
             asked_scope: None,
-            body: "",
+            // The load balancer answered this itself, so the body is its own error page.
+            body: OWN_401_PAGE,
         },
         Guard {
             case: "allow",

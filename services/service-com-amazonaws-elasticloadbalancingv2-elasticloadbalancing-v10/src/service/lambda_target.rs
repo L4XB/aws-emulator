@@ -61,9 +61,10 @@
 //! had — and nothing of the registration or of its health changes: a contract violation
 //! costs that one request and no more.
 //!
-//! No body is invented for any of those statuses, exactly as the sibling statuses this plane
-//! answers carry none ([`super::data_plane`]): the load balancer's own error page is not a
-//! document this emulator holds.
+//! No payload of the function's travels with any of those statuses: each is the LOAD
+//! BALANCER's own answer, so it carries the load balancer's own error page
+//! ([`super::generated_error_page`]), exactly as the sibling statuses this plane answers do
+//! ([`super::data_plane`]).
 //!
 //! # The other invocation of the same function
 //!

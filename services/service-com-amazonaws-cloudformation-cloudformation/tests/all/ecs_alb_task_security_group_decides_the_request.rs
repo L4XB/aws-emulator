@@ -535,10 +535,12 @@ async fn the_task_security_group_decides_the_health_verdict_and_the_answer() {
                  {answered:?}"
             );
         } else {
+            // A status the LOAD BALANCER answered itself: the body is the load balancer's own
+            // error page, which states that status and nothing of the target's.
             assert!(
-                answered.trim().is_empty() && !answered.contains(MARKER),
-                "case {case:?}: a status the load balancer answered itself carries nothing of the \
-                 target's, got {answered:?}"
+                answered.contains(&format!("<h1>{} ", row.status)) && !answered.contains(MARKER),
+                "case {case:?}: a status the load balancer answered itself carries its own error \
+                 page naming that status and nothing of the target's, got {answered:?}"
             );
         }
 

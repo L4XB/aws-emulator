@@ -45,7 +45,7 @@
 use smithy_server_runtime::MultiServiceRouter;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
-use crate::alb_data_plane::{send, Answered};
+use crate::alb_data_plane::{send, Answered, OWN_401_PAGE, OWN_500_PAGE};
 use crate::alb_https_listener_tls::{
     client_config, dial, emulator, import, make_active, mint, EXCHANGE_TIMEOUT,
 };
@@ -580,19 +580,25 @@ async fn an_unauthenticated_request_is_answered_as_on_unauthenticated_request_st
             hosted,
             "openid email",
         ),
-        // `deny` is the 401, with no nonce handed out.
-        answered("deny", "/deny", 401, ""),
+        // `deny` is the 401, with no nonce handed out — the load balancer's own answer, so it
+        // carries the load balancer's own error page.
+        answered("deny", "/deny", 401, OWN_401_PAGE),
         Row {
             cookie: Some(FORGED_SESSION),
-            ..answered("deny with a forged session cookie", "/deny", 401, "")
+            ..answered("deny with a forged session cookie", "/deny", 401, OWN_401_PAGE)
         },
-        answered("an OIDC provider that denies", "/oidc-deny", 401, ""),
+        answered("an OIDC provider that denies", "/oidc-deny", 401, OWN_401_PAGE),
         // `allow` performs the action behind it, which is the body a client sees.
         answered("allow", "/allow", 200, PROTECTED_BODY),
         // A rule with no authentication action is unchanged, and the one action this
         // emulator cannot perform is still not bypassed.
         answered("no authentication action", "/open", 200, PROTECTED_BODY),
-        answered("an action this emulator cannot perform", "/jwt", 500, ""),
+        answered(
+            "an action this emulator cannot perform",
+            "/jwt",
+            500,
+            OWN_500_PAGE,
+        ),
         // The callback names the host the CLIENT addressed, port and all.
         Row {
             host: "shop.example.com:8443",

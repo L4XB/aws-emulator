@@ -78,6 +78,30 @@ const EMULATOR_HOST: &str = "127.0.0.1:9297";
 /// matches gets.
 const DEFAULT_BODY: &str = "no-match";
 
+/// The body an answer the LOAD BALANCER generated itself carries: its own error page, naming
+/// the status and the phrase the load balancer words that status with, which is what tells a
+/// client the load balancer rather than a target produced the answer
+/// (`src/service/generated_error_page.rs`).
+///
+/// Stated once here and read by every suite of this crate that asserts such an answer, so the
+/// page the plane renders and the page the suites expect cannot drift.
+pub(crate) const OWN_401_PAGE: &str = "<html>\n<head><title>401 Unauthorized</title></head>\n\
+     <body>\n<center><h1>401 Unauthorized</h1></center>\n</body>\n</html>\n";
+/// See [`OWN_401_PAGE`].
+pub(crate) const OWN_500_PAGE: &str =
+    "<html>\n<head><title>500 Internal Server Error</title></head>\n\
+     <body>\n<center><h1>500 Internal Server Error</h1></center>\n</body>\n</html>\n";
+/// See [`OWN_401_PAGE`].
+pub(crate) const OWN_502_PAGE: &str = "<html>\n<head><title>502 Bad Gateway</title></head>\n\
+     <body>\n<center><h1>502 Bad Gateway</h1></center>\n</body>\n</html>\n";
+/// See [`OWN_401_PAGE`].
+pub(crate) const OWN_503_PAGE: &str =
+    "<html>\n<head><title>503 Service Temporarily Unavailable</title></head>\n\
+     <body>\n<center><h1>503 Service Temporarily Unavailable</h1></center>\n</body>\n</html>\n";
+/// See [`OWN_401_PAGE`].
+pub(crate) const OWN_504_PAGE: &str = "<html>\n<head><title>504 Gateway Time-out</title></head>\n\
+     <body>\n<center><h1>504 Gateway Time-out</h1></center>\n</body>\n</html>\n";
+
 /// One answered request: the status line, the headers asserted on, and the body verbatim.
 pub(crate) struct Answered {
     pub(crate) status: u16,
@@ -541,9 +565,16 @@ async fn a_listener_answers_a_request_from_the_rule_its_conditions_match() {
             location: Some("http://new.example.com/old"),
             ..answers("a redirect", "GET", "/old", 301, "")
         },
-        // A forward names targets with no server of this emulator's behind them.
-        answers("a forward to a healthy target", "GET", "/tg", 502, ""),
-        answers("a forward to a group with no target", "GET", "/empty", 503, ""),
+        // A forward names targets with no server of this emulator's behind them, so each is
+        // answered by the load balancer itself — with its own error page as the body.
+        answers("a forward to a healthy target", "GET", "/tg", 502, OWN_502_PAGE),
+        answers(
+            "a forward to a group with no target",
+            "GET",
+            "/empty",
+            503,
+            OWN_503_PAGE,
+        ),
     ];
     // The conditions read off a header, the query string and the client address, each
     // with a matching and a non-matching value.
@@ -796,8 +827,8 @@ async fn a_load_balancer_that_is_still_provisioning_serves_no_traffic_and_reads_
         ("/b", 404, DEFAULT_BODY),
         ("/img/x", 200, "{\"ok\":true}"),
         ("/old", 301, ""),
-        ("/tg", 502, ""),
-        ("/empty", 503, ""),
+        ("/tg", 502, OWN_502_PAGE),
+        ("/empty", 503, OWN_503_PAGE),
     ];
     for (target, status, body) in burst {
         let answered = send(&deployed.router, "GET", &deployed.dns_name, target, &[]).await;
@@ -834,7 +865,7 @@ async fn a_load_balancer_that_is_still_provisioning_serves_no_traffic_and_reads_
     let answered = send(&deployed.router, "GET", &deployed.dns_name, "/a", &[]).await;
     assert_eq!(
         (answered.status, answered.body.as_str()),
-        (503, ""),
+        (503, OWN_503_PAGE),
         "case provisioning: a load balancer still coming up serves nothing, got {} {:?}",
         answered.status,
         answered.body
@@ -1642,7 +1673,7 @@ fn published_rows() -> Vec<Published> {
             method: "GET",
             target: FORWARD_TO_NO_TARGET_PATH,
             status: NO_HEALTHY_TARGET,
-            body: "",
+            body: OWN_503_PAGE,
         },
         Published {
             case: "a forward to the registered address of a healthy workload",
@@ -1650,7 +1681,7 @@ fn published_rows() -> Vec<Published> {
             method: "GET",
             target: FORWARD_TO_A_REGISTRATION_PATH,
             status: TARGET_UNREACHABLE,
-            body: "",
+            body: OWN_502_PAGE,
         },
         Published {
             case: "the other load balancer's own rule for the shared path",

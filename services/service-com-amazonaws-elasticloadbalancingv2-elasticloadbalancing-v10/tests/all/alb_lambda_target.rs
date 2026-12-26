@@ -42,7 +42,7 @@ use serde_json::{json, Value};
 use service_com_amazonaws_elasticloadbalancingv2_elasticloadbalancing_v10::state::ComAmazonawsElasticloadbalancingv2ElasticloadbalancingV10State as ElbState;
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::alb_data_plane::{create_load_balancer, settle, Answered};
+use crate::alb_data_plane::{create_load_balancer, settle, Answered, OWN_502_PAGE};
 use crate::provisioning_loop::{action, call, members, p, REGION};
 
 /// The function every row runs, and the module and attribute its package carries the handler
@@ -341,8 +341,8 @@ struct Row {
     body: &'static str,
     /// The status the load balancer must answer with.
     status: u16,
-    /// The body it must answer with, when the row pins one. A refused response pins the
-    /// empty body the load balancer answers its own statuses with.
+    /// The body it must answer with, when the row pins one. A refused response pins the load
+    /// balancer's own error page, which is the body it answers its OWN statuses with.
     expect_body: Option<&'static str>,
     /// The media type the answer must declare, when the row pins one.
     content_type: Option<&'static str>,
@@ -385,8 +385,8 @@ fn rows() -> Vec<Row> {
             target: "/nostatus",
             body: "",
             status: 502,
-            expect_body: Some(""),
-            content_type: None,
+            expect_body: Some(OWN_502_PAGE),
+            content_type: Some("text/html"),
         },
         Row {
             case: "a payload that is no response object at all",
@@ -394,8 +394,8 @@ fn rows() -> Vec<Row> {
             target: "/nonjson",
             body: "",
             status: 502,
-            expect_body: Some(""),
-            content_type: None,
+            expect_body: Some(OWN_502_PAGE),
+            content_type: Some("text/html"),
         },
         Row {
             case: "a statusCode outside the HTTP range",
@@ -403,8 +403,8 @@ fn rows() -> Vec<Row> {
             target: "/badstatus",
             body: "",
             status: 502,
-            expect_body: Some(""),
-            content_type: None,
+            expect_body: Some(OWN_502_PAGE),
+            content_type: Some("text/html"),
         },
         Row {
             case: "headers that are not an object of header values",
@@ -412,8 +412,8 @@ fn rows() -> Vec<Row> {
             target: "/badheaders",
             body: "",
             status: 502,
-            expect_body: Some(""),
-            content_type: None,
+            expect_body: Some(OWN_502_PAGE),
+            content_type: Some("text/html"),
         },
         Row {
             case: "a body that is not text",
@@ -421,8 +421,8 @@ fn rows() -> Vec<Row> {
             target: "/badbody",
             body: "",
             status: 502,
-            expect_body: Some(""),
-            content_type: None,
+            expect_body: Some(OWN_502_PAGE),
+            content_type: Some("text/html"),
         },
         Row {
             case: "a response past the size a Lambda target may answer with",
@@ -430,8 +430,8 @@ fn rows() -> Vec<Row> {
             target: "/toolarge",
             body: "",
             status: 502,
-            expect_body: Some(""),
-            content_type: None,
+            expect_body: Some(OWN_502_PAGE),
+            content_type: Some("text/html"),
         },
         Row {
             case: "a run that raised",
@@ -439,8 +439,8 @@ fn rows() -> Vec<Row> {
             target: "/raise",
             body: "",
             status: 502,
-            expect_body: Some(""),
-            content_type: None,
+            expect_body: Some(OWN_502_PAGE),
+            content_type: Some("text/html"),
         },
         Row {
             case: "the event the function was handed, echoed back",

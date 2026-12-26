@@ -32,7 +32,7 @@ use std::time::{Duration, SystemTime};
 
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::alb_data_plane::{send, settle, Answered};
+use crate::alb_data_plane::{send, settle, Answered, OWN_502_PAGE};
 use crate::provisioning_loop::{action, call, emulator, p};
 
 /// The body and status the Application Load Balancer's RULE answers with, and the body and
@@ -279,21 +279,21 @@ async fn a_network_load_balancer_is_answered_by_the_load_balancer_it_forwards_to
             &cyclic_dns,
             "/orders/42",
             UNREACHABLE_STATUS,
-            "",
+            OWN_502_PAGE,
         ),
         (
             "a chain of distinct load balancers longer than the walk this plane follows",
             &chain_dns,
             "/orders/42",
             UNREACHABLE_STATUS,
-            "",
+            OWN_502_PAGE,
         ),
         (
             "a registration naming a load balancer this service does not hold",
             &absent_dns,
             "/orders/42",
             UNREACHABLE_STATUS,
-            "",
+            OWN_502_PAGE,
         ),
     ];
 
@@ -306,8 +306,8 @@ async fn a_network_load_balancer_is_answered_by_the_load_balancer_it_forwards_to
         );
         assert_eq!(
             answered.body, *body,
-            "case {case:?}: expected the body the answering listener's action carries, got \
-             {:?}",
+            "case {case:?}: expected the body the answering listener's action carries, or the \
+             load balancer's own error page where the load balancer answered, got {:?}",
             answered.body
         );
     }

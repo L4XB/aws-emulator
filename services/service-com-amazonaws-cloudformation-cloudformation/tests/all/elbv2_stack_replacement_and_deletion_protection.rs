@@ -77,6 +77,14 @@ const OTHER_BODY: &str = "v2";
 /// it can send the request to.
 const NO_HEALTHY_TARGET: u16 = 503;
 
+/// The body that answer carries: the load balancer's OWN error page, which states the status and
+/// the phrase the load balancer words it with — the body that attributes the answer to the load
+/// balancer rather than to a target
+/// (the elbv2 crate's `src/service/generated_error_page.rs`).
+const NO_HEALTHY_TARGET_BODY: &str =
+    "<html>\n<head><title>503 Service Temporarily Unavailable</title></head>\n\
+     <body>\n<center><h1>503 Service Temporarily Unavailable</h1></center>\n</body>\n</html>\n";
+
 /// The longest name Elastic Load Balancing accepts for a load balancer and for a target group:
 /// "this name must be unique per region per account, can have a maximum of 32 characters"
 /// (`CreateLoadBalancerInput$Name` and `CreateTargetGroupInput$Name`).
@@ -570,8 +578,14 @@ async fn the_canonical_public_subnet_estate_settles_and_serves() {
         "case {case:?}: expected {published:?} to answer {CREATED_BODY:?} at {MATCHED_PATH:?}"
     );
     assert_eq!(
-        serves(&published, UNMATCHED_PATH, NO_HEALTHY_TARGET, "").await,
-        Observed::run_of(NO_HEALTHY_TARGET, ""),
+        serves(
+            &published,
+            UNMATCHED_PATH,
+            NO_HEALTHY_TARGET,
+            NO_HEALTHY_TARGET_BODY
+        )
+        .await,
+        Observed::run_of(NO_HEALTHY_TARGET, NO_HEALTHY_TARGET_BODY),
         "case {case:?}: expected {published:?} to answer {NO_HEALTHY_TARGET} at {UNMATCHED_PATH:?}"
     );
 }
@@ -656,8 +670,14 @@ async fn a_stacks_load_balancing_estate_settles_on_every_operation() {
         "case {case:?}: expected {published:?} to answer {CREATED_BODY:?} at {MATCHED_PATH:?}"
     );
     assert_eq!(
-        serves(&published, UNMATCHED_PATH, NO_HEALTHY_TARGET, "").await,
-        Observed::run_of(NO_HEALTHY_TARGET, ""),
+        serves(
+            &published,
+            UNMATCHED_PATH,
+            NO_HEALTHY_TARGET,
+            NO_HEALTHY_TARGET_BODY
+        )
+        .await,
+        Observed::run_of(NO_HEALTHY_TARGET, NO_HEALTHY_TARGET_BODY),
         "case {case:?}: expected {published:?} to answer {NO_HEALTHY_TARGET} at \
          {UNMATCHED_PATH:?}, the default action's empty target group"
     );
@@ -757,8 +777,14 @@ async fn a_stacks_load_balancing_estate_settles_on_every_operation() {
         "case {case:?}: expected {published:?} to go on serving the updated body"
     );
     assert_eq!(
-        serves(&published, UNMATCHED_PATH, NO_HEALTHY_TARGET, "").await,
-        Observed::run_of(NO_HEALTHY_TARGET, ""),
+        serves(
+            &published,
+            UNMATCHED_PATH,
+            NO_HEALTHY_TARGET,
+            NO_HEALTHY_TARGET_BODY
+        )
+        .await,
+        Observed::run_of(NO_HEALTHY_TARGET, NO_HEALTHY_TARGET_BODY),
         "case {case:?}: expected the replacement group to answer {NO_HEALTHY_TARGET} at \
          {UNMATCHED_PATH:?}"
     );

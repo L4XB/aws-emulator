@@ -65,6 +65,13 @@ const MOVED_PRIORITY: &str = "5";
 /// target with: the load balancer has nowhere to send the request, so it answers itself.
 const NO_TARGET_STATUS: u16 = 503;
 
+/// The body that answer carries: the load balancer's OWN error page, which states the status
+/// and the phrase the load balancer words it with — the body that attributes the answer to the
+/// load balancer rather than to a target.
+const NO_TARGET_BODY: &str =
+    "<html>\n<head><title>503 Service Temporarily Unavailable</title></head>\n\
+     <body>\n<center><h1>503 Service Temporarily Unavailable</h1></center>\n</body>\n</html>\n";
+
 /// The names the target group is declared under, before and after the change that replaces
 /// it: `Name` is a property Elastic Load Balancing cannot change on the group that exists.
 const FIRST_GROUP_NAME: &str = "started-estate-targets";
@@ -326,7 +333,7 @@ fn a_deployed_load_balancing_estate_settles_and_serves_every_operation_of_its_li
     }
 
     assert_served(case, &published, MATCHED, 200, FIRST_BODY);
-    assert_served(case, &published, UNMATCHED, NO_TARGET_STATUS, "");
+    assert_served(case, &published, UNMATCHED, NO_TARGET_STATUS, NO_TARGET_BODY);
 
     // The in-place rule change: the same rule, at its new priority, answering its new body.
     let case = "the rule moved in place";
@@ -384,7 +391,7 @@ fn a_deployed_load_balancing_estate_settles_and_serves_every_operation_of_its_li
         ),
         "case {case:?}: the replaced group must be gone from the owning service, got {refused}"
     );
-    assert_served(case, &published, UNMATCHED, NO_TARGET_STATUS, "");
+    assert_served(case, &published, UNMATCHED, NO_TARGET_STATUS, NO_TARGET_BODY);
 
     // The attribute that gates the delete, declared on the resource.
     let case = "the protected estate";

@@ -96,6 +96,10 @@ pub mod shared_endpoint;
 
 pub mod data_plane;
 
+/// The error page a load balancer renders for an answer it generated ITSELF, which is what
+/// tells a client that the load balancer rather than a target produced it.
+mod generated_error_page;
+
 /// The names a load balancer answers at BESIDES the address it published: the names the
 /// account's own DNS resolves to it.
 pub mod aliased_names;

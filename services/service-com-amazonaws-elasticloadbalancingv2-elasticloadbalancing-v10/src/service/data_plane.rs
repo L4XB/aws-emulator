@@ -107,8 +107,11 @@
 //! instance's own storage ([`super::instance_target`]). The client is answered with the
 //! TARGET's own status line and bytes.
 //!
-//! Neither a body nor a status is invented for a backend that never ran, so a forward with no
-//! server behind it is answered the way a load balancer answers those conditions —
+//! No document of a backend that never ran is invented, so a forward with no server behind it
+//! is answered the way a load balancer answers those conditions — with the status that
+//! condition earns and the load balancer's OWN error page beside it
+//! ([`generated_error_page`](super::generated_error_page)), which is the body that attributes
+//! the answer to the load balancer rather than to the target:
 //! [`NO_HEALTHY_TARGET_STATUS`] when the group has no target to send the request to,
 //! [`TARGET_UNREACHABLE_STATUS`] when it has one and that target REFUSES the connection
 //! (a target this emulator holds no instance for, or one running nothing on that port), and
@@ -245,8 +248,9 @@ pub const NO_HEALTHY_TARGET_STATUS: u16 = 503;
 /// condition a load balancer's own `HTTP 502: Bad Gateway` names, and that status is the load
 /// balancer's own rather than anything a target produced. A registration this emulator holds no
 /// running server behind on the port it receives traffic on is in exactly that position — the
-/// address is there and nothing accepts on that port ([`super::instance_target`]) — and no body
-/// is invented for it.
+/// address is there and nothing accepts on that port ([`super::instance_target`]) — and the body
+/// it carries is the load balancer's own error page
+/// ([`generated_error_page`](super::generated_error_page)).
 pub const TARGET_UNREACHABLE_STATUS: u16 = 502;
 
 /// The status a `forward` whose connection to the target is DISCARDED rather than refused
@@ -1164,11 +1168,21 @@ pub(super) struct Observed {
 }
 
 impl Served {
-    /// A status with no body: what a load balancer answers for a request it could not pass
-    /// on, where no body of its own is this emulator's to invent.
+    /// An answer the LOAD BALANCER generated itself: the status it generated, and its own
+    /// error page beside it ([`super::generated_error_page`]), which is what tells a client
+    /// that this answer came from the load balancer rather than from a target.
+    ///
+    /// Every answer of the load balancer's own is built here — the statuses a forward that
+    /// reached no answering target earns, the refusal of a framing, the status an action this
+    /// emulator cannot perform leaves — so one reading renders the page for all of them.
     pub(super) fn status(status: u16) -> Self {
+        let page = super::generated_error_page::generated_page(status);
         Self {
             status,
+            content_type: page
+                .as_ref()
+                .map(|_| super::generated_error_page::GENERATED_PAGE_MEDIA_TYPE.to_string()),
+            body: page.map(String::into_bytes).unwrap_or_default(),
             ..Self::default()
         }
     }

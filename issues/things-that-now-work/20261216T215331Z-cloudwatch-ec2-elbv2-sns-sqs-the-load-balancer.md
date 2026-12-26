@@ -1,9 +1,8 @@
 Issue-Severity: HIGH
 Issue-Corpus: simparity-behavioral-aws-v1
 Issue-Corpus-Kind: behavioral
-Issue-Trace-Ids: cloudwatch__ec2__elbv2__sns__sqs.obs-elbv2-2-alb-elb-5xx-alarm-notification-to-queue-without-policy-denied cloudwatch__ec2__elbv2__sns__sqs.obs-elbv2-2-alb-idle-silence-then-target-5xx-drives-alarm-through-sns-to-sqs
+Issue-Trace-Ids: cloudwatch__ec2__elbv2__sns__sqs.obs-elbv2-2-alb-elb-5xx-alarm-notification-to-queue-without-policy-denied
 Issue-Key: cloudwatch__ec2__elbv2__sns__sqs.obs-elbv2-2-alb-elb-5xx-alarm-notification-to-queue-without-policy-denied|_body#1|AssertionError|assert status == 503 and b"503 Service Temporarily Unavailable" in body, (
-Issue-Key: cloudwatch__ec2__elbv2__sns__sqs.obs-elbv2-2-alb-idle-silence-then-target-5xx-drives-alarm-through-sns-to-sqs|_body#1|AssertionError|assert (status, body) == (500, expect), (
 Issue-Finder-Service: com.amazonaws.sns#AmazonSimpleNotificationService
 Issue-Trace-Services: com.amazonaws.cloudwatch#GraniteServiceVersion20100801 com.amazonaws.ec2#AmazonEC2 com.amazonaws.elasticloadbalancingv2#ElasticLoadBalancing_v10 com.amazonaws.sns#AmazonSimpleNotificationService com.amazonaws.sqs#AmazonSQS
 Issue-Commit: abafe1f8861317210adcb1f8c3ed1f1a5f690f85
@@ -11,6 +10,8 @@ Issue-Commit: abafe1f8861317210adcb1f8c3ed1f1a5f690f85
 # cloudwatch__ec2__elbv2__sns__sqs: the load balancer serves empty bodies — its own 503 has no body and a target's 500 is rewritten to 502
 
 > _Note: this issue was identified against the code base at commit `abafe1f8861317210adcb1f8c3ed1f1a5f690f85`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
+
+> _Resolution: cause 1 of 2 is FIXED — every answer the load balancer generates itself now carries the load balancer's own error page, rendered once in the elbv2 crate's `src/service/generated_error_page.rs` and carried by the one constructor those answers are built from (`Served::status`). Cause 2 of 2 is NOT this service's defect and is UNFIXED: the data plane's pass-through of a target's own status and body is implemented and pinned (`tests/all/alb_instance_target.rs`), and the `502` the recorded check reads is the load balancer's own answer for a registration nothing is listening behind — the instance's user-data program writes and starts a PYTHON server, which the Amazon EC2 guest performs no run of. That cause is re-filed, with its `Issue-Key` line and its `Issue-Trace-Ids` entry, as `issues/things-that-do-not-work/20261217T120000Z-ec2-an-instance-user-data-python-server-is-never-run-so-an-alb-answers-502.md`, so its check is not recorded as working._
 
 ## Operation
 CreateLoadBalancer

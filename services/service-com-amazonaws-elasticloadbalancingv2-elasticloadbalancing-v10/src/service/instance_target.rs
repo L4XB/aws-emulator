@@ -44,8 +44,9 @@
 //! which is [`super::data_plane::TARGET_UNREACHABLE_STATUS`]: a target that is neither an
 //! instance of this account nor an address a workload of another service is listening at, an
 //! instance whose guest is not up, and one running nothing on the port the registration receives
-//! traffic on. No body is invented for it: the load balancer's own error page is not a document
-//! this emulator holds, exactly as the sibling statuses this plane answers carry none
+//! traffic on. The body it carries is the load balancer's own error page
+//! ([`super::generated_error_page`]), which is what attributes the answer to the load balancer
+//! rather than to the target, exactly as the sibling statuses this plane answers carry
 //! ([`super::data_plane`]).
 //!
 //! A registration the security groups governing it admit NO connection to from this load

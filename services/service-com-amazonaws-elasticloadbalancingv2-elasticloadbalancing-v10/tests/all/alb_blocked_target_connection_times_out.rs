@@ -42,7 +42,7 @@ use std::time::{Duration, Instant};
 use base64::Engine as _;
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::alb_data_plane::send;
+use crate::alb_data_plane::{send, OWN_502_PAGE, OWN_504_PAGE};
 use crate::provisioning_loop::{action, call, first_text, p};
 use crate::target_security_group_health_check::{ec2_ok, emulator_with_ec2, reported};
 
@@ -492,10 +492,18 @@ async fn a_discarded_connection_times_out_where_a_refused_one_is_a_bad_gateway()
                 row.case
             );
         } else {
-            assert!(
-                body.is_empty(),
-                "case {:?}: a status the load balancer answered itself carries no body, got \
-                 {body:?}",
+            // The load balancer answered this itself, so what the client reads is the load
+            // balancer's OWN error page for that status rather than any document of the
+            // target's.
+            let page = match row.status {
+                DISCARDED_STATUS => OWN_504_PAGE,
+                _ => OWN_502_PAGE,
+            };
+            assert_eq!(
+                body,
+                page.trim_end(),
+                "case {:?}: a status the load balancer answered itself carries its own error \
+                 page, got {body:?}",
                 row.case
             );
         }

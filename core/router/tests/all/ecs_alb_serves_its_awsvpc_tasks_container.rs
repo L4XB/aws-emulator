@@ -945,9 +945,20 @@ async fn a_load_balancer_answers_with_the_ecs_containers_own_server() {
                 "case {:?}: expected the body {wanted:?}, got {:?}",
                 row.case, answered.body
             );
+        } else if row.status == TARGET_UNREACHABLE {
+            // A status the LOAD BALANCER produced: the body is the load balancer's own error
+            // page, which states that status and no document of the container's.
+            assert!(
+                answered
+                    .body
+                    .contains(&format!("<h1>{TARGET_UNREACHABLE} ")),
+                "case {:?}: expected the load balancer's own error page naming \
+                 {TARGET_UNREACHABLE}, got {:?}",
+                row.case,
+                answered.body
+            );
         } else {
-            // A status the LOAD BALANCER produced, or one the target answered with no document:
-            // no body is invented for either.
+            // A status the TARGET answered with no document: no body is invented for it.
             assert!(
                 fields.is_empty(),
                 "case {:?}: expected no body, got {:?}",

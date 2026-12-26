@@ -14,8 +14,8 @@
 //! naming neither a strategy nor a launch type takes through the cluster's own
 //! `defaultCapacityProviderStrategy` by the ECS crate's
 //! `default_capacity_provider_strategy_placement.rs`. What is DROPPED is the second driving of
-//! those rows on the started binary's front door \u2014 the signed front door and the teardown read
-//! there \u2014 which the started-binary suites beside this file keep reading for their own rules.
+//! those rows on the started binary's front door — the signed front door and the teardown read
+//! there — which the started-binary suites beside this file keep reading for their own rules.
 //!
 //! It is retired rather than kept because this crate's one integration-test target links every
 //! service crate of the workspace, and its compiled code has to stay inside the link budget the

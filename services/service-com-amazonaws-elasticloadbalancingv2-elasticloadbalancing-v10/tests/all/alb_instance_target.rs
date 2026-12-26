@@ -9,7 +9,8 @@
 //! and the client is answered with that server's own status, media type and bytes — however
 //! the registration names the target (an instance id, or an address an interface of that
 //! instance holds). A registration with no server behind it on that port is a target the load
-//! balancer cannot connect to, which it answers `502` for.**
+//! balancer cannot connect to, which it answers `502` for — with its own error page as the
+//! body, which is the answer of the load balancer rather than of the target.**
 //!
 //! Everything is driven through the two services' own APIs: EC2 is mounted beside this one on
 //! the suite's own engine, the network, the security group and the instances are the records
@@ -32,7 +33,7 @@ use std::time::{Duration, Instant};
 use base64::Engine as _;
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::alb_data_plane::send;
+use crate::alb_data_plane::{send, OWN_502_PAGE};
 use crate::alb_lambda_target_published_address::exchange;
 use crate::provisioning_loop::{action, call, first_text, members, p};
 use crate::target_security_group_health_check::{ec2_ok, emulator_with_ec2, reported};
@@ -570,16 +571,18 @@ async fn a_forward_to_an_instance_target_is_answered_by_the_server_that_instance
             dns_name: deployed.no_server.as_str(),
             path: "/",
             status: 502,
-            body: "",
-            content_type: None,
+            // The load balancer answered this itself, so the body is its own error page
+            // rather than any document of the target's.
+            body: OWN_502_PAGE.trim_end(),
+            content_type: Some("text/html"),
         },
         Asked {
             case: "a port the target's own server does not listen on",
             dns_name: deployed.unserved_port.as_str(),
             path: "/",
             status: 502,
-            body: "",
-            content_type: None,
+            body: OWN_502_PAGE.trim_end(),
+            content_type: Some("text/html"),
         },
     ];
     for Asked {

@@ -45,7 +45,7 @@ use std::time::{Duration, Instant};
 use base64::Engine as _;
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::alb_data_plane::send;
+use crate::alb_data_plane::{send, OWN_504_PAGE};
 use crate::provisioning_loop::{action, call, first_text, members, p};
 use crate::target_security_group_health_check::{ec2_ok, emulator_with_ec2, reported};
 
@@ -664,10 +664,14 @@ async fn a_forward_is_made_only_where_the_targets_security_groups_admit_the_load
                 row.case
             );
         } else {
-            assert!(
-                body.is_empty(),
-                "case {:?}: a status the load balancer answered itself carries no body, got \
-                 {body:?}",
+            // The load balancer answered this itself, so what the client reads is the load
+            // balancer's OWN error page for that status rather than any document of the
+            // target's.
+            assert_eq!(
+                body,
+                OWN_504_PAGE.trim_end(),
+                "case {:?}: a status the load balancer answered itself carries its own error \
+                 page, got {body:?}",
                 row.case
             );
         }

@@ -10,11 +10,13 @@
 //! declares and the `eventName` the serving service publishes, with `readOnly` taken from the
 //! operation's own `@readonly` semantics.
 //!
-//! That is ONE rule, and [`crate::cloudtrail_lambda_core_management_events`] already states
-//! and spans it for this very service — over the same `lambda.amazonaws.com` event source,
-//! over six of its operations (three writes and three `@readonly` reads), beside a call of
-//! the CLASSIC Lambda control plane that records under the same source, with every page of
-//! each lookup read to exhaustion. The one axis this file added over it — that the RUNTIME
+//! That is ONE rule, and it is read without this target. The cross-service half — Lambda Core's
+//! records made in the one shared management-event log and read back through
+//! `cloudtrail:LookupEvents` over the assembled router, under the same `lambda.amazonaws.com`
+//! event source, with every page of each lookup read to exhaustion — is
+//! [`crate::cloudtrail_lambda_management_events`], which drives that source over three of the
+//! API versions Lambda binds (the sibling that drove it for Lambda Core itself is a husk beside
+//! this one, for the same link-budget reason). The one axis this file added — that the RUNTIME
 //! family's operations carry the recorded class their own semantics give them — is read by
 //! the owning crate's own target, where it costs that crate's test binary instead of this
 //! one: `services/service-com-amazonaws-lambdacore-lambdacoreapiservice/src/service/management_events.rs`

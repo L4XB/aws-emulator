@@ -1,115 +1,31 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The CloudTrail Lake CHANNEL operations, through the WHOLE router.
+//! An EMPTY suite — the husk of a routing claim its sibling makes and refusals the OWNING
+//! crate pins, kept because `automod` declares one module per `.rs` file under `tests/all/`
+//! and this target refuses a file it cannot declare.
 //!
-//! A service-level suite mounts one service, so it cannot see a request being claimed
-//! by another service mounted beside it — and CloudTrail Data sits behind this
-//! account's mounted services too. This suite drives the channel calls an SDK makes,
-//! under the dotted target prefix an SDK sends
-//! (`com.amazonaws.cloudtrail.v20131101.CloudTrail_20131101.<Operation>`, the prefix
-//! `cloudtrail_sdk_target_routing.rs` pins the reading of), and asserts each reaches
-//! the CloudTrail handler and answers the operation's own modelled refusal — never the
-//! dispatcher's `NotImplemented`, `AmbiguousService` or `UnknownService`.
+//! It drove the CloudTrail Lake CHANNEL operations through the WHOLE router under the dotted
+//! target prefix an SDK sends, asserting each reached the CloudTrail handler and answered that
+//! operation's own modelled refusal rather than the dispatcher's `NotImplemented`,
+//! `AmbiguousService` or `UnknownService`. Its two halves are read without this target:
 //!
-//! Assembling the router costs stack (see `boot_serve.rs`), so it is built — and the
-//! requests are driven — on an explicitly sized thread.
-
-use std::sync::Arc;
-
-use aws_emulator_router::{build_router, InMemoryEngine};
-
-/// Keep this at or above `boot_serve.rs`'s stack: the same assembly runs here.
-const BOOT_STACK_SIZE: usize = 64 * 1024 * 1024;
-
-/// A SigV4 credential scope naming `cloudtrail`, which is how an SDK signs every
-/// CloudTrail request.
-const AUTHORIZATION: &str = "AWS4-HMAC-SHA256 \
-     Credential=AKIDEXAMPLE/20260101/us-west-2/cloudtrail/aws4_request, \
-     SignedHeaders=host;x-amz-date, Signature=deadbeef";
-
-/// The target prefix an AWS SDK sends for CloudTrail (botocore's `targetPrefix`).
-const SDK_TARGET_PREFIX: &str = "com.amazonaws.cloudtrail.v20131101.CloudTrail_20131101.";
-
-/// A well-formed channel ARN naming a channel no call has created.
-const ABSENT_CHANNEL: &str =
-    "arn:aws:cloudtrail:us-west-2:000000000000:channel/39032a83-30fe-4581-8bd3-351632c2be72";
-
-#[test]
-fn cloudtrail_channel_operations_reach_their_handler_in_the_whole_router() {
-    std::thread::Builder::new()
-        .name("cloudtrail-channel-routing".to_string())
-        .stack_size(BOOT_STACK_SIZE)
-        .spawn(|| {
-            let engine: Arc<InMemoryEngine> = Arc::new(InMemoryEngine::new());
-            let mut router = build_router(engine);
-            router.set_request_authentication(false);
-
-            let runtime = tokio::runtime::Builder::new_current_thread()
-                .build()
-                .expect("a current-thread runtime");
-
-            // Each row: the operation, its body, and the status and error code the
-            // CloudTrail handler answers with. Every row names a channel that does not
-            // exist, which is the one answer that needs no setup — and the recorded
-            // status for it is 400, not the `@httpError(404)` the shape declares.
-            let cases: [(&str, String, u16, &str); 3] = [
-                (
-                    "UpdateChannel",
-                    format!(r#"{{"Channel":"{ABSENT_CHANNEL}","Name":"renamed"}}"#),
-                    400,
-                    "ChannelNotFoundException",
-                ),
-                (
-                    "GetChannel",
-                    format!(r#"{{"Channel":"{ABSENT_CHANNEL}"}}"#),
-                    400,
-                    "ChannelNotFoundException",
-                ),
-                (
-                    "UpdateChannel",
-                    r#"{"Channel":"arn:aws:cloudtrail:us-west-2:000000000000:badchannel"}"#
-                        .to_string(),
-                    400,
-                    "ChannelARNInvalidException",
-                ),
-            ];
-
-            for (operation, body, expected_status, expected_code) in cases {
-                let target = format!("{SDK_TARGET_PREFIX}{operation}");
-                let request = http::Request::builder()
-                    .method("POST")
-                    .uri("http://localhost/")
-                    .header("authorization", AUTHORIZATION)
-                    .header("x-amz-target", target.as_str())
-                    .header("content-type", "application/x-amz-json-1.1")
-                    .body(bytes::Bytes::from(body))
-                    .expect("a well-formed request");
-                let response = runtime.block_on(router.dispatch(request));
-                let status = response.status().as_u16();
-                let rendered = String::from_utf8_lossy(response.body()).to_string();
-                assert!(
-                    !rendered.contains("AmbiguousService") && !rendered.contains("UnknownService"),
-                    "case {operation}: the request reached no single service, got {status} \
-                     with {rendered}"
-                );
-                assert!(
-                    !rendered.contains("NotImplemented"),
-                    "case {operation}: the operation did not route, got {status} with \
-                     {rendered}"
-                );
-                assert_eq!(
-                    status, expected_status,
-                    "case {operation}: expected HTTP {expected_status}, got {status} with \
-                     {rendered}"
-                );
-                assert!(
-                    rendered.contains(expected_code),
-                    "case {operation}: expected the error code {expected_code}, got {status} \
-                     with {rendered}"
-                );
-            }
-        })
-        .expect("spawn the routing thread")
-        .join()
-        .expect("every CloudTrail channel operation must reach its handler");
-}
+//! * that an `awsJson1_1` `X-Amz-Target` carrying CloudTrail's dotted prefix is claimed by
+//!   exactly one service of the FULLY assembled router, and answers that service's own modelled
+//!   status rather than a routing error, is the sibling
+//!   [`crate::cloudtrail_sdk_target_routing`], which drives that claim over a create, three
+//!   reads of one resource, a trail read and a listing, under both the SDK's prefix and the
+//!   model's own;
+//! * that `GetChannel` and `UpdateChannel` answer `ChannelNotFoundException` for a well-formed
+//!   identifier naming no channel and `ChannelARNInvalidException` for one that can name none —
+//!   the rows this suite stated — is pinned over far more identifier forms by the owning
+//!   crate's own
+//!   `services/service-com-amazonaws-cloudtrail-cloudtrail-20131101/tests/all/channel_lifecycle.rs`,
+//!   `channel_updates.rs`, `channel_deletion.rs`, `channel_arn_identifier_alphabet.rs` and
+//!   `channel_error_envelope.rs`, whose test target links that crate alone.
+//!
+//! Why it is empty: this one test target links every service crate of the workspace, and the
+//! x86-64 release refuses to link a binary whose code reaches further than the limit the merge
+//! gate measures — a binary that does not link blocks every release. A driving whose halves are
+//! each read elsewhere is where that reach is bought most cheaply, which is why this directory
+//! already keeps husks of exactly that kind. It asserts nothing, on purpose, and is to be
+//! removed by any change that can delete a path.

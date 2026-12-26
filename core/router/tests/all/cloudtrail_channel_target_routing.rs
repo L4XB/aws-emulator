@@ -11,10 +11,10 @@
 //!   trip out of the one registry — is
 //!   `services/service-com-amazonaws-cloudtrail-cloudtrail-20131101/tests/all/channel_lifecycle.rs`,
 //!   whose test target links that crate alone;
-//! * that an `awsJson1_1` `X-Amz-Target` naming a CloudTrail channel operation is claimed by
+//! * that an `awsJson1_1` `X-Amz-Target` carrying CloudTrail's dotted prefix is claimed by
 //!   exactly one service of the FULLY assembled router, and answers that service's own
-//!   modelled refusal rather than a routing error, is the sibling
-//!   [`crate::cloudtrail_channel_routing`], which still runs here because the claim it makes
+//!   modelled status rather than a routing error, is the sibling
+//!   [`crate::cloudtrail_sdk_target_routing`], which still runs here because the claim it makes
 //!   is about every service mounted beside CloudTrail.
 //!
 //! Why it is empty: this one test target links every service crate of the workspace, and the

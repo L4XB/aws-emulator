@@ -62,9 +62,10 @@ const INVALID_CATEGORY: &str = "Invalid event category specified.";
 const INVERTED_WINDOW: &str = "The start time precedes the end time.";
 
 /// The longest `AttributeValue` the member publishes (`@length` 1..2000 on
-/// `LookupAttributeValue`, which the member's own doc repeats). It is no condition on the
-/// request — a longer value is served (`tests/all/lookup_attribute_value_measure.rs`) — so
-/// the rows below refuse a lookup for everything BUT a value's length.
+/// `LookupAttributeValue`, which the member's own doc repeats). A value AT it is a filter the
+/// lookup reads; what a value past it is answered with is the subject of
+/// `tests/all/lookup_attribute_value_measure.rs`, so the rows below refuse a lookup for
+/// everything BUT a value's length.
 const PUBLISHED_VALUE_LIMIT: usize = 2_000;
 
 /// How many attributes one lookup filters on, at most: the bound the handler states
@@ -363,18 +364,18 @@ async fn a_lookup_filters_on_every_attribute_it_carries() {
             attributes: vec![("ResourceName", "no-such-trail".to_string())],
             selects: false,
         },
-        // A value's LENGTH is no condition on the lookup: the bound the member publishes is
-        // served, and so is a value past it (`tests/all/lookup_attribute_value_measure.rs`).
-        // The rows state that bound in plain characters and past it in the characters the
-        // member documents as weighing two.
+        // A value AT the bound the member publishes is a filter the lookup reads, counted
+        // either way: in plain characters, or in the characters the member documents as
+        // weighing two. (A value PAST it is refused —
+        // `tests/all/lookup_attribute_value_measure.rs`.)
         FilterCase {
             case: "a value of exactly the published limit in plain characters",
             attributes: vec![("EventName", "v".repeat(PUBLISHED_VALUE_LIMIT))],
             selects: false,
         },
         FilterCase {
-            case: "a value past the published limit under the documented weighing",
-            attributes: vec![("EventName", "_".repeat(PUBLISHED_VALUE_LIMIT / 2 + 1))],
+            case: "a value at the published limit under the documented weighing",
+            attributes: vec![("EventName", "_".repeat(PUBLISHED_VALUE_LIMIT / 2))],
             selects: false,
         },
     ];

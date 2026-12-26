@@ -20,7 +20,8 @@
 //! to CloudTrail (awsJson1_1), the state and the hand-over belong to EventBridge (awsJson1_1)
 //! and what arrived is read from Amazon SQS — five services over ONE engine, as
 //! `core/router/src/lib.rs` mounts them. The half of the rule a plain `ENABLED` rule sees is
-//! this crate's `cloudtrail_read_only_api_calls`.
+//! the first row below, which is why the sibling that drove that half alone is now a husk
+//! (`cloudtrail_read_only_api_calls`).
 //!
 //! The rows span what the rule generalises over rather than the one call that motivated it:
 //! each of the three rule states, a near miss that proves the widest state bypasses no

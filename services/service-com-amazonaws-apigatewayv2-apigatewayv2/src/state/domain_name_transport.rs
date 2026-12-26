@@ -49,6 +49,34 @@ pub use super::listener_registry::authority_of;
 /// apart.
 pub type DomainNameTransport = super::listener_registry::ListenerRegistry;
 
+/// The record's OWN name as a host something DIALS, or `None` for a stored name that is no host
+/// at all: a WILDCARD record (`*.example.com`, which `DomainName$DomainName` admits) stands for
+/// one label under its suffix and is itself a name nothing resolves or addresses.
+///
+/// A custom domain name is the host a client reaches the record AT — a caller points a record of
+/// its own at the endpoint this record publishes and then addresses the NAME — so the name is one
+/// of the addresses this emulator answers that record at
+/// ([`super::listener_registry::ListenerRegistry::announces`]) beside the endpoint's own name and
+/// the socket's `host:port`, and this service answers a request that states it
+/// (`crate::service::invoke::custom_domain_arrival`). A client running INSIDE this process has no
+/// resolver to ask and reads which service answers at a host out of that register instead
+/// (`::service_common::published_data_planes`), so a record whose own name is absent from it can
+/// be reached at its socket's address alone and never by the name the account created — which is
+/// the one address AWS's own contract hands a client.
+///
+/// The name is taken as the record stores it: a DNS name is compared case-insensitively
+/// (RFC 4343) and the register keys an address in one case, so a record created in any case is
+/// answered for in any case.
+#[must_use]
+pub fn dialable_record_name(domain_name: &str) -> Option<&str> {
+    let name = domain_name.trim();
+    (!name.is_empty() && !name.contains(WILDCARD_MARK)).then_some(name)
+}
+
+/// The character a WILDCARD custom domain name stands for a whole label with, which is what makes
+/// such a stored name a host nothing dials ([`dialable_record_name`]).
+const WILDCARD_MARK: char = '*';
+
 /// The SHARED certificate key-material directory in the shared engine: call it with a
 /// handler's `&*self.engine`.
 ///

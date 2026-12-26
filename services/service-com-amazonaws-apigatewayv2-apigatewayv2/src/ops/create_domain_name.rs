@@ -369,20 +369,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .remember(&input.domain_name, socket.listener);
             authority
         });
-        // BOTH of the record's addresses are recorded as ones this emulator ANSWERS at: the NAME
-        // minted for its endpoint, which is where a resolver reads whether a name a caller pointed
-        // a record of its own at names a plane of this emulator — and so which address it resolves
-        // that record to — and the `host:port` the core says the socket is dialable at, so a client
-        // in this process handed either is routed to this service
+        // EVERY address this emulator ANSWERS the record at is recorded as one it answers at: the
+        // record's OWN NAME, which is the host AWS's own contract has a client address the record
+        // by and the one a client running in this process has no resolver to ask about
+        // (`crate::state::domain_name_transport::dialable_record_name`); the NAME minted for its
+        // endpoint, which is where a resolver reads whether a name a caller pointed a record of
+        // its own at names a plane of this emulator — and so which address it resolves that
+        // record to — and the `host:port` the core says the socket is dialable at, so a client
+        // in this process handed any of them is routed to this service
         // (`::service_common::published_data_planes`). The holds are kept beside the record,
         // so the delete releases them and nothing accumulates; records that publish the SAME
         // address share one hold, so it is withdrawn when the last of them is deleted. The
         // minted name is recorded whether or not a socket was opened above: this emulator's
         // own front door answers the record for a client that states its name either way.
-        let announced: Vec<&str> = [Some(minted_endpoint_host.as_str()), served_at.as_deref()]
-            .into_iter()
-            .flatten()
-            .collect();
+        let announced: Vec<&str> = [
+            crate::state::domain_name_transport::dialable_record_name(&input.domain_name),
+            Some(minted_endpoint_host.as_str()),
+            served_at.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
         store.domain_name_transport.announces(
             &input.domain_name,
             &announced,

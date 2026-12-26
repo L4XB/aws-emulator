@@ -61,3 +61,46 @@ Model citation (services/service-com-amazonaws-dynamodb-dynamodb-20120810/smithy
 4. DescribeTable(<t>) and assert the same list in the same order (the emulator repeats its permutation, so the order is lost in stored state).
 5. Repeat with a table that also carries a LocalSecondaryIndex and a GSI projecting NonKeyAttributes ['y','x']; assert the echo is ['y','x'], not ['x','y'].
 6. Regression guards that currently pass: the index names, KeySchema, ProjectionType and the rest of TableDescription must stay as they are; only the order of NonKeyAttributes changes.
+
+## Resolution
+
+Closed with the rule PINNED and both numbered causes DECLINED. Read this before re-filing
+the same replay key: the two fixtures still diverge, and the measurements below say why no
+emulator behaviour closes them.
+
+What the emulator does, and why it is correct: `Projection$NonKeyAttributes` targets
+`NonKeyAttributeNameList`, a list (`@length` 1..20) with no `@uniqueItems` and no sort
+trait, so the declared names are a sequence. The crate holds them as
+`Option<Vec<String>>` (`src/ops/types/shared_types.rs`), stores them as declared
+(`src/ops/create_table.rs::validated_indexes` / `validated_local_indexes`,
+`src/ops/update_table.rs`) and reports them unchanged from stored state
+(`src/state/table.rs::describe_index` / `describe_local_index`, the backup snapshot, both
+restores and `ImportTable`). The premise of the report above — that the names are held in
+an unordered collection and so come back permuted — does not hold in this checkout: the
+declared order round-trips. Two suites pin it over 1, 2, 4 and 20 names in orders no sort
+reproduces, on both secondary-index kinds:
+`tests/all/index_projection_list_order.rs` (declare and read back) and
+`tests/all/index_projection_order_is_copied_with_the_definition.rs` (the backup record, the
+restore's answer and a later read of the restored table, with the two indexes of one table
+carrying different orders of the same names).
+
+Why the recorded answers still cannot be matched (three replay runs, each with a temporary
+probe in `validated_indexes`, all reverted):
+
+* stored as declared: all three recorded steps diverge, at every position;
+* stored ascending: `dynamodb-create-table-answer-index-projected-attribute-order#task#1`
+  passes — so its recorded answer is the names ascending and its declared order was not —
+  while `#task#2` still diverges at every position and
+  `dynamodb-create-table-answer-with-local-index-and-include-projected-global-index#task#1`
+  diverges at both;
+* stored reversed (descending for that pair): the `...with-local-index...` fixture passes
+  entirely — its recorded answer is the declared pair in the opposite order, which is not
+  the ascending one — while both steps of the other fixture diverge.
+
+One recorded answer is the names ascending, a second is a two-name list in the order that is
+neither the declared nor the ascending one, and a third is neither the declared order, nor
+its reverse, nor ascending, nor descending. No function of the declared sequence yields all
+three, so the order AWS reports is chosen inside the service rather than echoed, and
+matching any one recording would mean keying on that recorded input. Reporting the sequence
+the caller submitted is the only self-consistent, round-trippable behaviour the model
+specifies, and it is what the emulator does.

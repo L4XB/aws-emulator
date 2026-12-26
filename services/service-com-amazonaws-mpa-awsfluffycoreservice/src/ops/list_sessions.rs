@@ -5,9 +5,15 @@
 //! [`crate::state`].
 //!
 //! Every member of a reported entry is read off the record the model documents it
-//! against. All but one are the [`crate::state::Session`] record
-//! `StartApprovalTeamBaseline` wrote, so a listed session can never disagree with what
-//! `GetSession` reports for the same ARN. The exception is `Description`: this shape's
+//! against. All but one are the [`crate::state::Session`] record the operation that
+//! started the session wrote — `StartApprovalTeamBaseline`, `UpdateApprovalTeam` or
+//! `StartActiveApprovalTeamDeletion`, the three this model starts a session with
+//! ([`crate::state::SessionKind`] enumerates them), all three through the one path
+//! [`crate::state::ComAmazonawsMpaAwsfluffycoreserviceState::start_session`] — so a
+//! listed session can never disagree with what `GetSession` reports for the same ARN, and
+//! a team's listing names its sessions of every kind, each reporting as `ActionName` the
+//! operation that started it ([`crate::state::SessionKind::action_name`]). The exception
+//! is `Description`: this shape's
 //! member is documented "Description for the team.", where `GetSession`'s is
 //! "Description for the session.", so it carries the description of the team the listing
 //! is scoped to — the value `GetApprovalTeam` and `ListApprovalTeams` report.

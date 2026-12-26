@@ -2,12 +2,25 @@
 
 //! @op CancelSession
 //!
-//! Cancels the approval session the request's `SessionArn` names: the stored
-//! [`crate::state::Session`] `StartApprovalTeamBaseline` recorded is put into the terminal
-//! `CANCELLED` status and stamped with its completion instant
-//! ([`crate::state::Session::cancel`]), so `GetSession` reports it `CANCELLED` afterwards
-//! and `GetApprovalTeam` no longer reports it as any approver's pending baseline session
-//! ([`crate::state::ComAmazonawsMpaAwsfluffycoreserviceState::pending_baseline_session_arn`]).
+//! Cancels the approval session the request's `SessionArn` names, WHATEVER request that
+//! session put to the team's approvers: the stored [`crate::state::Session`] is put into
+//! the terminal `CANCELLED` status and stamped with its completion instant
+//! ([`crate::state::Session::cancel`]), so `GetSession` reports it `CANCELLED` afterwards.
+//! Three operations of this model start a session — `StartApprovalTeamBaseline`,
+//! `UpdateApprovalTeam` and `StartActiveApprovalTeamDeletion`, all through the one path
+//! [`crate::state::ComAmazonawsMpaAwsfluffycoreserviceState::start_session`]
+//! ([`crate::state::SessionKind`] enumerates them) — and this operation ends a session of
+//! any of the three: what a session was started FOR is a member of the record, not a
+//! precondition this handler tests. What the cancellation goes on to mean for the team is
+//! the kind's own: a cancelled BASELINE session is no longer any approver's pending
+//! baseline session
+//! ([`crate::state::ComAmazonawsMpaAwsfluffycoreserviceState::pending_baseline_session_arn`]),
+//! and the change or the deletion a cancelled UPDATE or DELETION session was deciding is
+//! one its approvers never approved
+//! ([`crate::state::ApprovalTeam::record_update_failure`],
+//! [`crate::state::ApprovalTeam::record_deletion_failure`]), which is what
+//! `delete_inactive_approval_team_version.rs` points a caller here for.
+//!
 //! No `SessionStatusCode` token stands for a cancellation, so none is reported, and no
 //! approver is claimed to have answered: every response stays as it stood.
 //!

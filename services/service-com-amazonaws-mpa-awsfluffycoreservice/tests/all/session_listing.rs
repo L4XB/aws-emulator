@@ -6,9 +6,9 @@
 //! The rules under test:
 //!
 //! * a listed session is a STORED session. Every entry is read off the
-//!   [`state::Session`] record `StartApprovalTeamBaseline` wrote, so each member a
-//!   listed entry reports is the one `GetSession` reports for the same ARN, and a team's
-//!   listing names every session started for THAT team and no other team's.
+//!   [`state::Session`] record the operation that started the session wrote, so each
+//!   member a listed entry reports is the one `GetSession` reports for the same ARN, and
+//!   a team's listing names every session started for THAT team and no other team's.
 //! * the listing is paged in INITIATION order: `NextToken` is the position the next page
 //!   starts after, so a client paging with any `MaxResults` sees each session exactly
 //!   once, in the order the sessions were started, and `NextToken` is absent on the last

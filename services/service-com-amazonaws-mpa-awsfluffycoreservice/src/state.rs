@@ -3346,8 +3346,10 @@ pub struct ComAmazonawsMpaAwsfluffycoreserviceState {
     /// Every identity source, keyed by its ARN. `CreateIdentitySource` records one here
     /// and `ListIdentitySources` reports them.
     pub identity_sources: BTreeMap<String, IdentitySource>,
-    /// Every approval session, keyed by its ARN. `StartApprovalTeamBaseline` records one
-    /// here and `GetSession` reports it, so both read one and the same record.
+    /// Every approval session, keyed by its ARN. Each of the three operations that put a
+    /// request to a team's approvers records one here through [`Self::start_session`] and
+    /// `GetSession` reports it, so every one of them and that read see one and the same
+    /// record ([`SessionKind`] enumerates the three).
     pub sessions: BTreeMap<String, Session>,
     /// Source of [`ApprovalTeam::seq`].
     next_team_seq: u64,

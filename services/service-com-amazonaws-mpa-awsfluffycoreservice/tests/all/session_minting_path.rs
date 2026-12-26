@@ -35,7 +35,7 @@ use crate::pending_team_update::postpone_approval;
 use crate::session_listing::{entries, list_sessions};
 
 /// How a row starts its session: the operation it calls, and what that call names.
-enum Start {
+pub(crate) enum Start {
     /// `POST /approval-teams/{Arn}/baseline` — `StartApprovalTeamBaseline`, naming the
     /// first `n` approvers of the team in `ApproverIds`, or leaving the member absent
     /// (`None`), which asks the whole team.
@@ -51,7 +51,7 @@ enum Start {
 impl Start {
     /// The kind of session this start mints, which is what the session reports as
     /// `ActionName`.
-    fn kind(&self) -> state::SessionKind {
+    pub(crate) fn kind(&self) -> state::SessionKind {
         match self {
             Self::Baseline(_) => state::SessionKind::Baseline,
             Self::Update(_) => state::SessionKind::Update,
@@ -61,15 +61,15 @@ impl Start {
 }
 
 /// One row: the team the request is put to, and the operation that puts it there.
-struct MinterCase {
-    case: &'static str,
-    team_name: &'static str,
-    approvers: usize,
-    min_approvals: i64,
-    start: Start,
+pub(crate) struct MinterCase {
+    pub(crate) case: &'static str,
+    pub(crate) team_name: &'static str,
+    pub(crate) approvers: usize,
+    pub(crate) min_approvals: i64,
+    pub(crate) start: Start,
 }
 
-fn minter_cases() -> Vec<MinterCase> {
+pub(crate) fn minter_cases() -> Vec<MinterCase> {
     vec![
         MinterCase {
             case: "a baseline of a one-approver team, ApproverIds absent",
@@ -125,7 +125,7 @@ fn minter_cases() -> Vec<MinterCase> {
 /// A start whose session the clock would answer while the row reads it has that answer
 /// postponed, so what the row asserts is what the START recorded rather than what the
 /// clock went on to do with it.
-async fn mint(
+pub(crate) async fn mint(
     harness: &Harness,
     team_arn: &str,
     team_approver_ids: &[String],

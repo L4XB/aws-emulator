@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! End-to-end tests for the approval SESSION: `StartApprovalTeamBaseline`, which is the
-//! one operation of this model that mints a session, and `GetSession`, which reports it.
+//! End-to-end tests for the approval SESSION: `StartApprovalTeamBaseline`, one of the
+//! three operations of this model that start a session (`state::SessionKind` enumerates
+//! them), and `GetSession`, which reports a session whichever of them started it.
 //!
 //! The rules under test:
 //!

@@ -10,9 +10,15 @@
 //! service does not disclose whether a session a caller cannot see exists
 //! ([`crate::state::ComAmazonawsMpaAwsfluffycoreserviceState::visible_session`]).
 //!
-//! Every member is read off the stored [`crate::state::Session`] that
-//! `StartApprovalTeamBaseline` recorded — the one place a session of this service comes
-//! into being — so nothing in the answer is this handler's own. `ExecutionStatus` is the
+//! Every member is read off the stored [`crate::state::Session`] the operation that
+//! started the session recorded — `StartApprovalTeamBaseline`, `UpdateApprovalTeam` or
+//! `StartActiveApprovalTeamDeletion`, the three this model starts a session with
+//! ([`crate::state::SessionKind`] enumerates them), all three through the one path
+//! [`crate::state::ComAmazonawsMpaAwsfluffycoreserviceState::start_session`], which is
+//! where a session of this service comes into being — so nothing in the answer is this
+//! handler's own, and `ActionName` is the kind the record carries
+//! ([`crate::state::SessionKind::action_name`]), whichever of the three started it.
+//! `ExecutionStatus` is the
 //! session's own record of how far the action it approves has got
 //! ([`crate::state::Session::record_execution`]): `PENDING` while that action is still
 //! waiting to run, `EXECUTED` once the store has carried it out.

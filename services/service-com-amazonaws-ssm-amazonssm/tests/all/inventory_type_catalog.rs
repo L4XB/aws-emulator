@@ -61,19 +61,17 @@ const CUSTOM_TYPE: &str = "Custom:RackInfo";
 
 /// The inventory types Systems Manager publishes, in the order a schema read reports them
 /// (the order the catalog publishes them in, which is not a sort of the names: the patch
-/// roll-up precedes the per-patch records and the Windows role inventory precedes the registry
-/// one). Written out here independently of the service, from AWS's published
-/// inventory catalog — the five the model's own doc names
+/// roll-up precedes the per-patch records). Written out here independently of the service,
+/// from AWS's published inventory catalog — the five the model's own doc names
 /// (`smithy_query(query="doc", shape="InventoryItemSchema", member="TypeName")`: "Default
 /// inventory item types include the following: AWS:AWSComponent, AWS:Application,
 /// AWS:InstanceInformation, AWS:Network, and AWS:WindowsUpdate") and the rest of the catalog
 /// the AWS Systems Manager User Guide tabulates under "Metadata collected by Systems Manager
 /// Inventory".
-const PUBLISHED_TYPES: [&str; 16] = [
+const PUBLISHED_TYPES: [&str; 15] = [
     "AWS:AWSComponent",
     "AWS:Application",
     "AWS:ComplianceItem",
-    "AWS:ComplianceSummary",
     "AWS:File",
     "AWS:InstanceDetailedInformation",
     "AWS:InstanceInformation",
@@ -83,8 +81,8 @@ const PUBLISHED_TYPES: [&str; 16] = [
     "AWS:ResourceGroup",
     "AWS:Service",
     "AWS:Tag",
-    "AWS:WindowsRole",
     "AWS:WindowsRegistry",
+    "AWS:WindowsRole",
     "AWS:WindowsUpdate",
 ];
 

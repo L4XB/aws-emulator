@@ -25,7 +25,7 @@
 //! pass, and they span Regions the Region-discovery workflow does not name.
 use serde_json::{json, Value};
 use service_com_amazonaws_ssm_amazonssm::state::global_infrastructure::{
-    PUBLISHED_REGIONS, REGION_PROPERTIES,
+    PUBLISHED_REGIONS, PUBLISHED_SERVICES, REGION_PROPERTIES,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -37,6 +37,10 @@ const REGIONS_PATH: &str = "/aws/service/global-infrastructure/regions";
 
 /// The level above it, which a recursive read reaches the whole Region catalogue through.
 const GLOBAL_INFRASTRUCTURE_PATH: &str = "/aws/service/global-infrastructure";
+
+/// The level the catalogue's SERVICE half is published at, which the same recursive read
+/// reaches beside the Regions.
+const SERVICES_PATH: &str = "/aws/service/global-infrastructure/services";
 
 /// The `ParameterType` a published parameter carries, from the modelled enum
 /// (`smithy_query(query="shape", shape="ParameterType")`).
@@ -266,10 +270,19 @@ async fn the_catalogue_is_walked_recursively_and_level_by_level() {
     let every = names(&listing(&router, case, GLOBAL_INFRASTRUCTURE_PATH, true).await);
     assert_eq!(
         every.len(),
-        PUBLISHED_REGIONS.len() * (1 + REGION_PROPERTIES.len()),
-        "case {case:?}: expected every Region and every property of it, got {} names",
+        PUBLISHED_REGIONS.len() * (1 + REGION_PROPERTIES.len()) + PUBLISHED_SERVICES.len(),
+        "case {case:?}: expected every Region with every property of it and every published \
+         service, got {} names",
         every.len()
     );
+    for service in ["ssm", "ec2", "elasticfilesystem"] {
+        let name = format!("{SERVICES_PATH}/{service}");
+        assert!(
+            every.contains(&name),
+            "case {case:?}: expected the recursive walk to reach {name}, got {} names",
+            every.len()
+        );
+    }
     let mut sorted = every.clone();
     sorted.sort();
     assert_eq!(

@@ -16,18 +16,22 @@
 //! [`super::RESERVED_NAME_PREFIXES`]), so a read of one of these names reports what AWS
 //! publishes under it and a later read reports the same value.
 //!
-//! What this endpoint holds of that catalogue is its REGION half: one parameter per Region
-//! whose value is the Region code, and, under each, the Region's long name, the partition
-//! it belongs to and the domain its endpoints are served from ([`REGION_PROPERTIES`]). None
-//! of those values is restated here: the long name is read from the catalogue of published
-//! Region display data the service that owns Region facts holds
-//! (`ComAmazonawsEc2Amazonec2State`'s `region_display`), so the two surfaces that publish a
-//! Region's name cannot drift apart, and the partition and the domain FOLLOW from the
-//! Region code, the way an ARN's partition does. The service half of the hierarchy
-//! (`/aws/service/global-infrastructure/services/…`) is per-service data this emulator
-//! holds none of, so it publishes none of it rather than inventing a catalogue of services —
-//! the level is served and reports the nothing it holds ([`SERVICES_PATH`]) rather than being
-//! refused as a level AWS publishes nothing in.
+//! The catalogue has two halves, and this endpoint holds both.
+//!
+//! Its REGION half is one parameter per Region whose value is the Region code, and, under
+//! each, the Region's long name, the partition it belongs to and the domain its endpoints are
+//! served from ([`REGION_PROPERTIES`]). None of those values is restated here: the long name
+//! is read from the catalogue of published Region display data the service that owns Region
+//! facts holds (`ComAmazonawsEc2Amazonec2State`'s `region_display`), so the two surfaces that
+//! publish a Region's name cannot drift apart, and the partition and the domain FOLLOW from
+//! the Region code, the way an ARN's partition does.
+//!
+//! Its SERVICE half ([`SERVICES_PATH`]) is one parameter per AWS service, whose value is the
+//! service's own namespace — "to view a list of all AWS services" is the read that discovers
+//! them, and what it discovers is the token each service is named by ([`PUBLISHED_SERVICES`]).
+//! A level AWS publishes in that answers an EMPTY page is indistinguishable from a level that
+//! holds nothing, so a client walking the tree to discover what AWS offers silently discovers
+//! nothing; the names are therefore published here, the way the Region codes are.
 
 use std::time::SystemTime;
 
@@ -45,12 +49,9 @@ pub const REGIONS_PATH: &str = "aws/service/global-infrastructure/regions";
 /// parameter per service under it, beside the Regions each of them is offered in ("to view a
 /// list of all AWS services", same section).
 ///
-/// This endpoint holds no per-service catalogue, so it publishes NO NAME under this level —
-/// but the level is one AWS publishes in, so a hierarchy read of it is a read of a namespace
-/// this endpoint serves and reports the nothing it holds there, the way a read of a deeper
-/// level of any served namespace does ([`super::public_parameters::is_reserved_namespace`]).
-/// Refusing it would say the namespace is closed, which is what the reserved hierarchy's
-/// refusal means and is not true of a level AWS publishes in.
+/// Every name under it is one of [`PUBLISHED_SERVICES`], and its value is that service's own
+/// namespace — the leaf and the value are the same token, which is what makes the level a
+/// LISTING of the services rather than a hierarchy a client has to walk twice.
 pub const SERVICES_PATH: &str = "aws/service/global-infrastructure/services";
 
 /// The property name whose value is "the long name of a Region", e.g. `US East (N.
@@ -157,6 +158,255 @@ pub const PUBLISHED_REGIONS: &[&str] = &[
     "us-west-2",
 ];
 
+/// The AWS services the Global Infrastructure catalogue publishes, in namespace order: one
+/// parameter is published per entry, under [`SERVICES_PATH`], whose value is the entry itself.
+///
+/// Source: the service half of the published catalogue ("to view a list of all AWS services",
+/// AWS Systems Manager User Guide, "Calling AWS Region, service, and endpoint public
+/// parameters"), whose leaf for a service is the service's own namespace — the token that
+/// names it in an endpoint, in the `Service` field of an ARN and in the service principal it
+/// signs with. The namespace is the published datum: it is not derived from a Region, an
+/// account or anything a request carries, so a read of this level reports the same names at
+/// every endpoint and in every run.
+///
+/// This is its OWN published set, not the one another service's catalogue publishes: the
+/// action-prefix catalogue AWS Identity and Access Management publishes
+/// (`service-com-amazonaws-iam-awsidentitymanagementv20100508`'s `reported_services`) and the
+/// resource-type catalogue the tagging API publishes hold the services each of THOSE surfaces
+/// reports, which is neither this set nor a subset of it — a service with no taggable resource
+/// and no action prefix is still offered in a Region and still published here. So the sets are
+/// not to be reconciled by hand; each is the datum its own publisher publishes.
+pub const PUBLISHED_SERVICES: &[&str] = &[
+    "accessanalyzer",
+    "account",
+    "acm",
+    "acm-pca",
+    "airflow",
+    "amplify",
+    "amplifybackend",
+    "apigateway",
+    "appconfig",
+    "appflow",
+    "application-autoscaling",
+    "applicationinsights",
+    "appmesh",
+    "apprunner",
+    "appstream2",
+    "appsync",
+    "aps",
+    "athena",
+    "auditmanager",
+    "autoscaling",
+    "autoscaling-plans",
+    "backup",
+    "batch",
+    "bedrock",
+    "billingconductor",
+    "braket",
+    "budgets",
+    "cassandra",
+    "ce",
+    "chime",
+    "cloud9",
+    "clouddirectory",
+    "cloudformation",
+    "cloudfront",
+    "cloudhsmv2",
+    "cloudsearch",
+    "cloudtrail",
+    "cloudwatch",
+    "codeartifact",
+    "codebuild",
+    "codecommit",
+    "codedeploy",
+    "codeguru-profiler",
+    "codeguru-reviewer",
+    "codepipeline",
+    "codestar-connections",
+    "cognito-identity",
+    "cognito-idp",
+    "comprehend",
+    "comprehendmedical",
+    "config",
+    "connect",
+    "controltower",
+    "databrew",
+    "dataexchange",
+    "datapipeline",
+    "datasync",
+    "datazone",
+    "dax",
+    "detective",
+    "devicefarm",
+    "devops-guru",
+    "directconnect",
+    "discovery",
+    "dlm",
+    "dms",
+    "docdb",
+    "drs",
+    "ds",
+    "dynamodb",
+    "ebs",
+    "ec2",
+    "ecr",
+    "ecs",
+    "eks",
+    "elasticache",
+    "elasticbeanstalk",
+    "elasticfilesystem",
+    "elasticloadbalancing",
+    "elasticmapreduce",
+    "elastictranscoder",
+    "email",
+    "emr-containers",
+    "emr-serverless",
+    "es",
+    "events",
+    "evidently",
+    "finspace",
+    "firehose",
+    "fis",
+    "fms",
+    "forecast",
+    "frauddetector",
+    "fsx",
+    "gamelift",
+    "glacier",
+    "globalaccelerator",
+    "glue",
+    "grafana",
+    "greengrass",
+    "groundstation",
+    "guardduty",
+    "health",
+    "healthlake",
+    "iam",
+    "identitystore",
+    "imagebuilder",
+    "inspector",
+    "inspector2",
+    "iot",
+    "iotanalytics",
+    "iotevents",
+    "iotsitewise",
+    "iotthingsgraph",
+    "iottwinmaker",
+    "iotwireless",
+    "ivs",
+    "kafka",
+    "kafkaconnect",
+    "kendra",
+    "kinesis",
+    "kinesisanalytics",
+    "kinesisvideo",
+    "kms",
+    "lakeformation",
+    "lambda",
+    "lex",
+    "license-manager",
+    "lightsail",
+    "logs",
+    "lookoutequipment",
+    "lookoutmetrics",
+    "lookoutvision",
+    "m2",
+    "machinelearning",
+    "macie2",
+    "managedblockchain",
+    "mediaconnect",
+    "mediaconvert",
+    "medialive",
+    "mediapackage",
+    "mediastore",
+    "mediatailor",
+    "memorydb",
+    "mgh",
+    "mgn",
+    "monitoring",
+    "mq",
+    "neptune",
+    "network-firewall",
+    "networkmanager",
+    "oam",
+    "omics",
+    "opensearch",
+    "opsworks",
+    "opsworks-cm",
+    "organizations",
+    "outposts",
+    "panorama",
+    "personalize",
+    "pi",
+    "pinpoint",
+    "polly",
+    "pricing",
+    "proton",
+    "qldb",
+    "quicksight",
+    "ram",
+    "rbin",
+    "rds",
+    "redshift",
+    "redshift-serverless",
+    "rekognition",
+    "resiliencehub",
+    "resource-explorer-2",
+    "resource-groups",
+    "robomaker",
+    "route53",
+    "route53domains",
+    "route53resolver",
+    "rum",
+    "s3",
+    "s3-control",
+    "s3outposts",
+    "sagemaker",
+    "savingsplans",
+    "scheduler",
+    "schemas",
+    "sdb",
+    "secretsmanager",
+    "securityhub",
+    "serverlessrepo",
+    "servicecatalog",
+    "servicediscovery",
+    "servicequotas",
+    "ses",
+    "shield",
+    "signer",
+    "simspaceweaver",
+    "sms",
+    "snowball",
+    "sns",
+    "sqs",
+    "ssm",
+    "ssm-contacts",
+    "ssm-incidents",
+    "sso",
+    "states",
+    "storagegateway",
+    "sts",
+    "support",
+    "swf",
+    "synthetics",
+    "textract",
+    "timestream",
+    "transcribe",
+    "transfer",
+    "translate",
+    "voiceid",
+    "waf",
+    "wafv2",
+    "wellarchitected",
+    "wisdom",
+    "workdocs",
+    "workmail",
+    "workspaces",
+    "workspaces-web",
+    "xray",
+];
+
 /// The partition the Region `code` belongs to, from the code itself: an ARN's partition is
 /// `aws-cn` for a China Region, `aws-us-gov` for an AWS GovCloud (US) one and `aws-eusc` for
 /// a Region of the AWS European Sovereign Cloud, and `aws` everywhere else.
@@ -208,9 +458,13 @@ pub const PUBLISHED_AT: SystemTime = SystemTime::UNIX_EPOCH;
 
 /// Every name this catalogue publishes, with the value published under it: the Region
 /// itself (whose value is the Region code) and each property of it
-/// ([`REGION_PROPERTIES`]), with the leading `/` a parameter name is addressed by.
+/// ([`REGION_PROPERTIES`]), then one name per published service (whose value is the
+/// service's namespace, [`PUBLISHED_SERVICES`]) — each with the leading `/` a parameter name
+/// is addressed by.
 pub fn published_names() -> Vec<(String, String)> {
-    let mut names = Vec::with_capacity(PUBLISHED_REGIONS.len() * (1 + REGION_PROPERTIES.len()));
+    let mut names = Vec::with_capacity(
+        PUBLISHED_REGIONS.len() * (1 + REGION_PROPERTIES.len()) + PUBLISHED_SERVICES.len(),
+    );
     for code in PUBLISHED_REGIONS {
         names.push((format!("/{REGIONS_PATH}/{code}"), (*code).to_string()));
         for property in REGION_PROPERTIES {
@@ -219,6 +473,12 @@ pub fn published_names() -> Vec<(String, String)> {
             };
             names.push((format!("/{REGIONS_PATH}/{code}/{property}"), value));
         }
+    }
+    for service in PUBLISHED_SERVICES {
+        names.push((
+            format!("/{SERVICES_PATH}/{service}"),
+            (*service).to_string(),
+        ));
     }
     names
 }
@@ -295,5 +555,53 @@ mod tests {
             "expected every published name to be distinct, got {} of {held}",
             names.len(),
         );
+    }
+
+    /// Every service of the catalogue is published under the services level, and the value
+    /// published under it is that service's own namespace — the leaf and the value being the
+    /// same token.
+    #[test]
+    fn every_service_publishes_its_own_namespace() {
+        let names = published_names();
+        assert!(
+            !PUBLISHED_SERVICES.is_empty(),
+            "the catalogue publishes the services AWS offers, got none",
+        );
+        for service in PUBLISHED_SERVICES {
+            let name = format!("/{SERVICES_PATH}/{service}");
+            assert!(
+                names
+                    .iter()
+                    .any(|(held, value)| *held == name && value == service),
+                "case {service:?}: expected {name} to publish {service:?}, got {:?}",
+                names.iter().find(|(held, _)| *held == name),
+            );
+        }
+    }
+
+    /// A service namespace is a token a parameter name can carry a level of: no entry of the
+    /// catalogue is empty or carries a separator, so no published service name reads as a
+    /// hierarchy of its own, no namespace is published twice, and the table is held in the
+    /// namespace order the const's doc states — the order a hierarchy read walks it in.
+    #[test]
+    fn every_published_service_namespace_is_one_level_and_published_once() {
+        let mut seen = std::collections::BTreeSet::new();
+        for service in PUBLISHED_SERVICES {
+            assert!(
+                !service.is_empty() && !service.contains('/'),
+                "case {service:?}: expected one level of the services hierarchy, got {service:?}",
+            );
+            assert!(
+                seen.insert(*service),
+                "case {service:?}: expected each service namespace once, got it twice",
+            );
+        }
+        for pair in PUBLISHED_SERVICES.windows(2) {
+            let [before, after] = pair else { continue };
+            assert!(
+                before < after,
+                "case {before:?} before {after:?}: expected the catalogue in namespace order",
+            );
+        }
     }
 }

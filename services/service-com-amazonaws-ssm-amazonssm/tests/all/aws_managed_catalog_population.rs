@@ -15,7 +15,8 @@
 //! published under a prefix of their own (NitroTPM, legacy BIOS, EC2Launch v2) and the
 //! container-host families, which publish a metadata document at the family's own name and the
 //! image's id under it. Beside them are the names of that same form their publisher does NOT
-//! publish, and the Region half of the Global Infrastructure catalogue.
+//! publish, and both halves of the Global Infrastructure catalogue — its Regions and the
+//! services it lists, which a client pages through.
 //!
 //! SOURCES: the name forms Amazon publishes under `/aws/service/ami-windows-latest/` (Amazon
 //! EC2 User Guide, "Find a Windows AMI"), the ECS and EKS metadata documents published inside
@@ -43,8 +44,22 @@ use super::public_parameter_catalog::{
 const REGIONS_PATH: &str = "/aws/service/global-infrastructure/regions";
 
 /// The hierarchy its SERVICE half is published at — the level AWS publishes one parameter per
-/// service under, and this endpoint holds no data for.
+/// service under, whose value is that service's own namespace.
 const SERVICES_PATH: &str = "/aws/service/global-infrastructure/services";
+
+/// Services the catalogue publishes, used to check the level is the published listing and not
+/// a page of whatever happens to sort first: one that answers the data plane of this very
+/// service, one of a different letter, and two whose namespace is not the word a client knows
+/// the service by.
+///
+/// Source: the service half of the published Global Infrastructure catalogue (AWS Systems
+/// Manager User Guide, "Calling AWS Region, service, and endpoint public parameters"), whose
+/// leaf for a service is the service's own namespace.
+const PUBLISHED_SERVICE_SAMPLE: &[&str] = &["ssm", "ec2", "monitoring", "elasticfilesystem"];
+
+/// The largest page a hierarchy read may be asked for (`MaxResults` @range 1..10 on
+/// `GetParametersByPath`), which is what a client pages the services level with.
+const MAX_PAGE: usize = 10;
 
 /// The hierarchy Canonical publishes its Ubuntu Server image ids in.
 const UBUNTU_NAMESPACE: &str = "/aws/service/canonical/ubuntu";
@@ -378,24 +393,69 @@ async fn the_region_catalogue_publishes_every_region_it_holds_with_its_propertie
         "case {case}: expected the modelled miss, got {body}"
     );
 
-    // The service half of the same catalogue: a level AWS publishes in, so the read is
-    // SERVED — with the nothing this endpoint holds there — rather than refused the way a
-    // path in no namespace of the reserved hierarchy is.
+    // The service half of the same catalogue: a level AWS publishes one parameter per service
+    // in, so the read is SERVED with those names — each publishing the service's own namespace
+    // — and a page is filled to `MaxResults` and carries a continuation token while rows
+    // remain, rather than reporting the level as empty.
     let case = "the service half of the catalogue";
-    let (status, body) = call(
-        &router,
-        "GetParametersByPath",
-        &json!({ "Path": SERVICES_PATH }),
-    )
-    .await;
-    assert_eq!(
-        status, 200,
-        "case {case}: expected the read of {SERVICES_PATH} to be served, got {status} with \
-         {body}"
+    let mut served: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new();
+    let mut token: Option<String> = None;
+    let mut pages = 0_usize;
+    loop {
+        let mut body = json!({ "Path": SERVICES_PATH, "MaxResults": MAX_PAGE });
+        if let Some(resume) = token.clone() {
+            body["NextToken"] = json!(resume);
+        }
+        let (status, page) = call(&router, "GetParametersByPath", &body).await;
+        assert_eq!(
+            status, 200,
+            "case {case}: expected the read of {SERVICES_PATH} to be served, got {status} with \
+             {page}"
+        );
+        let rows = page["Parameters"].as_array().cloned().unwrap_or_default();
+        token = page["NextToken"]
+            .as_str()
+            .filter(|resume| !resume.is_empty())
+            .map(str::to_string);
+        if token.is_some() {
+            assert_eq!(
+                rows.len(),
+                MAX_PAGE,
+                "case {case}: a page handed back with a continuation token is filled to \
+                 MaxResults, got {} rows in {page}",
+                rows.len()
+            );
+        }
+        for row in rows {
+            let name = row["Name"].as_str().unwrap_or_default().to_string();
+            let value = row["Value"].as_str().unwrap_or_default().to_string();
+            assert_eq!(
+                (row["Type"].as_str(), row["DataType"].as_str()),
+                (Some("String"), Some("text")),
+                "case {case}: a published service row is a text String parameter, got {row}"
+            );
+            served.insert(name, value);
+        }
+        pages += 1;
+        assert!(
+            pages < 200,
+            "case {case}: the walk of {SERVICES_PATH} must end, got {pages} pages"
+        );
+        if token.is_none() {
+            break;
+        }
+    }
+    assert!(
+        served.len() > MAX_PAGE,
+        "case {case}: expected the published services listing, got {served:?}"
     );
-    assert_eq!(
-        body["Parameters"].as_array().map(Vec::len),
-        Some(0),
-        "case {case}: expected the nothing this endpoint holds there, got {body}"
-    );
+    for service in PUBLISHED_SERVICE_SAMPLE {
+        let name = format!("{SERVICES_PATH}/{service}");
+        assert_eq!(
+            served.get(&name).map(String::as_str),
+            Some(*service),
+            "case {service}: expected {name} to publish the service's own namespace, got {:?}",
+            served.get(&name)
+        );
+    }
 }

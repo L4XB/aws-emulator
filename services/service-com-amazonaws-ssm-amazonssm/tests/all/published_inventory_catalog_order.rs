@@ -38,13 +38,11 @@ use crate::parameter_store::{call, router};
 /// AWS:InstanceInformation, AWS:Network, and AWS:WindowsUpdate") and the rest of the catalog
 /// the AWS Systems Manager User Guide tabulates under "Metadata collected by Systems Manager
 /// Inventory", in the order Systems Manager publishes them: the patch ROLL-UP before the
-/// per-patch records and the Windows ROLE inventory before the Windows registry one, neither
-/// of which is where a sort of the names would put it.
-const PUBLISHED_CATALOG: [&str; 16] = [
+/// per-patch records, which is not where a sort of the names would put it.
+const PUBLISHED_CATALOG: [&str; 15] = [
     "AWS:AWSComponent",
     "AWS:Application",
     "AWS:ComplianceItem",
-    "AWS:ComplianceSummary",
     "AWS:File",
     "AWS:InstanceDetailedInformation",
     "AWS:InstanceInformation",
@@ -54,8 +52,8 @@ const PUBLISHED_CATALOG: [&str; 16] = [
     "AWS:ResourceGroup",
     "AWS:Service",
     "AWS:Tag",
-    "AWS:WindowsRole",
     "AWS:WindowsRegistry",
+    "AWS:WindowsRole",
     "AWS:WindowsUpdate",
 ];
 
@@ -119,24 +117,20 @@ async fn a_schema_read_reports_the_published_types_in_the_catalogs_own_order() {
         "case {case:?}: expected the published catalog in its own order, got {reported:?}"
     );
 
-    // The guard that the order is the catalog's rather than a sort of the names: the two pairs
+    // The guard that the order is the catalog's rather than a sort of the names: the pair
     // the catalog publishes with the alphabetically later name first.
-    for (first, second) in [
-        ("AWS:PatchSummary", "AWS:PatchCompliance"),
-        ("AWS:WindowsRole", "AWS:WindowsRegistry"),
-    ] {
-        let at = |name: &str| {
-            reported
-                .iter()
-                .position(|held| held == name)
-                .unwrap_or_else(|| panic!("case {name}: the catalog publishes it, got {reported:?}"))
-        };
-        assert!(
-            at(first) < at(second) && first > second,
-            "case {first:?} before {second:?}: the published order is the catalog's own, not a \
-             sort of the names, got {reported:?}"
-        );
-    }
+    let (first, second) = ("AWS:PatchSummary", "AWS:PatchCompliance");
+    let at = |name: &str| {
+        reported
+            .iter()
+            .position(|held| held == name)
+            .unwrap_or_else(|| panic!("case {name}: the catalog publishes it, got {reported:?}"))
+    };
+    assert!(
+        at(first) < at(second) && first > second,
+        "case {first:?} before {second:?}: the published order is the catalog's own, not a \
+         sort of the names, got {reported:?}"
+    );
 }
 
 /// RULE: each published type carries ITS OWN attribute list, schema version and per-attribute
@@ -165,7 +159,7 @@ async fn each_published_type_carries_its_own_attributes_and_data_types() {
     let rows = [
         Row {
             type_name: "AWS:PatchSummary",
-            position: 8,
+            position: 7,
             version: "1.0",
             attributes: &[
                 "PatchGroup",
@@ -213,7 +207,7 @@ async fn each_published_type_carries_its_own_attributes_and_data_types() {
         // would put before it.
         Row {
             type_name: "AWS:PatchCompliance",
-            position: 9,
+            position: 8,
             version: "1.0",
             attributes: &[
                 "Title",
@@ -225,19 +219,38 @@ async fn each_published_type_carries_its_own_attributes_and_data_types() {
             ],
             numeric: &[],
         },
-        // The Windows pair, published in the same non-alphabetical way.
+        // The Windows pair, published registry-first with the role inventory after it.
         Row {
             type_name: "AWS:WindowsRegistry",
-            position: 14,
+            position: 12,
             version: "1.0",
             attributes: &["KeyPath", "ValueName", "ValueType", "Value"],
+            numeric: &[],
+        },
+        Row {
+            type_name: "AWS:WindowsRole",
+            position: 13,
+            version: "1.0",
+            attributes: &[
+                "Name",
+                "DisplayName",
+                "Path",
+                "FeatureType",
+                "DependsOn",
+                "Description",
+                "Installed",
+                "InstalledState",
+                "SubFeatures",
+                "ServerComponentDescriptor",
+                "Parent",
+            ],
             numeric: &[],
         },
         // Types the issue's reproduction never named: the processor detail, whose counts and
         // clock speed are numbers, and the smallest published list of all.
         Row {
             type_name: "AWS:InstanceDetailedInformation",
-            position: 5,
+            position: 4,
             version: "1.0",
             attributes: &[
                 "CPUModel",
@@ -253,7 +266,7 @@ async fn each_published_type_carries_its_own_attributes_and_data_types() {
         },
         Row {
             type_name: "AWS:Tag",
-            position: 12,
+            position: 11,
             version: "1.0",
             attributes: &["Key", "Value"],
             numeric: &[],

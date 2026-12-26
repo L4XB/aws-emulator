@@ -362,7 +362,7 @@ pub const PUBLISHED_DOCUMENTS: &[PublishedDocument] = &[
         patch_runs::RUN_PATCH_BASELINE_DOCUMENT,
         COMMAND,
         patch_runs::RUN_PATCH_BASELINE,
-        1_786_631_569_844,
+        1_794_961_519_313,
         EC2_INSTANCE
     ),
     authored!(
@@ -432,7 +432,7 @@ pub const PUBLISHED_DOCUMENTS: &[PublishedDocument] = &[
         "AWS-ApplyAnsiblePlaybooks",
         COMMAND,
         published_command_documents::APPLY_ANSIBLE_PLAYBOOKS,
-        1_568_312_907_315,
+        1_758_834_443_390,
         None
     ),
     authored!(

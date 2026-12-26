@@ -8,8 +8,8 @@
 //! names it reports are the catalog Systems Manager publishes — "Default inventory item type
 //! names start with Amazon Web Services. … Default inventory item types include the
 //! following: `AWS:AWSComponent`, `AWS:Application`, `AWS:InstanceInformation`, `AWS:Network`,
-//! and `AWS:WindowsUpdate`" (`InventoryItemSchema$TypeName`), of which that doc names five of
-//! the sixteen. The catalog below is that published set: one entry per type, with the
+//! and `AWS:WindowsUpdate`" (`InventoryItemSchema$TypeName`), of which that doc names five.
+//! The catalog below is that published set: one entry per type, with the
 //! attribute list and the schema version Systems Manager publishes for it (AWS Systems Manager
 //! User Guide, "Metadata collected by Systems Manager Inventory", which tabulates each type's
 //! attributes; `AWS:InstanceInformation`'s own attributes are the ones a node's inventory item
@@ -22,17 +22,12 @@
 //! node record and a `Custom:` type is what a put wrote ([`super::custom_inventory`]), and
 //! every other published type has collected nothing here.
 //!
-//! PROVISIONAL ENTRIES: every entry here but two is the published one, confirmed against a
-//! recorded schema read — `AWS:AWSComponent`, `AWS:Application`, `AWS:ComplianceItem`,
-//! `AWS:File`, `AWS:InstanceDetailedInformation`, `AWS:InstanceInformation`, `AWS:Network`,
-//! `AWS:PatchSummary`, `AWS:PatchCompliance`, `AWS:ResourceGroup`, `AWS:Service`, `AWS:Tag`,
-//! `AWS:WindowsRegistry` and `AWS:WindowsUpdate`, each at the position and with the attribute
-//! list and data types the read reports. The lists of `AWS:ComplianceSummary` and
-//! `AWS:WindowsRole` are reconstructed from the same published documentation and are NOT
-//! confirmed against a recorded read, so each of their consts says so: a later correction is a
-//! one-line change to the list it names, and nothing else here depends on their contents.
-//! (Recorded schema reads report the values of the entries they diverge on as withheld,
-//! so what each of those publishes is not readable from a replay either.)
+//! WHICH TYPES: the catalog is the fifteen `AWS:` types the published documentation tabulates,
+//! and nothing beside them — a schema read reports every type the account may query and no
+//! name Systems Manager publishes no inventory type under. A roll-up an account reads through
+//! another surface is not one of them: `AWS:ComplianceSummary` is an OpsData type
+//! ([`super::ops_data::OPS_DATA_TYPE_COMPLIANCE_SUMMARY`]) rather than an inventory item type,
+//! so nothing here publishes an inventory schema for it and a read reports none.
 //!
 //! The NAMING rule is this module's other half, because the catalog is what makes it decidable:
 //! a type name is either one of the published names, spelled exactly — "Type name is case
@@ -155,30 +150,6 @@ const COMPLIANCE_ITEM_ATTRIBUTES: &[&str] = &[
     "DetailedLink",
     "CVEIds",
     "DocumentExecutionTime",
-];
-
-/// The attributes of `AWS:ComplianceSummary`: the roll-up of a node's compliance findings —
-/// the execution that produced them, the overall status, and the compliant and non-compliant
-/// counts per severity. PROVISIONAL (see the module docs).
-const COMPLIANCE_SUMMARY_ATTRIBUTES: &[&str] = &[
-    "ComplianceType",
-    "Status",
-    "OverallSeverity",
-    "ExecutionId",
-    "ExecutionType",
-    "ExecutionTime",
-    "CompliantCriticalCount",
-    "CompliantHighCount",
-    "CompliantMediumCount",
-    "CompliantLowCount",
-    "CompliantInformationalCount",
-    "CompliantUnspecifiedCount",
-    "NonCompliantCriticalCount",
-    "NonCompliantHighCount",
-    "NonCompliantMediumCount",
-    "NonCompliantLowCount",
-    "NonCompliantInformationalCount",
-    "NonCompliantUnspecifiedCount",
 ];
 
 /// The attributes of `AWS:File`: one file the collection was configured to look for, with the
@@ -332,18 +303,24 @@ const TAG_ATTRIBUTES: &[&str] = &["Key", "Value"];
 /// to read, named by the key path it lives under.
 const WINDOWS_REGISTRY_ATTRIBUTES: &[&str] = &["KeyPath", "ValueName", "ValueType", "Value"];
 
-/// The attributes of `AWS:WindowsRole`: one Windows role or feature, whether it is installed,
-/// and where it sits in the role tree. PROVISIONAL (see the module docs).
+/// The attributes of `AWS:WindowsRole`: one Windows role or feature — its name, where it sits
+/// in the role tree, what kind of feature it is and what it depends on, whether it is installed
+/// and which sub-features and server components it carries.
+///
+/// The whole published list, in the order the published schema states it (AWS Systems Manager
+/// User Guide, "Metadata collected by Systems Manager Inventory", the `AWS:WindowsRole` table).
 const WINDOWS_ROLE_ATTRIBUTES: &[&str] = &[
     "Name",
     "DisplayName",
+    "Path",
+    "FeatureType",
+    "DependsOn",
     "Description",
     "Installed",
     "InstalledState",
-    "SubType",
-    "Path",
-    "ParentName",
-    "ParentDisplayName",
+    "SubFeatures",
+    "ServerComponentDescriptor",
+    "Parent",
 ];
 
 /// The attributes of `AWS:WindowsUpdate`: one update installed on the node, by hotfix id.
@@ -354,14 +331,6 @@ const WINDOWS_UPDATE_ATTRIBUTES: &[&str] = &[
     "InstalledBy",
 ];
 
-/// The attributes of `AWS:ComplianceSummary` whose values are numbers: the roll-up's own
-/// counts, one per severity on each side of the compliant/non-compliant split. What this type
-/// publishes its counts with is NOT confirmed against a recorded read (its whole entry is
-/// PROVISIONAL, see the module docs), so the list stays empty and every attribute of the type
-/// is reported with the text data type ([`NO_NUMBERS`]) rather than with a data type nothing
-/// confirms.
-const COMPLIANCE_SUMMARY_COUNTS: &[&str] = NO_NUMBERS;
-
 /// The attributes of `AWS:PatchSummary` whose values are numbers: how many patches the last
 /// patch operation left in each state, and how many security updates it found available —
 /// every member of the patch state the roll-up reports that the model declares an integer
@@ -369,8 +338,8 @@ const COMPLIANCE_SUMMARY_COUNTS: &[&str] = NO_NUMBERS;
 ///
 /// The published schema reports these with the NUMBER data type (RECORDED BEHAVIOUR: corpus
 /// `simparity-wire-aws-v1`, fixture `ssm-catalog-get-inventory-schema` step `task#1`, whose
-/// patch roll-up entry carries its counters as numbers), unlike the compliance roll-up's
-/// counts ([`COMPLIANCE_SUMMARY_COUNTS`]).
+/// patch roll-up entry carries its counters as numbers), unlike a file's size
+/// ([`FILE_NUMBERS`]), whose values read as numbers and are published as text.
 const PATCH_SUMMARY_COUNTS: &[&str] = &[
     "InstalledCount",
     "InstalledOtherCount",
@@ -415,8 +384,7 @@ const NO_NUMBERS: &[&str] = &[];
 ///
 /// The order is a fact of the published catalog rather than a sort of the names: Systems
 /// Manager publishes the two patch types with the node-wide roll-up BEFORE the per-patch
-/// records, and the two Windows types with the role inventory before the registry one, so
-/// neither pair is in type-name order. A schema read reports the types in THIS order, so
+/// records, which is not type-name order. A schema read reports the types in THIS order, so
 /// changing the table changes the catalog a client walks.
 pub const PUBLISHED_INVENTORY_TYPES: &[PublishedInventoryType] = &[
     PublishedInventoryType {
@@ -438,12 +406,6 @@ pub const PUBLISHED_INVENTORY_TYPES: &[PublishedInventoryType] = &[
         version: "1.1",
         attributes: COMPLIANCE_ITEM_ATTRIBUTES,
         numeric_attributes: NO_NUMBERS,
-    },
-    PublishedInventoryType {
-        type_name: "AWS:ComplianceSummary",
-        version: "1.0",
-        attributes: COMPLIANCE_SUMMARY_ATTRIBUTES,
-        numeric_attributes: COMPLIANCE_SUMMARY_COUNTS,
     },
     PublishedInventoryType {
         type_name: "AWS:File",
@@ -500,15 +462,15 @@ pub const PUBLISHED_INVENTORY_TYPES: &[PublishedInventoryType] = &[
         numeric_attributes: NO_NUMBERS,
     },
     PublishedInventoryType {
-        type_name: "AWS:WindowsRole",
-        version: "1.0",
-        attributes: WINDOWS_ROLE_ATTRIBUTES,
-        numeric_attributes: NO_NUMBERS,
-    },
-    PublishedInventoryType {
         type_name: "AWS:WindowsRegistry",
         version: "1.0",
         attributes: WINDOWS_REGISTRY_ATTRIBUTES,
+        numeric_attributes: NO_NUMBERS,
+    },
+    PublishedInventoryType {
+        type_name: "AWS:WindowsRole",
+        version: "1.0",
+        attributes: WINDOWS_ROLE_ATTRIBUTES,
         numeric_attributes: NO_NUMBERS,
     },
     PublishedInventoryType {

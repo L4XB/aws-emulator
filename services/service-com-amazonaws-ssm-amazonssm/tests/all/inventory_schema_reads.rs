@@ -86,11 +86,10 @@ const AGGREGATABLE_ATTRIBUTES: [&str; 3] = ["PlatformName", "PlatformType", "Pla
 ///
 /// A published schema says what an account MAY query, filter and aggregate on, so a read
 /// reports it whether or not anything has collected an item of that type.
-const PUBLISHED_TYPES: [&str; 16] = [
+const PUBLISHED_TYPES: [&str; 15] = [
     "AWS:AWSComponent",
     "AWS:Application",
     "AWS:ComplianceItem",
-    "AWS:ComplianceSummary",
     "AWS:File",
     "AWS:InstanceDetailedInformation",
     PUBLISHED_TYPE,
@@ -100,8 +99,8 @@ const PUBLISHED_TYPES: [&str; 16] = [
     "AWS:ResourceGroup",
     "AWS:Service",
     "AWS:Tag",
-    "AWS:WindowsRole",
     "AWS:WindowsRegistry",
+    "AWS:WindowsRole",
     "AWS:WindowsUpdate",
 ];
 

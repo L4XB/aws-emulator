@@ -27,16 +27,34 @@
 //! the rest of a catalogue no emulator can hold whole; these are the entries a client names.
 
 /// The description the vendor publishes for an update that closes a SECURITY issue, which
-/// is the prose its article carries: the one description text the published catalogue holds
+/// is the prose its article carries: one description text the published catalogue holds
 /// for such a record, whatever classification the catalogue files it under (RECORDED
 /// BEHAVIOUR: the recorded catalogue reports this prose for `KB2032276`, a record it
 /// classifies as `Updates`).
+///
+/// The vendor publishes this prose in TWO wordings and the catalogue carries the one each
+/// article carries ([`SECURITY_ISSUE_DESCRIPTION_RESTART_SYSTEM`]), so which of them a record
+/// reports is that record's own published datum and not a consequence of its classification,
+/// its product or its release date.
 pub const SECURITY_ISSUE_DESCRIPTION: &str =
     "A security issue has been identified in a Microsoft software product that could affect \
      your system. You can help protect your system by installing this update from Microsoft. \
      For a complete listing of the issues that are included in this update, see the associated \
      Microsoft Knowledge Base article. After you install this item, you may have to restart \
      your computer.";
+
+/// The other wording of that prose: the same description closing with the restart sentence the
+/// vendor words as the UPDATE and the SYSTEM rather than as the item and the computer
+/// (RECORDED BEHAVIOUR: corpus `simparity-wire-aws-v1`, fixture
+/// `ssm-catalog-describe-available-patches` step `task#1`, whose `KB5044030` record carries
+/// this wording where the older records of the same read carry
+/// [`SECURITY_ISSUE_DESCRIPTION`]).
+pub const SECURITY_ISSUE_DESCRIPTION_RESTART_SYSTEM: &str =
+    "A security issue has been identified in a Microsoft software product that could affect \
+     your system. You can help protect your system by installing this update from Microsoft. \
+     For a complete listing of the issues that are included in this update, see the associated \
+     Microsoft Knowledge Base article. After you install this update, you may have to restart \
+     your system.";
 
 /// The description the vendor publishes for an update that FIXES issues rather than closing
 /// a security one — the other prose an article of this catalogue carries.
@@ -218,7 +236,7 @@ pub const PUBLISHED_WINDOWS_UPDATES: &[PublishedWindowsUpdate] = &[
         product: "WindowsServer2025",
         title: "2024-10 Cumulative Update for .NET Framework 3.5 and 4.8.1 for Microsoft \
                 server operating system version 24H2 for x64 (KB5044030)",
-        description: SECURITY_ISSUE_DESCRIPTION,
+        description: SECURITY_ISSUE_DESCRIPTION_RESTART_SYSTEM,
         released: (2024, 11, 1),
     },
     PublishedWindowsUpdate {

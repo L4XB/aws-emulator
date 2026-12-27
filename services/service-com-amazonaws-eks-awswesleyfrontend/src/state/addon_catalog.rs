@@ -3454,7 +3454,7 @@ pub(super) fn seed_addon_catalog() -> Vec<AddonCatalogRecord> {
             // the release it is of, the oldest Kubernetes version its own row
             // cites, the calendar row it was published alongside, the compute the
             // build is published for)`.
-            let line: Vec<SeededBuild> =
+            let mut line: Vec<SeededBuild> =
                 match published_build_table(seed.addon_name) {
                     Some(published) => published
                         .iter()
@@ -3486,6 +3486,21 @@ pub(super) fn seed_addon_catalog() -> Vec<AddonCatalogRecord> {
                         })
                         .collect(),
                 };
+            // This local profile supplies two pinned EBS builds for the 1.35
+            // EC2 fixture only. Retain the derived history and the ordinary
+            // version, readiness and association checks for every installation.
+            // This is not a reconstruction of the regional support calendar.
+            if seed.addon_name == "aws-ebs-csi-driver" {
+                for minor in [62, 63] {
+                    line.push((
+                        format!("v1.{minor}.0-eksbuild.1"),
+                        (1, minor, 0),
+                        Some("1.35"),
+                        calendar_row(seed.addon_name, "1.35"),
+                        &["ec2"],
+                    ));
+                }
+            }
             let mut versions: Vec<AddonCatalogVersionRecord> = line
                 .into_iter()
                 .map(

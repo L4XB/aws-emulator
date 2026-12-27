@@ -600,7 +600,9 @@ pub fn unpublished_solution_stack_refusal(solution_stack_name: Option<&str>) -> 
 /// releases stays at the number of the release it last got, which is why each
 /// operating system generation has a line of its own.
 ///
-/// The numbers themselves are this emulator's own — AWS re-publishes its
+/// This profile pins the Go and Python AL2023 families to the releases
+/// on image 2023.12.20261112 in the AWS Elastic Beanstalk platform history.
+/// The other numbers are this emulator's own — AWS re-publishes its
 /// platforms continuously and no emulator can track those releases — but a
 /// family's number is named ONCE here and read by every row of
 /// [`SOLUTION_STACKS`] in that family, so no two branches of one family can
@@ -616,7 +618,7 @@ const RELEASE_WINDOWS_2019: &str = "2.16.0";
 /// See [`RELEASE_DOTNET_AL2023`].
 const RELEASE_DOCKER_AL2023: &str = "4.2.0";
 /// See [`RELEASE_DOTNET_AL2023`].
-const RELEASE_GO_AL2023: &str = "3.5.0";
+const RELEASE_GO_AL2023: &str = "4.11.3";
 /// See [`RELEASE_DOTNET_AL2023`].
 const RELEASE_CORRETTO_AL2023: &str = "4.5.0";
 /// See [`RELEASE_DOTNET_AL2023`].
@@ -624,7 +626,7 @@ const RELEASE_NODEJS_AL2023: &str = "6.7.0";
 /// See [`RELEASE_DOTNET_AL2023`].
 const RELEASE_PHP_AL2023: &str = "4.6.0";
 /// See [`RELEASE_DOTNET_AL2023`].
-const RELEASE_PYTHON_AL2023: &str = "4.7.0";
+const RELEASE_PYTHON_AL2023: &str = "4.14.3";
 /// See [`RELEASE_DOTNET_AL2023`].
 const RELEASE_RUBY_AL2023: &str = "3.6.0";
 /// See [`RELEASE_DOTNET_AL2023`].

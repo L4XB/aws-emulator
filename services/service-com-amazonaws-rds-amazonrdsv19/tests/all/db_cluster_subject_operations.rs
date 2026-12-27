@@ -915,3 +915,63 @@ async fn a_report_narrowed_to_a_cluster_that_does_not_exist_is_an_empty_page() {
         "expected the stored cluster's own snapshot to be reported, got {reported:?}"
     );
 }
+
+#[tokio::test]
+async fn aurora_prefers_the_available_replica_with_the_lowest_promotion_tier() {
+    for (first, second, target, expected) in [
+        ("5", "1", None, "replica-b"),
+        ("1", "5", None, "replica-a"),
+        ("5", "5", None, "replica-a"),
+        ("1", "5", Some("replica-b"), "replica-b"),
+        ("15", "0", None, "replica-b"),
+    ] {
+        let router = emulator();
+        let name = "tiered-cluster";
+        create_available_cluster(&router, name, "aurora-postgresql", &[]).await;
+        for (instance, tier, zone) in [
+            ("original", "0", "a"),
+            ("replica-a", first, "b"),
+            ("replica-b", second, "c"),
+        ] {
+            expect_ok(
+                instance,
+                call(
+                    &router,
+                    "CreateDBInstance",
+                    &[
+                        ("DBInstanceIdentifier", instance),
+                        ("Engine", "aurora-postgresql"),
+                        ("DBInstanceClass", "db.serverless"),
+                        ("DBClusterIdentifier", name),
+                        ("AvailabilityZone", &format!("{REGION}{zone}")),
+                        ("PromotionTier", tier),
+                    ],
+                )
+                .await,
+            );
+        }
+        wait_for_settle();
+        let initial = reported_members(&router, "initial writer", name).await;
+        assert_eq!(initial[0].0, "original");
+        let mut params = vec![("DBClusterIdentifier", name)];
+        if let Some(id) = target {
+            params.push(("TargetDBInstanceIdentifier", id));
+        }
+        expect_ok(
+            "failover",
+            call(&router, "FailoverDBCluster", &params).await,
+        );
+        wait_for_settle();
+        let members = reported_members(&router, "promotion", name).await;
+        let writers: Vec<_> = members
+            .iter()
+            .filter(|(_, active)| active == "true")
+            .map(|(id, _)| id.as_str())
+            .collect();
+        assert_eq!(
+            writers,
+            [expected],
+            "tiers {first}/{second}, target {target:?}"
+        );
+    }
+}

@@ -3,7 +3,7 @@
 //! @op FailoverDBCluster
 //!
 //! Forces a failover of a stored DB cluster: the member the request names — or, where it
-//! names none, the cluster's first reader — becomes the cluster writer, the cluster reports
+//! names none, an eligible reader — becomes the cluster writer, the cluster reports
 //! `failing-over` from this call onwards and the clock owes it `available`. The promoted
 //! member is what `DBClusterMembers` reports `IsClusterWriter` for from here on, so the
 //! effect of the failover is observable through the cluster's own describe.
@@ -222,11 +222,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The cluster's members, writer first ([`crate::state::ComAmazonawsRdsAmazonrdsv19State::cluster_members`]),
         // which is the same order its own describe reports them in.
-        let members: Vec<(String, String)> = store
-            .cluster_members(cluster)
-            .into_iter()
-            .map(|instance| (instance.identifier.clone(), instance.status.clone()))
-            .collect();
+        let members = store.cluster_members(cluster);
         // A failover promotes a replica "to be the primary DB instance (the cluster
         // writer)", so the writer role has to have somewhere to move TO as well as
         // somewhere to move from: a cluster holding fewer than
@@ -234,10 +230,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the state fault states that count rather than reporting a failover nothing
         // performed. The writer itself is the first member of the cluster's own order.
         let current_writer = match members.first() {
-            Some((writer, _))
-                if members.len() >= crate::state::MIN_FAILOVER_DB_CLUSTER_INSTANCES =>
-            {
-                writer.clone()
+            Some(writer) if members.len() >= crate::state::MIN_FAILOVER_DB_CLUSTER_INSTANCES => {
+                writer.identifier.clone()
             }
             _ => {
                 return Err(FailoverDBClusterErrorModeled::InvalidDBClusterStateFault(
@@ -262,8 +256,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 let wanted = crate::state::db_instance_identifier_of(target).to_ascii_lowercase();
                 let member = members
                     .iter()
-                    .find(|(member, _)| member.eq_ignore_ascii_case(&wanted));
-                let Some((member, status)) = member else {
+                    .find(|member| member.identifier.eq_ignore_ascii_case(&wanted));
+                let Some(member) = member else {
                     return Err(FailoverDBClusterErrorModeled::InvalidDBInstanceStateFault(
                         InvalidDBInstanceStateFault {
                             message: Some(format!(
@@ -273,6 +267,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     )
                     .into());
                 };
+                let status = &member.status;
+                let member = &member.identifier;
                 if status != crate::state::DB_INSTANCE_STATUS_AVAILABLE {
                     return Err(FailoverDBClusterErrorModeled::InvalidDBInstanceStateFault(
                         InvalidDBInstanceStateFault {
@@ -286,14 +282,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 }
                 member.clone()
             }
-            // No target: the failover promotes one of the cluster's replicas, which is the
-            // first reader — the member after the writer in the cluster's own order. The
-            // cluster holds at least two members by the check above, so there is one;
-            // `unwrap_or` keeps the writer where it is rather than panicking if every
-            // member folded to the same identifier.
+            // Aurora promotion tiers run from 0 (highest) to 15. When tiers are
+            // equal, use the existing member order as a deterministic tie break.
+            // Instance size within a tier is not modeled here.
+            // https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/Concepts.AuroraHighAvailability.html
+            None if crate::state::is_aurora(&cluster.engine) => members
+                .iter()
+                .skip(1)
+                .filter(|member| member.status == crate::state::DB_INSTANCE_STATUS_AVAILABLE)
+                .min_by_key(|member| member.promotion_tier)
+                .map(|member| member.identifier.clone())
+                .ok_or_else(|| {
+                    FailoverDBClusterErrorModeled::InvalidDBClusterStateFault(
+                        InvalidDBClusterStateFault {
+                            message: Some(format!(
+                                "DB cluster:{identifier} has no available replica to promote"
+                            )),
+                        },
+                    )
+                })?,
+            // Preserve the original reader selection for non-Aurora engines.
             None => members
                 .iter()
-                .map(|(member, _)| member)
+                .map(|member| &member.identifier)
                 .find(|member| !member.eq_ignore_ascii_case(&current_writer))
                 .cloned()
                 .unwrap_or(current_writer),
@@ -312,9 +323,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let Some(record) = store.db_clusters.get_mut(&key) else {
                 return Err(FailoverDBClusterErrorModeled::DBClusterNotFoundFault(
                     DBClusterNotFoundFault {
-                        message: Some(crate::state::db_cluster_cannot_be_accessed_message(
-                            named,
-                        )),
+                        message: Some(crate::state::db_cluster_cannot_be_accessed_message(named)),
                     },
                 )
                 .into());

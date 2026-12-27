@@ -1157,14 +1157,10 @@
 //!
 //! A setting is not a resource: it has no id, nothing creates or deletes it, and an
 //! account that has never touched it still has a value for it. So
-//! [`ComAmazonawsEc2Amazonec2State::snapshot_block_public_access`] is a single field
-//! holding the one word the *block public access for snapshots* setting is in —
-//! [`SNAPSHOT_BLOCK_PUBLIC_ACCESS_UNBLOCKED`] for an account that has never enabled it —
-//! rather than a map keyed by anything. The value stored is always a member of the
-//! modelled `SnapshotBlockPublicAccessState` catalog ([`snapshot_block_public_access_mode`]
-//! is what turns a request's word into one), never the request's own text, and the field
-//! is account-wide because this store is per ACCOUNT and not per Region (see "The default
-//! VPC's default subnets" below).
+//! [`ComAmazonawsEc2Amazonec2State::snapshot_block_public_access`] stores one
+//! mode per enabled Region. An untouched or disabled Region reads as
+//! [`SNAPSHOT_BLOCK_PUBLIC_ACCESS_UNBLOCKED`]. The sharing path reads the same
+//! map and disables release its entries.
 //!
 //! The *block public access for AMIs* setting is the same kind of single-word setting, with
 //! one difference: it is a setting OF A REGION — "block public access for AMIs at the
@@ -1183,7 +1179,7 @@
 //! setting is cleared with `no-preference`, then the instance launch considers the other
 //! instance metadata settings" (`ModifyInstanceMetadataDefaults`) — so a setting is either
 //! a member of its own catalog or absent, which is what
-//! [`ComAmazonawsEc2Amazonec2State::instance_metadata_defaults`] holds as an
+//! [`ComAmazonawsEc2Amazonec2State::instance_metadata_defaults`] stores per Region as an
 //! [`AccountInstanceMetadataDefaults`] of `Option`s. The enum settings hold `&'static str`
 //! catalog members for the same reason the snapshot setting does, and
 //! [`AccountInstanceMetadataDefaults::account_level`] is the one projection into the
@@ -2356,7 +2352,7 @@ pub use instance_event_windows::*;
 mod classic_link;
 pub use classic_link::*;
 
-/// The account's access to the EC2 serial console of its instances — the one flag
+/// The account's access to the EC2 serial console of its instances — a regional flag
 /// `EnableSerialConsoleAccess` and `DisableSerialConsoleAccess` move and
 /// `GetSerialConsoleAccessStatus` reports. Everything it holds is inherent methods of
 /// [`ComAmazonawsEc2Amazonec2State`], so there is nothing to re-export: a handler reaches

@@ -250,21 +250,31 @@ pub fn snapshot_block_public_access_mode(requested: &str) -> Option<&'static str
 }
 
 impl ComAmazonawsEc2Amazonec2State {
-    /// The state of the account's *block public access for snapshots* setting right now.
-    ///
-    /// A pure read: the setting has no clock-owed move — AWS reports the mode an enable
-    /// asked for as soon as the enable answers — so nothing about it changes with time.
-    pub fn snapshot_block_public_access_state(&self) -> &'static str {
+    /// An untouched Region has no override.
+    pub fn snapshot_block_public_access_state(&self, region: &str) -> &'static str {
         self.snapshot_block_public_access
+            .get(region)
+            .copied()
+            .unwrap_or(SNAPSHOT_BLOCK_PUBLIC_ACCESS_UNBLOCKED)
     }
 
-    /// Put the setting into `state` and answer the state now in effect.
-    ///
-    /// `state` is a `&'static str` so only one of this module's catalog constants can be
-    /// stored; the answer is read back off the field rather than echoed, so a writer
-    /// reports exactly what a later read will.
-    pub fn set_snapshot_block_public_access_state(&mut self, state: &'static str) -> &'static str {
-        self.snapshot_block_public_access = state;
-        self.snapshot_block_public_access
+    /// The capacity check and the write use the same lock.
+    pub fn has_snapshot_block_slot(&self, region: &str) -> bool {
+        self.snapshot_block_public_access.contains_key(region)
+            || self.snapshot_block_public_access.len() < MAX_ACCOUNT_SETTING_REGIONS
+    }
+
+    /// Disabling the setting releases the regional entry.
+    pub fn set_snapshot_block_public_access_state(
+        &mut self,
+        region: &str,
+        state: &'static str,
+    ) -> &'static str {
+        if state == SNAPSHOT_BLOCK_PUBLIC_ACCESS_UNBLOCKED {
+            self.snapshot_block_public_access.remove(region);
+        } else {
+            self.snapshot_block_public_access.insert(region.to_string(), state);
+        }
+        self.snapshot_block_public_access_state(region)
     }
 }

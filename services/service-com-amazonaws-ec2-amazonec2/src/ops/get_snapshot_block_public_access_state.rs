@@ -146,11 +146,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         use crate::state;
 
-        // "Gets the current state of block public access for snapshots setting for the
-        // account and Region": the setting is one account-level fact, and this store is
-        // per account (`crate::state`'s module docs), so nothing of the request beyond
-        // `DryRun` is read and `ctx` carries nothing this operation needs.
-        let _ = ctx;
+        let region = crate::state::request_region(ctx.parts());
 
         let store = state::require_service_state(&*self.engine)?;
 
@@ -163,7 +159,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // A REPORTING operation: the state is read out of the store and nothing is written
         // back, so this call cannot change what a later caller sees.
-        let reported = store.lock().snapshot_block_public_access_state();
+        let reported = store.lock().snapshot_block_public_access_state(&region);
 
         Ok(GetSnapshotBlockPublicAccessStateOutput {
             state: Some(reported.to_string()),

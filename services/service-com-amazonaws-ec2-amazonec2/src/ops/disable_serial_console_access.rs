@@ -135,11 +135,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         use crate::state;
 
-        // "access to the EC2 serial console of ALL instances ... for your account": the
-        // setting is one account-level fact, and this store is per account, so nothing of
-        // the request beyond `DryRun` is read and `ctx` carries nothing this operation
-        // needs.
-        let _ = ctx;
+        let region = state::request_region(ctx.parts());
 
         let store = state::require_service_state(&*self.engine)?;
 
@@ -153,7 +149,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // Answer the setting read back OUT of the store, so the caller sees what a later
         // `GetSerialConsoleAccessStatus` will see rather than what the request asked for.
-        let enabled = store.lock().set_serial_console_access_enabled(false);
+        let enabled = store.lock().set_serial_console_access_enabled(&region, false);
         Ok(DisableSerialConsoleAccessOutput {
             serial_console_access_enabled: Some(enabled),
         })

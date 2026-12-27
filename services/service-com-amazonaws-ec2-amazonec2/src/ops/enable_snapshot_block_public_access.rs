@@ -155,11 +155,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         use crate::state;
 
-        // "Enables or modifies the block public access for snapshots setting at the account
-        // level": the setting is one account-level fact, and this store is per account
-        // (`crate::state`'s module docs), so nothing of the request beyond `State` and
-        // `DryRun` is read and `ctx` carries nothing this operation needs.
-        let _ = ctx;
+        let region = crate::state::request_region(ctx.parts());
 
         // "The mode in which to enable block public access for snapshots for the Region.
         // Specify one of the following values: block-all-sharing …, block-new-sharing …
@@ -180,6 +176,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let store = state::require_service_state(&*self.engine)?;
         let mut store = store.lock();
+        if !store.has_snapshot_block_slot(&region) {
+            return Err(crate::scaffolded::Scaffolded::request_limit_exceeded(
+                "No remaining regional snapshot setting slots".to_owned(),
+            ));
+        }
 
         // DryRun sits AFTER `State` has been validated and BEFORE the write: the flag asks
         // whether the request WOULD have succeeded, so one that would have been refused is
@@ -193,7 +194,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // setting was in, including the same one again. The response is read back off the
         // store, so it says exactly what a `GetSnapshotBlockPublicAccessState` made in the
         // same instant would report.
-        let in_effect = store.set_snapshot_block_public_access_state(mode);
+        let in_effect = store.set_snapshot_block_public_access_state(&region, mode);
         Ok(EnableSnapshotBlockPublicAccessOutput {
             state: Some(in_effect.to_string()),
         })

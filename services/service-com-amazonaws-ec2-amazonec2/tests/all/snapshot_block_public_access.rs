@@ -393,3 +393,22 @@ async fn a_dry_run_flag_set_to_false_runs_the_request() {
         assert_state(&router, case, expected).await;
     }
 }
+
+#[tokio::test]
+async fn snapshot_sharing_modes_are_independent_across_regions() {
+    let router = emulator();
+    let west = "us-west-2";
+    assert_eq!(enable(&router, "east", BLOCK_ALL).await, BLOCK_ALL);
+    for (action, params, expected) in [
+        ("GetSnapshotBlockPublicAccessState", vec![], UNBLOCKED),
+        ("EnableSnapshotBlockPublicAccess", vec![param("State", BLOCK_NEW)], BLOCK_NEW),
+        ("GetSnapshotBlockPublicAccessState", vec![], BLOCK_NEW),
+        ("DisableSnapshotBlockPublicAccess", vec![], UNBLOCKED),
+        ("GetSnapshotBlockPublicAccessState", vec![], UNBLOCKED),
+    ] {
+        let (status, body) = super::ec2_query::call(&router, west, action, &params).await;
+        assert_eq!(status, 200, "{body}");
+        assert_eq!(top_level("west", &body, "state"), expected);
+        assert_eq!(get(&router, "east").await.0, BLOCK_ALL);
+    }
+}

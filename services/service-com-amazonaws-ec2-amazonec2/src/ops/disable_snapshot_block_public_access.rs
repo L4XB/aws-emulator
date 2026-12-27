@@ -142,11 +142,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         use crate::state;
 
-        // "Disables the block public access for snapshots setting at the account level":
-        // the setting is one account-level fact, and this store is per account
-        // (`crate::state`'s module docs), so nothing of the request beyond `DryRun` is read
-        // and `ctx` carries nothing this operation needs.
-        let _ = ctx;
+        let region = crate::state::request_region(ctx.parts());
 
         let store = state::require_service_state(&*self.engine)?;
         let mut store = store.lock();
@@ -164,6 +160,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // same call. The response is read back off the store, so it says exactly what a
         // `GetSnapshotBlockPublicAccessState` made in the same instant would report.
         let in_effect = store.set_snapshot_block_public_access_state(
+            &region,
             state::SNAPSHOT_BLOCK_PUBLIC_ACCESS_UNBLOCKED,
         );
         Ok(DisableSnapshotBlockPublicAccessOutput {

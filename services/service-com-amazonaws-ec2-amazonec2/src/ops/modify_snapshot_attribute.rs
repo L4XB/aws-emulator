@@ -188,11 +188,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // `ctx` carries request metadata only, and this operation reads none of it: the
-        // snapshot is named by id and the setting that can block public sharing is an
-        // account-level field of the store. The store is reached through the engine held on
-        // `self`.
-        let _ = ctx;
+        let region = crate::state::request_region(ctx.parts());
 
         // "The snapshot attribute to modify. Only volume creation permissions can be
         // modified": the one attribute this operation acts on, whether the request named it
@@ -250,7 +246,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // longer request public sharing for snapshots in that Region"
             // (`EnableSnapshotBlockPublicAccess`) — in either blocking mode, both of which
             // "prevent … new public sharing".
-            let blocking = store.snapshot_block_public_access_state();
+            let blocking = store.snapshot_block_public_access_state(&region);
             if blocking != SNAPSHOT_BLOCK_PUBLIC_ACCESS_UNBLOCKED {
                 return Err(Scaffolded::operation_not_permitted(format!(
                     "Block public access for snapshots is set to {blocking}, so public \

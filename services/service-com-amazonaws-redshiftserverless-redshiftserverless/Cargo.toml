@@ -43,6 +43,8 @@ service-common = { path = "../common" }
 # VPC endpoint with one network interface per subnet, and a VPC endpoint, a subnet and a
 # network interface are all EC2's resources (`state::managed_vpc_endpoint`).
 aws-sdk-ec2 = { version = "1", default-features = false }
+# Verify the issued certificate and its expiration through the in-process ACM API.
+aws-sdk-acm = { version = "1", default-features = false }
 # `manageAdminPassword` has Amazon Redshift manage the namespace's admin credentials in
 # Amazon Web Services Secrets Manager: this is the Secrets Manager client the create and
 # the release of that secret go out over the in-process callback with
@@ -54,6 +56,10 @@ aws-sdk-secretsmanager = { version = "1", default-features = false, features = [
 emulator-core-build-support = { workspace = true }
 
 [dev-dependencies]
+# The custom-domain tests obtain real local ACM status through a DNS challenge.
+service-com-amazonaws-acm-certificatemanager = { workspace = true }
+service-com-amazonaws-route53-awsdnsv20130401 = { workspace = true }
+service-com-amazonaws-route53domains-route53domains-v20140515 = { workspace = true }
 # `tests/all/main.rs` declares one suite module per `tests/all/<name>.rs`, so a new suite is a
 # new file and nothing lists it.
 automod = { workspace = true }

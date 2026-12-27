@@ -839,3 +839,118 @@ async fn delete_reports_deleting_and_then_the_shard_group_is_gone() {
         );
     }
 }
+
+/// Match explicit Limitless versions by their entire name, including the suffix.
+/// A caller pinned to a later minor must not be sent to the first Limitless entry.
+#[tokio::test]
+async fn published_limitless_releases_preserve_the_requested_version_and_shard_group() {
+    for version in [
+        "16.4-limitless",
+        "16.6-limitless",
+        "16.8-limitless",
+        "16.9-limitless",
+        "16.10-limitless",
+        "16.11-limitless",
+        "16.13-limitless",
+    ] {
+        let router = emulator();
+        let catalog = expect_ok(
+            version,
+            call(
+                &router,
+                "DescribeDBEngineVersions",
+                &[("Engine", CLUSTER_ENGINE), ("EngineVersion", version)],
+            )
+            .await,
+        );
+        let rows = subtrees(&catalog, "DBEngineVersion");
+        assert_eq!(rows.len(), 1, "{version}: {catalog}");
+        assert_eq!(text(&rows[0], "EngineVersion"), version);
+        assert_eq!(text(&rows[0], "SupportsLimitlessDatabase"), "true");
+        assert_eq!(
+            text(&rows[0], "DBParameterGroupFamily"),
+            "aurora-postgresql16-limitless"
+        );
+
+        let created = expect_ok(
+            version,
+            call(
+                &router,
+                "CreateDBCluster",
+                &[
+                    ("DBClusterIdentifier", CLUSTER),
+                    ("Engine", CLUSTER_ENGINE),
+                    ("ClusterScalabilityType", "limitless"),
+                    ("EngineVersion", version),
+                ],
+            )
+            .await,
+        );
+        assert_eq!(text(&created, "EngineVersion"), version);
+        wait_for_settle();
+        let stored = expect_ok(
+            version,
+            call(
+                &router,
+                "DescribeDBClusters",
+                &[("DBClusterIdentifier", CLUSTER)],
+            )
+            .await,
+        );
+        assert_eq!(text(&stored, "EngineVersion"), version);
+        assert_eq!(text(&stored, "ClusterScalabilityType"), "limitless");
+
+        let row = ShardGroupCase {
+            case: "private shard group with one standby",
+            identifier: "emu-shard-standby",
+            compute_redundancy: Some(1),
+            reported_compute_redundancy: 1,
+            max_acu: 48.0,
+            min_acu: Some(16.0),
+            publicly_accessible: Some(false),
+            reported_publicly_accessible: false,
+            tags: &[],
+        };
+        expect_ok(version, create_case(&router, REGION, CLUSTER, &row).await);
+        wait_for_settle();
+        let described = expect_ok(
+            version,
+            call(
+                &router,
+                "DescribeDBShardGroups",
+                &[("DBShardGroupIdentifier", row.identifier)],
+            )
+            .await,
+        );
+        assert_reported(
+            version,
+            "DescribeDBShardGroups",
+            &described,
+            &row,
+            AVAILABLE,
+        );
+    }
+}
+
+#[tokio::test]
+async fn unpublished_limitless_minor_does_not_create_a_cluster() {
+    let router = emulator();
+    let (status, error) = call(
+        &router,
+        "CreateDBCluster",
+        &[
+            ("DBClusterIdentifier", CLUSTER),
+            ("Engine", CLUSTER_ENGINE),
+            ("ClusterScalabilityType", "limitless"),
+            ("EngineVersion", "16.999-limitless"),
+        ],
+    )
+    .await;
+    assert_eq!(status, 400, "{error}");
+    assert_eq!(text(&error, "Code"), "InvalidParameterCombination");
+    let stored = expect_ok(
+        "empty inventory",
+        call(&router, "DescribeDBClusters", &[] as &[(&str, &str)]).await,
+    );
+    assert!(subtrees(&stored, "DBCluster").is_empty(), "{stored}");
+}

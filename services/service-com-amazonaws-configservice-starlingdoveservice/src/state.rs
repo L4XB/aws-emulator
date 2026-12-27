@@ -2148,6 +2148,8 @@ pub struct ComAmazonawsConfigserviceStarlingdoveserviceState {
     /// BOUNDED at [`REMEDIATION_EXECUTIONS_KEPT`] entries: write it through
     /// [`Self::record_remediation_execution`].
     pub remediation_executions: BTreeMap<RemediationExecutionKey, RemediationExecutionEntry>,
+    /// Automatic work, held only for rules with an active automatic configuration.
+    pub(crate) remediation_schedules: BTreeMap<String, remediation::Schedule>,
     /// The execution the last read-back of the runs in flight stopped at, so the next one
     /// resumes after it ([`RemediationAutomation`]).
     ///

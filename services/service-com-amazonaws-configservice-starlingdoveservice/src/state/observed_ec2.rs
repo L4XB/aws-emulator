@@ -180,12 +180,19 @@ pub async fn observed_ec2_instances(
 ///
 /// Rendered from the instance alone, so two observations of an unchanged instance render
 /// the same document.
-fn recorded_instance_configuration(
+pub(super) fn recorded_instance_configuration(
     instance: &::aws_sdk_ec2::types::Instance,
 ) -> ::serde_json::Value {
     ::serde_json::json!({
         // "The ID of the instance" (`Instance$InstanceId`).
         "instanceId": instance.instance_id,
+        // Keep the observed token mode and the independent hop limit. Missing
+        // metadata options are unknown and must never imply a compliant mode.
+        "metadataOptions": instance.metadata_options().map(|options| ::serde_json::json!({
+            "httpTokens": options.http_tokens().map(|value| value.as_str()),
+            "httpEndpoint": options.http_endpoint().map(|value| value.as_str()),
+            "httpPutResponseHopLimit": options.http_put_response_hop_limit(),
+        })),
         // "The ID of the AMI used to launch the instance" (`Instance$ImageId`).
         "imageId": instance.image_id,
         // "The instance type" (`Instance$InstanceType`).

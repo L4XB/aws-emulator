@@ -53,7 +53,11 @@ const REQUIRED_TAGS_PARAMETERS: &[&str] = &[
 /// `acm-certificate-rsa-check` and `route53-resolver-resolver-rule-tagged`. The first six
 /// are the rules this emulator EVALUATES, so the names below are the ones its own checks
 /// read (`MANAGED_RULES` and `ACCOUNT_MANAGED_RULES`).
-pub const MANAGED_RULE_PARAMETERS: [ManagedRuleParameters; 7] = [
+pub const MANAGED_RULE_PARAMETERS: [ManagedRuleParameters; 8] = [
+    ManagedRuleParameters {
+        identifier: "EC2_IMDSV2_CHECK",
+        declared: &[],
+    },
     ManagedRuleParameters {
         // "Checks if RSA certificates managed by AWS Certificate Manager (ACM) have a key
         // length of at least '2048' bits": the check reads the certificate's own key

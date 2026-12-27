@@ -1,0 +1,55 @@
+{
+  "schemaVersion": "0.3",
+  "description": "Require IMDSv2 on one EC2 instance and verify the resulting token mode.",
+  "assumeRole": "{{ AutomationAssumeRole }}",
+  "parameters": {
+    "InstanceId": {
+      "type": "String",
+      "description": "EC2 instance to update."
+    },
+    "AutomationAssumeRole": {
+      "type": "String",
+      "description": "IAM role for the automation."
+    },
+    "HttpPutResponseHopLimit": {
+      "type": "Integer",
+      "description": "A value of zero preserves the current hop limit.",
+      "default": 0,
+      "allowedPattern": "^([1-5]?\\d|6[0-4])$"
+    }
+  },
+  "mainSteps": [
+    {
+      "name": "RequireTokens",
+      "action": "aws:executeScript",
+      "timeoutSeconds": 60,
+      "onFailure": "Abort",
+      "inputs": {
+        "Runtime": "python3.11",
+        "Handler": "enforce",
+        "InputPayload": {
+          "InstanceId": "{{ InstanceId }}",
+          "HttpPutResponseHopLimit": "{{ HttpPutResponseHopLimit }}"
+        },
+        "Script": "import boto3\n\ndef enforce(event, context):\n    \"\"\"Require token-based metadata access on the selected instance.\"\"\"\n    hop = int(event.get(\"HttpPutResponseHopLimit\", 0))\n    if not 0 <= hop <= 64:\n        raise ValueError(\"Invalid metadata response hop limit\")\n    request = {\"InstanceId\": event[\"InstanceId\"], \"HttpTokens\": \"required\"}\n    if hop:\n        request[\"HttpPutResponseHopLimit\"] = hop\n    boto3.client(\"ec2\").modify_instance_metadata_options(**request)\n    return event[\"InstanceId\"]\n"
+      }
+    },
+    {
+      "name": "VerifyTokens",
+      "action": "aws:assertAwsResourceProperty",
+      "timeoutSeconds": 60,
+      "onFailure": "Abort",
+      "inputs": {
+        "Service": "ec2",
+        "Api": "DescribeInstances",
+        "InstanceIds": [
+          "{{ InstanceId }}"
+        ],
+        "PropertySelector": "$.Reservations[0].Instances[0].MetadataOptions.HttpTokens",
+        "DesiredValues": [
+          "required"
+        ]
+      }
+    }
+  ]
+}

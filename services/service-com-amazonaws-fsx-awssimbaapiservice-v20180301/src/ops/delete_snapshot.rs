@@ -140,8 +140,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     type Error = DeleteSnapshotError;
 
     const NAME: &'static str = "DeleteSnapshot";
-    const INPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::DELETE_SNAPSHOT_INPUT_SCHEMA;
-    const OUTPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::DELETE_SNAPSHOT_OUTPUT_SCHEMA;
+    const INPUT_SCHEMA: &'static ::aws_smithy_schema::Schema =
+        super::types::DELETE_SNAPSHOT_INPUT_SCHEMA;
+    const OUTPUT_SCHEMA: &'static ::aws_smithy_schema::Schema =
+        super::types::DELETE_SNAPSHOT_OUTPUT_SCHEMA;
     const SUCCESS_STATUS: u16 = 200u16;
 
     async fn handle(
@@ -153,10 +155,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // request metadata.
         let _ = ctx;
         let Some(state) = crate::state::service_state(&*self.engine) else {
-            return Err(DeleteSnapshotErrorModeled::InternalServerError(InternalServerError {
-                message: Some("the FSx snapshot store is unavailable".to_string()),
-            })
-            .into());
+            return Err(
+                DeleteSnapshotErrorModeled::InternalServerError(InternalServerError {
+                    message: Some("the FSx snapshot store is unavailable".to_string()),
+                })
+                .into(),
+            );
         };
 
         let mut store = state.lock();
@@ -186,12 +190,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // "After deletion, the snapshot no longer exists": the record is moved into
         // `DELETING` and the clock removes it, so a read taken straight after this call
         // still sees the snapshot on its way out, as AWS documents.
+        // A clone depends on the origin for as long as it exists. A full copy is independent.
+        if let Some(snapshot) = store.snapshots.get(&input.snapshot_id) {
+            let in_use = store
+                .volumes
+                .values()
+                .filter_map(|v| v.open_zfs_configuration.as_ref()?.origin_snapshot.as_ref())
+                .any(|o| {
+                    o.copy_strategy.as_deref() == Some("CLONE")
+                        && o.snapshot_arn.as_ref() == Some(&snapshot.resource_arn)
+                });
+            if in_use {
+                return Err(DeleteSnapshotErrorModeled::BadRequest(BadRequest {
+                    message: Some("A clone still references this snapshot.".into()),
+                })
+                .into());
+            }
+        }
         if store.begin_snapshot_deletion(&input.snapshot_id).is_none() {
-            return Err(DeleteSnapshotErrorModeled::SnapshotNotFound(SnapshotNotFound {
-                // The fixed sentence this error class states, which names no id.
-                message: Some(snapshot_not_found_message(SnapshotLookup::Delete)),
-            })
-            .into());
+            return Err(
+                DeleteSnapshotErrorModeled::SnapshotNotFound(SnapshotNotFound {
+                    // The fixed sentence this error class states, which names no id.
+                    message: Some(snapshot_not_found_message(SnapshotLookup::Delete)),
+                })
+                .into(),
+            );
         }
         if let Some(token) = input.client_request_token.clone() {
             store

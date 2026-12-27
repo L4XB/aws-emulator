@@ -371,6 +371,8 @@ pub struct ComAmazonawsFsxAwssimbaapiserviceV20180301State {
     pub volumes: BTreeMap<String, VolumeRecord>,
     /// Source of minted `VolumeId`s.
     pub next_volume_id_counter: u64,
+    /// Bounded idempotency records, checked against the live volume table on replay.
+    pub volume_tokens: IdempotentCreates<CreatedByToken>,
     /// Stored data repository associations, keyed by `AssociationId`. A `BTreeMap` for the
     /// same reason as `file_systems`: `DescribeDataRepositoryAssociations` pages over it, and
     /// minted ids sort in creation order. See [`data_repository_associations`] for the record.

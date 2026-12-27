@@ -11,8 +11,8 @@
 //! here, and the id the file system reports resolves to that stored record — never to a
 //! value nothing holds. A volume belongs to its file system, so it is removed with it.
 //!
-//! The volumes `CreateVolume` mints are not here yet: that operation is still at 501, and
-//! this slice holds exactly the volumes a file-system create provisions.
+//! OpenZFS children created by `CreateVolume` share this store and follow the same
+//! lifecycle transitions, pagination, tag lookups and file system cleanup as roots.
 
 use std::collections::BTreeMap;
 use std::time::{Instant, SystemTime};

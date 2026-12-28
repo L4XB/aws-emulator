@@ -159,9 +159,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // A report needs nothing from the request beyond its deserialized input.
-        let _ = ctx;
-
         // "The account ID of the expected bucket owner. If the account ID that you
         // provide does not match the actual owner of the bucket, the request fails with
         // the HTTP status code 403 Forbidden (access denied)"
@@ -189,8 +186,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         };
 
-        // Read-only: the guard is taken, the bucket's Region is copied out, and nothing
-        // is written.
+        // Resolve the principal before locking S3. Authorization can read IAM and STS state.
+        let caller = crate::service::request_authorization::request_caller(&*self.engine, ctx);
         let store = state.lock();
         let Some(bucket) = store.bucket(&input.bucket) else {
             // `GetBucketLocation` models no error at all, yet S3 answers a bucket it does
@@ -202,6 +199,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 crate::state::NO_SUCH_BUCKET_MESSAGE,
             ));
         };
+
+        if let Some(message) = crate::service::request_authorization::denial(
+            &caller,
+            bucket.policy.as_deref(),
+            &crate::service::request_authorization::AddressedTags::of(bucket),
+            crate::service::request_authorization::GET_BUCKET_LOCATION_ACTION,
+            &bucket.arn(&input.bucket),
+            &[],
+        ) {
+            return Err(crate::scaffolded::Scaffolded::unmodeled(
+                crate::state::ACCESS_DENIED_CODE,
+                crate::state::ACCESS_DENIED_STATUS,
+                message,
+            ));
+        }
 
         // "Buckets in Region us-east-1 have a LocationConstraint of null"
         // (`GetBucketLocationOutput$LocationConstraint`), which is why `us-east-1` is not

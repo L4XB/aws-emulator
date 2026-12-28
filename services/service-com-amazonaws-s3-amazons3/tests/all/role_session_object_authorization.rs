@@ -1456,3 +1456,50 @@ async fn a_part_copy_by_a_role_session_authorizes_its_source_read_against_that_s
         );
     }
 }
+
+/// Location access follows the bucket grant, independently of object access and other buckets.
+#[tokio::test]
+async fn get_bucket_location_requires_a_grant_for_the_named_bucket() {
+    const BUCKET: &str = "role-location-target";
+    const OTHER: &str = "role-location-neighbor";
+    let emulator = Emulator::new();
+    emulator.create_bucket(BUCKET).await;
+    emulator.create_bucket(OTHER).await;
+    let location = identity_statement(
+        "Allow",
+        json!("s3:GetBucketLocation"),
+        json!(format!("arn:aws:s3:::{BUCKET}")),
+    );
+    let listing = identity_statement(
+        "Allow",
+        json!("s3:ListBucket"),
+        json!(format!("arn:aws:s3:::{BUCKET}")),
+    );
+    let deny = identity_statement(
+        "Deny",
+        json!("s3:GetBucketLocation"),
+        json!(format!("arn:aws:s3:::{BUCKET}")),
+    );
+    for (name, policy, expected) in [
+        ("location-granted", vec![location.clone()], 200),
+        ("location-unrelated", vec![listing], 403),
+        ("location-denied", vec![location, deny], 403),
+    ] {
+        let session = emulator
+            .assumed_role(name, "location-check", Some(&identity_document(policy)))
+            .await;
+        for (bucket, status) in [(BUCKET, expected), (OTHER, 403)] {
+            let uri = format!("/{bucket}?location");
+            let reply = emulator
+                .s3(&session.access_key_id, "GET", &uri, b"")
+                .await;
+            assert_eq!(reply.status, status, "{name} on {bucket}");
+            let text = body_text(&reply);
+            if status == 403 {
+                assert!(text.contains("<Code>AccessDenied</Code>"), "{text}");
+            } else {
+                assert!(text.contains("LocationConstraint"), "{text}");
+            }
+        }
+    }
+}

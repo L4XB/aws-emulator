@@ -225,6 +225,9 @@ pub const GET_BUCKET_POLICY_ACTION: &str = "s3:GetBucketPolicy";
 /// a principal able to replace a bucket's policy without being able to remove it.
 pub const DELETE_BUCKET_POLICY_ACTION: &str = "s3:DeleteBucketPolicy";
 
+/// The permission for reading the bucket Region, evaluated against the bucket ARN.
+pub const GET_BUCKET_LOCATION_ACTION: &str = "s3:GetBucketLocation";
+
 /// The IAM action a read of a bucket's TAG SET is authorized under: "to use this operation,
 /// you must have permission to perform the `s3:GetBucketTagging` action" (`GetBucketTagging`'s
 /// own documentation).

@@ -440,7 +440,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Amazon EC2 did not create has produced nothing to name, so the job carries what that
         // service answered as the reason it failed and writes no point, exactly as a backup of a
         // resource no service holds does.
-        let mut withheld = withheld;
+        let mut withheld = withheld.or_else(|| {
+            captured
+                .contents
+                .s3_error
+                .as_ref()
+                .map(|message| crate::state::BackupFailure {
+                    status_message: message.clone(),
+                    message_category: "S3_BACKUP_FAILED".into(),
+                })
+        });
         let mut native_recovery_point_arn = None;
         if withheld.is_none() {
             match crate::state::ec2_recovery_point(

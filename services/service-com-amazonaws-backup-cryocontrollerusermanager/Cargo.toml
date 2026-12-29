@@ -49,6 +49,8 @@ aws-sdk-eventbridge = { version = "1", default-features = false }
 # (`state::restore_execution::perform_restore`). Only the generated client is
 # needed — the emulator supplies the transport.
 aws-sdk-dynamodb = { version = "1", default-features = false }
+# Versioned object capture and fresh restore destinations through the embedded router.
+aws-sdk-s3 = { version = "1", default-features = false }
 # The AWS SDK for Amazon EC2, driven over the same in-process callback: the recovery point a
 # backup of an Amazon EBS volume or an Amazon EC2 instance writes IS the snapshot or the AMI
 # Amazon EC2 creates for it, so that artefact is created through EC2's own API

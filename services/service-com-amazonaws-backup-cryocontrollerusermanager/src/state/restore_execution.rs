@@ -135,6 +135,7 @@ pub async fn perform_restore(
     restore: RestoreRequest<'_>,
 ) -> RestoreOutcome {
     match restore.resource_type {
+        Some("S3") => super::s3_snapshot::restore(callback, &restore).await,
         Some(RESOURCE_TYPE_DYNAMODB) => restore_dynamodb_table(callback, &restore).await,
         // An Amazon EFS file system is created back in Amazon EFS, from the configuration the
         // backup captured of it ([`super::restore_file_system`]).

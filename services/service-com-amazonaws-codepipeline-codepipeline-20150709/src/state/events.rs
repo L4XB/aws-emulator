@@ -257,7 +257,9 @@ pub(super) fn record_state_changes(
                         StateChange {
                             detail_type: ACTION_EXECUTION_STATE_CHANGE,
                             approval_summary: if state == STATE_STARTED {
-                                action.summary.clone()
+                                // The request is available at STARTED. A reviewer response only
+                                // exists after the decision and must never be published here.
+                                action.request_summary.clone()
                             } else {
                                 None
                             },

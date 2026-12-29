@@ -69,7 +69,7 @@ const MAX_TARGETS_RESOLVED: usize = super::MAX_COLLECTION_ENTRIES;
 /// the one place this tree states that grammar) instead of being interpolated as given:
 /// `None` for a value that would name an authority the caller chose rather than the peer
 /// service this emulator asks.
-fn elastic_load_balancing(
+pub(crate) fn elastic_load_balancing(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
 ) -> Option<::aws_sdk_elasticloadbalancingv2::Client> {

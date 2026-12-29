@@ -275,3 +275,91 @@ pub async fn placement_has_dedicated_tenancy(
     }
     false
 }
+
+/// Place explicit Windows share interfaces in their own subnets through EC2.
+pub(crate) async fn placement_interfaces(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    input: &crate::ops::types::CreateFileSystemInput,
+    resolved: &[super::SubnetRecord],
+) -> Result<Vec<String>, ()> {
+    let groups = input.security_group_ids.as_deref().unwrap_or_default();
+    if groups.is_empty() || input.file_system_type != "WINDOWS" {
+        return Ok(Vec::new());
+    }
+    let subnets = input.subnet_ids.as_slice();
+    let config = input.windows_configuration.as_ref().ok_or(())?;
+    let multi = config.deployment_type.as_deref() == Some("MULTI_AZ_1");
+    // The resolver appends the preferred subnet after the placement subnets.
+    // Compare the zones of the placement entries only.
+    let count = if multi { 2 } else { 1 };
+    if subnets.len() != count
+        || resolved.len() < count
+        || config
+            .preferred_subnet_id
+            .as_ref()
+            .is_some_and(|id| !subnets.contains(id))
+        || (multi
+            && (resolved[0].vpc_id != resolved[1].vpc_id
+                || resolved[0].availability_zone == resolved[1].availability_zone))
+    {
+        return Err(());
+    }
+    let description = "Amazon FSx for Windows File Server";
+    let client = ec2(ctx, region).ok_or(())?;
+    let mut ids = Vec::new();
+    for subnet in subnets {
+        let reply = client
+            .create_network_interface()
+            .subnet_id(subnet)
+            .description(description)
+            .set_groups(Some(groups.to_vec()))
+            .send()
+            .await;
+        let Some(id) = reply
+            .as_ref()
+            .ok()
+            .and_then(|v| v.network_interface())
+            .and_then(|eni| eni.network_interface_id())
+            .filter(|id| !id.is_empty())
+        else {
+            if !release_interfaces(ctx, region, &ids).await {
+                ::tracing::warn!("EC2 could not release all partially allocated FSx interfaces");
+            }
+            return Err(());
+        };
+        ids.push(id.to_owned());
+    }
+    Ok(ids)
+}
+
+/// Only remove interfaces allocated by this service. A repeated cleanup is safe.
+pub(crate) async fn release_interfaces(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    ids: &[String],
+) -> bool {
+    use ::aws_sdk_ec2::error::ProvideErrorMetadata;
+    if ids.is_empty() {
+        return true;
+    }
+    let Some(client) = ec2(ctx, region) else {
+        return false;
+    };
+    let mut done = true;
+    for id in ids {
+        if let Err(error) = client
+            .delete_network_interface()
+            .network_interface_id(id)
+            .send()
+            .await
+        {
+            if error.as_service_error().and_then(|e| e.code())
+                != Some("InvalidNetworkInterfaceID.NotFound")
+            {
+                done = false;
+            }
+        }
+    }
+    done
+}

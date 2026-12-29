@@ -284,8 +284,7 @@ async fn account_subnets(
 /// `region`: every subnet its interfaces go in, every security group those interfaces
 /// carry, and the one VPC all of them belong to.
 ///
-/// `Ok(())` for a request every one of whose identifiers the account has, all in one VPC —
-/// and for one EC2 could not be asked about at all, which is evidence of nothing (see this
+/// Return the resolved VPC when EC2 answered, and None when no owner answered (see this
 /// module's documentation). `Err` carries the message for the operation's
 /// `BadRequestException`.
 ///
@@ -296,9 +295,10 @@ pub async fn resolve_vpc_link_network(
     region: &str,
     subnet_ids: &[String],
     security_group_ids: &[String],
-) -> Result<(), String> {
+) -> Result<Option<String>, String> {
     let placement = resolve_vpc_link_subnets(ctx, region, subnet_ids).await?;
-    resolve_vpc_link_security_groups(ctx, region, security_group_ids, placement.as_deref()).await
+    resolve_vpc_link_security_groups(ctx, region, security_group_ids, placement.as_deref()).await?;
+    Ok(placement)
 }
 
 /// Resolve every `SubnetIds` identifier a `CreateVpcLink` names against the subnets the

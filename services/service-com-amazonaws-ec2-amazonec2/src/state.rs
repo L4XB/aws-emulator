@@ -2486,6 +2486,8 @@ pub use vm_import_service_role::*;
 pub mod capacity_reservation_resource_groups;
 pub use capacity_reservation_resource_groups::*;
 
+mod fast_snapshot_restore_events;
+
 /// The fast snapshot restores the account holds — what one (snapshot, Availability Zone)
 /// pair is stored as, the lifecycle the clock owes it and the one reading of the request
 /// members an enable and a disable share — in a module of its own, re-exported so a handler

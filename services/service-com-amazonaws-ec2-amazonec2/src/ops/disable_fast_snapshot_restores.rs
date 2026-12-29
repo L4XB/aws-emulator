@@ -206,6 +206,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // ONE instant for the whole answer, so a call that straddles a transition's due
         // instant cannot report two of its own pairs at different phases.
         let observed = ::std::time::Instant::now();
+        let mut changes = Vec::new();
         let mut successful = Vec::new();
         let mut unsuccessful = Vec::new();
         for snapshot_id in &requested.snapshot_ids {
@@ -237,6 +238,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         now,
                     ) {
                         Some(record) => {
+                            changes.push(record.clone());
                             successful.push(record.disable_item_at(observed, requested.zone_form));
                             None
                         }
@@ -268,6 +270,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
+        drop(store);
+        for record in changes {
+            record.publish_restore_changes(&region, state.clone(), ctx.callback().clone());
+        }
         // Both sets are reported EMPTY rather than omitted when nothing landed in them: the
         // call did run, and an absent member would say instead that the service has nothing
         // to say about that channel.

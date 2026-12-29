@@ -183,6 +183,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
+        // A full copy owns its data. A clone continues to reference the snapshot.
+        if let Some(source) = store.snapshots.get(&input.snapshot_id) {
+            if store.volumes.values().any(|volume| {
+                volume
+                    .open_zfs_configuration
+                    .as_ref()
+                    .and_then(|config| config.origin_snapshot.as_ref())
+                    .is_some_and(|origin| {
+                        origin.copy_strategy.as_deref() == Some("CLONE")
+                            && origin.snapshot_arn.as_ref() == Some(&source.resource_arn)
+                    })
+            }) {
+                return Err(DeleteSnapshotErrorModeled::BadRequest(BadRequest {
+                    message: Some(
+                        "A volume still uses this snapshot as its clone origin.".to_string(),
+                    ),
+                })
+                .into());
+            }
+        }
+
         // "After deletion, the snapshot no longer exists": the record is moved into
         // `DELETING` and the clock removes it, so a read taken straight after this call
         // still sees the snapshot on its way out, as AWS documents.

@@ -11,8 +11,7 @@
 //! here, and the id the file system reports resolves to that stored record — never to a
 //! value nothing holds. A volume belongs to its file system, so it is removed with it.
 //!
-//! The volumes `CreateVolume` mints are not here yet: that operation is still at 501, and
-//! this slice holds exactly the volumes a file-system create provisions.
+//! OpenZFS children created by `CreateVolume` share this store and its lifecycle.
 
 use std::collections::BTreeMap;
 use std::time::{Instant, SystemTime};
@@ -125,6 +124,7 @@ pub struct VolumeRecord {
     pub creation_time: SystemTime,
     pub resource_arn: String,
     pub tags: BTreeMap<String, String>,
+    pub ontap_configuration: Option<crate::ops::types::OntapVolumeConfiguration>,
     pub open_zfs_configuration: Option<OpenZFSVolumeConfiguration>,
     pub pending: Option<PendingTransition>,
 }
@@ -138,10 +138,7 @@ impl VolumeRecord {
             file_system_id: Some(self.file_system_id.clone()),
             lifecycle: Some(self.lifecycle.clone()),
             name: Some(self.name.clone()),
-            // An ONTAP volume belongs to a storage virtual machine, which
-            // `CreateStorageVirtualMachine` (still 501) would mint: this slice holds no
-            // ONTAP volumes, so there is no configuration of one to report.
-            ontap_configuration: None,
+            ontap_configuration: self.ontap_configuration.clone(),
             resource_arn: Some(self.resource_arn.clone()),
             tags: tag_list(&self.tags),
             volume_id: Some(self.volume_id.clone()),
@@ -162,10 +159,8 @@ impl VolumeRecord {
     pub fn filtered_value(&self, filter_name: &str) -> Option<&str> {
         match filter_name {
             VOLUME_FILTER_FILE_SYSTEM_ID => Some(self.file_system_id.as_str()),
-            // A storage virtual machine is an ONTAP resource this slice does not store
-            // (`CreateStorageVirtualMachine` is still 501), and an OpenZFS volume belongs
-            // to none, so no value of this filter selects one.
-            VOLUME_FILTER_STORAGE_VIRTUAL_MACHINE_ID => None,
+            VOLUME_FILTER_STORAGE_VIRTUAL_MACHINE_ID => self.ontap_configuration.as_ref()
+                .and_then(|v|v.storage_virtual_machine_id.as_deref()),
             _ => None,
         }
     }
@@ -195,6 +190,7 @@ pub fn open_zfs_root_volume(
         lifecycle: VOLUME_LIFECYCLE_CREATING.to_string(),
         creation_time: SystemTime::now(),
         tags,
+        ontap_configuration: None,
         open_zfs_configuration: Some(OpenZFSVolumeConfiguration {
             parent_volume_id: None,
             volume_path: Some(OPEN_ZFS_ROOT_VOLUME_PATH.to_string()),
@@ -209,10 +205,7 @@ pub fn open_zfs_root_volume(
             copy_tags_to_snapshots: requested
                 .and_then(|configuration| configuration.copy_tags_to_snapshots)
                 .or(Some(DEFAULT_COPY_TAGS_TO_SNAPSHOTS)),
-            // The volume was created with the file system, not from a snapshot, and no
-            // snapshot operation has run against it: `CreateSnapshot`,
-            // `RestoreVolumeFromSnapshot` and `CopySnapshotAndUpdateVolume` are the
-            // operations that would fill these, and each is still at 501.
+            // File-system creation does not restore the root from a snapshot.
             origin_snapshot: None,
             read_only: requested.and_then(|configuration| configuration.read_only),
             nfs_exports: requested.and_then(|configuration| configuration.nfs_exports.clone()),
@@ -257,6 +250,7 @@ pub fn open_zfs_root_volume_from_record(
         lifecycle: VOLUME_LIFECYCLE_CREATING.to_string(),
         creation_time: SystemTime::now(),
         tags,
+        ontap_configuration: None,
         open_zfs_configuration: Some(recorded.clone()),
         pending: Some(PendingTransition::due_now_plus_span(
             TransitionTarget::Available,

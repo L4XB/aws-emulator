@@ -25,7 +25,11 @@ pub struct Emulator {
 
 impl Emulator {
     pub fn start() -> Self {
-        let engine = Arc::new(engine::InMemoryEngine::new());
+        Self::over_engine(Arc::new(engine::InMemoryEngine::new()))
+    }
+
+    /// Share the owner services' tagged resources with Cost Explorer.
+    pub fn over_engine(engine: Arc<engine::InMemoryEngine>) -> Self {
         let mut router = MultiServiceRouter::new();
         // These tests send unsigned requests, so signature verification is off; routing
         // still goes through the production `can_handle`/routing table.

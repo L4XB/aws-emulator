@@ -27,9 +27,8 @@ pub fn discover<Eng: Send + Sync + 'static>(
     parts: &http::request::Parts,
 ) -> Option<BTreeSet<String>> {
     let region = tagging::state::request_region(parts);
-    let owned = tagging::state::owners::tagged_resources(engine, &region);
-    let store = tagging::state::service_state(engine)?;
-    let resources = store.lock().resources_in_region(owned, &region);
+    // Keep ownership, deletion and lock ordering identical to GetTagKeys.
+    let resources = tagging::state::reported_resources(engine, &region)?;
     Some(
         resources
             .into_iter()

@@ -193,7 +193,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // is a refusal, not a no-op — a caller that deletes twice has to be able to tell
             // the deletion it performed from one it did not, and a waiter polling for the
             // volume to be gone needs the not-found answer to stop.
-            let Some(record) = store.volumes.get_mut(&input.volume_id) else {
+            let Some(record) = store
+                .volumes
+                .get_mut(&input.volume_id)
+                .filter(|record| record.belongs_to(&region))
+            else {
                 return Err(invalid_volume_id_not_found(&input.volume_id));
             };
 

@@ -4518,6 +4518,8 @@ pub struct ComAmazonawsEc2Amazonec2State {
     /// disagree about one Region. PRIVATE, like the single-word setting above, so those
     /// accessors are the only way in.
     pub(super) ebs_encryption_by_default_regions: BTreeSet<String>,
+    /// Canonical EBS customer key ARNs, scoped to this account and request Region.
+    pub(super) ebs_key_overrides: BTreeMap<String, String>,
     /// Whether this account has access to the EC2 SERIAL CONSOLE of its instances.
     ///
     /// ONE value for the whole account rather than a map keyed by Region, because the

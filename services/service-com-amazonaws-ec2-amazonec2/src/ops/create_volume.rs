@@ -695,7 +695,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CreateVolume<Eng>
         let source_snapshot = match input.snapshot_id.as_deref() {
             None => None,
             Some(snapshot_id) => {
-                let held_here = store.snapshots.get(snapshot_id).map(|record| {
+                let held = store.snapshots.get(snapshot_id);
+                if held.is_some_and(|record| record.region != region) {
+                    return Err(volume_source_snapshot_unresolvable(snapshot_id));
+                }
+                let held_here = held.map(|record| {
                     crate::state::SnapshotRestoreSource {
                         volume_size: record.view.volume_size,
                         encrypted: record.view.encrypted,
@@ -813,11 +817,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CreateVolume<Eng>
         // encrypted at all is protected by no key, and an encrypted volume that names none
         // is encrypted under the account's default EBS key, which this emulator holds no
         // record of and so reports as no key.
-        let kms_key_id = input.kms_key_id.clone().or_else(|| {
+        let requested_key = input.kms_key_id.clone().or_else(|| {
             source_snapshot
                 .as_ref()
                 .and_then(|source| source.kms_key_id.clone())
                 .filter(|_| encrypted)
+        });
+        // Only new encrypted disks with no source or explicit preference inherit this
+        // account setting. Keep the original request separate for token replays.
+        let inherited = encrypted && input.snapshot_id.is_none() && requested_key.is_none();
+        let kms_key_id = requested_key.clone().or_else(|| {
+            if inherited { store.ebs_key_override(&region) } else { None }
         });
 
         // The caller-chosen bytes this create would retain for the process's lifetime:
@@ -865,13 +875,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CreateVolume<Eng>
                 ),
                 trim_on_attach: Some(trim_on_attach.clone()),
                 encrypted: Some(encrypted),
-                kms_key_id: kms_key_id.clone(),
+                kms_key_id: requested_key,
                 tags: tags
                     .iter()
                     .map(|(key, value)| (key.clone(), value.clone()))
                     .collect(),
             };
-            if RequestedVolume::of(&stored.view) != requested {
+            let mut original = RequestedVolume::of(&stored.view);
+            if stored.inherited_kms_key {
+                original.kms_key_id = None;
+            }
+            if original != requested {
                 return Err(crate::state::idempotent_parameter_mismatch());
             }
         }
@@ -950,8 +964,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CreateVolume<Eng>
         // with: every read of the volume names the key, while the create's own answer names
         // the reference it was given ([`crate::state::VolumeRecord::kms_key_arn`], where both
         // readers are stated).
-        if let Some(key_arn) = resolved_key_arn {
-            if let Some(record) = store.volumes.get_mut(&volume_id) {
+        if let Some(record) = store.volumes.get_mut(&volume_id) {
+            if inherited {
+                record.inherited_kms_key = kms_key_id.is_some();
+                record.kms_key_arn = kms_key_id.clone();
+            } else if let Some(key_arn) = resolved_key_arn {
                 record.kms_key_arn = Some(key_arn.to_string());
             }
         }

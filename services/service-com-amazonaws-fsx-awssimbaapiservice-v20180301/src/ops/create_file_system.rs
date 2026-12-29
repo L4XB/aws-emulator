@@ -451,6 +451,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // stored, whether or not the request stated it. Applied to the record, so the
         // response below and every later read of the record report the same value.
         record.materialize_provisioned_disk_iops();
+        store.assign_lustre_mount(&mut record);
 
         // An FSx for OpenZFS file system is created WITH a volume: its root volume, whose
         // id the configuration reports and whose configuration this create states. It is a

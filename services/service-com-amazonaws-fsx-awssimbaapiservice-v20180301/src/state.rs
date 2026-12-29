@@ -495,6 +495,42 @@ pub struct IdempotentCreate {
 }
 
 impl ComAmazonawsFsxAwssimbaapiserviceV20180301State {
+    /// Assign once while holding the same store lock as the insertion. A restored file
+    /// system receives a new name even when it inherits the source configuration.
+    /// https://docs.aws.amazon.com/fsx/latest/APIReference/API_LustreFileSystemConfiguration.html
+    pub(crate) fn assign_lustre_mount(&self, record: &mut FileSystemRecord) {
+        if record.file_system_type != "LUSTRE" {
+            return;
+        }
+        let config = record
+            .lustre_configuration
+            .get_or_insert_with(Default::default);
+        let deployment = config
+            .deployment_type
+            .get_or_insert_with(|| "SCRATCH_1".into());
+        if deployment == "SCRATCH_1" {
+            config.mount_name = Some("fsx".into());
+            return;
+        }
+
+        // Eight hexadecimal characters fit the API. At most MAX_FILE_SYSTEMS are live,
+        // so even a counter wrap finds an unused value after a bounded number of probes.
+        let live: BTreeSet<&str> = self
+            .file_systems
+            .values()
+            .filter_map(|fs| fs.lustre_configuration.as_ref()?.mount_name.as_deref())
+            .collect();
+        let mut next = self.next_id_counter as u32;
+        loop {
+            let name = format!("{next:08x}");
+            if !live.contains(name.as_str()) {
+                config.mount_name = Some(name);
+                break;
+            }
+            next = next.wrapping_add(1);
+        }
+    }
+
     /// Apply every lifecycle transition the clock has already made due.
     ///
     /// Called at the top of every handler, reporting ones included: this materialises a
@@ -1327,8 +1363,7 @@ pub fn stored_windows_configuration(
 
 /// The stored Lustre configuration for a `CreateFileSystemLustreConfiguration`.
 ///
-/// `MountName` is server-generated and `DataRepositoryConfiguration` belongs to the data
-/// repository operations still at 501, so both stay absent.
+/// The store assigns a mount identity before building the create or restore response.
 pub fn stored_lustre_configuration(
     requested: &CreateFileSystemLustreConfiguration,
 ) -> LustreFileSystemConfiguration {

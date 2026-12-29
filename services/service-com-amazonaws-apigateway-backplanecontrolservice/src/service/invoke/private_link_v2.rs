@@ -35,7 +35,18 @@ fn matches_dns(authority: &str, host: &str) -> bool {
     let Ok(value) = authority.parse::<::http::uri::Authority>() else {
         return false;
     };
-    !authority.contains('@') && !host.is_empty() && value.host().eq_ignore_ascii_case(host)
+    let Ok(endpoint) = host.parse::<::http::uri::Authority>() else {
+        return false;
+    };
+    if authority.contains('@') || host.contains('@') || endpoint.host().is_empty() {
+        return false;
+    }
+    // Local listeners publish a full authority with an ephemeral port.
+    // Two load balancers can share the same loopback host.
+    if host.contains(':') {
+        return endpoint.port_u16().is_some() && authority.eq_ignore_ascii_case(host);
+    }
+    value.host().eq_ignore_ascii_case(endpoint.host())
 }
 
 async fn resolve(
@@ -103,5 +114,9 @@ mod tests {
         assert!(!matches_dns("app.local.example", "app.local"));
         assert!(!matches_dns("other@app.local", "app.local"));
         assert!(!matches_dns("", ""));
+        assert!(matches_dns("127.0.0.1:31001", "127.0.0.1:31001"));
+        assert!(!matches_dns("127.0.0.1:31002", "127.0.0.1:31001"));
+        assert!(!matches_dns("127.0.0.1", "127.0.0.1:31001"));
+        assert!(!matches_dns("127.0.0.1:31001", "127.0.0.1:bad"));
     }
 }

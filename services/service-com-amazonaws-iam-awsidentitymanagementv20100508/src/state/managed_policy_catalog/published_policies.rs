@@ -1188,6 +1188,17 @@ pub(crate) const PUBLISHED_POLICIES: &[AwsManagedPolicy] = &[
         is_attachable: true,
         document: None,
     },
+    // https://docs.aws.amazon.com/aws-managed-policy/latest/reference/AmazonEKSServicePolicy.html
+    AwsManagedPolicy {
+        path: "/",
+        policy_name: "AmazonEKSServicePolicy",
+        policy_id: "ANPAJFCNXU6HPGCIVXYDI",
+        default_version_id: "v7",
+        published: "2018-05-27T21:08:21Z",
+        revised: "2024-10-14T21:12:40Z",
+        is_attachable: true,
+        document: Some(r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["ec2:CreateNetworkInterface","ec2:CreateNetworkInterfacePermission","ec2:DeleteNetworkInterface","ec2:DescribeInstances","ec2:DescribeNetworkInterfaces","ec2:DetachNetworkInterface","ec2:DescribeSecurityGroups","ec2:DescribeSubnets","ec2:DescribeVpcs","ec2:ModifyNetworkInterfaceAttribute","iam:ListAttachedRolePolicies","eks:UpdateClusterVersion","ec2:GetSecurityGroupsForVpc"],"Resource":"*"},{"Effect":"Allow","Action":["ec2:CreateTags","ec2:DeleteTags"],"Resource":["arn:aws:ec2:*:*:vpc/*","arn:aws:ec2:*:*:subnet/*"]},{"Effect":"Allow","Action":["ec2:CreateTags"],"Resource":["arn:aws:ec2:*:*:network-interface/*"],"Condition":{"StringLike":{"aws:RequestTag/Name":"eks-cluster-*"}}},{"Effect":"Allow","Action":"route53:AssociateVPCWithHostedZone","Resource":"*"},{"Effect":"Allow","Action":"logs:CreateLogGroup","Resource":"*"},{"Effect":"Allow","Action":["logs:CreateLogStream","logs:DescribeLogStreams"],"Resource":"arn:aws:logs:*:*:log-group:/aws/eks/*:*"},{"Effect":"Allow","Action":"logs:PutLogEvents","Resource":"arn:aws:logs:*:*:log-group:/aws/eks/*:*:*"},{"Effect":"Allow","Action":"iam:CreateServiceLinkedRole","Resource":"arn:aws:iam::*:role/aws-service-role/eks.amazonaws.com/AWSServiceRoleForAmazonEKS","Condition":{"StringLike":{"iam:AWSServiceName":"eks.amazonaws.com"}}}]}"#),
+    },
     // The policy AWS publishes for the VPC resource controller of an Amazon EKS cluster
     // ("Amazon EKS cluster IAM role", Amazon EKS User Guide), which the cluster role carries
     // beside the cluster policy so the controller can manage the branch network interfaces a
@@ -4997,3 +5008,24 @@ pub(crate) const PUBLISHED_POLICIES: &[AwsManagedPolicy] = &[
         document: Some(r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["s3:GetBucketAcl","s3:GetBucketLocation","s3:GetObject","s3:ListBucket","s3:PutObject"],"Resource":["arn:aws:s3:::import-to-ec2-*"]},{"Effect":"Allow","Action":["ec2:CancelConversionTask","ec2:CreateTags","ec2:DescribeConversionTasks","ec2:DescribeImages","ec2:DescribeInstances","ec2:DescribeSnapshots","ec2:DescribeTags","ec2:ImportInstance","ec2:ImportVolume"],"Resource":"*"}]}"#),
     },
 ];
+
+#[cfg(test)]
+mod eks_service_policy_metadata {
+    use super::*;
+
+    #[test]
+    fn cluster_role_entries_are_unique() {
+        for name in ["AmazonEKSServicePolicy", "AmazonEKSVPCResourceController"] {
+            let entries = PUBLISHED_POLICIES.iter()
+                .filter(|item| item.policy_name.eq_ignore_ascii_case(name))
+                .collect::<Vec<_>>();
+            assert_eq!(entries.len(), 1);
+            assert_eq!(entries[0].path, "/");
+            assert!(entries[0].is_attachable);
+            if name == "AmazonEKSServicePolicy" {
+                assert_eq!(entries[0].default_version_id, "v7");
+                assert!(entries[0].document.is_some());
+            }
+        }
+    }
+}

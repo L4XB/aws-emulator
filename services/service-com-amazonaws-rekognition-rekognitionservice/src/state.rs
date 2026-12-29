@@ -511,10 +511,8 @@ pub struct Project {
 /// minted for it.
 ///
 /// A version is what a project policy grants copying of, so what this record has to answer
-/// is whether an ARN names a version this project holds. Everything a version reports about
-/// its TRAINING belongs to the operations that create and describe one, each of which is an
-/// unimplemented 501 until it is written; this record carries what identifies the version
-/// and nothing a trainer would have had to measure.
+/// is whether an ARN names a version this project holds. DescribeProjectVersions
+/// returns this identity and timestamp. Training status and metrics are unavailable.
 #[derive(Debug, Clone)]
 pub struct ProjectVersion {
     /// `CreateProjectVersion.VersionName` — the project's key for the version.

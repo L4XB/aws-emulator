@@ -1164,11 +1164,15 @@ pub fn ipv6_prefix_is_free(
 /// choice is judged by [`ipv6_prefix_is_free`], and the walk steps over a holding in one step
 /// the way the address search does, so one call's work is bounded by what it hands out plus
 /// what the account already holds.
+///
+/// When prefix reservations exist, only whole /80s within one such reservation
+/// qualify. Keep the emulator's deterministic lowest-first choice across pools.
 pub fn free_subnet_ipv6_prefixes(
     block: &str,
     taken_addresses: &[String],
     taken_prefixes: &[String],
     how_many: usize,
+    pools: &[&str],
 ) -> Option<Vec<String>> {
     // The same ceiling, on the same terms as [`free_subnet_ipv6_addresses`]: the bound on
     // what one request can make this walk do holds in the walk, not only in its callers.
@@ -1186,12 +1190,27 @@ pub fn free_subnet_ipv6_prefixes(
     let step = 1u128.checked_shl(u32::from(128 - IPV6_PREFIX_DELEGATION_PREFIX_LENGTH))?;
     let last = base.checked_add(size - 1)?;
     let taken = taken_ipv6_ranges(taken_addresses, taken_prefixes);
-    // The second aligned sub-block: the first holds the subnet's reserved addresses.
+    // Only the first /80 of the subnet holds reserved addresses. The first
+    // /80 of an interior reservation is usable, even if it is the entire pool.
+    let mut ranges: Vec<_> = if pools.is_empty() {
+        vec![(base, last)]
+    } else {
+        pools.iter().filter_map(|p| ipv6_cidr_bounds(p))
+            .filter(|&(lo, hi)| lo >= base && hi <= last && hi - lo >= step - 1)
+            .collect()
+    };
+    ranges.sort_unstable();
+    let mut ranges = ranges.into_iter().peekable();
     let mut start = base.checked_add(step)?;
-    // Grown as each one is chosen, inside the ceiling above.
     let mut chosen: Vec<String> = Vec::new();
-    while chosen.len() < how_many && start < last {
+    while chosen.len() < how_many {
+        let &(lo, hi) = ranges.peek()?;
+        start = start.max(lo);
         let end = start.checked_add(step - 1)?;
+        if end > hi {
+            ranges.next();
+            continue;
+        }
         let held = taken_ipv6_range_at(&taken, start).map(|(_, held_last)| held_last).or_else(|| {
             taken
                 .get(taken.partition_point(|(held_first, _)| *held_first <= start))
@@ -3988,5 +4007,45 @@ impl ComAmazonawsEc2Amazonec2State {
             client_token.as_deref(),
         ));
         Some(carrier_gateway)
+    }
+}
+
+#[cfg(test)]
+mod reserved_ipv6_tests {
+    use super::free_subnet_ipv6_prefixes;
+
+    const SUBNET: &str = "2001:db8:42:1::/64";
+    const ONE: &str = "2001:db8:42:1:1000::/80";
+    const TWO: &str = "2001:db8:42:1:1001::/80";
+
+    #[test]
+    fn one_interior_reservation_supplies_its_entire_prefix() {
+        let prefixes = free_subnet_ipv6_prefixes(SUBNET, &[], &[], 1, &[ONE]).unwrap();
+        assert_eq!(prefixes, [ONE]);
+        assert!(free_subnet_ipv6_prefixes(SUBNET, &[], &[], 2, &[ONE]).is_none());
+        assert!(free_subnet_ipv6_prefixes(SUBNET, &[], &prefixes, 1, &[ONE]).is_none());
+    }
+
+    #[test]
+    fn occupied_addresses_and_whole_prefixes_are_skipped_across_pools() {
+        let pools = ["2001:db8:42:1:2000::/80", "2001:db8:42:1:1000::/79"];
+        let taken = ["2001:db8:42:1:1000::55".to_string()];
+        let prefixes = free_subnet_ipv6_prefixes(SUBNET, &taken, &[], 2, &pools).unwrap();
+        assert_eq!(prefixes, [TWO, pools[0]]);
+        let held = [ONE.to_string()];
+        assert_eq!(free_subnet_ipv6_prefixes(SUBNET, &[], &held, 2, &pools), Some(prefixes));
+    }
+
+    #[test]
+    fn no_partial_prefix_or_out_of_subnet_space_can_be_delegated() {
+        for pool in ["2001:db8:42:1:1000::/81", "2001:db8:42:2:1000::/80", "2001:db8:42:1::/80"] {
+            assert!(free_subnet_ipv6_prefixes(SUBNET, &[], &[], 1, &[pool]).is_none());
+        }
+    }
+
+    #[test]
+    fn no_reservations_preserves_the_original_subnet_walk() {
+        let prefixes = free_subnet_ipv6_prefixes(SUBNET, &[], &[], 2, &[]).unwrap();
+        assert_eq!(prefixes, ["2001:db8:42:1:1::/80", "2001:db8:42:1:2::/80"]);
     }
 }

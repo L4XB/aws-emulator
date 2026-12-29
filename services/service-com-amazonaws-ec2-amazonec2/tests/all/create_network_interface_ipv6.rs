@@ -616,3 +616,42 @@ async fn described_ids(router: &MultiServiceRouter) -> Vec<String> {
     .await;
     elements(&body, "networkInterfaceId")
 }
+
+/// Automatic allocation must discover the sole prefix reservation on either write path.
+/// Neither request names the desired prefix.
+#[tokio::test]
+async fn automatic_delegation_follows_subnet_prefix_reservations() {
+    for existing in [false, true] {
+        let case = if existing { "assign after create" } else { "allocate at create" };
+        let f = fixtures(case).await;
+        let reserved = "2001:db8:a:1:1000::/80";
+        ok(
+            case,
+            &f.router,
+            "CreateSubnetCidrReservation",
+            &[
+                param("SubnetId", &f.dual_stack_subnet),
+                param("Cidr", reserved),
+                param("ReservationType", "prefix"),
+            ],
+        )
+        .await;
+        let mut params = vec![param("SubnetId", &f.dual_stack_subnet)];
+        if !existing {
+            params.push(param("Ipv6PrefixCount", "1"));
+        }
+        let created = ok(case, &f.router, "CreateNetworkInterface", &params).await;
+        let eni = member(case, &created, "networkInterfaceId");
+        if existing {
+            ok(
+                case,
+                &f.router,
+                "AssignIpv6Addresses",
+                &[param("NetworkInterfaceId", &eni), param("Ipv6PrefixCount", "1")],
+            )
+            .await;
+        }
+        let read = described(case, &f.router, &eni).await;
+        assert_eq!(elements(&read, "ipv6Prefix"), [reserved], "{case}");
+    }
+}

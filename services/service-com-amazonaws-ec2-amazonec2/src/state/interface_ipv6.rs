@@ -298,6 +298,7 @@ impl ComAmazonawsEc2Amazonec2State {
     /// leaves the store exactly as it found it.
     pub fn resolve_requested_ipv6<E>(
         &self,
+        subnet_id: &str,
         block: &str,
         requested: &RequestedInterfaceIpv6,
     ) -> Result<AssignedInterfaceIpv6, Scaffolded<E>> {
@@ -372,9 +373,17 @@ impl ComAmazonawsEc2Amazonec2State {
         // block, at the one size Prefix Delegation hands out.
         let to_delegate = requested.wanted_prefixes.saturating_sub(prefixes.len());
         if to_delegate > 0 {
-            let Some(chosen) =
-                free_subnet_ipv6_prefixes(block, &taken_addresses, &taken_prefixes, to_delegate)
-            else {
+            // Automatic delegation uses the subnet's prefix reservations when present.
+            // https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/ec2-prefix-eni.html
+            let pools: Vec<&str> = self.subnet_cidr_reservations.values()
+                .filter(|r| r.subnet_id.as_deref() == Some(subnet_id)
+                    && r.reservation_type.as_deref() == Some("prefix"))
+                .filter_map(|r| r.cidr.as_deref())
+                .filter(|cidr| ipv6_cidr_block_contains(block, cidr))
+                .collect();
+            let Some(chosen) = free_subnet_ipv6_prefixes(
+                block, &taken_addresses, &taken_prefixes, to_delegate, &pools,
+            ) else {
                 return Err(insufficient_free_ipv6_addresses());
             };
             prefixes.extend(chosen);

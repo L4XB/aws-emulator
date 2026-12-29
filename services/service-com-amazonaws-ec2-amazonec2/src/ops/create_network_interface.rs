@@ -537,7 +537,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let Some(block) = store.subnet_ipv6_cidr_block(&subnet_id) else {
                 return Err(state::subnet_has_no_ipv6_range());
             };
-            store.resolve_requested_ipv6(&block, &requested_ipv6)?
+            store.resolve_requested_ipv6(&subnet_id, &block, &requested_ipv6)?
         } else {
             state::AssignedInterfaceIpv6::default()
         };

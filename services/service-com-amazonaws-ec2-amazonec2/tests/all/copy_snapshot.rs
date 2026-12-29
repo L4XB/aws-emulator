@@ -11,9 +11,8 @@
 //!    and tags, a `TransferType` saying which kind of copy operation made it, and an
 //!    arbitrary source volume id that is not the source's — read back through
 //!    `DescribeSnapshots`, which reports it exactly as it reports a created snapshot;
-//! 2. `SourceRegion` HAS TO NAME A REGION of the account's partition, and is VALIDATED ONLY:
-//!    a stored snapshot carries no Region of its own, so every accepted Region copies the
-//!    same source, and a value that names no Region is refused;
+//! 2. `SourceRegion` must name a Region in the account's partition and the source snapshot
+//!    must exist in the requested Region for the copy to complete.
 //! 3. THE SOURCE ID IS VALIDATED, NOT RESOLVED: a value this service cannot READ as a
 //!    snapshot id is refused with one answer, and every value it CAN read is accepted — the
 //!    copy of a source that is not there failing ASYNCHRONOUSLY, as the copy's own `error`
@@ -608,13 +607,10 @@ async fn a_copy_is_a_new_snapshot_computed_from_the_stored_source() {
 }
 
 // ---------------------------------------------------------------------------
-// RULE 2: SourceRegion has to name a Region, and names no store of its own
+// RULE 2: SourceRegion has to name a Region that actually holds the source
 // ---------------------------------------------------------------------------
 
-/// RULE 2: a `SourceRegion` naming a Region of the account's partition is copied from — all
-/// of them resolving the SAME stored source, because a stored snapshot carries no Region of
-/// its own — and one that names no Region is refused, whichever way it fails to be a Region
-/// code.
+/// Exercise the Region catalog with a real source in each accepted Region.
 #[tokio::test]
 async fn a_copy_source_region_has_to_name_a_region() {
     let (router, engine) = emulator();
@@ -631,17 +627,25 @@ async fn a_copy_source_region_has_to_name_a_region() {
         ("a Region whose code has three words", "ap-northeast-3"),
     ];
     let mut copies = Vec::new();
+    let mut additional_sources = Vec::new();
     for (case, source_region) in accepted {
         assert!(
             catalog.contains(&source_region),
             "case {case:?}: {source_region} has to be in the partition's Region catalog, got \
              {catalog:?}"
         );
+        let actual_source = if source_region == REGION {
+            source.snapshot_id.clone()
+        } else {
+            let (_, id) = super::regional_snapshot_copies::seed(&router, source_region).await;
+            additional_sources.push(id.clone());
+            id
+        };
         let (status, body) = op(
             &router,
             "CopySnapshot",
             &[
-                p("SourceSnapshotId", &source.snapshot_id),
+                p("SourceSnapshotId", &actual_source),
                 p("SourceRegion", source_region),
             ],
         )
@@ -652,13 +656,11 @@ async fn a_copy_source_region_has_to_name_a_region() {
         );
         let copy_id = element(&body, "snapshotId")
             .unwrap_or_else(|| panic!("case {case:?}: the copy reports its id, got {body}"));
-        // Every accepted Region copied the SAME source, so every copy reports the source's
-        // size: `SourceRegion` is validated, never resolved against.
         let copy = described(&router, case, &copy_id).await;
         assert_eq!(
             copy.member("volumeSize"),
             "8",
-            "case {case:?}: the copy holds the one stored source's data, got {:?}",
+            "case {case:?}: the copy holds its regional source's data, got {:?}",
             copy.member("volumeSize")
         );
         copies.push(copy_id);
@@ -703,9 +705,9 @@ async fn a_copy_source_region_has_to_name_a_region() {
         );
     }
 
-    // Four copies were accepted, one per accepted Region, and no refused row copied
-    // anything — so the store holds those four beside the source.
+    // All four regional sources and their copies, with nothing created by a refused row.
     let mut expected = copies;
+    expected.extend(additional_sources);
     expected.push(source.snapshot_id);
     expected.sort();
     assert_eq!(

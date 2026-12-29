@@ -320,3 +320,129 @@ async fn a_dry_run_under_an_unusable_key_is_still_a_dry_run() {
         "case {case:?}: a dry run creates no volume, got {body}"
     );
 }
+
+async fn default_key(
+    router: &MultiServiceRouter,
+    region: &str,
+    action: &str,
+    params: Params,
+) -> String {
+    let (status, body) = call(router, region, action, &params).await;
+    assert_eq!(status, 200, "{action} in {region}: {body}");
+    element(&body, "kmsKeyId").expect("the response must identify an actual KMS key")
+}
+
+const GET_DEFAULT: &str = "GetEbsDefaultKmsKeyId";
+const SET_DEFAULT: &str = "ModifyEbsDefaultKmsKeyId";
+const RESET_DEFAULT: &str = "ResetEbsDefaultKmsKeyId";
+
+#[tokio::test]
+async fn regional_ebs_default_resolves_aliases_and_reset_restores_the_managed_key() {
+    let router = emulator();
+    let west = "us-west-2";
+    let east_arn = default_key(&router, REGION, GET_DEFAULT, vec![]).await;
+    let west_arn = default_key(&router, west, GET_DEFAULT, vec![]).await;
+    assert_ne!(east_arn, west_arn);
+    let managed = kms_ok(
+        &router,
+        "managed",
+        "DescribeKey",
+        json!({"KeyId":"alias/aws/ebs"}),
+    )
+    .await;
+    assert_eq!(managed["KeyMetadata"]["Arn"], east_arn);
+    let other = kms_ok(&router, "customer", "CreateKey", json!({})).await;
+    let alias = "alias/disk-default";
+    kms_ok(
+        &router,
+        "alias",
+        "CreateAlias",
+        json!({
+            "AliasName":alias,"TargetKeyId":other["KeyMetadata"]["KeyId"]
+        }),
+    )
+    .await;
+    let arn = other["KeyMetadata"]["Arn"].as_str().unwrap();
+    let new = default_key(&router, REGION, SET_DEFAULT, vec![p("KmsKeyId", alias)]).await;
+    assert_eq!(new, arn);
+    assert_eq!(default_key(&router, REGION, GET_DEFAULT, vec![]).await, arn);
+    assert_eq!(
+        default_key(&router, west, GET_DEFAULT, vec![]).await,
+        west_arn
+    );
+    assert_eq!(
+        default_key(&router, REGION, RESET_DEFAULT, vec![]).await,
+        east_arn
+    );
+    assert_eq!(
+        default_key(&router, REGION, GET_DEFAULT, vec![]).await,
+        east_arn
+    );
+    assert_eq!(
+        default_key(&router, west, GET_DEFAULT, vec![]).await,
+        west_arn
+    );
+}
+
+#[tokio::test]
+async fn failed_and_dry_run_changes_preserve_the_account_key_and_encryption_flag() {
+    let router = emulator();
+    let id = key(&router, "customer").await;
+    let arn = default_key(&router, REGION, SET_DEFAULT, vec![p("KmsKeyId", &id)]).await;
+    for op in [GET_DEFAULT, SET_DEFAULT, RESET_DEFAULT] {
+        let mut args = vec![p("DryRun", "true")];
+        if op == SET_DEFAULT {
+            args.push(p("KmsKeyId", key(&router, "dry run").await));
+        }
+        let (status, body) = call(&router, REGION, op, &args).await;
+        assert_eq!(status, 412, "{body}");
+        assert_eq!(error_code(&body), "DryRunOperation");
+    }
+    let disabled = key(&router, "disabled").await;
+    kms_ok(&router, "disable", "DisableKey", json!({"KeyId":disabled})).await;
+    for rejected in [disabled, "alias/no-such-key".to_string()] {
+        let (status, _) = call(&router, REGION, SET_DEFAULT, &[p("KmsKeyId", rejected)]).await;
+        assert_eq!(status, 400);
+    }
+    assert_eq!(default_key(&router, REGION, GET_DEFAULT, vec![]).await, arn);
+    let (status, body) = call(&router, REGION, "GetEbsEncryptionByDefault", &[]).await;
+    assert_eq!(status, 200);
+    assert_eq!(
+        element(&body, "ebsEncryptionByDefault").as_deref(),
+        Some("false")
+    );
+}
+
+#[tokio::test]
+async fn new_encrypted_disks_inherit_the_key_and_explicit_references_take_precedence() {
+    let router = emulator();
+    let id = key(&router, "regional default").await;
+    let arn = default_key(&router, REGION, SET_DEFAULT, vec![p("KmsKeyId", &id)]).await;
+    let other = key(&router, "explicit").await;
+    let plain = create_volume(&router, "plain", vec![]).await;
+    let (status, _) = call(&router, REGION, "EnableEbsEncryptionByDefault", &[]).await;
+    assert_eq!(status, 200);
+    let inherited = create_volume(&router, "inherited", vec![]).await;
+    let explicit = create_volume(
+        &router,
+        "explicit",
+        vec![p("Encrypted", "true"), p("KmsKeyId", &other)],
+    )
+    .await;
+    default_key(&router, REGION, RESET_DEFAULT, vec![]).await;
+    for (volume, expected) in [
+        (plain, None),
+        (inherited, Some(arn)),
+        (explicit, Some(other)),
+    ] {
+        let (status, body) = call(
+            &router,
+            REGION,
+            "DescribeVolumes",
+            &[p("VolumeId.1", volume)],
+        )
+        .await;
+        assert_eq!(status, 200, "{body}");
+        assert_eq!(element(&body, "kmsKeyId"), expected);
+    }
+}

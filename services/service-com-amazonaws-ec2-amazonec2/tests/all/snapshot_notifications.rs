@@ -771,3 +771,181 @@ async fn a_refused_snapshot_action_publishes_nothing() {
         "case {case:?}: nothing beyond the one create's outcome is published, got {after:?}"
     );
 }
+
+mod fast_restore_events {
+    use super::*;
+
+    const DETAIL: &str = "EBS Fast Snapshot Restore State-change Notification";
+
+    async fn snapshot(router: &MultiServiceRouter) -> String {
+        let (volume, _) = create_volume(router, "restore volume", 12).await;
+        let body = ec2_ok(
+            router,
+            "restore snapshot",
+            "CreateSnapshot",
+            &vec![p("VolumeId", volume)],
+        )
+        .await;
+        let id = element(&body, "snapshotId").expect("a new snapshot");
+        assert_eq!(
+            settled_state(router, "restore fixture", &id).await,
+            COMPLETED
+        );
+        id
+    }
+
+    async fn watch(router: &MultiServiceRouter, name: &str) -> String {
+        let (url, arn) = queue(router, name, name).await;
+        events_ok(router, name, "PutRule", json!({
+            "Name": name, "State": "ENABLED",
+            "EventPattern": json!({"source":[EC2_EVENT_SOURCE], "detail-type":[DETAIL]}).to_string()
+        })).await;
+        events_ok(
+            router,
+            name,
+            "PutTargets",
+            json!({
+                "Rule":name,"Targets":[{"Id":"observer","Arn":arn}]
+            }),
+        )
+        .await;
+        url
+    }
+
+    async fn change(router: &MultiServiceRouter, id: &str, action: &str) {
+        let params = vec![p("AvailabilityZone.1", ZONE), p("SourceSnapshotId.1", id)];
+        let body = ec2_ok(router, "change restore state", action, &params).await;
+        assert_eq!(element(&body, "snapshotId").as_deref(), Some(id));
+        assert!(element(&body, "code").is_none(), "{body}");
+    }
+
+    async fn states(router: &MultiServiceRouter, url: &str, id: &str, expected: &[&str]) {
+        let end = Instant::now() + Duration::from_secs(8);
+        let mut actual = Vec::new();
+        loop {
+            for event in drain(router, "restore events", url).await {
+                assert_eq!(event["source"], EC2_EVENT_SOURCE);
+                assert_eq!(event["detail-type"], DETAIL);
+                assert_eq!(event["region"], REGION);
+                assert!(names_snapshot(
+                    &event,
+                    &format!("arn:aws:ec2:{REGION}::snapshot/{id}")
+                ));
+                let detail = &event["detail"];
+                assert_eq!(detail["snapshot-id"], id);
+                assert_eq!(detail["zone"], ZONE);
+                assert!(detail["message"].as_str().is_some_and(|s| !s.is_empty()));
+                actual.push(detail["state"].as_str().unwrap().to_owned());
+            }
+            if actual.len() >= expected.len() || Instant::now() >= end {
+                break;
+            }
+            tokio::time::sleep(POLL_INTERVAL).await;
+        }
+        let mut wanted = expected.to_vec();
+        wanted.sort();
+        actual.sort();
+        assert_eq!(actual, wanted);
+    }
+
+    #[tokio::test]
+    async fn one_transition_per_state_even_with_repeated_requests() {
+        let router = emulator();
+        let id = snapshot(&router).await;
+        let url = watch(&router, "restore-lifecycle").await;
+        for _ in 0..2 {
+            change(&router, &id, "EnableFastSnapshotRestores").await;
+        }
+        states(&router, &url, &id, &["enabling", "optimizing", "enabled"]).await;
+        change(&router, &id, "DisableFastSnapshotRestores").await;
+        let params = vec![p("AvailabilityZone.1", ZONE), p("SourceSnapshotId.1", &id)];
+        let repeated = ec2_ok(
+            &router,
+            "already disabling",
+            "DisableFastSnapshotRestores",
+            &params,
+        )
+        .await;
+        assert!(element(&repeated, "code").is_some());
+        states(&router, &url, &id, &["disabling", "disabled"]).await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(drain(&router, "duplicate events", &url).await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn cancelling_an_inflight_restore_suppresses_stale_readiness() {
+        let router = emulator();
+        let id = snapshot(&router).await;
+        let url = watch(&router, "restore-cancel").await;
+        change(&router, &id, "EnableFastSnapshotRestores").await;
+        change(&router, &id, "DisableFastSnapshotRestores").await;
+        tokio::time::sleep(Duration::from_millis(1300)).await;
+        states(&router, &url, &id, &["enabling", "disabling", "disabled"]).await;
+        assert!(drain(&router, "late readiness", &url).await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn readiness_routes_only_the_selected_snapshot_once_per_zone() {
+        let router = emulator();
+        let wanted = snapshot(&router).await;
+        let unrelated = snapshot(&router).await;
+        let name = "zonal-readiness";
+        let (url, arn) = queue(&router, name, name).await;
+        let pattern = json!({
+            "source": [EC2_EVENT_SOURCE], "detail-type": [DETAIL],
+            "detail": {"snapshot-id": [&wanted], "state": ["enabled"]}
+        });
+        events_ok(
+            &router,
+            name,
+            "PutRule",
+            json!({
+                "Name": name, "State": "ENABLED", "EventPattern": pattern.to_string()
+            }),
+        )
+        .await;
+        events_ok(
+            &router,
+            name,
+            "PutTargets",
+            json!({
+                "Rule": name, "Targets": [{"Id":"recipient","Arn":arn}]
+            }),
+        )
+        .await;
+        let other_zone = "us-east-1b";
+        let request = vec![
+            p("AvailabilityZone.1", ZONE),
+            p("AvailabilityZone.2", other_zone),
+            p("SourceSnapshotId.1", &unrelated),
+            p("SourceSnapshotId.2", &wanted),
+        ];
+        let reply = ec2_ok(&router, name, "EnableFastSnapshotRestores", &request).await;
+        assert!(element(&reply, "code").is_none(), "{reply}");
+        assert_eq!(elements(&reply, "snapshotId").len(), 4, "{reply}");
+        let mut zones = Vec::new();
+        let mut ids = std::collections::BTreeSet::new();
+        let end = Instant::now() + Duration::from_secs(8);
+        loop {
+            for event in drain(&router, name, &url).await {
+                assert_eq!(event["region"], REGION);
+                assert_eq!(event["detail"]["snapshot-id"], wanted);
+                assert_eq!(event["detail"]["state"], "enabled");
+                assert!(names_snapshot(
+                    &event,
+                    &format!("arn:aws:ec2:{REGION}::snapshot/{wanted}")
+                ));
+                assert!(ids.insert(event["id"].as_str().unwrap().to_string()));
+                zones.push(event["detail"]["zone"].as_str().unwrap().to_string());
+            }
+            if zones.len() >= 2 || Instant::now() >= end {
+                break;
+            }
+            tokio::time::sleep(POLL_INTERVAL).await;
+        }
+        zones.sort();
+        assert_eq!(zones, [ZONE, other_zone]);
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(drain(&router, name, &url).await.is_empty());
+    }
+}

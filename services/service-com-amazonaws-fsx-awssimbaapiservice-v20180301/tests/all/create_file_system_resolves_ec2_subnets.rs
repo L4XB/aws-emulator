@@ -586,3 +586,120 @@ async fn a_create_is_refused_for_a_subnet_ec2_does_not_hold() {
         );
     }
 }
+
+#[tokio::test]
+async fn explicit_windows_placement_is_visible_by_exact_interface_id() {
+    let net = network("fsx-group-placement").await;
+    let account = &net.account;
+    let group = account
+        .ec2
+        .create_security_group()
+        .group_name("share")
+        .description("test clients")
+        .vpc_id(&net.here)
+        .send()
+        .await
+        .unwrap()
+        .group_id
+        .unwrap();
+    let wrong = account
+        .ec2
+        .create_security_group()
+        .group_name("unrelated")
+        .description("different VPC")
+        .vpc_id(&net.elsewhere)
+        .send()
+        .await
+        .unwrap()
+        .group_id
+        .unwrap();
+    let inventory = || account.ec2.describe_network_interfaces().send();
+    let before = inventory().await.unwrap().network_interfaces().len();
+    for (config, count) in [
+        (
+            json!({"DeploymentType":"SINGLE_AZ_2", "ThroughputCapacity":32}),
+            1,
+        ),
+        (windows(), 2),
+    ] {
+        let subnets = &net.here_subnets[..count];
+        let mut input = json!({"FileSystemType":"WINDOWS","StorageCapacity":1200,
+                               "SubnetIds":subnets,"SecurityGroupIds":[group]});
+        input["WindowsConfiguration"] = config;
+        if count == 2 {
+            input["WindowsConfiguration"]["PreferredSubnetId"] = json!(subnets[1]);
+            let mut repeated = input.clone();
+            repeated["SubnetIds"] = json!([subnets[1], subnets[1]]);
+            assert_eq!(
+                call(
+                    &account.router,
+                    "CreateFileSystem",
+                    &with_client_request_token(&repeated)
+                )
+                .await
+                .0,
+                400
+            );
+        }
+        let mut bad = input.clone();
+        bad["SecurityGroupIds"] = json!([wrong]);
+        assert_eq!(
+            call(
+                &account.router,
+                "CreateFileSystem",
+                &with_client_request_token(&bad)
+            )
+            .await
+            .0,
+            400
+        );
+        assert_eq!(
+            inventory().await.unwrap().network_interfaces().len(),
+            before
+        );
+        let request = with_client_request_token(&input);
+        let first = ok(&account.router, "CreateFileSystem", &request).await;
+        let repeat = ok(&account.router, "CreateFileSystem", &request).await;
+        let fs = &first["FileSystem"];
+        let read = ok(
+            &account.router,
+            "DescribeFileSystems",
+            &json!({"FileSystemIds":[fs["FileSystemId"]]}),
+        )
+        .await;
+        let ids = &read["FileSystems"][0]["NetworkInterfaceIds"];
+        assert_eq!(&fs["NetworkInterfaceIds"], ids);
+        assert_eq!(&repeat["FileSystem"]["NetworkInterfaceIds"], ids);
+        assert_eq!(ids.as_array().unwrap().len(), count);
+        assert_eq!(
+            inventory().await.unwrap().network_interfaces().len(),
+            before + count
+        );
+        for (index, subnet) in subnets.iter().enumerate() {
+            let response = account
+                .ec2
+                .describe_network_interfaces()
+                .network_interface_ids(ids[index].as_str().unwrap())
+                .send()
+                .await
+                .unwrap();
+            let [row] = response.network_interfaces() else {
+                panic!("expected a unique interface");
+            };
+            assert_eq!(row.subnet_id(), Some(subnet.as_str()));
+            assert_eq!(row.vpc_id(), Some(net.here.as_str()));
+            assert_eq!(row.groups().len(), 1);
+            assert_eq!(row.groups()[0].group_id(), Some(group.as_str()));
+        }
+        ok(
+            &account.router,
+            "DeleteFileSystem",
+            &json!({"FileSystemId":fs["FileSystemId"]}),
+        )
+        .await;
+        assert_eq!(
+            inventory().await.unwrap().network_interfaces().len(),
+            before
+        );
+    }
+}

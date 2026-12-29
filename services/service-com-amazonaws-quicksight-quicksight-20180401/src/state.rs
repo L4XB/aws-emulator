@@ -22,18 +22,22 @@ mod dashboard_snapshot_jobs;
 mod dashboards;
 mod data_source_kind;
 mod external_login;
+mod folder_grants;
 mod folder_members;
 mod group_members;
 /// The impl block in this module adds the account's identity-store reading to the state
 /// struct, so it exports no name of its own and needs no re-export.
 mod identity_store;
+pub(crate) mod lineage;
 mod policy_assignments;
 mod refusals;
 mod role_memberships;
+mod scheduled_ingestions;
 mod snapshot_documents;
 mod tagged_resource;
 mod user_deletions;
 mod users;
+pub(crate) mod vpc;
 
 pub use asset_bundle_document::*;
 pub use asset_bundle_export::*;
@@ -47,6 +51,7 @@ pub use dashboard_snapshot_jobs::*;
 pub use dashboards::*;
 pub use data_source_kind::*;
 pub use external_login::*;
+pub(crate) use folder_grants::GrantReadError;
 pub use folder_members::*;
 pub use group_members::*;
 pub use policy_assignments::*;
@@ -94,6 +99,9 @@ pub struct ComAmazonawsQuicksightQuicksight20180401State {
     pub data_sets: HashMap<(String, String), DataSetRecord>,
     /// Ingestions by `(AwsAccountId, DataSetId, IngestionId)`.
     pub ingestions: HashMap<(String, String, String), IngestionRecord>,
+    /// Data-set-scoped incremental refresh and failure settings.
+    pub refresh_properties: HashMap<(String, String), crate::ops::types::DataSetRefreshProperties>,
+    ingestion_clock: Option<SystemTime>,
     /// Refresh schedules by `(AwsAccountId, DataSetId, ScheduleId)`.
     ///
     /// A refresh schedule is a child of one data set, and its `ScheduleId` is only
@@ -109,6 +117,12 @@ pub struct ComAmazonawsQuicksightQuicksight20180401State {
     /// this one: a dashboard IS its version history, so every version read answers from
     /// the one record this key reaches.
     pub dashboards: HashMap<(String, String), DashboardRecord>,
+    /// Analysis and template lineage is scoped by region, account and public asset ID.
+    pub(crate) analyses: HashMap<lineage::AssetKey, lineage::SourceAnalysis>,
+    pub(crate) templates: HashMap<lineage::AssetKey, lineage::SavedTemplate>,
+    /// Serialize allocation and cleanup without holding the store lock across EC2 calls.
+    pub(crate) connection_mutations: std::sync::Arc<tokio::sync::Mutex<()>>,
+    pub(crate) connections: HashMap<lineage::AssetKey, crate::ops::types::VPCConnection>,
     /// Folders by `(AwsAccountId, FolderId)`.
     ///
     /// Nesting is held on the record as the ancestors' ARNs rather than as a tree of
@@ -1354,6 +1368,8 @@ pub fn manual_refreshes_per_window(edition: &str) -> usize {
 /// schedule the create was given.
 #[derive(Debug, Clone)]
 pub struct RefreshScheduleRecord {
+    /// Inclusive high-water mark, initialized at creation, never at the first read.
+    pub evaluated_through: SystemTime,
     pub arn: String,
     pub schedule_id: String,
     pub schedule_frequency: RefreshFrequency,

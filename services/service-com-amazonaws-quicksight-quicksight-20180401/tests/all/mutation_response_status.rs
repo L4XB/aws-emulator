@@ -603,6 +603,8 @@ async fn a_created_dashboard_answers_200_and_its_version_settles_through_the_rea
     // template it is copied from), how much of the definition is filled in, and the
     // account.
     let harness = Harness::new();
+    super::lineage::monthly(&harness, OTHER_ACCOUNT).await;
+
     let span = qs_state::DASHBOARD_CREATION_SPAN;
     assert!(
         span >= Duration::from_secs(2) && span <= Duration::from_secs(5),

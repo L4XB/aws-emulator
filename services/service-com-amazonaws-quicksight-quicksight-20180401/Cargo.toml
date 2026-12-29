@@ -25,6 +25,8 @@ emulator-server = { workspace = true }
 emulator-telemetry = { workspace = true }
 aws-smithy-runtime-api = { workspace = true }
 aws-smithy-types = { workspace = true }
+chrono = { version = "0.4", default-features = false, features = ["std"] }
+chrono-tz = { version = "0.10", default-features = false, features = ["std"] }
 tokio = { workspace = true }
 bytes = { workspace = true }
 http = { workspace = true }
@@ -47,6 +49,9 @@ rust_xlsxwriter = "0.102"
 # transport, so the SDK's own HTTPS stack and runtime are left out.
 aws-sdk-s3 = { version = "1", default-features = false }
 
+# Resolve subnets and provision interfaces via the local EC2 callback.
+aws-sdk-ec2 = { version = "1", default-features = false }
+
 [build-dependencies]
 emulator-core-build-support = { workspace = true }
 
@@ -63,6 +68,8 @@ rand = "0.9"
 # the suite that drives a snapshot end to end mounts Amazon S3 beside this service on ONE
 # engine and reads the stored objects back through S3's own API.
 service-com-amazonaws-s3-amazons3 = { workspace = true }
+
+service-com-amazonaws-ec2-amazonec2 = { workspace = true }
 
 [lints]
 workspace = true

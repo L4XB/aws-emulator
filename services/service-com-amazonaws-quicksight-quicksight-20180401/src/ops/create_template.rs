@@ -1,15 +1,7 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op CreateTemplate
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `CreateTemplate`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`CreateTemplate::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Data-set backed analysis and template metadata, scoped to the source region and account.
 //!
 //! ## Shape of an operation
 //!
@@ -195,8 +187,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     type Error = CreateTemplateError;
 
     const NAME: &'static str = "CreateTemplate";
-    const INPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::CREATE_TEMPLATE_INPUT_SCHEMA;
-    const OUTPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::CREATE_TEMPLATE_OUTPUT_SCHEMA;
+    const INPUT_SCHEMA: &'static ::aws_smithy_schema::Schema =
+        super::types::CREATE_TEMPLATE_INPUT_SCHEMA;
+    const OUTPUT_SCHEMA: &'static ::aws_smithy_schema::Schema =
+        super::types::CREATE_TEMPLATE_OUTPUT_SCHEMA;
     const SUCCESS_STATUS: u16 = 200u16;
 
     async fn handle(
@@ -204,18 +198,91 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `CreateTemplate` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(CreateTemplateErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("CreateTemplate"))
+        let request_id = crate::state::next_request_id();
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            CreateTemplateErrorModeled::InternalFailureException(InternalFailureException {
+                message: Some("The QuickSight store is unavailable.".to_string()),
+                request_id: Some(request_id.clone()),
+            })
+        })?;
+        let region = crate::state::request_region(ctx.parts());
+        let key = (
+            region.clone(),
+            input.aws_account_id.clone(),
+            input.template_id.clone(),
+        );
+        let mut store = state.lock();
+        if store.templates.contains_key(&key) {
+            return Err(CreateTemplateErrorModeled::ResourceExistsException(
+                ResourceExistsException {
+                    message: Some("The asset already exists.".to_string()),
+                    request_id: Some(request_id.clone()),
+                    resource_type: None,
+                },
+            )
+            .into());
+        }
+        if store.templates.len() >= crate::state::lineage::MAX_SAVED_ASSETS {
+            return Err(CreateTemplateErrorModeled::LimitExceededException(
+                LimitExceededException {
+                    message: Some("Too many stored assets.".to_string()),
+                    request_id: Some(request_id.clone()),
+                    resource_type: None,
+                },
+            )
+            .into());
+        }
+        let arn = crate::state::quicksight_arn(
+            &region,
+            &input.aws_account_id,
+            &format!("template/{}", input.template_id),
+        );
+        let now = crate::state::now_timestamp(std::time::SystemTime::now());
+        let ready = crate::state::RESOURCE_STATUS_CREATION_SUCCESSFUL.to_owned();
+        if input.definition.is_some() || input.permissions.is_some() || input.tags.is_some() {
+            return Err(crate::scaffolded::Scaffolded::not_implemented(
+                "CreateTemplate outside analysis publication",
+            ));
+        }
+        let entity=input.source_entity.ok_or_else(||CreateTemplateErrorModeled::InvalidParameterValueException(InvalidParameterValueException { message: Some("The QuickSight source and data set references must match the declared schema and placeholders.".to_string()), request_id:Some(request_id.clone()), }))?;
+        if entity.source_template.is_some() {
+            return Err(crate::scaffolded::Scaffolded::not_implemented(
+                "Template copy",
+            ));
+        }
+        let source=entity.source_analysis.ok_or_else(||CreateTemplateErrorModeled::InvalidParameterValueException(InvalidParameterValueException { message: Some("The QuickSight source and data set references must match the declared schema and placeholders.".to_string()), request_id:Some(request_id.clone()), }))?;
+        if source.topic_references.is_some() {
+            return Err(crate::scaffolded::Scaffolded::not_implemented(
+                "Template topics",
+            ));
+        }
+        let version = TemplateVersion {
+            created_time: Some(now),
+            version_number: Some(1),
+            status: Some(ready.clone()),
+            description: input.version_description,
+            ..Default::default()
+        };
+        let view = Template {
+            template_id: Some(input.template_id.clone()),
+            name: input.name,
+            arn: Some(arn.clone()),
+            created_time: Some(now),
+            last_updated_time: Some(now),
+            ..Default::default()
+        };
+        let row=crate::state::lineage::SavedTemplate::publish(&store,&region,&input.aws_account_id,source,view,version).map_err(|why| match why {
+          crate::state::lineage::LineageError::Missing => CreateTemplateErrorModeled::ResourceNotFoundException(ResourceNotFoundException { message: Some("The requested QuickSight asset or data set was not found.".to_string()), request_id:Some(request_id.clone()),resource_type:None, }),
+          crate::state::lineage::LineageError::Invalid => CreateTemplateErrorModeled::InvalidParameterValueException(InvalidParameterValueException { message: Some("The QuickSight source and data set references must match the declared schema and placeholders.".to_string()), request_id:Some(request_id.clone()), }),
+        })?;
+        store.templates.insert(key, row);
+        Ok(CreateTemplateOutput {
+            template_id: Some(input.template_id),
+            version_arn: Some(format!("{arn}/version/1")),
+            arn: Some(arn),
+            creation_status: Some(ready),
+            request_id: Some(request_id),
+            status: 200,
+        })
     }
 }

@@ -152,9 +152,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // A report on stored state: nothing here writes to the store. Neither the
-        // ingestion it reports nor any refusal it raises is named by an ARN the service
-        // builds, so nothing here needs the serving region.
+        // Materialize due requests before resolving the addressed ingestion.
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(DescribeIngestionErrorModeled::InternalFailureException(
                 InternalFailureException {
@@ -166,8 +164,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         let request_id = crate::state::next_request_id();
-        let now = std::time::SystemTime::now();
-        let store = state.lock();
+        let mut store = state.lock();
+        let now = store.ingestion_now();
+        store.materialize_refreshes(now).map_err(|why| DescribeIngestionErrorModeled::InternalFailureException(
+            InternalFailureException {
+                message: Some(why.to_string()),
+                request_id: Some(request_id.clone()),
+            }
+        ))?;
 
         // An ingestion is addressed through the data set it refreshes, so a data set
         // this account does not hold cannot hold the ingestion either. The refresh path

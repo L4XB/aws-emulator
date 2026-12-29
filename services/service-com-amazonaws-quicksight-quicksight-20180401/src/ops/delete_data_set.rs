@@ -173,6 +173,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         };
+        store.refresh_properties.remove(&key);
+        store.refresh_schedules.retain(|(account, id, _), _| (account, id) != (&key.0, &key.1));
         // An ingestion belongs to its data set, so it goes with it.
         store
             .ingestions

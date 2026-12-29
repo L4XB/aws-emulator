@@ -1,15 +1,7 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op CreateAnalysis
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `CreateAnalysis`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`CreateAnalysis::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Data-set backed analysis and template metadata, scoped to the source region and account.
 //!
 //! ## Shape of an operation
 //!
@@ -184,8 +176,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     type Error = CreateAnalysisError;
 
     const NAME: &'static str = "CreateAnalysis";
-    const INPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::CREATE_ANALYSIS_INPUT_SCHEMA;
-    const OUTPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::CREATE_ANALYSIS_OUTPUT_SCHEMA;
+    const INPUT_SCHEMA: &'static ::aws_smithy_schema::Schema =
+        super::types::CREATE_ANALYSIS_INPUT_SCHEMA;
+    const OUTPUT_SCHEMA: &'static ::aws_smithy_schema::Schema =
+        super::types::CREATE_ANALYSIS_OUTPUT_SCHEMA;
     const SUCCESS_STATUS: u16 = 200u16;
 
     async fn handle(
@@ -193,18 +187,84 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `CreateAnalysis` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(CreateAnalysisErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("CreateAnalysis"))
+        let request_id = crate::state::next_request_id();
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            CreateAnalysisErrorModeled::InternalFailureException(InternalFailureException {
+                message: Some("The QuickSight store is unavailable.".to_string()),
+                request_id: Some(request_id.clone()),
+            })
+        })?;
+        let region = crate::state::request_region(ctx.parts());
+        let key = (
+            region.clone(),
+            input.aws_account_id.clone(),
+            input.analysis_id.clone(),
+        );
+        let mut store = state.lock();
+        if store.analyses.contains_key(&key) {
+            return Err(CreateAnalysisErrorModeled::ResourceExistsException(
+                ResourceExistsException {
+                    message: Some("The asset already exists.".to_string()),
+                    request_id: Some(request_id.clone()),
+                    resource_type: None,
+                },
+            )
+            .into());
+        }
+        if store.analyses.len() >= crate::state::lineage::MAX_SAVED_ASSETS {
+            return Err(CreateAnalysisErrorModeled::LimitExceededException(
+                LimitExceededException {
+                    message: Some("Too many stored assets.".to_string()),
+                    request_id: Some(request_id.clone()),
+                    resource_type: None,
+                },
+            )
+            .into());
+        }
+        let arn = crate::state::quicksight_arn(
+            &region,
+            &input.aws_account_id,
+            &format!("analysis/{}", input.analysis_id),
+        );
+        let now = crate::state::now_timestamp(std::time::SystemTime::now());
+        let ready = crate::state::RESOURCE_STATUS_CREATION_SUCCESSFUL.to_owned();
+        if input.source_entity.is_some()
+            || input.permissions.is_some()
+            || input.folder_arns.is_some()
+            || input.tags.is_some()
+            || input.parameters.is_some()
+        {
+            return Err(crate::scaffolded::Scaffolded::not_implemented(
+                "CreateAnalysis with additional resources",
+            ));
+        }
+        let definition = input.definition.ok_or_else(||CreateAnalysisErrorModeled::InvalidParameterValueException(InvalidParameterValueException { message: Some("The QuickSight source and data set references must match the declared schema and placeholders.".to_string()), request_id:Some(request_id.clone()), }))?;
+        if definition.topic_identifier_declarations.is_some() {
+            return Err(crate::scaffolded::Scaffolded::not_implemented(
+                "CreateAnalysis with topics",
+            ));
+        }
+        let view = Analysis {
+            analysis_id: Some(input.analysis_id.clone()),
+            arn: Some(arn.clone()),
+            name: Some(input.name),
+            status: Some(ready.clone()),
+            theme_arn: input.theme_arn,
+            created_time: Some(now),
+            last_updated_time: Some(now),
+            ..Default::default()
+        };
+        let row=crate::state::lineage::SourceAnalysis::build(&store,&region,&input.aws_account_id,definition,view).map_err(|why| match why {
+          crate::state::lineage::LineageError::Missing => CreateAnalysisErrorModeled::ResourceNotFoundException(ResourceNotFoundException { message: Some("The requested QuickSight asset or data set was not found.".to_string()), request_id:Some(request_id.clone()),resource_type:None, }),
+          crate::state::lineage::LineageError::Invalid => CreateAnalysisErrorModeled::InvalidParameterValueException(InvalidParameterValueException { message: Some("The QuickSight source and data set references must match the declared schema and placeholders.".to_string()), request_id:Some(request_id.clone()), }),
+        })?;
+        store.analyses.insert(key, row);
+        Ok(CreateAnalysisOutput {
+            analysis_id: Some(input.analysis_id),
+            arn: Some(arn),
+            creation_status: Some(ready),
+            request_id: Some(request_id),
+            status: 200,
+        })
     }
 }

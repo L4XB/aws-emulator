@@ -168,8 +168,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         let request_id = crate::state::next_request_id();
-        let now = std::time::SystemTime::now();
         let mut store = state.lock();
+        let now = store.ingestion_now();
+        store.materialize_refreshes(now).map_err(|why| CancelIngestionErrorModeled::InternalFailureException(
+            InternalFailureException {
+                message: Some(why.to_string()),
+                request_id: Some(request_id.clone()),
+            }
+        ))?;
 
         // An ingestion is addressed through the data set it refreshes, so a data set
         // this account does not hold cannot hold the ingestion either. The refresh path

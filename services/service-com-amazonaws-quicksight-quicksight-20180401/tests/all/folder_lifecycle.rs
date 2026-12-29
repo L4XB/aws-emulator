@@ -1970,3 +1970,92 @@ async fn every_member_type_the_model_declares_addresses_a_member_and_nothing_els
         }
     }
 }
+
+#[tokio::test]
+async fn folder_permissions_join_ancestors_only_for_resolved_reads() {
+    let harness = Harness::new();
+    let principal = |namespace: &str, name: &str| {
+        format!("arn:aws:quicksight:{REGION}:{ACCOUNT}:user/{namespace}/{name}")
+    };
+    let a = principal("default", "anna");
+    let b = principal("default", "ben");
+    let c = principal("other", "cara");
+    let read = "quicksight:DescribeFolder";
+    let list = "quicksight:ListFolderMembers";
+    let root = json!({
+        "Name":"Root", "FolderType":"RESTRICTED",
+        "Permissions":[{"Principal":b,"Actions":[read]}, {"Principal":a,"Actions":[read]}]
+    });
+    let child = json!({
+        "Name":"Child", "FolderType":"RESTRICTED", "ParentFolderArn":folder_arn(ACCOUNT,"root"),
+        "Permissions":[{"Principal":a,"Actions":[list,read]}, {"Principal":c,"Actions":[list]}]
+    });
+    let leaf = json!({
+        "Name":"Leaf", "FolderType":"RESTRICTED", "ParentFolderArn":folder_arn(ACCOUNT,"child")
+    });
+    for (id, body) in [("root", root), ("child", child), ("leaf", leaf)] {
+        let (status, response) = create_folder(&harness, ACCOUNT, id, body).await;
+        assert_eq!(status, 200, "{id} {response}");
+    }
+    let path = format!("/accounts/{ACCOUNT}/folders/leaf");
+    let (status, direct) = harness
+        .call("GET", &format!("{path}/permissions"), None)
+        .await;
+    assert_eq!(status, 200, "{direct}");
+    assert_eq!(direct["Arn"], folder_arn(ACCOUNT, "leaf"));
+    assert_eq!(direct["Permissions"], json!([]));
+    let resolved = format!("{path}/resolved-permissions");
+    let (status, page) = harness
+        .call(
+            "GET",
+            &format!("{resolved}?max-results=1&namespace=default"),
+            None,
+        )
+        .await;
+    assert_eq!(status, 200, "{page}");
+    assert_eq!(
+        page["Permissions"],
+        json!([{"Principal":a,"Actions":[read,list]}])
+    );
+    let token = page["NextToken"].as_str().expect("a second principal");
+    let next = format!("{resolved}?max-results=1&namespace=default&next-token={token}");
+    let (status, page2) = harness.call("GET", &next, None).await;
+    assert_eq!(status, 200, "{page2}");
+    assert_eq!(
+        page2["Permissions"],
+        json!([{"Principal":b,"Actions":[read]}])
+    );
+    assert!(page2["NextToken"].is_null());
+    let (status, other) = harness
+        .call("GET", &format!("{resolved}?namespace=other"), None)
+        .await;
+    assert_eq!(status, 200);
+    assert_eq!(
+        other["Permissions"],
+        json!([{"Principal":c,"Actions":[list]}])
+    );
+    for wrong in [
+        next.replace("resolved-permissions", "permissions"),
+        next.replace("leaf", "root"),
+        next.replace("default", "other"),
+        next.replace(token, "invalid"),
+    ] {
+        assert_eq!(harness.call("GET", &wrong, None).await.0, 400, "{wrong}");
+    }
+    for endpoint in ["permissions", "resolved-permissions"] {
+        let missing = format!("/accounts/{OTHER_ACCOUNT}/folders/leaf/{endpoint}");
+        assert_eq!(harness.call("GET", &missing, None).await.0, 404);
+    }
+    let (status, local) = harness
+        .call(
+            "GET",
+            &format!("/accounts/{ACCOUNT}/folders/child/permissions"),
+            None,
+        )
+        .await;
+    assert_eq!(status, 200, "{local}");
+    assert_eq!(
+        local["Permissions"],
+        json!([{"Principal":a,"Actions":[read,list]}, {"Principal":c,"Actions":[list]}])
+    );
+}

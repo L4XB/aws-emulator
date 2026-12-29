@@ -357,9 +357,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        let evaluated_through = store.ingestion_now();
         store.refresh_schedules.insert(
             key,
             crate::state::RefreshScheduleRecord {
+                evaluated_through,
                 arn: arn.clone(),
                 schedule_id: schedule.schedule_id.clone(),
                 schedule_frequency: schedule.schedule_frequency,

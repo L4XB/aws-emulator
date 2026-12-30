@@ -203,7 +203,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })?;
         // The analyzer is read under this service's lock, which is RELEASED (the block ends
         // here) before any other store is read or any analysis runs.
-        let (analyzer_arn, analyzer_created_at) = {
+        let (analyzer_arn, analyzer_created_at, rules) = {
             let state = state.lock();
 
             // Fixed text, the ARN the caller named in the modelled `resourceId`: every
@@ -230,7 +230,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into());
             }
 
-            (analyzer.arn.clone(), analyzer.created_at)
+            (
+                analyzer.arn.clone(),
+                analyzer.created_at,
+                analyzer.archive_rules.clone(),
+            )
         };
 
         // The zone of trust of an account analyzer is the account it monitors and the Region
@@ -253,10 +257,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 MAX_ANALYZER_FINDINGS,
                 &mut budget,
             )
+            .and_then(|findings| {
+                let automatic =
+                    crate::state::automatic_archive_matches(&findings, &rules, &mut budget)?;
+                Ok((findings, automatic))
+            })
         })
         .await;
 
-        let derived = match derived {
+        let (derived, automatic) = match derived {
             Ok(Ok(derived)) => derived,
             // The account's policies are analyzable, but finding the one this call asks for
             // would cost more than this emulator spends on one call: refused, naming the
@@ -307,6 +316,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             crate::state::reconcile_reported_findings(
                 &mut analyzer.reported_findings,
                 derived,
+                automatic,
                 ::std::time::SystemTime::now(),
             )
         };

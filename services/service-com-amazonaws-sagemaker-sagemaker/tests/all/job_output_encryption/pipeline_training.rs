@@ -179,8 +179,15 @@ async fn interrupted(action: &str) {
         let mut state: Value = serde_json::from_slice(&data).unwrap();
         assert_eq!(state["trainingJobName"], name);
         assert_eq!(state["model"]["epochs"], 100);
-        if action == "shift" {
-            state["model"]["weights"] = json!([3.5, -2.5]);
+        match action {
+            "shift" => state["model"]["weights"] = json!([3.5, -2.5]),
+            "wrong-job" => state["trainingJobName"] = json!("other-fit"),
+            "stale" => state["model"]["epochs"] = json!(99),
+            "wrong-width" => state["model"]["weights"] = json!([0.25]),
+            "resume" | "erase" => {}
+            _ => panic!("unknown checkpoint intervention {action}"),
+        }
+        if action != "resume" && action != "erase" {
             assert_eq!(
                 emulator
                     .s3("PUT", path, state.to_string().as_bytes())
@@ -206,7 +213,7 @@ async fn interrupted(action: &str) {
             "TrainingJobStatus",
         )
         .await;
-    if action == "erase" {
+    if matches!(action, "erase" | "wrong-job" | "stale" | "wrong-width") {
         assert_eq!(finished["TrainingJobStatus"], "Failed", "{finished}");
         assert!(finished["FailureReason"]
             .as_str()
@@ -237,4 +244,19 @@ async fn restored_weights_influence_the_final_fit() {
 #[tokio::test]
 async fn lost_checkpoint_fails_without_a_model() {
     interrupted("erase").await;
+}
+
+#[tokio::test]
+async fn checkpoint_from_a_different_job_cannot_finish_the_fit() {
+    interrupted("wrong-job").await;
+}
+
+#[tokio::test]
+async fn stale_epoch_count_fails_without_a_model() {
+    interrupted("stale").await;
+}
+
+#[tokio::test]
+async fn checkpoint_width_must_match_the_training_columns() {
+    interrupted("wrong-width").await;
 }

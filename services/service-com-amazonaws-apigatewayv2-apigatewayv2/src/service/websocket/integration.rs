@@ -21,10 +21,8 @@
 //!   the route produced no reply. A run that ended in an UNHANDLED ERROR answered no reply to
 //!   read: such an integration's responses are selected on the MESSAGE of that error, so what
 //!   the client reads is the response that message selects ([`error_reply`]).
-//! * `MOCK` is answered from the integration's own records ([`super::dispatch::mock_reply`]) —
-//!   for the calls of an ESTABLISHED connection. It invokes no backend, so it decides no
-//!   CONNECTION REQUEST ([`super::dispatch::decides_the_connection_request`]): a `$connect`
-//!   route bound to one produced no reply at all, and the handshake is refused.
+//! * `MOCK` uses the selected request and response templates. A connection
+//!   request requires an explicit static selector and a matching success response.
 //! * `AWS` — the non-proxy integration — relays what its own request template RENDERS to the
 //!   backend, and reads the backend's answer back through the selected integration response's
 //!   template ([`super::non_proxy`]). The backend is the one its `IntegrationUri` names: the
@@ -166,13 +164,8 @@ pub async fn perform(
         .integration
         .as_ref()
         .ok_or(Unserved::NoIntegration)?;
-    // The CONNECTION REQUEST is decided by the reply a BACKEND gave, so an integration that
-    // invokes none decides nothing and the handshake is refused before anything is performed
-    // ([`dispatch::decides_the_connection_request`]). Every other call of the connection is
-    // one such an integration does answer, below.
-    if matches!(call, Call::Connect)
-        && !dispatch::decides_the_connection_request(&integration.integration_type)
-    {
+    // An implicit MOCK template alone cannot decide a connection request.
+    if matches!(call, Call::Connect) && !dispatch::decides_the_connection_request(integration) {
         return Err(Unserved::Unperformable(
             dispatch::no_connect_decision_reason(&integration.integration_type),
         ));
@@ -189,9 +182,7 @@ pub async fn perform(
                 &connection.stage_variables,
                 Some(body),
             )),
-            // A close carries no frame of its own, so a template rendered for one reads the
-            // call's context and nothing of a payload. The connection request never reaches
-            // here: a loopback integration decides none (above).
+            // Opening and closing calls have no message body.
             Call::Connect | Call::Disconnect { .. } => {
                 Some(TemplateCall::new(&context, &connection.stage_variables, None))
             }

@@ -128,7 +128,9 @@ use super::types::*;
 // `smithy!` macro, which this line is what emits into the module. Without it the
 // expansion fails with `cannot find macro 'smithy' in this scope` and the
 // `UpdateWorkgroupError` enum is never produced.
-smithy_macros::smithy_model!("smithy-model/com-amazonaws-redshiftserverless-redshiftserverless.json");
+smithy_macros::smithy_model!(
+    "smithy-model/com-amazonaws-redshiftserverless-redshiftserverless.json"
+);
 
 // The operation's MODELED errors. `#[operation_error]` accepts only variants the
 // model declares for this operation, so the scaffold's `NotImplemented` cannot live
@@ -188,8 +190,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     type Error = UpdateWorkgroupError;
 
     const NAME: &'static str = "UpdateWorkgroup";
-    const INPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::UPDATE_WORKGROUP_INPUT_SCHEMA;
-    const OUTPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::UPDATE_WORKGROUP_OUTPUT_SCHEMA;
+    const INPUT_SCHEMA: &'static ::aws_smithy_schema::Schema =
+        super::types::UPDATE_WORKGROUP_INPUT_SCHEMA;
+    const OUTPUT_SCHEMA: &'static ::aws_smithy_schema::Schema =
+        super::types::UPDATE_WORKGROUP_OUTPUT_SCHEMA;
     const SUCCESS_STATUS: u16 = 200u16;
 
     async fn handle(
@@ -219,10 +223,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .base_capacity
             .and_then(crate::state::base_capacity_refusal)
         {
-            return Err(UpdateWorkgroupErrorModeled::ValidationException(
-                ValidationException { message },
-            )
-            .into());
+            return Err(
+                UpdateWorkgroupErrorModeled::ValidationException(ValidationException { message })
+                    .into(),
+            );
         }
 
         let Some(state) = crate::state::service_state(&*self.engine) else {
@@ -237,6 +241,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // What the workgroup's managed VPC endpoint stands on TODAY, read under the guard and
         // before any of it is changed: the subnets it is placed in and the endpoint created
         // for them.
+        let writer = state.lock().endpoint_writer.clone();
+        let _guard = writer.lock().await;
         let placed_on = {
             let mut state = state.lock();
             state.settle_due_transitions();
@@ -245,10 +251,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             };
             (
                 record.workgroup.subnet_ids.clone().unwrap_or_default(),
+                record
+                    .workgroup
+                    .security_group_ids
+                    .clone()
+                    .unwrap_or_default(),
                 crate::state::held_vpc_endpoint_id(&record.workgroup).map(str::to_string),
+                state
+                    .endpoints
+                    .values()
+                    .find(|e| e.workgroup_name.as_ref() == Some(&input.workgroup_name))
+                    .and_then(|e| e.vpc_endpoint.as_ref()?.vpc_endpoint_id.clone()),
             )
         };
-        let (placed_in_subnets, placed_endpoint_id) = placed_on;
+        let (placed_in_subnets, old_groups, placed_endpoint_id, client_id) = placed_on;
 
         let region = crate::state::request_region(ctx);
         // The endpoint's interfaces are one per subnet the workgroup carries, so a request that
@@ -263,21 +279,56 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         //
         // `Some(None)` is "the placement moved and nothing stands behind it now", a different
         // answer from the `None` that means "the placement did not move".
-        let moved_endpoint: Option<Option<VpcEndpoint>> = match input.subnet_ids.as_ref().filter(
-            |requested| {
+        let moved_endpoint: Option<Option<VpcEndpoint>> =
+            match input.subnet_ids.as_ref().filter(|requested| {
                 crate::state::managed_vpc_endpoint::placement_moves(requested, &placed_in_subnets)
-            },
-        ) {
-            None => None,
-            Some(requested) => {
-                let created =
-                    crate::state::managed_vpc_endpoint::create(ctx, &region, requested).await;
-                if let Some(held) = placed_endpoint_id.as_deref() {
-                    crate::state::managed_vpc_endpoint::remove(ctx, &region, held).await;
+            }) {
+                None => {
+                    if let (Some(id), Some(groups)) = (
+                        placed_endpoint_id.as_deref(),
+                        input.security_group_ids.as_deref(),
+                    ) {
+                        if crate::state::managed_vpc_endpoint::replace_groups(
+                            ctx, &region, id, groups,
+                        )
+                        .await
+                        .is_none()
+                        {
+                            return Err(crate::scaffolded::Scaffolded::validation(
+                                "Invalid VPC security groups",
+                            ));
+                        }
+                    }
+                    None
                 }
-                Some(created)
-            }
-        };
+                Some(requested) => {
+                    let groups = input.security_group_ids.as_deref().unwrap_or(&old_groups);
+                    // Keep client endpoints attached to the same service when the owner moves.
+                    let created = if let Some(client) = client_id.as_deref() {
+                        let (endpoint, _) = crate::state::managed_vpc_endpoint::provision_access(
+                            ctx,
+                            &region,
+                            requested,
+                            groups,
+                            Some(client),
+                        )
+                        .await
+                        .ok_or_else(|| {
+                            crate::scaffolded::Scaffolded::validation(
+                                "Invalid managed endpoint placement",
+                            )
+                        })?;
+                        Some(endpoint)
+                    } else {
+                        crate::state::managed_vpc_endpoint::create(ctx, &region, requested, groups)
+                            .await
+                    };
+                    if let Some(held) = placed_endpoint_id.as_deref() {
+                        crate::state::managed_vpc_endpoint::remove(ctx, &region, held).await;
+                    }
+                    Some(created)
+                }
+            };
         // Kept so a workgroup that stops resolving between the two reads below does not leave
         // an endpoint behind: it was created for THIS workgroup and serves no other.
         let created_endpoint_id = moved_endpoint
@@ -318,8 +369,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         record.workgroup.ip_address_type = Some(ip_address_type);
                     }
                     if let Some(price_performance_target) = input.price_performance_target {
-                        record.workgroup.price_performance_target =
-                            Some(price_performance_target);
+                        record.workgroup.price_performance_target = Some(price_performance_target);
                     }
                     if let Some(track_name) = input.track_name {
                         record.workgroup.track_name = Some(track_name);
@@ -357,7 +407,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         crate::state::WORKGROUP_MODIFYING,
                         crate::state::WORKGROUP_AVAILABLE,
                     );
-                    Some(record.workgroup.clone())
+                    let updated = record.workgroup.clone();
+                    if let Some(port) = input.port {
+                        for endpoint in state
+                            .endpoints
+                            .values_mut()
+                            .filter(|e| e.workgroup_name.as_ref() == Some(&input.workgroup_name))
+                        {
+                            endpoint.port = Some(port);
+                        }
+                    }
+                    Some(updated)
                 }
             }
         };

@@ -74,7 +74,9 @@ use super::types::*;
 // `smithy!` macro, which this line is what emits into the module. Without it the
 // expansion fails with `cannot find macro 'smithy' in this scope` and the
 // `DeleteWorkgroupError` enum is never produced.
-smithy_macros::smithy_model!("smithy-model/com-amazonaws-redshiftserverless-redshiftserverless.json");
+smithy_macros::smithy_model!(
+    "smithy-model/com-amazonaws-redshiftserverless-redshiftserverless.json"
+);
 
 // The operation's MODELED errors. `#[operation_error]` accepts only variants the
 // model declares for this operation, so the scaffold's `NotImplemented` cannot live
@@ -132,8 +134,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     type Error = DeleteWorkgroupError;
 
     const NAME: &'static str = "DeleteWorkgroup";
-    const INPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::DELETE_WORKGROUP_INPUT_SCHEMA;
-    const OUTPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::DELETE_WORKGROUP_OUTPUT_SCHEMA;
+    const INPUT_SCHEMA: &'static ::aws_smithy_schema::Schema =
+        super::types::DELETE_WORKGROUP_INPUT_SCHEMA;
+    const OUTPUT_SCHEMA: &'static ::aws_smithy_schema::Schema =
+        super::types::DELETE_WORKGROUP_OUTPUT_SCHEMA;
     const SUCCESS_STATUS: u16 = 200u16;
 
     async fn handle(
@@ -150,8 +154,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
+        let writer = state.lock().endpoint_writer.clone();
+        let _guard = writer.lock().await;
         let removed = {
             let mut state = state.lock();
+            if state
+                .endpoints
+                .values()
+                .any(|ep| ep.workgroup_name.as_ref() == Some(&input.workgroup_name))
+            {
+                return Err(
+                    DeleteWorkgroupErrorModeled::ConflictException(ConflictException {
+                        message: "Delete the workgroup's managed client endpoints first.".into(),
+                    })
+                    .into(),
+                );
+            }
             state.workgroups.remove(&input.workgroup_name)
         };
         let Some(mut record) = removed else {

@@ -155,7 +155,9 @@ use super::types::*;
 // `smithy!` macro, which this line is what emits into the module. Without it the
 // expansion fails with `cannot find macro 'smithy' in this scope` and the
 // `CreateWorkgroupError` enum is never produced.
-smithy_macros::smithy_model!("smithy-model/com-amazonaws-redshiftserverless-redshiftserverless.json");
+smithy_macros::smithy_model!(
+    "smithy-model/com-amazonaws-redshiftserverless-redshiftserverless.json"
+);
 
 // The operation's MODELED errors. `#[operation_error]` accepts only variants the
 // model declares for this operation, so the scaffold's `NotImplemented` cannot live
@@ -216,8 +218,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     type Error = CreateWorkgroupError;
 
     const NAME: &'static str = "CreateWorkgroup";
-    const INPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::CREATE_WORKGROUP_INPUT_SCHEMA;
-    const OUTPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::CREATE_WORKGROUP_OUTPUT_SCHEMA;
+    const INPUT_SCHEMA: &'static ::aws_smithy_schema::Schema =
+        super::types::CREATE_WORKGROUP_INPUT_SCHEMA;
+    const OUTPUT_SCHEMA: &'static ::aws_smithy_schema::Schema =
+        super::types::CREATE_WORKGROUP_OUTPUT_SCHEMA;
     const SUCCESS_STATUS: u16 = 200u16;
 
     async fn handle(
@@ -247,10 +251,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .base_capacity
             .and_then(crate::state::base_capacity_refusal)
         {
-            return Err(CreateWorkgroupErrorModeled::ValidationException(
-                ValidationException { message },
-            )
-            .into());
+            return Err(
+                CreateWorkgroupErrorModeled::ValidationException(ValidationException { message })
+                    .into(),
+            );
         }
 
         let Some(state) = crate::state::service_state(&*self.engine) else {
@@ -315,8 +319,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // [`crate::state::managed_vpc_endpoint`]. Asked for with NO store guard held, so one
         // create serialises nothing else, and before the insert, so what the create stores is
         // what every later read reports.
-        let managed_endpoint =
-            crate::state::managed_vpc_endpoint::create(ctx, &region, &subnet_ids).await;
+        let managed_endpoint = crate::state::managed_vpc_endpoint::create(
+            ctx,
+            &region,
+            &subnet_ids,
+            input.security_group_ids.as_deref().unwrap_or_default(),
+        )
+        .await;
         let workgroup = Workgroup {
             workgroup_arn: Some(crate::state::workgroup_arn(&region, &workgroup_id)),
             workgroup_id: Some(workgroup_id),
@@ -386,8 +395,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         );
         // Kept beside the record so a refused insert can give the endpoint back: it was
         // created for THIS workgroup, so it does not outlive a workgroup that never existed.
-        let endpoint_to_give_back = crate::state::held_vpc_endpoint_id(&record.workgroup)
-            .map(str::to_string);
+        let endpoint_to_give_back =
+            crate::state::held_vpc_endpoint_id(&record.workgroup).map(str::to_string);
 
         // The insert, under the guard again: the admission above was read before the endpoint
         // was asked for, so the name, the namespace's compute and the quota are read once more

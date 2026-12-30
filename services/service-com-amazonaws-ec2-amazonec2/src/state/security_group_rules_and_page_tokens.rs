@@ -1170,6 +1170,20 @@ pub fn free_subnet_ipv6_prefixes(
     taken_prefixes: &[String],
     how_many: usize,
 ) -> Option<Vec<String>> {
+    free_reserved_ipv6_prefixes(block, taken_addresses, taken_prefixes, &[], how_many)
+}
+
+/// Choose entire /80s within the subnet's prefix reservations when present.
+/// A full or undersized reservation is not permission to fall back to the
+/// whole subnet. Use stable address order for reproducible local allocation.
+/// https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/ec2-prefix-eni.html
+pub(super) fn free_reserved_ipv6_prefixes(
+    block: &str,
+    taken_addresses: &[String],
+    taken_prefixes: &[String],
+    pools: &[String],
+    how_many: usize,
+) -> Option<Vec<String>> {
     // The same ceiling, on the same terms as [`free_subnet_ipv6_addresses`]: the bound on
     // what one request can make this walk do holds in the walk, not only in its callers.
     if how_many > MAX_PRIVATE_IPS_PER_NETWORK_INTERFACE {
@@ -1186,37 +1200,55 @@ pub fn free_subnet_ipv6_prefixes(
     let step = 1u128.checked_shl(u32::from(128 - IPV6_PREFIX_DELEGATION_PREFIX_LENGTH))?;
     let last = base.checked_add(size - 1)?;
     let taken = taken_ipv6_ranges(taken_addresses, taken_prefixes);
-    // The second aligned sub-block: the first holds the subnet's reserved addresses.
-    let mut start = base.checked_add(step)?;
-    // Grown as each one is chosen, inside the ceiling above.
+    // Skip the bottom /80 of the subnet, not the bottom /80 of each pool.
+    let first = base.checked_add(step)?;
+    let mut windows = if pools.is_empty() {
+        vec![(first, last)]
+    } else {
+        pools.iter().map(|p| ipv6_cidr_bounds(p)).collect::<Option<Vec<_>>>()?
+    };
+    windows.sort_unstable();
     let mut chosen: Vec<String> = Vec::new();
-    while chosen.len() < how_many && start < last {
-        let end = start.checked_add(step - 1)?;
-        let held = taken_ipv6_range_at(&taken, start).map(|(_, held_last)| held_last).or_else(|| {
-            taken
-                .get(taken.partition_point(|(held_first, _)| *held_first <= start))
-                .filter(|(held_first, _)| *held_first <= end)
-                .map(|(_, held_last)| *held_last)
-        });
-        let next = match held {
-            // Something holds part of this candidate, and everything up to the end of its
-            // range: the next candidate is the first aligned block above that range.
-            Some(held_last) => held_last
-                .checked_add(1)?
-                .checked_add(step - 1)
-                .map(|above| above - (above % step)),
-            None => {
-                chosen.push(format!(
-                    "{}/{IPV6_PREFIX_DELEGATION_PREFIX_LENGTH}",
-                    Ipv6Addr::from(start)
-                ));
-                start.checked_add(step)
-            }
+    for (low, high) in windows {
+        if chosen.len() == how_many {
+            break;
+        }
+        let lower = low.max(first);
+        let ceiling = high.min(last);
+        let Some(mut start) = lower.checked_add(step - 1).map(|p| p & !(step - 1)) else {
+            continue;
         };
-        match next {
-            Some(next) if next > start => start = next,
-            // The top of the address space, or a jump that did not advance.
-            _ => break,
+        while chosen.len() < how_many && start <= ceiling {
+            let end = start.checked_add(step - 1)?;
+            if end > ceiling {
+                break;
+            }
+            let held = taken_ipv6_range_at(&taken, start).map(|(_, held_last)| held_last).or_else(|| {
+                taken
+                    .get(taken.partition_point(|(held_first, _)| *held_first <= start))
+                    .filter(|(held_first, _)| *held_first <= end)
+                    .map(|(_, held_last)| *held_last)
+            });
+            let next = match held {
+                // Something holds part of this candidate, and everything up to the end of its
+                // range: the next candidate is the first aligned block above that range.
+                Some(held_last) => held_last
+                    .checked_add(1)?
+                    .checked_add(step - 1)
+                    .map(|above| above - (above % step)),
+                None => {
+                    chosen.push(format!(
+                        "{}/{IPV6_PREFIX_DELEGATION_PREFIX_LENGTH}",
+                        Ipv6Addr::from(start)
+                    ));
+                    start.checked_add(step)
+                }
+            };
+            match next {
+                Some(next) if next > start => start = next,
+                // The top of the address space, or a jump that did not advance.
+                _ => break,
+            }
         }
     }
     (chosen.len() == how_many).then_some(chosen)

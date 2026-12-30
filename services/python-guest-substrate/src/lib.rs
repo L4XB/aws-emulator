@@ -288,7 +288,18 @@ fn refusing_runtime_function(
 }
 
 /// The size of a page of this process's memory, which a faulted-page count is scaled by.
+#[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
 const PAGE_BYTES: u64 = 4_096;
+/// Native arm64 macOS uses 16 KiB pages.
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+const PAGE_BYTES: u64 = 16_384;
+
+/// macOS exposes process counters here. Counting other active threads as
+/// well gives a conservative upper bound for an isolated guest process.
+#[cfg(target_os = "macos")]
+const GUEST_USAGE: ::nix::sys::resource::UsageWho = ::nix::sys::resource::UsageWho::RUSAGE_SELF;
+#[cfg(not(target_os = "macos"))]
+const GUEST_USAGE: ::nix::sys::resource::UsageWho = ::nix::sys::resource::UsageWho::RUSAGE_THREAD;
 
 /// The allocator every allocation of this process goes through, which is what makes the reading
 /// below possible: it counts the bytes the system allocator hands out and takes back, so memory a
@@ -331,14 +342,14 @@ pub fn process_held_bytes() -> u64 {
     }
 }
 
-/// How many bytes of memory THIS THREAD has faulted in, as the host reports it.
+/// Faulted bytes for this thread, or the whole guest process on macOS.
 ///
 /// The interpreter exposes no allocation seam, so the memory a run holds is sampled from
 /// outside it, on the thread the run happens on. The count never falls, so the reading is an
 /// UPPER bound on what the run holds — the side to err on for a figure a bound is judged on.
 #[must_use]
 pub fn faulted_bytes() -> u64 {
-    page_bytes(::nix::sys::resource::UsageWho::RUSAGE_THREAD)
+    page_bytes(GUEST_USAGE)
 }
 
 /// How many bytes of memory THIS PROCESS has faulted in, as the host reports it.
@@ -351,8 +362,9 @@ pub fn process_faulted_bytes() -> u64 {
     page_bytes(::nix::sys::resource::UsageWho::RUSAGE_SELF)
 }
 
-/// How much PROCESSOR time THIS THREAD has been given, in nanoseconds — the user and system time
-/// the host accounts to it, together.
+/// Processor time in nanoseconds. The macOS fallback sums process user and
+/// system time, including activity on concurrent threads. The following
+/// thread-specific guarantees apply on hosts with thread counters.
 ///
 /// It is the reading of a guest's own work that this host's wall clock cannot give: the wall
 /// clock of one run passes while another run, another suite or anything else of this host is the
@@ -364,7 +376,7 @@ pub fn process_faulted_bytes() -> u64 {
 /// thread that is waiting, blocked or simply not scheduled accrues none of it.
 #[must_use]
 pub fn thread_processor_nanos() -> u64 {
-    processor_nanos(::nix::sys::resource::UsageWho::RUSAGE_THREAD)
+    processor_nanos(GUEST_USAGE)
 }
 
 /// The processor time `who` reports — user and system together — in nanoseconds.

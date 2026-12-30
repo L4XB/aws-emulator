@@ -18,7 +18,7 @@
 
 use std::sync::Arc;
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use smithy_server_runtime::MultiServiceRouter;
 
 use super::namespace_workgroup_lifecycle::{at, create_namespace};
@@ -957,4 +957,90 @@ async fn client_endpoint_lifecycle_preserves_ec2_identity_and_scope() {
             .len(),
         2
     );
+}
+
+/// A reporting consumer must see exactly its own three subnets, regardless of request order.
+/// Verify the interface identity through EC2 independently of the Redshift projection.
+#[tokio::test]
+async fn three_zone_access_binds_the_reporting_interfaces_in_any_order() {
+    use std::collections::BTreeSet;
+
+    let router = emulator_with_ec2();
+    let client = ec2(&router);
+    let (a, own) = network(&client, 3).await;
+    let (b, remote) = network(&client, 3).await;
+    let warehouse = endpoint_group(&client, &a, "warehouse").await;
+    let readers = endpoint_group(&client, &b, "reporting").await;
+    create_namespace(&router, "zone-ns").await;
+    let parent = ok(
+        &router,
+        "CreateWorkgroup",
+        json!({
+            "workgroupName":"zone-wg","namespaceName":"zone-ns",
+            "subnetIds":[own[0].id, own[1].id, own[2].id],
+            "securityGroupIds":[warehouse],"baseCapacity":32,"publiclyAccessible":false
+        }),
+    )
+    .await;
+    let origin = &parent["workgroup"]["endpoint"]["vpcEndpoints"][0];
+    assert_eq!(origin["vpcId"], a);
+    let mut ids = BTreeSet::new();
+    let mut interfaces = BTreeSet::new();
+    for (name, order) in [("north", [2, 0, 1]), ("south", [1, 2, 0])] {
+        let created = ok(
+            &router,
+            "CreateEndpointAccess",
+            json!({
+                "endpointName":name, "workgroupName":"zone-wg",
+                "subnetIds":order.map(|i| remote[i].id.as_str()),
+                "vpcSecurityGroupIds":[readers]
+            }),
+        )
+        .await;
+        let found = ok(&router, "GetEndpointAccess", json!({"endpointName":name})).await;
+        assert_eq!(created, found);
+        let placement = &found["endpoint"]["vpcEndpoint"];
+        assert_eq!(placement["vpcId"], b);
+        assert_ne!(placement["vpcEndpointId"], origin["vpcEndpointId"]);
+        let id = placement["vpcEndpointId"].as_str().unwrap();
+        assert!(ids.insert(id.to_owned()));
+        let endpoints = client
+            .describe_vpc_endpoints()
+            .vpc_endpoint_ids(id)
+            .send()
+            .await
+            .unwrap();
+        let [endpoint] = endpoints.vpc_endpoints() else {
+            panic!("expected exactly one EC2 endpoint");
+        };
+        assert_eq!(endpoint.vpc_id(), Some(b.as_str()));
+        assert_eq!(endpoint.state().unwrap().as_str(), "available");
+        let records = client
+            .describe_network_interfaces()
+            .set_network_interface_ids(Some(endpoint.network_interface_ids().to_vec()))
+            .send()
+            .await
+            .unwrap();
+        let projection = placement["networkInterfaces"].as_array().unwrap();
+        assert_eq!(projection.len(), 3);
+        assert_eq!(records.network_interfaces().len(), 3);
+        for subnet in &remote {
+            let item = records
+                .network_interfaces()
+                .iter()
+                .find(|row| row.subnet_id() == Some(subnet.id.as_str()))
+                .unwrap();
+            let eni = item.network_interface_id().unwrap();
+            assert!(interfaces.insert(eni.to_owned()));
+            assert_eq!(item.vpc_id(), Some(b.as_str()));
+            assert_eq!(item.groups().len(), 1);
+            assert_eq!(item.groups()[0].group_id(), Some(readers.as_str()));
+            assert!(projection.iter().any(|entry| {
+                entry["networkInterfaceId"] == eni
+                    && entry["subnetId"] == subnet.id
+                    && entry["privateIpAddress"] == item.private_ip_address().unwrap()
+            }));
+        }
+    }
+    assert_eq!(interfaces.len(), 6);
 }

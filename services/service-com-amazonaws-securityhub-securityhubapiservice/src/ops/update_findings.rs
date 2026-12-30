@@ -269,6 +269,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 updated_at: note_updated_at.clone(),
             });
             stored.updated_seq = seq;
+            store.replicate_finding(key);
         }
 
         Ok(UpdateFindingsOutput {})

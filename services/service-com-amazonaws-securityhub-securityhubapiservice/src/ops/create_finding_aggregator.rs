@@ -279,7 +279,7 @@ fn invalid_input(message: String) -> CreateFindingAggregatorError {
 /// carries no `@length` trait, so a stored record must not grow with whatever a
 /// caller sends ([`crate::state::MAX_AGGREGATOR_REGIONS`] /
 /// [`crate::state::MAX_REGION_NAME_LEN`]).
-fn validate_regions(mode: &str, regions: &[String]) -> Result<(), String> {
+pub(super) fn validate_regions(mode: &str, regions: &[String]) -> Result<(), String> {
     let takes_regions = crate::state::region_linking_mode_takes_regions(mode);
     if takes_regions && regions.is_empty() {
         return Err(format!(

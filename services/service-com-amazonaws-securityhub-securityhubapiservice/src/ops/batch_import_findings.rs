@@ -571,11 +571,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         seq,
                     };
                     store.findings.insert(
-                        key,
+                        key.clone(),
                         crate::state::StoredFinding::new(finding, seq, created),
                     );
                 }
             }
+            store.replicate_finding(&key);
             success_count += 1;
         }
 

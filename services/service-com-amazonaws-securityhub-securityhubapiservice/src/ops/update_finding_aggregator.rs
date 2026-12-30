@@ -1,15 +1,7 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op UpdateFindingAggregator
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `UpdateFindingAggregator`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`UpdateFindingAggregator::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Local in-memory support for regional aggregation.
 //!
 //! ## Shape of an operation
 //!
@@ -129,7 +121,8 @@ pub enum UpdateFindingAggregatorErrorModeled {
 /// This operation's error channel, as the generated `impl Operation` names it
 /// (`crate::ops::update_finding_aggregator::UpdateFindingAggregatorError`). Wrapping the modeled enum is what
 /// lets a scaffolded operation answer 501 for one whose model declares no errors at all.
-pub type UpdateFindingAggregatorError = crate::scaffolded::Scaffolded<UpdateFindingAggregatorErrorModeled>;
+pub type UpdateFindingAggregatorError =
+    crate::scaffolded::Scaffolded<UpdateFindingAggregatorErrorModeled>;
 
 /// Lets `?` and `.into()` lift a modeled failure into the error channel, so an
 /// implemented handler writes `Err(SomeModeledError.into())` rather than naming the
@@ -168,8 +161,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     type Error = UpdateFindingAggregatorError;
 
     const NAME: &'static str = "UpdateFindingAggregator";
-    const INPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::UPDATE_FINDING_AGGREGATOR_INPUT_SCHEMA;
-    const OUTPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::UPDATE_FINDING_AGGREGATOR_OUTPUT_SCHEMA;
+    const INPUT_SCHEMA: &'static ::aws_smithy_schema::Schema =
+        super::types::UPDATE_FINDING_AGGREGATOR_INPUT_SCHEMA;
+    const OUTPUT_SCHEMA: &'static ::aws_smithy_schema::Schema =
+        super::types::UPDATE_FINDING_AGGREGATOR_OUTPUT_SCHEMA;
     const SUCCESS_STATUS: u16 = 200u16;
 
     async fn handle(
@@ -177,18 +172,61 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `UpdateFindingAggregator` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(UpdateFindingAggregatorErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("UpdateFindingAggregator"))
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            UpdateFindingAggregatorError::Modeled(
+                UpdateFindingAggregatorErrorModeled::InternalException(InternalException {
+                    message: Some("Service state unavailable".to_owned()),
+                    code: Some("InternalException".to_owned()),
+                }),
+            )
+        })?;
+        let key = crate::state::hub_key(ctx);
+        let mut store = state.lock();
+        if !store.hubs.contains_key(&key) {
+            return Err(UpdateFindingAggregatorError::Modeled(
+                UpdateFindingAggregatorErrorModeled::InvalidAccessException(
+                    InvalidAccessException {
+                        message: Some("Region is not subscribed".to_owned()),
+                        code: Some("InvalidAccessException".to_owned()),
+                    },
+                ),
+            ));
+        }
+        let mode = input.region_linking_mode;
+        let regions = input.regions.unwrap_or_default();
+        if !crate::state::REGION_LINKING_MODES.contains(&mode.as_str())
+            || super::create_finding_aggregator::validate_regions(&mode, &regions).is_err()
+        {
+            return Err(UpdateFindingAggregatorError::Modeled(
+                UpdateFindingAggregatorErrorModeled::InvalidInputException(InvalidInputException {
+                    message: Some("Invalid or unsupported aggregator request".to_owned()),
+                    code: Some("InvalidInputException".to_owned()),
+                }),
+            ));
+        }
+        let current = store
+            .finding_aggregators
+            .get_mut(&key.0)
+            .filter(|a| {
+                a.arn == input.finding_aggregator_arn && a.finding_aggregation_region == key.1
+            })
+            .ok_or_else(|| {
+                UpdateFindingAggregatorError::Modeled(
+                    UpdateFindingAggregatorErrorModeled::ResourceNotFoundException(
+                        ResourceNotFoundException {
+                            message: Some("No matching aggregator in this Region".to_owned()),
+                            code: Some("ResourceNotFoundException".to_owned()),
+                        },
+                    ),
+                )
+            })?;
+        current.region_linking_mode = mode.clone();
+        current.regions = regions.clone();
+        Ok(UpdateFindingAggregatorOutput {
+            finding_aggregator_arn: Some(current.arn.clone()),
+            finding_aggregation_region: Some(key.1),
+            region_linking_mode: Some(mode),
+            regions: (!regions.is_empty()).then_some(regions),
+        })
     }
 }

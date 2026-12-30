@@ -861,10 +861,7 @@ pub fn standards_subscription_arn(key: &HubKey, definition: &StandardDefinition)
     ::engine::emulator_arn(
         ARN_NAMESPACE,
         &key.1,
-        &format!(
-            "subscription/{}/v/{}",
-            definition.slug, definition.version
-        ),
+        &format!("subscription/{}/v/{}", definition.slug, definition.version),
     )
 }
 
@@ -1591,9 +1588,7 @@ pub const STANDARDS_CONTROL_CATALOG: [StandardControlSet; 15] = [
 /// The controls `definition`'s standard publishes, in the published order. The single
 /// definition of which controls a standard carries, so every operation that addresses
 /// a standards control resolves the same set.
-pub fn standard_controls(
-    definition: &StandardDefinition,
-) -> &'static [StandardsControlDefinition] {
+pub fn standard_controls(definition: &StandardDefinition) -> &'static [StandardsControlDefinition] {
     STANDARDS_CONTROL_CATALOG
         .iter()
         .find(|set| set.slug == definition.slug && set.version == definition.version)
@@ -1666,7 +1661,11 @@ pub fn standards_control_view(
 ) -> StandardsControl {
     let status = record.control_statuses.get(control.control_id);
     StandardsControl {
-        standards_control_arn: Some(standards_control_arn(region, definition, control.control_id)),
+        standards_control_arn: Some(standards_control_arn(
+            region,
+            definition,
+            control.control_id,
+        )),
         control_status: Some(subscription_control_status(record, control.control_id).to_string()),
         disabled_reason: status.and_then(|status| status.disabled_reason.clone()),
         control_status_updated_at: Some(
@@ -1904,11 +1903,8 @@ pub fn parse_iso8601_nanos(text: &str) -> Option<i128> {
 /// response member the model types as a timestamp rather than a string. `None` when
 /// the text is not a valid instant.
 pub fn parse_iso8601(text: &str) -> Option<::aws_smithy_types::DateTime> {
-    ::aws_smithy_types::DateTime::from_str(
-        text,
-        ::aws_smithy_types::date_time::Format::DateTime,
-    )
-    .ok()
+    ::aws_smithy_types::DateTime::from_str(text, ::aws_smithy_types::date_time::Format::DateTime)
+        .ok()
 }
 
 /// An instant in the whole nanoseconds since the epoch that [`parse_iso8601_nanos`]
@@ -1934,14 +1930,22 @@ pub const MAX_TAGS_PER_RESOURCE: usize = 50;
 /// parameter, not a missing resource.
 pub fn is_well_formed_arn(arn: &str) -> bool {
     let mut fields = arn.splitn(6, ':');
-    let (Some("arn"), Some(partition), Some(service), Some(_region), Some(_account), Some(resource)) = (
+    let (
+        Some("arn"),
+        Some(partition),
+        Some(service),
+        Some(_region),
+        Some(_account),
+        Some(resource),
+    ) = (
         fields.next(),
         fields.next(),
         fields.next(),
         fields.next(),
         fields.next(),
         fields.next(),
-    ) else {
+    )
+    else {
         return false;
     };
     !partition.is_empty() && !service.is_empty() && !resource.is_empty()
@@ -2295,8 +2299,9 @@ pub fn date_filters_match(
     for filter in filters {
         let mut matches = true;
         if let Some(start) = filter.start.as_deref() {
-            let start = parse_iso8601_nanos(start)
-                .ok_or_else(|| format!("Filter {attribute}: Start must be an ISO-8601 timestamp"))?;
+            let start = parse_iso8601_nanos(start).ok_or_else(|| {
+                format!("Filter {attribute}: Start must be an ISO-8601 timestamp")
+            })?;
             matches &= instant >= start;
         }
         if let Some(end) = filter.end.as_deref() {
@@ -2379,7 +2384,10 @@ pub fn string_attribute<'a>(
         "WorkflowState" => one(finding.workflow_state.as_deref()),
         "WorkflowStatus" => one(finding.workflow.as_ref().and_then(|w| w.status.as_deref())),
         "VerificationState" => one(finding.verification_state.as_deref()),
-        "ComplianceStatus" => one(finding.compliance.as_ref().and_then(|c| c.status.as_deref())),
+        "ComplianceStatus" => one(finding
+            .compliance
+            .as_ref()
+            .and_then(|c| c.status.as_deref())),
         "ComplianceSecurityControlId" => one(finding
             .compliance
             .as_ref()
@@ -2537,11 +2545,7 @@ pub fn new_automation_rule_arn(
         write_seq,
         now_nanos,
     );
-    ::engine::emulator_arn(
-        ARN_NAMESPACE,
-        region,
-        &format!("automation-rule/{rule_id}"),
-    )
+    ::engine::emulator_arn(ARN_NAMESPACE, region, &format!("automation-rule/{rule_id}"))
 }
 
 /// The `AutomationRulesFindingFilters` string members this emulator evaluates,
@@ -2711,7 +2715,9 @@ pub fn validate_criteria(criteria: &AutomationRulesFindingFilters) -> Result<(),
         // A filter with no `Value` names no predicate; a rule may not act on
         // findings a criterion did not actually select.
         if filters.iter().any(|f| f.value.is_none()) {
-            return Err(format!("Filter {attribute}: every filter must carry a Value"));
+            return Err(format!(
+                "Filter {attribute}: every filter must carry a Value"
+            ));
         }
     }
     for (attribute, filters) in criteria_number_bindings(criteria) {
@@ -2730,8 +2736,10 @@ pub fn validate_criteria(criteria: &AutomationRulesFindingFilters) -> Result<(),
                     "Filter {attribute}: every filter must carry Start, End or DateRange"
                 ));
             }
-            for (member, bound) in [("Start", filter.start.as_deref()), ("End", filter.end.as_deref())]
-            {
+            for (member, bound) in [
+                ("Start", filter.start.as_deref()),
+                ("End", filter.end.as_deref()),
+            ] {
                 if let Some(bound) = bound {
                     if parse_iso8601_nanos(bound).is_none() {
                         return Err(format!(
@@ -2811,7 +2819,8 @@ fn finding_field_values(finding: &AwsSecurityFinding) -> BTreeMap<String, String
     use ::aws_smithy_schema::codec::{Codec, FinishSerializer};
     use ::aws_smithy_schema::serde::ShapeSerializer;
 
-    let mut serializer = ::aws_smithy_schema_server::json::JsonCodec::rest_json().create_serializer();
+    let mut serializer =
+        ::aws_smithy_schema_server::json::JsonCodec::rest_json().create_serializer();
     let mut values = BTreeMap::new();
     if serializer
         .write_struct(&AwsSecurityFinding::SCHEMA, finding)
@@ -3248,7 +3257,9 @@ pub fn is_minted_resource_id(value: &str) -> bool {
             return false;
         };
         if group.len() != width
-            || !group.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+            || !group
+                .bytes()
+                .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
         {
             return false;
         }
@@ -3264,4 +3275,52 @@ pub fn finding_aggregator_arn(region: &str, id: &str) -> String {
         region,
         &format!("{FINDING_AGGREGATOR_RESOURCE_TYPE}/{id}"),
     )
+}
+
+impl ComAmazonawsSecurityhubSecurityhubapiserviceState {
+    /// Replicate a committed write to its peer. Never backfill on read or on linking.
+    pub(crate) fn replicate_finding(&mut self, key: &FindingKey) {
+        let Some(config) = self.finding_aggregators.get(&key.account_id) else {
+            return;
+        };
+        let Some(row) = self.findings.get(key) else {
+            return;
+        };
+        let Some(origin) = row.finding.region.as_ref() else {
+            return;
+        };
+        let home = &config.finding_aggregation_region;
+        let linked = match config.region_linking_mode.as_str() {
+            "ALL_REGIONS" => true,
+            "ALL_REGIONS_EXCEPT_SPECIFIED" => !config.regions.contains(origin),
+            "SPECIFIED_REGIONS" => config.regions.contains(origin),
+            _ => false,
+        };
+        if !linked
+            || origin == home
+            || ![home, origin].iter().all(|region| {
+                self.hubs
+                    .contains_key(&(key.account_id.clone(), (*region).clone()))
+            })
+        {
+            return;
+        }
+        let peer = if &key.region == origin {
+            home
+        } else if &key.region == home {
+            origin
+        } else {
+            return;
+        };
+        let mut target = key.clone();
+        target.region = peer.clone();
+        if self
+            .findings
+            .get(&target)
+            .is_some_and(|prior| prior.finding.region.as_ref() != Some(origin))
+        {
+            return;
+        }
+        self.findings.insert(target, row.clone());
+    }
 }

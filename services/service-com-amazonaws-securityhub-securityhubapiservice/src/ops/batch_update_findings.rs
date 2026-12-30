@@ -364,6 +364,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 });
             }
 
+            store.replicate_finding(&key);
             processed_findings.push(identifier);
         }
 

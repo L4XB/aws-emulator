@@ -78,6 +78,7 @@ mod trino_calendar;
 /// The COLLECTION readings of that same library — what a whole array or map answers — which
 /// this engine has no implementation of either.
 mod trino_collections;
+pub(crate) mod array_reduce;
 
 /// The DATE/TIME readings of that same library this engine has no implementation of.
 mod trino_datetime;
@@ -524,6 +525,7 @@ impl Database {
         // reading is there to compute over the values that document holds (see
         // [`trino_collections`]).
         trino_collections::register_trino_collections(&connection)?;
+        array_reduce::register(&connection)?;
 
         // Default-deny: every action a query legitimately needs is named, and anything
         // else — including an action a future engine version introduces — is refused.
@@ -1151,11 +1153,13 @@ type DialectStep<'s> = &'s dyn Fn(&str) -> Option<String>;
 /// ones: a view's body is Athena's SQL too, and a form this engine has no production for means
 /// the same thing wherever it is written (see [`materialise`]).
 fn engine_dialect(sql: &str, source_types: &SourceColumnTypes) -> Option<String> {
-    let steps: [DialectStep<'_>; 12] = [
+    let steps: [DialectStep<'_>; 13] = [
         // An inline table whose ROWS are written as one expression each — a production this
         // dialect has none of — names the same rows in the production it has, BEFORE anything
         // below reads the statement.
         &super::catalog_sql::values_rows::parenthesised,
+        // Lower lambda scopes before scalar SQL names are resolved.
+        &|sql| super::catalog_sql::statement::reduced_statement(sql).map(|stmt| stmt.to_string()),
         // The SYNTAX FORMS this dialect has no production for — the current instant written as
         // a keyword, a time span, a zone conversion and a position — are named as the calls of
         // Athena's own readings for them, BEFORE the date/time literals standing in them are

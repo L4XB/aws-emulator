@@ -396,6 +396,8 @@ pub struct InsertStatement {
 /// A `CREATE TABLE … AS <query>` statement, as its name and properties state it.
 #[derive(Debug, Clone)]
 pub struct TableAsSelect {
+    /// An Iceberg root is distinct from the external Hive destination.
+    pub iceberg: Option<IcebergDestination>,
     /// The table it defines.
     pub target: Relation,
     /// Whether an existing entry of that name leaves the statement successful.
@@ -414,6 +416,14 @@ pub struct TableAsSelect {
     /// that closes with none writes them. A definition that writes none registers the table
     /// the query's schema describes and nothing under its location.
     pub writes_rows: bool,
+}
+
+/// The root and table properties supplied for managed Iceberg CTAS.
+#[derive(Debug, Clone)]
+pub struct IcebergDestination {
+    pub location: Option<String>,
+    pub managed: bool,
+    pub partitioned: bool,
 }
 
 /// An `UNLOAD (<query>) TO '<location>'` statement, as its destination and properties state
@@ -1124,6 +1134,26 @@ pub fn parse_statements(sql: &str) -> Option<Vec<SqlStatement>> {
     })
 }
 
+/// Parse only statements using array folds with a lambda-aware grammar. The
+/// ordinary grammar reads an arrow as a JSON operator, losing its binding scope.
+/// Keep both existing parser bounds. No lambda is passed to the SQLite parser.
+pub(crate) fn reduced_statement(sql: &str) -> Option<SqlStatement> {
+    if !sql.contains("->") || !sql.to_ascii_lowercase().contains("reduce")
+        || token_count(sql)? > MAX_STATEMENT_TOKENS
+    {
+        return None;
+    }
+    let mut batch = Parser::new(&::sqlparser::dialect::DuckDbDialect {})
+        .with_recursion_limit(MAX_PARSER_RECURSION)
+        .try_with_sql(sql).ok()?.parse_statements().ok()?;
+    if batch.len() != 1 {
+        return None;
+    }
+    let mut statement = batch.pop()?;
+    replace_expressions(&mut statement, &mut crate::state::query_engine::array_reduce::lower)
+        .then_some(statement)
+}
+
 /// The statements `sql` parses as, read exactly as it was submitted; see
 /// [`parse_statements`], which is what a caller reading a SUBMITTED statement uses.
 pub(super) fn parse_as_written(sql: &str) -> Option<Vec<SqlStatement>> {
@@ -1149,6 +1179,9 @@ pub(super) fn parse_as_written(sql: &str) -> Option<Vec<SqlStatement>> {
     // the brackets they do read (see [`super::parameterized_types`]).
     let bracketed = super::parameterized_types::angle_bracketed(sql);
     let sql = bracketed.as_deref().unwrap_or(sql);
+    if let Some(reduced) = reduced_statement(sql) {
+        return Some(vec![reduced]);
+    }
     let generic = GenericDialect {};
     let hive = HiveDialect {};
     Parser::new(&generic)
@@ -1506,8 +1539,17 @@ fn plan_of(sql: &str, statement: SqlStatement, context: &QueryContext) -> Plan {
                 return read_plan(SqlStatement::CreateTable(create), context);
             };
             let options = option_list(&create.table_options);
+            let iceberg = string_option(options, "table_type")
+                .is_some_and(|kind| kind.eq_ignore_ascii_case("iceberg"))
+                .then(|| IcebergDestination {
+                    location: string_option(options, "location"),
+                    managed: string_option(options, "is_external")
+                        .is_some_and(|value| value.eq_ignore_ascii_case("false")),
+                    partitioned: string_option(options, "partitioning").is_some(),
+                });
             let destination = WriteDestination::Table(TableAsSelect {
                 target,
+                iceberg,
                 if_not_exists: create.if_not_exists,
                 format: string_option(options, FORMAT_PROPERTY),
                 external_location: string_option(options, EXTERNAL_LOCATION_PROPERTY),

@@ -119,6 +119,23 @@ fn unsupported_control_cases() -> Vec<(&'static str, Value, &'static str)> {
             "NOT_A_REAL_BACKUP_CONTROL",
         ),
         (
+            "a region control with an extra copy suffix",
+            json!([control("BACKUP_RESOURCES_PROTECTED_BY_CROSS_REGION_COPY")]),
+            "BACKUP_RESOURCES_PROTECTED_BY_CROSS_REGION_COPY",
+        ),
+        (
+            "a cross-account control with an extra copy suffix",
+            json!([control("BACKUP_RESOURCES_PROTECTED_BY_CROSS_ACCOUNT_COPY")]),
+            "BACKUP_RESOURCES_PROTECTED_BY_CROSS_ACCOUNT_COPY",
+        ),
+        (
+            "expanding MIN to MINIMUM does not name the plan control",
+            json!([control(
+                "BACKUP_PLAN_MINIMUM_FREQUENCY_AND_MINIMUM_RETENTION_CHECK"
+            )]),
+            "BACKUP_PLAN_MINIMUM_FREQUENCY_AND_MINIMUM_RETENTION_CHECK",
+        ),
+        (
             "the lower-case spelling of a supported control",
             json!([control("backup_recovery_point_encrypted")]),
             "backup_recovery_point_encrypted",

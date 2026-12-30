@@ -130,6 +130,12 @@ fn merge_cases() -> Vec<(&'static str, Value, Value, Value)> {
             "ControlScope": {"Tags": {"tier": "gold"}},
         },
         {"ControlName": "BACKUP_PLAN_MIN_FREQUENCY_AND_MIN_RETENTION_CHECK"},
+        {
+            "ControlName": "BACKUP_RESOURCES_PROTECTED_BY_CROSS_REGION",
+            "ControlInputParameters": [
+                {"ParameterName": "crossRegionList", "ParameterValue": "us-west-2"},
+            ],
+        },
     ]);
     // A row whose controls column is `null` expects the controls its create
     // stored, which are scoped to that row's own framework name

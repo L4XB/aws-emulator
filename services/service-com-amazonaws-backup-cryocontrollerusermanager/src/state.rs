@@ -188,6 +188,9 @@ pub use report_plan::*;
 /// The report JOBS those plans are run by, the one read projection of one and
 /// the clock that moves a run to its published report. Re-exported for the
 /// reason given on `events`.
+mod report_delivery;
+pub use report_delivery::advance_report_clock;
+pub(crate) use report_delivery::{schedule as schedule_report, start_report_clock};
 mod report_job;
 pub use report_job::*;
 
@@ -2510,10 +2513,9 @@ pub fn framework_action_in_progress(name: &str) -> ConflictException {
 /// catalog is listed here: AWS refuses any other value rather than storing a
 /// framework that evaluates a control which does not exist.
 ///
-/// Source: the AWS Backup Developer Guide's "Choosing controls" page of the
-/// Backup Audit Manager chapter, which lists each control and its identifier.
-/// AWS adds controls over time, so re-read that page against this list when a
-/// control it names is refused here.
+/// Source: the [AWS Backup Audit Manager CloudFormation example](https://docs.aws.amazon.com/aws-backup/latest/devguide/bam-cfn-integration.html).
+/// Its cross-Region and cross-account controls use the framework identifiers
+/// without an extra `_COPY` suffix.
 pub const SUPPORTED_FRAMEWORK_CONTROL_NAMES: [&str; 10] = [
     "BACKUP_RESOURCES_PROTECTED_BY_BACKUP_PLAN",
     "BACKUP_PLAN_MIN_FREQUENCY_AND_MIN_RETENTION_CHECK",
@@ -2522,8 +2524,8 @@ pub const SUPPORTED_FRAMEWORK_CONTROL_NAMES: [&str; 10] = [
     "BACKUP_RECOVERY_POINT_MANUAL_DELETION_DISABLED",
     "BACKUP_RESOURCES_PROTECTED_BY_BACKUP_VAULT_LOCK",
     "BACKUP_LAST_RECOVERY_POINT_CREATED",
-    "BACKUP_RESOURCES_PROTECTED_BY_CROSS_REGION_COPY",
-    "BACKUP_RESOURCES_PROTECTED_BY_CROSS_ACCOUNT_COPY",
+    "BACKUP_RESOURCES_PROTECTED_BY_CROSS_REGION",
+    "BACKUP_RESOURCES_PROTECTED_BY_CROSS_ACCOUNT",
     "RESTORE_TIME_FOR_RESOURCES_MEET_TARGET",
 ];
 
@@ -3294,6 +3296,8 @@ pub struct ComAmazonawsBackupCryocontrollerusermanagerState {
     /// Report jobs by the `ReportJobId` this service mints for a run of a stored
     /// report plan. Bounded by [`MAX_REPORT_JOBS`].
     pub report_jobs: BTreeMap<String, ReportJobRecord>,
+    /// Daily Backup Audit Manager dispatcher for the local service.
+    pub(crate) report_timer: Option<::tokio::task::AbortHandle>,
     /// Restore jobs by `RestoreJobId`. Bounded by [`MAX_RESTORE_JOBS`].
     pub restore_jobs: BTreeMap<String, RestoreJobRecord>,
     /// Restore testing plans by `RestoreTestingPlanName` — the name a restore

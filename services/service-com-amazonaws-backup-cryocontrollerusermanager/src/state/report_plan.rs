@@ -390,6 +390,8 @@ pub struct ReportPlanRecord {
     /// ran successfully; `None` until one has.
     pub last_attempted_execution_time: Option<SystemTime>,
     pub last_successful_execution_time: Option<SystemTime>,
+    /// UTC cut-off for the most recently claimed scheduled report.
+    pub last_scheduled: Option<SystemTime>,
 }
 
 impl ReportPlanRecord {

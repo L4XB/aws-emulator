@@ -79,7 +79,7 @@ impl TrainingLaunch {
             .headers_mut()
             .insert("x-amz-target", "SageMaker.CreateTrainingJob");
         let operation = CreateTrainingJob::new(engine.clone());
-        let service = crate::EmulatedService::new(engine.clone());
+        let service = crate::EmulatedService::with_engine(engine.clone());
         let response = smithy_server_runtime::run_operation_http(
             &operation,
             &service,

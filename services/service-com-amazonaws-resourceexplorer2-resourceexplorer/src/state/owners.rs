@@ -35,6 +35,8 @@ use std::time::SystemTime;
 // The owning service crates, aliased to the role they play here. Each is declared
 // `{ workspace = true }` in this crate's `Cargo.toml`, so the path the workspace
 // resolves them at stays in one place.
+use service_com_amazonaws_ec2_amazonec2 as owner_ec2;
+use service_com_amazonaws_rds_amazonrdsv19 as owner_rds;
 use service_com_amazonaws_sns_amazonsimplenotificationservice as owner_sns;
 use service_com_amazonaws_sqs_amazonsqs as owner_sqs;
 
@@ -62,6 +64,16 @@ impl OwnedType {
         super::supported_types::service_of(self.resource_type)
     }
 }
+
+const EC2_VPC: OwnedType = OwnedType {
+    resource_type: "ec2:vpc",
+    cfn_resource_type: "AWS::EC2::VPC",
+};
+
+const RDS_PG: OwnedType = OwnedType {
+    resource_type: "rds:pg",
+    cfn_resource_type: "AWS::RDS::DBParameterGroup",
+};
 
 /// An Amazon SQS queue.
 const SQS_QUEUE: OwnedType = OwnedType {
@@ -98,7 +110,8 @@ pub const OWN_VIEW: OwnedType = OwnedType {
 /// Ordered by the `<service>:<type>` key, like the catalogue, so a listing derived from
 /// these rows is in a stable order that does not depend on which resources happen to
 /// exist.
-pub const INDEXED_TYPES: [OwnedType; 4] = [OWN_INDEX, OWN_VIEW, SNS_TOPIC, SQS_QUEUE];
+pub const INDEXED_TYPES: [OwnedType; 6] =
+    [EC2_VPC, RDS_PG, OWN_INDEX, OWN_VIEW, SNS_TOPIC, SQS_QUEUE];
 
 /// Every resource an owning service holds in `region`, in the form the index reports
 /// it.
@@ -111,6 +124,44 @@ pub fn indexed_resources<Eng: Send + Sync + 'static>(
     region: &str,
 ) -> Vec<IndexedResource> {
     let mut found: Vec<IndexedResource> = Vec::new();
+
+    // VPCs and user-created DB parameter groups have no persisted modification
+    // timestamp. LastReportedAt is the instant we read the owner for this query.
+    let memory = (engine as &dyn std::any::Any).downcast_ref::<engine::InMemoryEngine>();
+    if let Some(state) =
+        memory.and_then(|m| m.existing_state::<owner_ec2::ComAmazonawsEc2Amazonec2State>())
+    {
+        let guard = state.lock();
+        let observed_at = SystemTime::now();
+        for (id, vpc) in &guard.vpcs {
+            if guard.vpc_region(id) != Some(region)
+                || vpc.owner_id.as_deref() != Some(::engine::emulator_account_id())
+            {
+                continue;
+            }
+            let arn = ::engine::emulator_arn("ec2", region, &format!("vpc/{id}"));
+            let tags = vpc.tags.iter().flatten().filter_map(|tag| {
+                Some((tag.key.as_ref()?, tag.value.as_deref().unwrap_or_default()))
+            });
+            record(&mut found, region, &arn, EC2_VPC, observed_at, tags);
+        }
+    }
+
+    if let Some(state) =
+        memory.and_then(|m| m.existing_state::<owner_rds::ComAmazonawsRdsAmazonrdsv19State>())
+    {
+        let guard = state.lock();
+        let observed_at = SystemTime::now();
+        for group in guard.db_parameter_groups.values() {
+            if group.region != region {
+                continue;
+            }
+            let tags = group.tags.iter().filter_map(|tag| {
+                Some((tag.key.as_ref()?, tag.value.as_deref().unwrap_or_default()))
+            });
+            record(&mut found, region, &group.arn(), RDS_PG, observed_at, tags);
+        }
+    }
 
     if let Some(state) = owner_sqs::state::service_state(engine) {
         // A queue is a REGIONAL resource of that service — it belongs to the Region its
@@ -154,7 +205,7 @@ pub fn indexed_resources<Eng: Send + Sync + 'static>(
 /// than assumed: those three fields are what an ARN states about a resource, so an
 /// owner that minted an ARN in another Region — or a value that is not an ARN at all,
 /// which names nothing an index could hold — contributes no row.
-fn record<'tags, Tags>(
+fn record<'tags, Tags, V>(
     into: &mut Vec<IndexedResource>,
     region: &str,
     arn: &str,
@@ -162,7 +213,8 @@ fn record<'tags, Tags>(
     last_reported_at: SystemTime,
     tags: Tags,
 ) where
-    Tags: IntoIterator<Item = (&'tags String, &'tags String)>,
+    Tags: IntoIterator<Item = (&'tags String, &'tags V)>,
+    V: AsRef<str> + ?Sized + 'tags,
 {
     let Some(parsed) = ::service_common::arn::parse(arn) else {
         return;
@@ -180,7 +232,7 @@ fn record<'tags, Tags>(
         last_reported_at,
         tags: tags
             .into_iter()
-            .map(|(key, value)| (key.clone(), value.clone()))
+            .map(|(key, value)| (key.clone(), value.as_ref().to_string()))
             .collect::<HashMap<String, String>>(),
     });
 }

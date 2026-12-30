@@ -355,7 +355,7 @@ fn metric_points(query: &DataQuery, period_secs: i32, start: f64, end: f64) -> V
     let period = f64::from(period_secs);
     let source = query.source.as_deref().unwrap_or_default();
     let destination = query.destination.as_deref().unwrap_or_default();
-    let value = modelled_round_trip_ms(source, destination);
+    let value = round_trip_sample(source, destination);
 
     let windows = ((end - start) / period)
         .ceil()
@@ -367,7 +367,7 @@ fn metric_points(query: &DataQuery, period_secs: i32, start: f64, end: f64) -> V
             MetricPoint {
                 start_date: Some(::aws_smithy_types::DateTime::from_secs_f64(point_start)),
                 end_date: Some(::aws_smithy_types::DateTime::from_secs_f64(point_end)),
-                value: Some(round_to_hundredths(value)),
+                value: Some(value),
                 status: Some(METRIC_POINT_STATUS_OK.to_string()),
             }
         })
@@ -379,6 +379,11 @@ fn metric_points(query: &DataQuery, period_secs: i32, start: f64, end: f64) -> V
 /// would claim a sharpness no aggregate of a network measurement has.
 fn round_to_hundredths(milliseconds: f64) -> f32 {
     ((milliseconds * 100.0).round() / 100.0) as f32
+}
+
+/// Query and subscription report the same model at the same precision.
+pub(crate) fn round_trip_sample(source: &str, destination: &str) -> f32 {
+    round_to_hundredths(modelled_round_trip_ms(source, destination))
 }
 
 /// How many metric points one series is reported with at most.

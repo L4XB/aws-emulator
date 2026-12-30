@@ -228,6 +228,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             "the stored subscription must be the one the request named"
         );
 
+        let scope = if source == source_region && destination == destination_region {
+            "inter-region"
+        } else if source == destination {
+            "intra-az"
+        } else {
+            "inter-az"
+        };
+        store.start_performance_metrics(&self.engine, source, destination, metric, statistic, scope);
         Ok(EnableAwsNetworkPerformanceMetricSubscriptionOutput { output: Some(true) })
     }
 }

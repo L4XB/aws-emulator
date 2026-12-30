@@ -6,7 +6,9 @@
 //! account-scoped resource policy that lets another service write into the account's groups,
 //! each created in Amazon CloudWatch Logs itself.
 //!
-//! This is the per-type half of provisioning for five resource types, the half
+//! A log group's transformer is managed through its own Logs APIs in [`transformer`].
+//!
+//! This is the per-type half of provisioning for six resource types, the half
 //! [`super::super::provisioner`] holds for every other type this emulator creates; it lives
 //! in its own module beside [`super::cognito_identity_pool`] for the reason that module
 //! records — the catalogue file is far past the length a change to this repository may
@@ -87,7 +89,10 @@ use serde_json::{Map, Value};
 use super::{call_json_rpc, storable_tags, Created, Readiness, Refusal, Removal, AWS_JSON_1_1};
 use crate::state::StoredResource;
 
+mod transformer;
+
 /// The resource types this module provisions.
+pub(crate) const LOGS_TRANSFORMER: &str = "AWS::Logs::Transformer";
 pub(crate) const LOGS_LOG_GROUP: &str = "AWS::Logs::LogGroup";
 pub(crate) const LOGS_LOG_STREAM: &str = "AWS::Logs::LogStream";
 pub(crate) const LOGS_METRIC_FILTER: &str = "AWS::Logs::MetricFilter";
@@ -131,7 +136,7 @@ const FILTER_NAME_PATTERN: &str = "[^:*]*";
 /// The characters that expression excludes — a colon and a star, anywhere in the name.
 const FILTER_NAME_EXCLUDES: [char; 2] = [':', '*'];
 
-/// Which of the three types one resource is.
+/// Which Logs resource the stack declares.
 ///
 /// Visible to the whole of this service's state module, because it travels with
 /// [`super::Owner`]: the algorithm resolves a type's owner once and passes it back here.
@@ -147,6 +152,8 @@ pub(in crate::state) enum Kind {
     SubscriptionFilter,
     /// `AWS::Logs::ResourcePolicy`.
     ResourcePolicy,
+    /// `AWS::Logs::Transformer`.
+    Transformer,
 }
 
 /// The kind `resource_type` names, or `None` for a type this module does not own.
@@ -157,6 +164,7 @@ pub(super) fn kind_of(resource_type: &str) -> Option<Kind> {
         LOGS_METRIC_FILTER => Some(Kind::MetricFilter),
         LOGS_SUBSCRIPTION_FILTER => Some(Kind::SubscriptionFilter),
         LOGS_RESOURCE_POLICY => Some(Kind::ResourcePolicy),
+        LOGS_TRANSFORMER => Some(Kind::Transformer),
         _ => None,
     }
 }
@@ -310,6 +318,7 @@ pub(super) async fn create(
         return Err(crate::state::provisioner::already_in_use(resource));
     }
     match kind {
+        Kind::Transformer => transformer::put(ctx, region, resource, &resource.properties).await,
         Kind::LogGroup => create_log_group(ctx, region, resource, propagated).await,
         // Neither a stream nor a metric filter is taggable: CloudWatch Logs tags a log
         // group (and a destination), so there is no call that could carry a tag to either,
@@ -348,7 +357,7 @@ pub(super) async fn create(
 fn refused_request(kind: Kind, resource: &StoredResource) -> Option<Refusal> {
     match kind {
         Kind::MetricFilter | Kind::SubscriptionFilter => (),
-        Kind::LogGroup | Kind::LogStream | Kind::ResourcePolicy => return None,
+        Kind::LogGroup | Kind::LogStream | Kind::ResourcePolicy | Kind::Transformer => return None,
     }
     let name = resource.physical_resource_id.as_str();
     if !name.contains(FILTER_NAME_EXCLUDES) {
@@ -374,7 +383,10 @@ fn refused_request(kind: Kind, resource: &StoredResource) -> Option<Refusal> {
 /// `CreateLogStream`, which refuse a name already in use themselves.
 fn create_is_an_upsert(kind: Kind) -> bool {
     match kind {
-        Kind::MetricFilter | Kind::SubscriptionFilter | Kind::ResourcePolicy => true,
+        Kind::MetricFilter
+        | Kind::SubscriptionFilter
+        | Kind::ResourcePolicy
+        | Kind::Transformer => true,
         Kind::LogGroup | Kind::LogStream => false,
     }
 }
@@ -402,7 +414,11 @@ async fn put_resource_policy(
     resource: &StoredResource,
     declared: &Value,
 ) -> Result<Created, Refusal> {
-    refuse_unapplied_properties(declared, &resource.resource_type, RESOURCE_POLICY_PROPERTIES)?;
+    refuse_unapplied_properties(
+        declared,
+        &resource.resource_type,
+        RESOURCE_POLICY_PROPERTIES,
+    )?;
     let document = declared
         .get(POLICY_DOCUMENT)
         .filter(|value| !value.is_null())
@@ -622,7 +638,9 @@ async fn put_subscription_filter(
     let mut request = Map::new();
     request.insert(
         "logGroupName".to_string(),
-        Value::String(declared_log_group(declared).ok_or_else(|| missing(resource, LOG_GROUP_NAME))?),
+        Value::String(
+            declared_log_group(declared).ok_or_else(|| missing(resource, LOG_GROUP_NAME))?,
+        ),
     );
     request.insert(
         "filterName".to_string(),
@@ -646,7 +664,10 @@ async fn put_subscription_filter(
             request.insert(member.to_string(), Value::String(value));
         }
     }
-    if let Some(flag) = declared.get("ApplyOnTransformedLogs").and_then(declared_flag) {
+    if let Some(flag) = declared
+        .get("ApplyOnTransformedLogs")
+        .and_then(declared_flag)
+    {
         request.insert("applyOnTransformedLogs".to_string(), Value::Bool(flag));
     }
     call_logs(
@@ -675,7 +696,9 @@ async fn put_metric_filter(
     let mut request = Map::new();
     request.insert(
         "logGroupName".to_string(),
-        Value::String(declared_log_group(declared).ok_or_else(|| missing(resource, LOG_GROUP_NAME))?),
+        Value::String(
+            declared_log_group(declared).ok_or_else(|| missing(resource, LOG_GROUP_NAME))?,
+        ),
     );
     request.insert(
         "filterName".to_string(),
@@ -691,7 +714,10 @@ async fn put_metric_filter(
         "metricTransformations".to_string(),
         metric_transformations(declared),
     );
-    if let Some(flag) = declared.get("ApplyOnTransformedLogs").and_then(declared_flag) {
+    if let Some(flag) = declared
+        .get("ApplyOnTransformedLogs")
+        .and_then(declared_flag)
+    {
         request.insert("applyOnTransformedLogs".to_string(), Value::Bool(flag));
     }
     call_logs(
@@ -734,9 +760,7 @@ fn metric_transformations(properties: &Value) -> Value {
                         carried.insert(member.to_string(), Value::String(value));
                     }
                 }
-                if let Some(default) = transformation
-                    .get("DefaultValue")
-                    .and_then(declared_number)
+                if let Some(default) = transformation.get("DefaultValue").and_then(declared_number)
                 {
                     carried.insert("defaultValue".to_string(), default);
                 }
@@ -834,9 +858,7 @@ pub(super) async fn retag(
     let wanted = storable_tags(declared, propagated);
     let added: Vec<(String, String)> = wanted
         .iter()
-        .filter(|(key, value)| {
-            !super::is_reserved_tag_key(key) && held.get(key) != Some(value)
-        })
+        .filter(|(key, value)| !super::is_reserved_tag_key(key) && held.get(key) != Some(value))
         .cloned()
         .collect();
     let removed: Vec<String> = held
@@ -884,14 +906,7 @@ async fn listed_tags(
     arn: &str,
 ) -> Result<Option<BTreeMap<String, String>>, Refusal> {
     let request = serde_json::json!({"resourceArn": arn});
-    let answer = match call_logs(
-        ctx,
-        region,
-        Kind::LogGroup,
-        "ListTagsForResource",
-        &request,
-    )
-    .await
+    let answer = match call_logs(ctx, region, Kind::LogGroup, "ListTagsForResource", &request).await
     {
         Ok(answer) => answer,
         Err(refusal) if refusal.code == NOT_FOUND => return Ok(None),
@@ -903,9 +918,7 @@ async fn listed_tags(
             .and_then(Value::as_object)
             .map(|tags| {
                 tags.iter()
-                    .filter_map(|(key, value)| {
-                        Some((key.clone(), value.as_str()?.to_string()))
-                    })
+                    .filter_map(|(key, value)| Some((key.clone(), value.as_str()?.to_string())))
                     .collect()
             })
             .unwrap_or_default(),
@@ -984,6 +997,14 @@ pub(super) async fn update(
                 .await
                 .map(Some)
         }
+        Kind::Transformer => {
+            if transformer::group(declared)? != transformer::group(&resource.properties)? {
+                return Ok(None);
+            }
+            transformer::put(ctx, region, resource, declared)
+                .await
+                .map(Some)
+        }
         // An account-scoped policy's own NAME is its whole identity, so a declaration that
         // states another one describes a different policy and the deployment replaces the
         // resource itself; everything else the type states is the document, which
@@ -1059,11 +1080,15 @@ async fn replace_in_another_group(
     let created = match kind {
         Kind::LogStream => create_log_stream(ctx, region, resource, declared).await?,
         Kind::MetricFilter => put_metric_filter(ctx, region, resource, declared).await?,
-        Kind::SubscriptionFilter => put_subscription_filter(ctx, region, resource, declared).await?,
+        Kind::SubscriptionFilter => {
+            put_subscription_filter(ctx, region, resource, declared).await?
+        }
         // A log group is not inside a group: it is the parent, and a renamed group is a
         // different resource the deployment replaces for itself. An account-scoped resource
         // policy is in no group at all, and is replaced the same way.
-        Kind::LogGroup | Kind::ResourcePolicy => return Ok(Created::attributes(BTreeMap::new())),
+        Kind::LogGroup | Kind::ResourcePolicy | Kind::Transformer => {
+            return Ok(Created::attributes(BTreeMap::new()))
+        }
     };
     let _ = delete(ctx, region, kind, resource).await;
     Ok(created)
@@ -1095,8 +1120,7 @@ async fn update_log_group(
                     "logGroupName": name,
                     "retentionInDays": days,
                 });
-                call_logs(ctx, region, Kind::LogGroup, "PutRetentionPolicy", &request)
-                    .await?;
+                call_logs(ctx, region, Kind::LogGroup, "PutRetentionPolicy", &request).await?;
             }
             _ => {
                 let request = serde_json::json!({"logGroupName": name});
@@ -1239,6 +1263,10 @@ pub(super) async fn delete(
                 "filterName": resource.physical_resource_id.clone(),
             }),
         ),
+        Kind::Transformer => (
+            "DeleteTransformer",
+            serde_json::json!({"logGroupIdentifier": transformer::group(&resource.properties)?}),
+        ),
         // "Deletes a resource policy from this account": the policy a stack put is taken off
         // by the `policyName` it was put under, which is this resource's physical id.
         Kind::ResourcePolicy => (
@@ -1270,6 +1298,7 @@ pub(super) async fn delete(
 fn refused_removal(kind: Kind, refusal: Refusal) -> Refusal {
     match kind {
         Kind::LogGroup => provider_refusal(kind, &refusal.code),
+        Kind::Transformer => refusal,
         Kind::LogStream | Kind::MetricFilter | Kind::SubscriptionFilter | Kind::ResourcePolicy => {
             refusal
         }
@@ -1306,27 +1335,21 @@ pub(super) async fn actual_configuration(
     match kind {
         Kind::LogGroup => {
             let request = serde_json::json!({"logGroupNamePrefix": name.clone()});
-            let answer = match call_logs(
-                ctx,
-                region,
-                Kind::LogGroup,
-                "DescribeLogGroups",
-                &request,
-            )
-            .await
-            {
-                Ok(answer) => answer,
-                Err(refusal) if refusal.code == NOT_FOUND => return Ok(None),
-                Err(refusal) => return Err(refusal),
-            };
-            let Some(group) = answer
-                .get("logGroups")
-                .and_then(Value::as_array)
-                .and_then(|groups| {
-                    groups.iter().find(|group| {
-                        group.get("logGroupName").and_then(Value::as_str) == Some(name.as_str())
+            let answer =
+                match call_logs(ctx, region, Kind::LogGroup, "DescribeLogGroups", &request).await {
+                    Ok(answer) => answer,
+                    Err(refusal) if refusal.code == NOT_FOUND => return Ok(None),
+                    Err(refusal) => return Err(refusal),
+                };
+            let Some(group) =
+                answer
+                    .get("logGroups")
+                    .and_then(Value::as_array)
+                    .and_then(|groups| {
+                        groups.iter().find(|group| {
+                            group.get("logGroupName").and_then(Value::as_str) == Some(name.as_str())
+                        })
                     })
-                })
             else {
                 return Ok(None);
             };
@@ -1344,6 +1367,7 @@ pub(super) async fn actual_configuration(
             }
             Ok(Some(Value::Object(configuration)))
         }
+        Kind::Transformer => transformer::actual(ctx, region, resource).await,
         Kind::LogStream => Ok(None),
         Kind::MetricFilter => {
             let request = serde_json::json!({
@@ -1391,20 +1415,19 @@ pub(super) async fn actual_configuration(
                 "logGroupName": required_log_group(resource)?,
                 "filterNamePrefix": name.clone(),
             });
-            let answer =
-                match call_logs(
-                    ctx,
-                    region,
-                    Kind::SubscriptionFilter,
-                    "DescribeSubscriptionFilters",
-                    &request,
-                )
-                .await
-                {
-                    Ok(answer) => answer,
-                    Err(refusal) if refusal.code == NOT_FOUND => return Ok(None),
-                    Err(refusal) => return Err(refusal),
-                };
+            let answer = match call_logs(
+                ctx,
+                region,
+                Kind::SubscriptionFilter,
+                "DescribeSubscriptionFilters",
+                &request,
+            )
+            .await
+            {
+                Ok(answer) => answer,
+                Err(refusal) if refusal.code == NOT_FOUND => return Ok(None),
+                Err(refusal) => return Err(refusal),
+            };
             let Some(filter) = answer
                 .get("subscriptionFilters")
                 .and_then(Value::as_array)
@@ -1574,6 +1597,7 @@ fn type_name(kind: Kind) -> &'static str {
         Kind::MetricFilter => LOGS_METRIC_FILTER,
         Kind::SubscriptionFilter => LOGS_SUBSCRIPTION_FILTER,
         Kind::ResourcePolicy => LOGS_RESOURCE_POLICY,
+        Kind::Transformer => LOGS_TRANSFORMER,
     }
 }
 
@@ -1618,7 +1642,7 @@ fn provider_exception(kind: Kind, refusal: Refusal) -> Refusal {
 /// Status Code: 400, Request ID: …)" (RequestToken: …, HandlerErrorCode: InvalidRequest)`).
 fn words_the_plugin_exception(kind: Kind) -> bool {
     match kind {
-        Kind::LogGroup => false,
+        Kind::LogGroup | Kind::Transformer => false,
         Kind::LogStream | Kind::MetricFilter | Kind::SubscriptionFilter | Kind::ResourcePolicy => {
             true
         }
@@ -1653,16 +1677,17 @@ async fn call_logs(
 mod tests {
     use super::*;
 
-    /// The five type names this module owns are exactly the ones it claims, and nothing
+    /// The six type names this module owns are exactly the ones it claims, and nothing
     /// else: a near miss of one is another type's, which this module must not answer for.
     #[test]
-    fn the_owned_types_are_the_five_logs_types() {
+    fn the_owned_types_are_the_six_logs_types() {
         let cases: &[(&str, Option<Kind>)] = &[
             (LOGS_LOG_GROUP, Some(Kind::LogGroup)),
             (LOGS_LOG_STREAM, Some(Kind::LogStream)),
             (LOGS_METRIC_FILTER, Some(Kind::MetricFilter)),
             (LOGS_SUBSCRIPTION_FILTER, Some(Kind::SubscriptionFilter)),
             (LOGS_RESOURCE_POLICY, Some(Kind::ResourcePolicy)),
+            (LOGS_TRANSFORMER, Some(Kind::Transformer)),
             ("AWS::Logs::LogGroupAlias", None),
             ("AWS::SQS::Queue", None),
             ("", None),
@@ -1688,6 +1713,7 @@ mod tests {
             (Kind::MetricFilter, LOGS_METRIC_FILTER),
             (Kind::SubscriptionFilter, LOGS_SUBSCRIPTION_FILTER),
             (Kind::ResourcePolicy, LOGS_RESOURCE_POLICY),
+            (Kind::Transformer, LOGS_TRANSFORMER),
         ];
         for (kind, expected) in cases {
             let named = type_name(*kind);

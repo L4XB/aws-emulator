@@ -326,24 +326,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .iter()
             .filter_map(|mapping| mapping.allocation_id.clone())
             .collect();
-        if let Some(refusal) =
-            crate::state::network::absent_allocation_id(ctx, &region, &allocation_ids).await
-        {
-            // The modelled `AllocationIdNotFound` RELAYS the fault the Elastic IP lookup
-            // ran into — EC2's sentence about the allocation id this request supplied, and
-            // the clause naming the call it came from — which is this API's own wording
-            // for the class ([`crate::state::network::NetworkRefusal::relayed_message`]).
-            // Nothing has been written yet, so the mapping the load balancer already
-            // carries is left as it was.
-            return Err(
+        let addresses = crate::state::network::resolve_allocations(ctx, &region, &allocation_ids)
+            .await
+            .map_err(|refusal| {
+                // The modelled `AllocationIdNotFound` RELAYS the fault the Elastic IP lookup
+                // ran into — EC2's sentence about the allocation id this request supplied, and
+                // the clause naming the call it came from — which is this API's own wording
+                // for the class ([`crate::state::network::NetworkRefusal::relayed_message`]).
+                // Nothing has been written yet, so the mapping the load balancer already
+                // carries is left as it was.
                 SetSubnetsErrorModeled::AllocationIdNotFoundException(
                     AllocationIdNotFoundException {
                         message: Some(refusal.relayed_message()),
                     },
                 )
-                .into(),
-            );
-        }
+            })?;
         // A load balancer's network interfaces live in the subnets it is placed in, and
         // each of them belongs to exactly one VPC: the subnets that replace the enabled
         // ones have to be the VPC's own, so a placement naming a subnet of ANOTHER VPC is
@@ -384,6 +381,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             subnet_mappings,
             &region,
             resolved_subnets.as_deref(),
+            &addresses,
         );
 
         // This store's lock lives in the two blocks below and is released with each: the

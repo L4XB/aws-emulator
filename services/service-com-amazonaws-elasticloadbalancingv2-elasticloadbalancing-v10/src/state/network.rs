@@ -384,23 +384,18 @@ const ALLOCATION_ID_REFUSAL_PREFIX: &str = "InvalidAllocationID.";
 /// The EC2 code for an id the account holds no Elastic IP allocation for.
 const ALLOCATION_ID_NOT_FOUND: &str = "InvalidAllocationID.NotFound";
 
-/// The EC2 refusal the allocation ids a request pinned ran into, or `None` when EC2
-/// resolved every one of them — and also when there is no EC2 to ask, because a refusal has
-/// to be grounded in what EC2 reported rather than assumed from silence.
-///
-/// An Elastic IP address is EC2's resource, and its allocation id is what names it, so
-/// whether an address exists to pin on a load balancer's subnet is EC2's to say. The value
-/// is the refusal EC2 answered — its error CODE, and the sentence that names the
-/// allocation id at fault — for the caller to state in its own refusal.
-pub async fn absent_allocation_id(
+/// Keep the public address EC2 returned while validating each allocation. When no
+/// EC2 inventory is available, retain the requested IDs without inventing addresses.
+/// Relay an explicit EC2 refusal to the caller before any state is changed.
+pub async fn resolve_allocations(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
     allocation_ids: &[String],
-) -> Option<NetworkRefusal> {
+) -> Result<std::collections::HashMap<String, String>, NetworkRefusal> {
     use ::aws_smithy_types::error::metadata::ProvideErrorMetadata;
 
     if allocation_ids.is_empty() {
-        return None;
+        return Ok(Default::default());
     }
     let answer = ec2(ctx, region)
         .describe_addresses()
@@ -419,12 +414,21 @@ pub async fn absent_allocation_id(
                 .map(String::as_str)
                 .filter(|id| !reported.contains(id))
                 .collect();
-            return (!unresolved.is_empty()).then(|| {
-                NetworkRefusal::worded(
+            if !unresolved.is_empty() {
+                return Err(NetworkRefusal::worded(
                     ALLOCATION_ID_NOT_FOUND,
                     Some(unresolved_ids_message(ALLOCATION_ID_NOUN, &unresolved)),
-                )
-            });
+                ));
+            }
+            return Ok(output
+                .addresses()
+                .iter()
+                .filter_map(|address| {
+                    let id = address.allocation_id()?;
+                    let ip = address.public_ip()?.parse::<std::net::Ipv4Addr>().ok()?;
+                    Some((id.to_owned(), ip.to_string()))
+                })
+                .collect());
         }
         Err(error) => error,
     };
@@ -443,7 +447,7 @@ pub async fn absent_allocation_id(
                 let named: Vec<&str> = allocation_ids.iter().map(String::as_str).collect();
                 unresolved_ids_message(ALLOCATION_ID_NOUN, &named)
             });
-        return Some(NetworkRefusal::answered(
+        return Err(NetworkRefusal::answered(
             code,
             Some(detail),
             error.raw_response().map(|response| response.status().as_u16()),
@@ -453,7 +457,7 @@ pub async fn absent_allocation_id(
         error = %::aws_smithy_types::error::display::DisplayErrorContext(&error),
         "the Elastic IP allocations a request named could not be resolved against EC2"
     );
-    None
+    Ok(Default::default())
 }
 
 /// What makes the IPAM pool a request NAMES one a load balancer cannot draw its addresses

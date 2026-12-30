@@ -709,10 +709,10 @@ impl AvailabilityZoneRecord {
 }
 
 /// An address a caller pinned to one of the load balancer's zones through
-/// `SubnetMappings`. Only what the caller supplied is kept: the emulator does not
-/// model an address pool, so it never invents an `IpAddress`.
+/// `SubnetMappings`. Only EC2 can supply the public IP for a requested allocation ID.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LoadBalancerAddressRecord {
+    pub public_ipv4_address: Option<String>,
     pub allocation_id: Option<String>,
     pub private_ipv4_address: Option<String>,
     pub ipv6_address: Option<String>,
@@ -729,7 +729,7 @@ impl LoadBalancerAddressRecord {
 
     fn to_shape(&self) -> LoadBalancerAddress {
         LoadBalancerAddress {
-            ip_address: None,
+            ip_address: self.public_ipv4_address.clone(),
             allocation_id: self.allocation_id.clone(),
             private_i_pv4_address: self.private_ipv4_address.clone(),
             i_pv6_address: self.ipv6_address.clone(),
@@ -2761,6 +2761,7 @@ pub fn availability_zone_records(
     subnet_mappings: &[SubnetMapping],
     region: &str,
     resolved: Option<&[network::SubnetFacts]>,
+    addresses: &std::collections::HashMap<String, String>,
 ) -> Vec<AvailabilityZoneRecord> {
     let reported_zone = |subnet_id: &str| -> Option<String> {
         resolved?
@@ -2777,9 +2778,13 @@ pub fn availability_zone_records(
         requested.push((subnet_id.clone(), Vec::new(), zone));
     }
     for mapping in subnet_mappings {
-        // Only what the caller pinned is kept: the emulator models no address pool,
-        // so it never invents an `IpAddress`.
+        // The EC2 response order is independent of the subnet mapping order.
         let address = LoadBalancerAddressRecord {
+            public_ipv4_address: mapping
+                .allocation_id
+                .as_ref()
+                .and_then(|id| addresses.get(id))
+                .cloned(),
             allocation_id: mapping.allocation_id.clone(),
             private_ipv4_address: mapping.private_i_pv4_address.clone(),
             ipv6_address: mapping.i_pv6_address.clone(),

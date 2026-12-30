@@ -417,18 +417,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .iter()
             .filter_map(|mapping| mapping.allocation_id.clone())
             .collect();
-        if let Some(refusal) =
-            crate::state::network::absent_allocation_id(ctx, &region, &allocation_ids).await
-        {
-            return Err(
+        let addresses = crate::state::network::resolve_allocations(ctx, &region, &allocation_ids)
+            .await
+            .map_err(|refusal| {
                 CreateLoadBalancerErrorModeled::AllocationIdNotFoundException(
                     AllocationIdNotFoundException {
                         message: Some(refusal.relayed_message()),
                     },
                 )
-                .into(),
-            );
-        }
+            })?;
         // The IPAM pool a create names is resolved against the service that OWNS it, the same
         // reading `ModifyIpPools` makes of the pool that REPLACES it: a value EC2 holds no
         // pool for names no pool of the account, a pool EC2 reports no locale for allocates in
@@ -551,6 +548,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 subnet_mappings,
                 &region,
                 resolved_subnets.as_deref(),
+                &addresses,
             ),
             security_groups,
             ip_address_type,

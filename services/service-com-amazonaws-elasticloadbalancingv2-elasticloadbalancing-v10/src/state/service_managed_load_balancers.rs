@@ -202,6 +202,7 @@ pub async fn provision_service_managed_load_balancer<Eng: ::std::marker::Send + 
             &[],
             &spec.region,
             subnet_facts(engine, &spec.subnets).as_deref(),
+            &Default::default(),
         ),
         // The VPC the subnets belong to is EC2's answer, read off the inventory that holds them;
         // it is left unreported rather than invented where there is no inventory to ask.

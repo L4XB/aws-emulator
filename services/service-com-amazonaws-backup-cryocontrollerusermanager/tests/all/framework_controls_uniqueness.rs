@@ -119,9 +119,9 @@ fn uniqueness_cases() -> Vec<(&'static str, Value, Value, bool)> {
         ),
         (
             "an absent scope against an empty one",
-            json!([control("BACKUP_RESOURCES_PROTECTED_BY_CROSS_REGION_COPY")]),
+            json!([control("BACKUP_RESOURCES_PROTECTED_BY_CROSS_REGION")]),
             json!([{
-                "ControlName": "BACKUP_RESOURCES_PROTECTED_BY_CROSS_REGION_COPY",
+                "ControlName": "BACKUP_RESOURCES_PROTECTED_BY_CROSS_REGION",
                 "ControlScope": {},
             }]),
             true,
@@ -137,7 +137,7 @@ fn uniqueness_cases() -> Vec<(&'static str, Value, Value, bool)> {
             json!([control("BACKUP_RECOVERY_POINT_ENCRYPTED")]),
             json!([
                 control("BACKUP_RECOVERY_POINT_ENCRYPTED"),
-                control("BACKUP_RESOURCES_PROTECTED_BY_CROSS_ACCOUNT_COPY"),
+                control("BACKUP_RESOURCES_PROTECTED_BY_CROSS_ACCOUNT"),
             ]),
             false,
         ),

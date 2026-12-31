@@ -624,3 +624,89 @@ async fn a_path_outside_the_published_space_is_not_claimed() {
         );
     }
 }
+
+/// The optional reader is reachable only through the current HTTP endpoint.
+/// It must receive a fresh version after replacement even though the URL is stable.
+#[tokio::test]
+async fn live_reader_tracks_only_the_current_http_root() {
+    use service_com_amazonaws_lightsail_lightsail_20161128::EmulatedService;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let visits = Arc::new(AtomicUsize::new(0));
+    let calls = visits.clone();
+    let mut router = MultiServiceRouter::new();
+    router.set_request_authentication(false);
+    let engine = Arc::new(engine::InMemoryEngine::new());
+    let service = EmulatedService::new(engine).with_container_reader(Arc::new(move |r| {
+        calls.fetch_add(1, Ordering::SeqCst);
+        assert_eq!(r.address.name, "live-web");
+        assert_eq!(r.address.region, "us-east-1");
+        assert_eq!(r.scale, 1);
+        assert_eq!(r.container, "web");
+        assert_eq!(r.port, 80);
+        match r.version {
+            1 => {
+                assert_eq!(r.image, "nginx:latest");
+                Some((200, b"live".to_vec()))
+            }
+            2 => {
+                assert_eq!(r.image, "nginx:next");
+                None
+            }
+            _ => panic!("unexpected version"),
+        }
+    }));
+    router.register_service(service);
+    let emulator = Emulator { router };
+    let region = "us-east-1";
+    let name = "live-web";
+    let host = ENDPOINT_HOST;
+    let mut body = create_body(&ServedRow {
+        case: "local container",
+        region,
+        name,
+        deployment: Some(true),
+        settled_state: "RUNNING",
+        want_status: 200,
+    });
+    let created = emulator.create(Some(host), region, body.clone()).await;
+    let path = path_of("reader", &announced_url("reader", &created), host);
+    wait_for_state(&emulator, region, name, "RUNNING").await;
+    for (method, tail, status) in [
+        ("GET", "-missing", 404),
+        ("GET", "/other", 501),
+        ("GET", "?next=yes", 501),
+        ("HEAD", "/", 501),
+        ("POST", "/", 501),
+    ] {
+        assert_eq!(
+            emulator
+                .fetch(method, host, &format!("{path}{tail}"))
+                .await
+                .status,
+            status
+        );
+    }
+    assert_eq!(visits.load(Ordering::SeqCst), 0);
+    for tail in ["", "/"] {
+        let reply = emulator.fetch("GET", host, &format!("{path}{tail}")).await;
+        assert_eq!(reply.status, 200);
+        assert_eq!(reply.body, "live");
+        assert_eq!(reply.content_length.as_deref(), Some("4"));
+    }
+    body["deployment"]["containers"]["web"]["image"] = json!("nginx:next");
+    let mut replace = body["deployment"].take();
+    replace["serviceName"] = json!(name);
+    let (status, result) = emulator
+        .call(
+            Some(host),
+            region,
+            "CreateContainerServiceDeployment",
+            replace,
+        )
+        .await;
+    assert_eq!(status, 200, "{result:?}");
+    let row = wait_for_state(&emulator, region, name, "RUNNING").await;
+    assert_eq!(row["currentDeployment"]["version"], 2);
+    assert_eq!(emulator.fetch("GET", host, &path).await.status, 502);
+    assert_eq!(visits.load(Ordering::SeqCst), 3);
+}

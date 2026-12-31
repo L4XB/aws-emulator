@@ -78,6 +78,38 @@ use ::service_com_amazonaws_ec2_amazonec2::state as ec2;
 mod volume_tags;
 use volume_tags::volume_tags;
 
+/// Copy the effective service launch specification into each new task.
+/// Every replica owns its own disk and a service-managed disk is always
+/// released with its task. Later deployments cannot change running tasks.
+pub fn service_task_volume_configurations(
+    configurations: &[ServiceVolumeConfiguration],
+) -> Vec<TaskVolumeConfiguration> {
+    configurations
+        .iter()
+        .map(|config| TaskVolumeConfiguration {
+            name: config.name.clone(),
+            managed_ebs_volume: config.managed_ebs_volume.as_ref().map(|disk| {
+                TaskManagedEBSVolumeConfiguration {
+                    encrypted: disk.encrypted,
+                    kms_key_id: disk.kms_key_id.clone(),
+                    volume_type: disk.volume_type.clone(),
+                    size_in_gi_b: disk.size_in_gi_b,
+                    snapshot_id: disk.snapshot_id.clone(),
+                    volume_initialization_rate: disk.volume_initialization_rate,
+                    iops: disk.iops,
+                    throughput: disk.throughput,
+                    tag_specifications: disk.tag_specifications.clone(),
+                    role_arn: disk.role_arn.clone(),
+                    termination_policy: Some(crate::ops::types::TaskManagedEBSVolumeTerminationPolicy {
+                        delete_on_termination: true,
+                    }),
+                    filesystem_type: disk.filesystem_type.clone(),
+                }
+            }),
+        })
+        .collect()
+}
+
 /// `Attachment$type` of the Amazon EBS volume a launch configured at launch — the third type
 /// the member's own doc names ("such as `ElasticNetworkInterface`, `Service Connect`, and
 /// `AmazonElasticBlockStorage`").

@@ -118,7 +118,7 @@
 use ::std::collections::VecDeque;
 
 use super::rule_action_role::{role_bars_action, IamState};
-use super::rule_sql::{selected_message, Selected};
+use super::rule_sql::{select_with_version, Selected};
 use super::topic_rule_destinations::{http_action_is_allowed, http_action_unperformable};
 use crate::ops::types::{
     Action, CloudwatchAlarmAction, CloudwatchMetricAction, DynamoDBAction, DynamoDBv2Action,
@@ -131,6 +131,9 @@ use substitution_template::Parameters;
 /// attempted: what a client
 /// reads to tell a rule that is delivering from one that is dropping every message.
 pub mod action_metrics;
+
+/// Non-batched CloudWatch Logs delivery to an existing group.
+mod cloudwatch_logs_action;
 
 /// `Action$dynamoDBv2`: the item a rule's `dynamoDBv2` action writes for one selected message,
 /// and the hop it is written over.
@@ -306,6 +309,8 @@ struct Selecting {
     rule_arn: String,
     /// The statement that decides what the rule selects out of the message.
     sql: String,
+    /// Per-rule function support must not leak between rules matching the same publication.
+    supports_is_undefined: bool,
     /// The actions the rule performs for a message it selects.
     actions: Vec<Action>,
     /// The action the rule performs instead when one of those was refused.
@@ -454,6 +459,7 @@ async fn dispatch<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
                     rule_name: rule.rule_name.clone(),
                     rule_arn: rule.rule_arn.clone(),
                     sql: rule.sql.clone(),
+                    supports_is_undefined: matches!(rule.aws_iot_sql_version.as_str(), "2016-03-23" | "beta"),
                     actions: rule.actions.clone(),
                     error_action: rule.error_action.clone(),
                 })
@@ -477,13 +483,19 @@ async fn dispatch<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
         // read once here, because a template is evaluated over the message the broker took
         // and the topic it was published to rather than over what a rule's statement selected
         // ([`substitution_template`]).
-        let parameters = Parameters::of(&published.topic, &published.payload);
+        let mut parameters = Parameters::of(&published.topic, &published.payload);
         for rule in selecting {
             // Reading a statement and evaluating it is CPU work on this worker, and a message
             // may select many rules: yielding first gives a cancellation or shutdown signal
             // somewhere to land between rules.
             ::tokio::task::yield_now().await;
-            let message = match selected_message(&rule.sql, &published.topic, &published.payload) {
+            parameters.supports_is_undefined = rule.supports_is_undefined;
+            let message = match select_with_version(
+                &rule.sql,
+                &published.topic,
+                &published.payload,
+                rule.supports_is_undefined,
+            ) {
                 Selected::Message(message) => message,
                 Selected::NotSelected => continue,
                 Selected::Undecided => {
@@ -715,6 +727,8 @@ enum Performed<'a> {
     /// one record per array element for a batched action, and one record otherwise
     /// ([`firehose_action::records`]).
     Firehose(&'a FirehoseAction),
+    /// A single selected message or rule error report in the existing log group.
+    CloudwatchLogs(&'a crate::ops::types::CloudwatchLogsAction),
     /// `Action$republish`: the selected message put back into the broker on the action's own
     /// topic, where the rules whose filters cover it match it in turn.
     Republish(&'a RepublishAction),
@@ -751,6 +765,7 @@ impl<'a> Performed<'a> {
             .or_else(|| action.sns.as_ref().map(Performed::Sns))
             .or_else(|| action.s3.as_ref().map(Performed::S3))
             .or_else(|| action.firehose.as_ref().map(Performed::Firehose))
+            .or_else(|| action.cloudwatch_logs.as_ref().map(Performed::CloudwatchLogs))
             .or_else(|| action.republish.as_ref().map(Performed::Republish))
             .or_else(|| action.http.as_ref().map(Performed::Http))
             .or_else(|| {
@@ -823,6 +838,9 @@ impl<'a> Performed<'a> {
             }
             Self::S3(action) => {
                 store_object(ctx, region, iam, &rule.rule_name, parameters, action, message).await
+            }
+            Self::CloudwatchLogs(action) => {
+                cloudwatch_logs_action::deliver(ctx, region, iam, &rule.rule_name, parameters, action, message).await
             }
             Self::Firehose(action) => {
                 put_records(ctx, region, iam, &rule.rule_name, parameters, action, message).await

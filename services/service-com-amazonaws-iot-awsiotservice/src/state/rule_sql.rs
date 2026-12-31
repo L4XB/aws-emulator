@@ -72,6 +72,16 @@ pub enum Selected {
 /// clause, which selects the BARE value of the one expression it names rather than a document
 /// carrying it under a name ([`value_clause`]).
 pub fn selected_message(sql: &str, topic: &str, payload: &[u8]) -> Selected {
+    select_with_version(sql, topic, payload, false)
+}
+
+/// Evaluate one statement with the scalar functions supported by its saved version.
+pub(super) fn select_with_version(
+    sql: &str,
+    topic: &str,
+    payload: &[u8],
+    supports_is_undefined: bool,
+) -> Selected {
     let Some(parsed) = parsed_statement(sql) else {
         return Selected::Undecided;
     };
@@ -83,7 +93,7 @@ pub fn selected_message(sql: &str, topic: &str, payload: &[u8]) -> Selected {
         let Some(document) = document.as_ref() else {
             return Selected::Undecided;
         };
-        match evaluate(condition, Message { topic, document }, 0) {
+        match evaluate(condition, Message { topic, document, supports_is_undefined }, 0) {
             Evaluated::Known(Value::Bool(true)) => {}
             Evaluated::Known(Value::Bool(false)) | Evaluated::Known(Value::Null) => {
                 return Selected::NotSelected
@@ -103,7 +113,7 @@ pub fn selected_message(sql: &str, topic: &str, payload: &[u8]) -> Selected {
         let Some(document) = document.as_ref() else {
             return Selected::Undecided;
         };
-        return selected_value(&parsed.projection, Message { topic, document });
+        return selected_value(&parsed.projection, Message { topic, document, supports_is_undefined });
     }
 
     // `SELECT *` is the whole message, answered from the payload rather than from the
@@ -140,7 +150,7 @@ pub fn selected_message(sql: &str, topic: &str, payload: &[u8]) -> Selected {
             // A qualified wildcard names a relation, which an AWS IoT statement has none of.
             SelectItem::QualifiedWildcard(..) => return Selected::Undecided,
         };
-        match evaluate(expression, Message { topic, document }, 0) {
+        match evaluate(expression, Message { topic, document, supports_is_undefined }, 0) {
             Evaluated::Known(value) => {
                 selected.insert(name, value);
             }
@@ -580,6 +590,29 @@ mod tests {
     /// What `sql` selects out of `payload` published to `topic`, as a row states it.
     fn selected(sql: &str, topic: &str, payload: &str) -> Selected {
         selected_message(sql, topic, payload.as_bytes())
+    }
+
+    #[test]
+    fn undefined_is_distinct_from_null_and_unsupported_expressions() {
+        let sql = "SELECT * FROM 'sensor' WHERE isUndefined(reading) = false";
+        for value in ["null", "false", "0", "[]", "{}", r#""""#] {
+            let input = format!(r#"{{"reading":{value}}}"#);
+            assert_eq!(
+                select_with_version(sql, "sensor", input.as_bytes(), true),
+                Selected::Message(input.into_bytes())
+            );
+        }
+        assert_eq!(select_with_version(sql, "sensor", b"{}", true), Selected::NotSelected);
+        let expr = "SELECT iSUnDeFiNeD(nested.field) AS missing FROM 'sensor'";
+        assert_eq!(
+            select_with_version(expr, "sensor", b"{}", true),
+            Selected::Message(br#"{"missing":true}"#.to_vec())
+        );
+        assert_eq!(selected_message(sql, "sensor", b"{}"), Selected::Undecided);
+        for unknown in ["isUndefined(unsupported(n))", "isUndefined(a, b)", "isUndefined()"] {
+            let stmt = format!("SELECT * FROM 'sensor' WHERE {unknown}");
+            assert_eq!(select_with_version(&stmt, "sensor", b"{}", true), Selected::Undecided);
+        }
     }
 
     /// The topic every row publishes to unless it is ABOUT a deeper one.

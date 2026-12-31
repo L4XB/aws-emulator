@@ -719,16 +719,111 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
+        DeliveryBatch {
+            deliveries,
+            dispatches,
+            captures,
+            bus_log_configs,
+            bus_log_records,
+        }
+        .deliver(&*self.engine, state, ctx, now)
+        .await;
+        let cloudwatch = crate::state::cloudwatch_state(&*self.engine);
+        let output = PutEventsOutput {
+            failed_entry_count: i32::try_from(failed).unwrap_or(i32::MAX),
+            entries: Some(entries),
+        };
+        // The call METERS itself, on the account-level counters of this API: one
+        // occurrence of the call, one per entry it carried and one per entry it
+        // refused. Read off the answer, so what is metered is what the caller was
+        // told — a request refused as a whole never reaches here, having ingested
+        // no entry at all.
+        metering::meter_call(
+            cloudwatch.as_ref(),
+            metering::PUT_EVENTS,
+            output.entries.as_ref().map_or(0, Vec::len),
+            failed,
+        );
+        // The LAST thing this handler does: the data event of the publication it
+        // served, held until the response that answers it exists — which is the
+        // only moment the id the caller was answered under, and so the record's
+        // `requestID`, is known.
+        publication.hold(
+            &*self.engine,
+            ctx.parts(),
+            &crate::state::cloudtrail_data_events::Outcome::Served(&output),
+            now,
+        );
+        Ok(output)
+    }
+}
+
+/// Both publication APIs use the same delivery path. A match in the routing
+/// log alone does not hand the event to its target.
+#[derive(Default)]
+pub(super) struct DeliveryBatch {
+    deliveries: Vec<crate::state::DeliveredEvent>,
+    dispatches: ::std::collections::VecDeque<Dispatch>,
+    captures: Vec<Capture>,
+    bus_log_configs: ::std::collections::BTreeMap<BusLogKey, Option<LogConfig>>,
+    bus_log_records: Vec<crate::state::bus_logs::BusLogRecord>,
+}
+
+impl DeliveryBatch {
+    /// Retain the publisher's envelope and use the matching bus's Region
+    /// for rule ARNs and client selection.
+    pub(super) fn partner(
+        &mut self,
+        mut delivery: crate::state::DeliveredEvent,
+        region: &str,
+        envelope: &::serde_json::Value,
+        matched: Vec<MatchedRule>,
+        now: ::std::time::SystemTime,
+    ) {
+        for rule in &matched {
+            delivery.matched_rules.push(rule.name.clone());
+            delivery.target_arns.extend(rule.targets.iter().map(|t| t.arn.clone()));
+        }
+        if !delivery.target_arns.is_empty() {
+            self.dispatches.push_back(Dispatch {
+                event_id: delivery.event_id.clone(),
+                bus: delivery.bus.clone(),
+                region: region.to_string(),
+                rendered: envelope.to_string(),
+                trace_header: None,
+                published: delivery.time,
+                ingested: now,
+                hops: 0,
+                matched,
+            });
+        }
+        self.deliveries.push(delivery);
+    }
+
+    pub(super) async fn deliver<Eng: Send + Sync + 'static>(
+        self,
+        engine: &Eng,
+        state: ::engine::ServiceState<crate::state::ComAmazonawsEventbridgeAwseventsState>,
+        ctx: &smithy_server_runtime::OperationContext<'_>,
+        now: ::std::time::SystemTime,
+    ) {
+        let Self {
+            deliveries,
+            mut dispatches,
+            captures,
+            mut bus_log_configs,
+            mut bus_log_records,
+        } = self;
         // The other stores of this same engine this request reaches: the
         // account's IAM records, which decide what a delivery may do, the
         // CloudWatch store this service's own metrics live in, and the Glue
         // store a workflow target's event is counted in.
-        let iam = crate::state::iam_state(&*self.engine);
-        let cloudwatch = crate::state::cloudwatch_state(&*self.engine);
-        let glue = crate::state::glue_state(&*self.engine);
-        let appsync = crate::state::appsync_state(&*self.engine);
-        let kms = crate::state::target_encryption::kms_state(&*self.engine);
-        let sqs = crate::state::sqs_state(&*self.engine);
+        let iam = crate::state::iam_state(engine);
+        let cloudwatch = crate::state::cloudwatch_state(engine);
+        let glue = crate::state::glue_state(engine);
+        let appsync = crate::state::appsync_state(engine);
+        let kms = crate::state::target_encryption::kms_state(engine);
+        let sqs = crate::state::sqs_state(engine);
         // The base URL this emulator is reached at, which is where a delivery to
         // an HTTP endpoint of it is addressed.
         let endpoint = ctx.endpoint();
@@ -741,7 +836,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             sqs: sqs.as_ref(),
             events: Some(&state),
             endpoint: endpoint.as_str(),
-            engine: crate::state::shared_engine(&*self.engine),
+            engine: crate::state::shared_engine(engine),
             credentials: Some(ctx.credential_store()),
         };
 
@@ -997,34 +1092,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // owes about each event it ingested into the log group of every vended-log
         // delivery that carries this bus's logs. A bus that configures no logging,
         // and one no delivery names, writes nothing.
-        crate::state::bus_logs::deliver(&*self.engine, ctx, &bus_log_records).await;
-
-        let output = PutEventsOutput {
-            failed_entry_count: i32::try_from(failed).unwrap_or(i32::MAX),
-            entries: Some(entries),
-        };
-        // The call METERS itself, on the account-level counters of this API: one
-        // occurrence of the call, one per entry it carried and one per entry it
-        // refused. Read off the answer, so what is metered is what the caller was
-        // told — a request refused as a whole never reaches here, having ingested
-        // no entry at all.
-        metering::meter_call(
-            cloudwatch.as_ref(),
-            metering::PUT_EVENTS,
-            output.entries.as_ref().map_or(0, Vec::len),
-            failed,
-        );
-        // The LAST thing this handler does: the data event of the publication it
-        // served, held until the response that answers it exists — which is the
-        // only moment the id the caller was answered under, and so the record's
-        // `requestID`, is known.
-        publication.hold(
-            &*self.engine,
-            ctx.parts(),
-            &crate::state::cloudtrail_data_events::Outcome::Served(&output),
-            now,
-        );
-        Ok(output)
+        crate::state::bus_logs::deliver(engine, ctx, &bus_log_records).await;
     }
 }
 

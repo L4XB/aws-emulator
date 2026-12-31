@@ -1401,3 +1401,149 @@ async fn a_partner_batch_fails_only_the_entries_that_cannot_be_published() {
     }
 }
 
+/// Check the consumer's observation separately from the service's routing log.
+#[tokio::test]
+async fn partner_events_reach_authorized_queue_targets_only_while_active() {
+    let mut emulator = emulator();
+    emulator
+        .router
+        .register_service(service_com_amazonaws_sqs_amazonsqs::EmulatedService::new(
+            Arc::clone(&emulator.engine),
+        ));
+    let case = &source_cases()[0];
+    register(&emulator, case.partner);
+    let queue_arn = format!("arn:aws:sqs:{REGION}:{}:partner-receipts", account());
+    let rule = "orders";
+    let rule_arn = format!(
+        "arn:aws:events:{REGION}:{}:rule/{}/{rule}",
+        account(),
+        case.name
+    );
+    let policy = json!({
+        "Version": "2012-10-17",
+        "Statement": [{
+            "Effect": "Allow",
+            "Principal": {"Service": "events.amazonaws.com"},
+            "Action": "sqs:SendMessage",
+            "Resource": queue_arn,
+            "Condition": {"ArnEquals": {"aws:SourceArn": rule_arn}}
+        }]
+    });
+    let queue = queue_call(
+        &emulator,
+        "CreateQueue",
+        json!({
+            "QueueName": "partner-receipts", "Attributes": {"Policy": policy.to_string()}
+        }),
+    )
+    .await;
+    let url = queue["QueueUrl"].as_str().expect("queue URL");
+    let other = queue_call(&emulator, "CreateQueue", json!({"QueueName": "no-grant"})).await;
+    for (operation, request) in [
+        (
+            "CreatePartnerEventSource",
+            json!({"Name": case.name, "Account": account()}),
+        ),
+        (
+            "CreateEventBus",
+            json!({"Name": case.name, "EventSourceName": case.name}),
+        ),
+        (
+            "PutRule",
+            json!({
+                "EventBusName": case.name, "Name": rule,
+                "EventPattern": json!({"source": [case.name], "detail-type": ["Order Created"]}).to_string()
+            }),
+        ),
+        (
+            "PutTargets",
+            json!({
+                "EventBusName": case.name, "Rule": rule,
+                "Targets": [
+                    {"Id": "receipt", "Arn": queue_arn},
+                    {"Id": "other", "Arn": format!("arn:aws:sqs:{REGION}:{}:no-grant", account())}
+                ]
+            }),
+        ),
+    ] {
+        let (status, body) = call(&emulator, operation, &request).await;
+        assert_eq!(status, 200, "{operation}: {body}");
+        if operation == "PutTargets" {
+            assert_eq!(body["FailedEntryCount"], 0, "{body}");
+        }
+    }
+
+    for (index, transition) in [
+        None,
+        Some("DeactivateEventSource"),
+        Some("ActivateEventSource"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        if let Some(operation) = transition {
+            let (status, body) = call(&emulator, operation, &json!({"Name": case.name})).await;
+            assert_eq!(status, 200, "{operation}: {body}");
+        }
+        let (status, body) = call(&emulator, "PutPartnerEvents", &json!({"Entries": [
+            {"Source": case.name, "DetailType": "Order Created", "Detail": json!({"id":index}).to_string()},
+            {"Source": case.name, "DetailType": "Order Cancelled", "Detail": "{}"}
+        ]})).await;
+        assert_eq!(status, 200, "{body}");
+        assert_eq!(body["FailedEntryCount"], 0, "{body}");
+        let received = queue_call(
+            &emulator,
+            "ReceiveMessage",
+            json!({
+                "QueueUrl": url, "MaxNumberOfMessages": 10
+            }),
+        )
+        .await;
+        let messages = received["Messages"]
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        assert_eq!(
+            messages.len(),
+            usize::from(index != 1),
+            "step {index}: {received}"
+        );
+        if let Some(message) = messages.first() {
+            let event: Value = serde_json::from_str(message["Body"].as_str().unwrap()).unwrap();
+            assert_eq!(event["id"], body["Entries"][0]["EventId"]);
+            assert_eq!(event["source"], case.name);
+            assert_eq!(event["detail"], json!({"id":index}));
+            assert_eq!(event["detail-type"], "Order Created");
+        }
+        let denied = queue_call(
+            &emulator,
+            "ReceiveMessage",
+            json!({
+                "QueueUrl": other["QueueUrl"], "MaxNumberOfMessages": 10
+            }),
+        )
+        .await;
+        assert!(denied["Messages"].as_array().is_none_or(Vec::is_empty));
+    }
+}
+
+async fn queue_call(emulator: &Emulator, operation: &str, body: Value) -> Value {
+    let request = http::Request::builder()
+        .method("POST")
+        .uri("/")
+        .header("host", format!("sqs.{REGION}.amazonaws.com"))
+        .header("content-type", "application/x-amz-json-1.0")
+        .header("x-amz-target", format!("AmazonSQS.{operation}"))
+        .header(
+            "authorization",
+            format!(
+                "AWS4-HMAC-SHA256 Credential=AKIDTESTTESTTEST/20260101/{REGION}/sqs/\
+             aws4_request, SignedHeaders=host, Signature=0000"
+            ),
+        )
+        .body(bytes::Bytes::from(body.to_string()))
+        .unwrap();
+    let response = emulator.router.dispatch(request).await;
+    assert_eq!(response.status(), 200, "{operation}: {response:?}");
+    serde_json::from_slice(&response.into_body()).unwrap()
+}

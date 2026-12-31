@@ -384,8 +384,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
-        let region = crate::state::request_region(ctx.parts());
         let now = ::std::time::SystemTime::now();
+        // An EndpointId selects the receiving Region before authorization,
+        // archive capture and target dispatch. A bad ID must never fall back
+        // to an ordinary publication in the Region the caller signed for.
+        let endpoint = input
+            .endpoint_id
+            .as_deref()
+            .map(|id| crate::state::endpoint_health_check::select(&*self.engine, &state, id, now))
+            .transpose()
+            .map_err(crate::scaffolded::Scaffolded::validation)?;
+        let region = endpoint.as_ref().map_or_else(
+            || crate::state::request_region(ctx.parts()),
+            |selected| selected.region.clone(),
+        );
         // Whether this request is an emulated AWS service publishing its own events
         // rather than a client publishing custom ones. It decides ONE thing: whether
         // an entry may claim the reserved `aws.` source namespace (see
@@ -463,7 +475,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut screened: Vec<Screened> = input
             .entries
             .into_iter()
-            .map(|entry| screen(entry, now, service_publication))
+            .map(|entry| {
+                if endpoint.as_ref().is_some_and(|selected| {
+                    !selected.accepts(entry.event_bus_name.as_deref())
+                }) {
+                    return Screened::Refused(refused(
+                        INVALID_ARGUMENT,
+                        "EventBusName must name a bus on this global endpoint.".to_string(),
+                    ));
+                }
+                screen(entry, now, service_publication)
+            })
             .collect();
 
         // PASS 1b — AUTHORIZE the publication, before an `EventId` is minted for

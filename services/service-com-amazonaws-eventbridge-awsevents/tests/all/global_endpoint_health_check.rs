@@ -482,3 +482,186 @@ async fn an_update_resolves_a_health_check_it_repoints_the_policy_at() {
          got {answered}"
     );
 }
+
+/// Submit through an endpoint ID and observe the actual customer queue on each side.
+#[tokio::test]
+async fn nonreplicating_endpoint_tracks_the_referenced_health_check_and_recovers() {
+    let engine = Arc::new(engine::InMemoryEngine::new());
+    let mut router = MultiServiceRouter::new();
+    router.set_request_authentication(false);
+    router.register_service(EmulatedService::new(engine.clone()));
+    router.register_service(
+        service_com_amazonaws_route53_awsdnsv20130401::EmulatedService::new(engine.clone()),
+    );
+    router.register_service(service_com_amazonaws_sqs_amazonsqs::EmulatedService::new(
+        engine,
+    ));
+    let mut check = http_check();
+    check.disabled = Some(true);
+    let id = create_health_check(&router, "control", check.clone()).await;
+    let other = create_health_check(&router, "unrelated", check).await;
+    let mut queues = Vec::new();
+    for region in [REGION, SECONDARY_REGION] {
+        let bus = regional(
+            &router,
+            region,
+            "events",
+            "CreateEventBus",
+            json!({"Name":"orders"}),
+        )
+        .await;
+        assert_eq!(bus["EventBusArn"], bus_arn(region, "orders"));
+        let rule = regional(&router,region,"events","PutRule",json!({
+            "Name":"arrivals","EventBusName":"orders","EventPattern":r#"{"source":["example.orders"]}"#
+        })).await;
+        let name = format!("orders-{region}");
+        let arn = format!(
+            "arn:aws:sqs:{region}:{}:{name}",
+            engine::emulator_account_id()
+        );
+        let policy = json!({"Version":"2012-10-17","Statement":[{
+            "Effect":"Allow","Principal":{"Service":"events.amazonaws.com"},"Action":"sqs:SendMessage",
+            "Resource":arn,"Condition":{"ArnEquals":{"aws:SourceArn":rule["RuleArn"]}}
+        }]});
+        let queue = regional(
+            &router,
+            region,
+            "sqs",
+            "CreateQueue",
+            json!({
+                "QueueName":name,"Attributes":{"Policy":policy.to_string()}
+            }),
+        )
+        .await;
+        let targets = regional(
+            &router,
+            region,
+            "events",
+            "PutTargets",
+            json!({
+                "Rule":"arrivals","EventBusName":"orders","Targets":[{"Id":"receiver","Arn":arn}]
+            }),
+        )
+        .await;
+        assert_eq!(targets["FailedEntryCount"], 0);
+        queues.push((region, queue["QueueUrl"].clone()));
+    }
+    let request = create_request("orders-entry", &health_check_arn(&id));
+    let (status, endpoint) = events(&router, "CreateEndpoint", &request).await;
+    assert_eq!(status, 200, "{endpoint}");
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    let (status, active) =
+        events(&router, "DescribeEndpoint", &json!({"Name":"orders-entry"})).await;
+    assert_eq!(status, 200);
+    assert_eq!(active["State"], "ACTIVE");
+    let endpoint_id = active["EndpointId"].as_str().unwrap();
+    for (phase, (check_id, down, destination)) in [
+        (&other, true, REGION),
+        (&id, true, SECONDARY_REGION),
+        (&id, false, REGION),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        route53(&router)
+            .update_health_check()
+            .health_check_id(check_id)
+            .inverted(down)
+            .send()
+            .await
+            .unwrap();
+        let entry = json!({
+            "EventBusName":"orders","Source":"example.orders","DetailType":"Created",
+            "Detail":json!({"attempt":phase}).to_string()
+        });
+        let (status, published) = events(
+            &router,
+            "PutEvents",
+            &json!({
+                "Entries":[entry],"EndpointId":endpoint_id
+            }),
+        )
+        .await;
+        assert_eq!(status, 200, "{published}");
+        assert_eq!(published["FailedEntryCount"], 0, "{published}");
+        for (region, url) in &queues {
+            let reply = regional(
+                &router,
+                region,
+                "sqs",
+                "ReceiveMessage",
+                json!({
+                    "QueueUrl":url,"MaxNumberOfMessages":10
+                }),
+            )
+            .await;
+            let messages = reply["Messages"]
+                .as_array()
+                .map(Vec::as_slice)
+                .unwrap_or_default();
+            assert_eq!(
+                messages.len(),
+                usize::from(*region == destination),
+                "phase {phase}, region {region}"
+            );
+            if let Some(message) = messages.first() {
+                let body: Value = serde_json::from_str(message["Body"].as_str().unwrap()).unwrap();
+                assert_eq!(body["id"], published["Entries"][0]["EventId"]);
+                assert_eq!(body["detail"]["attempt"], phase);
+                assert_eq!(body["region"], destination);
+            }
+        }
+    }
+
+    // An unknown endpoint or a bus outside this pair must not silently fall
+    // through to a direct regional PutEvents call.
+    for (endpoint, bus) in [("absent.veo", "orders"), (endpoint_id, "default")] {
+        let (status,response) = events(&router,"PutEvents",&json!({
+            "EndpointId":endpoint,"Entries":[{
+                "EventBusName":bus,"Source":"example.orders","DetailType":"Created","Detail":"{}"
+            }]
+        })).await;
+        assert!(
+            status == 400 && error_code(&response) == "ValidationException"
+                || status == 200
+                    && response["FailedEntryCount"] == 1
+                    && response["Entries"][0]["EventId"].is_null(),
+            "{status}: {response}"
+        );
+    }
+}
+
+async fn regional(
+    router: &MultiServiceRouter,
+    region: &str,
+    service: &str,
+    op: &str,
+    body: Value,
+) -> Value {
+    let (prefix, version) = match service {
+        "events" => ("AWSEvents", "1.1"),
+        "sqs" => ("AmazonSQS", "1.0"),
+        _ => unreachable!(),
+    };
+    let host = format!("{service}.{region}.amazonaws.com");
+    let mut request = http::Request::builder()
+        .method("POST")
+        .uri(format!("https://{host}/"))
+        .header("host", host)
+        .header("content-type", format!("application/x-amz-json-{version}"))
+        .header("x-amz-target", format!("{prefix}.{op}"))
+        .body(body.to_string().into_bytes())
+        .unwrap();
+    let callback = EmbeddedEmulator::from_router(router.clone());
+    service_common::in_process_sigv4::sign_callback_request(
+        &mut request,
+        service,
+        region,
+        &callback,
+    )
+    .await
+    .unwrap();
+    let response = router.dispatch(request.map(bytes::Bytes::from)).await;
+    assert_eq!(response.status(), 200, "{op}: {response:?}");
+    serde_json::from_slice(&response.into_body()).unwrap()
+}

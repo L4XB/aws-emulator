@@ -147,3 +147,77 @@ mod tests {
         }
     }
 }
+
+/// The bus pair selected by one global publication. Both forms of the bus
+/// ARN are valid input, but only one Region receives a nonreplicated entry.
+pub(crate) struct Destination {
+    pub region: String,
+    name: String,
+    arns: [String; 2],
+}
+
+impl Destination {
+    pub(crate) fn accepts(&self, requested: Option<&str>) -> bool {
+        let bus = requested.unwrap_or(super::DEFAULT_EVENT_BUS_NAME);
+        bus == self.name || self.arns.iter().any(|arn| arn == bus)
+    }
+}
+
+/// Read the matching Route 53 check's current assessment once per request.
+/// No Route 53 lock is taken while an EventBridge store guard is held.
+pub(crate) fn select<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    state: &::engine::ServiceState<super::ComAmazonawsEventbridgeAwseventsState>,
+    endpoint_id: &str,
+    now: ::std::time::SystemTime,
+) -> Result<Destination, &'static str> {
+    let endpoint = {
+        let mut store = state.lock();
+        store.settle_endpoints(now);
+        store
+            .endpoints
+            .values()
+            .find(|ep| ep.endpoint_id == endpoint_id && ep.state == super::ENDPOINT_STATE_ACTIVE)
+            .cloned()
+            .ok_or("EndpointId must identify an active global endpoint.")?
+    };
+    if endpoint.replication_state != super::REPLICATION_STATE_DISABLED {
+        return Err("This emulator cannot deliver replicated global endpoint events.");
+    }
+    let failover = &endpoint.routing_config.failover_config;
+    let primary = &endpoint.home_region;
+    let secondary = &failover.secondary.route;
+    let [a, b] = endpoint.event_buses.as_slice() else {
+        return Err("A global endpoint requires two event buses.");
+    };
+    let name =
+        super::event_bus_name_in_arn(&a.event_bus_arn).ok_or("Invalid global endpoint bus.")?;
+    let arns = [
+        super::event_bus_arn(primary, name),
+        super::event_bus_arn(secondary, name),
+    ];
+    if primary == secondary
+        || a.event_bus_arn == b.event_bus_arn
+        || !arns.contains(&a.event_bus_arn)
+        || !arns.contains(&b.event_bus_arn)
+    {
+        return Err("Endpoint bus pair does not match the account and failover Regions.");
+    }
+    let check = ::service_common::arn::resource_id_of_type(
+        &failover.primary.health_check,
+        HEALTH_CHECK_RESOURCE_TYPE,
+    )
+    .ok_or("Invalid health check reference.")?;
+    let healthy = ::service_com_amazonaws_route53_awsdnsv20130401::state::service_state(engine)
+        .and_then(|store| store.lock().health_checks.get(check)?.reported_healthy())
+        .ok_or("The endpoint health check has no assessment.")?;
+    let region = if healthy { primary } else { secondary };
+    if state.lock().bus(region, name).is_none() {
+        return Err("The selected regional bus does not exist.");
+    }
+    Ok(Destination {
+        region: region.clone(),
+        name: name.to_string(),
+        arns,
+    })
+}

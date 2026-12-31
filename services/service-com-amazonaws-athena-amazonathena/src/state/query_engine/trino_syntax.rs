@@ -512,7 +512,7 @@ fn moved_by(moved: Expr, unit: &str, count: i64, forward: bool) -> Option<Expr> 
 }
 
 /// One call of `named` over `arguments`, built as the tree the statement is re-rendered from.
-fn call(named: &str, arguments: Vec<Expr>) -> Expr {
+pub(super) fn call(named: &str, arguments: Vec<Expr>) -> Expr {
     Expr::Function(Function {
         name: ObjectName(vec![ObjectNamePart::Identifier(Ident::new(named))]),
         uses_odbc_syntax: false,

@@ -1151,7 +1151,7 @@ type DialectStep<'s> = &'s dyn Fn(&str) -> Option<String>;
 /// ones: a view's body is Athena's SQL too, and a form this engine has no production for means
 /// the same thing wherever it is written (see [`materialise`]).
 fn engine_dialect(sql: &str, source_types: &SourceColumnTypes) -> Option<String> {
-    let steps: [DialectStep<'_>; 12] = [
+    let steps: [DialectStep<'_>; 13] = [
         // An inline table whose ROWS are written as one expression each — a production this
         // dialect has none of — names the same rows in the production it has, BEFORE anything
         // below reads the statement.
@@ -1182,6 +1182,8 @@ fn engine_dialect(sql: &str, source_types: &SourceColumnTypes) -> Option<String>
         // A cast to a DATE/TIME type reads the whole value that cast names, rather than falling
         // to this engine's numeric affinity for a type it does not have.
         &temporal_casts::as_readings,
+        // Compare timestamps with zones by instant, preserving the original SELECT values.
+        &|sql: &str| temporal_casts::as_instant_comparisons(sql, source_types),
         // A cast to a number or a boolean has its argument judged before the cast reads it, so
         // a value that is not a value of that type fails the query as Athena fails it.
         &strict_casts::checked,

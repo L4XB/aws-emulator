@@ -136,10 +136,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // `ctx` carries request metadata only; this operation reads none of it — an endpoint
-        // is named by id, which is unique across Regions in this store. The store is reached
-        // through the engine held on `self`.
-        let _ = ctx;
         use crate::state;
 
         // Naming one endpoint twice asks for it once, which is what keeps the second mention
@@ -199,6 +195,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         for endpoint_id in deletable {
+            store.notify_vpc_connection(ctx, &endpoint_id, "Delete");
             remove_endpoint(&mut store, &endpoint_id);
         }
 

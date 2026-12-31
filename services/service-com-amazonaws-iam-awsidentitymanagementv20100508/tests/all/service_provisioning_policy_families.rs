@@ -458,3 +458,25 @@ async fn a_name_outside_its_published_arn_is_neither_readable_nor_attachable() {
         "the refusals must leave the role carrying nothing, got {attached:?}"
     );
 }
+
+/// A default SSM enrollment role and a profile role use distinct catalog entries.
+#[tokio::test]
+async fn default_enrollment_role_resolves_its_own_policy() {
+    let router = router();
+    let name = "DefaultManagementRole";
+    let arn = "arn:aws:iam::aws:policy/AmazonSSMManagedEC2InstanceDefaultPolicy";
+    let (status, body) = call(&router, "GetPolicy", &[("PolicyArn", arn)]).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(element(&body, "DefaultVersionId"), "v2");
+    assert_eq!(element(&body, "Arn"), arn);
+    assert_eq!(element(&body, "IsAttachable"), "true");
+    create_role(&router, name, ROLE_PATH).await;
+    let (status, body) = call(
+        &router,
+        "AttachRolePolicy",
+        &[("PolicyArn", arn), ("RoleName", name)],
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(attached_arns(&router, name).await, vec![arn]);
+}

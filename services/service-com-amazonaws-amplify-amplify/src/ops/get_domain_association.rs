@@ -180,9 +180,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // before it is reported: it was due at that instant even if nobody had
         // called, and applying it is the only thing this read writes.
         stored.settle();
-
+        let snapshot = stored.clone();
+        drop(store);
+        let association = crate::state::custom_hosts::report(&*self.engine, snapshot);
         Ok(GetDomainAssociationOutput {
-            domain_association: DomainAssociationProjection::reported(stored.association.clone()),
+            domain_association: DomainAssociationProjection::reported(association),
         })
     }
 }

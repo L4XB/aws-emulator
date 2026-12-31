@@ -384,7 +384,7 @@ async fn object_body(router: &MultiServiceRouter, key: &str) -> Option<String> {
 /// state its own execution came to — so both are moved, or a run would stop half way. Nothing
 /// decides WHAT any of them becomes: that is the run's own execution and the service's own
 /// bookkeeping; only WHEN moves.
-fn make_owed_transitions_due(engine: &Arc<engine::InMemoryEngine>) {
+pub(crate) fn make_owed_transitions_due(engine: &Arc<engine::InMemoryEngine>) {
     let state = engine.state::<ComAmazonawsGlueAwsglueState>();
     let mut store = state.lock();
     let past = SystemTime::now() - Duration::from_secs(1);

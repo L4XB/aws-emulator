@@ -232,6 +232,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             store.action_job_run_job_names(&input.name)
         };
         crate::state::perform_owed_job_runs(&*self.engine, ctx, &region, &action_jobs).await;
+        crate::state::perform_workflow_crawls(
+            &self.engine,
+            ctx,
+            &state,
+            &region,
+            std::slice::from_ref(&input.name),
+        )
+        .await;
         let mut store = state.lock();
         // The owed executions above were awaited and this guard was waited for, so the clock
         // has moved on since the first pass: the instant this listing materialises the

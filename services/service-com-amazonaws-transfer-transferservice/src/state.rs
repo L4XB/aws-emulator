@@ -63,6 +63,7 @@ pub mod authorization;
 pub mod certificate_references;
 pub mod cloudwatch_logs;
 pub mod connector_delivery;
+pub mod managed_files;
 pub mod home_directory_mappings;
 pub mod identity_provider;
 pub mod managed_vpc_endpoint;

@@ -4555,6 +4555,7 @@ pub struct DeleteMarker {
 // which the service that owns the API over it writes here.
 pub mod account_public_access_block;
 mod analytics;
+mod service_delivery;
 // One general purpose bucket and everything it carries.
 mod bucket;
 // The schema an analytics configuration document has to validate against, and how S3

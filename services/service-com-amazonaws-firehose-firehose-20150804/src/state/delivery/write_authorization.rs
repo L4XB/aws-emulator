@@ -28,7 +28,8 @@
 //! bounded twice over: once where Amazon S3 accepted it (`PutBucketPolicy` bounds a bucket
 //! policy's size) and again by that ceiling.
 //!
-//! What the ROLE's documents say is asked of IAM itself
+//! What the ROLE's documents say is asked of IAM itself — with the same context, so one clause
+//! decides the same way on either side of the permission
 //! ([`::service_common::iam_role::role_action_decision_through`]), which is a question that may
 //! go UNANSWERED — an emulator with no IAM mounted, a value naming no role of this account, a
 //! role this account's IAM holds nothing under. A refusal is grounded in what was established

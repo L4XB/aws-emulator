@@ -27,9 +27,11 @@
 //!
 //! The rows differ along what the rule generalises over: which side states the permission (the
 //! role's own documents, the bucket's policy, both, neither), which effect that statement
-//! carries, and what it is about (this write, another action, another bucket's objects, another
-//! principal, the role's whole account). Each row is driven by its own test over its own
-//! emulator, so no row waits on another and none of them is long-running.
+//! carries, what it is about (this write, another action, another bucket's objects, another
+//! principal, the role's whole account) and which `Condition` it carries — a delivery's write is
+//! made over an encrypted transport, so a clause written over `aws:SecureTransport` is decided
+//! against that rather than leaving the statement undecided. Each row is driven by its own test
+//! over its own emulator, so no row waits on another and none of them is long-running.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -122,6 +124,30 @@ fn statement(effect: &str, principal: &str, action: &str, resource: &str) -> Val
         }],
     })
 }
+
+/// The same document with `condition` as the statement's `Condition` element.
+fn conditioned(
+    effect: &str,
+    principal: &str,
+    action: &str,
+    resource: &str,
+    condition: Value,
+) -> Value {
+    json!({
+        "Version": "2012-10-17",
+        "Statement": [{
+            "Effect": effect,
+            "Principal": { "AWS": principal },
+            "Action": action,
+            "Resource": resource,
+            "Condition": condition,
+        }],
+    })
+}
+
+/// "`aws:SecureTransport` — whether the request was sent using SSL" (IAM's global condition
+/// keys), the key a destination bucket's policy routinely conditions its statements on.
+const TRANSPORT_KEY: &str = "aws:SecureTransport";
 
 fn rows() -> Vec<Row> {
     vec![
@@ -235,6 +261,71 @@ fn rows() -> Vec<Row> {
             name: "stated-nowhere",
             role: Role::Silent,
             policy: None,
+            delivers: false,
+            reported: Some("S3.AccessDenied"),
+        },
+        Row {
+            case: "a deny of every request whose transport is not encrypted",
+            name: "denied-in-the-clear",
+            role: Role::Granted,
+            policy: Some(|row, _granted, _silent| {
+                conditioned(
+                    "Deny",
+                    "*",
+                    "s3:*",
+                    &format!("arn:aws:s3:::{}/*", bucket_of(row)),
+                    json!({ "Bool": { TRANSPORT_KEY: "false" } }),
+                )
+            }),
+            delivers: true,
+            reported: None,
+        },
+        Row {
+            case: "the same deny spelled as every transport but the encrypted one",
+            name: "denied-unless-encrypted",
+            role: Role::Granted,
+            policy: Some(|row, _granted, _silent| {
+                conditioned(
+                    "Deny",
+                    "*",
+                    "s3:*",
+                    &format!("arn:aws:s3:::{}/*", bucket_of(row)),
+                    json!({ "StringNotEquals": { TRANSPORT_KEY: "true" } }),
+                )
+            }),
+            delivers: true,
+            reported: None,
+        },
+        Row {
+            case: "a grant of the write conditioned on an encrypted transport, to a role whose \
+                   own documents state nothing",
+            name: "granted-when-encrypted",
+            role: Role::Silent,
+            policy: Some(|row, _granted, silent| {
+                conditioned(
+                    "Allow",
+                    silent,
+                    "s3:PutObject",
+                    &format!("arn:aws:s3:::{}/*", bucket_of(row)),
+                    json!({ "Bool": { TRANSPORT_KEY: "true" } }),
+                )
+            }),
+            delivers: true,
+            reported: None,
+        },
+        Row {
+            case: "a deny of every request whose transport IS encrypted",
+            name: "denied-when-encrypted",
+            role: Role::Granted,
+            policy: Some(|row, _granted, _silent| {
+                conditioned(
+                    "Deny",
+                    "*",
+                    "s3:*",
+                    &format!("arn:aws:s3:::{}/*", bucket_of(row)),
+                    json!({ "Bool": { TRANSPORT_KEY: "true" } }),
+                )
+            }),
             delivers: false,
             reported: Some("S3.AccessDenied"),
         },
@@ -552,6 +643,26 @@ async fn a_bucket_policy_denying_another_principal_withholds_nothing() {
 #[tokio::test]
 async fn a_write_neither_side_states_anything_about_is_withheld() {
     drive(&row("stated-nowhere")).await;
+}
+
+#[tokio::test]
+async fn a_deny_of_unencrypted_access_withholds_nothing_from_the_delivery() {
+    drive(&row("denied-in-the-clear")).await;
+}
+
+#[tokio::test]
+async fn a_deny_of_every_transport_but_the_encrypted_one_withholds_nothing() {
+    drive(&row("denied-unless-encrypted")).await;
+}
+
+#[tokio::test]
+async fn a_grant_conditioned_on_an_encrypted_transport_delivers() {
+    drive(&row("granted-when-encrypted")).await;
+}
+
+#[tokio::test]
+async fn a_deny_of_encrypted_access_withholds_the_write() {
+    drive(&row("denied-when-encrypted")).await;
 }
 
 /// Drive ONE row end to end on its own emulator: the roles, the destination bucket and its

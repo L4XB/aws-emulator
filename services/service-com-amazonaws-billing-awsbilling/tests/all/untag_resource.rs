@@ -14,7 +14,7 @@
 //!   failure, so the operation is idempotent;
 //! * taggability is a property of the resource, so a managed billing view is
 //!   refused with 400 `ValidationException` and an ARN naming no stored resource
-//!   with 404 `ResourceNotFoundException`, and neither refusal removes anything.
+//!   with `ResourceNotFoundException`, and neither refusal removes anything.
 //!
 //! A request that names NO key is refused for its own shape before either of
 //! those decisions is taken, which is `request_shape_precedes_the_gates.rs`'s
@@ -311,10 +311,12 @@ async fn untagging_refuses_a_managed_view_and_an_unknown_resource() {
         "case \"managed view\": expected ValidationException, got {body:?}"
     );
 
-    // An ARN naming no stored resource is the modeled 404, for every shape of
-    // absent id. A request that names no tag keys never reaches this lookup —
-    // the request's own shape is decided first — so that case belongs to
-    // `request_shape_precedes_the_gates.rs` and every row here names a key.
+    // An ARN naming no stored resource is the plane's not-found refusal, for
+    // every shape of absent id — carried under the status the component that
+    // fronts the plane answers it with (HTTP 400; see `crate::service`'s
+    // TAGGING_PLANE). A request that names no tag keys never reaches this
+    // lookup — the request's own shape is decided first — so that case belongs
+    // to `request_shape_precedes_the_gates.rs` and every row here names a key.
     for (case, arn, keys) in [
         ("the absent arn", ABSENT_ARN.to_string(), vec!["env"]),
         (
@@ -341,8 +343,8 @@ async fn untagging_refuses_a_managed_view_and_an_unknown_resource() {
         )
         .await;
         assert_eq!(
-            status, 404,
-            "case {case:?}: expected HTTP 404, got {status} {body:?}"
+            status, 400,
+            "case {case:?}: expected HTTP 400, got {status} {body:?}"
         );
         assert_eq!(
             error_code(&body),

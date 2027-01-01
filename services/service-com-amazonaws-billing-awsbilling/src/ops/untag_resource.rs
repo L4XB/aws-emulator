@@ -16,8 +16,9 @@
 //! Taggability is a property of the resource, so this write draws the same two
 //! lines `TagResource` and `ListTagsForResource` do: a managed billing view is
 //! refused with the modeled `ValidationException` (400) and an ARN naming no
-//! stored resource with `ResourceNotFoundException` (404). Both refusals remove
-//! nothing.
+//! stored resource with `ResourceNotFoundException`, which the component that
+//! fronts this plane carries under its own status (see `crate::service`). Both
+//! refusals remove nothing.
 //!
 //! What the request itself has to look like is decided BEFORE any of that: a
 //! removal that names no key at all is refused with the modeled

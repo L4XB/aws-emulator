@@ -10,7 +10,8 @@
 //! A tag is customer metadata on a customer-owned resource, so only a CUSTOM
 //! billing view is taggable: a managed view is refused with the modeled
 //! `ValidationException` (400) and an ARN naming no stored resource with
-//! `ResourceNotFoundException` (404). Both refusals attach nothing.
+//! `ResourceNotFoundException`, which the component that fronts this plane carries
+//! under its own status (see `crate::service`). Both refusals attach nothing.
 //!
 //! The caller-account boundary is decided before either refusal, as it is for every
 //! operation that identifies a billing view by ARN: an ARN whose embedded account id

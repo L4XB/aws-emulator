@@ -7,8 +7,9 @@
 //! Taggability is a property of the resource, not of the direction of the call, so
 //! this read draws the same two lines `TagResource` does: a managed billing view is
 //! refused with the modeled `ValidationException` (400) and an ARN naming no stored
-//! resource with `ResourceNotFoundException` (404). A taggable resource with no tags
-//! answers an empty list.
+//! resource with `ResourceNotFoundException`, which the component that fronts this
+//! plane carries under its own status (see `crate::service`). A taggable resource
+//! with no tags answers an empty list.
 //!
 //! Each tag is reported as it was submitted: `ResourceTag$value` is optional here
 //! as it is on the writers' input, so a tag stored with no value is reported with

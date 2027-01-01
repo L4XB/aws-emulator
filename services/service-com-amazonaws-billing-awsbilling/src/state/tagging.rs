@@ -37,7 +37,7 @@ pub enum TaggingRefusal {
     /// the service's own: a request to refuse as invalid (HTTP 400) over the
     /// member that carried the ARN.
     Managed(ValidationException),
-    /// The ARN names no stored resource (HTTP 404).
+    /// The ARN names no stored resource.
     Absent(ResourceNotFoundException),
 }
 
@@ -86,12 +86,14 @@ fn managed_view_not_taggable() -> ValidationException {
     }
 }
 
-/// The modeled `ResourceNotFoundException` payload (HTTP 404) for a tagging
-/// call against an ARN no stored resource answers to.
+/// The modeled `ResourceNotFoundException` payload for a tagging call against
+/// an ARN no stored resource answers to.
 ///
 /// The tagging APIs answer the FIXED sentence [`RESOURCE_NOT_FOUND_MESSAGE`]
 /// here: the ARN the request carried is reported in `resourceId`, the member the
-/// model has for it, and not echoed into the message.
+/// model has for it, and not echoed into the message. Which STATUS it is carried
+/// under is the answering component's, not this payload's — see the tagging
+/// plane in `crate::service`.
 fn tagging_target_not_found(resource_arn: &str) -> ResourceNotFoundException {
     ResourceNotFoundException {
         message: RESOURCE_NOT_FOUND_MESSAGE.to_string(),

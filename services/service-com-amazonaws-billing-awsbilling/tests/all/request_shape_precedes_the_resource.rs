@@ -15,8 +15,9 @@
 //!    a shape refusal and goes on to be decided about the resource it names.
 //!    A monetary value money cannot be computed on is refused the same way,
 //!    wherever in the submission it sits: the clause names that value's own
-//!    member and the expression that member is modelled with, and it is answered
-//!    before the contract, the summary or the investment is resolved.
+//!    member, quotes the value it rejected and states the expression that member
+//!    is held to, and it is answered before the contract, the summary or the
+//!    investment is resolved.
 //! 2. A refusal about the RESOURCE the ARN addresses reports the modelled
 //!    `ValidationExceptionReason` `other`, while one about a member that fell
 //!    outside a declared constraint reports `fieldValidationFailed`, so a client
@@ -61,12 +62,14 @@ const ATTESTED_AMOUNT_MEMBER: &str =
 /// The member path the distribution list arrives on.
 const DISTRIBUTIONS_MEMBER: &str = "attestationDetails.investmentDistributions";
 
-/// The expression a monetary amount is modelled with, as a refusal quotes it:
-/// `com.amazonaws.billing#CurrencyAmount`'s `@pattern` without the anchors the
-/// model binds it with, per `smithy_query(query="shape",shape="Amount")`.
-/// Spelled out here so the expectation is written independently of the service
-/// code.
-const CURRENCY_AMOUNT_PATTERN: &str = "[0-9]+(.[0-9]+)";
+/// The expression a refusal quotes for a monetary amount: the one this service
+/// PUBLISHES for `com.amazonaws.billing#CurrencyAmount`, which the recorded
+/// refusal of `Amount$currencyAmount` states in the escape dialect, with the
+/// sign it admits and the fraction optional — where the model snapshot spells
+/// the same rule as `^[0-9]+(.[0-9]+)$`
+/// (`smithy_query(query="shape",shape="Amount")`). Spelled out here so the
+/// expectation is written independently of the service code.
+const CURRENCY_AMOUNT_PATTERN: &str = r"-?\d+(\.\d+)?";
 
 /// The same for an attested quantity's volume
 /// (`smithy_query(query="shape",shape="AttestationQuantity")`, member
@@ -188,11 +191,13 @@ fn submission_of_volumes(volumes: &[&str]) -> Value {
 }
 
 /// The envelope a refusal of one member carries, as the renderer every
-/// constraint refusal of this service goes through states it.
-fn one_error_detected(member: &str, requirement: &str) -> String {
+/// constraint refusal of this service goes through states it, for a clause an
+/// operation words about a member of its own — which STATES the value it
+/// rejected.
+fn one_error_detected_quoting(member: &str, value: &str, requirement: &str) -> String {
     format!(
-        "1 validation error detected: Value at '{member}' failed to satisfy constraint: \
-         {requirement}"
+        "1 validation error detected: Value '{value}' at '{member}' failed to satisfy \
+         constraint: {requirement}"
     )
 }
 
@@ -203,47 +208,53 @@ async fn an_unreadable_monetary_value_is_refused_before_the_resource_is_resolved
     // An eligible investment account of a contract; no row reaches a contract at
     // all, so what it names is immaterial to the refusal.
     let account = "111122223333";
-    // (case, request, the member the clause names, the expression it quotes).
+    // (case, request, the member the clause names, the value it rejected, the
+    // expression it quotes).
     // The rows span every place a monetary value can sit in this submission —
     // the attested amount, an attested quantity's volume, and a distribution's
     // own amount at more than one position — and every value below SATISFIES the
     // expression its member is modelled with as the model snapshot spells it, so
     // each row is refused by the rule this service states about a value money
     // cannot be computed on rather than by the request walk.
-    let rows: Vec<(&str, Value, String, &str)> = vec![
+    let rows: Vec<(&str, Value, String, &str, &str)> = vec![
         (
             "a decimal comma in the attested amount",
             submission_of_amount("25,00", &[]),
             ATTESTED_AMOUNT_MEMBER.to_string(),
+            "25,00",
             CURRENCY_AMOUNT_PATTERN,
         ),
         (
             "three fraction digits in the attested amount",
             submission_of_amount("7.777", &[]),
             ATTESTED_AMOUNT_MEMBER.to_string(),
+            "7.777",
             CURRENCY_AMOUNT_PATTERN,
         ),
         (
             "a decimal comma in the first distribution's amount",
             submission_of_amount("250.00", &[(account, "25,00")]),
             format!("{DISTRIBUTIONS_MEMBER}.1.member.investmentAmount.currencyAmount"),
+            "25,00",
             CURRENCY_AMOUNT_PATTERN,
         ),
         (
             "three fraction digits in the second distribution's amount",
             submission_of_amount("250.00", &[(account, "100.00"), (account, "150.123")]),
             format!("{DISTRIBUTIONS_MEMBER}.2.member.investmentAmount.currencyAmount"),
+            "150.123",
             CURRENCY_AMOUNT_PATTERN,
         ),
         (
             "three fraction digits in the second quantity's volume",
             submission_of_volumes(&["1.5", "2.345"]),
             format!("{QUANTITIES_MEMBER}.2.member.attestationVolume"),
+            "2.345",
             ATTESTATION_VOLUME_PATTERN,
         ),
     ];
 
-    for (case, request, member, pattern) in &rows {
+    for (case, request, member, value, pattern) in &rows {
         let (status, body) = call(
             &router,
             "CreateContractualInvestmentAttestation",
@@ -259,8 +270,8 @@ async fn an_unreadable_monetary_value_is_refused_before_the_resource_is_resolved
         let requirement = format!("Member must satisfy regular expression pattern: {pattern}");
         assert_eq!(
             message(&body),
-            one_error_detected(member, &requirement),
-            "case {case:?}: expected the clause to name {member:?}, got {:?}",
+            one_error_detected_quoting(member, value, &requirement),
+            "case {case:?}: expected the clause to name {member:?} and quote {value:?}, got {:?}",
             message(&body)
         );
         assert_eq!(
@@ -494,7 +505,7 @@ async fn the_announced_protocol_version_follows_the_component_that_answered() {
             "an ARN nothing is stored under",
             "ListTagsForResource",
             json!({ "resourceArn": ABSENT_ARN }),
-            404,
+            400,
             JSON_1_0,
         ),
         (

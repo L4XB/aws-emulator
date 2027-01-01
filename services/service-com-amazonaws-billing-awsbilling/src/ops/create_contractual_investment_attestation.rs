@@ -854,23 +854,25 @@ fn readable_amount(
 /// about its own arithmetic.
 ///
 /// Each value is stated as the clause its own MEMBER earns — the expression that
-/// member is modelled with, at the member's own path, rendered by the one
-/// renderer every constraint refusal of this service goes through
-/// ([`crate::service::constraint_exception`]) — so a decimal this service cannot
-/// read reads exactly as the same member's refusal does when the request walk
-/// finds it, and a submission that gets two of them wrong is answered as the two
-/// validation errors it is. The paths are the walk's own
+/// member is modelled with, at the member's own path, with the value it rejected
+/// quoted in it, rendered by the one renderer every clause this service words
+/// for a member of its own goes through
+/// ([`crate::service::pattern_violations`]) — so a decimal this service cannot
+/// read names the value a caller has to correct, which is the only copy of it the
+/// answer carries, and a submission that gets two of them wrong is answered as
+/// the two validation errors it is. The paths are the walk's own
 /// ([`::service_common::validation::element_member_path`]), so one member is
 /// named one way whichever layer named it.
 fn unreadable_submitted_amount(
     details: &AttestationDetails,
 ) -> Result<(), CreateContractualInvestmentAttestationError> {
-    let mut violations: Vec<::smithy_server_runtime::Violation> = Vec::new();
+    let mut refused: Vec<(String, String, &str)> = Vec::new();
     match &details.attestation_value {
         AttestationValue::attestationAmount(amount) => {
             if unreadable(&amount.currency_amount) {
-                violations.push(amount_pattern_violation(
+                refused.push((
                     ATTESTED_AMOUNT_FIELD.to_string(),
+                    amount.currency_amount.clone(),
                     CURRENCY_AMOUNT_PATTERN,
                 ));
             }
@@ -878,12 +880,13 @@ fn unreadable_submitted_amount(
         AttestationValue::attestationQuantities(quantities) => {
             for (position, quantity) in quantities.iter().enumerate() {
                 if unreadable(&quantity.attestation_volume) {
-                    violations.push(amount_pattern_violation(
+                    refused.push((
                         ::service_common::validation::element_member_path(
                             ATTESTATION_QUANTITIES_FIELD,
                             position,
                             "attestationVolume",
                         ),
+                        quantity.attestation_volume.clone(),
                         ATTESTATION_VOLUME_PATTERN,
                     ));
                 }
@@ -898,7 +901,7 @@ fn unreadable_submitted_amount(
         .enumerate()
     {
         if unreadable(&distribution.investment_amount.currency_amount) {
-            violations.push(amount_pattern_violation(
+            refused.push((
                 format!(
                     "{}.currencyAmount",
                     ::service_common::validation::element_member_path(
@@ -907,11 +910,12 @@ fn unreadable_submitted_amount(
                         "investmentAmount",
                     )
                 ),
+                distribution.investment_amount.currency_amount.clone(),
                 CURRENCY_AMOUNT_PATTERN,
             ));
         }
     }
-    match crate::service::constraint_exception(&violations) {
+    match crate::service::pattern_violations(&refused) {
         None => Ok(()),
         Some(exception) => Err(
             CreateContractualInvestmentAttestationErrorModeled::ValidationException(exception)
@@ -926,21 +930,6 @@ fn unreadable_submitted_amount(
 /// amount with).
 fn unreadable(text: &str) -> bool {
     crate::state::amount_minor(text).is_none()
-}
-
-/// The violation [`unreadable_submitted_amount`] states for the member at
-/// `path`: the decimal form `pattern` describes, which a value money cannot be
-/// computed on does not take.
-///
-/// The submitted value is not echoed — no refusal of this service echoes one;
-/// see `crate::service`, which renders them.
-fn amount_pattern_violation(path: String, pattern: &str) -> ::smithy_server_runtime::Violation {
-    ::smithy_server_runtime::Violation {
-        path,
-        kind: ::smithy_server_runtime::ViolationKind::Pattern(pattern.to_string()),
-        value: None,
-        sensitive: false,
-    }
 }
 
 /// The modeled 409 `ConflictException` for a submission that does not fit under

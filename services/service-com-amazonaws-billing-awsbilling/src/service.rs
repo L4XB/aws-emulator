@@ -56,6 +56,10 @@ use crate::ops::types::{ValidationException, ValidationExceptionField};
 /// and what that clause's requirement reads as.
 mod element_constraint_sets;
 
+/// Every `@required` member a request leaves unstated, which the codec's reader
+/// reports one at a time.
+mod absent_members;
+
 /// The error code this service answers an input-constraint violation with: the
 /// modeled `ValidationException` (`@httpError 400`), which every operation of
 /// this service declares. Restated here because `override_refusal` replaces the
@@ -107,13 +111,49 @@ const ONE_VIOLATION: &str = "1 validation error detected: ";
 /// changes.
 const TAGGING_PLANE: &[&str] = &["ListTagsForResource", "TagResource", "UntagResource"];
 
-/// Announce the model's protocol version on a refusal the front door answers:
-/// see [`TAGGING_PLANE`] for which those are and why.
+/// The status the modeled `ResourceNotFoundException` carries (`@httpError`
+/// 404) — the one the billing endpoint answers an ARN it cannot resolve with.
+///
+/// The tagging plane has exactly ONE refusal that carries it: the ARN naming no
+/// stored resource, taken by [`crate::state::TaggingRefusal::Absent`] and lifted
+/// by each of the three operations into the `ResourceNotFoundException` its own
+/// model declares. Every other refusal of the plane is decided as a 400 or a 403
+/// before or after that one, which is what lets the status be restated from the
+/// answer: `tests/all/unstated_required_members.rs` drives every refusal class
+/// of all three operations and pins that the plane answers no other 404.
+const NOT_FOUND_STATUS: u16 = 404;
+
+/// Announce the model's protocol version on a refusal the front door answers,
+/// and state that component's own status for the one refusal it carries from
+/// the endpoint behind it: see [`TAGGING_PLANE`] for which operations those are.
+///
+/// The front door words every refusal of the tagging plane itself, out of its
+/// own `…common.exceptions` namespace, and the recorded wire shows it answering
+/// an ARN that resolves to nothing as HTTP 400 while carrying the endpoint's own
+/// `ResourceNotFoundException` body — the status an awsJson client error whose
+/// error shape binds none takes. So the plane's not-found ([`NOT_FOUND_STATUS`],
+/// whose one source that comment names) is answered at the front door's status
+/// rather than at the 404 the billing endpoint's own shape binds; every other
+/// refusal of the plane already carries the status its own shape declares (the
+/// 403 of the account boundary, the 400 of a member outside a modelled
+/// constraint) and is untouched.
 fn announced_by_the_answering_component(operation: &str, mut response: RtResponse) -> RtResponse {
-    if response.status().as_u16() >= FIRST_REFUSAL_STATUS && TAGGING_PLANE.contains(&operation) {
-        response
-            .headers_mut()
-            .insert("content-type", MODELED_CONTENT_TYPE);
+    if response.status().as_u16() < FIRST_REFUSAL_STATUS || !TAGGING_PLANE.contains(&operation) {
+        return response;
+    }
+    response
+        .headers_mut()
+        .insert("content-type", MODELED_CONTENT_TYPE);
+    if response.status().as_u16() == NOT_FOUND_STATUS {
+        // The status the component that fronts this plane answers a client
+        // refusal with: the modeled `ValidationException`'s, which every
+        // protocol of the awsJson family gives a client error whose error shape
+        // binds none. A modelled constant, so the conversion cannot fail and a
+        // future edit that made it fail says so rather than quietly leaving the
+        // endpoint's own status in place.
+        *response.status_mut() =
+            ::aws_smithy_runtime_api::http::StatusCode::try_from(VALIDATION_STATUS)
+                .expect("the modeled ValidationException status is an HTTP status");
     }
     response
 }
@@ -311,18 +351,52 @@ fn unanchored(pattern: &str) -> &str {
     }
 }
 
-/// What a clause states for a member held to a modelled `@pattern`: the
-/// expression the value had to satisfy, as this service quotes it.
+/// What a clause states for a member held to a modelled `@pattern`, as the
+/// request-validation front door quotes it: the model's own expression, without
+/// the anchors the model binds it with.
 ///
-/// One place, so an expression is quoted alike whether the boundary walk
-/// reported the violation ([`constraint_requirement`]) or an operation applied
-/// the expression itself ([`pattern_violation`]).
+/// One place, so an expression the FRONT DOOR quotes reads alike whichever
+/// member and whichever operation it refused.
 fn pattern_requirement(pattern: &str) -> String {
     format!(
         "Member must satisfy regular expression pattern: {}",
         stated_pattern(unanchored(pattern))
     )
 }
+
+/// What a clause states for the same constraint when the ENDPOINT words it for a
+/// member of its own ([`pattern_violations`]): the expression that endpoint
+/// PUBLISHES for the member, where the recorded wire shows it differing from the
+/// model's text, and otherwise the model's own.
+///
+/// The two components that answer this service's refusals quote an expression
+/// differently, and the recorded wire shows both: the front door in front of an
+/// operation quotes the expression the model declares, while the endpoint
+/// behind it states the one it enforces, in the dialect it publishes. A client
+/// re-validating locally reads whichever clause it was given, so each is quoted
+/// as its own component states it.
+fn published_pattern_requirement(pattern: &str) -> String {
+    let published = match PUBLISHED_EXPRESSIONS
+        .iter()
+        .find(|(declared, _)| *declared == pattern)
+    {
+        Some((_, published)) => Cow::Borrowed(*published),
+        None => stated_pattern(unanchored(pattern)),
+    };
+    format!("Member must satisfy regular expression pattern: {published}")
+}
+
+/// The expressions the endpoint publishes in a spelling of its own, each beside
+/// the text the model snapshot declares it with.
+///
+/// `com.amazonaws.billing#CurrencyAmount` — the decimal every monetary member of
+/// this service is modelled with (`Amount$currencyAmount`) — is the one such
+/// member: the recorded refusal of a distributed amount states the decimal form
+/// in the escape dialect (`\d`, `\.`), states the sign it admits, and makes the
+/// fraction the optional part it is, where the model snapshot spells the same
+/// rule as `^[0-9]+(.[0-9]+)$`. A member whose published expression is the
+/// model's own text is not listed; it is quoted from the model.
+const PUBLISHED_EXPRESSIONS: &[(&str, &str)] = &[("^[0-9]+(.[0-9]+)$", r"-?\d+(\.\d+)?")];
 
 /// An expression as a clause QUOTES it: as the model SPELLS it, which for an
 /// expression carrying a character a source string cannot hold literally is the
@@ -373,18 +447,47 @@ fn stated_pattern(pattern: &str) -> Cow<'_, str> {
 /// anything else the clause names. The `fieldList` entry beside it keeps this
 /// service's one form ([`Stated::field`]).
 pub(crate) fn pattern_violation(member: &str, value: &str, pattern: &str) -> ValidationException {
-    let stated = Stated {
-        name: member.to_string(),
-        requirement: pattern_requirement(pattern),
-        absent: false,
-        value: Some(value.to_string()),
-    };
+    let stated = stated_pattern_refusal(member, value, pattern);
     ValidationException {
         // One member was refused, so the envelope counts one violation.
         message: format!("{ONE_VIOLATION}{}", stated.clause()),
         reason: crate::state::VALIDATION_REASON_FIELD.to_string(),
         field_list: Some(vec![stated.field()]),
     }
+}
+
+/// One member an operation held to its own expression, as this service states
+/// it: the ONE place the two forms below build a clause from, so a refusal of
+/// one member and a refusal of several cannot state one differently.
+fn stated_pattern_refusal(member: &str, value: &str, pattern: &str) -> Stated {
+    Stated {
+        name: member.to_string(),
+        requirement: published_pattern_requirement(pattern),
+        absent: false,
+        value: Some(value.to_string()),
+    }
+}
+
+/// [`pattern_violation`] over every member of one submission an operation held
+/// to its own expression — the member path, the value it rejected and the
+/// expression that member is modelled with — so a submission that gets two of
+/// them wrong is answered as the two validation errors it is, in one envelope.
+///
+/// `None` for a submission with nothing wrong, which is what an operation asks
+/// of a request before it decides anything about the resources the request
+/// names.
+pub(crate) fn pattern_violations(
+    refused: &[(String, String, &str)],
+) -> Option<ValidationException> {
+    let stated: Vec<Stated> = refused
+        .iter()
+        .map(|(member, value, pattern)| stated_pattern_refusal(member, value, pattern))
+        .collect();
+    Some(ValidationException {
+        message: envelope(&stated)?,
+        reason: crate::state::VALIDATION_REASON_FIELD.to_string(),
+        field_list: Some(stated.iter().map(Stated::field).collect()),
+    })
 }
 
 /// The `ValidationException` message for a refusal: the AWS envelope
@@ -470,6 +573,14 @@ type ShapeRule<Input> = fn(&Input) -> Option<ValidationException>;
 /// decides which member each violation is stated at and what it states). A
 /// request that violates nothing is handed to the operation untouched, and a
 /// failure this service has no wording for is left to the framework.
+///
+/// Two things about the READING of the request are settled here as well, so the
+/// refusal states what the request actually left out: a member the body states
+/// as `null` is a member it does not state, so it is read away before anything
+/// judges it (`::service_common::stated_nulls`), and every member the shape
+/// requires and the request does not state is collected before the refusal is
+/// worded ([`absent_members`]) rather than only the first one the reader trips
+/// over.
 pub struct ConstraintRefusals<O: Operation> {
     inner: O,
     /// The rule about the request's own SHAPE that this operation enforces
@@ -522,7 +633,9 @@ impl<O: Operation> ConstraintRefusals<O> {
     /// modelled constraint and no shape rule of this operation (or fails in a
     /// way this service has no wording for, which the framework renders
     /// instead).
-    fn refusal(&self, svc: &dyn Service, req: &RtRequest) -> Option<RtResponse> {
+    ///
+    /// ASYNC because of the members a stopped read hides: see the walk below.
+    async fn refusal(&self, svc: &dyn Service, req: &RtRequest) -> Option<RtResponse> {
         let (violations, input) = match Self::read_input(read_protocol(svc), req) {
             Ok(input) => (
                 aws_smithy_schema_server::validate(&input, O::INPUT_SCHEMA),
@@ -531,10 +644,18 @@ impl<O: Operation> ConstraintRefusals<O> {
             // A member the shape requires but the request omits is found while
             // READING the request, not while walking it; `refusal_of` is what
             // describes that structurally, and to a caller it is the same class
-            // of refusal as a bad value. Any other read failure has no
-            // structured form, so it is left to the framework.
+            // of refusal as a bad value. The read stops at the FIRST such
+            // member, while one request leaving several unstated is one request
+            // with several defects, so the members behind that one are asked of
+            // the tree's own re-reading walk — which drives this operation's own
+            // generated deserializer and is bounded in passes and in positions —
+            // and the clauses are stated in the order this service states them
+            // ([`absent_members`]). Any other read failure has no structured
+            // form, so it is left to the framework.
             Err(error) => match smithy_server_runtime::refusal_of(&error) {
-                Some(Refusal::Invalid(violations)) => (violations, None),
+                Some(Refusal::Invalid(violations)) => {
+                    (self.every_absence(svc, req, violations).await, None)
+                }
                 _ => return None,
             },
         };
@@ -554,6 +675,27 @@ impl<O: Operation> ConstraintRefusals<O> {
             )
             .ok()
     }
+
+    /// `violations` with every member the request left unstated behind the one
+    /// the read stopped at, stated as this service states them.
+    ///
+    /// Asked only where it could add anything, which is the shared walk's own
+    /// guard ([`absent_members::worth_walking`]), so a request that broke some
+    /// other rule is never read a second time.
+    async fn every_absence(
+        &self,
+        svc: &dyn Service,
+        req: &RtRequest,
+        violations: Vec<Violation>,
+    ) -> Vec<Violation> {
+        if !absent_members::worth_walking(&violations) {
+            return violations;
+        }
+        let unstated =
+            ::service_common::unstated_members::unstated_members::<O>(read_protocol(svc), req)
+                .await;
+        absent_members::stated_in_path_order(violations, &unstated.omitted)
+    }
 }
 
 impl<O: Operation> ErasedOperation for ConstraintRefusals<O> {
@@ -564,7 +706,17 @@ impl<O: Operation> ErasedOperation for ConstraintRefusals<O> {
         ctx: &'r OperationContext<'r>,
     ) -> BoxFuture<'r, RtResponse> {
         Box::pin(async move {
-            match self.refusal(svc, req) {
+            // A member a body states as NULL is a member it does not state, and
+            // the codec reads it the other way — a leaf reader takes the null
+            // token for a value of the wrong type and fails the whole read, so
+            // no member is built and no violation names one. The request is read
+            // without those members, here and by the operation behind this, so a
+            // member the model requires is refused for its ABSENCE and one it
+            // does not require is simply unset, which is what a null states for
+            // it (`::service_common::stated_nulls`).
+            let unstated = ::service_common::stated_nulls::with_nulls_unstated(req);
+            let req = unstated.as_ref().unwrap_or(req);
+            match self.refusal(svc, req).await {
                 Some(refused) => refused,
                 None => announced_by_the_answering_component(
                     O::NAME,

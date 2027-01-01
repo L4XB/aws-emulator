@@ -17,7 +17,7 @@
 //!   whose data the service maintains rather than the caller is answered with
 //!   itself.
 //! * `TagResource`/`ListTagsForResource` read and write the view's tag set, refusing
-//!   a managed view with 400 `ValidationException` and an unknown ARN with 404
+//!   a managed view with 400 `ValidationException` and an unknown ARN with
 //!   `ResourceNotFoundException`.
 //! * `GetResourcePolicy` reports no `policy` for a view no share has attached
 //!   one to and 404 `ResourceNotFoundException` only for an ARN naming no view;
@@ -796,8 +796,9 @@ async fn tagging_refuses_a_managed_view_and_an_unknown_resource() {
         );
     }
 
-    // An ARN naming no stored resource is the modeled 404, for both operations
-    // and for every shape of absent id.
+    // An ARN naming no stored resource is the plane's not-found refusal, for both
+    // operations and for every shape of absent id — carried under the status the
+    // component that fronts the tagging plane answers it with (HTTP 400).
     for (case, arn) in [
         ("the recorded absent arn", ABSENT_ARN.to_string()),
         (
@@ -814,8 +815,8 @@ async fn tagging_refuses_a_managed_view_and_an_unknown_resource() {
             }
             let (status, answer) = call(&router, operation, &body).await;
             assert_eq!(
-                status, 404,
-                "case {case:?} ({operation}): expected HTTP 404, got {status} {answer:?}"
+                status, 400,
+                "case {case:?} ({operation}): expected HTTP 400, got {status} {answer:?}"
             );
             assert_eq!(
                 error_code(&answer),

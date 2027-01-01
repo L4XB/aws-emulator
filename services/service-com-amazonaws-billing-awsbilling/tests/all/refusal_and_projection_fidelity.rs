@@ -329,7 +329,8 @@ async fn a_not_found_refusal_carries_its_own_operations_sentence() {
         );
 
         // The tagging APIs answer a FIXED sentence instead, and carry the ARN
-        // only in the member the model has for it.
+        // only in the member the model has for it — under the status the
+        // component that fronts that plane answers a refusal with (HTTP 400).
         let tagging: Vec<(&str, Value)> = vec![
             (
                 "TagResource",
@@ -342,8 +343,8 @@ async fn a_not_found_refusal_carries_its_own_operations_sentence() {
             let (status, body) = call(&router, operation, &request).await;
             assert_eq!(
                 (status, error_code(&body).as_str()),
-                (404, "ResourceNotFoundException"),
-                "case {case:?}: expected 404 ResourceNotFoundException, got {status} {body:?}"
+                (400, "ResourceNotFoundException"),
+                "case {case:?}: expected 400 ResourceNotFoundException, got {status} {body:?}"
             );
             assert_eq!(
                 message(&body),

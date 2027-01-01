@@ -51,6 +51,12 @@ const MANAGED_NOT_TAGGABLE: &str = "Managed billing views cannot be tagged";
 /// exist (`state::RESOURCE_NOT_FOUND_MESSAGE`).
 const RESOURCE_NOT_FOUND: &str = "Resource not found";
 
+/// The status the component that fronts this plane answers an ARN it cannot
+/// resolve with: the recorded wire shows that refusal carrying the endpoint's
+/// own `ResourceNotFoundException` body under HTTP 400, which is the status an
+/// awsJson client error whose error shape binds none takes.
+const NOT_FOUND_STATUS: u16 = 400;
+
 /// The `ValidationException$reason` the managed-view refusal carries
 /// (`state::VALIDATION_REASON_OTHER`): the refusal is about the resource the ARN
 /// addresses, not about a member that fell outside a declared constraint.
@@ -246,8 +252,9 @@ async fn every_tagging_operation_refuses_an_unknown_resource_identically() {
         let answers = tagging_answers(&router, &arn).await;
         for (operation, status, body) in &answers {
             assert_eq!(
-                *status, 404,
-                "case {case:?}/{operation}: expected HTTP 404, got {status} {body:?}"
+                *status, NOT_FOUND_STATUS,
+                "case {case:?}/{operation}: expected HTTP {NOT_FOUND_STATUS}, got {status} \
+                 {body:?}"
             );
             assert_eq!(
                 error_code(body),

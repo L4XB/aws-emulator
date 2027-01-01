@@ -2750,8 +2750,10 @@ async fn only_a_running_flow_execution_can_be_stopped() {
 }
 
 /// An execution nothing started is the modelled not-found, whichever way the request
-/// addresses it: a name nothing holds, an ARN of another alias, an ARN of another account,
-/// or a flow this plane holds nothing for.
+/// addresses it: a name nothing holds, the name under another alias of the same flow, or a
+/// flow this plane holds nothing for. An `executionIdentifier` offered in ARN FORM that this
+/// plane could not have minted is a request fault instead, which
+/// `tests/all/flow_execution_identifier_rules.rs` pins.
 #[tokio::test]
 async fn a_flow_execution_nothing_started_is_not_found() {
     let setup = "the executions of one alias";
@@ -2800,12 +2802,6 @@ async fn a_flow_execution_nothing_started_is_not_found() {
             flow_id.clone(),
             DRAFT_ALIAS.to_string(),
             "held".to_string(),
-        ),
-        (
-            "an execution ARN of another account",
-            flow_id.clone(),
-            alias_id.clone(),
-            execution_arn(&flow_id, &alias_id, "held").replace(ACCOUNT, "123456789012"),
         ),
         (
             "an execution of a flow this plane holds nothing for",

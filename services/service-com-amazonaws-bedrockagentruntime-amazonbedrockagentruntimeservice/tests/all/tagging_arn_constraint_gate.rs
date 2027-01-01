@@ -108,16 +108,14 @@ fn envelope(clauses: &[String]) -> String {
     }
 }
 
-/// The value as a clause ECHOES it: itself, or a prefix with the byte count once it is
-/// longer than the framework's echo cap (`MAX_ECHOED_VALUE` in
-/// `vendor/smithy-schema-server/src/constraints.rs`), so one oversized member cannot
-/// amplify a request into a far larger message.
+/// The value as a clause ECHOES it: the value the request submitted, however long it is — an
+/// AWS constraint clause quotes the caller's own input back, so the elision the framework's
+/// own walk writes for a long value (a prefix plus its byte count) is restored before the
+/// clause is worded (this crate's `service::submitted_collections`). What bounds the echo is
+/// the member's own modelled `@length`, so no request can amplify itself into a far larger
+/// message.
 fn echoed(value: &str) -> String {
-    const CAP: usize = 256;
-    if value.len() <= CAP {
-        return value.to_string();
-    }
-    format!("{}... [{} bytes]", &value[..CAP], value.len())
+    value.to_string()
 }
 
 /// Create a session carrying `tags` and return `(sessionId, sessionArn)`.

@@ -143,18 +143,31 @@ pub(crate) fn quoted_pattern_violation(violation: &Violation) -> Violation {
 /// own declaration would not move the stated set. A set no row names keeps the order it
 /// reached the seam in, which is the order the model declares that type's members in.
 const STATED_ENUM_VALUE_SETS: &service_common::validation_message::StatedEnumValueSets<'static> =
-    &[(
-        // `DocumentOutputFormat`, which the model declares `RAW, EXTRACTED`
-        // (`smithy_query(query="shape",shape="DocumentOutputFormat")`) and which this
-        // service's own refusals state in ascending order — the values the model declares,
-        // reordered and nothing else. The model half is the generated slice, so a model
-        // revision that ADDED a value to this enum would no longer match this row (the match
-        // is on the whole set) and the refusal would fall back to the order the schema
-        // carries, which is the framework's own behaviour rather than a wrong order of this
-        // service's.
-        crate::ops::types::DOCUMENT_OUTPUT_FORMAT_VALUES,
-        &["EXTRACTED", "RAW"],
-    )];
+    &[
+        (
+            // `DocumentOutputFormat`, which the model declares `RAW, EXTRACTED`
+            // (`smithy_query(query="shape",shape="DocumentOutputFormat")`) and which this
+            // service's own refusals state in ascending order — the values the model declares,
+            // reordered and nothing else. The model half is the generated slice, so a model
+            // revision that ADDED a value to this enum would no longer match this row (the
+            // match is on the whole set) and the refusal would fall back to the order the
+            // schema carries, which is the framework's own behaviour rather than a wrong order
+            // of this service's.
+            crate::ops::types::DOCUMENT_OUTPUT_FORMAT_VALUES,
+            &["EXTRACTED", "RAW"],
+        ),
+        (
+            // The reranking-model set, which the model declares `CUSTOM, MANAGED, NONE`
+            // (`smithy_query(query="shape",shape="RerankingModelType")`) and which this
+            // service's own refusals state with the service's own model LAST. Matched as a
+            // set, so the two shapes of this model that admit exactly these three values —
+            // `RerankingModelType` and `AgenticRetrieveRerankingModelType` — are stated alike,
+            // which is the point of keying on the set: one value set is published one way,
+            // whichever member admits it.
+            crate::ops::types::RERANKING_MODEL_TYPE_VALUES,
+            &["CUSTOM", "NONE", "MANAGED"],
+        ),
+    ];
 
 /// `refusal` with every enumerated type's value set stated in the order THIS service states
 /// that type's values in ([`STATED_ENUM_VALUE_SETS`]); every other violation, and every value

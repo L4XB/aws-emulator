@@ -520,9 +520,10 @@ async fn reading_the_snapshot_moves_nothing_and_outlives_the_run() {
 /// `ResourceNotFoundException` (404) carrying this plane's fixed sentence for an unresolved
 /// flow resource.
 ///
-/// The rows differ along WHY nothing resolves: a name nothing started, a flow or an alias the
-/// execution does not belong to, an execution ARN of another alias, and one of another
-/// account.
+/// The rows differ along WHY nothing resolves: a name nothing started, and a flow or an alias
+/// the execution does not belong to. An identifier offered in ARN FORM that this plane could
+/// not have minted is a fault in the REQUEST rather than an absent execution, which
+/// `tests/all/flow_execution_identifier_rules.rs` pins.
 #[tokio::test]
 async fn an_execution_nothing_started_has_no_snapshot() {
     let emulator = Emulator::new();
@@ -569,14 +570,6 @@ async fn an_execution_nothing_started_has_no_snapshot() {
             flow.as_str(),
             other_alias.as_str(),
             "held".to_string(),
-        ),
-        (
-            "an execution ARN naming another account",
-            flow.as_str(),
-            alias.as_str(),
-            format!(
-                "arn:aws:bedrock:us-west-2:111122223333:flow/{flow}/alias/{alias}/execution/held"
-            ),
         ),
     ];
 

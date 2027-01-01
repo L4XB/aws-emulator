@@ -14,8 +14,8 @@
 //! * `executionIdentifier` admits either that name or the execution's whole ARN
 //!   (`smithy_query(query="operation",operation="GetFlowExecution")` -> the member's
 //!   pattern), so every execution-scoped operation resolves its label through the ONE helper
-//!   [`execution_name_from_identifier`] and they cannot disagree about what an identifier
-//!   names;
+//!   [`addressed_execution_name`] and they cannot disagree about what an identifier names —
+//!   nor about which identifiers are a REQUEST fault rather than a missing execution;
 //! * the refusals the lookup and the status machine produce are worded here too
 //!   ([`execution_not_found`], [`execution_name_in_use`], [`execution_not_running`]), for the
 //!   reason the parent module states: one sentence per rule rather than one per operation.
@@ -41,6 +41,8 @@
 use std::time::{Duration, SystemTime};
 
 use ::aws_smithy_types::DateTime;
+
+use ::service_com_amazonaws_bedrockagent_amazonbedrockagentbuildtimelambda::state as agent_state;
 
 use crate::ops::types::{ConflictException, ResourceNotFoundException, ValidationException};
 
@@ -204,33 +206,147 @@ pub fn execution_arn(region: &str, flow_id: &str, alias_id: &str, name: &str) ->
     )
 }
 
-/// The `flowExecutionName` an `executionIdentifier` names on the alias `alias_id` of
-/// `flow_id`, or `None` when it names an execution of some other place.
+/// The three ids one flow-execution ARN names: the flow and the alias the execution runs on,
+/// and the execution's own name.
 ///
-/// The modelled shape admits either the bare name or the execution's whole ARN, and both
-/// forms name the same execution, so both select the same stored record. An ARN selects one
-/// only when it is one this emulator could itself have minted — the `bedrock` namespace, the
-/// canonical emulator account, and the flow and alias the request addressed — so an ARN of
-/// another account, another service or another alias names no execution here and its caller
-/// is answered not-found. The region segment is NOT checked, for the reason
-/// [`super::session_id_from_identifier`] states: one process serves every region from one
-/// store.
-pub fn execution_name_from_identifier<'a>(
-    identifier: &'a str,
-    flow_id: &str,
-    alias_id: &str,
-) -> Option<&'a str> {
-    if !identifier.starts_with("arn:") {
-        return Some(identifier);
-    }
-    let named = ::service_common::arn::parse(identifier)?;
-    if named.vendor != super::ARN_NAMESPACE || named.account != ::engine::EMULATOR_ACCOUNT_ID {
+/// Held as borrows into the identifier that was read, so resolving one allocates nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NamedExecution<'a> {
+    pub flow_id: &'a str,
+    pub alias_id: &'a str,
+    pub name: &'a str,
+}
+
+/// Whether `identifier` was supplied in the ARN form the modelled `FlowExecutionIdentifier`
+/// admits beside the bare `flowExecutionName`.
+///
+/// The `arn:` prefix is what tells the two forms apart: the bare form is
+/// `^[a-zA-Z0-9-]{1,36}$`, which carries no colon at all, so a value that starts one is being
+/// offered as an ARN and is read as nothing else.
+#[must_use]
+pub fn is_arn_form(identifier: &str) -> bool {
+    identifier.starts_with("arn:")
+}
+
+/// The flow, the alias and the execution an `executionIdentifier` in ARN form names, for an
+/// ARN this emulator could itself have minted ([`execution_arn`]) for a caller acting in
+/// `region`.
+///
+/// What makes one mintable: the partition, the namespace, the Region and the account of an ARN
+/// this emulator itself mints there — decided by the ONE place check this plane's flow surface
+/// reads every caller-supplied ARN with ([`super::flow_invocation::names_this_place`]), the
+/// same one `placement` gives the `flowIdentifier` and `flowAliasIdentifier` labels beside it,
+/// so one request's three identifiers are read against one notion of where a resource is — and
+/// a resource field spelling exactly `flow/<flowId>/alias/<aliasId>/execution/<name>`.
+/// Anything else — another partition's, Region's, namespace's or account's ARN, a resource
+/// field of another grammar, an empty segment — is no flow-execution ARN of this place and
+/// names nothing here.
+#[must_use]
+pub fn named_execution<'a>(identifier: &'a str, region: &str) -> Option<NamedExecution<'a>> {
+    if !super::flow_invocation::names_this_place(
+        identifier,
+        ::engine::emulator_account_id(),
+        region,
+    ) {
         return None;
     }
-    named
-        .resource
-        .strip_prefix(&format!("flow/{flow_id}/alias/{alias_id}/execution/"))
-        .filter(|name| !name.is_empty())
+    let named = ::service_common::arn::parse(identifier)?;
+    let mut segments = named.resource.split('/');
+    let (
+        Some("flow"),
+        Some(flow_id),
+        Some("alias"),
+        Some(alias_id),
+        Some("execution"),
+        Some(name),
+        None,
+    ) = (
+        segments.next(),
+        segments.next(),
+        segments.next(),
+        segments.next(),
+        segments.next(),
+        segments.next(),
+        segments.next(),
+    )
+    else {
+        return None;
+    };
+    (!flow_id.is_empty() && !alias_id.is_empty() && !name.is_empty()).then_some(NamedExecution {
+        flow_id,
+        alias_id,
+        name,
+    })
+}
+
+/// The modelled `ValidationException` (HTTP 400) an execution-scoped operation answers when
+/// its `executionIdentifier` was offered in ARN form but is no flow-execution ARN of the place
+/// the request addresses.
+///
+/// An ARN form that this place could not have minted, or that does not name the flow and the
+/// alias the path addresses, is a malformed REQUEST and not an absent resource: the caller has
+/// to repair the identifier it sent, which no amount of creating executions would do, so it is
+/// told the identifier is wrong rather than handed the not-found a client retries. Fixed text
+/// for this class, as AWS words it, with nothing interpolated.
+pub fn invalid_execution_arn() -> ValidationException {
+    ValidationException {
+        message: Some("Invalid flow execution arn provided in the request".to_string()),
+    }
+}
+
+/// The `flowExecutionName` the three identifiers of one request address, or the modelled
+/// `ValidationException` (HTTP 400) saying why they address no execution of this place.
+///
+/// Decided on the REQUEST alone — the three labels and the Region the caller acts in — so an
+/// execution-scoped operation answers it before it resolves any resource, the way this plane
+/// decides every other request-level rule. Nothing about the flow, the alias or the execution
+/// store is read: whether the flow exists, and whether an execution of that name was ever
+/// started, is what the resolution and the store answer AFTERWARDS, each with its own
+/// not-found.
+///
+/// What such a request has to carry is the three ids ONE flow execution is addressed by, the
+/// ids its ARN is spelled from ([`execution_arn`]):
+///
+/// * `flowIdentifier` and `flowAliasIdentifier` each name a flow and an alias — in either form
+///   their own shapes admit, the bare id or the resource's ARN. A value that is neither names
+///   no flow or alias at all, so no flow execution has an ARN spelled from it, however long
+///   the member's own `@length` lets that value be;
+/// * `executionIdentifier` in ARN form carries all three ids itself, so one that does not name
+///   what the two labels name is a request whose identifiers contradict each other; the bare
+///   `flowExecutionName` form carries none of them and names the execution of that name on the
+///   alias the path addressed.
+///
+/// Each of those is a malformed REQUEST rather than a missing execution, and is answered with
+/// the sentence AWS words it by: the alias pair when the path names one alias of this plane
+/// and the ARN another ([`alias_mismatch`]), and the malformed-ARN sentence for every other
+/// way the three fail to name one execution ([`invalid_execution_arn`]).
+pub fn addressed_execution_name<'a>(
+    identifier: &'a str,
+    flow_identifier: &str,
+    alias_identifier: &str,
+    region: &str,
+) -> Result<&'a str, ValidationException> {
+    // The flow and the alias the PATH addresses, read off its own labels the way the plane
+    // that owns a flow reads them.
+    let (Some(addressed_flow), Some((_, addressed_alias))) = (
+        agent_state::flow_id_from_identifier(flow_identifier),
+        agent_state::flow_alias_from_identifier(alias_identifier),
+    ) else {
+        return Err(invalid_execution_arn());
+    };
+    if !is_arn_form(identifier) {
+        return Ok(identifier);
+    }
+    let Some(named) = named_execution(identifier, region) else {
+        return Err(invalid_execution_arn());
+    };
+    if named.alias_id != addressed_alias {
+        return Err(alias_mismatch());
+    }
+    if named.flow_id != addressed_flow {
+        return Err(invalid_execution_arn());
+    }
+    Ok(named.name)
 }
 
 /// The modelled `ResourceNotFoundException` (HTTP 404) an execution-scoped operation answers
@@ -295,41 +411,6 @@ pub fn alias_mismatch() -> ValidationException {
                 .to_string(),
         ),
     }
-}
-
-/// Whether `identifier` is an execution ARN naming an alias other than `alias_id`.
-///
-/// Only an ARN carries an alias: the bare `flowExecutionName` form names no alias at all, so
-/// it can disagree with none and names the execution of that name on the alias the request
-/// addressed. An ARN this emulator could not have minted names no execution here either way,
-/// so what it says about the alias is not read — [`execution_name_from_identifier`] answers
-/// that one not-found.
-pub fn names_another_alias(identifier: &str, alias_id: &str) -> bool {
-    alias_in_execution_identifier(identifier).is_some_and(|named| named != alias_id)
-}
-
-/// The alias an `executionIdentifier` in ARN form names, for an ARN this emulator could
-/// itself have minted ([`execution_arn`]).
-fn alias_in_execution_identifier(identifier: &str) -> Option<String> {
-    if !identifier.starts_with("arn:") {
-        return None;
-    }
-    let named = ::service_common::arn::parse(identifier)?;
-    if named.vendor != super::ARN_NAMESPACE || named.account != ::engine::EMULATOR_ACCOUNT_ID {
-        return None;
-    }
-    let mut segments = named.resource.split('/');
-    let (Some("flow"), Some(_flow), Some("alias"), Some(alias), Some("execution"), Some(name)) = (
-        segments.next(),
-        segments.next(),
-        segments.next(),
-        segments.next(),
-        segments.next(),
-        segments.next(),
-    ) else {
-        return None;
-    };
-    (!alias.is_empty() && !name.is_empty()).then(|| alias.to_string())
 }
 
 /// The modelled `ConflictException` (HTTP 409) a stop answers for an execution that has

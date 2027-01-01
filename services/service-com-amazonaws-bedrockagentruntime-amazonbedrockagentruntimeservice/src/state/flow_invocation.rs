@@ -586,8 +586,11 @@ pub fn flow_resource_arn(
 /// this emulator would have minted for a principal of `account` signing for `region`.
 ///
 /// Read through the ONE ARN parse this tree has (`service_common::arn`), against an ARN this
-/// emulator itself mints, so nothing here spells an ARN form of its own.
-fn names_this_place(identifier: &str, account: &str, region: &str) -> bool {
+/// emulator itself mints, so nothing here spells an ARN form of its own. `pub(crate)` because
+/// every identifier of one request is read against the same notion of where a resource is:
+/// the execution label's own reader asks this too
+/// ([`super::flow_execution::named_execution`]).
+pub(crate) fn names_this_place(identifier: &str, account: &str, region: &str) -> bool {
     if !identifier.starts_with("arn:") {
         return true;
     }

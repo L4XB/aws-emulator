@@ -19,7 +19,9 @@
 //! text "follows the structure of", and `flowIdentifier`, `flowAliasIdentifier` and
 //! `flowVersion` are the ids the execution resolved to rather than the identifier forms the
 //! request happened to carry. An `executionIdentifier` naming no execution of the addressed
-//! alias is the modelled `ResourceNotFoundException`, in either form the shape admits.
+//! alias is the modelled `ResourceNotFoundException`; one offered in ARN form that is no
+//! flow-execution ARN of the addressed place is the modelled `ValidationException` instead,
+//! because such a request is malformed rather than aimed at an absent resource.
 //!
 //! ## Input
 //!
@@ -164,6 +166,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 executions::execution_not_found(),
             )
         };
+        // What the request's three identifiers have to satisfy on their own, decided before any
+        // resource they name is resolved: an `executionIdentifier` offered in ARN form that is
+        // no flow-execution ARN of the place the path addresses is a malformed REQUEST, so it
+        // is answered the modelled `ValidationException` rather than falling through to the
+        // shared not-found frame.
+        let name = match executions::addressed_execution_name(
+            &input.execution_identifier,
+            &input.flow_identifier,
+            &input.flow_alias_identifier,
+            &crate::state::request_region(ctx),
+        ) {
+            Ok(name) => name.to_string(),
+            Err(invalid) => {
+                return Err(
+                    GetExecutionFlowSnapshotErrorModeled::ValidationException(invalid).into(),
+                )
+            }
+        };
         // The flow and the alias the labels name, resolved without reading the build-time
         // plane: this operation addresses a resource of this plane's OWN store, as the read
         // of one execution and the listing of its events do.
@@ -175,29 +195,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ) else {
             return Err(not_found().into());
         };
-        // An `executionIdentifier` in ARN form carries the alias the execution belongs to, so
-        // one naming a DIFFERENT alias than `flowAliasIdentifier` is a request whose two
-        // identifiers disagree — refused as the request fault it is, before the execution is
-        // looked up, exactly as the read of one execution refuses it.
-        if executions::names_another_alias(&input.execution_identifier, &placed.alias_id) {
-            return Err(GetExecutionFlowSnapshotErrorModeled::ValidationException(
-                executions::alias_mismatch(),
-            )
-            .into());
-        }
-        let Some(name) = executions::execution_name_from_identifier(
-            &input.execution_identifier,
-            &placed.flow_id,
-            &placed.alias_id,
-        ) else {
-            return Err(not_found().into());
-        };
 
         let guard = state.lock();
         let key = executions::FlowExecutionKey {
             flow_id: placed.flow_id,
             alias_id: placed.alias_id,
-            name: name.to_string(),
+            name,
         };
         let Some(execution) = guard.flow_executions.get(&key) else {
             return Err(not_found().into());

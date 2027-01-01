@@ -169,6 +169,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let not_found =
             || GetFlowExecutionErrorModeled::ResourceNotFoundException(executions::execution_not_found());
+        // What the request's three identifiers have to satisfy on their own, decided before any
+        // resource they name is resolved: an `executionIdentifier` offered in ARN form that is
+        // no flow-execution ARN of the place the path addresses is a malformed REQUEST, so it
+        // is answered the modelled `ValidationException` rather than falling through to the
+        // shared not-found frame.
+        let name = match executions::addressed_execution_name(
+            &input.execution_identifier,
+            &input.flow_identifier,
+            &input.flow_alias_identifier,
+            &crate::state::request_region(ctx),
+        ) {
+            Ok(name) => name.to_string(),
+            Err(invalid) => {
+                return Err(GetFlowExecutionErrorModeled::ValidationException(invalid).into())
+            }
+        };
         // The flow and the alias the labels name, resolved without reading the build-time
         // plane: this operation addresses a resource of this plane's OWN store, and an
         // execution of a flow that plane does not hold is one nothing here started.
@@ -180,23 +196,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ) else {
             return Err(not_found().into());
         };
-        // An `executionIdentifier` in ARN form carries the alias the execution belongs to, so
-        // one naming a DIFFERENT alias than `flowAliasIdentifier` is a request whose two
-        // identifiers disagree — refused as the request fault it is, before the execution is
-        // looked up, so a mismatched pair is never reported as a missing execution.
-        if executions::names_another_alias(&input.execution_identifier, &placed.alias_id) {
-            return Err(GetFlowExecutionErrorModeled::ValidationException(
-                executions::alias_mismatch(),
-            )
-            .into());
-        }
-        let Some(name) = executions::execution_name_from_identifier(
-            &input.execution_identifier,
-            &placed.flow_id,
-            &placed.alias_id,
-        ) else {
-            return Err(not_found().into());
-        };
 
         let mut guard = state.lock();
         // The status the clock already owes, materialised before the answer is composed.
@@ -204,7 +203,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let key = executions::FlowExecutionKey {
             flow_id: placed.flow_id,
             alias_id: placed.alias_id,
-            name: name.to_string(),
+            name,
         };
         let Some(execution) = guard.flow_executions.get(&key) else {
             return Err(not_found().into());

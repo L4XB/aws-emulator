@@ -311,13 +311,15 @@ fn one_enum_error(value: &str, member: &str, values: &[&str]) -> String {
 
 /// RULE: a member outside a modelled enum value set is refused with the modelled
 /// `ValidationException` (400), stating the value, the member path and the enum's values in
-/// the order the model declares them.
+/// the order this service publishes that value SET.
 #[tokio::test]
 async fn an_enum_member_outside_its_value_set_is_refused_with_the_constraint_clause() {
     // (case, body, the whole message the refusal must state). Each value set is the
     // model's own: `smithy_query(query="shape",shape="FoundationModelType")` -> CUSTOM,
     // MANAGED; `shape="AgenticRetrieveRerankingModelType"` -> CUSTOM, MANAGED, NONE;
-    // `shape="ConversationRole"` -> user, assistant.
+    // `shape="ConversationRole"` -> user, assistant. The reranking-model set is the one set
+    // this service publishes in an order of its own, which `crate::service` states once for
+    // every member admitting it (`tests/all/reranking_model_type_value_set_order.rs`).
     let rows: Vec<(&str, Value, String)> = vec![
         (
             "a foundationModelType outside its value set",
@@ -342,7 +344,7 @@ async fn an_enum_member_outside_its_value_set_is_refused_with_the_constraint_cla
             one_enum_error(
                 "SOMETIMES",
                 "agenticRetrieveConfiguration.rerankingModelType",
-                &["CUSTOM", "MANAGED", "NONE"],
+                &["CUSTOM", "NONE", "MANAGED"],
             ),
         ),
         (

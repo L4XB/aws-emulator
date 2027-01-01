@@ -1,29 +1,37 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The one half of a constraint refusal of this service that the framework's validating
-//! walk cannot state: the COLLECTION a clause about a collection member is about.
+//! The halves of a constraint refusal of this service that the framework's validating walk
+//! cannot state: the COLLECTION a clause about a collection member is about, and the whole
+//! VALUE a clause about a long scalar is about.
 //!
 //! # The rule
 //!
 //! A constraint clause quotes the value it rejected — `Value '<submitted>' at '<member
 //! path>' failed to satisfy constraint: <requirement>` — and that value is the one place a
 //! refusal reports the request's own input back, so a client comparing it against what it
-//! sent has to see its own input. A `@length` on a LIST or a MAP is checked ON THE MEMBER,
-//! before the walk descends into the elements, and the only rendering the framework has for
-//! the rejected value there is a summary of its SIZE (`<n> items`, `<n> entries`), which is
-//! not a value any caller sent (`vendor/smithy-schema-server/src/constraints.rs`). So the
-//! clause quotes the collection itself, rendered the way a value of that shape prints: a
-//! list as `[<element>, …]`, a map as `{<key>=<value>, …}`, a structure as
-//! `<Shape>(<member>=<value>, …)` over every member its shape declares with one the request
-//! left unset as `null`, and a union over the one member it carries.
+//! sent has to see its own input. The framework's walk has no such rendering in two places:
+//!
+//! * a `@length` on a LIST or a MAP is checked ON THE MEMBER, before the walk descends into
+//!   the elements, and the only rendering it has for the rejected value there is a summary of
+//!   its SIZE (`<n> items`, `<n> entries`), which is not a value any caller sent
+//!   (`vendor/smithy-schema-server/src/constraints.rs`). So the clause quotes the collection
+//!   itself, rendered the way a value of that shape prints: a list as `[<element>, …]`, a map
+//!   as `{<key>=<value>, …}`, a structure as `<Shape>(<member>=<value>, …)` over every member
+//!   its shape declares with one the request left unset as `null`, and a union over the one
+//!   member it carries;
+//! * a value longer than that walk's own echo ceiling is interpolated as a byte-bounded
+//!   prefix plus `... [<n> bytes]`, which is wire text AWS never emits: an AWS constraint
+//!   clause quotes the value the request carried however long it was — which is exactly what a
+//!   clause about a value past an `@length` CEILING is, since such a value is longer than the
+//!   bound it broke. So the clause quotes the submitted value whole.
 //!
 //! That is the whole difference from the refusal this service already words
 //! ([`crate::service::EmulatedService::override_refusal`]): the member path, the
 //! requirement, the `@pattern` rendering, the error code and the counting envelope stay
 //! where they are, and a clause about anything else keeps the value the framework stored. A
-//! member the model marks `@sensitive` keeps the valueless clause too: the shared walk
-//! renders no such value, and no composite holding one, so the collection a clause quotes
-//! cannot disclose one.
+//! member the model marks `@sensitive` keeps the valueless clause too: which members state no
+//! value at all is decided once, by member path, where the refusal is worded, so no value
+//! restored here reaches a clause about one of them.
 //!
 //! # Why a layer per operation
 //!
@@ -51,8 +59,9 @@
 //! renderings come from the tree's shared collecting walk
 //! (`service_common::validation::refusing_violations_with_shaped_echoes_over`, which runs the
 //! protocol's own deserializer and the framework's own `constraints::validate` and owns every
-//! bound on what one clause may quote), the restoring rule is
-//! `service_common::validation_message::quoting_the_submitted_collection`, the clause and the
+//! bound on what one clause may quote), the restoring rules are
+//! `service_common::validation_message::quoting_the_submitted_collection` and
+//! `::quoting_the_whole_submitted_value`, the clause and the
 //! envelope are the framework's own, and the status and the wire body come from the
 //! framework's refusal channel. The cost is DELIBERATE: a request's body is read twice, here
 //! and in the operation's own sequence, because the framework hands no already-built input to
@@ -68,7 +77,9 @@ use service_common::validation::{
     refusing_input_violations_with_shaped_echoes_over,
     refusing_violations_with_shaped_echoes_over, DeclaringShapes, SubmittedEcho,
 };
-use service_common::validation_message::quoting_the_submitted_collection;
+use service_common::validation_message::{
+    quoting_the_submitted_collection, quoting_the_whole_submitted_value,
+};
 use smithy_server_runtime::{
     BoxFuture, DeserializableStruct, ErasedOperation, Operation, OperationContext,
     OperationRoutingTable, Refusal, ServerHttpProtocol, Service, Violation,
@@ -109,15 +120,19 @@ const DECLARING_SHAPES: DeclaringShapes = &[
 const MAX_ECHO_POSITIONS: usize = 1024;
 
 /// One violation as this service states it: a clause about a COLLECTION member quotes the
-/// collection the request carried, through the tree's one home for that restoring rule.
+/// collection the request carried, and a clause about a value the framework ELIDED quotes that
+/// value whole — both through the tree's one home for those restoring rules.
 ///
 /// Every other clause is returned untouched — so the only thing this adds to the refusal is
-/// the value half the framework had no rendering for. A member whose value this service does
-/// not disclose needs nothing here: the shared walk renders no `@sensitive` value and no
-/// composite holding one, so such a clause arrives carrying the framework's own count summary
-/// and keeps the valueless form.
+/// the value half the framework had no rendering for. The two are disjoint by construction:
+/// each restores only the clause whose stored value is its own rendering (a collection's size
+/// summary, an elision of the submitted bytes), so applying both leaves every clause the
+/// framework could state as it was. A member whose value this service does not disclose needs
+/// nothing here either: which members state no value at all is decided once, by member path,
+/// where the refusal is worded ([`Service::override_refusal`]).
 fn stated(violation: Violation, echo: SubmittedEcho) -> Violation {
-    quoting_the_submitted_collection(violation, echo)
+    let whole = quoting_the_whole_submitted_value(violation, &echo);
+    quoting_the_submitted_collection(whole, echo)
 }
 
 /// `refused` with every clause about a COLLECTION member quoting the collection `req`

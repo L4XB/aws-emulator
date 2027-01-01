@@ -16,7 +16,8 @@
 //! speed, and for every `Timeout` a function may carry, the smallest included.
 //!
 //! The rows differ along what the rule generalises over: the `Timeout` configured (the smallest
-//! the model allows and the largest, `Timeout`: "between 1 second and 900 seconds"), the engine
+//! the service allows and the largest, `Timeout`: between 1 second and "the maximum allowed
+//! value […] of 1,800 seconds"), the engine
 //! whose environment is stood up (both), and whether the handler's own module does work while
 //! it is being read — which is the part of the initialization that IS the function's.
 //!
@@ -272,35 +273,35 @@ async fn the_setup_of_an_environment_answers_no_invocation_served_in_it() {
         // The smallest `Timeout` the model allows (`@range(min: 1)`): the row an environment's
         // setup charged to the `Timeout` leaves nothing of.
         Row {
-            case: "a python handler with the smallest Timeout the model allows",
+            case: "a python handler with the smallest Timeout the service allows",
             runtime: PYTHON,
             entries: &[("lambda_function.py", PYTHON_RETURNS_AT_ONCE)],
             handler: "lambda_function.lambda_handler",
             timeout: 1,
         },
-        // The same engine with the longest `Timeout` the model allows, and a module that works
+        // The same engine with the longest `Timeout` the service allows, and a module that works
         // while it is read: the setup before the handler is the longest this table has.
         Row {
             case: "a python handler behind a module that works while it is read",
             runtime: PYTHON,
             entries: &[("lambda_function.py", PYTHON_WORKS_WHILE_IT_IMPORTS)],
             handler: "lambda_function.lambda_handler",
-            timeout: 900,
+            timeout: 1800,
         },
         // The other engine, whose environment this emulator stands up its own way.
         Row {
-            case: "a node handler with the smallest Timeout the model allows",
+            case: "a node handler with the smallest Timeout the service allows",
             runtime: NODE,
             entries: &[("index.js", NODE_RETURNS_AT_ONCE)],
             handler: "index.handler",
             timeout: 1,
         },
         Row {
-            case: "a node handler with the longest Timeout the model allows",
+            case: "a node handler with the longest Timeout the service allows",
             runtime: NODE,
             entries: &[("index.js", NODE_RETURNS_AT_ONCE)],
             handler: "index.handler",
-            timeout: 900,
+            timeout: 1800,
         },
     ];
     let name = "probe-environment-setup";

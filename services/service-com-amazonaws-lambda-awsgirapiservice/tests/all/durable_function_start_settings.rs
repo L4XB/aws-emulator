@@ -8,8 +8,8 @@
 //! (`smithy_query(query="shape", shape="DurableConfig")`, `@range(min: 1, max: 31622400)`),
 //! and the invocations such an execution is made of are its steps — so a durable function
 //! whose create states no `Timeout` of its own starts at the span its whole execution may
-//! take, held to the ceiling the configuration being created may carry (the published
-//! per-invocation quota of 900 seconds for a function Lambda places itself), and one whose
+//! take, held to the ceiling the configuration being created may carry (the 1,800 seconds the
+//! `Timeout` member documents for a function Lambda places itself), and one whose
 //! create
 //! states no `LoggingConfig` starts on the structured JSON format, whose two level filters
 //! then report their own documented `INFO` default. A function the create does not configure
@@ -44,10 +44,11 @@ use crate::function_lifecycle::{
 /// Where the function operations are bound.
 const FUNCTIONS_URI: &str = "/2015-03-31/functions";
 
-/// AWS's published Lambda quota on the `Timeout` of a function Lambda places itself
-/// ("Function timeout: 900 seconds (15 minutes)"), in seconds, which is the ceiling a
+/// The ceiling on the `Timeout` of a function Lambda places itself
+/// (`smithy_query(query="doc", shape="CreateFunctionRequest", member="Timeout")`: "the maximum
+/// allowed value is 1,800 seconds"), in seconds, which is the ceiling a
 /// durable function's own timeout is held to.
-const QUOTA_TIMEOUT_SECONDS: i64 = 900;
+const QUOTA_TIMEOUT_SECONDS: i64 = 1800;
 
 /// The documented default `Timeout` of a function that runs no durable execution ("The
 /// default is 3 seconds").
@@ -163,7 +164,7 @@ fn rows() -> Vec<Row> {
             expected_levels: Some((LOG_LEVEL_INFO, LOG_LEVEL_INFO)),
         },
         Row {
-            case: "durable-execution-timeout-an-hour-past-the-quota",
+            case: "durable-execution-timeout-well-past-the-quota",
             durable: Some(json!({ "ExecutionTimeout": 3_600 })),
             timeout: None,
             logging: None,

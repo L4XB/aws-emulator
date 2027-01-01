@@ -783,7 +783,7 @@ async fn a_chain_idle_past_the_longest_invocation_is_counted_as_a_new_one() {
 
     // What waiting out the window would do, without waiting: the last hop of the chain is
     // moved further into the past than the longest a single invocation of a function can run
-    // ("The maximum allowed value is 900 seconds", `FunctionConfiguration$Timeout`).
+    // ("the maximum allowed value is 1,800 seconds", `FunctionConfiguration$Timeout`).
     {
         let state = engine.state::<ComAmazonawsLambdaAwsgirapiserviceState>();
         let mut store = state.lock();
@@ -791,7 +791,7 @@ async fn a_chain_idle_past_the_longest_invocation_is_counted_as_a_new_one() {
             .functions
             .get_mut(function)
             .unwrap_or_else(|| panic!("case {case:?}: the store must hold {function:?}"));
-        let aged = SystemTime::now() - Duration::from_secs(901);
+        let aged = SystemTime::now() - Duration::from_secs(1801);
         for chain in &mut held.request_chains {
             chain.last_seen = aged;
         }

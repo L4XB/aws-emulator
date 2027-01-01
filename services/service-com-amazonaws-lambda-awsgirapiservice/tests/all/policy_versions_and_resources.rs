@@ -113,22 +113,22 @@ async fn remove_permission_on(
     json_call(router, "DELETE", &uri, &serde_json::Value::Null).await
 }
 
-/// One row of the `Timeout` bound table: the value asked for, and whether AWS's
-/// published quota admits it.
+/// One row of the `Timeout` bound table: the value asked for, and whether the ceiling the
+/// member documents admits it.
 struct TimeoutCase {
     name: &'static str,
     timeout: i64,
     accepted: bool,
 }
 
-/// `CreateFunction` admits a `Timeout` up to the quota that applies to a function Lambda
-/// places itself — AWS's published "Function timeout: 900 seconds (15 minutes)" — and refuses
+/// `CreateFunction` admits a `Timeout` up to the ceiling that applies to a function Lambda
+/// places itself — the 1,800 seconds the member's own documentation states — and refuses
 /// one past it with the modelled 400, naming the member and the bound it failed.
 ///
 /// The model's own `Timeout` range is wider (1..5400, the ceiling of a function placed on a
 /// capacity provider's managed instances), so the boundary validator does not enforce the
 /// ceiling of this configuration and the handler is the only place that can. The table
-/// walks the published bounds and one value past each.
+/// walks the documented bounds and one value past each.
 #[tokio::test]
 async fn create_function_refuses_a_timeout_past_the_published_quota() {
     let engine = Arc::new(engine::InMemoryEngine::new());
@@ -147,13 +147,13 @@ async fn create_function_refuses_a_timeout_past_the_published_quota() {
             accepted: true,
         },
         TimeoutCase {
-            name: "the published maximum",
-            timeout: 900,
+            name: "the documented maximum",
+            timeout: 1800,
             accepted: true,
         },
         TimeoutCase {
-            name: "one second past the published maximum",
-            timeout: 901,
+            name: "one second past the documented maximum",
+            timeout: 1801,
             accepted: false,
         },
         TimeoutCase {
@@ -182,7 +182,7 @@ async fn create_function_refuses_a_timeout_past_the_published_quota() {
             assert_eq!(
                 answer.status,
                 201,
-                "case {}: Timeout {} is inside the published quota, expected 201, got {} {}",
+                "case {}: Timeout {} is inside the documented ceiling, expected 201, got {} {}",
                 case.name,
                 case.timeout,
                 answer.status,
@@ -200,7 +200,7 @@ async fn create_function_refuses_a_timeout_past_the_published_quota() {
             assert_eq!(
                 answer.status,
                 400,
-                "case {}: Timeout {} is past the published quota, expected 400, got {} {}",
+                "case {}: Timeout {} is past the documented ceiling, expected 400, got {} {}",
                 case.name,
                 case.timeout,
                 answer.status,
@@ -220,7 +220,7 @@ async fn create_function_refuses_a_timeout_past_the_published_quota() {
                 .or_else(|| answer.string("message"))
                 .unwrap_or_default();
             assert!(
-                message.contains("timeout") && message.contains("900"),
+                message.contains("timeout") && message.contains("1800"),
                 "case {}: the refusal must name the member and the bound it failed, got \
                  {message:?}",
                 case.name

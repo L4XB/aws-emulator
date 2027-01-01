@@ -43,9 +43,11 @@ const MINTED_AT: Duration = Duration::from_secs(1_800_000_000);
 /// How long a session the mint vends lasts, and how much of that life has to be left for the
 /// environment to present it again. Source: `sts:AssumeRole`'s documented default session
 /// duration ("`DurationSeconds` … Default: 3600 seconds") and the longest `Timeout` a function
-/// may carry (900 seconds), which is the span a run could outlast a credential by.
+/// Lambda places on its own compute may carry (the 1,800 seconds
+/// `smithy_query(query="doc", shape="CreateFunctionRequest", member="Timeout")` states as "the
+/// maximum allowed value"), which is the span a run could outlast a credential by.
 const SESSION_SECONDS: u64 = 3600;
-const REFRESH_MARGIN: u64 = 900;
+const REFRESH_MARGIN: u64 = 1800;
 
 /// A role of this account, held where IAM holds the account's roles: the record
 /// `iam:CreateRole` writes, planted through IAM's OWN state type and key rule rather than

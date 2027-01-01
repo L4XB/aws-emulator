@@ -82,11 +82,12 @@ pub const MAX_TRACKED_REQUEST_CHAINS: usize = 64;
 
 /// How long after a chain's last hop the count kept for it is forgotten.
 ///
-/// One invocation of a function can run for at most [`super::MAX_TIMEOUT_SECONDS`] ("The
-/// maximum allowed value is 900 seconds"), so an invocation arriving longer than that
-/// after the previous hop of the same chain cannot have been made by it: the chain it
-/// belongs to is a new one that reuses the id, and it is counted from the start.
-pub const REQUEST_CHAIN_IDLE_WINDOW: Duration = Duration::from_secs(900);
+/// One invocation of a function can run for at most [`super::MAX_TIMEOUT_SECONDS`] (the
+/// maximum allowed value the member's own documentation states), so an invocation arriving
+/// longer than that after the previous hop of the same chain cannot have been made by it: the
+/// chain it belongs to is a new one that reuses the id, and it is counted from the start.
+pub const REQUEST_CHAIN_IDLE_WINDOW: Duration =
+    Duration::from_secs(super::MAX_TIMEOUT_SECONDS as u64);
 
 /// Lambda's sentence for an invocation its recursive-loop guardrail stopped: the request
 /// passed the depth the guardrail counts to, which is the whole of what the caller is told,

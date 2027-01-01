@@ -9,7 +9,7 @@
 //! IT asked for, which is then what every later read reports: not the configuration the
 //! refused request carried, and not the members' defaults.
 //!
-//! The ceiling itself — 900 seconds for a function Lambda places on its own compute and the
+//! The ceiling itself — 1,800 seconds for a function Lambda places on its own compute and the
 //! 5,400 the member documents for Lambda Managed Instances — is pinned across placements,
 //! value classes and both operations that accept the member by
 //! `tests/all/function_timeout_ceiling_by_placement.rs`, which shares this suite's refusal
@@ -35,9 +35,11 @@ use crate::function_lifecycle::{
 /// Where `CreateFunction` and the configuration reads are bound.
 const FUNCTIONS_URI: &str = "/2015-03-31/functions";
 
-/// AWS's published quota "Function timeout: 900 seconds (15 minutes)", the ceiling a function
-/// Lambda places on its own compute is held to.
-const STANDARD_CEILING: i64 = 900;
+/// The ceiling a function Lambda places on its own compute is held to, in seconds, which the
+/// member's own documentation states (`smithy_query(query="doc",
+/// shape="CreateFunctionRequest", member="Timeout")`: "The default is 3 seconds, and the
+/// maximum allowed value is 1,800 seconds").
+const STANDARD_CEILING: i64 = 1800;
 
 /// The maximum the member's own range admits (`smithy_query(query="shape", shape="Timeout")`:
 /// `@range(min: 1, max: 5400)`), which a function on Lambda's own compute does not reach.

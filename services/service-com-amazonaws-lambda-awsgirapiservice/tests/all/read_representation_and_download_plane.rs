@@ -39,13 +39,13 @@ use crate::function_lifecycle::{
 };
 use smithy_server_runtime::MultiServiceRouter;
 
-/// The `Timeout` the model documents as the default ("The default is 3 seconds") and AWS's
-/// published per-invocation quota for a function Lambda places itself ("Function timeout: 900
-/// seconds (15 minutes)"), which a durable function's own timeout is held to
+/// The `Timeout` the model documents as the default ("The default is 3 seconds") and the
+/// ceiling the same member documents for a function Lambda places itself ("the maximum
+/// allowed value is 1,800 seconds"), which a durable function's own timeout is held to
 /// (`crate::durable_function_start_settings` owns that rule).
 const DEFAULT_TIMEOUT_SECONDS: i64 = 3;
 /// See [`DEFAULT_TIMEOUT_SECONDS`].
-const MAX_TIMEOUT_SECONDS: i64 = 900;
+const MAX_TIMEOUT_SECONDS: i64 = 1800;
 
 /// The `RetentionPeriodInDays` a durable-execution configuration that states none is
 /// reported with. Inside the member's modelled range (1..90), from

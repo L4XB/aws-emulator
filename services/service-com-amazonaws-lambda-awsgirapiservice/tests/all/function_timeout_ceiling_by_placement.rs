@@ -5,8 +5,8 @@
 //! The RULE pinned here: **the longest `Timeout` a function may be configured with depends on
 //! the compute it runs on — a function carrying a `CapacityProviderConfig` reaches the 5,400
 //! seconds the member documents for Lambda Managed Instances, which is also the maximum its
-//! `@range(min: 1, max: 5400)` admits, while every other function is held to the published
-//! per-invocation quota "Function timeout: 900 seconds (15 minutes)", and a value past the
+//! `@range(min: 1, max: 5400)` admits, while every other function is held to the 1,800 seconds
+//! the same member documents as "the maximum allowed value", and a value past the
 //! ceiling that APPLIES is refused with the 400 naming the member and that ceiling, before
 //! anything is stored. The delete of a function whose execution environments live on a capacity
 //! provider's instances is only ACCEPTED, because releasing them outlives the answer.**
@@ -18,12 +18,16 @@
 //!
 //! The rows span what the rule generalises over: the PLACEMENT (a function Lambda places
 //! itself and one on a capacity provider's managed instances), the VALUE against the ceiling
-//! that placement carries (the modelled floor, a mid-range value, the ceiling itself, one
-//! second past it, and the maximum the model's own range admits), and the OPERATION that
+//! that placement carries (the modelled floor, a mid-range value, a quarter of an hour and one
+//! second past it, one second below the ceiling, the ceiling itself, one second past it, and
+//! the maximum the model's own range admits), and the OPERATION that
 //! judges it (`CreateFunction`, and `UpdateFunctionConfiguration` on a function whose
 //! placement is already stored). Every accepted row is read back through the real
 //! `GetFunctionConfiguration`, so a value that was answered but never stored fails here, and
-//! every refused row is read back too, so a refusal that stored something fails as well.
+//! every refused row is read back too, so a refusal that stored something fails as well. One
+//! suite walks the whole LIFECYCLE of a function inside the ceiling — create, the poll to
+//! `Active`, the delete — because a ceiling set too low refuses the create and leaves every
+//! later call of that scenario with no function to work on.
 //!
 //! Nothing here waits: the clock-owed `Pending` -> `Active`, `InProgress` -> `Successful` and
 //! teardown moves are brought forward on the stored record, the way
@@ -48,9 +52,10 @@ const FUNCTIONS_URI: &str = "/2015-03-31/functions";
 /// (`smithy_query(query="operation", operation="CreateCapacityProvider")`).
 const CAPACITY_PROVIDERS_URI: &str = "/2025-11-30/capacity-providers";
 
-/// The published quota on the `Timeout` of a function Lambda places itself, in seconds
-/// ("Function timeout: 900 seconds (15 minutes)").
-const STANDARD_CEILING: i64 = 900;
+/// The documented ceiling on the `Timeout` of a function Lambda places itself, in seconds
+/// (`smithy_query(query="doc", shape="CreateFunctionRequest", member="Timeout")`: "The default
+/// is 3 seconds, and the maximum allowed value is 1,800 seconds").
+const STANDARD_CEILING: i64 = 1800;
 
 /// The documented ceiling on the `Timeout` of a function using Lambda Managed Instances, in
 /// seconds, which is also the maximum the member's `@range(min: 1, max: 5400)` admits
@@ -228,17 +233,45 @@ fn rows() -> Vec<Row> {
             refused_against: None,
         },
         Row {
-            case: "the published quota on Lambda's own compute",
+            case: "a quarter of an hour on Lambda's own compute",
+            function: "standard-quarter-hour",
+            provider: None,
+            timeout: 900,
+            refused_against: None,
+        },
+        Row {
+            case: "a timeout past a quarter of an hour on Lambda's own compute",
+            function: "standard-past-a-quarter-hour",
+            provider: None,
+            timeout: 901,
+            refused_against: None,
+        },
+        Row {
+            case: "one second below the ceiling on Lambda's own compute",
+            function: "standard-below-ceiling",
+            provider: None,
+            timeout: STANDARD_CEILING - 1,
+            refused_against: None,
+        },
+        Row {
+            case: "the documented ceiling on Lambda's own compute",
             function: "standard-ceiling",
             provider: None,
             timeout: STANDARD_CEILING,
             refused_against: None,
         },
         Row {
-            case: "one second past the quota on Lambda's own compute",
+            case: "one second past the ceiling on Lambda's own compute",
             function: "standard-past-ceiling",
             provider: None,
             timeout: STANDARD_CEILING + 1,
+            refused_against: Some(STANDARD_CEILING),
+        },
+        Row {
+            case: "well past the ceiling on Lambda's own compute",
+            function: "standard-well-past-ceiling",
+            provider: None,
+            timeout: 3600,
             refused_against: Some(STANDARD_CEILING),
         },
         Row {
@@ -256,14 +289,14 @@ fn rows() -> Vec<Row> {
             refused_against: None,
         },
         Row {
-            case: "the standard quota on managed instances",
+            case: "the standard ceiling on managed instances",
             function: "managed-standard-ceiling",
             provider: Some(PROVIDER),
             timeout: STANDARD_CEILING,
             refused_against: None,
         },
         Row {
-            case: "one second past the standard quota on managed instances",
+            case: "one second past the standard ceiling on managed instances",
             function: "managed-past-standard-ceiling",
             provider: Some(PROVIDER),
             timeout: STANDARD_CEILING + 1,
@@ -348,6 +381,118 @@ async fn create_function_admits_the_timeout_its_placement_allows() {
                 );
             }
         }
+    }
+}
+
+/// RULE, end to end at the ceiling: a `Timeout` the member documents as allowed is SERVED, so
+/// the whole lifecycle of such a function works — the create answers 201 with that `Timeout`
+/// echoed and the function `Pending` while Lambda provisions it, the configuration poll a
+/// client then makes reaches `Active`, and the teardown of a function Lambda places itself is
+/// finished when its call returns (204), with nothing readable afterwards.
+///
+/// The rows differ along the `Timeout` the function is created with: a quarter of an hour, one
+/// second past it, and the documented ceiling itself — every one of which a client may deploy.
+#[tokio::test]
+async fn a_function_inside_the_documented_ceiling_is_created_activated_and_deleted() {
+    for (case, function, timeout) in [
+        ("a quarter of an hour", "lifecycle-quarter-hour", 900),
+        ("one second past a quarter of an hour", "lifecycle-past-quarter-hour", 901),
+        ("the documented ceiling", "lifecycle-ceiling", STANDARD_CEILING),
+    ] {
+        let engine = Arc::new(engine::InMemoryEngine::new());
+        let router = router_on(&engine);
+
+        let created = create_function(&router, &create_body(function, timeout, None)).await;
+        assert_eq!(
+            created.status,
+            201,
+            "case {case:?}: Timeout {timeout} is inside the documented ceiling, expected 201, \
+             got {} {}",
+            created.status,
+            text(&created)
+        );
+        assert_eq!(
+            created.json()["Timeout"],
+            json!(timeout),
+            "case {case:?}: expected Timeout {timeout} echoed, got {}",
+            text(&created)
+        );
+        assert_eq!(
+            (
+                created.string("State"),
+                created.string("StateReasonCode"),
+                created.string("StateReason"),
+            ),
+            (
+                Some("Pending".to_string()),
+                Some("Creating".to_string()),
+                Some("The function is being created.".to_string()),
+            ),
+            "case {case:?}: expected a freshly created function to be Pending while it is \
+             provisioned, got {}",
+            text(&created)
+        );
+
+        // The poll a client makes while the function is provisioned. The clock-owed
+        // `Pending` -> `Active` move is brought forward on the stored record rather than
+        // waited for.
+        let pending = get_configuration(&router, function).await;
+        assert_eq!(
+            (pending.status, pending.string("State")),
+            (200, Some("Pending".to_string())),
+            "case {case:?}: expected 200 Pending before the activation is due, got {} {}",
+            pending.status,
+            text(&pending)
+        );
+        make_activation_due(&engine);
+        let active = get_configuration(&router, function).await;
+        assert_eq!(
+            (
+                active.status,
+                active.string("State"),
+                active.string("LastUpdateStatus"),
+                active.json()["Timeout"].as_i64(),
+            ),
+            (
+                200,
+                Some("Active".to_string()),
+                Some("Successful".to_string()),
+                Some(timeout),
+            ),
+            "case {case:?}: expected the poll to reach Active with Timeout {timeout}, got {} {}",
+            active.status,
+            text(&active)
+        );
+
+        // The teardown of a function Lambda places itself is finished when the call returns.
+        let deleted = json_call(
+            &router,
+            "DELETE",
+            &format!("{FUNCTIONS_URI}/{function}"),
+            &Value::Null,
+        )
+        .await;
+        assert_eq!(
+            deleted.status,
+            204,
+            "case {case:?}: DeleteFunction must answer 204, got {} {}",
+            deleted.status,
+            text(&deleted)
+        );
+        let reported = deleted.json();
+        let members = reported.as_object().map_or(0, serde_json::Map::len);
+        assert_eq!(
+            members, 0,
+            "case {case:?}: a successful delete reports no member of its own, got {reported}"
+        );
+        let gone = get_configuration(&router, function).await;
+        assert_eq!(
+            gone.status,
+            404,
+            "case {case:?}: the deleted function must be gone, got {} {}",
+            gone.status,
+            text(&gone)
+        );
     }
 }
 

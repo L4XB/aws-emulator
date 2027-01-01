@@ -2697,8 +2697,9 @@ mod tests {
     fn a_batch_is_held_for_the_longer_of_the_queue_and_the_function_spans() {
         // The rows differ along which of the two spans is the longer one, and are taken at
         // each published bound of both members: `VisibilityTimeout` is "an integer from 0 to
-        // 43,200 (12 hours)" and a function's `Timeout` runs from one second to AWS's
-        // published Lambda quota of 900. The last column is the window the batch is
+        // 43,200 (12 hours)" and a function's `Timeout` runs from one second to the maximum
+        // allowed value its own member documents, 1,800. The last column is the window the
+        // batch is
         // GATHERED over before any of that, which the hold has to cover too
         // (`MaximumBatchingWindowInSeconds`, `@range(min: 0, max: 300)`).
         let rows = [
@@ -2707,11 +2708,11 @@ mod tests {
             ("a queue above the function", 30, 3, 0, 30),
             ("the two spans equal", 10, 10, 0, 10),
             ("the shortest function a queue can outlast", 1, 1, 0, 1),
-            ("the longest function", 30, 900, 0, 900),
-            ("the queue at its ceiling", 43_200, 900, 0, 43_200),
+            ("the longest function", 30, 1800, 0, 1800),
+            ("the queue at its ceiling", 43_200, 1800, 0, 43_200),
             ("a batch gathered over ten seconds", 30, 5, 10, 40),
             ("the longest window", 30, 5, 300, 330),
-            ("a window on top of the ceiling", 43_200, 900, 300, 43_200),
+            ("a window on top of the ceiling", 43_200, 1800, 300, 43_200),
         ];
         for (case, visibility_timeout, function_timeout, window, expected) in rows {
             let held = invisible_for_seconds(visibility_timeout, function_timeout, window);

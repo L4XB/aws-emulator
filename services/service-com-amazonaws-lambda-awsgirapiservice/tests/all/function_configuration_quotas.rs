@@ -3,7 +3,7 @@
 //! End-to-end tests for the ACCOUNT QUOTAS on a function's `Timeout` and `MemorySize`.
 //!
 //! The rule under test: every operation that accepts a function's `Timeout` or
-//! `MemorySize` judges the requested value against the ceiling that applies to it — 900
+//! `MemorySize` judges the requested value against the ceiling that applies to it — 1,800
 //! seconds for a function Lambda places itself and 10,240 MB — which is NARROWER than the
 //! range this model declares, and
 //! refuses a value past it with `InvalidParameterValueException` (400) carrying the
@@ -20,15 +20,15 @@
 //! A `Timeout` is judged against two bounds in two FORMS, which the last suite walks the
 //! member's whole span for: the floor of its modelled range is one of the violations the
 //! request walk collects for a request, so it is answered inside that walk's
-//! `N validation error(s) detected: ` envelope, while the published quota is narrower than
+//! `N validation error(s) detected: ` envelope, while the documented ceiling is narrower than
 //! the range the walk checks and is answered as the member clause alone.
 //!
-//! The bounds are AWS's published Lambda quotas ("Function timeout: 900 seconds (15
-//! minutes)" and "Function memory allocation: 128 MB to 10,240 MB"); the wider modelled ranges
-//! the rows
+//! The bounds are the ceiling the `Timeout` member's own documentation states ("the maximum
+//! allowed value is 1,800 seconds") and AWS's published quota "Function memory allocation: 128
+//! MB to 10,240 MB"; the wider modelled ranges the rows
 //! also walk come from the model (`smithy_query(query="shape", shape="Timeout")` gives
 //! `@range(min: 1, max: 5400)` and `shape="MemorySize"` gives `@range(min: 128, max:
-//! 32768)`), so each member is exercised at its published bound, one past it, and at the
+//! 32768)`), so each member is exercised at its documented bound, one past it, and at the
 //! modelled maximum the boundary validator still admits. The `Timeout` ceiling of a function
 //! placed on a capacity provider's managed instances, which the member's own documentation
 //! states, is pinned by `function_timeout_ceiling_by_placement.rs`.
@@ -53,9 +53,10 @@ use crate::function_lifecycle::{
 /// Where `CreateFunction` is bound.
 const FUNCTIONS_URI: &str = "/2015-03-31/functions";
 
-/// AWS's published Lambda quota on the `Timeout` of a function Lambda places itself,
-/// "Function timeout: 900 seconds (15 minutes)", in seconds.
-const QUOTA_TIMEOUT_SECONDS: i64 = 900;
+/// The ceiling on the `Timeout` of a function Lambda places itself, which the member's own
+/// documentation states (`smithy_query(query="doc", shape="CreateFunctionRequest",
+/// member="Timeout")`: "the maximum allowed value is 1,800 seconds"), in seconds.
+const QUOTA_TIMEOUT_SECONDS: i64 = 1800;
 
 /// AWS's published Lambda quota "Function memory allocation: 128 MB to 10,240 MB", in MB.
 const QUOTA_MEMORY_SIZE_MB: i64 = 10_240;
@@ -575,8 +576,8 @@ fn timeout_bounds() -> Vec<TimeoutBound> {
         },
         TimeoutBound {
             case: "well-past-the-quota",
-            timeout: 1200,
-            refusal: Some(timeout_refusal(1200)),
+            timeout: 2400,
+            refusal: Some(timeout_refusal(2400)),
         },
         TimeoutBound {
             case: "at-the-modelled-maximum",

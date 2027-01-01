@@ -92,11 +92,12 @@ const MAX_SESSION_DURATION_RANGE: ::std::ops::RangeInclusive<i32> = 3600..=43_20
 
 /// How much of a held session's life has to be left for it to be used again.
 ///
-/// The longest `Timeout` a function may carry is 900 seconds, so a session with at least
-/// that much left cannot expire in the middle of a run that starts now; one with less is
+/// The longest `Timeout` a function Lambda places on its own compute may carry is
+/// [`crate::state::MAX_TIMEOUT_SECONDS`] seconds, so a session with at least that much left
+/// cannot expire in the middle of a run that starts now; one with less is
 /// re-minted first. Stated as a span and not as a count of invocations, because what makes
 /// a credential unusable is the CLOCK.
-const REFRESH_MARGIN: Duration = Duration::from_secs(900);
+const REFRESH_MARGIN: Duration = Duration::from_secs(crate::state::MAX_TIMEOUT_SECONDS as u64);
 
 /// The sessions this emulator holds for its functions' execution environments, keyed by the
 /// role and the name the session was opened under.

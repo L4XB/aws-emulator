@@ -60,9 +60,10 @@ const MAX_VISIBILITY_TIMEOUT: i64 = 43_200;
 /// `smithy_query(query="operation", operation="CreateFunction")`).
 const MIN_FUNCTION_TIMEOUT: i64 = 1;
 
-/// The longest one it may carry: AWS's published Lambda quota "Function timeout: 900
-/// seconds (15 minutes)", which is what this emulator refuses a larger value against.
-const MAX_FUNCTION_TIMEOUT: i64 = 900;
+/// The longest one it may carry on Lambda's own compute: the ceiling the member's own
+/// documentation states ("the maximum allowed value is 1,800 seconds"), which is what this
+/// emulator refuses a larger value against.
+const MAX_FUNCTION_TIMEOUT: i64 = 1800;
 
 /// Create a queue called `name`, stating `VisibilityTimeout` when `visibility_timeout`
 /// names one and leaving the queue at the documented default otherwise, and answer the

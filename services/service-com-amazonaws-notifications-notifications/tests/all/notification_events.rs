@@ -290,10 +290,14 @@ fn reported_arns(response: &Value) -> Vec<String> {
 /// One instant as the `date-time` string the `startTime`/`endTime` query members
 /// are modelled in, percent-encoded for a query value.
 fn query_instant(at: DateTime) -> String {
-    let rendered = at
-        .fmt(aws_smithy_types::date_time::Format::DateTime)
-        .expect("a stored instant renders as date-time");
-    encode_path_label(&rendered)
+    encode_path_label(&rendered_instant(at))
+}
+
+/// One instant as the `date-time` string the window members are modelled in — the
+/// form a request writes a bound in, and the form a refusal states it back in.
+fn rendered_instant(at: DateTime) -> String {
+    at.fmt(aws_smithy_types::date_time::Format::DateTime)
+        .expect("a stored instant renders as date-time")
 }
 
 /// Whether `value` matches the `NotificationEventArn` pattern the model
@@ -598,15 +602,6 @@ async fn filters_narrow_the_listing() {
             vec![arn(aggregate), arn(ec2), arn(health)],
         ),
         (
-            "a window whose earliest is after its latest selects nothing",
-            format!(
-                "startTime={}&endTime={}",
-                query_instant(at(aggregate)),
-                query_instant(at(health))
-            ),
-            Vec::new(),
-        ),
-        (
             "a window that ends before the oldest delivery selects nothing",
             format!(
                 "endTime={}",
@@ -763,6 +758,92 @@ async fn a_foreign_page_token_is_refused() {
             "case {case:?}: the refusal must not render the submitted token, got {response:?}"
         );
     }
+}
+
+/// RULE: a window whose latest instant precedes its earliest describes no window an
+/// event can sit in, so the request is refused with the modelled input-validation
+/// failure naming both instants as the request wrote them — not served as an empty
+/// page. A window an instant can sit in, including one whose bounds name the same
+/// moment, is served.
+#[tokio::test]
+async fn a_window_that_runs_backwards_is_refused() {
+    let (emulator, delivered) = seeded_emulator().await;
+    let at = |label: &str| {
+        delivered
+            .iter()
+            .find(|record| record.label == label)
+            .map(|record| record.at)
+            .unwrap_or_else(|| panic!("the fixture must hold {label:?}"))
+    };
+    let oldest = at("oldest: a CloudWatch alarm state change");
+    let newest = at("newest: a Config compliance change at the organization root");
+
+    // (case, startTime, endTime) — the rows differ in how far apart the reversed
+    // bounds are and whether either names a seeded delivery at all.
+    let refused: &[(&str, DateTime, DateTime)] = &[
+        ("the whole fixture, transposed", newest, oldest),
+        (
+            "the bounds one second apart",
+            DateTime::from_secs(FIRST_DELIVERY_SECS + 1),
+            DateTime::from_secs(FIRST_DELIVERY_SECS),
+        ),
+        (
+            "a fraction of a second apart",
+            DateTime::from_secs_and_nanos(FIRST_DELIVERY_SECS, 250_000_000),
+            DateTime::from_secs(FIRST_DELIVERY_SECS),
+        ),
+        (
+            "a window far from anything delivered",
+            DateTime::from_secs(FIRST_DELIVERY_SECS + 86_400),
+            DateTime::from_secs(FIRST_DELIVERY_SECS - 86_400),
+        ),
+    ];
+
+    for (case, start, end) in refused {
+        let query = format!(
+            "startTime={}&endTime={}",
+            query_instant(*start),
+            query_instant(*end)
+        );
+        let (status, response) = emulator.list_events(&query).await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: {query} must be refused with 400, got {response:?}"
+        );
+        assert_eq!(
+            error_code(&response),
+            "ValidationException",
+            "case {case:?}: expected ValidationException, got {response:?}"
+        );
+        let expected = format!(
+            "Invalid filter values. Start time {} must be before end time {}",
+            rendered_instant(*start),
+            rendered_instant(*end)
+        );
+        assert_eq!(
+            response["message"].as_str(),
+            Some(expected.as_str()),
+            "case {case:?}: expected the message {expected:?}, got {response:?}"
+        );
+    }
+
+    // The boundary the rule turns on: bounds naming the same moment describe the
+    // single instant they name, which both inclusive bounds admit.
+    let query = format!(
+        "startTime={}&endTime={}",
+        query_instant(oldest),
+        query_instant(oldest)
+    );
+    let (status, response) = emulator.list_events(&query).await;
+    assert_eq!(
+        status, 200,
+        "case \"bounds naming the same moment\": {query} must be served, got {response:?}"
+    );
+    assert_eq!(
+        reported_arns(&response).len(),
+        1,
+        "case \"bounds naming the same moment\": expected the one event delivered at it, got {response:?}"
+    );
 }
 
 /// RULE: reporting is a read — listing events, with or without filters, changes

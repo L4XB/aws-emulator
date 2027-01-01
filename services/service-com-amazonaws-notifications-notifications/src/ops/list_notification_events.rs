@@ -210,8 +210,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The request's window, as the keys a stored `creationTime` is compared
         // against: `startTime` is "the earliest time of events to return from
-        // this call" and `endTime` "the latest", so both bounds are inclusive
-        // and a window whose earliest is after its latest selects nothing.
+        // this call" and `endTime` "the latest", so both bounds are inclusive.
+        // A window whose latest instant precedes its earliest describes no
+        // window an event can sit in, which is invalid input rather than a
+        // listing that selects nothing — refused with the sentence this service
+        // words that class with, ahead of the scan.
+        if let Some(refusal) =
+            crate::state::window_runs_backwards(input.start_time.as_ref(), input.end_time.as_ref())
+        {
+            return Err(ListNotificationEventsErrorModeled::ValidationException(refusal).into());
+        }
         let earliest = input.start_time.map(|at| instant_key(&at));
         let latest = input.end_time.map(|at| instant_key(&at));
 

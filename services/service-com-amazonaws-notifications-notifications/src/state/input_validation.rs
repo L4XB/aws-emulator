@@ -7,12 +7,13 @@
 //! enforced by the centralized request walk before any handler runs, and worded by
 //! [`crate::service::validation`]. What is left is the values whose admissibility
 //! the model cannot state: a Region code that is shaped like one but names no
-//! Region, and a pagination token that is shaped like one but was not issued by
-//! the listing that is being resumed. Both are facts about the REQUEST rather than
-//! about the store, so a handler asks them BEFORE it resolves the resource the
-//! request names — otherwise a caller that mistyped a Region or carried a stale
-//! page token is told the resource it named does not exist, and branches on the
-//! wrong error class.
+//! Region, a pagination token that is shaped like one but was not issued by the
+//! listing that is being resumed, and a pair of filter values whose RELATION is
+//! wrong — the two ends of a time window in the wrong order. All are facts about
+//! the REQUEST rather than about the store, so a handler asks them BEFORE it
+//! resolves the resource the request names — otherwise a caller that mistyped a
+//! Region or carried a stale page token is told the resource it named does not
+//! exist, and branches on the wrong error class.
 //!
 //! The refusals are built here, once per class, so every operation carrying the
 //! same member states the same sentence: the `ValidationException` (HTTP 400) the
@@ -130,9 +131,61 @@ pub fn invalid_page_token() -> ValidationException {
     }
 }
 
+/// The clause a refusal of a time window states ahead of the two instants it was
+/// given, and the one between them.
+///
+/// Fixed text: `Invalid filter values. Start time <startTime> must be before end
+/// time <endTime>`, whose only variable parts are the two instants, which are the
+/// request's own.
+const REVERSED_WINDOW_OPENING: &str = "Invalid filter values. Start time ";
+const REVERSED_WINDOW_REQUIREMENT: &str = " must be before end time ";
+
+/// One bound of that sentence: the instant as the `date-time` string the window
+/// members are modelled in (`@timestampFormat date-time`, so RFC 3339 read in UTC)
+/// — the form the request wrote it in, rather than a second spelling of the same
+/// moment.
+fn window_bound(at: &::aws_smithy_types::DateTime) -> String {
+    at.fmt(::aws_smithy_types::date_time::Format::DateTime)
+        .unwrap_or_else(|_| at.secs().to_string())
+}
+
+/// The refusal a time-ranged listing answers a window that runs BACKWARDS with —
+/// one whose latest instant precedes its earliest — or `None` for a window an
+/// instant can sit in, including a request that names only one bound or neither.
+///
+/// Both bounds are inclusive ("the earliest time of events to return from this
+/// call" and "the latest"), so a request naming one instant for both describes the
+/// single moment it names and is a window: only an END BEFORE the start describes
+/// no window at all, and that is invalid input rather than the empty page the
+/// comparison would otherwise produce. Stated once here, so every listing of this
+/// service that takes a window refuses the same class with the same sentence.
+///
+/// It carries the message alone: the refusal is about the RELATION between two
+/// filter values rather than about either one on its own, so no `reason` and no
+/// `fieldList` travel with it.
+pub fn window_runs_backwards(
+    start_time: Option<&::aws_smithy_types::DateTime>,
+    end_time: Option<&::aws_smithy_types::DateTime>,
+) -> Option<ValidationException> {
+    let (start, end) = (start_time?, end_time?);
+    if super::instant_key(end) >= super::instant_key(start) {
+        return None;
+    }
+    Some(ValidationException {
+        message: format!(
+            "{REVERSED_WINDOW_OPENING}{}{REVERSED_WINDOW_REQUIREMENT}{}",
+            window_bound(start),
+            window_bound(end)
+        ),
+        reason: None,
+        field_list: None,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ::aws_smithy_types::DateTime;
 
     /// RULE: a `regions` list naming something that is not a Region is refused, naming the
     /// offending codes as the request listed them, the member they arrived at, and the
@@ -167,5 +220,89 @@ mod tests {
                 .is_none(),
             "a list of Regions the catalog holds is not refused"
         );
+    }
+
+    /// RULE: a window whose latest instant precedes its earliest describes no window at
+    /// all and is refused, naming both instants as the request wrote them; a window an
+    /// instant can sit in — including one whose bounds are the same moment, and one
+    /// naming a single bound or none — is not refused.
+    #[test]
+    fn a_window_is_refused_exactly_when_its_end_precedes_its_start() {
+        // (case, startTime, endTime, whether the window is refused). The rows differ in
+        // how far apart the bounds are, on which side, and in how many bounds the
+        // request names at all — including each side of the boundary the rule turns on.
+        let rows: &[(&str, Option<DateTime>, Option<DateTime>, bool)] = &[
+            (
+                "the end precedes the start by an hour",
+                Some(DateTime::from_secs(1_760_003_600)),
+                Some(DateTime::from_secs(1_760_000_000)),
+                true,
+            ),
+            (
+                "the end precedes the start by one second",
+                Some(DateTime::from_secs(1_760_000_001)),
+                Some(DateTime::from_secs(1_760_000_000)),
+                true,
+            ),
+            (
+                "the end precedes the start by a fraction of a second",
+                Some(DateTime::from_secs_and_nanos(1_760_000_000, 500_000_000)),
+                Some(DateTime::from_secs(1_760_000_000)),
+                true,
+            ),
+            (
+                "the bounds name the same moment",
+                Some(DateTime::from_secs(1_760_000_000)),
+                Some(DateTime::from_secs(1_760_000_000)),
+                false,
+            ),
+            (
+                "the end follows the start by one second",
+                Some(DateTime::from_secs(1_760_000_000)),
+                Some(DateTime::from_secs(1_760_000_001)),
+                false,
+            ),
+            (
+                "the end follows the start by a year",
+                Some(DateTime::from_secs(1_760_000_000)),
+                Some(DateTime::from_secs(1_791_536_000)),
+                false,
+            ),
+            (
+                "only the earliest bound is named",
+                Some(DateTime::from_secs(1_760_000_000)),
+                None,
+                false,
+            ),
+            (
+                "only the latest bound is named",
+                None,
+                Some(DateTime::from_secs(1_760_000_000)),
+                false,
+            ),
+            ("neither bound is named", None, None, false),
+        ];
+
+        for (case, start, end, refused) in rows {
+            let answer = window_runs_backwards(start.as_ref(), end.as_ref());
+            assert_eq!(
+                answer.is_some(),
+                *refused,
+                "case {case:?}: expected refused = {refused}, got {:?}",
+                answer.as_ref().map(|refusal| refusal.message.clone())
+            );
+            if let (Some(refusal), Some(start), Some(end)) = (&answer, start, end) {
+                assert_eq!(
+                    refusal.message,
+                    format!(
+                        "Invalid filter values. Start time {} must be before end time {}",
+                        window_bound(start),
+                        window_bound(end)
+                    ),
+                    "case {case:?}: the sentence states both instants, got {:?}",
+                    refusal.message
+                );
+            }
+        }
     }
 }

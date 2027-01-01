@@ -28,9 +28,10 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::time::{Duration, SystemTime};
 
 use crate::ops::types::{
-    AccessDeniedException, ConflictException, FilterParameter, InternalServerException,
-    MonitorLocalResource, MonitorRemoteResource, QueryField, ResourceNotFoundException,
-    ServiceQuotaExceededException, TargetId, TargetResource, UpdateMonitorInput, ValidationException,
+    AccessDeniedException, ConflictException, CreateMonitorInput, CreateScopeInput,
+    FilterParameter, InternalServerException, MonitorLocalResource, MonitorRemoteResource,
+    QueryField, ResourceNotFoundException, ServiceQuotaExceededException, TargetId, TargetResource,
+    UpdateMonitorInput, ValidationException,
 };
 
 mod create_tokens;
@@ -1071,6 +1072,47 @@ pub fn request_overflow(input: &UpdateMonitorInput) -> Option<ValidationExceptio
         ],
         MAX_MONITOR_RESOURCES,
         too_many_resources,
+    )
+}
+
+/// Which member of a `CreateMonitor` request this service will not accept on the
+/// request's own terms, as the modelled 400 to refuse it with — or `None` when
+/// both resource lists the request names are within [`MAX_MONITOR_RESOURCES`].
+///
+/// The create counterpart of [`request_overflow`], measured on the lists the
+/// REQUEST names rather than on the set they collapse to: the ceiling is the most
+/// entries one request may name in any one of its resource lists as much as it is
+/// the most one monitor holds, and neither `MonitorLocalResources` nor
+/// `MonitorRemoteResources` carries a `@length` maximum, so nothing before a
+/// handler bounds them. Like the update's, it is the FIRST thing the handler
+/// checks, so every later step — the digest the remembered `clientToken` keeps,
+/// and the set the create stores — is derived from a request this ceiling already
+/// bounds. The STORED list is bounded with it: dropping the entries an earlier one
+/// already names can only shorten a list ([`deduped_entries`]).
+pub fn monitor_create_overflow(input: &CreateMonitorInput) -> Option<ValidationException> {
+    list_overflow(
+        &[
+            ("localResources", input.local_resources.len()),
+            (
+                "remoteResources",
+                input.remote_resources.as_deref().unwrap_or_default().len(),
+            ),
+        ],
+        MAX_MONITOR_RESOURCES,
+        too_many_resources,
+    )
+}
+
+/// The scope counterpart of [`monitor_create_overflow`]: the `targets` a
+/// `CreateScope` request names, held to [`MAX_SCOPE_TARGETS`] on the request's own
+/// length before any work is derived from the list, exactly as `UpdateScope` holds
+/// the two lists ITS request names. `TargetResourceList` carries `@length(1,
+/// 1000)`, so the boundary validator lets ten times the ceiling reach the handler.
+pub fn scope_create_overflow(input: &CreateScopeInput) -> Option<ValidationException> {
+    list_overflow(
+        &[("targets", input.targets.len())],
+        MAX_SCOPE_TARGETS,
+        too_many_targets,
     )
 }
 

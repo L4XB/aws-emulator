@@ -7,10 +7,14 @@
 //! request is made in — and `CreateScope` decides both on the list it would store,
 //! exactly as `UpdateScope` decides them on the list it would leave behind.
 //!
+//! The ceiling is measured on the number of targets the REQUEST names, as
+//! `UpdateScope` measures the lists its own request names: the repeats among them
+//! fold away into what the record stores, not into what the ceiling is decided on.
+//!
 //! The suite drives the rules over TABLES that differ along what they generalise
 //! over: the number of targets a create names (on both sides of the ceiling, at it,
 //! and at the maximum the model's own `@length(1, 1000)` lets reach a handler, plus
-//! a list whose repeats fold away below it), and the Region a target names against
+//! lists whose repeats fold away, one within the ceiling and one past it), and the Region a target names against
 //! the Region the request is signed for (one foreign target, a foreign one among
 //! valid ones in either position, and every target foreign — under three credential
 //! scopes, so the rule is about the Region the REQUEST is made in and not about a
@@ -97,67 +101,90 @@ async fn assert_slot_still_free(case: &str, emulator: &Emulator, region: &str) -
     created.text("scopeId")
 }
 
+/// `distinct` accounts in [`REGION`], each named TWICE: the list carries twice
+/// `distinct` targets on the wire and folds away to `distinct` identities, which is
+/// how a row tells the length the request names from the set it would store.
+fn doubled_targets(distinct: usize) -> Value {
+    let mut repeated: Vec<Value> = Vec::new();
+    for target in distinct_targets(distinct, REGION).as_array().expect("a list") {
+        repeated.push(target.clone());
+        repeated.push(target.clone());
+    }
+    Value::Array(repeated)
+}
+
 /// One row of the ceiling table: how many targets the create names, how many
 /// DISTINCT ones that is, and whether the create is accepted.
 struct CeilingRow {
     case: &'static str,
     /// The `targets` list the create carries.
     requested: Value,
-    /// The number of distinct targets it names — what the refusal counts, and what
-    /// the stored record holds when the create is accepted.
+    /// How many targets that list NAMES — what the ceiling is measured on and what
+    /// the refusal counts.
+    named: usize,
+    /// The number of distinct targets it names — what the stored record holds when
+    /// the create is accepted.
     distinct: usize,
     accepted: bool,
 }
 
 fn ceiling_rows() -> Vec<CeilingRow> {
-    // One pair named twice per account, so the list is twice the ceiling on the
-    // wire and exactly the ceiling once its repeats fold away.
-    let mut repeated: Vec<Value> = Vec::new();
-    for target in distinct_targets(CEILING, REGION).as_array().expect("a list") {
-        repeated.push(target.clone());
-        repeated.push(target.clone());
-    }
-
     vec![
         CeilingRow {
             case: "one target",
             requested: distinct_targets(1, REGION),
+            named: 1,
             distinct: 1,
             accepted: true,
         },
         CeilingRow {
             case: "one target below the ceiling",
             requested: distinct_targets(CEILING - 1, REGION),
+            named: CEILING - 1,
             distinct: CEILING - 1,
             accepted: true,
         },
         CeilingRow {
             case: "exactly the ceiling",
             requested: distinct_targets(CEILING, REGION),
+            named: CEILING,
             distinct: CEILING,
             accepted: true,
         },
         CeilingRow {
-            case: "twice the ceiling on the wire, every pair named twice",
-            requested: Value::Array(repeated),
-            distinct: CEILING,
+            case: "the ceiling on the wire, every pair named twice: the repeats fold away into \
+                   what is stored",
+            requested: doubled_targets(CEILING / 2),
+            named: CEILING,
+            distinct: CEILING / 2,
             accepted: true,
         },
         CeilingRow {
             case: "one target past the ceiling",
             requested: distinct_targets(CEILING + 1, REGION),
+            named: CEILING + 1,
             distinct: CEILING + 1,
+            accepted: false,
+        },
+        CeilingRow {
+            case: "twice the ceiling on the wire, every pair named twice: the ceiling is \
+                   measured on the length the request names",
+            requested: doubled_targets(CEILING),
+            named: CEILING * 2,
+            distinct: CEILING,
             accepted: false,
         },
         CeilingRow {
             case: "twice the ceiling, every target distinct",
             requested: distinct_targets(CEILING * 2, REGION),
+            named: CEILING * 2,
             distinct: CEILING * 2,
             accepted: false,
         },
         CeilingRow {
             case: "the model's own list maximum",
             requested: distinct_targets(MODEL_MAXIMUM, REGION),
+            named: MODEL_MAXIMUM,
             distinct: MODEL_MAXIMUM,
             accepted: false,
         },
@@ -194,14 +221,13 @@ async fn create_scope_refuses_more_targets_than_one_scope_holds() {
             continue;
         }
 
-        // The refusal names the member and counts the targets the request asked the
-        // store to hold.
+        // The refusal names the member and counts the targets the request named.
         assert_validation(
             row.case,
             &created,
             &format!(
                 "targets: {} targets, more than the {CEILING} one scope holds in this emulator",
-                row.distinct
+                row.named
             ),
         );
         // Nothing was stored: the Region's slot is free, and the store holds exactly

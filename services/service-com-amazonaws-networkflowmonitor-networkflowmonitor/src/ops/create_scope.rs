@@ -181,6 +181,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
+        // Before the store is reached at all: the `targets` this request names may
+        // not carry more entries than one scope holds, whichever entries they are.
+        // Measured on the length the REQUEST names, exactly as `UpdateScope`
+        // measures the two lists ITS request names: `TargetResourceList` carries
+        // `@length(1, 1000)`, so the boundary validator lets ten times the ceiling
+        // one scope is held to (`state::MAX_SCOPE_TARGETS`) reach this handler.
+        // Refusing it first is what keeps every later step — the digest a remembered
+        // `clientToken` keeps and the set this create stores — derived from a
+        // bounded request, and what makes the ceiling the same whether a caller
+        // grows a scope into it or creates it that way.
+        if let Some(refusal) = crate::state::scope_create_overflow(&input) {
+            return Err(CreateScopeErrorModeled::ValidationException(refusal).into());
+        }
+
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(CreateScopeErrorModeled::InternalServerException(
                 crate::state::state_unavailable(),
@@ -224,29 +238,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // A scope's `targets` is a set keyed by (Region, target type, account), so
         // a create stores the request's list as a set too: a Region/account pair
         // named twice is stored once, and the record holds the same targets whether
-        // a pair was named here or added later by `UpdateScope`.
+        // a pair was named here or added later by `UpdateScope`. It is within the
+        // ceiling already, because dropping the pairs an earlier entry names can
+        // only shorten a list the check above held to it — so a scope this service
+        // will not edit is one it never mints either, the update deciding the same
+        // ceiling on the list it would leave behind.
         let targets = crate::state::deduped_entries(&input.targets);
-
-        // The list this create would STORE is held to exactly what `UpdateScope`
-        // holds the list it would leave behind to, so a scope this service will not
-        // edit is one it never mints either.
-        //
-        // The ceiling first: `TargetResourceList` carries `@length(1, 1000)`, so the
-        // boundary validator lets ten times the ceiling one scope is held to
-        // (`state::MAX_SCOPE_TARGETS`) reach this handler. Without this the cap
-        // could be sidestepped by creating the oversized scope instead of growing
-        // one into it — and the record that resulted could never be edited again,
-        // because the update decides the same ceiling on the list it would leave
-        // behind, even for a request that only removes targets. Both of them refuse
-        // it in the one place this service holds a list to a ceiling
-        // (`state::list_overflow`).
-        if let Some(refusal) = crate::state::list_overflow(
-            &[("targets", targets.len())],
-            crate::state::MAX_SCOPE_TARGETS,
-            crate::state::too_many_targets,
-        ) {
-            return Err(CreateScopeErrorModeled::ValidationException(refusal).into());
-        }
 
         // Then the Region rule: Network Flow Monitor generates metrics for the
         // Region it runs in, so every target this create would store has to name

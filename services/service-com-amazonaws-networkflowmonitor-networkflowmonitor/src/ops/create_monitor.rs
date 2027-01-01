@@ -190,6 +190,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
+        // Before the store is reached at all: neither resource list this request
+        // names may carry more entries than one monitor holds, whichever entries
+        // they are. Measured on the lengths the REQUEST names, as every other write
+        // path of a list this service bounds measures its own
+        // (`state::request_overflow` on `UpdateMonitor`'s four lists, `UpdateScope`
+        // on its two): neither `MonitorLocalResources` nor `MonitorRemoteResources`
+        // carries a `@length` maximum, so nothing before this bounds them, and
+        // refusing the request's own lengths FIRST is what keeps every later step —
+        // the digest a remembered `clientToken` keeps and the set this create stores
+        // — derived from a request the ceiling already bounds. It is also what makes
+        // the ceiling the same whether a caller grows a monitor into it or creates
+        // it that way, which the deduped length alone did not: a list collapsing to
+        // the ceiling was accepted here while the same list is refused on the update.
+        if let Some(refusal) = crate::state::monitor_create_overflow(&input) {
+            return Err(CreateMonitorErrorModeled::ValidationException(refusal).into());
+        }
+
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(CreateMonitorErrorModeled::InternalServerException(
                 crate::state::state_unavailable(),
@@ -267,27 +284,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // A monitor's resource lists are sets keyed by `type` + `identifier`, so a
         // create stores the request's lists as sets too: a duplicated entry is
         // stored once, and the record holds the same thing whether it was created
-        // that way or grown there by `UpdateMonitor`.
+        // that way or grown there by `UpdateMonitor`. Both are within the ceiling
+        // already, because dropping the entries an earlier one names can only
+        // shorten a list the check above held to it.
         let local_resources = crate::state::deduped_entries(&input.local_resources);
         let remote_resources =
             crate::state::deduped_entries(input.remote_resources.as_deref().unwrap_or_default());
-
-        // Neither resource list carries a `@length`, so the boundary validator caps
-        // neither: a monitor this emulator cannot hold is refused here, with the
-        // same ceiling `UpdateMonitor` enforces, so the cap cannot be sidestepped by
-        // creating the oversized monitor instead of growing it. The refusal is
-        // decided in the one place this service holds a list to a ceiling
-        // (`state::list_overflow`), so the create and the update cannot drift.
-        if let Some(refusal) = crate::state::list_overflow(
-            &[
-                ("localResources", local_resources.len()),
-                ("remoteResources", remote_resources.len()),
-            ],
-            crate::state::MAX_MONITOR_RESOURCES,
-            crate::state::too_many_resources,
-        ) {
-            return Err(CreateMonitorErrorModeled::ValidationException(refusal).into());
-        }
 
         // Both resource lists carry the Region constraints the model states for
         // them, decided in the one place that states them

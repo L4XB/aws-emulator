@@ -5,17 +5,18 @@
 //!
 //! THE RULE: a text an `N` carries that denotes no number is refused with that class's fixed text
 //! ("The parameter cannot be converted to a numeric value"), and the clause that INTRODUCES the
-//! rejected text names a text only where the request carried one — the separator introduces the
-//! text behind it, so a text with no characters to introduce ends the sentence at its fixed half
-//! on this surface, while a text that spells something is named behind the separator as it is
-//! everywhere. The clause is stated on its OWN, outside the `<N> validation error(s) detected: `
+//! rejected text names the text behind its separator whatever that text is — the separator belongs
+//! to the fixed half of the template, so a text with no characters to introduce fills the variable
+//! half with nothing rather than earning a second sentence. The clause is stated on its OWN,
+//! outside the `<N> validation error(s) detected: `
 //! envelope, because the value is a member of the `RequestItems` entry that carried it rather
 //! than of the request the validator was handed.
 //!
 //! WHICH of the two forms a surface states is a property of that surface, the way the envelope
-//! and the rendering of a duplicate collection already are: the item API's own single-item reads
-//! and writes name the nothing behind the separator (`tests/all/refusal_sentence_halves.rs` drives
-//! those positions), the batched write ends the sentence at its fixed half.
+//! and the rendering of a duplicate collection already are: the item API's reads and writes, the
+//! batched write among them, name the nothing behind the separator
+//! (`tests/all/refusal_sentence_halves.rs` drives the single-item positions), while the statement
+//! surface ends the sentence at its fixed half.
 //!
 //! The rows span what the rule generalises over: the FORM the unreadable text takes (no
 //! characters, only the blank between characters, a word, a bare sign, two decimal points, a
@@ -129,9 +130,9 @@ async fn item_count(router: &MultiServiceRouter) -> u64 {
 }
 
 /// RULE: the batched write states the fixed text of the class and names the rejected text behind
-/// the separator only where the request carried one, in every position a value reaches it.
+/// the separator, in every position a value reaches it.
 #[tokio::test]
-async fn the_batched_write_names_a_rejected_text_only_where_the_request_carried_one() {
+async fn the_batched_write_names_a_rejected_text_behind_the_separator() {
     let router = crate::emulator::emulator();
     crate::table_items::create_active_table(
         &router,
@@ -140,12 +141,12 @@ async fn the_batched_write_names_a_rejected_text_only_where_the_request_carried_
     )
     .await;
 
-    // (the text an `N` carries, the whole message it earns). A text with no characters — and one
-    // that is only the blank between characters — has nothing to introduce, so the sentence ends
-    // at its fixed half; every text that spells something is named behind the separator.
+    // (the text an `N` carries, the whole message it earns). The separator belongs to the fixed
+    // half of the template, so a text with no characters — and one that is only the blank between
+    // characters — is named behind it as the nothing it is.
     let rows: Vec<(String, String)> = vec![
-        (String::new(), NOT_NUMERIC.to_string()),
-        (" ".to_string(), NOT_NUMERIC.to_string()),
+        (String::new(), format!("{NOT_NUMERIC}: ")),
+        (" ".to_string(), format!("{NOT_NUMERIC}:  ")),
         ("abc".to_string(), format!("{NOT_NUMERIC}: abc")),
         ("-".to_string(), format!("{NOT_NUMERIC}: -")),
         ("1.2.3".to_string(), format!("{NOT_NUMERIC}: 1.2.3")),

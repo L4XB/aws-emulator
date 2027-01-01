@@ -12,11 +12,9 @@
 //!    left out, a declared key attribute stated in another TYPE than the schema declares —
 //!    is refused as the
 //!    invalid TOKEN it is: 400 `ValidationException` stating that the starting key is
-//!    invalid, in one fixed sentence with nothing of the way it missed behind it — rather
-//!    than the schema's
-//!    mismatch ALONE, which is what AWS
-//!    words for a `Key` member that addresses ONE
-//!    item and is what `GetItem` and `DeleteItem` carry;
+//!    invalid and, behind that verdict, the phrase for the defect class it fell into — the
+//!    key schema's own mismatch, which a `Key` member that addresses ONE item states ALONE
+//!    and which `GetItem` and `DeleteItem` carry that way;
 //! 3. the refusal is the same for both paged reads and for both key schemas a table can
 //!    declare, and a refused request pages nothing.
 //!
@@ -31,15 +29,17 @@ use smithy_server_runtime::MultiServiceRouter;
 use crate::emulator::{call, describe_when_active, emulator, error_code, message, ok};
 
 /// The refusal AWS states for a starting key that is not a key of the schema being
-/// paged, as this crate records it: the fixed invalid-token sentence, which is the whole
-/// message.
+/// paged: the fixed invalid-token verdict, a colon, and the phrase the key schema states for
+/// a key that is not the one it declares — written out as a literal rather than read off the
+/// crate under test, so the WORDING is what these rows are held to.
 fn start_key_invalid() -> String {
-    service_com_amazonaws_dynamodb_dynamodb_20120810::state::START_KEY_INVALID_MESSAGE.to_string()
+    "The provided starting key is invalid: The provided key element does not match the schema"
+        .to_string()
 }
 
-/// The clause AWS states for a `Key` MEMBER that is not the table's primary key, which a paged
-/// read never states at all: each member is refused in
-/// the terms it is stated in.
+/// The clause AWS states for a `Key` MEMBER that is not the table's primary key, which the
+/// paged read states behind its own invalid-token verdict instead of alone: each member is
+/// refused in the terms it is stated in.
 const KEY_SCHEMA_MISMATCH: &str =
     service_com_amazonaws_dynamodb_dynamodb_20120810::state::KEY_SCHEMA_MISMATCH_MESSAGE;
 
@@ -176,14 +176,15 @@ async fn a_starting_key_that_is_not_a_key_of_the_schema_is_an_invalid_token() {
     // schema does not declare, an extra attribute beside the key, a declared key attribute
     // left out, a key attribute carrying another TYPE than the schema declares, and a map
     // carrying no attribute at all each leave the token no key of that schema, so each earns
-    // the invalid-token refusal — one fixed sentence, with nothing behind it,
-    // whichever read carries it. Each is
+    // the invalid-token refusal — the verdict and, behind it, the phrase for that one defect
+    // class, whichever read carries it. Each is
     // refused the same way whichever key schema the table declares.
     let invalid = start_key_invalid();
     let start_key_invalid = invalid.as_str();
-    // One defect class, one message: the key schema's own mismatch clause is NOT part of it, and
-    // the `GetItem` at the end of this test reads back that clause stated ALONE for
-    // a `Key` MEMBER, the envelope around it belonging to the member that carried the key.
+    // One defect class, one message: the key schema's own mismatch phrase stands BEHIND the
+    // verdict here, while the `GetItem` at the end of this test reads back that phrase stated
+    // ALONE for a `Key` MEMBER, the envelope around it belonging to the member that carried
+    // the key.
     let start_key_mismatch = start_key_invalid;
     let simple_tokens: Vec<(&str, Value, &str)> = vec![
         (

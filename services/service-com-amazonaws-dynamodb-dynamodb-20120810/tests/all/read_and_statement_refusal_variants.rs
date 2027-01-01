@@ -15,7 +15,7 @@
 //!    element — for every element of the token, the table's key attributes that index does
 //!    not declare included;
 //! 3. a resume token that is no key of the schema being paged earns ONE fixed refusal — the
-//!    invalid-token sentence alone, with no reason clause after it — a key
+//!    invalid-token verdict with the key schema's own mismatch phrase behind it — a key
 //!    element of another type than the schema declares among
 //!    the ways a token can fail to be that key;
 //! 4. a `LastEvaluatedKey` of a parallel scan belongs to the segment it came from, so a
@@ -292,15 +292,16 @@ fn empty_index_key(kind: &str, index: &str, attribute: &str) -> String {
     )
 }
 
-/// AWS's invalid-token sentence, which every refusal of a resume token this service cannot
-/// resume from opens with — and which a token that is no key of the schema being paged earns
-/// ALONE ([`START_KEY_NOT_THE_SCHEMA`]).
+/// AWS's invalid-token verdict, which every refusal of a resume token this service cannot
+/// resume from opens with — and which a token that is no key of the schema being paged carries
+/// the key schema's own mismatch phrase behind ([`START_KEY_NOT_THE_SCHEMA`]).
 const START_KEY_INVALID: &str = "The provided starting key is invalid";
 
-/// That refusal, which is the whole message: the fixed sentence with no reason clause behind
+/// That refusal, whole: the fixed verdict and the phrase for that defect class behind
 /// it — what either read states for every token it cannot
 /// place in the schema it pages, however that token differs from it.
-const START_KEY_NOT_THE_SCHEMA: &str = "The provided starting key is invalid";
+const START_KEY_NOT_THE_SCHEMA: &str =
+    "The provided starting key is invalid: The provided key element does not match the schema";
 
 /// Create the cursor table and store one item that carries every key attribute, so a
 /// refusal below is about the token and not about an empty table.
@@ -485,7 +486,7 @@ async fn an_empty_element_of_a_resume_token_is_worded_by_the_read_that_was_hande
 }
 
 #[tokio::test]
-async fn a_resume_token_that_is_no_key_of_the_schema_states_the_invalid_token_sentence_alone() {
+async fn a_resume_token_that_is_no_key_of_the_schema_states_the_invalid_token_refusal() {
     let router = emulator();
     cursor_table(&router).await;
 

@@ -67,9 +67,12 @@ const LONGEST_KEY: usize = 255;
 enum Broken {
     /// The form the map's KEYS must take.
     KeyForm,
-    /// The bound declared on the map's VALUES, which a list carrying no write at all and a list
-    /// past the most it may carry break at either end — one clause about the map either way.
+    /// The bound declared on the map's VALUES, broken by a list carrying no write at all — one
+    /// clause about the map, quoting it and stating both ends of that bound.
     ValueBound,
+    /// That same bound broken at the MAXIMUM, which is a fact of the entry that carried the list:
+    /// one clause per such entry, at its element path, echoing nothing.
+    PastTheMaximum(&'static str),
 }
 
 impl Broken {
@@ -78,6 +81,7 @@ impl Broken {
         match self {
             Self::KeyForm => map_key_refusal(&rendered_request_items(request_items)),
             Self::ValueBound => map_value_refusal(request_items),
+            Self::PastTheMaximum(table) => past_the_maximum(table),
         }
     }
 }
@@ -129,6 +133,15 @@ fn map_value_refusal(request_items: &Value) -> String {
             clauses.join("; ")
         ),
     }
+}
+
+/// The whole message a list PAST that maximum earns: the element path the request validator
+/// builds down to that entry's collection and the maximum it broke, echoing nothing of the map.
+fn past_the_maximum(table: &str) -> String {
+    format!(
+        "1 validation error detected: Value at 'RequestItems.{table}.member' failed to satisfy \
+         constraint: Member must have length less than or equal to {MOST_REQUESTS}"
+    )
 }
 
 /// One put of `item`, as the JSON the request carries.
@@ -361,14 +374,14 @@ async fn each_constraint_of_the_member_states_its_clause_where_it_belongs() {
         (
             "one entry one request past the maximum, its items of three datatypes",
             json!({TABLE: puts_past_the_bound(MOST_REQUESTS + 1)}),
-            Broken::ValueBound,
+            Broken::PastTheMaximum(TABLE),
         ),
         (
             "one entry past the maximum with deletes addressing numeric keys",
             json!({TABLE: (0..MOST_REQUESTS + 1)
                 .map(|at| delete(json!({"pk": {"N": at.to_string()}})))
                 .collect::<Vec<Value>>()}),
-            Broken::ValueBound,
+            Broken::PastTheMaximum(TABLE),
         ),
         (
             "one entry carrying no write at all",

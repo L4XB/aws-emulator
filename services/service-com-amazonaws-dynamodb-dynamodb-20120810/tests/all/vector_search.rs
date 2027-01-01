@@ -553,27 +553,32 @@ async fn a_search_condition_filters_by_the_index_search_schema() {
         (
             json!("tenant < :t"),
             json!({":t": {"S": "t2"}}),
-            "must use = on the HASH attribute, not inside OR or NOT; HASH attribute: tenant",
+            "Invalid SearchConditionExpression: Invalid comparator used in \
+             SearchConditionExpression",
         ),
         (
             json!("tenant BETWEEN :low AND :high"),
             json!({":low": {"S": "t0"}, ":high": {"S": "t9"}}),
-            "must use = on the HASH attribute, not inside OR or NOT; HASH attribute: tenant",
+            "Invalid SearchConditionExpression: Invalid comparator used in \
+             SearchConditionExpression",
         ),
         (
             json!("attribute_exists(tenant)"),
             Value::Null,
-            "must use = on the HASH attribute, not inside OR or NOT; HASH attribute: tenant",
+            "Invalid SearchConditionExpression: Invalid comparator used in \
+             SearchConditionExpression",
         ),
         (
             json!("begins_with(tenant, :t)"),
             json!({":t": {"S": "t"}}),
-            "must use = on the HASH attribute, not inside OR or NOT; HASH attribute: tenant",
+            "Invalid SearchConditionExpression: Invalid comparator used in \
+             SearchConditionExpression",
         ),
         (
             json!("NOT tenant <> :t"),
             json!({":t": {"S": "t1"}}),
-            "must use = on the HASH attribute, not inside OR or NOT; HASH attribute: tenant",
+            "Invalid SearchConditionExpression: Invalid comparator used in \
+             SearchConditionExpression",
         ),
         // An INLINE_FILTER element is ordered only where the table declares it a number:
         // `tenant` is the index's partition attribute and declared a string, so a condition

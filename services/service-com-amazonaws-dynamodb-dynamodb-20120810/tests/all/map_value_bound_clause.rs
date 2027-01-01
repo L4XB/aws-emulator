@@ -126,14 +126,21 @@ fn map_value_refusal(entries: &[(&str, Vec<Write>)]) -> String {
     }
 }
 
+/// The refusal the entries whose lists ran PAST the maximum earn, which is the same clause the
+/// rule above states for them: the element path down to that entry's collection and the maximum
+/// it broke, with nothing of the request echoed.
+fn past_the_maximum_refusal(entries: &[(&str, Vec<Write>)]) -> String {
+    map_value_refusal(entries)
+}
+
 #[tokio::test]
 async fn a_map_value_past_its_declared_maximum_states_the_bound_at_its_own_entry() {
     let router = emulator();
     create_active_table(&router, FIRST, &[("pk", "HASH", "S")]).await;
     create_active_table(&router, SECOND, &[("pk", "HASH", "S")]).await;
 
-    // Each row: the case and the map the request sends. Every one of them earns the clause its
-    // own entry's collection and end of the bound state.
+    // Each row: the case and the map the request sends. Every one of them earns one clause per
+    // entry whose list ran past the maximum, at that entry's own element path.
     let rows: Vec<(&str, Entries<'_>)> = vec![
         (
             "one table given one put past the maximum",
@@ -200,7 +207,7 @@ async fn a_map_value_past_its_declared_maximum_states_the_bound_at_its_own_entry
             "case {case:?}: expected 400 ValidationException, got {status} {code} with \
              {stated:?}"
         );
-        let expected = map_value_refusal(&entries);
+        let expected = past_the_maximum_refusal(&entries);
         assert_eq!(
             stated, expected,
             "case {case:?}: expected the message {expected:?}, got {stated:?}"
@@ -294,7 +301,7 @@ async fn both_ends_of_the_bound_in_one_map_are_each_stated_at_their_own_entry() 
         )
         .await;
         let (code, stated) = (error_code(&body), message(&body));
-        let expected = map_value_refusal(&entries);
+        let expected = past_the_maximum_refusal(&entries);
         assert_eq!(
             (status, code.as_str(), stated.as_str()),
             (400, "ValidationException", expected.as_str()),

@@ -6,8 +6,8 @@
 //! The rules pinned here:
 //!
 //! 1. a token that is no key of the schema being paged is refused as the invalid TOKEN
-//!    it is — one fixed sentence stating the starting key invalid, with no reason clause behind
-//!    it; it names neither the attribute
+//!    it is — the fixed verdict that the starting key is invalid and, behind it, the phrase for
+//!    that defect class, the key schema's own mismatch; it names neither the attribute
 //!    nor the schema — whichever paged read carries it, whether it
 //!    names an attribute that schema declares no key for, carries a spare one beside the key,
 //!    leaves a declared key attribute out, or states one of them in another type than
@@ -16,10 +16,9 @@
 //!    `KeyConditionExpression` does not select is refused by the HALF of the condition it
 //!    falls outside, each with its own fixed sentence: a token in another partition is
 //!    outside the boundaries the condition draws, and one whose sort key the condition's
-//!    comparison excludes does not match the range key predicate — and a condition that pins
-//!    EVERY element of the key schema states that the query can return at most one row and
-//!    cannot be restarted for the token it DOES select, the boundary refusals answering the
-//!    tokens it does not;
+//!    comparison excludes does not match the range key predicate — while a condition that pins
+//!    EVERY element of the key schema admits at most one row, so a token is refused for THAT
+//!    before it is placed against any boundary: such a query cannot be restarted at all;
 //! 3. a token the condition DOES select resumes the page strictly after it, in the
 //!    direction the query walks, so the two refusals never stand in the way of paging.
 //!
@@ -40,9 +39,10 @@ use crate::emulator::{call, describe_when_active, emulator, error_code, message,
 /// AWS's refusal of a starting key that is no key of the schema being paged — an
 /// attribute that schema declares no key for, a spare attribute beside the key, a declared
 /// key attribute left out, a declared key attribute stated in another type than the schema
-/// declares, or no attribute at all: the fixed invalid-token sentence, which is the whole
-/// message for that class.
-const START_KEY_INVALID: &str = "The provided starting key is invalid";
+/// declares, or no attribute at all: the fixed invalid-token verdict and the phrase for that
+/// defect class behind it.
+const START_KEY_INVALID: &str =
+    "The provided starting key is invalid: The provided key element does not match the schema";
 
 /// AWS's fixed sentence for a starting key that is a key of the schema but lies outside
 /// the PARTITION the query's condition selects.
@@ -50,8 +50,8 @@ const START_KEY_OUTSIDE_BOUNDARIES: &str =
     "The provided starting key is outside query boundaries based on provided conditions";
 
 /// AWS's fixed sentence for a `Query` whose condition pins every element of the key schema it
-/// reads AND whose starting key that condition selects: such a query evaluates at most one row,
-/// so it reports no page and there is nothing for the token to resume.
+/// reads: such a query evaluates at most one row, so it reports no page and there is nothing for
+/// any token to resume — whether or not the condition would have selected that token.
 const QUERY_RETURNS_AT_MOST_ONE_ROW: &str =
     "The query can return at most one row and cannot be restarted";
 
@@ -217,9 +217,10 @@ async fn a_starting_key_outside_the_key_conditions_is_refused_as_out_of_boundari
         ),
         (
             // A condition that pins the SORT key too pins every element of the key schema, so
-            // the query can return at most one row — but WHERE THE TOKEN FALLS is asked first:
-            // a token the condition does not select is refused by the boundary it fell outside,
-            // which is the correction such a caller has to make.
+            // the query can return at most one row: the refusal is about the QUERY's own shape
+            // and is stated ahead of every boundary comparison, so a token the condition does
+            // NOT select earns it as well — there is no key such a query could be restarted
+            // from.
             Resume {
                 case: "a token other than the one sort key an equality condition selects",
                 table: NUMERIC_TABLE,
@@ -228,11 +229,11 @@ async fn a_starting_key_outside_the_key_conditions_is_refused_as_out_of_boundari
                 forward: true,
                 start: json!({"pk": {"S": "one"}, "sk": {"N": "3"}}),
             },
-            START_KEY_OUTSIDE_PREDICATE,
+            QUERY_RETURNS_AT_MOST_ONE_ROW,
         ),
         (
-            // The SAME condition with the token the condition DOES select: there is no page
-            // for it to resume, so the refusal is about the QUERY rather than about the token.
+            // The SAME condition with the token the condition DOES select: one row, one
+            // sentence, whichever key the token named.
             Resume {
                 case: "the one sort key an equality condition selects",
                 table: NUMERIC_TABLE,
@@ -364,7 +365,7 @@ async fn a_starting_key_that_is_no_key_of_the_schema_states_the_fixed_sentence()
     seed(&router).await;
 
     // Each row: HOW the token fails to be a key of the table's schema, and the refusal
-    // that failure earns — the one fixed sentence, from either read.
+    // that failure earns — the one fixed message for that class, from either read.
     let tokens: Vec<(&str, Value, &str, &str)> = vec![
         (
             "an attribute the schema does not declare",

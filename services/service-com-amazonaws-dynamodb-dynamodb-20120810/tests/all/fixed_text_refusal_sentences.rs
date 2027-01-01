@@ -9,8 +9,8 @@
 //! one request:
 //!
 //! RULE 1 — a resume token (`ExclusiveStartKey`) that is no key of the schema being paged is
-//! refused with the fixed invalid-token sentence ALONE, with no reason clause behind it: one
-//! message for the class, with no attribute name, no
+//! refused with the fixed invalid-token verdict and the phrase for that defect class behind it:
+//! one message for the class, with no attribute name, no
 //! schema and no index in it. The rows span HOW the
 //! token fails to be that key (a key attribute
 //! left out, an attribute the schema declares no key for, a spare attribute beside the key, a
@@ -53,11 +53,16 @@ const INDEX: &str = "ByGpk";
 
 /// AWS's refusal of a resume token that is no key of the schema being paged — the whole
 /// message, written out here rather than read off the crate under test so the WORDING is what
-/// these rows are held to: the fixed invalid-token sentence, with nothing behind it.
-const START_KEY_INVALID: &str = "The provided starting key is invalid";
+/// these rows are held to: the fixed invalid-token verdict and the phrase for that defect class
+/// behind it.
+const START_KEY_INVALID: &str =
+    "The provided starting key is invalid: The provided key element does not match the schema";
 
-/// The clause the key schema states for a key that is not the one it declares, which is what a
-/// `Key`-shaped member earns and what this message must NOT carry.
+/// The verdict that message opens with, before the reason it states behind it.
+const START_KEY_VERDICT: &str = "The provided starting key is invalid";
+
+/// The clause the key schema states for a key that is not the one it declares, which a
+/// `Key`-shaped member earns ALONE and which this message states behind its verdict.
 const KEY_SCHEMA_MISMATCH: &str = "The provided key element does not match the schema";
 
 /// AWS's fixed sentence for the documented nesting quota ("DynamoDB supports nested
@@ -214,9 +219,10 @@ async fn a_resume_token_that_is_no_key_of_the_schema_states_the_fixed_class_sent
                     "case {case:?}: expected exactly {expected:?}, got {stated:?}"
                 );
                 assert!(
-                    !stated.contains(KEY_SCHEMA_MISMATCH),
-                    "case {case:?}: the clause {KEY_SCHEMA_MISMATCH:?} stays out of this \
-                     sentence, got {stated:?}"
+                    stated.starts_with(START_KEY_VERDICT)
+                        && stated.ends_with(KEY_SCHEMA_MISMATCH),
+                    "case {case:?}: the verdict {START_KEY_VERDICT:?} states \
+                     {KEY_SCHEMA_MISMATCH:?} behind it, got {stated:?}"
                 );
             }
         }

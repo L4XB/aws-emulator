@@ -8,7 +8,7 @@
 //! `ddb.batchDelete` over 26 entries, and a mapping-template `BatchDeleteItem` of 26 keys):
 //!
 //! > A data-source call Amazon DynamoDB refused because the write-request list one table was
-//! > given lies outside the bound that service's request map declares for its VALUES is reported
+//! > given runs past the maximum that service's request map declares for its VALUES is reported
 //! > to the client as EXACTLY ONE error of the field's own path, carrying the service-qualified
 //! > class of the refusal and that service's sentence WORD FOR WORD: the counting envelope, the
 //! > path that service's request validator builds down to the ENTRY whose list left the bound,

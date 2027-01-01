@@ -237,10 +237,9 @@ const REQUEST_ITEMS_WIRE_MEMBER: &str = "RequestItems";
 /// Stated at that path rather than at the map, and alone: a request that states no write for
 /// one of its tables is refused by that and nothing else, which is the precedence the layer
 /// that reads it off the body answers for (`crate::service`'s request-constraint reader). The
-/// map-value clause the HANDLER states for a list outside either end of that bound is the other
-/// recorded refusal of the same member
-/// ([`write_requests_outside_the_map_value_bound`]): one member, two recorded refusals, and
-/// the one stated follows which layer answered.
+/// HANDLER states the same clause for a list outside either end of that bound
+/// ([`write_requests_outside_the_entry_bound`]), so one member's bound is worded one way
+/// whichever layer answered.
 pub fn empty_write_request_list_clause(key: &str) -> String {
     constraint_clause(
         &request_items_entry_path(key),
@@ -345,9 +344,8 @@ pub fn batch_write_requests_outside_bound(
     None
 }
 
-/// Whether a write-request list of `requests` of them is inside the bound the map's value
-/// shape declares, which is the one reading of that bound: `@length{min:1,max:25}` on
-/// `WriteRequests`.
+/// Whether a write-request list of `requests` of them is inside the bound its own shape
+/// declares, which is the one reading of that bound: `@length{min:1,max:25}` on `WriteRequests`.
 fn write_requests_inside_the_bound(requests: usize) -> bool {
     (MIN_BATCH_WRITE_REQUESTS..=MAX_BATCH_WRITE_REQUESTS).contains(&requests)
 }
@@ -1144,18 +1142,18 @@ pub fn refused_in_element(error: RequestError) -> RequestError {
 /// Every RULE is the one any value a write carries is held to, stated by the one owner of it
 /// ([`check_written_value_as`]) — the nesting depth, the collection ceiling, the numeric
 /// domain and the set rules, over the item a put stores and the key a delete addresses alike.
-/// What is this surface's own is the FORM, in the two ways this service already lets a surface
-/// differ:
+/// What is this surface's own is the FORM, in the one way this service lets a surface differ
+/// here: the clause is stated ON ITS OWN, outside the `<N> validation error(s) detected: `
+/// envelope, because the value is a member of the `RequestItems` entry that carried it rather
+/// than of the request the validator was handed — the rule every refusal about an element of a
+/// multi-item request follows ([`refused_in_element`]).
 ///
-/// * the clause is stated ON ITS OWN, outside the `<N> validation error(s) detected: `
-///   envelope, because the value is a member of the `RequestItems` entry that carried it
-///   rather than of the request the validator was handed — the rule every refusal about an
-///   element of a multi-item request follows ([`refused_in_element`]);
-/// * the clause that INTRODUCES a rejected text names a text only where the request carried
-///   one ([`naming_only_a_text_the_request_carried`]): the separator introduces the text
-///   behind it, so an `N` whose text has no characters at all ends the sentence at its fixed
-///   half here, while the item API's own reads and writes name the nothing behind the
-///   separator. A text that spells something is named behind the separator on every surface.
+/// The clause that INTRODUCES a rejected text names the text behind its separator exactly as
+/// the item API's own reads and writes name it, the text of NO characters included: the
+/// sentence and its separator are the fixed half of that template and the text the request
+/// carried is the variable one ([`not_numeric_message`]). Only the statement surface, which
+/// echoes a value as the statement would spell it, ends such a sentence at its fixed half
+/// ([`naming_only_a_text_the_request_carried`]).
 ///
 /// THE one owner of that form for this surface, so the item a put stores and the key a delete
 /// addresses cannot state one value rule two ways.
@@ -1178,12 +1176,10 @@ pub fn canonicalize_batch_written_item(item: &mut Item) -> Result<(), RequestErr
     stated_as_a_batch_write_states_it(canonicalize_item_as(item, DuplicateCollectionForm::Bare))
 }
 
-/// What a batch write refused, in the two ways this surface's form is its own: the clause on its
-/// own, and a rejected text named only where the request carried one.
+/// What a batch write refused, in the one way this surface's form is its own: the clause on its
+/// own, outside the counting envelope.
 fn stated_as_a_batch_write_states_it(outcome: Result<(), RequestError>) -> Result<(), RequestError> {
-    outcome
-        .map_err(refused_in_element)
-        .map_err(naming_only_a_text_the_request_carried)
+    outcome.map_err(refused_in_element)
 }
 
 /// One refusal, stated outside the `<N> validation error(s) detected: ` envelope.

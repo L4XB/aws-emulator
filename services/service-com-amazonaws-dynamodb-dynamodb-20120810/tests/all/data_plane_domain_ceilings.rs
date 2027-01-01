@@ -52,9 +52,10 @@ const NESTING: &str = "Nesting Levels have exceeded supported limits: Attributes
                       have nested levels beyond supported limit";
 
 /// AWS's refusal of a resume token this service cannot place in the schema being paged: the
-/// fixed invalid-token sentence, which is the whole message for a token that is no key of that
-/// schema — no reason clause follows it.
-const START_KEY_NOT_THE_SCHEMA: &str = "The provided starting key is invalid";
+/// fixed invalid-token verdict and, behind it, the phrase the key schema states for a key that
+/// is not the one it declares.
+const START_KEY_NOT_THE_SCHEMA: &str =
+    "The provided starting key is invalid: The provided key element does not match the schema";
 
 /// The documented ceilings this suite drives, each read from the Developer Guide's
 /// "Service, Account, and Table Quotas" and held by `state` under the same name.
@@ -1379,9 +1380,9 @@ async fn a_batched_write_states_its_modelled_bounds_and_absorbs_a_full_batch() {
 
     // Smithy models `BatchWriteItemInput$RequestItems` with `@length{min:1,max:25}` over
     // the write requests it carries (`smithy_query(query="operation",
-    // operation="BatchWriteItem")`). A list OUTSIDE that bound — at either end of it — breaks
-    // the MAP's own value constraint, so it is stated at the map member with the submitted map
-    // quoted and the value shape's whole set. The rows are both
+    // operation="BatchWriteItem")`). A list OUTSIDE that bound is a fact of the ENTRY that
+    // carried it, so the clause names the element path down to that entry's collection, states
+    // the one end of the bound the list left and echoes nothing. The rows are both
     // ends of it. A
     // map with no entry at all is not among them: this operation requires the parameter of
     // its own accord and words that absence itself

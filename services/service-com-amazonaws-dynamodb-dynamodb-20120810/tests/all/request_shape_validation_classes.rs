@@ -1485,7 +1485,10 @@ async fn every_violated_constraint_of_one_request_is_reported_in_one_envelope() 
 
     // The CONTROL: a request whose only defect is a member the service checks ITSELF is
     // refused in that check's own words, because such a check is reached only by a request
-    // whose shape the validator already admitted.
+    // whose shape the validator already admitted. The KEYED UPDATE publishes the member's own
+    // declared spelling of the value that reports the updated attributes, which the single-item
+    // PUT's own sentence spells `UPDATE_NEW`
+    // (`tests/all/return_values_stated_value_set.rs` reads the two back side by side).
     let (status, body) = call(
         &router,
         "UpdateItem",
@@ -1498,7 +1501,7 @@ async fn every_violated_constraint_of_one_request_is_reported_in_one_envelope() 
         (
             400,
             "1 validation error detected: Failed to satisfy constraint: Member must satisfy \
-             enum value set: [ALL_OLD, UPDATED_OLD, ALL_NEW, UPDATE_NEW, NONE]"
+             enum value set: [ALL_OLD, UPDATED_OLD, ALL_NEW, UPDATED_NEW, NONE]"
                 .to_string()
         ),
         "case \"one self-checked member alone\": expected that check's own sentence, got \

@@ -5,9 +5,8 @@
 //!
 //! 1. a text an `N` carries that denotes no number is refused with that class's fixed
 //!    sentence, and the text the request sent is named behind it as `: <text>` — the separator
-//!    INTRODUCES that text, so the batched write, which names a text only where the request
-//!    carried one, ends the sentence at its fixed half for a literal with nothing to name, while
-//!    the single-item write names that nothing behind the separator;
+//!    belongs to that fixed half, so the batched write and the single-item write alike name a
+//!    literal with nothing to name behind it as the nothing it is;
 //! 2. an ATTRIBUTE NAME a legacy condition carries — the name its entry is keyed by, and the
 //!    key of any map inside an operand — is held to the ceiling the model declares on the
 //!    shape every member carrying a name targets (`smithy_query(query="shape",
@@ -18,12 +17,14 @@
 //!    1..1024) is refused by that maximum, with the member named as the model spells it on
 //!    the wire and NOTHING of the rejected value echoed — on the keyed UPDATE as on the keyed
 //!    READ and the single-item WRITE;
-//! 4. a `Query` whose key condition pins EVERY element of the TABLE'S OWN key can return at
-//!    most one row — "the primary key uniquely identifies each item in the table" — so it
-//!    reports no page and an `ExclusiveStartKey` the condition SELECTS is refused for the query
-//!    not being restartable; a token the condition does not select is refused by the boundary
-//!    it fell outside instead, each with its own sentence. A secondary index's key
-//!    identifies no single entry, so the same condition read through one still pages.
+//! 4. a `Query` whose key condition pins EVERY element of the key of the schema it READS — the
+//!    table's own key, or a secondary index's partition AND sort attributes — can return at
+//!    most one row, so it reports no key to resume from and an `ExclusiveStartKey` is refused
+//!    for the query not being restartable, wherever that token falls. A condition that leaves an
+//!    element of that key
+//!    FREE is restartable, so its token is placed against the condition's boundaries instead,
+//!    each with its own sentence; an index keyed on its partition attribute alone is pinned by
+//!    no equality on a sort key, so a read of one still pages.
 //!
 //! Each rule carries its CONTROL, so none of them passes by refusing everything: a text that
 //! IS a number, a name AT the ceiling, a name the member admits, and a condition that leaves a
@@ -88,7 +89,7 @@ async fn a_numeric_literal_is_named_behind_the_separator_that_introduces_it() {
     // surface. Each row states the whole message the BATCHED write answers it with, so no row
     // reads its expectation off the rule under test.
     for (literal, batched) in [
-        ("", NOT_NUMERIC.to_string()),
+        ("", format!("{NOT_NUMERIC}: ")),
         ("abc", format!("{NOT_NUMERIC}: abc")),
         ("-", format!("{NOT_NUMERIC}: -")),
         ("1.2.3", format!("{NOT_NUMERIC}: 1.2.3")),
@@ -96,9 +97,9 @@ async fn a_numeric_literal_is_named_behind_the_separator_that_introduces_it() {
         ("0x10", format!("{NOT_NUMERIC}: 0x10")),
     ] {
         // Each surface states a clause about a value it was handed in its own form: a
-        // batched write states it bare and names a text only where the request carried one, a
-        // single-item write counts it in the envelope and names that nothing behind the
-        // separator.
+        // batched write states it bare, a
+        // single-item write counts it in the envelope — both naming the literal behind the
+        // separator, the nothing a text of no characters carries included.
         let surfaces: Vec<(&str, &str, Value, String)> = vec![
             (
                 "a key a batched write deletes",
@@ -377,10 +378,11 @@ async fn a_table_name_past_the_members_maximum_names_the_member_and_echoes_nothi
 // RULE 4 — a query that can return at most one row cannot be restarted
 // ===========================================================================
 
-/// AWS's fixed sentence for such a query, answered for the token the condition SELECTS.
+/// AWS's fixed sentence for such a query, answered for every token it carries.
 const AT_MOST_ONE_ROW: &str = "The query can return at most one row and cannot be restarted";
 
-/// The sibling sentences a token the condition does NOT select earns, by the half of the
+/// The sibling sentences a token earns on a RESTARTABLE query — one whose condition leaves a key
+/// element free — by the half of the
 /// condition it fell outside: the partition the condition draws, and the comparison on the sort
 /// key the resume point has to satisfy.
 const OUTSIDE_THE_BOUNDARIES: &str =
@@ -458,15 +460,15 @@ async fn a_query_pinning_every_key_element_cannot_be_restarted_from_a_token() {
     let router = seeded().await;
 
     // Each row: the case, the request, the page it is SERVED (`None` where it is refused, and
-    // the row count where it is served, which is every query over a
-    // SECONDARY INDEX, whose key identifies no single entry) and the sentence a refused row
+    // the row count where it is served) and the sentence a refused row
     // earns. The rows span the SCHEMA the
     // query reads (a table keyed on its partition key alone, a composite table's own key
     // through either generation of the key-condition member, a composite secondary index and
-    // one keyed on its partition attribute alone) and WHERE the token falls: the token the
-    // condition SELECTS earns the sentence about what the query can return, while a token the
-    // condition places outside its partition or outside its sort-key comparison is refused by
-    // that boundary, which is the correction such a caller has to make.
+    // one keyed on its partition attribute alone) and WHERE the token falls: a condition that
+    // pins every element of the key of the schema it READS admits at most one row, so it is
+    // refused for
+    // its own shape wherever the token falls, while a condition that leaves an element FREE is
+    // restartable and places the token against its boundaries.
     let rows: Vec<(&str, Value, Option<u64>, &str)> = vec![
         (
             "a table keyed on its partition key alone",
@@ -484,7 +486,7 @@ async fn a_query_pinning_every_key_element_cannot_be_restarted_from_a_token() {
                    "ExpressionAttributeValues": {":p": {"S": "one"}},
                    "ExclusiveStartKey": {"pk": {"S": "other"}}}),
             None,
-            OUTSIDE_THE_BOUNDARIES,
+            AT_MOST_ONE_ROW,
         ),
         (
             "a composite key pinned by two equalities",
@@ -502,7 +504,7 @@ async fn a_query_pinning_every_key_element_cannot_be_restarted_from_a_token() {
                    "ExpressionAttributeValues": {":p": {"S": "one"}, ":s": {"N": "1"}},
                    "ExclusiveStartKey": {"pk": {"S": "one"}, "sk": {"N": "2"}}}),
             None,
-            OUTSIDE_THE_PREDICATE,
+            AT_MOST_ONE_ROW,
         ),
         (
             "the same condition stated through the legacy key-conditions map",
@@ -515,16 +517,16 @@ async fn a_query_pinning_every_key_element_cannot_be_restarted_from_a_token() {
             AT_MOST_ONE_ROW,
         ),
         (
+            // The index's OWN key is pinned whole, so the read names one entry of the order it
+            // walks and is refused for the same query shape as the base table's.
             "a composite secondary index pinned by two equalities",
             json!({"TableName": COMPOSITE, "IndexName": COMPOSITE_INDEX,
                    "KeyConditionExpression": "gpk = :g AND gsk = :s",
                    "ExpressionAttributeValues": {":g": {"S": "g"}, ":s": {"N": "1"}},
                    "ExclusiveStartKey": {"gpk": {"S": "g"}, "gsk": {"N": "1"},
                                          "pk": {"S": "one"}, "sk": {"N": "1"}}}),
-            // The index holds one entry per stored item, the condition selects the one at
-            // `gsk = 1`, and the token is that entry: the page past it is empty.
-            Some(0),
-            "",
+            None,
+            AT_MOST_ONE_ROW,
         ),
         (
             "a secondary index keyed on its partition attribute alone",
@@ -533,17 +535,18 @@ async fn a_query_pinning_every_key_element_cannot_be_restarted_from_a_token() {
                    "ExpressionAttributeValues": {":h": {"S": "h"}},
                    "ExclusiveStartKey": {"hpk": {"S": "h"},
                                          "pk": {"S": "one"}, "sk": {"N": "1"}}}),
-            // BOTH stored items carry this index's key, so the condition selects two entries
-            // and the token names the first: the page past it carries the second.
+            // An index keyed on its partition attribute ALONE holds an entry per item carrying
+            // that value: BOTH stored items do, so the condition selects two entries and the
+            // token names the first — the page past it carries the second.
             Some(1),
             "",
         ),
     ];
 
     for (case, request, served, expected) in rows {
-        // A condition over a SECONDARY INDEX pins no unique key — many items may carry one
-        // index key — so such a query still walks a page and the token resumes it strictly
-        // after the entry it names: those rows are the BOUNDARY of this rule.
+        // An index keyed on its partition attribute ALONE is pinned by no equality on a sort
+        // key, so such a query still walks a page and the token resumes it strictly after the
+        // entry it names: that row is the BOUNDARY of this rule.
         if let Some(count) = served {
             let page = ok(&router, "Query", request).await;
             assert_eq!(
@@ -600,9 +603,27 @@ async fn a_query_pinning_every_key_element_cannot_be_restarted_from_a_token() {
     )
     .await;
     assert_eq!(
-        outside, "The provided starting key does not match the range key predicate",
+        outside, OUTSIDE_THE_PREDICATE,
         "case a token the range predicate excludes: expected the predicate sentence, got \
          {outside:?}"
+    );
+
+    // ...and a RESTARTABLE query whose token names another partition keeps the other boundary
+    // sentence, so the one-row refusal has swallowed neither of them.
+    let foreign = refusal(
+        &router,
+        "a token in another partition of a restartable query",
+        "Query",
+        json!({"TableName": COMPOSITE,
+               "KeyConditionExpression": "pk = :p AND sk > :s",
+               "ExpressionAttributeValues": {":p": {"S": "one"}, ":s": {"N": "0"}},
+               "ExclusiveStartKey": {"pk": {"S": "other"}, "sk": {"N": "1"}}}),
+    )
+    .await;
+    assert_eq!(
+        foreign, OUTSIDE_THE_BOUNDARIES,
+        "case a token in another partition of a restartable query: expected the boundary \
+         sentence, got {foreign:?}"
     );
 
     // And such a query without a token is served: the refusals above are about the token the

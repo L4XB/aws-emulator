@@ -122,12 +122,11 @@ pub(super) const NOT_NUMERIC_MESSAGE: &str = "The parameter cannot be converted 
 /// The whole sentence a text that denotes no number earns: [`NOT_NUMERIC_MESSAGE`], then the
 /// separator and the text it could not convert.
 ///
-/// The separator introduces the text behind it, so the item API's single-item reads and writes
-/// write it whatever that text is: a request that carried no characters at all is named behind it
+/// The separator introduces the text behind it, so every surface of the item API writes it
+/// whatever that text is: a request that carried no characters at all is named behind it
 /// as the nothing it is, and the sentence ends with the separator rather than losing it. The
-/// surfaces that name a text only where the request carried one — the statement surface, and the
-/// BATCHED write through `crate::state::check_batch_written_value` — end the sentence at its
-/// fixed half instead ([`naming_only_a_text_the_request_carried`]).
+/// statement surface, which names a text only where the statement spelled one, ends the
+/// sentence at its fixed half instead ([`naming_only_a_text_the_request_carried`]).
 ///
 /// One writer for the two halves, so every surface that states this class states it alike.
 pub(super) fn not_numeric_message(text: &str) -> String {
@@ -139,10 +138,9 @@ pub(super) fn not_numeric_message(text: &str) -> String {
 /// separator behind it.
 ///
 /// The separator introduces the text it precedes, and the surfaces differ in what they do
-/// when there is nothing to introduce: the item API's single-item reads and writes name the
-/// nothing behind the separator ([`not_numeric_message`]), while the statement surface — which
-/// echoes a value as the statement would spell it — and the BATCHED write, which states a clause
-/// about an entry of its own map the same way (`crate::state::check_batch_written_value`), end
+/// when there is nothing to introduce: the item API's reads and writes name the
+/// nothing behind the separator ([`not_numeric_message`]), the BATCHED write among them, while
+/// the statement surface — which echoes a value as the statement would spell it — ends
 /// the sentence at its fixed half. A text
 /// that spells nothing is one that has no characters to introduce, so a text of none and a text
 /// that is only the blank between characters are alike nothing to name; a text that spells

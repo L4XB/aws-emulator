@@ -525,10 +525,11 @@ async fn the_partition_key_must_be_named_in_one_top_level_equality() {
     // Rows differ along WHERE the partitioning element is named and HOW: inside an `OR`,
     // inside a `NOT`, with a comparator that admits a range or a set, and in two conditions
     // at once. A reference the whole condition is not conjoined with, or one that fixes more
-    // than one value, earns the placement sentence; two equalities earn the one that tells
+    // than one value, is read with a comparator this member does not accept and earns AWS's
+    // fixed two-clause sentence for that fault; two equalities earn the one that tells
     // the caller to make a call per value.
-    let placement = "SearchConditionExpression must use = on the HASH attribute, not inside OR \
-                     or NOT; HASH attribute: tenant";
+    let placement = "Invalid SearchConditionExpression: Invalid comparator used in \
+                     SearchConditionExpression";
     let only_one = "SearchConditionExpression must contain only one condition on the HASH \
                     attribute; to search more than one HASH value, make one SearchVectors call \
                     for each value";

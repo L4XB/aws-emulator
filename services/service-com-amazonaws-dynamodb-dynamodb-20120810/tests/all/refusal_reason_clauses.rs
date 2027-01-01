@@ -9,9 +9,9 @@
 //! asserted over a TABLE of inputs rather than one request:
 //!
 //! RULE A — a resume token the read cannot place in the schema being paged is refused with
-//! the invalid-token sentence, and a token that is no key of that schema earns that sentence
-//! ALONE: the whole message is fixed text for that class, with nothing of the token and no
-//! reason clause in
+//! the invalid-token verdict, and a token that is no key of that schema states the phrase for
+//! that defect class behind it: the whole message is fixed text for that class, with nothing of
+//! the token in
 //! it. The rows span HOW the token
 //! fails to be that key, the schema being paged and the read carrying it.
 //!
@@ -74,11 +74,12 @@ const INVALID_PARAMETER: &str = "One or more parameter values were invalid";
 const START_KEY_INVALID: &str = "The provided starting key is invalid";
 
 /// The whole message a token that is no key of the schema being paged AT ALL earns: that
-/// sentence alone, with no reason clause behind it.
-const START_KEY_NOT_THE_SCHEMA: &str = "The provided starting key is invalid";
+/// verdict with the key schema's own mismatch phrase behind it.
+const START_KEY_NOT_THE_SCHEMA: &str =
+    "The provided starting key is invalid: The provided key element does not match the schema";
 
 /// The clause the schema states for a key that is not the one it declares, which a `Key`-shaped
-/// member earns and this message does NOT carry.
+/// member earns ALONE and which this message states behind its verdict.
 const NOT_THE_SCHEMA: &str = "The provided key element does not match the schema";
 
 
@@ -132,11 +133,11 @@ async fn refused(router: &MultiServiceRouter, case: &str, operation: &str, body:
 }
 
 // ===========================================================================
-// RULE A. An unusable resume token states the invalid-token sentence alone
+// RULE A. An unusable resume token states the invalid-token verdict and its reason
 // ===========================================================================
 
 #[tokio::test]
-async fn an_unusable_resume_token_states_the_fixed_sentence_alone() {
+async fn an_unusable_resume_token_states_the_fixed_message() {
     let router = seeded().await;
 
     // Each row: HOW the token fails to be a key of the schema being paged, and the index the
@@ -214,8 +215,8 @@ async fn an_unusable_resume_token_states_the_fixed_sentence_alone() {
                  sentence, got {stated:?}"
             );
             assert!(
-                !stated.contains(NOT_THE_SCHEMA),
-                "case {case:?}: the key-schema clause stays out of this sentence, got \
+                stated.contains(NOT_THE_SCHEMA),
+                "case {case:?}: the key-schema phrase stands behind the verdict, got \
                  {stated:?}"
             );
         }

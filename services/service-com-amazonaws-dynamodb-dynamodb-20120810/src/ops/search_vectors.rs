@@ -625,14 +625,15 @@ fn ordering_needs_a_number_message(
 /// A `HASH` element "partitions the vector index for independent scaling"
 /// (`SearchSchemaElement$SearchSchemaElementType`), so the search reads ONE partition of
 /// it: the condition has to fix which, and a reference under an `OR` or a `NOT`, or one
-/// that admits a RANGE or a SET of values, fixes none. The sentence names the attribute,
-/// which comes from the index's own definition, and is fixed otherwise.
-fn partition_key_placement_message(attribute: &str) -> String {
-    format!(
-        "SearchConditionExpression must use = on the HASH attribute, not inside OR or NOT; \
-         HASH attribute: {attribute}"
-    )
-}
+/// that admits a RANGE or a SET of values, fixes none. The comparator the condition read that
+/// element with is therefore one this member does not accept, and AWS states exactly that —
+/// the member that carried the text, then the class of the fault behind it, in the two-clause
+/// `Invalid <member>: <reason>` shape its sibling condition languages state their own refusals
+/// in (`crate::ops::query`'s `Invalid KeyConditionExpression: Invalid operator used in
+/// KeyConditionExpression`). Fixed text throughout: the attribute the condition named, the
+/// comparator it used and the index's own schema stay out of it.
+const INVALID_PARTITION_COMPARATOR_MESSAGE: &str =
+    "Invalid SearchConditionExpression: Invalid comparator used in SearchConditionExpression";
 
 /// How a condition that names the `HASH` element in more than one condition is refused:
 /// each would fix a different partition, and a search reads one, so AWS tells the caller to
@@ -676,7 +677,7 @@ fn check_partition_condition(
         !reference.conjunctive || reference.read != crate::state::AttributeRead::Equality
     }) {
         return Err(crate::state::RequestError::Validation(
-            partition_key_placement_message(attribute),
+            INVALID_PARTITION_COMPARATOR_MESSAGE.to_string(),
         ));
     }
     if naming.len() > 1 {

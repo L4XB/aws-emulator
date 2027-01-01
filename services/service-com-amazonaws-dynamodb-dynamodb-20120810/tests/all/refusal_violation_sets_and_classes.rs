@@ -9,8 +9,8 @@
 //!    one fixed invalid-token sentence, whichever read carries it and however the token differs
 //!    from that schema — a shape that states no element of it at all included;
 //! 2. a `BatchWriteItem` whose per-table write-request list runs past the 25 its shape declares
-//!    is refused by naming the MAP that list is a value of — the lowerCamel member path the
-//!    request validator builds, the map quoted, and the value shape's whole declared set;
+//!    is refused by naming that ENTRY's own collection — the element path the request validator
+//!    builds down to it — over the maximum it broke, with nothing of the request echoed;
 //! 3. an `UpdateItem` that breaks several of its input's constraints at once states the
 //!    returned-values member's clause before the legacy update map's, and an absent member's
 //!    last;
@@ -39,12 +39,13 @@ use crate::emulator::{
     call, describe_when_active, emulator, error_code, error_type, message, ok, ACCOUNT, REGION,
 };
 
-/// The whole refusal an unusable resume token earns: the fixed invalid-token sentence, with no
-/// reason clause behind it.
-const START_KEY_INVALID: &str = "The provided starting key is invalid";
+/// The whole refusal an unusable resume token earns: the fixed invalid-token verdict and the
+/// phrase for that defect class behind it.
+const START_KEY_INVALID: &str =
+    "The provided starting key is invalid: The provided key element does not match the schema";
 
 /// The clause the key schema states for a key that is not the one it declares, which a
-/// `Key`-shaped member earns and this message does NOT carry.
+/// `Key`-shaped member earns ALONE and which this message states behind its verdict.
 const KEY_SCHEMA_MISMATCH: &str = "The provided key element does not match the schema";
 
 /// The envelope that counts ONE clause.
@@ -271,7 +272,7 @@ async fn a_cursor_that_states_a_mismatched_key_element_is_told_which_rule_turned
                 request["ExpressionAttributeValues"] = json!({":p": value.clone()});
             }
             // Every read states the one message for every token it cannot place in the schema
-            // it pages: the fixed invalid-token sentence, with nothing behind it.
+            // it pages: the fixed invalid-token verdict with its defect class's phrase behind it.
             let expected = START_KEY_INVALID;
             let stated = refusal(&router, &case, operation, request).await;
             assert_eq!(
@@ -279,9 +280,9 @@ async fn a_cursor_that_states_a_mismatched_key_element_is_told_which_rule_turned
                 "case {case:?}: expected exactly {expected:?}, got {stated:?}"
             );
             assert!(
-                !stated.contains(KEY_SCHEMA_MISMATCH),
-                "case {case:?}: the clause {KEY_SCHEMA_MISMATCH:?} stays out of the \
-                 invalid-token sentence, got {stated:?}"
+                stated.ends_with(KEY_SCHEMA_MISMATCH),
+                "case {case:?}: the clause {KEY_SCHEMA_MISMATCH:?} stands behind the \
+                 invalid-token verdict, got {stated:?}"
             );
             // The message is fixed text for the class: nothing the token named reaches it.
             for named in ["pk", "sk", "gpk", "gsk", "spare", "other", INDEX] {

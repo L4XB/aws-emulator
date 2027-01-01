@@ -7,7 +7,8 @@
 //! Five rules, each over a TABLE spanning what it generalises over rather than one request:
 //!
 //! 1. a refusal of an `ExclusiveStartKey` that is no key of the schema being paged states the
-//!    fixed invalid-token sentence alone, naming nothing of the
+//!    fixed invalid-token verdict with the phrase for its defect class behind it, naming
+//!    nothing of the
 //!    token;
 //! 2. the collection a duplicate-member refusal names is rendered by the SURFACE that admitted
 //!    the set: the batched write names a string collection's members BARE, every other surface
@@ -37,13 +38,14 @@ const TABLE: &str = "RefusalDetail";
 /// That index: `gpk` (S) HASH, `gsk` (N) RANGE.
 const INDEX: &str = "ByGpk";
 
-/// The invalid-token sentence every refusal of an unusable resume token opens with — and the
-/// WHOLE message a token that is no key of the schema being paged earns, with no reason clause
-/// behind it.
-const START_KEY_INVALID: &str = "The provided starting key is invalid";
+/// The invalid-token verdict every refusal of an unusable resume token opens with — and, with
+/// the key schema's own mismatch phrase behind it, the WHOLE message a token that is no key of
+/// the schema being paged earns.
+const START_KEY_INVALID: &str =
+    "The provided starting key is invalid: The provided key element does not match the schema";
 
 /// The clause the key schema states for a key that is not the one it declares, which a
-/// `Key`-shaped member earns and this message does NOT carry.
+/// `Key`-shaped member earns ALONE and which this message states behind its verdict.
 const NOT_THE_SCHEMA: &str = "The provided key element does not match the schema";
 
 /// The clause every refusal of a parameter value opens with.
@@ -118,7 +120,7 @@ async fn refusal(
 /// a token that is no key of the
 /// schema being paged, whichever read carries it.
 #[tokio::test]
-async fn a_refused_resume_token_states_the_fixed_sentence_alone() {
+async fn a_refused_resume_token_states_the_fixed_message() {
     let router = seeded().await;
 
     // The rows span HOW the token fails to be a key of the schema being paged — an attribute
@@ -189,9 +191,9 @@ async fn a_refused_resume_token_states_the_fixed_sentence_alone() {
                 "case {case:?}: expected {expected:?}, got {stated:?}"
             );
             assert!(
-                !stated.contains(NOT_THE_SCHEMA),
-                "case {case:?}: the clause {NOT_THE_SCHEMA:?} stays out of a refused token's \
-                 message, got {stated:?}"
+                stated.ends_with(NOT_THE_SCHEMA),
+                "case {case:?}: the clause {NOT_THE_SCHEMA:?} stands behind a refused token's \
+                 verdict, got {stated:?}"
             );
         }
     }

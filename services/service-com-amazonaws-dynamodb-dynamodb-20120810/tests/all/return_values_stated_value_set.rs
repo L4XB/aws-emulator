@@ -7,11 +7,12 @@
 //! the SERVICE words it, which is a property of the service's sentence and not of the model. The
 //! member a single-item write and a keyed update name the report they want under is one this
 //! service checks itself, and the clause that check states names the set
-//! `[ALL_OLD, UPDATED_OLD, ALL_NEW, UPDATE_NEW, NONE]` — the spellings
+//! `[ALL_OLD, UPDATED_OLD, ALL_NEW, <updated>, NONE]` — the spellings
 //! `smithy_query(query="shape", shape="com.amazonaws.dynamodb#ReturnValue")` declares
 //! (`NONE ALL_OLD UPDATED_OLD ALL_NEW UPDATED_NEW`), read out with the value that reports nothing
-//! LAST rather than first and the value that reports the updated attributes spelled the way the
-//! SERVICE's own sentence spells it (`UPDATE_NEW`) rather than the way the member declares it. A
+//! LAST rather than first, and the value that reports the updated attributes spelled PER
+//! OPERATION: the single-item writes print the service's own `UPDATE_NEW` for it, the keyed
+//! UPDATE the member's declared `UPDATED_NEW`. A
 //! value the set does not list — a declared spelling in another case, a prefix of one, one with a
 //! trailing space — is refused by that very sentence, and so is the listed spelling the enum does
 //! not declare: what the sentence names is the set the service PRINTS, not the set the API
@@ -35,10 +36,15 @@ use crate::table_items::create_active_table;
 /// The table every row addresses.
 const TABLE: &str = "ReturnValuesStatedSet";
 
-/// The clause this service's own check of the member states: the requirement alone, over the
-/// set that check names.
-const CLAUSE: &str = "Failed to satisfy constraint: Member must satisfy enum value set: \
-                      [ALL_OLD, UPDATED_OLD, ALL_NEW, UPDATE_NEW, NONE]";
+/// The clause the single-item WRITES state for the member: the requirement alone, over the set
+/// those operations print — with `UPDATE_NEW` for the value that reports the updated attributes.
+const WRITE_CLAUSE: &str = "Failed to satisfy constraint: Member must satisfy enum value set: \
+                            [ALL_OLD, UPDATED_OLD, ALL_NEW, UPDATE_NEW, NONE]";
+
+/// The same clause as the keyed UPDATE states it, which prints the member's DECLARED spelling of
+/// that value: one member, two operations, two sentences.
+const UPDATE_CLAUSE: &str = "Failed to satisfy constraint: Member must satisfy enum value set: \
+                             [ALL_OLD, UPDATED_OLD, ALL_NEW, UPDATED_NEW, NONE]";
 
 /// The operations that carry the member, each with a well-formed request for `TABLE` so the only
 /// thing a row can be refused for is the value it names the member with.
@@ -59,17 +65,16 @@ fn requests(value: &str) -> Vec<(&'static str, Value)> {
     ]
 }
 
-/// RULE: every value outside the member's declared enum — the spelling the clause itself lists
+/// RULE: every value outside the member's declared enum — the spelling either clause itself lists
 /// included — is refused 400 `ValidationException` with that check's own sentence, over the set
-/// the service states, whichever operation carried the member.
+/// the operation that carried the member states.
 #[tokio::test]
 async fn a_value_outside_the_declared_enum_is_refused_over_the_set_the_service_states() {
     let router = emulator();
     create_active_table(&router, TABLE, &[("pk", "HASH", "S")]).await;
-    let expected = validation_envelope(&[CLAUSE.to_string()]);
 
     for (case, value) in [
-        ("the listed spelling the enum does not declare", "UPDATE_NEW"),
+        ("the spelling the writes list that the enum does not declare", "UPDATE_NEW"),
         ("a declared value in another case", "updated_new"),
         ("a prefix of a declared value", "UPDATED"),
         ("a declared value with trailing space", "ALL_NEW "),
@@ -83,6 +88,10 @@ async fn a_value_outside_the_declared_enum_is_refused_over_the_set_the_service_s
                 "case {case:?} ({operation}, {value:?}): expected 400 ValidationException, got \
                  {status} with {answered}"
             );
+            let expected = validation_envelope(&[match operation {
+                "UpdateItem" => UPDATE_CLAUSE.to_string(),
+                _ => WRITE_CLAUSE.to_string(),
+            }]);
             let stated = message(&answered);
             assert_eq!(
                 stated, expected,

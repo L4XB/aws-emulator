@@ -7,14 +7,16 @@
 //! every row — and each is read back over the inputs it generalises over:
 //!
 //! * RULE A — a resume token that is no key of the schema being paged is refused with ONE fixed
-//!   sentence and nothing behind it: no reason clause, no attribute, no index and no type. The
+//!   message: the invalid-token verdict and the phrase for that defect class behind it, with no
+//!   attribute, no index and no type in it. The
 //!   rows vary HOW the token fails to be that key, the schema it is read through and the read
 //!   that carried it. The sibling sentence a token that IS that key but falls outside the
 //!   query's own range predicate earns is read back beside it, and a token the previous page
 //!   reported still resumes.
-//! * RULE B — a per-table write-request list PAST the maximum its shape declares breaks the
-//!   MAP's own value constraint, so it is stated at the map member with the submitted map quoted
-//!   and the value shape's WHOLE declared set — both ends of the bound. The rows vary how far
+//! * RULE B — a per-table write-request list PAST the maximum its shape declares is a fact of
+//!   the ENTRY that carried it, so it is stated at the element path the request validator builds
+//!   down to that entry's collection, over the maximum alone and echoing nothing. The rows vary
+//!   how far
 //!   past the maximum the list goes and what the writes are; the control is a list AT the
 //!   maximum, which is served.
 //! * RULE C — every refusal about one entry of the legacy `Expected` map carries the counted
@@ -57,11 +59,13 @@ const BATCHED: &str = "SixClassesBatched";
 const GUARDED: &str = "SixClassesGuarded";
 
 /// AWS's whole refusal of a resume token that is no key of the schema being paged, written out
-/// here as a literal so the WORDING is what the rows are held to.
-const START_KEY_INVALID: &str = "The provided starting key is invalid";
+/// here as a literal so the WORDING is what the rows are held to: the verdict and the phrase for
+/// that defect class behind it.
+const START_KEY_INVALID: &str =
+    "The provided starting key is invalid: The provided key element does not match the schema";
 
-/// The clause a `Key`-shaped member earns for the same mismatch, which the sentence above must
-/// NOT carry.
+/// The clause a `Key`-shaped member earns ALONE for the same mismatch, which the message above
+/// states behind its verdict.
 const KEY_SCHEMA_MISMATCH: &str = "The provided key element does not match the schema";
 
 /// The counted prefix every refusal about a member of a write's own request opens with.
@@ -185,9 +189,13 @@ async fn a_cursor_that_is_no_key_of_the_paged_schema_states_one_fixed_sentence()
                 (400, "ValidationException", START_KEY_INVALID),
                 "case {case:?}: expected exactly {START_KEY_INVALID:?}, got {status} with {body}"
             );
-            // Nothing of the token, the schema or the index, and no reason clause behind the
-            // sentence: the whole message is fixed text for the class.
-            for absent in [KEY_SCHEMA_MISMATCH, "pk", "sk", "gpk", "spare", "other", INDEX] {
+            // Nothing of the token, the schema or the index: the whole message is fixed text for
+            // the class — the verdict and the key schema's own mismatch phrase behind it.
+            assert!(
+                stated.ends_with(KEY_SCHEMA_MISMATCH),
+                "case {case:?}: the key-schema phrase stands behind the verdict, got {stated:?}"
+            );
+            for absent in ["pk", "sk", "gpk", "spare", "other", INDEX] {
                 assert!(
                     !stated.contains(absent),
                     "case {case:?}: the refusal must not state {absent:?}, got {stated:?}"

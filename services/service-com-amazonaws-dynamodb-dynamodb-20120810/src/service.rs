@@ -243,6 +243,10 @@ mod attribute_value_members;
 /// where they share it rather than once per layer.
 mod request_body_document;
 
+/// Where ONE operation publishes another value SET for a member this service checks itself
+/// than the set recorded beside that member.
+mod checked_enum_sets;
+
 /// The layer BEFORE every constraint: a body value whose JSON class the member it is bound
 /// to cannot be read from, which is a marshalling failure rather than a constraint
 /// violation and is answered as a different error class.
@@ -411,7 +415,9 @@ fn requirement(kind: &ViolationKind) -> Option<String> {
 ///   attributes `UPDATE_NEW`, which is the service's own wording for it rather than the
 ///   member's declared spelling, while the clause naming the member path and the rejected
 ///   value states the order this service publishes for that enum ([`PUBLISHED_ENUM_ORDERS`]),
-///   which is what the validating walk's own clause about the member states;
+///   which is what the validating walk's own clause about the member states. The KEYED UPDATE
+///   states that same requirement-alone sentence over the member's DECLARED spelling of it
+///   instead ([`checked_enum_sets`]): one member, two operations, two sentences;
 /// * `conditionalOperator` states the values its own `ConditionalOperator` declares
 ///   (`smithy_query(query="shape", shape="com.amazonaws.dynamodb#ConditionalOperator")`
 ///   gives `AND OR`), in that declaration order — which is not the order the generic request
@@ -434,7 +440,7 @@ const SERVICE_CHECKED_ENUMS: &[(&str, StatedEnumSets, CheckedEnumClause)] = &[
         "returnValues",
         StatedEnumSets {
             requirement_alone: &["ALL_OLD", "UPDATED_OLD", "ALL_NEW", "UPDATE_NEW", "NONE"],
-            path_and_value: &["ALL_NEW", "UPDATED_OLD", "ALL_OLD", "NONE", "UPDATED_NEW"],
+            path_and_value: PUBLISHED_RETURN_VALUE_ORDER,
         },
         CheckedEnumClause::RequirementAlone,
     ),
@@ -532,6 +538,9 @@ struct EnumClauses {
     /// The forms this operation states a member the service checks itself in, where they are
     /// not the ones recorded beside that member.
     checked: Vec<(&'static str, CheckedEnumClause)>,
+    /// The value SETS this operation publishes for such a member, where they are not the ones
+    /// recorded beside it ([`checked_enum_sets`]).
+    stated: Vec<(&'static str, StatedEnumSets)>,
     /// The parameters this operation's own request code refuses in its own words, each with
     /// the message that check states.
     worded: Vec<CheckedParameter>,
@@ -558,6 +567,15 @@ impl EnumClauses {
             .map_or(recorded, |(_, form)| *form)
     }
 
+    /// The sets a clause about the member at `path` names, given the sets recorded beside
+    /// that member.
+    fn sets(&self, path: &str, recorded: StatedEnumSets) -> StatedEnumSets {
+        self.stated
+            .iter()
+            .find(|(member, _)| *member == path)
+            .map_or(recorded, |(_, sets)| *sets)
+    }
+
     /// The message this operation's own check words for a value outside the set of the member
     /// at `path`, or `None` where that operation words none ([`OPERATION_CHECKED_PARAMETERS`]).
     fn worded_refusal(&self, path: &str) -> Option<String> {
@@ -573,6 +591,7 @@ fn enum_clauses(operation: &str) -> EnumClauses {
     EnumClauses {
         bare: bare_enum_members(operation),
         checked: checked_enum_overrides(operation),
+        stated: checked_enum_sets::overrides(operation),
         worded: operation_checked_parameters(operation),
         order: value_set_reading_order(operation),
         read_past_the_walk: members_checked_after_the_walk(operation),
@@ -1212,6 +1231,13 @@ const REQUIRED_TAG_LISTS: &[(&str, &str)] = &[
 /// found to be stated in an order of its own needs its own entry here.
 /// `tests/all/enum_value_set_order.rs` reads both groups back over the operations and
 /// members that carry them, so the difference is visible rather than silent.
+/// The order this service publishes `ReturnValue`'s set in where the clause names the member
+/// path and the rejected value — one definition, read by [`PUBLISHED_ENUM_ORDERS`] and by the
+/// sets the members this service checks ITSELF publish ([`SERVICE_CHECKED_ENUMS`]), so the two
+/// readers of that member cannot state two orders.
+const PUBLISHED_RETURN_VALUE_ORDER: &[&str] =
+    &["ALL_NEW", "UPDATED_OLD", "ALL_OLD", "NONE", "UPDATED_NEW"];
+
 const PUBLISHED_ENUM_ORDERS: &[&[&str]] = &[
     // `StreamSpecification$StreamViewType`, which the model declares as
     // `NEW_IMAGE OLD_IMAGE NEW_AND_OLD_IMAGES KEYS_ONLY`
@@ -1234,8 +1260,8 @@ const PUBLISHED_ENUM_ORDERS: &[&[&str]] = &[
     // `ReturnValue`, whose set the service is observed to state in THIS order; the model's
     // own declaration order is a different one
     // (`smithy_query(query="shape", shape="com.amazonaws.dynamodb#ReturnValue")`), and what
-    // the literal below holds is the order the refusal STATES, not that declaration.
-    &["ALL_NEW", "UPDATED_OLD", "ALL_OLD", "NONE", "UPDATED_NEW"],
+    // the constant below holds is the order the refusal STATES, not that declaration.
+    PUBLISHED_RETURN_VALUE_ORDER,
     // `Select`, which a keyed read and a table walk both carry and the model declares as
     // `ALL_ATTRIBUTES ALL_PROJECTED_ATTRIBUTES SPECIFIC_ATTRIBUTES COUNT`
     // (`smithy_query(query="shape", shape="com.amazonaws.dynamodb#Select")`), while the
@@ -2667,7 +2693,7 @@ fn enum_clause(violation: &Violation, enums: &EnumClauses, own_words: bool) -> O
     if own_words {
         if let Some((sets, recorded)) = service_checked_enum(&violation.path) {
             let form = enums.form(&violation.path, recorded);
-            let stated = sets.stated_in(form);
+            let stated = enums.sets(&violation.path, sets).stated_in(form);
             return match form {
                 CheckedEnumClause::RequirementAlone => Some(format!(
                     "Failed to satisfy constraint: {}",

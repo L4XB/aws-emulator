@@ -6,8 +6,8 @@
 //! RULE A — a resume token that is not a well-formed key of the schema being paged (a key
 //! attribute missing, an attribute outside that key schema, or a key attribute whose
 //! `AttributeValue` type is not the one the table's `AttributeDefinitions` declare) is
-//! refused with the FIXED invalid-token sentence, "The provided starting key is invalid", and
-//! nothing behind it — one
+//! refused with the FIXED invalid-token verdict, "The provided starting key is invalid", and
+//! the phrase for that defect class behind it — one
 //! message for the class, with no variable part and nothing of the token in it. The rows span
 //! HOW the token fails to be that key, the
 //! schema
@@ -36,10 +36,9 @@
 //! member that operation accepts, `MultiRegionConsistency` among them: the whole message is
 //! fixed text with no variable part.
 //!
-//! RULE E — a `BatchWriteItem` clause about the KEYS of `RequestItems`, and one about a VALUE of
-//! it holding more writes than a value may, quote the submitted map
+//! RULE E — a `BatchWriteItem` clause about the KEYS of `RequestItems` quotes the submitted map
 //! in the OBJECT rendering the service's request validator states a refused structure value
-//! with, while a list that asks one table for NO write at all is stated at the path down to
+//! with, while a list OUTSIDE the bound its own shape declares is stated at the path down to
 //! that entry's collection and echoes nothing.
 //!
 //! Every call goes over the wire through the same `MultiServiceRouter` the emulator's front
@@ -54,9 +53,10 @@ use crate::emulator::{
 };
 
 /// The whole refusal a token that is no key of the schema being paged earns, written out as a
-/// literal so the WORDING is what the rows are held to: the fixed invalid-token sentence, with
-/// no reason clause behind it.
-const START_KEY_INVALID: &str = "The provided starting key is invalid";
+/// literal so the WORDING is what the rows are held to: the fixed invalid-token verdict and the
+/// phrase for that defect class behind it.
+const START_KEY_INVALID: &str =
+    "The provided starting key is invalid: The provided key element does not match the schema";
 
 /// The sibling sentence a token that IS that key but lies outside the comparison the query's
 /// condition draws earns, which RULE A must not borrow.
@@ -64,7 +64,7 @@ const OUTSIDE_THE_PREDICATE: &str = "The provided starting key does not match th
                                      predicate";
 
 /// The clause the schema states for a key that is not the one it declares, which a `Key` MEMBER
-/// earns ALONE — and which a refused resume token's message does NOT carry.
+/// earns ALONE — and which a refused resume token states behind its own verdict.
 const KEY_SCHEMA_MISMATCH: &str = "The provided key element does not match the schema";
 
 /// The table every row of RULE A pages: a composite primary key, a global secondary index of
@@ -242,11 +242,11 @@ async fn a_malformed_resume_token_states_the_fixed_class_message() {
                 stated, expected,
                 "case {case:?}: expected exactly {expected:?}, got {stated:?}"
             );
-            // Fixed text for the class: one invalid-token sentence, with neither the key
-            // schema's own mismatch clause nor anything the token or the request named.
+            // Fixed text for the class: the invalid-token verdict with the key schema's own
+            // mismatch phrase behind it, and nothing the token or the request named.
             assert!(
-                !stated.contains(KEY_SCHEMA_MISMATCH),
-                "case {case:?}: the key-schema clause stays out of this sentence, got {stated:?}"
+                stated.ends_with(KEY_SCHEMA_MISMATCH),
+                "case {case:?}: the key-schema clause stands behind this verdict, got {stated:?}"
             );
             for absent in [
                 "pk",
@@ -702,7 +702,7 @@ async fn a_batched_write_states_each_request_map_constraint_where_it_belongs() {
         );
     }
 
-    // The VALUE half: a list outside the bound the map's value shape declares
+    // The VALUE half: the bound the map's value shape declares
     // (`smithy_query(query="shape", shape="com.amazonaws.dynamodb#BatchWriteItemRequestMap")`
     // gives a value of `WriteRequests`, `@length` 1..25) is that LIST's own constraint, so its
     // clause names the path down to the ENTRY that held it, echoes nothing of the request and

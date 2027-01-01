@@ -24,11 +24,10 @@
 //!
 //! 3. The bound the model declares on the VALUES of a batched write's `RequestItems`
 //!    (`smithy_query(query="shape", shape="com.amazonaws.dynamodb#BatchWriteItemRequestMap")`
-//!    gives a value of `WriteRequests`, `@length` 1..25) is a constraint of the MAP: a map
-//!    holding a list outside it is refused by ONE clause, naming the map's own lowerCamel member
-//!    path, quoting the submitted map and stating the whole set a value must satisfy — both ends
-//!    of the bound, the maximum first — however many of its entries left the bound and at
-//!    whichever end.
+//!    gives a value of `WriteRequests`, `@length` 1..25) is the constraint each LIST's own shape
+//!    declares, so it is stated at the path the request validator builds down to the ENTRY that
+//!    held the list, echoing nothing of the request and naming the one end of the bound that
+//!    list left — one clause per entry that left it, counted by the envelope.
 //!
 //! Every call goes over the wire through the same `MultiServiceRouter` the emulator's front doors
 //! use, from `crate::emulator`.
@@ -406,6 +405,15 @@ fn map_value_refusal(request_items: &Value) -> String {
     validation_envelope(&clauses)
 }
 
+/// The whole message a map one of whose entries ran PAST that maximum earns: the clause names
+/// the element path down to that entry's collection and the maximum it broke, echoing nothing.
+fn past_the_maximum_refusal(table: &str) -> String {
+    validation_envelope(&[format!(
+        "Value at 'RequestItems.{table}.member' failed to satisfy constraint: Member must have \
+         length less than or equal to {MOST_REQUESTS}"
+    )])
+}
+
 /// `count` puts of distinct items for `table`.
 fn puts(count: usize) -> Vec<Value> {
     (0..count)
@@ -427,34 +435,42 @@ async fn a_request_items_value_outside_its_bound_is_stated_at_its_own_entry() {
     create_active_table(&router, TABLE, &[("pk", "HASH", "S")]).await;
     create_active_table(&router, "ClauseSetsByLayer2", &[("pk", "HASH", "S")]).await;
 
-    // Each row: the case and the map the request sends. The rows span which END of the bound the
-    // entry left, how far past the maximum it went, whether the writes are puts or deletes, how
-    // many entries the map carries and how many of them left the bound — each earning a clause at
-    // its own entry, naming the end that entry left.
-    let rows: Vec<(&str, Value)> = vec![
+    // Each row: the case, the map the request sends and the clause that map earns. The rows span
+    // which END of the bound the entry left, how far past the maximum it went, whether the writes
+    // are puts or deletes, how many entries the map carries and how many of them left the bound —
+    // each earning a clause at its own entry, naming the end that entry left.
+    let rows: Vec<(&str, Value, String)> = vec![
         (
             "one entry one request past the maximum",
             json!({TABLE: puts(MOST_REQUESTS + 1)}),
+            past_the_maximum_refusal(TABLE),
         ),
         (
             "one entry twice the maximum, deletes",
             json!({TABLE: deletes(MOST_REQUESTS * 2)}),
+            past_the_maximum_refusal(TABLE),
         ),
         (
             "one entry given no write at all",
             json!({TABLE: Vec::<Value>::new()}),
+            map_value_refusal(&json!({TABLE: Vec::<Value>::new()})),
         ),
         (
             "two entries, one past the maximum and one inside the bound",
             json!({TABLE: puts(MOST_REQUESTS + 1), "ClauseSetsByLayer2": deletes(1)}),
+            past_the_maximum_refusal(TABLE),
         ),
         (
             "two entries, both outside the bound at opposite ends",
             json!({TABLE: puts(MOST_REQUESTS + 1), "ClauseSetsByLayer2": Vec::<Value>::new()}),
+            map_value_refusal(
+                &json!({TABLE: puts(MOST_REQUESTS + 1),
+                        "ClauseSetsByLayer2": Vec::<Value>::new()}),
+            ),
         ),
     ];
 
-    for (case, request_items) in rows {
+    for (case, request_items, expected) in rows {
         let (status, body) = call(
             &router,
             "BatchWriteItem",
@@ -462,7 +478,6 @@ async fn a_request_items_value_outside_its_bound_is_stated_at_its_own_entry() {
         )
         .await;
         let stated = message(&body);
-        let expected = map_value_refusal(&request_items);
         assert_eq!(
             (status, error_code(&body).as_str(), stated.as_str()),
             (400, "ValidationException", expected.as_str()),

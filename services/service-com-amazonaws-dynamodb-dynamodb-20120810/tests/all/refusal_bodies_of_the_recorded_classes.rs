@@ -3,8 +3,9 @@
 //! The BODY a 400 of this service carries for four refusal classes, each driven over a table of
 //! requests rather than over one:
 //!
-//! 1. an `ExclusiveStartKey` that is no key of the schema being paged earns the fixed sentence
-//!    "The provided starting key is invalid" ALONE, with no reason clause behind it — whichever
+//! 1. an `ExclusiveStartKey` that is no key of the schema being paged earns the fixed verdict
+//!    "The provided starting key is invalid" with the key schema's own mismatch phrase behind
+//!    it — whichever
 //!    paged read carries
 //!    it, whichever schema it is read through and however the token differs from that schema;
 //! 2. a legacy COMBINING member outside its value set is refused in the form the write that
@@ -24,12 +25,11 @@
 //!    missing table to be reported as the miss that operation models;
 //! 5. a constraint violation on the batched write's `RequestItems` map is refused in AWS's
 //!    constraint template — the counting envelope, `Value `, the submitted map in the object
-//!    rendering of its write requests, `at '`, the member
+//!    rendering of its write requests where the clause quotes a value, `at '`, the member
 //!    path the request validator builds, `' failed to satisfy constraint: ` and the constraint
 //!    sentence — so a caller reads the member path and the offending value
-//!    out of the message, for the form the map's KEYS must take and for a VALUE holding more
-//!    writes than one may. A list carrying NO write at all is a fact of that entry's collection
-//!    instead, so it is
+//!    out of the message, for the form the map's KEYS must take. A list OUTSIDE the bound its own
+//!    shape declares is a fact of that ENTRY's collection instead, so it is
 //!    stated at the path down to that collection and echoes nothing (`smithy_query(query="shape",
 //!    shape="com.amazonaws.dynamodb#BatchWriteItemRequestMap")` gives a key of `TableArn` and a
 //!    value of `WriteRequests`, `@length{min:1,max:25}`).
@@ -68,12 +68,13 @@ const ABSENT: &str = "RecordedRefusalAbsent";
 
 /// AWS's whole refusal of a resume token that is no key of the schema being paged, written out
 /// here rather than read off the crate under test so the WORDING is what these rows are held to:
-/// the fixed invalid-token sentence, with no reason clause behind it.
-const START_KEY_INVALID: &str = "The provided starting key is invalid";
+/// the fixed invalid-token verdict and the defect class's phrase behind it.
+const START_KEY_INVALID: &str =
+    "The provided starting key is invalid: The provided key element does not match the schema";
 
-/// The clause a `Key` MEMBER that is not the table's primary key earns, which the message above
-/// does NOT carry: one key schema, two members read through it, and only the `Key` member's
-/// refusal states the mismatch.
+/// The clause a `Key` MEMBER that is not the table's primary key earns ALONE, which the message
+/// above states BEHIND its verdict: one key schema, two members read through it, and only the
+/// `Key` member's refusal states the mismatch on its own.
 const KEY_SCHEMA_MISMATCH: &str = "The provided key element does not match the schema";
 
 /// The longest an ENTRY of a filtered export's substitution map may be, in bytes: the documented
@@ -199,8 +200,8 @@ async fn a_cursor_that_is_no_key_of_the_schema_states_the_fixed_class_message() 
                 "case {case:?}: expected exactly {START_KEY_INVALID:?}, got {status} with {body}"
             );
             assert!(
-                !stated.contains(KEY_SCHEMA_MISMATCH),
-                "case {case:?}: the key schema's own clause stays out of this sentence, \
+                stated.ends_with(KEY_SCHEMA_MISMATCH),
+                "case {case:?}: the key schema's own clause stands behind this verdict, \
                  got {stated:?}"
             );
         }
@@ -509,11 +510,12 @@ const REQUEST_ITEMS_PATH: &str = "requestItems";
 async fn a_refused_request_items_map_states_each_constraint_where_it_belongs() {
     let router = seeded().await;
 
-    // Each row: the case and the map the request sends. The two constraints of the member are
-    // facts of DIFFERENT things — the form its KEYS must take is the map's own, and the bound its
-    // values are held to is each LIST's own — so the key clause quotes the submitted map at the
-    // map's member path, in the one rendering every clause about that member carries, while a
-    // list outside its bound is stated at the path down to its own entry and echoes nothing.
+    // Each row: the case, the map the request sends and the requirement its list broke. The two
+    // constraints of the member are facts of DIFFERENT things — the form its KEYS must take is the
+    // map's own, and the bound its values are held to is each LIST's own — so the key clause
+    // quotes the submitted map at the map's member path, in the one rendering every clause about
+    // that member carries, while a list outside its bound is stated at the path down to its own
+    // entry and echoes nothing.
     let put = |at: usize| json!({"PutRequest": {"Item": {"pk": {"S": format!("k{at}")}}}});
     let delete = |at: usize| json!({"DeleteRequest": {"Key": {"pk": {"S": format!("k{at}")}}}});
     let rows: Vec<(&str, Value, &str)> = vec![

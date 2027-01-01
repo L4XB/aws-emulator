@@ -289,9 +289,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         proxy.network_configuration = updated;
         // Rendered from the STORED record, so this call reports what the next read reports. The
-        // `dnsName` it publishes is the name the create minted for this proxy: an update carries
-        // no addressability and cannot rename the proxy, so none of the parts that name is made
-        // of moved (`crate::state::published_dns_name`).
-        Ok(proxy.to_network_update_output(now))
+        // `dnsName` it publishes is the host this emulator is reached at
+        // (`crate::state::announced_proxy_host`): a network update moves WHERE the proxy's nodes
+        // sit and carries no addressability, so the address a client dials is unchanged.
+        let dns_name = crate::state::announced_proxy_host(ctx);
+        Ok(proxy.to_network_update_output(now, &dns_name))
     }
 }

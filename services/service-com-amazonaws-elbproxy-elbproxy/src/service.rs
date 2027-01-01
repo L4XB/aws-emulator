@@ -68,11 +68,6 @@ impl EmulatedService<::engine::InMemoryEngine> {
     /// generated [`ServiceDefinition`], which constructs each operation from it; the
     /// operation's behaviour lives in that operation's own `impl Operation`.
     pub fn new(engine: Arc<::engine::InMemoryEngine>) -> Self {
-        // The name every proxy of this service publishes as its `dnsName` is answered by the
-        // resolvers of this emulator out of THIS service's own store, so the reading is
-        // recorded on the shared engine as the service is mounted
-        // (`crate::state::register_published_names`).
-        crate::state::register_published_names(&*engine);
         Self {
             entry: crate::ServiceDefinition::new(engine),
         }

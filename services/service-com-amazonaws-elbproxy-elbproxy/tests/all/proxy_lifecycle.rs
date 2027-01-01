@@ -598,23 +598,19 @@ async fn a_created_proxy_is_reported_by_every_read_from_the_record_it_stored() {
             is_proxy_id(&id),
             "case {case:?}: expected a generated proxy id, got {id:?} from {arn:?}"
         );
-        // The `dnsName` is the name this service MINTS for the proxy: the addressability scheme
-        // it was created with, its own name and the id its ARN carries as the first label, the
-        // Region as a label of its own, under the zone this emulator may announce a name in.
-        // This harness serves the router on no endpoint of its own
-        // (`smithy_server_runtime::UNSERVED_URL_BASE`), so that zone is the one RFC 6761
-        // reserves for the interface the core binds its listeners on; the rule over every base
-        // this emulator can be served at is asserted by `proxy_updates_and_published_values`.
+        // The `dnsName` is the host this emulator is REACHED at, which is the address a client
+        // that resolves the published value dials. This harness serves the router on no endpoint
+        // of its own (`smithy_server_runtime::UNSERVED_URL_BASE`), so that host is the name RFC
+        // 6761 reserves for the interface the core binds its listeners on; the rule over every
+        // base this emulator can be served at is asserted by
+        // `proxy_updates_and_published_values`.
         let dns_name = created.dns_name.clone().unwrap_or_default();
-        let expected_dns_name = format!(
-            "internal-{}-{id}.{REGION}.elb.{}",
-            row.name,
-            ::service_common::data_plane_addressing::LOOPBACK_ZONE
-        );
+        let expected_dns_name =
+            ::service_common::data_plane_addressing::LOOPBACK_ZONE.to_string();
         assert_eq!(
             dns_name, expected_dns_name,
-            "case {case:?}: expected the name minted for this proxy ({expected_dns_name:?}), got \
-             {dns_name:?}"
+            "case {case:?}: expected the host this emulator is reached at \
+             ({expected_dns_name:?}), got {dns_name:?}"
         );
         assert!(
             ::service_common::data_plane_addressing::is_announceable_host(&dns_name)

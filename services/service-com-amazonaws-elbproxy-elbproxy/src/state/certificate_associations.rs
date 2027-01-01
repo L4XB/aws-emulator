@@ -270,13 +270,6 @@ mod tests {
             proxy_version: "1.27".to_string(),
             role_arn: "arn:aws:iam::123456789012:role/elb-proxy".to_string(),
             network_configuration: crate::ops::types::ProxyNetworkConfiguration::default(),
-            published_host: super::super::proxy_dns_name(
-                "px",
-                "0123456789abcdef",
-                true,
-                "us-west-2",
-                "localhost",
-            ),
             created_at: now,
             ready_at: now + PROXY_READY_AFTER,
             customer_kms_key_arn: None,

@@ -35,12 +35,13 @@
 //! reads serve and each instant is the one those bytes were stored at, so a rewrite is
 //! reported by every read.
 //!
-//! The `dnsName` every one of those replies carries is the other way round: it is MINTED ONCE,
-//! by the create that mints the proxy's identity, from the proxy itself — its addressability
-//! scheme, its own `name`, the id its ARN carries and the Region it was created in — and stored
-//! with the proxy ([`Proxy::published_host`], minted by `published_dns_name`), because no later
-//! call changes any of those parts. So `CreateProxy`, `GetProxy`, `ListProxies` and
-//! `UpdateProxyNetworkConfiguration` all render the one stored value and cannot disagree.
+//! The `dnsName` every one of those replies carries is derived too, and from the PROCESS rather
+//! than from the proxy: it is the host this emulator is reached at, read as each reply is
+//! rendered (`published_dns_name`), because a client hands that value to its own resolver and
+//! then dials what comes back — so the member carries an address this emulator answers on rather
+//! than a name minted for the proxy, and no proxy stores an address this process may no longer be
+//! reached at. `CreateProxy`, `GetProxy`, `ListProxies` and `UpdateProxyNetworkConfiguration` are
+//! all handed that one host, so they cannot disagree.
 
 mod certificate_associations;
 mod certificate_consumers;
@@ -61,7 +62,6 @@ pub use network_placement::*;
 pub use proxy_attributes::*;
 pub use proxy_updates::*;
 pub use published_dns_name::*;
-pub use published_names::register_published_names;
 pub use tags::*;
 
 use std::collections::BTreeMap;
@@ -530,12 +530,6 @@ pub struct Proxy {
     pub proxy_version: String,
     pub role_arn: String,
     pub network_configuration: ProxyNetworkConfiguration,
-    /// The name this proxy PUBLISHES as its `dnsName`, minted by the create from the proxy's
-    /// own identity — its addressability scheme, its `name`, the id its ARN carries and the
-    /// Region it was created in — under the zone this emulator announces in
-    /// (`published_dns_name`). Stored rather than derived per read because no later call
-    /// changes a part of it, so every read reports the value the create published.
-    pub published_host: String,
     pub created_at: SystemTime,
     /// When this proxy's `create-in-progress` -> `active` move falls due
     /// ([`PROXY_READY_AFTER`]).
@@ -685,15 +679,15 @@ impl Proxy {
         update_id
     }
 
-    /// The stored proxy as `CreateProxy`'s own output, publishing the name this proxy was
-    /// minted with as its `dnsName` (`published_dns_name`).
-    pub fn to_create_output(&self, now: SystemTime) -> CreateProxyOutput {
+    /// The stored proxy as `CreateProxy`'s own output, publishing `dns_name` — the host this
+    /// emulator is reached at ([`announced_proxy_host`]) — as its `dnsName`.
+    pub fn to_create_output(&self, now: SystemTime, dns_name: &str) -> CreateProxyOutput {
         CreateProxyOutput {
             arn: Some(self.arn.clone()),
             name: Some(self.name.clone()),
             r#type: Some(self.proxy_type.clone()),
             proxy_version: Some(self.proxy_version.clone()),
-            dns_name: Some(self.published_host.clone()),
+            dns_name: Some(dns_name.to_string()),
             role_arn: Some(self.role_arn.clone()),
             network_configuration: Some(self.network_configuration.clone()),
             status: Some(self.status(now)),
@@ -704,14 +698,15 @@ impl Proxy {
     }
 
     /// The stored proxy as `GetProxy`'s output — the same members `CreateProxy` reported,
-    /// read back out of the record that create wrote.
-    pub fn to_get_output(&self, now: SystemTime) -> GetProxyOutput {
+    /// read back out of the record that create wrote, publishing the same host as its
+    /// `dnsName`.
+    pub fn to_get_output(&self, now: SystemTime, dns_name: &str) -> GetProxyOutput {
         GetProxyOutput {
             arn: Some(self.arn.clone()),
             name: Some(self.name.clone()),
             r#type: Some(self.proxy_type.clone()),
             proxy_version: Some(self.proxy_version.clone()),
-            dns_name: Some(self.published_host.clone()),
+            dns_name: Some(dns_name.to_string()),
             role_arn: Some(self.role_arn.clone()),
             network_configuration: Some(self.network_configuration.clone()),
             status: Some(self.status(now)),
@@ -723,17 +718,20 @@ impl Proxy {
 
     /// The stored proxy as `UpdateProxyNetworkConfiguration`'s output: the same members
     /// `GetProxy` reports, read back out of the record the update just wrote, so the call
-    /// that changed the placement reports what the next read will report.
+    /// that changed the placement reports what the next read will report. A network update
+    /// carries no addressability, so the host it publishes is the one every other reply
+    /// publishes.
     pub fn to_network_update_output(
         &self,
         now: SystemTime,
+        dns_name: &str,
     ) -> UpdateProxyNetworkConfigurationOutput {
         UpdateProxyNetworkConfigurationOutput {
             arn: Some(self.arn.clone()),
             name: Some(self.name.clone()),
             r#type: Some(self.proxy_type.clone()),
             proxy_version: Some(self.proxy_version.clone()),
-            dns_name: Some(self.published_host.clone()),
+            dns_name: Some(dns_name.to_string()),
             role_arn: Some(self.role_arn.clone()),
             network_configuration: Some(self.network_configuration.clone()),
             status: Some(self.status(now)),
@@ -743,13 +741,14 @@ impl Proxy {
         }
     }
 
-    /// The stored proxy as the `ProxySummary` `ListProxies` reports.
-    pub fn to_summary(&self, now: SystemTime) -> ProxySummary {
+    /// The stored proxy as the `ProxySummary` `ListProxies` reports, publishing the same host
+    /// as its `dnsName` as every other reply of this service.
+    pub fn to_summary(&self, now: SystemTime, dns_name: &str) -> ProxySummary {
         ProxySummary {
             arn: Some(self.arn.clone()),
             name: Some(self.name.clone()),
             r#type: Some(self.proxy_type.clone()),
-            dns_name: Some(self.published_host.clone()),
+            dns_name: Some(dns_name.to_string()),
             vpc_id: self.vpc_id(),
             status: Some(self.status(now)),
             created_at: Some(as_timestamp(self.created_at)),
@@ -1049,7 +1048,6 @@ mod tests {
             proxy_version: "1.27".to_string(),
             role_arn: "arn:aws:iam::123456789012:role/elb-proxy".to_string(),
             network_configuration: ProxyNetworkConfiguration::default(),
-            published_host: proxy_dns_name("px", "0123456789abcdef", true, "us-west-2", "localhost"),
             created_at,
             ready_at: created_at + PROXY_READY_AFTER,
             customer_kms_key_arn: None,

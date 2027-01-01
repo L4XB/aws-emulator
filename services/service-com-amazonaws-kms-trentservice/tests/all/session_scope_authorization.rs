@@ -106,7 +106,11 @@ pub(crate) async fn federated_session(
 
 /// Create a role allowing every KMS action, assume it with `session_policy` as the scope the
 /// credential is minted with, and answer the session's access key id and ARN.
-async fn role_session(
+///
+/// Shared with the sibling suite `tests/all/explicit_deny_refusal_sentence.rs`, which needs
+/// the same scoped credential to assert how a refusal the scope decided is WORDED: one helper,
+/// so both suites mint the scope the same way.
+pub(crate) async fn role_session(
     emulator: &Emulator,
     role_name: &str,
     session_policy: &str,

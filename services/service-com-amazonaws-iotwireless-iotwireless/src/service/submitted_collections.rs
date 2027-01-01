@@ -10,9 +10,9 @@
 //! is a SUMMARY of its size — `<n> items`, `<n> entries` — which is wire text no service emits
 //! (`vendor/smithy-schema-server/src/constraints.rs`). The collection itself is still in the
 //! request, so a clause stated at a collection member quotes it element for element: a list as
-//! `[<element>, …]`, with a structure element printed over every member its shape DECLARES (an
-//! unset one as `null`) and a floating-point member written the way a service prints one
-//! (`10.0`, never `10`).
+//! `[<element>, …]`, with a structure element printed over every member the printing layer prints
+//! it with (an unset one as `null`) and a floating-point member written the way a service prints
+//! one (`10.0`, never `10`).
 //!
 //! Nothing here renders any of that: the collecting walk, the renderings and every bound on
 //! what one clause may quote are `service_common::validation`'s, which runs the protocol's own
@@ -91,6 +91,34 @@ pub const COLLECTION_MEMBERS: &[(&str, &str)] = &[
     ("GetPositionEstimate", "cellTowers.lte"),
 ];
 
+/// The members a shape is PRINTED with inside the value a clause quotes, for the shapes this
+/// service's refusals print with a member the public model does not declare.
+///
+/// The validating layer in front of this service prints its OWN request type rather than the
+/// published shape, and for the LTE cell that type carries one measurement-report member more
+/// than the model declares (`smithy_query(query="shape", shape="LteObj")` declares `Mcc`, `Mnc`,
+/// `EutranCid`, `Tac`, `LteLocalId`, `LteTimingAdvance`, `Rsrp`, `Rsrq`, `NrCapable` and
+/// `LteNmr`, in that order): the new-radio report beside the LTE one, which no request can set
+/// and which therefore always prints unset. The list and its order are fixed text of that
+/// layer's printing, so they are stated here rather than derived from any request, and a shape
+/// not named here prints over the members its own schema declares.
+const PRINTED_MEMBERS: service_common::validation::PrintedMembers = &[(
+    "LteObj",
+    &[
+        "mcc",
+        "mnc",
+        "eutranCid",
+        "tac",
+        "lteLocalId",
+        "lteTimingAdvance",
+        "rsrp",
+        "rsrq",
+        "nrCapable",
+        "lteNmr",
+        "nrNmr",
+    ],
+)];
+
 /// The collections `req` carried, rendered as a clause quotes one and keyed by the member path
 /// the validating walk reports each at — the reading
 /// `service_common::restated_refusal::RestatedRefusalOperation::reading_collections` asks for.
@@ -133,10 +161,12 @@ pub fn submitted_collections(
 /// The one reading every arm above performs, for the operation whose input schema `Op` names.
 ///
 /// The renderings this service states, and all it states: a STRUCTURE printed over every member
-/// its shape declares with an unset one as `null`, an INSTANT in the modelled wire form the
-/// framework's own walk states, and a FLOATING-POINT member written the way a service prints one
-/// — the three choices the shared walk cannot make for a caller, because a clause quoting a
-/// collection of structures quotes their members. Everything else is that walk's.
+/// the printing layer prints it with — every member its shape declares, with an unset one as
+/// `null`, and for a shape [`PRINTED_MEMBERS`] names that layer's own member list — an INSTANT in
+/// the modelled wire form the framework's own walk states, and a FLOATING-POINT member written
+/// the way a service prints one — the three choices the shared walk cannot make for a caller,
+/// because a clause quoting a collection of structures quotes their members. Everything else is
+/// that walk's.
 fn collections<Op: Operation>(
     protocol: &dyn ServerHttpProtocol,
     req: &RtRequest,
@@ -149,7 +179,7 @@ fn collections<Op: Operation>(
             req,
             MAX_WALKED_POSITIONS,
             MAX_QUOTED_VALUE,
-            service_common::validation::PrintedStructures::MembersDeclared,
+            service_common::validation::PrintedStructures::MembersPrinted(PRINTED_MEMBERS),
             service_common::validation::modelled_instant,
             service_common::validation_message::float_value_text,
         );
@@ -188,6 +218,49 @@ mod tests {
                     .iter()
                     .any(|(named, _)| *named == operation),
                 "case {operation:?}: an operation declaring no bounded collection is not read"
+            );
+        }
+    }
+
+    /// RULE: a shape's printed member list is the members its own schema declares, in
+    /// declaration order and in the spelling a clause states a member in, followed by whatever
+    /// the printing layer's own request type carries beyond them — so the table cannot drift
+    /// from the model as the model gains or renames a member.
+    #[test]
+    fn a_printed_member_list_extends_the_shapes_declared_members() {
+        // (case, the shape's schema, how many members the printing layer carries beyond the
+        // ones the model declares)
+        let rows: &[(&str, &::aws_smithy_schema::Schema, usize)] = &[(
+            "LteObj",
+            &crate::ops::types::LteObj::SCHEMA,
+            // The new-radio measurement report beside the LTE one, which no request can set.
+            1,
+        )];
+
+        for (case, schema, beyond) in rows {
+            let printed = PRINTED_MEMBERS
+                .iter()
+                .find(|(shape, _)| shape == case)
+                .map(|(_, members)| *members)
+                .unwrap_or_else(|| panic!("case {case:?}: the table must name this shape"));
+            let declared: Vec<String> = schema
+                .members()
+                .iter()
+                .filter_map(|member| member.member_name())
+                .map(::aws_smithy_schema_server::constraints::path::member)
+                .collect();
+            assert_eq!(
+                printed.len(),
+                declared.len() + beyond,
+                "case {case:?}: expected {} declared member(s) plus {beyond} more, got \
+                 {printed:?}",
+                declared.len()
+            );
+            assert_eq!(
+                printed[..declared.len()],
+                declared[..],
+                "case {case:?}: expected the declared members first, in declaration order, \
+                 got {printed:?}"
             );
         }
     }

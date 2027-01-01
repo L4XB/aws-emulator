@@ -49,7 +49,7 @@ const DL_CLASSES: &[&str] =
 
 /// `DisassociateWirelessDeviceFromMulticastGroup` over the wire: the modelled route is
 /// `DELETE /multicast-groups/{Id}/wireless-devices/{WirelessDeviceId}`.
-async fn disassociate(
+pub(crate) async fn disassociate(
     router: &MultiServiceRouter,
     group_id: &str,
     device_id: &str,

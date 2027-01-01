@@ -11,13 +11,16 @@
 //! clause the QUOTING front door states at a collection member quotes the COLLECTION the
 //! request carried, `Value '[<element>, …]' at '<member path>' failed to satisfy constraint:
 //! <requirement>` — a string element as its own text, a floating-point element with a
-//! fractional part, and a STRUCTURE element printed over every member its shape declares with
-//! an unset one as `null`. The framework's validating walk checks a collection's `@length` on
+//! fractional part, and a STRUCTURE element printed over every member the printing layer prints
+//! it with — every member its shape declares, with an unset one as `null`, and for a shape whose
+//! printed form carries a member the published model does not declare that layer's own list.
+//! The framework's validating walk checks a collection's `@length` on
 //! the member, before it descends into the elements, so the collection is read back off the
 //! request; the envelope, the member path and the requirement stay the framework's.
 //!
 //! The rows differ along what the rule generalises over: the element TYPE (string, float,
-//! structure), the bound broken (a maximum and a minimum), where the collection sits (a
+//! structure), which of a structure element's members the request set, how many elements the
+//! collection carries, the bound broken (a maximum and a minimum), where the collection sits (a
 //! top-level member, one nested under a structure, one nested under a list ELEMENT) and the
 //! front door that answered — the other door states no value for a collection either, which is
 //! the one row that is not about quoting.
@@ -135,11 +138,34 @@ fn lte_cell() -> Value {
 }
 
 /// That same cell as a clause prints it: every member `LteObj` declares, in declaration order,
-/// with one the request left unset as `null` and `NrCapable` at the default the model declares.
+/// with one the request left unset as `null` and `NrCapable` at the default the model declares,
+/// followed by the new-radio report member the printing layer's own request type carries and the
+/// published shape does not, which therefore always prints unset.
 /// Source: `smithy_query(query="shape", shape="LteObj")`.
 const PRINTED_LTE_CELL: &str = "LteObj(mcc=310, mnc=410, eutranCid=100000, tac=1200, \
                                 lteLocalId=null, lteTimingAdvance=null, rsrp=null, rsrq=null, \
-                                nrCapable=false, lteNmr=null)";
+                                nrCapable=false, lteNmr=null, nrNmr=null)";
+
+/// The same cell with every optional member the request CAN set carried — the defaulted boolean
+/// overridden included — so the printed form is asserted over what a request sets as well as over
+/// what it leaves unset.
+fn lte_cell_set() -> Value {
+    json!({
+        "Mcc": 311,
+        "Mnc": 480,
+        "EutranCid": 100_001,
+        "Tac": 1201,
+        "LteTimingAdvance": 7,
+        "Rsrp": -90,
+        "Rsrq": -10.5,
+        "NrCapable": true,
+    })
+}
+
+/// That cell as a clause prints it, over the same member list in the same order.
+const PRINTED_LTE_CELL_SET: &str = "LteObj(mcc=311, mnc=480, eutranCid=100001, tac=1201, \
+                                    lteLocalId=null, lteTimingAdvance=7, rsrp=-90, rsrq=-10.5, \
+                                    nrCapable=true, lteNmr=null, nrNmr=null)";
 
 /// One TD-SCDMA network measurement report the model's `TdscdmaNmrObj` accepts.
 fn tdscdma_report() -> Value {
@@ -157,6 +183,7 @@ const PRINTED_TDSCDMA_REPORT: &str =
 async fn a_quoted_clause_states_the_collection_the_request_carried() {
     let over_gateways = GATEWAY_LIST_MAX + 1;
     let over_lte = LTE_CELL_MAX + 1;
+    let far_over_lte = LTE_CELL_MAX * 2;
     let over_reports = TDSCDMA_NMR_MAX + 1;
     let over_tags = TAG_LIST_MAX + 1;
 
@@ -201,6 +228,44 @@ async fn a_quoted_clause_states_the_collection_the_request_carried() {
             json!({ "CellTowers": { "Lte": vec![lte_cell(); over_lte] } }),
             quoted(
                 &rendered(&vec![PRINTED_LTE_CELL.to_string(); over_lte]),
+                "cellTowers.lte",
+                &at_most_length(LTE_CELL_MAX),
+            ),
+        ),
+        (
+            "the same list with every settable member SET, printed over the same members",
+            Method::POST,
+            "/position-estimate",
+            json!({ "CellTowers": { "Lte": vec![lte_cell_set(); over_lte] } }),
+            quoted(
+                &rendered(&vec![PRINTED_LTE_CELL_SET.to_string(); over_lte]),
+                "cellTowers.lte",
+                &at_most_length(LTE_CELL_MAX),
+            ),
+        ),
+        (
+            "a longer list of the two cells together, quoted unabridged",
+            Method::POST,
+            "/position-estimate",
+            json!({
+                "CellTowers": {
+                    "Lte": (0..far_over_lte)
+                        .map(|index| if index % 2 == 0 { lte_cell() } else { lte_cell_set() })
+                        .collect::<Vec<Value>>(),
+                },
+            }),
+            quoted(
+                &rendered(
+                    &(0..far_over_lte)
+                        .map(|index| {
+                            if index % 2 == 0 {
+                                PRINTED_LTE_CELL.to_string()
+                            } else {
+                                PRINTED_LTE_CELL_SET.to_string()
+                            }
+                        })
+                        .collect::<Vec<String>>(),
+                ),
                 "cellTowers.lte",
                 &at_most_length(LTE_CELL_MAX),
             ),

@@ -11,16 +11,17 @@
 //! non-empty token on every page but the last, which is what lets an SDK paginator terminate.
 //! What the TERMINAL page reports in that member follows the filter the request named, which is
 //! what this service is recorded to answer: a listing of the devices of one MULTICAST GROUP
-//! serves the member carrying the empty string, and every other form of the listing serves no
-//! token member at all. Source for the member's optionality and the pagination binding:
+//! reports the exhausted cursor of that group's membership as the empty string once the page
+//! reached a member of it, and serves no token member at all where it reached none — as serves
+//! no other form of the listing. Source for the member's optionality and the pagination binding:
 //! `smithy_query(query="operation", operation="ListWirelessDevices")` — output `NextToken`
 //! (`@length` 0..4096, neither `@required` nor `@default`), `@paginated` with
 //! `outputToken=NextToken` and `pageSize=MaxResults`.
 //!
 //! The rows differ along the page size the list is walked at (including both published
 //! `MaxResults` bounds), the filter the walk is narrowed by (none, the destination, the device
-//! type, a FUOTA task, a multicast group, and a filter nothing matches), and therefore how many
-//! devices and how many pages the traversal covers.
+//! type, a FUOTA task, a multicast group, a multicast group no device joined, and a filter
+//! nothing matches), and therefore how many devices and how many pages the traversal covers.
 //!
 //! The wire harness and the resource seeds are the ones the sibling suites already have:
 //! `tests/all/*.rs` are modules of ONE test target, so `router`, `call` and the seeds are
@@ -32,6 +33,7 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use super::destination_and_wireless_device_lifecycle::{call, router};
 use super::multicast_group_device_association::{associate, seed_destination, seed_device, seed_group};
+use super::multicast_group_device_disassociation::disassociate;
 
 /// `MaxResults`' published range on `ListWirelessDevices`.
 /// Source: `smithy_query(query="operation", operation="ListWirelessDevices")`.
@@ -93,9 +95,11 @@ async fn read_page(router: &MultiServiceRouter, case: &str, uri: &str) -> Page {
 /// What the TERMINAL page of one listing reports in the token member.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum TerminalToken {
-    /// No token member at all — every form of this listing but the multicast-group one.
+    /// No token member at all — every form of this listing but the multicast-group one, and
+    /// that one too where the page reached no member of the group.
     Absent,
-    /// The member, carrying the empty string — the multicast-group-filtered listing.
+    /// The member, carrying the empty string — a multicast-group-filtered page that reached a
+    /// member of the group.
     Empty,
 }
 
@@ -220,8 +224,9 @@ async fn join_task(router: &MultiServiceRouter, task_id: &str, device_id: &str) 
 
 /// RULE: the device listing names a further page with a non-empty `NextToken` and ends the
 /// traversal the way the request's filter decides — the multicast-group listing serves the
-/// member carrying the empty string, every other form of the listing serves no member —
-/// whatever the page size, the filter and the number of devices the traversal covers.
+/// member carrying the empty string once the page reached a member of the group, every other
+/// page serves no member — whatever the page size, the filter and the number of devices the
+/// traversal covers.
 #[tokio::test]
 async fn the_device_listing_serves_a_token_only_while_a_further_page_exists() {
     let router = router();
@@ -330,7 +335,7 @@ async fn the_device_listing_serves_a_token_only_while_a_further_page_exists() {
             "filtered by a multicast group no device joined".to_string(),
             "&multicastGroupId=mg-00000000-0000-0000-0000-000000000000".to_string(),
             Vec::new(),
-            TerminalToken::Empty,
+            TerminalToken::Absent,
         ),
         (
             "a destination no device uses".to_string(),
@@ -359,6 +364,86 @@ async fn the_device_listing_serves_a_token_only_while_a_further_page_exists() {
             assert_eq!(
                 pages, expected_pages,
                 "case {case:?}: expected {expected_pages} page(s), took {pages}"
+            );
+        }
+    }
+}
+
+/// RULE: the multicast-group listing's terminal page reports the empty-string token for as
+/// long as the page reached a member of the group, and no token member once it reaches none —
+/// so the answer follows the group's CURRENT membership and not the fact that the request
+/// named a group. The rows differ along how many devices joined the group and how many of them
+/// are released before the listing is read.
+#[tokio::test]
+async fn the_multicast_listing_stops_serving_the_token_member_once_no_device_is_left() {
+    // (case, how many devices join the group, how many of them are released again)
+    let rows: &[(&str, usize, usize)] = &[
+        ("one device, still joined", 1, 0),
+        ("one device, released", 1, 1),
+        ("three devices, none released", 3, 0),
+        ("three devices, two released", 3, 2),
+        ("three devices, every one released", 3, 3),
+    ];
+
+    for (case, joined, released) in rows {
+        let router = router();
+        seed_destination(&router, DESTINATION).await;
+        let group = seed_group(
+            &router,
+            json!({ "LoRaWAN": { "RfRegion": "US915", "DlClass": "ClassB" } }),
+        )
+        .await;
+        let mut devices: Vec<String> = Vec::new();
+        for index in 0..*joined {
+            let device = seed_device(
+                &router,
+                json!({
+                    "Type": "LoRaWAN",
+                    "Name": format!("membership-{index}"),
+                    "DestinationName": DESTINATION,
+                    "LoRaWAN": { "DevEui": format!("720000000000000{index}") },
+                }),
+            )
+            .await;
+            let (status, answered) = associate(&router, &group, &device).await;
+            assert_eq!(
+                status,
+                StatusCode::NO_CONTENT,
+                "case {case:?}: joining {device} expected 204, got {status} {answered}"
+            );
+            devices.push(device);
+        }
+        for device in devices.iter().take(*released) {
+            let (status, answered) = disassociate(&router, &group, device).await;
+            assert_eq!(
+                status,
+                StatusCode::NO_CONTENT,
+                "case {case:?}: releasing {device} expected 204, got {status} {answered}"
+            );
+        }
+
+        let remaining = joined - released;
+        let terminal = if remaining == 0 {
+            TerminalToken::Absent
+        } else {
+            TerminalToken::Empty
+        };
+        // Both a whole-list page and a page size that splits the membership, so the rule is
+        // asserted on a terminal page reached directly and on one reached by resuming.
+        for max_results in [MAX_RESULTS_MIN, 1] {
+            let case = format!("{case} at maxResults={max_results}");
+            let (served, _) = walk(
+                &router,
+                &case,
+                &format!("&multicastGroupId={group}"),
+                max_results,
+                terminal,
+            )
+            .await;
+            assert_eq!(
+                served.len(),
+                remaining,
+                "case {case:?}: expected {remaining} member(s) served, got {served:?}"
             );
         }
     }

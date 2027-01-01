@@ -38,9 +38,6 @@ tracing = { workspace = true }
 # vendor/emulator-telemetry pin the same), so the workspace keeps one `time`. The root
 # manifest is not editable here, so this cannot be a `workspace = true` reference.
 time = "0.3.55"
-# The Public Suffix List, compiled in: which suffixes a registry actually delegates
-# under, so `DomainName` resolution asks a real rule rather than a hand-cut TLD table.
-psl = "2"
 # `OperationId` values: AWS renders them as UUIDs, so mint real v4 UUIDs.
 uuid = { version = "1", features = ["v4"] }
 

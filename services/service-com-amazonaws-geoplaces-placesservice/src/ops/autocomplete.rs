@@ -6,7 +6,7 @@
 //! SearchNearby and SearchText answer from — and reports, per result, which
 //! sections of its own text the query's terms accounted for.
 //!
-//! Two request members this catalog cannot distinguish on:
+//! Two request members that select no different RESULT from this catalog:
 //!
 //! * `PostalCodeMode` chooses how a postal code that SPANS several localities is
 //!   enumerated. Every postal code this catalog holds belongs to one locality, so
@@ -14,10 +14,13 @@
 //!   single entry for it.
 //! * `AdditionalFeatures` carries exactly one value (`Core`), and the model
 //!   documents no result member as gated behind it, so every result carries the
-//!   core fields the catalog holds for it — and a request asking for it has asked
-//!   for nothing beyond the core result, so it stays in this operation's own
-//!   pricing tier
-//!   ([`crate::state::ComAmazonawsGeoplacesPlacesserviceState::pricing_bucket`]).
+//!   core fields the catalog holds for it whether or not the request named that
+//!   value. What the member DOES decide is the pricing tier the response
+//!   announces: naming the core fields is asking to be charged for them, so such a
+//!   request is charged in the core tier rather than in the tier an unqualified
+//!   type-ahead query falls in
+//!   ([`crate::state::ComAmazonawsGeoplacesPlacesserviceState::pricing_bucket`]),
+//!   which is why the tier differs between two otherwise identical requests.
 //!
 //! ## Shape of an operation
 //!
@@ -321,9 +324,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let limit = crate::state::AUTOCOMPLETE_MAX_RESULTS.page_size(input.max_results);
         candidates.truncate(limit);
 
-        // `AutocompleteAdditionalFeature` declares `Core` alone, so a request of
-        // this operation asks for nothing beyond the core result and is charged in
-        // this operation's own tier; the resolution is the shared one all the same.
+        // The tier THIS request is charged in, resolved the one way the whole
+        // service resolves it — from what the request asked for before which
+        // operation answered it. `AutocompleteAdditionalFeature` declares `Core`
+        // alone, so no request of this operation asks for anything beyond the core
+        // result, but naming that value is still asking to be charged for the core
+        // fields, which is the core tier and not the tier an unqualified
+        // type-ahead query falls in.
         let pricing_bucket = state.pricing_bucket(
             Self::NAME,
             input.intended_use.as_deref(),

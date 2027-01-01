@@ -14,9 +14,11 @@
 //! registry delegates to the account.
 //!
 //! That is a rule rather than a list this crate maintains, and the Public
-//! Suffix List is where the boundary is published; the `psl` crate carries it
-//! compiled in, so `com`, `co.uk`, `com.au` and every ccTLD are suffixes names
-//! are registered under, while an ordinary name beneath one is not. The SYNTAX
+//! Suffix List is where the boundary is published; this service reads it
+//! through the tree's one home for that list
+//! ([`::service_common::public_suffix`]), so `com`, `co.uk`, `com.au` and every
+//! ccTLD are suffixes names are registered under, while an ordinary name
+//! beneath one is not. The SYNTAX
 //! half of the rule — what a label may carry and how long a name may be — is
 //! [`super::validate_domain_name`], shared with every other member of this
 //! service that takes a DNS name.
@@ -28,21 +30,22 @@ use super::validate_domain_name;
 /// REGISTRABLE — exactly one label in front of the public suffix its names are
 /// registered under.
 ///
-/// `psl::suffix` answers the public suffix OF its argument, falling back to the
-/// list's implicit "any unknown single label" rule for a suffix it does not
-/// carry, so a name under a test or example top-level label is read the same
-/// way as one under a registry's. Names are not case sensitive (RFC 4343), and
-/// the suffix the list answers with is measured off the end of the name, so the
-/// labels in front of it are what this counts.
+/// The list answers the public suffix OF a name, falling back to its implicit
+/// "any unknown single label" rule for a suffix it does not carry, so a name
+/// under a test or example top-level label is read the same way as one under a
+/// registry's. It is read through the tree's one home for that list
+/// ([`::service_common::public_suffix`]), which is asked about the name however
+/// it is cased (RFC 4343) and answers with the suffix measured off the end of
+/// the name, so the labels in front of it are what this counts.
 pub fn is_zone_domain_name(domain_name: &str) -> bool {
     if validate_domain_name(domain_name).is_err() {
         return false;
     }
     let lowercased = domain_name.to_ascii_lowercase();
-    let Some(suffix) = psl::suffix(lowercased.as_bytes()) else {
+    let Some(suffix) = ::service_common::public_suffix::suffix_of(&lowercased) else {
         return false;
     };
-    let Some(start) = lowercased.len().checked_sub(suffix.as_bytes().len()) else {
+    let Some(start) = lowercased.len().checked_sub(suffix.len()) else {
         return false;
     };
     // The suffix has to be a tail of the name's LABELS, not of its characters:

@@ -700,3 +700,164 @@ fn only_the_minted_spelling_of_an_opaque_byte_token_reads_back() {
         );
     }
 }
+
+/// One operation that reports a `PricingBucket`, with the tier its UNQUALIFIED
+/// query — one that declares no `IntendedUse: Storage` and names no
+/// `AdditionalFeatures` — is charged in.
+struct Charged {
+    operation: &'static str,
+    /// The tier that operation's unqualified query falls in: recorded behaviour,
+    /// since the model enumerates no bucket tokens. The type-ahead operations,
+    /// which complete what a user is typing, are priced together and the catalog
+    /// searches share the other tier.
+    unqualified: &'static str,
+    /// Does this operation's own `*IntendedUse` enum declare the value that says
+    /// the caller will persist the results? Autocomplete and Suggest declare
+    /// `SingleUse` alone, so neither has a storage-priced variant to report.
+    stores: bool,
+}
+
+/// Every operation that reports a `PricingBucket`, from this crate's
+/// `OPERATIONS.md`.
+const CHARGED: [Charged; 7] = [
+    Charged {
+        operation: "Autocomplete",
+        unqualified: PRICING_BUCKET_LABEL,
+        stores: false,
+    },
+    Charged {
+        operation: "Suggest",
+        unqualified: PRICING_BUCKET_LABEL,
+        stores: false,
+    },
+    Charged {
+        operation: "Geocode",
+        unqualified: PRICING_BUCKET_CORE,
+        stores: true,
+    },
+    Charged {
+        operation: "GetPlace",
+        unqualified: PRICING_BUCKET_CORE,
+        stores: true,
+    },
+    Charged {
+        operation: "ReverseGeocode",
+        unqualified: PRICING_BUCKET_CORE,
+        stores: true,
+    },
+    Charged {
+        operation: "SearchNearby",
+        unqualified: PRICING_BUCKET_CORE,
+        stores: true,
+    },
+    Charged {
+        operation: "SearchText",
+        unqualified: PRICING_BUCKET_CORE,
+        stores: true,
+    },
+];
+
+/// The tier a response announces follows WHAT THE REQUEST ASKED FOR before it
+/// follows which operation answered it, so two requests of one operation that
+/// differ only in `AdditionalFeatures` are charged in different tiers.
+///
+/// The rows cross every operation that reports the header with the three
+/// `IntendedUse` forms a request takes (unstated, the single-use value, the
+/// storage value) and the four feature sets `AdditionalFeatures` takes (none at
+/// all, the core-fields value alone, a feature beyond the core result, and that
+/// feature beside the core value), so no operation can satisfy the rule with a
+/// resolution of its own and none can satisfy it by keying on the operation name.
+#[test]
+fn the_pricing_tier_follows_what_the_request_asked_for() {
+    let state = ComAmazonawsGeoplacesPlacesserviceState::default();
+    for charged in &CHARGED {
+        for (use_case, intended_use) in [
+            ("intended-use-unstated", None),
+            ("single-use", Some("SingleUse")),
+            ("storage", Some(INTENDED_USE_STORAGE)),
+        ] {
+            // The feature sets, each with the tier it falls in when the request
+            // does not also declare a storage use.
+            let asked: [(&str, Vec<String>, &str); 4] = [
+                ("nothing-asked", Vec::new(), charged.unqualified),
+                (
+                    "core-only",
+                    vec![FEATURE_CORE.to_string()],
+                    PRICING_BUCKET_CORE,
+                ),
+                (
+                    "beyond-core",
+                    vec![FEATURE_TIME_ZONE.to_string()],
+                    PRICING_BUCKET_ADVANCED,
+                ),
+                (
+                    "core-beside-a-feature",
+                    vec![FEATURE_CORE.to_string(), FEATURE_TIME_ZONE.to_string()],
+                    PRICING_BUCKET_ADVANCED,
+                ),
+            ];
+            for (asked_case, features, unstored) in asked {
+                // A declared storage use is the rate the request is billed at,
+                // whatever else it asked for — and an operation that models no
+                // such use has no storage tier to report.
+                let stored = intended_use == Some(INTENDED_USE_STORAGE) && charged.stores;
+                let expected = if stored {
+                    PRICING_BUCKET_STORED
+                } else {
+                    unstored
+                };
+                let case = format!("{}/{use_case}/{asked_case}", charged.operation);
+                let bucket = state.pricing_bucket(
+                    charged.operation,
+                    intended_use,
+                    RequestedFeatures::new(Some(&features)),
+                );
+                assert_eq!(
+                    bucket, expected,
+                    "case {case}: expected the {expected:?} tier for a request asking for \
+                     {features:?}, got {bucket:?}"
+                );
+                // The tier is a token of the PRICING vocabulary: never the
+                // operation that answered, and never the request value that
+                // selected it.
+                assert!(
+                    bucket != charged.operation && Some(bucket.as_str()) != intended_use,
+                    "case {case}: expected a pricing token rather than a request or \
+                     operation name, got {bucket:?}"
+                );
+            }
+        }
+
+        // Two requests of ONE operation that differ only in `AdditionalFeatures`:
+        // the tier cannot be a per-operation constant.
+        let unqualified = state.pricing_bucket(
+            charged.operation,
+            None,
+            RequestedFeatures::new(None),
+        );
+        let core_named = state.pricing_bucket(
+            charged.operation,
+            None,
+            RequestedFeatures::new(Some(&[FEATURE_CORE.to_string()])),
+        );
+        assert_eq!(
+            unqualified, charged.unqualified,
+            "case {}/unqualified: expected the {:?} tier, got {unqualified:?}",
+            charged.operation, charged.unqualified
+        );
+        assert_eq!(
+            core_named, PRICING_BUCKET_CORE,
+            "case {}/core-named: expected the {PRICING_BUCKET_CORE:?} tier for a request \
+             naming the core fields, got {core_named:?}",
+            charged.operation
+        );
+        if charged.unqualified != PRICING_BUCKET_CORE {
+            assert_ne!(
+                unqualified, core_named,
+                "case {}: expected the tier to differ between a request naming the core \
+                 fields and one naming no feature, got {unqualified:?} for both",
+                charged.operation
+            );
+        }
+    }
+}

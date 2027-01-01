@@ -87,11 +87,6 @@ service-common = { path = "../common" }
 # shared shell session as the one line that vector spells, with each word quoted
 # as the shell reads it back. Quoting only; it runs nothing.
 shell-words = "1.1"
-# The Public Suffix List, compiled in: the boundary a domain registration sits
-# at, which is what tells the registered domain a Lightsail DNS zone is created
-# for from a name inside that zone. Already in this workspace's lock file, where
-# two other services resolve the same boundary with it.
-psl = "2"
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }

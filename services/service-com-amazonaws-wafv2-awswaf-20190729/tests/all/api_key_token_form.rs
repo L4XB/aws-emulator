@@ -550,7 +550,8 @@ async fn a_key_decrypts_back_to_its_own_definition() {
 async fn a_token_domain_that_is_a_public_suffix_is_refused_everywhere_one_is_taken() {
     // `(case, the domains a request names, the domain WAF is expected to report)`.
     // Each offending value is an entry of the Public Suffix List — the list that
-    // DEFINES a public suffix, read through the `psl` crate: `com`, `co.uk` and
+    // DEFINES a public suffix, read through the tree's one home for it: `com`, `co.uk`
+    // and
     // `gov.au` from its ICANN section and `github.io` from its private one. The list
     // is matched without regard to case, and a name may be written fully qualified
     // with the root's own trailing dot, so those rows are the same suffixes.

@@ -447,19 +447,19 @@ fn has_too_few_labels(name: &str) -> bool {
 
 /// Whether `candidate` is a suffix that a registry delegates names under.
 ///
-/// Asked of the Public Suffix List, which the `psl` crate carries compiled in: a name is
-/// a public suffix exactly when names are registered directly beneath it. That makes this
-/// a rule rather than a list this crate maintains — `com`, `co.uk`, `com.au`, `dev`,
-/// `app`, `ai` and every ccTLD answer yes, while `invalid`, `test`, `localhost` (RFC
-/// 2606, in no registry), an unassigned label such as `zzz`, and an ordinary subdomain
-/// such as `b.example.com` answer no.
+/// Asked of the Public Suffix List, read through the tree's one home for it
+/// ([`::service_common::public_suffix`]): a name is a public suffix exactly when names are
+/// registered directly beneath it. That makes this a rule rather than a list this crate
+/// maintains — `com`, `co.uk`, `com.au`, `dev`, `app`, `ai` and every ccTLD answer yes,
+/// while `invalid`, `test`, `localhost` (RFC 2606, in no registry), an unassigned label
+/// such as `zzz`, and an ordinary subdomain such as `b.example.com` answer no.
 ///
-/// `psl::suffix` returns the public suffix OF its argument, so `candidate` is itself a
-/// public suffix only when the answer is `candidate` and the list knows that rule rather
-/// than falling back to its implicit "any unknown single label" rule.
+/// The list answers the public suffix OF its argument, so `candidate` is itself a public
+/// suffix only when the answer is as long as `candidate` and the list carries that suffix
+/// rather than falling back to its implicit "any unknown single label" rule.
 fn is_public_suffix(candidate: &str) -> bool {
-    psl::suffix(candidate.as_bytes())
-        .is_some_and(|suffix| suffix.is_known() && suffix.as_bytes() == candidate.as_bytes())
+    ::service_common::public_suffix::suffix_of(candidate)
+        .is_some_and(|suffix| suffix.is_known() && suffix.len() == candidate.len())
 }
 
 /// The registrable suffix of `name`: the longest tail of its labels that is a suffix a
@@ -472,14 +472,14 @@ fn is_public_suffix(candidate: &str) -> bool {
 /// suffix and nothing more (`co.uk`) answers itself, so a caller that needs a label in
 /// front of the suffix checks the lengths.
 ///
-/// `psl::suffix` answers the public suffix OF its argument, and `is_known` is what
-/// separates a suffix the list actually carries from its implicit "any unknown single
+/// The list answers the public suffix OF its argument, and whether it CARRIES that suffix
+/// is what separates one a registry delegates from its implicit "any unknown single
 /// label" rule.
 pub fn registrable_suffix_of(name: &str) -> Option<&str> {
-    let suffix = psl::suffix(name.as_bytes()).filter(|suffix| suffix.is_known())?;
-    let start = name.len().checked_sub(suffix.as_bytes().len())?;
+    let suffix =
+        ::service_common::public_suffix::suffix_of(name).filter(|suffix| suffix.is_known())?;
+    let start = name.len().checked_sub(suffix.len())?;
     name.get(start..)
-        .filter(|tail| tail.as_bytes().eq_ignore_ascii_case(suffix.as_bytes()))
 }
 
 /// Lower-case `raw` and check it against the NAME SYNTAX the `DomainName` member

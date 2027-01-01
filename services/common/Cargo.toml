@@ -500,11 +500,13 @@ jmespath = { version = "0.5", default-features = false }
 # codec over bytes: it opens no socket (the core owns it) and reaches nothing off this process.
 rml_rtmp = "0.8"
 # `public_suffix`: which names are PUBLIC SUFFIXES — the names registries delegate
-# registrations under — from the maintained crate that carries the Public Suffix List. It is
-# read HERE, once, for every service that asks: that crate answers through `#[inline]`
-# functions, so each crate that calls it compiles its own copy of the list's whole generated
-# matcher (megabytes of code) into its own library.
-psl = "2"
+# registrations under — from the maintained crate that carries the Public Suffix List as a
+# static table it searches, so the list costs a few hundred kilobytes of data rather than the
+# megabytes of generated matching code a list compiled into functions costs every binary.
+public-suffix = "0.2"
+# `tld`: whether a single-label suffix is one the list carries, which is whether IANA
+# delegates it as a top-level domain — the registry this crate carries as IANA publishes it.
+tld = "2"
 
 [dev-dependencies]
 # `acm_certificate_termination`'s own cases load REAL certificate material, minted by the

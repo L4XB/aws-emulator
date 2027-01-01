@@ -191,16 +191,16 @@ pub const CERTIFICATE_ADDITIONAL_VERIFICATION_REQUIRED: &str = "ADDITIONAL_VERIF
 /// sensitive (RFC 4343), so the answer is lower case, as is every zone name it
 /// is compared against.
 ///
+/// The registered domain is the one the Public Suffix List answers, read through
+/// the tree's one home for that list ([`::service_common::public_suffix`]).
+///
 /// The ONE owner of that mapping, so the certificates of the account resolve a
 /// covered domain to a zone of this store exactly as a zone's own recordset
 /// addresses the names inside it.
 pub fn certificate_validation_zone_name(domain_name: &str) -> Option<String> {
     let covered = domain_name.strip_prefix("*.").unwrap_or(domain_name);
     let lowercased = covered.to_ascii_lowercase();
-    let registered = psl::domain(lowercased.as_bytes())?;
-    std::str::from_utf8(registered.as_bytes())
-        .ok()
-        .map(str::to_string)
+    ::service_common::public_suffix::registered_domain_of(&lowercased)
 }
 
 /// Why the validation of a certificate request did not succeed, and the covered

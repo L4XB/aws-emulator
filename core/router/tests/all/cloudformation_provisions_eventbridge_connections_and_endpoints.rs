@@ -941,3 +941,307 @@ async fn a_declaration_the_owning_service_refuses_fails_the_stack() {
         );
     }
 }
+
+/// The name every revision below declares for the api destination: only the CONNECTION is ever
+/// renamed, so what the revisions vary is which physical connection one and the same destination
+/// is authorized through.
+const PAIR_DESTINATION: &str = "events-pair-destination";
+
+/// One revision of a stack declaring the connection/destination PAIR: the connection's name,
+/// the mutable properties the revision states for each of the two resources, and how the stack
+/// reaches it.
+struct Revision {
+    case: &'static str,
+    /// How the stack is taken to this revision, and the status it must settle at.
+    action: &'static str,
+    settled: &'static str,
+    /// The connection's `Name`. It is the connection's physical id and a property
+    /// `UpdateConnection` does not take, so a revision that changes it REPLACES the connection,
+    /// while a revision that restates it reconfigures the one EventBridge already holds.
+    connection_name: &'static str,
+    /// The connection's `Description`, a mutable property `UpdateConnection` takes.
+    description: &'static str,
+    /// The destination's `HttpMethod` and `InvocationEndpoint`, both mutable properties
+    /// `UpdateApiDestination` takes.
+    http_method: &'static str,
+    invocation_endpoint: &'static str,
+}
+
+/// The revisions, in the order one stack is taken through them: the pair as declared, then an
+/// in-place reconfiguration of both resources, then a rename of the connection — which replaces
+/// it and leaves the destination of the same stack bound to the connection that replaced it.
+const REVISIONS: &[Revision] = &[
+    Revision {
+        case: "the pair as the stack first declares it",
+        action: "CreateStack",
+        settled: "CREATE_COMPLETE",
+        connection_name: "events-pair-connection",
+        description: "the first authorization",
+        http_method: "POST",
+        invocation_endpoint: "https://example.test/first",
+    },
+    Revision {
+        case: "a mutable property restated on each of the two",
+        action: "UpdateStack",
+        settled: "UPDATE_COMPLETE",
+        connection_name: "events-pair-connection",
+        description: "the revised authorization",
+        http_method: "PUT",
+        invocation_endpoint: "https://example.test/second",
+    },
+    Revision {
+        case: "the connection renamed, which replaces it",
+        action: "UpdateStack",
+        settled: "UPDATE_COMPLETE",
+        connection_name: "events-pair-renamed-connection",
+        description: "the revised authorization",
+        http_method: "PUT",
+        invocation_endpoint: "https://example.test/second",
+    },
+];
+
+/// The pair's template at one revision: a connection and the api destination it authorizes,
+/// whose `ConnectionArn` is resolved through that connection's `Fn::GetAtt … Arn` — so the
+/// destination is bound to whichever physical connection the stack holds for that logical id.
+fn pair_template(revision: &Revision) -> String {
+    json!({
+        "AWSTemplateFormatVersion": "2010-09-09",
+        "Resources": {
+            "Conn": {
+                "Type": "AWS::Events::Connection",
+                "Properties": {
+                    "Name": revision.connection_name,
+                    "Description": revision.description,
+                    "AuthorizationType": "BASIC",
+                    "AuthParameters": {
+                        "BasicAuthParameters": {
+                            "Username": "a-user",
+                            "Password": "a-password"
+                        }
+                    }
+                }
+            },
+            "Dest": {
+                "Type": "AWS::Events::ApiDestination",
+                "Properties": {
+                    "Name": PAIR_DESTINATION,
+                    "ConnectionArn": { "Fn::GetAtt": ["Conn", "Arn"] },
+                    "InvocationEndpoint": revision.invocation_endpoint,
+                    "HttpMethod": revision.http_method
+                }
+            }
+        },
+        "Outputs": {
+            "ConnArn": { "Value": { "Fn::GetAtt": ["Conn", "Arn"] } },
+            "DestArn": { "Value": { "Fn::GetAtt": ["Dest", "Arn"] } }
+        }
+    })
+    .to_string()
+}
+
+/// The rule of the suite holds at every point the stack is SETTLED, not only at the create: once
+/// each revision completes, EventBridge holds both resources under the names the stack reports
+/// for them, each with the configuration that revision states, and the destination is authorized
+/// through the connection the stack holds for the connection's logical id — so a revision that
+/// only restates mutable properties reconfigures the very connection that service already holds
+/// (its minted ARN stands still), and one that renames it creates the connection under the new
+/// name, repoints the destination at it and removes the one it replaced.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn every_revision_of_a_stack_keeps_its_connection_and_destination_materialized() {
+    let router = build_router();
+    // A Region of its own, so nothing this suite's other stacks hold can answer for these
+    // resources.
+    let region = "eu-central-1";
+    let stack_name = "events-pair-updates";
+
+    // The connection EventBridge held after the previous revision: its declared name and the ARN
+    // that service minted for it, which is what says whether this revision reconfigured that very
+    // connection or created another one.
+    let mut previous: Option<(&str, String)> = None;
+
+    for revision in REVISIONS {
+        let case = revision.case;
+        let template = pair_template(revision);
+        let (status, body) = cloudformation(
+            &router,
+            region,
+            revision.action,
+            &[("StackName", stack_name), ("TemplateBody", &template)],
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected HTTP 200 from {}, got {status} with body {body}",
+            revision.action
+        );
+
+        let described = settled_stack(&router, region, case, stack_name).await;
+        assert_eq!(
+            opt_element(&described, "StackStatus").as_deref(),
+            Some(revision.settled),
+            "case {case:?}: expected the stack to reach {}, got {described}",
+            revision.settled
+        );
+
+        // Each resource's physical id is the name the revision declares for it.
+        let (status, resources) = cloudformation(
+            &router,
+            region,
+            "DescribeStackResources",
+            &[("StackName", stack_name)],
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected HTTP 200 from DescribeStackResources, got {status} with \
+             body {resources}"
+        );
+        let identifiers = physical_ids_of(&resources);
+        for (logical_id, declared) in [
+            ("Conn", revision.connection_name),
+            ("Dest", PAIR_DESTINATION),
+        ] {
+            assert_eq!(
+                identifiers.get(logical_id).map(String::as_str),
+                Some(declared),
+                "case {case:?}: expected {logical_id}'s physical id to be the declared name \
+                 {declared:?}, got {:?} in {resources}",
+                identifiers.get(logical_id)
+            );
+        }
+
+        // ...and EventBridge answers for both of them under exactly those names.
+        let (status, connection) = events(
+            &router,
+            region,
+            "DescribeConnection",
+            &named_request("Name", revision.connection_name),
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected HTTP 200 from DescribeConnection on {}, the name the stack \
+             reported for the connection, got {status} with body {connection}",
+            revision.connection_name
+        );
+        let (status, destination) = events(
+            &router,
+            region,
+            "DescribeApiDestination",
+            &named_request("Name", PAIR_DESTINATION),
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected HTTP 200 from DescribeApiDestination on \
+             {PAIR_DESTINATION}, got {status} with body {destination}"
+        );
+
+        // What each one reports is what the revision declared for it, and the connection's ARN is
+        // one EventBridge minted beneath the connection's own name.
+        for (what, answered, member, expected) in [
+            (
+                "the connection's Description",
+                &connection,
+                "Description",
+                revision.description,
+            ),
+            (
+                "the connection's AuthorizationType",
+                &connection,
+                "AuthorizationType",
+                "BASIC",
+            ),
+            (
+                "the destination's HttpMethod",
+                &destination,
+                "HttpMethod",
+                revision.http_method,
+            ),
+            (
+                "the destination's InvocationEndpoint",
+                &destination,
+                "InvocationEndpoint",
+                revision.invocation_endpoint,
+            ),
+        ] {
+            judge(
+                case,
+                what,
+                &reported_text(answered, member),
+                region,
+                &Check::Literal(expected),
+            );
+        }
+        let connection_arn = reported_text(&connection, "ConnectionArn");
+        let minted_under = format!(
+            "arn:aws:events:{region}:{ACCOUNT_ID}:connection/{}/",
+            revision.connection_name
+        );
+        assert!(
+            connection_arn.starts_with(&minted_under) && connection_arn.len() > minted_under.len(),
+            "case {case:?}: expected the connection's ConnectionArn to be an ARN under \
+             {minted_under:?} carrying the identifier EventBridge minted, got {connection_arn:?}"
+        );
+
+        // The destination is authorized through the connection THIS stack holds, which is what
+        // its `Fn::GetAtt … Arn` resolved to, and the stack publishes the same two identities.
+        assert_eq!(
+            reported_text(&destination, "ConnectionArn"),
+            connection_arn,
+            "case {case:?}: expected the destination to be bound to the connection the stack \
+             holds ({connection_arn:?}), got {destination}"
+        );
+        let outputs = outputs_of(&described);
+        for (key, expected) in [
+            ("ConnArn", connection_arn.clone()),
+            ("DestArn", reported_text(&destination, "ApiDestinationArn")),
+        ] {
+            assert!(
+                !expected.is_empty(),
+                "case {case:?}: expected EventBridge to report the identity behind output \
+                 {key:?}, got {connection} and {destination}"
+            );
+            assert_eq!(
+                outputs.get(key),
+                Some(&expected),
+                "case {case:?}: expected output {key:?} to be the identity EventBridge holds \
+                 ({expected:?}), got {:?} in {described}",
+                outputs.get(key)
+            );
+        }
+
+        // An in-place revision reconfigured the connection that already existed; a renaming one
+        // created another, and the one it replaced is removed in that service.
+        let held = previous.replace((revision.connection_name, connection_arn.clone()));
+        if let Some((held_name, held_arn)) = held {
+            if held_name == revision.connection_name {
+                assert_eq!(
+                    connection_arn, held_arn,
+                    "case {case:?}: expected the in-place revision to reconfigure the connection \
+                     EventBridge already held ({held_arn:?}), got {connection_arn:?}"
+                );
+            } else {
+                assert_ne!(
+                    connection_arn, held_arn,
+                    "case {case:?}: expected the renamed connection to be another physical \
+                     resource than {held_name:?}, got the same ARN {connection_arn:?}"
+                );
+                let replaced = Resource {
+                    logical_id: "Conn",
+                    declared_name: held_name,
+                    read: "DescribeConnection",
+                    name_member: "Name",
+                };
+                let (status, gone) = resource_gone(&router, region, case, &replaced).await;
+                assert_eq!(
+                    (status, error_code(&gone).as_str()),
+                    (400, RESOURCE_NOT_FOUND),
+                    "case {case:?}: expected DescribeConnection to answer 400 \
+                     {RESOURCE_NOT_FOUND} for the replaced {held_name:?}, got {status} with body \
+                     {gone}"
+                );
+            }
+        }
+    }
+}

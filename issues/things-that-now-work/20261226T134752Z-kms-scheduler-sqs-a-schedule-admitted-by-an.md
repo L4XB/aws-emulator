@@ -40,3 +40,36 @@ actual:   no message is ever returned by ReceiveMessage; the check is terminated
 3. sqs:CreateQueue and read its QueueArn; iam:CreateRole trusted by scheduler.amazonaws.com with an inline policy allowing sqs:SendMessage on that queue and kms:Decrypt on the key.
 4. scheduler:CreateSchedule(Name=<chosen>, KmsKeyArn=<key arn>, FlexibleTimeWindow={Mode:OFF}, ScheduleExpression=at(<now + short lead>), ScheduleExpressionTimezone=UTC, Target={Arn:<queue arn>, RoleArn:<role arn>, Input:'{"from":"<aws.scheduler.schedule-arn>"}'}).
 5. After the at() time passes, poll sqs:ReceiveMessage on the queue. Expect exactly one message with body {"from":"arn:aws:scheduler:<region>:<account>:schedule/default/<chosen>"}; observe that the queue stays empty for the whole observation window.
+
+## Resolution
+
+The leg this check asserts — the admitted schedule fires at the instant its `at(...)`
+expression names, renders `Target.Input` with the schedule's own ARN substituted for the
+schedule-ARN context attribute, and performs exactly one `sqs:SendMessage` to `Target.Arn`,
+while the sibling the key's fence excludes is refused and stored nowhere — runs end to end
+over the real router with Amazon SQS, IAM and KMS mounted beside EventBridge Scheduler on one
+engine
+(`services/service-com-amazonaws-scheduler-awschronosservice/tests/all/context_fenced_key_admits_only_its_own_schedule.rs`).
+
+What this change ADDS is the half of "decrypt under the key" the occurrence path did not
+perform: a schedule naming a customer managed key holds its payload sealed, so the clock now
+has the key service OPEN that schedule's data key — under the encryption context naming the
+schedule — before anything is handed to the target, and an occurrence the key service will no
+longer perform that operation for (a key disabled, a key whose deletion is scheduled, a key
+whose policy no longer reaches the schedule) delivers nothing and is reported to the
+schedule's dead-letter queue under the code the key service answered
+(`src/state/invocation.rs`, `src/state/kms_key_authorization.rs`,
+`tests/all/occurrence_opens_the_schedules_key.rs`).
+
+The recorded check still reaches no verdict on its delivery assertion, for the reason recorded
+for this same replay key in
+`issues/things-that-now-work/20261221T195235Z-kms-scheduler-sqs-the-cmk-schedule-path-fenced.md`
+and
+`issues/things-that-now-work/20261221T105553Z-kms-scheduler-sqs-a-key-policy-scoped-to.md`:
+it arms its one occurrence at `at(now + 75s)` and then polls the target queue inside a 60 s
+check budget, so its observation window closes some twenty seconds before the instant its own
+request asked for. An `at(<instant>)` occurrence is due when the caller said and never earlier
+— a delivery before the named instant is itself a defect
+(`issues/things-that-now-work/20261111T110051Z-cloudformation-scheduler-sqs-a-one-time-eventbridge-scheduler.md`)
+— so the lead instant is declined as the per-run value of the request it is, and no faithful
+change makes that one assertion observable.

@@ -12,10 +12,11 @@
 //!
 //! Where each half is read now:
 //!
-//! * over this very router, by [`crate::scheduler_dead_letter_body_is_the_attempted_call`],
-//!   which grades the same dead-letter event — its body, its `ERROR_CODE` and its
-//!   `ERROR_MESSAGE` as the refusing service's own, by REPLAYING the document the queue
-//!   handed it against the very API its members name — over three target services;
+//! * in `services/service-com-amazonaws-scheduler-awschronosservice/tests/all/dead_letter_delivery.rs`
+//!   and that crate's `tests/all/function_target_dead_letter.rs`, which grade the same
+//!   dead-letter event — its body, its `ERROR_CODE` and its `ERROR_MESSAGE` as the refusing
+//!   service's own — over five target services (the sibling that drove this very router did so
+//!   until the link budget moved those rows into the crate that owns the schedule);
 //! * in `services/service-com-amazonaws-scheduler-awschronosservice/tests/all/target_resource_policy_denial.rs`,
 //!   for a call withheld by the destination's own resource-based policy, over an Amazon SNS
 //!   topic and an Amazon SQS queue, asserting the code that destination's service answers an

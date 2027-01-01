@@ -28,6 +28,12 @@
 //! and the execution role may not invoke the one it does hold) — none of which changes
 //! the request the attempt made.
 //!
+//! RULE: the failure's own detail is reported BESIDE that request, as the sentence the
+//! service that refused the call worded for it — so Lambda's `Function not found: <function>`
+//! names the function the request ADDRESSED, the unqualified ARN, because an asynchronous
+//! invocation is handed on rather than run and so resolves no version to name, and an
+//! authorization refusal names the action and the resource it withheld.
+//!
 //! The second suite below pins the other half of the rule: the invocation the reported
 //! document states is the one the attempt actually makes, read where Lambda holds it.
 
@@ -111,6 +117,16 @@ const RESOURCE_NOT_FOUND: &str = "ResourceNotFoundException";
 /// The refusal AWS's authorization layer answers a call the caller's permissions
 /// withhold with, in the modern form Lambda's protocol spells it in.
 const ACCESS_DENIED: &str = "AccessDeniedException";
+
+/// The fixed text of the sentence Lambda answers an invoke of a function it does not hold
+/// with: `Function not found: ` followed by the function the request ADDRESSED. Stated here
+/// because the question the rows below ask of it is which spelling of the function fills it.
+const FUNCTION_NOT_FOUND_PREFIX: &str = "Function not found: ";
+
+/// The qualifier label a VERSION-resolving reference carries. An asynchronous invocation is
+/// handed on rather than run, so it resolves no version, and the reported sentence names the
+/// unqualified ARN the request addressed rather than one carrying this.
+const LATEST_QUALIFIER: &str = "$LATEST";
 
 const ROWS: &[Row] = &[
     Row {
@@ -292,6 +308,32 @@ async fn a_function_targets_dead_letter_report_states_the_whole_invoke_request()
             message["MessageAttributes"]["RETRY_ATTEMPTS"]["StringValue"].as_str(),
             Some("0"),
             "case {case:?}: expected no retry to be reported, got {message}"
+        );
+        // What the report says BESIDE the code is the sentence the refusing service worded
+        // for that very call. Lambda's, for a function nothing holds, names the function the
+        // request addressed — the UNQUALIFIED ARN, since an asynchronous invocation resolves
+        // no version — and the authorization layer's names the action and the resource.
+        let detail = message["MessageAttributes"]["ERROR_MESSAGE"]["StringValue"]
+            .as_str()
+            .unwrap_or_default();
+        if row.refused_with == RESOURCE_NOT_FOUND {
+            let expected = format!("{FUNCTION_NOT_FOUND_PREFIX}{function_arn}");
+            assert_eq!(
+                detail, expected,
+                "case {case:?}: expected the refusal {expected:?}, got {detail:?}"
+            );
+        } else {
+            for named in [INVOKE_FUNCTION, function_arn.as_str()] {
+                assert!(
+                    detail.contains(named),
+                    "case {case:?}: expected the refusal to name {named:?}, got {detail:?}"
+                );
+            }
+        }
+        assert!(
+            !detail.contains(LATEST_QUALIFIER),
+            "case {case:?}: an asynchronous invocation resolves no version, so the refusal \
+             names no {LATEST_QUALIFIER:?} qualifier, got {detail:?}"
         );
     }
 

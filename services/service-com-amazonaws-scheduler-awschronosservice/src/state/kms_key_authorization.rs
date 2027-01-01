@@ -85,6 +85,17 @@
 //! wrapped data key to open, an emulator carrying no key service, a fault, an answer about the
 //! ciphertext rather than about the authority over the key — establishes nothing and serves the
 //! read, for the same reason a write is refused on nothing else.
+//!
+//! ## So does performing an occurrence
+//!
+//! An occurrence hands its target the schedule's own payload, which this service holds only in
+//! the sealed form the write left it in, so the clock opens it again too
+//! ([`occurrence_unsealing_failure`]) — under the same encryption context, once per attempt.
+//! Nobody called, so that call is the service's own rather than a caller's, and what it
+//! establishes is not a refusal told to a client but an occurrence that could not be performed:
+//! a key whose state admits no use of it, and one whose authorities no longer reach the
+//! schedule, leaves the invocation failed, reported the way every other failed invocation is
+//! ([`super::dead_letter`]).
 
 use ::aws_sdk_kms::error::ProvideErrorMetadata;
 
@@ -242,6 +253,65 @@ pub async fn schedule_unsealing_denial<Eng: ::std::marker::Send + ::std::marker:
         // reports the schedule, never the key material its data is sealed under.
         Ok(_) => None,
         Err(error) => refused_the_operation(&error).then(|| super::kms_key_refusal(key_arn)),
+    }
+}
+
+/// Why the occurrence of a schedule sealed under a customer managed key could NOT be
+/// performed: the key service will no longer OPEN that schedule's data key, so there is no
+/// payload to hand the target — `None` when it opens it, and for every answer that
+/// establishes nothing (see the module docs).
+///
+/// An occurrence is a delivery of data this service holds only in its sealed form, so every
+/// attempt of one opens it again, under the same encryption context the write sealed it
+/// under ([`encryption_context`]) — which is what keeps a key confined to one schedule
+/// confined to it for the schedule's whole life, rather than only at the write that named
+/// it. A key whose state admits no use of it, and one whose authorities no longer reach the
+/// schedule, therefore stops that schedule's occurrences, each as a failed invocation
+/// reported the way every other failed one is ([`super::dead_letter`]): what the report
+/// carries is the key service's own code and sentence for the operation it refused.
+///
+/// Unlike the read a caller makes ([`schedule_unsealing_denial`]), this call is not made on
+/// any caller's behalf — nobody called — so it presents the emulator's own credential and is
+/// decided as a direct call on the key.
+///
+/// `None` for every answer that is not the key service answering the operation: a schedule
+/// under no customer managed key, one carrying no wrapped data key to open, a key of another
+/// account, an emulator carrying no key service to ask, and a call that reached no answer —
+/// none of which says the data could not be opened.
+pub(crate) async fn occurrence_unsealing_failure(
+    callback: &::smithy_server_runtime::EmbeddedEmulator,
+    region: &str,
+    kms_key_arn: Option<&str>,
+    sealed: Option<&SealedDataKey>,
+    schedule_arn: &str,
+) -> Option<super::dead_letter::Failure> {
+    let key_arn = kms_key_arn.filter(|arn| !arn.is_empty())?;
+    let sealed = sealed?;
+    let key_region = key_endpoint_region(region, key_arn)?;
+    let answered = super::invocation::kms_client(callback, key_region)
+        .decrypt()
+        .key_id(key_arn)
+        .ciphertext_blob(::aws_sdk_kms::primitives::Blob::new(sealed.bytes()))
+        .set_encryption_context(Some(encryption_context(schedule_arn)))
+        .send()
+        .await;
+    match answered {
+        // The opened data key is the service's own and is dropped with this call: what the
+        // occurrence hands its target is the schedule's own payload, never key material.
+        Ok(_) => None,
+        Err(error) => {
+            if error.as_service_error().is_some() {
+                Some(super::dead_letter::failure_of(&error))
+            } else {
+                ::tracing::debug!(
+                    schedule = %schedule_arn,
+                    error = %::aws_smithy_types::error::display::DisplayErrorContext(&error),
+                    "the key service did not answer the operation a schedule's occurrence \
+                     would be performed under, so the occurrence is performed"
+                );
+                None
+            }
+        }
     }
 }
 

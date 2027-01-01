@@ -13,8 +13,10 @@
 //!
 //! Where each half is read now:
 //!
-//! * over this very router, by [`crate::scheduler_schedule_starts_its_state_machine_no_earlier_than_nominal`],
-//!   which grades the same never-before-the-nominal-instant rule for a state-machine target;
+//! * in `services/service-com-amazonaws-scheduler-awschronosservice/tests/all/state_machine_target_starts_no_earlier_than_nominal.rs`,
+//!   which grades the same never-before-the-nominal-instant rule for a state-machine target,
+//!   with the scheduler, Step Functions and IAM mounted on one engine (it drove this very
+//!   router until the link budget moved it into the crate that owns the schedule);
 //! * in `services/service-com-amazonaws-scheduler-awschronosservice/tests/all/occurrence_timing.rs`,
 //!   over both `FlexibleTimeWindow` modes, the expression forms and the zone, with Amazon SQS
 //!   and IAM mounted beside the scheduler on one engine;

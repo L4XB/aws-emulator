@@ -93,6 +93,13 @@
 //! is made over the in-process callback either way, so what the target holds afterwards
 //! is what that service's own handlers wrote.
 //!
+//! A schedule that named a customer managed key holds that payload SEALED — the write kept
+//! only the wrapped data key it drew from the key ([`super::kms_key_authorization`]) — so
+//! before anything can be handed over, the key service has to open that data key again,
+//! under the encryption context naming the schedule. A key it will no longer perform that
+//! operation on leaves the occurrence with nothing to deliver, which is a failed invocation
+//! like any other.
+//!
 //! ## When a schedule is done
 //!
 //! A schedule COMPLETES when it has no occurrence left: a one-time `at(...)`
@@ -160,10 +167,11 @@ use super::schedule_metrics::{
     INVOCATIONS_SENT_TO_DEAD_LETTER_COUNT, INVOCATION_ATTEMPT_COUNT, INVOCATION_DROPPED_COUNT,
     TARGET_ERROR_COUNT,
 };
+use super::kms_key_authorization::occurrence_unsealing_failure;
 use super::universal_target::{self, UniversalCall};
 use super::{
     occurrence::Occurrences, service_state, ComAmazonawsSchedulerAwschronosserviceState,
-    RoleSession, ScheduleRecord, FALLBACK_REGION,
+    RoleSession, ScheduleRecord, SealedDataKey, FALLBACK_REGION,
 };
 
 /// Seconds in the minute `MaximumWindowInMinutes` states its window in.
@@ -346,6 +354,13 @@ struct Schedulable {
     /// that fell due between the write and that reading is still owed and is
     /// performed, late, rather than discarded for having been noticed late.
     written: SystemTime,
+    /// The customer managed key the schedule's data is sealed under, where the schedule
+    /// names one, and the WRAPPED data key that sealing produced: an occurrence of such a
+    /// schedule can only be performed once the key service opens that data key again
+    /// ([`super::kms_key_authorization::occurrence_unsealing_failure`]).
+    kms_key_arn: Option<String>,
+    /// See [`Schedulable::kms_key_arn`].
+    sealed_data_key: Option<SealedDataKey>,
 }
 
 impl Schedulable {
@@ -460,6 +475,13 @@ struct Pending {
     attempts: u32,
     /// When the next attempt of it falls due.
     due: SystemTime,
+    /// The customer managed key the schedule's data was sealed under when the occurrence
+    /// fell due, and the wrapped data key that sealing produced: EVERY attempt of the
+    /// invocation opens it again, because each attempt is a delivery of data this service
+    /// holds only sealed ([`Schedulable::kms_key_arn`]).
+    kms_key_arn: Option<String>,
+    /// See [`Pending::kms_key_arn`].
+    sealed_data_key: Option<SealedDataKey>,
 }
 
 impl Invocations {
@@ -806,6 +828,8 @@ fn schedulable_record(record: &ScheduleRecord) -> Option<Schedulable> {
         // that re-expresses or re-points the schedule is the write the series it now
         // states opens at.
         written: record.last_modification_date,
+        kms_key_arn: record.kms_key_arn.clone(),
+        sealed_data_key: record.sealed_data_key.clone(),
     })
 }
 
@@ -1010,6 +1034,11 @@ async fn invoke(
             began,
             attempts: 0,
             due: began,
+            // Read with the occurrence, like the target: the invocation is of the schedule
+            // as it stood when its occurrence fell due, so a later write that re-keys or
+            // removes the schedule neither re-seals nor unseals this occurrence's data.
+            kms_key_arn: schedule.kms_key_arn.clone(),
+            sealed_data_key: schedule.sealed_data_key.clone(),
         },
     )
     .await;
@@ -1163,6 +1192,24 @@ async fn perform(
     .await
     {
         return Attempt::Failed(withheld(ACCESS_DENIED_CODE, refusal));
+    }
+    // What the target is handed is data this service holds SEALED: a schedule naming a
+    // customer managed key keeps only the wrapped data key its write drew from that key
+    // ([`super::kms_key_authorization`]), so the occurrence can be performed only once the
+    // key service opens it again, under the encryption context naming this schedule. A key
+    // the key service will no longer perform that operation on — one whose state admits no
+    // use of it, one whose authorities no longer reach this schedule — leaves the occurrence
+    // undeliverable, which is a failed invocation like any other.
+    if let Some(failure) = occurrence_unsealing_failure(
+        callback,
+        &pending.region,
+        pending.kms_key_arn.as_deref(),
+        pending.sealed_data_key.as_ref(),
+        &pending.schedule_arn,
+    )
+    .await
+    {
+        return Attempt::Failed(failure);
     }
     // The access request the call is subject to: a templated target's is the resource its
     // own kind's call acts on ([`templated_access`]), while a universal target's REQUEST
@@ -2203,6 +2250,9 @@ callback_client!(lambda_client, aws_sdk_lambda, "lambda");
 // Step Functions publishes its endpoint and signs under `states`.
 callback_client!(sfn_client, aws_sdk_sfn, "states");
 callback_client!(kinesis_client, aws_sdk_kinesis, "kinesis");
+// Not a target's API: the key service an occurrence's own data has to be opened by before
+// anything can be handed over ([`super::kms_key_authorization`]).
+callback_client!(kms_client, aws_sdk_kms, "kms");
 
 /// What one occurrence HANDS its target: the target's own `Input` where the schedule
 /// states one, and EventBridge Scheduler's own default event where it states none.
@@ -2739,6 +2789,8 @@ mod tests {
             began: now,
             attempts: 1,
             due,
+            kms_key_arn: None,
+            sealed_data_key: None,
         };
         // (case, when the next attempt is due, whether this tick performs it)
         let rows: [(&str, SystemTime, bool); 4] = [

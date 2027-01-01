@@ -6,9 +6,9 @@
 //! The rule under test: **a `NextToken` names a POSITION a walk already reached, and a listing
 //! that serves such a token rather than refusing it resumes AT that position** — so a continuation
 //! carrying a cursor delivers only the items after the ones already delivered,
-//! while a value this service can place NO cursor for continues no walk it is keeping, so the
-//! request is served what the same request without the member is served: the FIRST page of the
-//! selection (`DescribeAlarmsInput$NextToken` "The token returned by a previous call to
+//! while a value this service can place NO cursor for names no position the selection still holds:
+//! the END of the walk, an empty page with no token
+//! (`DescribeAlarmsInput$NextToken` "The token returned by a previous call to
 //! indicate that there is more data available.", `ListAlarmMuteRulesOutput$NextToken` "If this
 //! field is absent, there are no more results to retrieve."). An EMPTY `NextToken` is no token at
 //! all: the only page it can name is the first.
@@ -39,7 +39,7 @@ const PREFIX: &str = "cursor-alarm-";
 /// The first is no cursor at all; the second reads as a hexadecimal cursor whose bytes are not
 /// text; the third is the padded base64 blob AWS carries its own tokens in. No cursor of this
 /// service's own can be read out of any of them, so a listing that serves such a value answers the
-/// first page of its selection, the page a request carrying no such member is served.
+/// END of its walk: an empty page with no token.
 const FOREIGN_TOKENS: [(&str, &str); 3] = [
     ("a value that is no cursor at all", "not-a-cursor"),
     ("a cursor whose bytes are not text", "fffe"),
@@ -128,7 +128,7 @@ async fn a_continued_alarm_listing_delivers_only_the_alarms_after_the_ones_alrea
 }
 
 #[tokio::test]
-async fn a_token_the_alarm_listing_cannot_place_is_served_its_first_page() {
+async fn a_token_the_alarm_listing_cannot_place_ends_its_walk() {
     let router = build_router();
     let names = given_alarms(&router, 2).await;
     let first = ok(
@@ -150,17 +150,16 @@ async fn a_token_the_alarm_listing_cannot_place_is_served_its_first_page() {
             &json!({"AlarmNamePrefix": PREFIX, "MaxRecords": 2, "NextToken": token}),
         )
         .await;
-        // No cursor of this listing can be read out of that value, so it continues no walk and
-        // asks for the page the same request without it asks for: the first one.
-        assert_eq!(
-            listed_alarms(&listed),
-            names,
-            "case {case:?}: expected the first page {names:?}, got {listed}"
+        // No cursor of this listing can be read out of that value, so it names no alarm of the
+        // selection still to come: the end of the walk.
+        assert!(
+            listed_alarms(&listed).is_empty(),
+            "case {case:?}: expected the empty end of the walk, got {listed}"
         );
         assert_eq!(
             next_token(&listed),
             None,
-            "case {case:?}: both alarms fit the page asked for, so no token is owed, got {listed}"
+            "case {case:?}: the end of a walk owes no token, got {listed}"
         );
         // All three alarm lists the read reports are PRESENT, which is what makes the page
         // readable at all.
@@ -194,7 +193,7 @@ async fn a_token_the_alarm_listing_cannot_place_is_served_its_first_page() {
 }
 
 #[tokio::test]
-async fn a_token_a_relationship_walk_cannot_place_is_served_its_first_page() {
+async fn a_token_a_relationship_walk_cannot_place_ends_its_walk() {
     let router = build_router();
     let children = given_alarms(&router, 2).await;
     let parent = "cursor-parent";
@@ -227,15 +226,14 @@ async fn a_token_a_relationship_walk_cannot_place_is_served_its_first_page() {
             &json!({"ChildrenOfAlarmName": parent, "MaxRecords": 2, "NextToken": token}),
         )
         .await;
-        assert_eq!(
-            listed_alarms(&listed),
-            children,
-            "case {case:?}: expected the first page of the children {children:?}, got {listed}"
+        assert!(
+            listed_alarms(&listed).is_empty(),
+            "case {case:?}: expected the empty end of the children walk, got {listed}"
         );
         assert_eq!(
             next_token(&listed),
             None,
-            "case {case:?}: both children fit the page asked for, so no token is owed, got {listed}"
+            "case {case:?}: the end of a walk owes no token, got {listed}"
         );
     }
 
@@ -255,7 +253,7 @@ async fn a_token_a_relationship_walk_cannot_place_is_served_its_first_page() {
 }
 
 #[tokio::test]
-async fn a_token_the_mute_rule_listing_cannot_place_is_served_its_first_page() {
+async fn a_token_the_mute_rule_listing_cannot_place_ends_its_walk() {
     let router = build_router();
     // The same rule, read through the OTHER listing of this service that serves a token it
     // cannot read: one rule decides what such a token names for both.
@@ -285,15 +283,14 @@ async fn a_token_the_mute_rule_listing_cannot_place_is_served_its_first_page() {
             &json!({"MaxRecords": 2, "NextToken": token}),
         )
         .await;
-        assert_eq!(
-            listed_arns(&listed),
-            both,
-            "case {case:?}: expected the first page {both:?}, got {listed}"
+        assert!(
+            listed_arns(&listed).is_empty(),
+            "case {case:?}: expected the empty end of the walk, got {listed}"
         );
         assert_eq!(
             next_token(&listed),
             None,
-            "case {case:?}: both rules fit the page asked for, so no token is owed, got {listed}"
+            "case {case:?}: the end of a walk owes no token, got {listed}"
         );
     }
 

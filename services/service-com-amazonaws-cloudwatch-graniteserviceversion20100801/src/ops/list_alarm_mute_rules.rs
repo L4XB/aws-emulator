@@ -98,9 +98,8 @@ pub enum ListAlarmMuteRulesErrorModeled {
     // answer with rather than the scaffold's 501.
     InternalServiceFault(InternalServiceFault),
     // Declared because the model declares it, and not answered by the handler below: a value this
-    // listing can place no cursor of its own in continues no walk this service is keeping, so it
-    // is answered the FIRST page of the selection, the answer a request carrying no such member is
-    // given ([`ResumedAt`]).
+    // listing can place no cursor of its own in names no rule of the selection it still holds, so
+    // it is answered the END of the walk — an empty summary list with no token ([`ResumedAt`]).
     InvalidNextToken(InvalidNextToken),
     ResourceNotFoundException(ResourceNotFoundException),
 }
@@ -183,9 +182,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Where this page resumes from, read off the token the request offered
         // ([`crate::state::ResumedAt`], the one rule every listing of this service that SERVES an
         // unplaceable token shares): a value this listing can read a cursor out of names the rule
-        // the page starts at, and one it cannot continues no walk this process is keeping, so it
-        // is answered what the same request carrying no such member is answered — the first page of
-        // the selection.
+        // the page starts at, and one it cannot names no rule of the selection this listing is
+        // still holding, which is the END of the enumeration — an empty
+        // `AlarmMuteRuleSummaries` with no token, so a walk resumed with it stops there rather
+        // than being handed rules an earlier page delivered.
         let resume = crate::state::ResumedAt::of(LISTING, input.next_token.as_deref());
 
         let now = crate::state::now_secs();
@@ -269,7 +269,7 @@ const MAX_PAGE_SIZE: usize = 100;
 /// This operation, as the listing its continuation tokens are bound to names it
 /// ([`crate::state::encode_page_token`]): a cursor another operation's walk minted is no cursor
 /// of this enumeration, so this listing places no position inside it for such a value and serves
-/// the first page of the selection, the answer a request carrying no such member is given
+/// the END of the walk — an empty summary list with no token
 /// ([`crate::state::ResumedAt`]).
 const LISTING: &str = "ListAlarmMuteRules";
 

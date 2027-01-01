@@ -10,9 +10,9 @@
 //! a cursor this listing minted is served the REMAINDER of the listing from that position on, and
 //! an absent (or empty) member asks for the beginning. Two consequences are asserted here: no page
 //! of a walk driven by the cursors this listing minted ever delivers an item an earlier page
-//! delivered, and a value the listing reads no cursor of its own out of continues no walk the
-//! service is keeping, so what it asks for is what the same request without the member asks for —
-//! the FIRST page of the listing.
+//! delivered, and a value the listing reads no cursor of its own out of names no position the
+//! selection still holds, so what it is served is the END of the enumeration — the empty remainder
+//! with no token.
 //!
 //! The rows span what the rule generalises over: WHICH listing is walked (the alarm listing
 //! narrowed by a name prefix, the alarm mute rule listing and the metric data query definition
@@ -248,7 +248,7 @@ async fn a_continuation_delivers_the_remainder_after_the_position_its_token_name
 }
 
 #[tokio::test]
-async fn a_token_no_position_can_be_placed_for_is_answered_the_first_page_of_the_listing() {
+async fn a_token_no_position_can_be_placed_for_is_answered_the_end_of_the_listing() {
     for listing in SERVING_LISTINGS {
         for total in [1_usize, 3] {
             let case = format!("{listing:?}: {total} items");
@@ -285,8 +285,8 @@ async fn a_token_no_position_can_be_placed_for_is_answered_the_first_page_of_the
                 ::hex::encode("~"),
             ));
 
-            // What the listing answers a request carrying NO token at all: the page every value
-            // below is answered too, since none of them continues a walk of this enumeration.
+            // What the listing answers a request carrying NO token at all, so an empty page below
+            // is a POSITION rather than an empty store.
             let (first, _) = page(&router, listing, None, None).await;
             assert_eq!(
                 first, identities,
@@ -296,18 +296,17 @@ async fn a_token_no_position_can_be_placed_for_is_answered_the_first_page_of_the
             for (form, token) in tokens {
                 let case = format!("{case} continued with {form} ({token:?})");
                 let (items, owed) = page(&router, listing, None, Some(&token)).await;
-                assert_eq!(
-                    (&items, &owed),
-                    (&identities, &None),
-                    "case {case:?}: expected the first page {identities:?}, got {items:?}"
+                assert!(
+                    items.is_empty() && owed.is_none(),
+                    "case {case:?}: expected the empty end of the walk with no token, got \
+                     {items:?} with {owed:?}"
                 );
-                // Asked for again with a page size, the same value still continues no walk, so the
-                // first page at that size is served and a read consumes nothing.
+                // Asked for again with a page size, the same value still names no position this
+                // listing holds, and a read consumes nothing.
                 let (again, _) = page(&router, listing, Some(1), Some(&token)).await;
-                assert_eq!(
-                    again,
-                    identities.get(..1).unwrap_or_default().to_vec(),
-                    "case {case:?}: expected the first page of one, got {again:?}"
+                assert!(
+                    again.is_empty(),
+                    "case {case:?}: expected the empty page at a size of one, got {again:?}"
                 );
             }
 

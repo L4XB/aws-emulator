@@ -10,11 +10,10 @@
 //! process alone holds ([`token_tag`]): a token rewritten in transit, truncated, extended or
 //! kept from another operation's walk fails that check and carries no cursor at all. What each
 //! read then does with such a value is its own model's business — the modelled `InvalidNextToken`
-//! where the read refuses one ([`invalid_next_token_message`]), and the FIRST page of the
-//! selection the request's own filters name, exactly as if the member had not been sent, where
-//! the read serves a page instead ([`ResumedAt`]): such a value is a continuation of no walk this
-//! service is keeping, so there is no position of one to resume and the request is the unpaged
-//! request it would be without it.
+//! where the read refuses one ([`invalid_next_token_message`]), and the END of the enumeration
+//! where the read serves a page instead ([`ResumedAt`]): such a value names no position the
+//! selection still holds, so the page served carries no item and no token, which stops the walk
+//! it was offered rather than handing it items it already had.
 //!
 //! The tag is an INTEGRITY check over this process's own cursors, not a security boundary: what it
 //! decides is whether a value is a position of an enumeration, and what a caller may then read is
@@ -174,43 +173,46 @@ pub fn requested_page(token: Option<&str>) -> Option<&str> {
 /// Shared by every listing of this service that cuts its page through [`ResumedAt::page_of`], so
 /// one rule decides what each kind of value asks for. A value a listing can PLACE no cursor of its
 /// OWN out of — one minted elsewhere, kept from another operation's walk, kept from a previous run
-/// of this process, or rewritten in transit — is the continuation of no walk this service is
-/// keeping: there is no position of one to resume, so a listing that SERVES such a value rather
-/// than refusing it answers the request it would answer without the member at all, the FIRST page
-/// of the selection its own filters name. A walk of this service's own cursors is unaffected,
+/// of this process, or rewritten in transit — names no position the selection still holds, which
+/// is the END of the enumeration: a listing that SERVES such a value rather than refusing it
+/// answers the empty remainder with no token, so the walk it was offered stops there and is never
+/// handed an item an earlier page delivered. A walk of this service's own cursors is unaffected,
 /// because every cursor it mints reads back as the position it names.
 pub enum ResumedAt {
-    /// The beginning: what a request carrying NO continuation at all asks for, what one carrying
-    /// an empty `NextToken` asks for too, since an empty value is no token at all
-    /// ([`requested_page`]), and what a value carrying no cursor of this listing asks for
-    /// ([`ResumedAt::of`]).
+    /// The beginning: what a request carrying NO continuation at all asks for, and what one
+    /// carrying an empty `NextToken` asks for too, since an empty value is no token at all
+    /// ([`requested_page`]).
     TheFirstItem,
     /// The item the token's cursor names — the one the page that minted it stopped before, so
     /// the continuation delivers that item and what follows it. A cursor naming a key past every
     /// item of the selection names its end, which holds no item and owes no token
     /// ([`ResumedAt::page_of`]).
     TheItemNamed(String),
+    /// PAST every item of the selection: where a continuation this listing can place no cursor of
+    /// its own for resumes ([`ResumedAt::of`]), which is the end of the walk — no item and no
+    /// token.
+    TheEndOfTheListing,
 }
 
 impl ResumedAt {
-    /// Which of the two positions `token` names.
+    /// Which position `token` names.
     ///
     /// An EMPTY `NextToken` is no token at all and asks for the first page, the one rule every
     /// paginated read of this service shares ([`requested_page`]). Any other value is read for the
     /// cursor this listing mints ([`decode_page_token`]): one that carries a cursor names the item
     /// its page resumes at — including a cursor whose key lies past every item the selection
-    /// currently holds, which names the end of it. One that carries NO cursor of this listing —
-    /// a token minted for another listing, kept from another walk or from a previous run, or
-    /// rewritten in transit — continues no walk this process is keeping, so there is no position
-    /// of one for it to name and it asks for what the same request without the member asks for:
-    /// the first page of the selection.
+    /// currently holds, which names the end of it. A value this listing can place NO cursor of
+    /// its own for — a token minted for another listing, kept from another walk or from a previous
+    /// run of this process, or rewritten in transit — names no position the selection still
+    /// holds, and that is the END of the enumeration: it is served the empty remainder and no
+    /// token, so a walk resumed with it stops there rather than being handed an item a page it
+    /// already had delivered.
     #[must_use]
     pub fn of(listing: &str, token: Option<&str>) -> Self {
         match requested_page(token) {
             None => Self::TheFirstItem,
-            Some(token) => {
-                decode_page_token(listing, token).map_or(Self::TheFirstItem, Self::TheItemNamed)
-            }
+            Some(token) => decode_page_token(listing, token)
+                .map_or(Self::TheEndOfTheListing, Self::TheItemNamed),
         }
     }
 
@@ -240,6 +242,7 @@ impl ResumedAt {
             Self::TheItemNamed(cursor) => {
                 selected.partition_point(|item| key(item) < cursor.as_str())
             }
+            Self::TheEndOfTheListing => selected.len(),
         };
         let remainder = selected.get(from..).unwrap_or_default();
         let items = remainder.get(..page_size).unwrap_or(remainder);
@@ -275,8 +278,8 @@ pub struct ListingPage<'a, T> {
 /// (`crate::ops::list_metric_data_query_definitions`), and the dashboard listing the parameter
 /// fault its own model declares (`crate::ops::list_dashboards`). The reads that serve a page
 /// instead refuse such a token not at all: the alarm listing and the alarm mute rule listing
-/// answer a value they can place no cursor of their own out of the FIRST page of the selection the
-/// request names, the page it would be served with no such member at all ([`ResumedAt`]). So this
+/// answer a value they can place no cursor of their own out of the END of the enumeration — the
+/// empty remainder with no token ([`ResumedAt`]). So this
 /// is the sentence of
 /// the reads recorded quoting the token — the alarm HISTORY listing and the alarm CONTRIBUTOR read
 /// (`crate::ops::describe_alarm_contributors`) — not a fourth wording of one class.
@@ -301,19 +304,20 @@ mod tests {
         match resumed {
             ResumedAt::TheFirstItem => "the first item".to_string(),
             ResumedAt::TheItemNamed(cursor) => format!("the item named {cursor:?}"),
+            ResumedAt::TheEndOfTheListing => "the end of the listing".to_string(),
         }
     }
 
     #[test]
-    fn a_next_token_carrying_no_cursor_of_the_listing_asks_for_the_first_item() {
+    fn a_next_token_carrying_no_cursor_of_the_listing_names_the_end_of_it() {
         let minted = encode_page_token(LISTING, "bravo");
         let foreign = encode_page_token(ANOTHER_LISTING, "bravo");
         // The rows span the forms a value carrying no cursor of this listing takes: a word,
         // hexadecimal text whose bytes are no text at all, a blob of the form another service
         // carries a cursor in, a value written by hand in this service's own hexadecimal cursor
         // encoding, a cursor minted for ANOTHER listing, and this listing's own cursor truncated
-        // and extended. None of them continues a walk this process is keeping, so each asks for
-        // what the absent member asks for.
+        // and extended. None of them names a position this selection still holds, so each names
+        // the end of the enumeration.
         let rows: Vec<(&str, String)> = vec![
             ("a word", "not-a-cursor".to_string()),
             ("hexadecimal whose bytes are no text", "fffe".to_string()),
@@ -335,14 +339,13 @@ mod tests {
         for (case, token) in rows {
             let resumed = ResumedAt::of(LISTING, Some(&token));
             assert!(
-                matches!(resumed, ResumedAt::TheFirstItem),
-                "case {case:?}: expected the first item, got {}",
+                matches!(resumed, ResumedAt::TheEndOfTheListing),
+                "case {case:?}: expected the end of the listing, got {}",
                 position(&resumed)
             );
         }
-        // An absent member and an empty one are no token at all and ask for the beginning too, and
-        // a cursor this listing really minted names the item it carries — so a cursor of its own is
-        // the only value that moves the position.
+        // An absent member and an empty one are no token at all and ask for the beginning, and
+        // a cursor this listing really minted names the item it carries.
         for (case, token) in [("no member at all", None), ("an empty member", Some(""))] {
             let resumed = ResumedAt::of(LISTING, token);
             assert!(
@@ -360,12 +363,12 @@ mod tests {
     }
 
     #[test]
-    fn the_page_a_value_carrying_no_cursor_asks_for_is_the_first_one() {
+    fn the_page_a_value_carrying_no_cursor_asks_for_is_the_empty_end_of_the_walk() {
         let whole = ["alpha", "bravo", "charlie"];
         // The rows differ along what the rule generalises over: how many items the selection holds
         // and the page size asked for — one item, a size that cuts the selection, and one wider
-        // than it. Whatever the selection and the page, the value asks for the page the absent
-        // member asks for.
+        // than it. Whatever the selection and the page, such a value is served the end of the
+        // enumeration: no item, and no token to carry the walk on with.
         for count in 0..=whole.len() {
             let selected = whole.get(..count).unwrap_or_default();
             for page_size in [1_usize, 2, 50] {
@@ -377,14 +380,10 @@ mod tests {
                         page_size,
                         |item| item,
                     );
-                let ListingPage {
-                    items: first,
-                    next_token: first_token,
-                } = ResumedAt::TheFirstItem.page_of(LISTING, selected, page_size, |item| item);
                 assert!(
-                    items == first && next_token == first_token,
-                    "case {case:?}: expected the first page {first:?} with {first_token:?}, got \
-                     {items:?} with {next_token:?}"
+                    items.is_empty() && next_token.is_none(),
+                    "case {case:?}: expected the empty page with no token, got {items:?} with \
+                     {next_token:?}"
                 );
             }
         }
@@ -442,6 +441,49 @@ mod tests {
                 assert_eq!(
                     delivered, selected,
                     "case {case:?}: expected every item exactly once in order, got {delivered:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_walk_offered_a_value_carrying_no_cursor_stops_instead_of_starting_over() {
+        let whole = ["alpha", "bravo", "charlie", "delta"];
+        // The rows are the walks a client runs: every selection size and every page size, each
+        // walked to its end and then offered ONE more continuation that carries no cursor of this
+        // listing — the value a stale, rewritten or foreign token is. The walk must stop there,
+        // having been handed each item exactly once.
+        for count in 0..=whole.len() {
+            let selected = whole.get(..count).unwrap_or_default();
+            for page_size in [1_usize, 2, 3, 50] {
+                let case = format!("{count} items in pages of {page_size}");
+                let mut delivered: Vec<&str> = Vec::new();
+                let mut resumed = ResumedAt::TheFirstItem;
+                loop {
+                    let ListingPage { items, next_token } =
+                        resumed.page_of(LISTING, selected, page_size, |item| item);
+                    delivered.extend(items.iter().copied());
+                    let Some(token) = next_token else { break };
+                    let cursor = decode_page_token(LISTING, &token).unwrap_or_else(|| {
+                        panic!("case {case:?}: a listing must place its own cursor")
+                    });
+                    resumed = ResumedAt::TheItemNamed(cursor);
+                }
+                assert_eq!(
+                    delivered, selected,
+                    "case {case:?}: expected every item exactly once in order, got {delivered:?}"
+                );
+                let ListingPage { items, next_token } =
+                    ResumedAt::of(LISTING, Some("a-token-of-another-walk")).page_of(
+                        LISTING,
+                        selected,
+                        page_size,
+                        |item| item,
+                    );
+                assert!(
+                    items.is_empty() && next_token.is_none(),
+                    "case {case:?}: expected a walk offered a value carrying no cursor to stop \
+                     with the empty page and no token, got {items:?} with {next_token:?}"
                 );
             }
         }

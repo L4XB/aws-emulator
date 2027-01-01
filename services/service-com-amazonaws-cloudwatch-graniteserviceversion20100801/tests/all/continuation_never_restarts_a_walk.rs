@@ -11,15 +11,14 @@
 //! a cursor this listing minted is served the REMAINDER of the listing from that position on,
 //! while the ABSENT (or empty) member asks for the beginning. A listing of this service that
 //! SERVES such a token rather than refusing the modelled `InvalidNextToken` answers a value
-//! carrying no cursor of its own the FIRST page of the selection — it continues no walk the service
-//! is keeping, so the request is the unpaged request it would be without the member
+//! carrying no cursor of its own the END of its enumeration — that value names no position the
+//! selection still holds, so the page carries no item and no token
 //! (`crate::unresumable_page_token`).
 //!
 //! What a client gets from it: an SDK paginator walking with the cursors this listing minted
 //! reaches the end delivering each item exactly once, so an inventory diff never sees duplicates;
 //! one that resumes with a token this process did not mint (one kept from another run, one a proxy
-//! rewrote, a tampered value) is handed the data its request selects rather than a silent empty
-//! page it cannot tell from an empty account.
+//! rewrote, a tampered value) stops instead of being handed a page it already has.
 //!
 //! The rows span what the rule generalises over: WHICH listing is walked (the two reads of this
 //! service that serve such a token), how many items it holds, the page size the walk uses, and the
@@ -128,8 +127,8 @@ fn next_token(answered: &Value) -> Option<String> {
 }
 
 /// Each FORM a continuation this process did not mint takes — what a replayed or proxied walk
-/// carries back in: none of them is a cursor of this service's own, so none continues a walk it is
-/// keeping and each asks for the first page.
+/// carries back in: none of them is a cursor of this service's own, so none names a position the
+/// selection still holds and each is served the end of the enumeration.
 fn continuations_this_process_did_not_mint() -> Vec<(&'static str, String)> {
     vec![
         ("a word", "not-a-cursor".to_string()),
@@ -212,8 +211,8 @@ async fn a_continuation_never_hands_a_walk_an_item_it_already_delivered() {
                 );
             }
 
-            // A continuation this process did not mint continues no walk of this enumeration, so
-            // it asks for the page a request carrying no member asks for: the first one.
+            // A continuation this process did not mint names no position of this enumeration
+            // still to come, so it is served the END of the walk: no item and no token.
             let mut carried = continuations_this_process_did_not_mint();
             carried.push((
                 "a hand-written value in this service's cursor encoding",
@@ -229,8 +228,9 @@ async fn a_continuation_never_hands_a_walk_an_item_it_already_delivered() {
                 .await;
                 assert_eq!(
                     (listing.delivered(&answered), next_token(&answered)),
-                    (whole.clone(), None),
-                    "case {case:?}: expected the first page {whole:?}, got {answered}"
+                    (Vec::new(), None),
+                    "case {case:?}: expected the empty end of the walk with no token, got \
+                     {answered}"
                 );
                 // The answer is a page, not a refusal: the item list is present, as on any page.
                 assert!(

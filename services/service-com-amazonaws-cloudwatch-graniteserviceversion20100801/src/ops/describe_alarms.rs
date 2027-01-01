@@ -247,12 +247,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // ([`crate::state::ResumedAt`]). This read refuses no token: a cursor it minted names the
         // alarm the page resumes at, and a value it can place no cursor of its own in — one
         // minted elsewhere, kept from another walk or from a previous run of this process, or
-        // rewritten in transit — continues no walk this service is keeping, so there is no
-        // position of one for it to name and the request is answered what the same request
-        // carrying no such member is answered: the FIRST page of the selection the request's own
-        // `AlarmNames`/`AlarmNamePrefix`/`StateValue`/`AlarmTypes` filters name. A walk of this
-        // read's own cursors is unaffected, since every cursor it mints reads back as the alarm it
-        // names and therefore always advances.
+        // rewritten in transit — names no alarm of the selection this read is still holding, which
+        // is the END of the enumeration: the three alarm lists present and EMPTY with no token, so
+        // a walk resumed with it stops rather than being handed alarms an earlier page delivered.
+        // A walk of this read's own cursors is unaffected, since every cursor it mints reads back
+        // as the alarm it names and therefore always advances.
         let start_at = crate::state::ResumedAt::of(LISTING, input.next_token.as_deref());
 
         // One page size for every path below, so paging behaves the same whichever filter
@@ -507,7 +506,7 @@ const EXCLUDED_SELECTOR_COUNT: usize = 5;
 /// This operation, as the listing its continuation tokens are bound to names it
 /// ([`crate::state::encode_page_token`]): a cursor another operation's walk minted is no cursor
 /// of this enumeration, so this read places no position inside it for such a value and serves the
-/// first page of the selection, the answer a request carrying no such member is given
+/// END of the walk — the three alarm lists present and empty, with no token
 /// (`crate::state::ResumedAt`).
 const LISTING: &str = "DescribeAlarms";
 

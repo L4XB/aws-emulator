@@ -1547,8 +1547,7 @@ async fn deliver_records(
     if !events.is_empty() {
         if let Target::Ecs(task) = &decided.target {
             // RunTask is authorized on a definition, not the cluster ARN of the pipe.
-            ecs_target::authorize(callback, clients, record, &decided.target_arn, task)
-                .await
+            ecs_target::authorize(clients, record, &decided.target_arn, task)
                 .map_err(|detail| FailedAttempt::withheld(Stage::Target, detail))?;
         } else {
             let action = decided.target.delivery_action();

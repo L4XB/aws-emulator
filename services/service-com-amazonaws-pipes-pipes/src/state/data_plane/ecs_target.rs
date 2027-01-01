@@ -197,9 +197,8 @@ fn overrides(task: &Task, event: &Value) -> Result<Option<TaskOverride>, String>
     Ok(Some(result.build()))
 }
 
-pub(super) async fn authorize(
-    callback: &EmbeddedEmulator,
-    clients: &mut Clients,
+pub(super) fn authorize(
+    clients: &Clients,
     record: &LiveRecord<'_>,
     cluster: &str,
     task: &Task,
@@ -214,54 +213,26 @@ pub(super) async fn authorize(
     {
         return Err("no pipe role session".into());
     }
-    let check = |action: &str, resource: &str, key: &str, v: &str| {
-        let store = iam.lock();
-        if store
-            .principal_policies(&role)
-            .is_none_or(|p| !p.uncarried.is_empty())
-        {
-            return Err("unavailable execution role policies".to_owned());
-        }
-        match super::super::execution_role::call_refusal_with_context(
-            &role,
-            action,
-            resource,
-            &store,
-            &[(key.into(), v.into())],
-        ) {
-            Some(reason) => Err(reason),
-            None => Ok(()),
-        }
-    };
-    check(ACTION, &task.definition, "ecs:cluster", cluster)?;
-    // Read the immutable revision before passing either of its roles. No IAM
-    // lock is kept over a service call and role overrides were rejected above.
-    let response = clients
-        .ecs(callback, &task.region)
-        .describe_task_definition()
-        .task_definition(&task.definition)
-        .send()
-        .await
-        .map_err(|_| "could not read target task definition")?;
-    let definition = response
-        .task_definition()
-        .filter(|d| d.task_definition_arn() == Some(task.definition.as_str()))
-        .ok_or("missing or different ECS task revision")?;
-    for passed in [definition.task_role_arn(), definition.execution_role_arn()]
-        .into_iter()
-        .flatten()
+    let store = iam.lock();
+    if store
+        .principal_policies(&role)
+        .is_none_or(|p| !p.uncarried.is_empty())
     {
-        check(
-            "iam:PassRole",
-            passed,
-            "iam:PassedToService",
-            "ecs-tasks.amazonaws.com",
-        )?;
+        return Err("unavailable execution role policies".to_owned());
     }
-    if record.role_arn().as_ref() != Some(&role) {
-        return Err("pipe role changed".into());
+    // ECS now resolves the immutable revision and enforces iam:PassRole on
+    // both stored roles inside the signed RunTask request. A separate
+    // DescribeTaskDefinition would require an unrelated caller permission.
+    match super::super::execution_role::call_refusal_with_context(
+        &role,
+        ACTION,
+        &task.definition,
+        &store,
+        &[("ecs:cluster".into(), cluster.into())],
+    ) {
+        Some(reason) => Err(reason),
+        None => Ok(()),
     }
-    Ok(())
 }
 
 pub(super) async fn launch(

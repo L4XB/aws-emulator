@@ -328,18 +328,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         }
-        // The app monitor's `Id` and, from it, the vended CloudWatch Logs group this
-        // monitor will advertise — both chosen ONCE here, before the group is provisioned
-        // and before the record is written. The group's service-chosen part is the Id's own
-        // final node field (`crate::state::cw_log_group_name`), so the Id has to exist
-        // before the name does; the name is then provisioned under exactly that spelling
-        // and stored on the record the insert below writes, under the same Id. A create
-        // this call goes on to refuse stores nothing, so the Id and name it chose are
-        // simply never used.
+        // The app monitor's `Id` and the vended CloudWatch Logs group this monitor will
+        // advertise — both drawn ONCE here, before the group is provisioned and before the
+        // record is written. The group's service-chosen part is drawn by the vend itself
+        // (`ComAmazonawsRumRumState::mint_vended_log_group`) and not taken from the Id or
+        // from any other value the monitor publishes, so the name can only be learnt by
+        // reading the monitor; the name is then provisioned under exactly that spelling and
+        // stored on the record the insert below writes. A create this call goes on to
+        // refuse stores nothing, so the Id and name it drew are simply never used.
         let (id, vended_log_group) = {
             let mut store = state.lock();
             let id = store.mint_app_monitor_id();
-            let vended_log_group = crate::state::cw_log_group_name(&input.name, &id);
+            let vended_log_group = store.mint_vended_log_group(&input.name);
             (id, vended_log_group)
         };
 
@@ -455,8 +455,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             state: crate::state::CREATED_STATE.to_string(),
             platform,
             cw_log_enabled: input.cw_log_enabled.unwrap_or(false),
-            // The name composed above from this monitor's Name and Id, which is the name
-            // the group provisioned in CloudWatch Logs carries: a read reports THIS stored
+            // The name drawn above for this monitor, which is the name the group
+            // provisioned in CloudWatch Logs carries: a read reports THIS stored
             // value rather than composing a second one, so the advertised group and the
             // existing group are one.
             vended_log_group,

@@ -144,25 +144,23 @@ pub const UNSET_SESSION_SAMPLE_RATE: f64 = 0.0;
 /// `/aws/vendedlogs/RUMService_`, followed by the app monitor's own name and then by the
 /// part the SERVICE chooses for that monitor ([`cw_log_group_name`]).
 ///
-/// Recorded behaviour: RUM vends exactly ONE group per app monitor under this prefix, and
-/// the whole name is determined by the two values the monitor itself carries — its `Name`
-/// and the `Id` the create answered — so a client that holds the monitor addresses the
-/// group without having to have read it. The name is still composed ONCE, by the call
-/// that creates the monitor, and then held on the record
+/// Recorded behaviour: RUM vends exactly ONE group per app monitor under this prefix, whose
+/// name carries the monitor's `Name` and then a part the SERVICE itself drew when it vended
+/// the group — a value no other member of the monitor carries, so the name can only be
+/// LEARNT from a read and never recomputed from what a read reports. The name is drawn
+/// ONCE, by the call that creates the monitor, and then held on the record
 /// ([`AppMonitorRecord::vended_log_group`]) rather than recomputed on every read, so the
 /// name advertised and the name provisioned in CloudWatch Logs are one stored value.
 pub const CW_LOG_GROUP_PREFIX: &str = "/aws/vendedlogs/RUMService_";
 
-/// How many characters of the app monitor's `Id` the vended log group's service-chosen
-/// part carries ([`cw_log_group_suffix`]).
+/// How many hex characters the vended log group's service-chosen part carries
+/// ([`ComAmazonawsRumRumState::mint_vended_log_group`]).
 ///
-/// `AppMonitorId` is modelled as a UUID (`@length` 36..36 and the pattern
-/// `^[a-fA-F0-9]{8}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{12}$`), whose
-/// final node field is exactly twelve hex characters; that field is the part of the id the
-/// vended name carries. Twelve characters are wide enough that no caller can guess one
-/// monitor's group from another's and narrow enough to leave the whole name inside a
-/// CloudWatch Logs group name's 512-character bound for every `AppMonitorName` the model
-/// admits (1..255).
+/// The width is this emulator's own: the model constrains `CwLog$CwLogGroup` neither in
+/// length nor by pattern, so what bounds it is the group it has to name — CloudWatch Logs'
+/// `LogGroupName` is 1..512 characters. Twelve characters are wide enough that no caller
+/// can guess one monitor's group from another's and narrow enough to leave the whole name
+/// inside that bound for every `AppMonitorName` the model admits (1..255).
 pub const CW_LOG_GROUP_SUFFIX_LEN: usize = 12;
 
 /// The `resourceType` this service's `ConflictException` reports for an app monitor.
@@ -916,9 +914,10 @@ pub struct AppMonitorRecord {
     /// Whether RUM copies this monitor's telemetry into CloudWatch Logs; what
     /// `DataStorage.CwLog` reports.
     pub cw_log_enabled: bool,
-    /// The vended CloudWatch Logs group name RUM chose for THIS monitor, composed once by
-    /// the call that created it ([`cw_log_group_name`], from the monitor's `Name` and the
-    /// `Id` that call minted) and never recomputed.
+    /// The vended CloudWatch Logs group name RUM chose for THIS monitor, drawn once by
+    /// the call that created it ([`ComAmazonawsRumRumState::mint_vended_log_group`], from
+    /// the monitor's `Name` and a part the service drew for this monitor alone) and never
+    /// recomputed.
     ///
     /// It is held on the record so that the name a read advertises
     /// ([`Self::cw_log_group`]) is the SAME stored string the handlers PROVISION in
@@ -1469,17 +1468,74 @@ impl ComAmazonawsRumRumState {
         self.mint_id(METRIC_DEFINITION_ID_DOMAIN)
     }
 
+    /// Vend the CloudWatch Logs group name for the app monitor named `app_monitor_name`:
+    /// the documented prefix, that name, and a part DRAWN HERE for this monitor
+    /// ([`cw_log_group_name`]).
+    ///
+    /// The service-chosen part is [`CW_LOG_GROUP_SUFFIX_LEN`] lowercase hex characters of
+    /// a SHA-256 digest of this state's clock-derived seed and its monotonic counter, over
+    /// this vend's own draw space ([`VENDED_LOG_GROUP_DOMAIN`]). It is drawn from NO value
+    /// the monitor publishes — not its `Id`, its `Name`, its ARN or the instant it was
+    /// created — so the vended name is a value a client can only have read back from the
+    /// monitor, never recomputed from what a read reports, and two monitors driven through
+    /// byte-identical requests are vended two different groups. The counter advances on
+    /// every draw, and the loop re-draws rather than ever vending a name another stored
+    /// monitor already holds, so two monitors never share one group.
+    ///
+    /// The name is drawn ONCE, by the create, and held on the record
+    /// ([`AppMonitorRecord::vended_log_group`]); every later reader — the read that
+    /// advertises it and the handlers that provision the group — goes through that stored
+    /// string.
+    pub fn mint_vended_log_group(&mut self, app_monitor_name: &str) -> String {
+        loop {
+            let drawn = self.mint_hex(VENDED_LOG_GROUP_DOMAIN, CW_LOG_GROUP_SUFFIX_LEN);
+            let candidate = cw_log_group_name(app_monitor_name, &drawn);
+            if !self.vends_log_group(&candidate) {
+                return candidate;
+            }
+        }
+    }
+
+    /// Whether any stored monitor, in any region, already holds `log_group` as the group
+    /// vended for it — the condition [`Self::mint_vended_log_group`] re-draws on, so one
+    /// group is never advertised by two monitors.
+    fn vends_log_group(&self, log_group: &str) -> bool {
+        self.app_monitors.values().any(|monitors| {
+            monitors
+                .values()
+                .any(|record| record.vended_log_group == log_group)
+        })
+    }
+
     /// One id, drawn from the id space `domain`: the next value of this state's monotonic
     /// counter, digested with the seed the counter is drawn under
     /// ([`uuid_v4_shaped`]). The ONE place the seed is initialised and the counter is
     /// advanced, so two id spaces of this state cannot drift apart or draw the same
     /// `(seed, sequence)` pair twice.
     fn mint_id(&mut self, domain: &str) -> String {
+        let (seed, sequence) = self.next_draw();
+        uuid_v4_shaped(domain, seed, sequence)
+    }
+
+    /// `characters` lowercase hex characters drawn from the space `domain`, for a value
+    /// that is not shaped as a UUID ([`Self::mint_vended_log_group`]). Drawn from the same
+    /// seed and counter as every id, so no two draws of this state — of this kind or of any
+    /// other — are made from one `(seed, sequence)` pair.
+    fn mint_hex(&mut self, domain: &str, characters: usize) -> String {
+        let (seed, sequence) = self.next_draw();
+        hex_draw(domain, seed, sequence, characters)
+    }
+
+    /// The `(seed, sequence)` pair the next draw of this state is made from: the seed,
+    /// initialised from the nanosecond clock on the first draw so two runs of the emulator
+    /// do not hand out the same values, and the next value of the monotonic counter. The
+    /// ONE place either is touched.
+    fn next_draw(&mut self) -> (u64, u64) {
         if self.id_seed == 0 {
             self.id_seed = nanos_since_epoch() as u64;
         }
         self.next_id_seq = self.next_id_seq.wrapping_add(1);
-        uuid_v4_shaped(domain, self.id_seed, self.next_id_seq)
+        (self.id_seed, self.next_id_seq)
     }
 
     /// Store `record` in the region it names, keeping the `Id` -> `(region, Name)` index
@@ -1823,6 +1879,28 @@ const APP_MONITOR_ID_DOMAIN: &str = "rum/appmonitor";
 /// The id space [`ComAmazonawsRumRumState::mint_metric_definition_id`] draws from.
 const METRIC_DEFINITION_ID_DOMAIN: &str = "rum/metricdefinition";
 
+/// The draw space the service-chosen part of a vended log group's name comes from
+/// ([`ComAmazonawsRumRumState::mint_vended_log_group`]). Its own space, so the part vended
+/// for a monitor is not the prefix of an id drawn for anything else.
+const VENDED_LOG_GROUP_DOMAIN: &str = "rum/vendedloggroup";
+
+/// The 32-byte SHA-256 digest of one `(domain, seed, sequence)` triple — what every value
+/// this state draws is taken from. Distinct triples give distinct digests: the digest is
+/// injective in practice and the sequence is strictly increasing, while `domain` keeps one
+/// kind of draw from ever equalling another made from the same seed and counter.
+fn draw_digest(domain: &str, seed: u64, sequence: u64) -> [u8; 32] {
+    use sha2::{Digest as _, Sha256};
+
+    Sha256::digest(format!("{domain}/{seed}/{sequence}").as_bytes()).into()
+}
+
+/// The first `characters` hex characters, in lower case, of that digest: a drawn value
+/// that is not shaped as a UUID ([`ComAmazonawsRumRumState::mint_hex`]).
+fn hex_draw(domain: &str, seed: u64, sequence: u64, characters: usize) -> String {
+    let hex = hex::encode(draw_digest(domain, seed, sequence));
+    hex[..characters.min(hex.len())].to_string()
+}
+
 /// One `(domain, seed, sequence)` triple as a canonical, lowercase, version-4-shaped
 /// UUID string.
 ///
@@ -1833,9 +1911,7 @@ const METRIC_DEFINITION_ID_DOMAIN: &str = "rum/metricdefinition";
 /// `domain` keeps one kind of id from ever equalling another drawn from the same seed
 /// and counter.
 fn uuid_v4_shaped(domain: &str, seed: u64, sequence: u64) -> String {
-    use sha2::{Digest as _, Sha256};
-
-    let digest = Sha256::digest(format!("{domain}/{seed}/{sequence}").as_bytes());
+    let digest = draw_digest(domain, seed, sequence);
     let mut bytes = [0_u8; 16];
     bytes.copy_from_slice(&digest[..16]);
     bytes[6] = (bytes[6] & 0x0f) | 0x40;
@@ -2814,8 +2890,9 @@ pub fn metric_definitions_quota_exceeded(destination: &str) -> ServiceQuotaExcee
 }
 
 /// The name of the CloudWatch Logs group an app monitor's telemetry is copied into:
-/// the vended-logs prefix, the app monitor's own name, and the part the service chooses
-/// for that monitor from its `Id` ([`cw_log_group_suffix`]).
+/// the vended-logs prefix, the app monitor's own name, and `service_chosen_part` — the
+/// part the SERVICE drew for that monitor when it vended the group
+/// ([`ComAmazonawsRumRumState::mint_vended_log_group`], the only caller).
 ///
 /// One definition of the whole name, composed by the call that creates the monitor and
 /// stored on its record ([`AppMonitorRecord::vended_log_group`]), which every reader of
@@ -2823,31 +2900,8 @@ pub fn metric_definitions_quota_exceeded(destination: &str) -> ServiceQuotaExcee
 /// `GetAppMonitor` reports) and the handlers that PROVISION the group in CloudWatch Logs
 /// when delivery is turned on — so the name RUM advertises and the group it creates cannot
 /// differ.
-pub fn cw_log_group_name(app_monitor_name: &str, app_monitor_id: &str) -> String {
-    format!(
-        "{CW_LOG_GROUP_PREFIX}{app_monitor_name}{}",
-        cw_log_group_suffix(app_monitor_id)
-    )
-}
-
-/// The part of a vended log group's name the SERVICE chooses for one app monitor: the
-/// final node field of that monitor's own `AppMonitorId` — its last
-/// [`CW_LOG_GROUP_SUFFIX_LEN`] hex characters, in lower case, with the hyphens the UUID
-/// pattern places taken off.
-///
-/// It is a per-monitor value — two monitors never hold one `Id`, so they never hold one
-/// group name either, not even two monitors of the same name in two regions — and it is a
-/// function of a value the monitor itself reports, so a client holding the monitor's
-/// `Name` and `Id` addresses the group RUM vended for it.
-pub fn cw_log_group_suffix(app_monitor_id: &str) -> String {
-    let hex: Vec<char> = app_monitor_id
-        .chars()
-        .filter(char::is_ascii_hexdigit)
-        .map(|character| character.to_ascii_lowercase())
-        .collect();
-    hex[hex.len().saturating_sub(CW_LOG_GROUP_SUFFIX_LEN)..]
-        .iter()
-        .collect()
+pub fn cw_log_group_name(app_monitor_name: &str, service_chosen_part: &str) -> String {
+    format!("{CW_LOG_GROUP_PREFIX}{app_monitor_name}{service_chosen_part}")
 }
 
 /// The ARN of that log group, which is the resource the caller's

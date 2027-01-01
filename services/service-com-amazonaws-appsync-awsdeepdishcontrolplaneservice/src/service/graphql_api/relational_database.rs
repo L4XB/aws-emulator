@@ -35,6 +35,11 @@
 //!   own failure, in that service's words and under the status its endpoint answered, so a
 //!   resolver reading `ctx.error` sees what the owner of the database said.
 //!
+//! What the response half is handed is that answer as TEXT: the serialized document holding
+//! one entry per statement ([`carried_result`]), not the document as a value — so a half
+//! reading it parses it, and a half returning it unchanged from a string-typed field answers
+//! that JSON text.
+//!
 //! Nothing of the stored record is changed here: this module reads the data source's
 //! configuration and makes the calls the request names.
 
@@ -76,6 +81,9 @@ pub struct Configured<'a> {
 /// Run the statements `requested` carries against `source`'s database and answer the result
 /// the step's response half is handed, or what the step did not resolve with — a [`Refused`],
 /// whose type is what the step's own `ctx.error.type` carries.
+///
+/// The result is the JSON TEXT of the document the answers make up ([`carried_result`]), which
+/// is the value a step of this data source hands its response half.
 pub async fn answered(
     context: &PlaneContext,
     source: &Configured<'_>,
@@ -131,7 +139,24 @@ pub async fn answered(
         });
         results.push(called(context, &region, &body).await?);
     }
-    Ok(json!({RESULTS_MEMBER: results}))
+    Ok(carried_result(results))
+}
+
+/// The result the step's response half is handed for the answers `results` holds: the JSON
+/// TEXT of the one document those answers make up.
+///
+/// The value handed over is a STRING and not the document itself — the serialized
+/// `{sqlStatementResults: [...]}` document, one entry per statement of the request, in the
+/// order the request stated them. That is why a resolver over such a data source reads its
+/// result with `JSON.parse(ctx.result)`, and why a response half returning the result
+/// unchanged from a String-typed field answers that JSON text rather than an object.
+///
+/// The entries are the answers as the Data API gave them, so each carries exactly the members
+/// `ExecuteStatement` returned for its own statement — the rows and the column metadata of a
+/// query, the count of records a write changed and the fields it generated — and the reading
+/// of the rows accepts the text as readily as the document ([`records::rows`]).
+fn carried_result(results: Vec<Json>) -> Json {
+    Json::String(json!({RESULTS_MEMBER: results}).to_string())
 }
 
 /// The member the result of a relational-database call carries one entry per statement
@@ -846,6 +871,67 @@ mod tests {
             assert_eq!(
                 read, expected,
                 "case {case:?}: expected {expected:?}, got {read:?}"
+            );
+        }
+    }
+
+    /// RULE: the result a step of this data source hands its response half is the JSON TEXT of
+    /// the document holding one entry per statement, each entry the answer of the Data API to
+    /// that statement with the members it returned — so reading it back through a parse
+    /// answers that very document, and the reading of its rows accepts the text.
+    ///
+    /// The rows span what the rule generalises over: how many statements the request carried
+    /// (none, one, several) and which members an answer carries (the rows and the column
+    /// metadata of a query beside its count, the count and the generated fields of a write).
+    #[test]
+    fn the_result_is_handed_over_as_the_text_of_the_one_document() {
+        let query = json!({
+            "columnMetadata": [{"label": "id", "name": "id", "typeName": "INT"}],
+            "records": [[{"longValue": 1}]],
+            "numberOfRecordsUpdated": 0,
+        });
+        let write = json!({
+            "generatedFields": [{"longValue": 7}],
+            "numberOfRecordsUpdated": 1,
+        });
+        let rows: &[(&str, Vec<Json>)] = &[
+            ("a request of no statement at all", vec![]),
+            ("one statement, reporting rows", vec![query.clone()]),
+            ("one statement, changing rows", vec![write.clone()]),
+            (
+                "several statements, in the order the request stated them",
+                vec![write.clone(), query.clone()],
+            ),
+        ];
+        for (case, results) in rows {
+            let carried = carried_result(results.clone());
+            let text = carried.as_str().unwrap_or_else(|| {
+                panic!("case {case:?}: expected the result to be handed over as text, got {carried}")
+            });
+            let parsed: Json = ::serde_json::from_str(text).unwrap_or_else(|error| {
+                panic!("case {case:?}: expected the text to be the document, got {error}")
+            });
+            let expected = json!({RESULTS_MEMBER: results});
+            assert_eq!(
+                parsed, expected,
+                "case {case:?}: expected {expected}, got {parsed}"
+            );
+            // The one member the document carries, so a reader of it finds the statements
+            // under the member AppSync names them by and nothing beside.
+            let members: Vec<&str> = parsed
+                .as_object()
+                .map(|members| members.keys().map(String::as_str).collect())
+                .unwrap_or_default();
+            assert_eq!(
+                members,
+                vec![RESULTS_MEMBER],
+                "case {case:?}: expected only {RESULTS_MEMBER:?}, got {members:?}"
+            );
+            // The rows of the answer are read off the text as readily as off the document.
+            let read = records::rows(&carried);
+            assert!(
+                read.is_ok(),
+                "case {case:?}: expected the rows to be readable, got {read:?}"
             );
         }
     }

@@ -17,8 +17,9 @@
 //! > permissions of the role it names (`serviceRoleArn`): every statement of the request is
 //! > run, in the order the request states them, with every value it carries bound as a
 //! > PARAMETER rather than written into the statement's text, and the result the response half
-//! > is handed is the Data API's own answer — one entry per statement, with the rows and the
-//! > column metadata that answer carries. A request this data source cannot act on, and a role
+//! > is handed is the JSON TEXT of the Data API's own answer — one entry per statement, each
+//! > carrying the members that API returned for it. A request this data source cannot act on,
+//! > and a role
 //! > whose documents withhold the Data API action on that cluster, run no statement at all and
 //! > are reported as errors of the field.
 //!
@@ -91,14 +92,29 @@ const SCHEMA: &str = "schema { query: Query mutation: Mutation }\n\
                       widget(id: Int!): Widget\n  \
                       widgetsNamed(prefix: String!): [Widget]\n  \
                       widgetByText(name: String!): Widget\n  \
-                      widgetsTemplated(prefix: String!): AWSJSON\n}\n\
+                      widgetsTemplated(prefix: String!): AWSJSON\n  \
+                      widgetsResult: String\n}\n\
                       \n\
                       type Mutation {\n  \
                       addWidget(id: Int!, name: String!): Widget\n  \
                       renameWidget(id: Int!, name: String!): Widget\n  \
-                      removeWidget(id: Int!): Int\n}\n\
+                      removeWidget(id: Int!): Int\n  \
+                      addWidgetResult(id: Int!, name: String!): String\n}\n\
                       \n\
                       type Widget {\n  id: Int\n  name: String\n}\n";
+
+/// The statement the field that returns its result UNCHANGED runs, written as its own text so
+/// the very same statement can be run through the Data API directly and the two answers
+/// compared.
+const RESULT_STATEMENT: &str = "select id, name from widgets order by id";
+
+/// The response half of a field that hands back what the call answered, without reading it:
+/// what such a field carries is the result as the step was handed it.
+const RESPONDS_WITH_THE_RESULT: &str = "export function response(ctx) {\n\
+                                        if (ctx.error) { util.error(ctx.error.message, \
+                                        ctx.error.type); }\n\
+                                        return ctx.result;\n\
+                                        }\n";
 
 /// The response half every coded resolver of this suite shares: it re-raises what went wrong
 /// with the call, so a failure reaches the caller, and otherwise reads the rows of the
@@ -271,6 +287,152 @@ async fn a_resolver_that_writes_changes_the_database_the_data_source_names() {
         "case {case:?}: expected a count of no rows, got {answered}"
     );
 }
+
+#[tokio::test]
+async fn the_response_half_is_handed_the_statement_results_as_json_text() {
+    let router = emulator();
+    let cluster = given_cluster(&router, "widgets-result").await;
+    let role = given_role(&router, "appsync-rds-result", Some(&allowing(&cluster.arn))).await;
+    let api = create_api(&router, "result", &cluster, &role).await;
+
+    // A field whose response half hands the result back UNCHANGED: what a String-typed field
+    // then carries is the JSON TEXT of the document, which a client parses.
+    let case = "a query whose result is returned unchanged";
+    let answered = post(case, &api, &json!({"query": "query { widgetsResult }"})).await;
+    assert_eq!(
+        answered["errors"].as_array(),
+        None,
+        "case {case:?}: a statement the database runs reports no error, got {answered}"
+    );
+    let document = parsed_result(case, &answered["data"]["widgetsResult"]);
+    let entries = entries_of(case, &document);
+    assert_eq!(
+        entries.len(),
+        1,
+        "case {case:?}: expected one entry for the one statement, got {document}"
+    );
+    // Parity with the API that RAN it: the entry is what `ExecuteStatement` answers for the
+    // very same statement, member for member.
+    let directly = execute(&router, &cluster, RESULT_STATEMENT).await;
+    assert_eq!(
+        entries[0], directly,
+        "case {case:?}: expected the entry to be the Data API's own answer {directly}, got {}",
+        entries[0]
+    );
+
+    // A request of TWO statements, a write and the read reporting it: the document carries one
+    // entry per statement, in the order the request stated them, each carrying the members
+    // that API returns for a statement of its kind.
+    let case = "a write and a read in one request";
+    let answered = post(
+        case,
+        &api,
+        &json!({"query": "mutation { addWidgetResult(id: 41, name: \"widget-theta\") }"}),
+    )
+    .await;
+    assert_eq!(
+        answered["errors"].as_array(),
+        None,
+        "case {case:?}: the statements the database runs report no error, got {answered}"
+    );
+    let document = parsed_result(case, &answered["data"]["addWidgetResult"]);
+    let entries = entries_of(case, &document);
+    assert_eq!(
+        entries.len(),
+        2,
+        "case {case:?}: expected one entry per statement of the request, got {document}"
+    );
+    let written = execute(
+        &router,
+        &cluster,
+        &format!("insert into {TABLE} (id, name) values (42, 'widget-iota')"),
+    )
+    .await;
+    assert_eq!(
+        members_of(&entries[0]),
+        members_of(&written),
+        "case {case:?}: expected the write's entry to carry the members that API returns for a \
+         write ({written}), got {}",
+        entries[0]
+    );
+    assert_eq!(
+        entries[0]["numberOfRecordsUpdated"],
+        json!(1),
+        "case {case:?}: expected the write's entry to report the one row it wrote, got {}",
+        entries[0]
+    );
+    let read = execute(
+        &router,
+        &cluster,
+        &format!("select id, name from {TABLE} where id = 41"),
+    )
+    .await;
+    assert_eq!(
+        entries[1], read,
+        "case {case:?}: expected the read's entry to be the Data API's own answer {read}, got {}",
+        entries[1]
+    );
+
+    // The idiom every resolver over this data source is written with: a response half that
+    // PARSES the text it was handed and reads a member of one entry.
+    let case = "a write read through a parse of the result";
+    let answered = post(
+        case,
+        &api,
+        &json!({"query": "mutation { removeWidget(id: 42) }"}),
+    )
+    .await;
+    assert_eq!(
+        answered["errors"].as_array(),
+        None,
+        "case {case:?}: a response half that parses its result reports no error, got {answered}"
+    );
+    assert_eq!(
+        answered["data"]["removeWidget"],
+        json!(1),
+        "case {case:?}: expected the count the parsed entry holds, got {answered}"
+    );
+}
+
+/// The document a field carrying the result UNCHANGED answered: the value must be the JSON
+/// TEXT of that document, and it must hold the statements under the one member AppSync names
+/// them by.
+fn parsed_result(case: &str, carried: &Value) -> Value {
+    let text = carried.as_str().unwrap_or_else(|| {
+        panic!("case {case:?}: expected the field to carry the JSON text of the result, got {carried}")
+    });
+    let document: Value = serde_json::from_str(text).unwrap_or_else(|error| {
+        panic!("case {case:?}: expected the text to be the result document, got {error} for {text}")
+    });
+    let members = members_of(&document);
+    assert_eq!(
+        members,
+        vec![RESULTS_MEMBER.to_string()],
+        "case {case:?}: expected the document to carry only {RESULTS_MEMBER:?}, got {members:?}"
+    );
+    document
+}
+
+/// The entries one such document holds, one per statement of the request.
+fn entries_of(case: &str, document: &Value) -> Vec<Value> {
+    document[RESULTS_MEMBER]
+        .as_array()
+        .cloned()
+        .unwrap_or_else(|| panic!("case {case:?}: expected a list of statement results, got {document}"))
+}
+
+/// The members a JSON object carries, in the order it carries them.
+fn members_of(value: &Value) -> Vec<String> {
+    value
+        .as_object()
+        .map(|members| members.keys().cloned().collect())
+        .unwrap_or_default()
+}
+
+/// The member the result of a relational-database call carries one entry per statement under.
+/// Source: the `sqlStatementResults` member of what the Data API answers a multi-statement
+/// request with, which is the member AppSync's own RDS resolvers read.
+const RESULTS_MEMBER: &str = "sqlStatementResults";
 
 #[tokio::test]
 async fn every_value_a_statement_carries_is_bound_rather_than_written_into_it() {
@@ -1067,12 +1229,37 @@ fn resolvers() -> Vec<(&'static str, Value)> {
              );\n\
              }\n",
             // The count of rows the statement changed, which is the Data API's own report of
-            // what a delete did.
+            // what a delete did — read the way a resolver over this data source reads its
+            // result, by PARSING the JSON text the response half is handed.
             "export function response(ctx) {\n\
              if (ctx.error) { util.error(ctx.error.message, ctx.error.type); }\n\
-             return ctx.result.sqlStatementResults[0].numberOfRecordsUpdated;\n\
+             return JSON.parse(ctx.result).sqlStatementResults[0].numberOfRecordsUpdated;\n\
              }\n"
                 .to_string(),
+        ),
+        // Two fields whose response half returns the result UNCHANGED: one over a single
+        // query and one over a request of two statements, so what a String-typed field then
+        // carries is the result exactly as the step was handed it.
+        coded(
+            "Query",
+            "widgetsResult",
+            &format!(
+                "export function request(ctx) {{\n\
+                 return createMySQLStatement(sql`{RESULT_STATEMENT}`);\n\
+                 }}\n"
+            ),
+            RESPONDS_WITH_THE_RESULT.to_string(),
+        ),
+        coded(
+            "Mutation",
+            "addWidgetResult",
+            "export function request(ctx) {\n\
+             return createMySQLStatement(\n\
+             insert({table: 'widgets', values: {id: ctx.args.id, name: ctx.args.name}}),\n\
+             sql`select id, name from widgets where id = ${ctx.args.id}`\n\
+             );\n\
+             }\n",
+            RESPONDS_WITH_THE_RESULT.to_string(),
         ),
         // A resolver whose halves are VELOCITY templates: the request names its statement and
         // the value its placeholder stands for, and the response reads the rows through the

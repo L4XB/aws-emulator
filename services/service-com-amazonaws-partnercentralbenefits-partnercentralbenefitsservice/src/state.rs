@@ -724,7 +724,11 @@ struct SeededAllocation {
 /// whose term closed before state init, an allocation partly issued and one with nothing
 /// issued yet — so a filtered `ListBenefitAllocations` has something to include and
 /// something to exclude whichever filter it is given, and `GetBenefitAllocation` has one
-/// allocation per member of the modelled `FulfillmentDetails` union to report.
+/// allocation to report per member of the modelled `FulfillmentDetails` union that a
+/// declared `FulfillmentType` produces. Those are three of the union's four members
+/// (`DisbursementDetails`, `CreditDetails`, `AccessDetails`); its fourth,
+/// `ConsumableDetails`, is produced by no fulfillment type the model declares, so no row
+/// here — and no record of any kind — carries one (see [`AllocationFulfillment`]).
 const SEEDED_ALLOCATIONS: &[SeededAllocation] = &[
     SeededAllocation {
         benefit_name: "Marketing Development Funds",

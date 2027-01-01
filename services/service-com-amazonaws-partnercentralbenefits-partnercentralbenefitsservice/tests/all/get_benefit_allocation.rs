@@ -24,7 +24,10 @@
 //!    credit codes, `ACCESS` grants a privilege — and every monetary amount it carries is
 //!    the stored one, in a modelled `CurrencyCode`. Rows: every `FulfillmentType` the model
 //!    declares, an allocation partly issued, one issued in full, and one with nothing
-//!    issued yet.
+//!    issued yet. Over the stored set as a whole, the union members the allocations report
+//!    are therefore exactly the ones a declared `FulfillmentType` produces: a member the
+//!    union declares that no declared type names (`ConsumableDetails`) is reported by no
+//!    allocation of any catalog.
 //! 4. **An identifier that names no allocation of the catalog is refused**
 //!    `ResourceNotFoundException` (404) with the service's own lookup message. Rows: a
 //!    well-formed id no grant ever minted, an allocation ARN of the other catalog, an ARN
@@ -51,7 +54,7 @@
 //!    closed and one open is reported on its own end — through this operation and through
 //!    the sibling `ListBenefitAllocations`.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{json, Value};
 use service_com_amazonaws_partnercentralbenefits_partnercentralbenefitsservice::ops::types::{
@@ -90,6 +93,17 @@ const DETAIL_MEMBER_BY_TYPE: &[(&str, &str)] = &[
     (FULFILLMENT_TYPE_CASH, "DisbursementDetails"),
     (FULFILLMENT_TYPE_CREDITS, "CreditDetails"),
     (FULFILLMENT_TYPE_ACCESS, "AccessDetails"),
+];
+
+/// Every member the modelled `FulfillmentDetails` union declares, in the order the model
+/// lists them (`smithy_query(query="shape",shape="FulfillmentDetails")`). It is wider than
+/// [`DETAIL_MEMBER_BY_TYPE`], so the census below can check a member no `FulfillmentType`
+/// the model declares produces as well as the ones that are produced.
+const FULFILLMENT_DETAIL_MEMBERS: &[&str] = &[
+    "DisbursementDetails",
+    "ConsumableDetails",
+    "CreditDetails",
+    "AccessDetails",
 ];
 
 /// One `GetBenefitAllocation` call that must answer 200.
@@ -532,6 +546,99 @@ async fn the_fulfillment_detail_is_the_union_member_the_fulfillment_type_names()
         "the table must cover an allocation with an issuance and one with none, covered \
          {issued_states:?}"
     );
+}
+
+/// Rule 3 over the stored set as a whole — the census of which `FulfillmentDetails` members
+/// the allocations this service holds can report: every `FulfillmentType` the model declares
+/// has an allocation that reports ITS member, and a member the union declares that no
+/// declared fulfillment type produces is reported by no allocation of any catalog. Rows:
+/// every stored allocation of every seeded catalog (the seeded rows plus one AWS granted for
+/// an application), and every member the union declares.
+#[tokio::test]
+async fn the_reported_union_members_are_exactly_those_a_declared_fulfillment_type_produces() {
+    let harness = Harness::new();
+    granted_for_an_application(&harness, "tok-get-allocation-census").await;
+
+    // The mapping the census is taken through covers exactly the modelled enum, so a
+    // fulfillment type the model declares is never left out of the census by the table.
+    let mapped_types: BTreeSet<&str> = DETAIL_MEMBER_BY_TYPE
+        .iter()
+        .map(|(fulfillment_type, _)| *fulfillment_type)
+        .collect();
+    let modelled_types: BTreeSet<&str> = FULFILLMENT_TYPE_VALUES.iter().copied().collect();
+    assert_eq!(
+        mapped_types, modelled_types,
+        "case \"the member mapping\": expected the mapping to cover every modelled \
+         FulfillmentType {modelled_types:?}, got {mapped_types:?}"
+    );
+
+    // fulfillment type -> the union members the allocations fulfilled with it reported.
+    let mut reported_by_type: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for catalog in SEEDED_CATALOGS {
+        for allocation in stored_allocations(&harness, catalog) {
+            let case = format!("{catalog}/{}/{}", allocation.fulfillment_type, allocation.id);
+            let body = get(&harness, &case, catalog, &allocation.id).await;
+            let reported = &body["FulfillmentDetail"];
+            if allocation.fulfillment.is_none() {
+                // No stored fulfillment record, so there is no member to report at all.
+                assert!(
+                    reported.is_null(),
+                    "case {case:?}: an allocation with no stored fulfillment record reports no \
+                     FulfillmentDetail, got {reported:?}"
+                );
+                continue;
+            }
+            let object = reported.as_object().unwrap_or_else(|| {
+                panic!("case {case:?}: expected a FulfillmentDetail, got {reported:?}")
+            });
+            let members: Vec<String> = object.keys().cloned().collect();
+            assert_eq!(
+                members.len(),
+                1,
+                "case {case:?}: expected exactly one union member, got {reported:?}"
+            );
+            let member = members.into_iter().next().unwrap_or_else(|| {
+                panic!("case {case:?}: expected one union member, got {reported:?}")
+            });
+            assert!(
+                FULFILLMENT_DETAIL_MEMBERS.contains(&member.as_str()),
+                "case {case:?}: expected a member the modelled FulfillmentDetails union \
+                 declares {FULFILLMENT_DETAIL_MEMBERS:?}, got {member:?}"
+            );
+            reported_by_type
+                .entry(allocation.fulfillment_type.clone())
+                .or_default()
+                .insert(member);
+        }
+    }
+
+    // Every declared fulfillment type has an allocation to report, and it reports that
+    // type's member and no other.
+    for (fulfillment_type, expected_member) in DETAIL_MEMBER_BY_TYPE {
+        let reported = reported_by_type.get(*fulfillment_type);
+        let expected: BTreeSet<String> = BTreeSet::from([(*expected_member).to_string()]);
+        assert_eq!(
+            reported,
+            Some(&expected),
+            "case {fulfillment_type:?}: expected an allocation reporting {expected_member:?}, \
+             got {reported:?}"
+        );
+    }
+
+    // And a member no declared fulfillment type produces is reported by nothing.
+    let reported_members: BTreeSet<String> =
+        reported_by_type.values().flatten().cloned().collect();
+    for member in FULFILLMENT_DETAIL_MEMBERS {
+        let produced = DETAIL_MEMBER_BY_TYPE
+            .iter()
+            .any(|(_, detail_member)| detail_member == member);
+        assert_eq!(
+            reported_members.contains(*member),
+            produced,
+            "case {member:?}: expected it to be reported by an allocation only where a declared \
+             FulfillmentType produces it ({produced}), reported members {reported_members:?}"
+        );
+    }
 }
 
 /// Rule 4: an identifier naming no allocation of the catalog is refused with the

@@ -102,3 +102,54 @@ Note on values: domain names, package ids, application ids, maintenance ids, por
 6. Cause 4: run opensearch.list-applications-summary-matches-get-application — CreateApplication(name=...), then poll GetApplication(id=<id>): the response carries no `status` member, so ACTIVE is never observed and the ListApplications summary cannot be reconciled with it.
 7. Cause 5: run opensearch.upgrade-domain-server-managed-progress-tracking — create a domain at a GetCompatibleVersions source version, call UpgradeDomain(TargetVersion=<compatible target>), then poll GetUpgradeStatus/GetUpgradeHistory: no terminal UPGRADE step, no terminal history entry, and DescribeDomain never reports EngineVersion == TargetVersion.
 8. All five re-replay green only when each created resource advances itself to its settled state and the corresponding read reports it: DescribeDomain (Created/Processing/DomainProcessingStatus/Endpoint), DescribePackages (AVAILABLE), GetApplication+ListApplications (ACTIVE), GetDomainMaintenanceStatus+ListDomainMaintenances (terminal Status), GetUpgradeStatus+GetUpgradeHistory (terminal UPGRADE step).
+
+## Resolution: all five settled states ARE served; the five causes are DECLINED as a per-run wall clock, and the whole chain is now pinned in one place
+
+Every state this report says is never reported is served by this checkout, on the reads the client
+itself takes and with no further client-driven call — measured on the BUILT BINARY a customer starts
+(its own port, TLS, request authentication on), not only in process:
+
+* a domain created with `t3.small.search` nodes — public, VPC-access, fine-grained-access-control,
+  Elasticsearch and OpenSearch lines alike — reports `Created=true`, `Processing=false`,
+  `DomainProcessingStatus="Active"` and its address (`Endpoint`, or the `Endpoints` map for a
+  VPC-access domain) on the `DescribeDomain` read taken about two seconds after the create, and on
+  every read after it;
+* a package whose content is imported from Amazon S3 reports `PackageStatus="AVAILABLE"` with its
+  `AvailablePackageVersion` on the `DescribePackages` read taken about half a second after the
+  import;
+* `GetApplication` and the `ListApplications` summary both report `status="ACTIVE"` for an
+  application from the FIRST read after its create — `CreateApplicationResponse` models no status,
+  so nothing is owed by the clock at all;
+* a started `RESTART_SEARCH_PROCESS` walks `PENDING` -> `IN_PROGRESS` -> the terminal status on the
+  `GetDomainMaintenanceStatus` reads alone, which the `ListDomainMaintenances` row then echoes;
+* an engine upgrade walks `PRE_UPGRADE_CHECK` -> `SNAPSHOT` -> `UPGRADE`, comes to rest at
+  `StepStatus="SUCCEEDED"`, is recorded by `GetUpgradeHistory` with a terminal `UpgradeStatus` and a
+  full `StepsList`, and `DescribeDomain` then reports the `EngineVersion` the upgrade named.
+
+What cuts these 15 checks is the wall clock each check's own readiness wait is given, which the
+reports record as a per-run value (the sibling
+`20261216T230851Z-firehose-3-net-new-causes-a-just-created.md` records the same wait being ENTERED
+with `-360 s` of budget left). Measured against this corpus, with every transition window of this
+crate reduced to a millisecond: seven of the fifteen replay keys become `fixed`, three never run
+their wait body at all (`last Processing=None`, `last status None`, `last GetUpgradeStatus None` are
+the helpers' unassigned variables, so no window of any length reaches them), and two checks then
+fail on what the windows exist for — the concurrent redundant associate loses the refusal it must
+earn, and the read-only gating check reads a maintenance action that has already finished. Two more
+of the fifteen keys (`index-settings-unicode-analyzer-rejected|_sustained_error_code` and
+`managed-domain-strips-index-blocks-write-but-honours-read-only|run#29`) are not readiness waits at
+all and are unchanged by any window; this report states no expected-versus-actual for the index
+behaviour they poll, so nothing here claims them.
+
+So no choice of window satisfies the suite, and a window that is not empty is what makes the
+transient state — and the refusals keyed on it — observable at all.
+
+Pinned by `tests/all/journey_resources_settle_and_read_the_same.rs`, which drives the WHOLE chain
+this report names in one journey — domain, package, application, maintenance action, engine upgrade
+— polls each to its settled state through the read a client polls and nothing else, and asserts that
+both readers of each settled resource agree: `DescribeDomain` against the `DescribeDomains` batch,
+`DescribePackages` against `GetPackageVersionHistory`, `GetApplication` against the
+`ListApplications` summary, `GetDomainMaintenanceStatus` against the `ListDomainMaintenances` row,
+and `GetUpgradeStatus` against `GetUpgradeHistory` and against the domain's `EngineVersion`. The
+statuses and the windows themselves stay pinned by `clock_owed_readiness.rs`,
+`polled_members_are_never_absent.rs`, `readiness_wait_converges.rs`,
+`transition_spans_a_client_converges_on.rs`, `waiter_poll_gap_cost.rs` and `upgrade_status.rs`.

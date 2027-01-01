@@ -88,7 +88,15 @@ async fn create_settled_group(
 /// Mint the Global datastore every row joins, around a settled primary, and answer the id it
 /// is stored under.
 async fn create_datastore(emulator: &Emulator, case: &str) -> String {
-    create_settled_group(emulator, case, REGION, PRIMARY, &[]).await;
+    create_datastore_with_settings(emulator, case, &[]).await
+}
+
+async fn create_datastore_with_settings(
+    emulator: &Emulator,
+    case: &str,
+    settings: &[(&str, &str)],
+) -> String {
+    create_settled_group(emulator, case, REGION, PRIMARY, settings).await;
     let created = emulator
         .call(
             "CreateGlobalReplicationGroup",
@@ -359,5 +367,115 @@ async fn a_create_that_cannot_join_the_named_datastore_is_refused() {
             described.status,
             described.body
         );
+    }
+}
+
+/// The regional client may supply MultiAZEnabled while leaving automatic failover
+/// and the primary's cache settings to the global datastore. Exercise the wire
+/// request without filling those fields in the test helper.
+#[tokio::test]
+async fn global_secondaries_resolve_omitted_primary_settings_before_regional_validation() {
+    for multi_az in [Some("true"), None] {
+        let emulator = Emulator::new();
+        let case = "inherit a two-node global primary";
+        let datastore = create_datastore_with_settings(
+            &emulator,
+            case,
+            &[
+                ("NumCacheClusters", "2"),
+                ("AutomaticFailoverEnabled", "true"),
+                ("MultiAZEnabled", "true"),
+                ("EngineVersion", "7.1"),
+                ("AtRestEncryptionEnabled", "true"),
+                ("TransitEncryptionEnabled", "true"),
+                ("TransitEncryptionMode", "required"),
+            ],
+        )
+        .await;
+        let region = "us-west-2";
+        let id = "secondary-inherits";
+        let mut pairs = params(&[
+            ("ReplicationGroupId", id),
+            (
+                "ReplicationGroupDescription",
+                "join using inherited settings",
+            ),
+            ("NumCacheClusters", "2"),
+            ("GlobalReplicationGroupId", datastore.as_str()),
+        ]);
+        if let Some(value) = multi_az {
+            pairs.extend(params(&[("MultiAZEnabled", value)]));
+        }
+        let reply = emulator
+            .call_in(region, "CreateReplicationGroup", &pairs)
+            .await;
+        assert_eq!(reply.status, 200, "join failed: {}", reply.body);
+        poll_until(
+            &emulator,
+            region,
+            case,
+            "the secondary becoming available",
+            "DescribeReplicationGroups",
+            &params(&[("ReplicationGroupId", id)]),
+            |reply| reply.text("Status") == Some(state::STATUS_AVAILABLE),
+        )
+        .await;
+        let group = describe_group(&emulator, region, id).await;
+        for (field, expected) in [
+            ("GlobalReplicationGroupMemberRole", SECONDARY_ROLE),
+            ("MultiAZ", "enabled"),
+            ("AutomaticFailover", "enabled"),
+            ("CacheNodeType", "cache.m7g.large"),
+            ("AtRestEncryptionEnabled", "true"),
+            ("TransitEncryptionEnabled", "true"),
+            ("TransitEncryptionMode", "required"),
+        ] {
+            assert_eq!(group.text(field), Some(expected), "{field}: {}", group.body);
+        }
+        let nodes = emulator
+            .call_in(region, "DescribeCacheClusters", &params(&[]))
+            .await;
+        assert_eq!(nodes.status, 200, "{}", nodes.body);
+        for suffix in ["001", "002"] {
+            let node_id = format!("{id}-{suffix}");
+            let node = emulator
+                .call_in(
+                    region,
+                    "DescribeCacheClusters",
+                    &params(&[("CacheClusterId", &node_id)]),
+                )
+                .await;
+            assert_eq!(node.status, 200, "{}", node.body);
+            for (field, expected) in [
+                ("EngineVersion", "7.1.0"),
+                ("CacheNodeType", "cache.m7g.large"),
+                ("AtRestEncryptionEnabled", "true"),
+                ("TransitEncryptionEnabled", "true"),
+                ("TransitEncryptionMode", "required"),
+            ] {
+                assert_eq!(node.text(field), Some(expected), "{field}: {}", node.body);
+            }
+        }
+        // An explicit contradiction must still be rejected. Missing and false
+        // are different requests, even for the same global datastore.
+        let invalid = emulator
+            .call_in(
+                region,
+                "CreateReplicationGroup",
+                &params(&[
+                    ("ReplicationGroupId", "secondary-contradiction"),
+                    (
+                        "ReplicationGroupDescription",
+                        "explicitly contradictory settings",
+                    ),
+                    ("NumCacheClusters", "2"),
+                    ("GlobalReplicationGroupId", datastore.as_str()),
+                    ("MultiAZEnabled", "true"),
+                    ("AutomaticFailoverEnabled", "false"),
+                ]),
+            )
+            .await;
+        assert_eq!(invalid.status, 400, "{}", invalid.body);
+        assert_eq!(invalid.text("Code"), Some("InvalidParameterCombination"));
     }
 }

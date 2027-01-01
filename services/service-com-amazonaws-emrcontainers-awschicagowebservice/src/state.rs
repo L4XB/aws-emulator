@@ -76,6 +76,11 @@ pub use container_cluster_namespace::*;
 mod job_submitter;
 pub use job_submitter::*;
 
+/// Where a job run's driver output goes: the CloudWatch Logs log group the submission's
+/// `monitoringConfiguration.cloudWatchMonitoringConfiguration` names.
+pub mod driver_log_delivery;
+pub use driver_log_delivery::{DriverLogLine, MAX_PENDING_DRIVER_LOG_LINES};
+
 /// The one decision a `clientToken` already spent in its scope is judged by — replay,
 /// conflict or fresh — for every `@idempotencyToken` operation of this service.
 mod spent_client_token;
@@ -115,11 +120,14 @@ pub const TRANSITION_SPAN: Duration = Duration::from_millis(400);
 /// its driver comes due.
 ///
 /// This is not a status step a resource takes by itself ([`TRANSITION_SPAN`]) but the
-/// span a run spends executing, so it is deliberately long enough that a client which
-/// polls `DescribeJobRun` observes the run `RUNNING` over several reads and still sees it
-/// reach a terminal state in seconds. EMR on EKS documents no duration for a job run —
-/// it is the submitted work's own — so this span is the emulator's own choice.
-pub const JOB_OUTCOME_SPAN: Duration = Duration::from_secs(5);
+/// span a run spends executing. EMR on EKS documents no duration for a job run — it is
+/// the submitted work's own — so this span is the emulator's own choice, and it is held
+/// between two ends: long enough that a client which polls `DescribeJobRun` observes the
+/// run `RUNNING` over several reads, and short enough that the SAME client reaches the
+/// run's terminal state inside the wait it gives a submission rather than giving up on a
+/// run that never settles. Together with the admission's own step a submitted run is
+/// therefore terminal a few seconds after `StartJobRun`.
+pub const JOB_OUTCOME_SPAN: Duration = Duration::from_secs(3);
 
 /// How many job runs a virtual cluster that configures no `maxConcurrentJobRuns` may have
 /// `RUNNING` at once.
@@ -1617,7 +1625,9 @@ pub struct JobRunRecord {
 const JOB_DRIVER_END: &str = JOB_COMPLETED;
 
 impl JobRunRecord {
-    /// Materialise this job run's transition if the clock has made it due.
+    /// Materialise this job run's transition if the clock has made it due, answering the
+    /// driver log lines that transition owes the run's monitoring destination
+    /// ([`driver_log_delivery`]).
     ///
     /// Every state a run is moved into brings the detail of that state with it
     /// ([`job_run_state_details`]), and a transition into a terminal state is what sets
@@ -1631,13 +1641,13 @@ impl JobRunRecord {
     /// scheduled, out of `compute_available` — whether the virtual cluster this run was
     /// admitted to is still available to finish it ([`job_run_outcome`]) — so a run that
     /// outlives its compute ends differently from one whose compute carried it through.
-    fn settle(&mut self, now: Instant, compute_available: bool) {
+    fn settle(&mut self, now: Instant, compute_available: bool) -> Vec<DriverLogLine> {
         let Some(pending) = self.pending.take() else {
-            return;
+            return Vec::new();
         };
         if now < pending.due_at {
             self.pending = Some(pending);
-            return;
+            return Vec::new();
         }
         let mut failure_reason = None;
         let next_state = if pending.next_state == JOB_DRIVER_END {
@@ -1658,6 +1668,43 @@ impl JobRunRecord {
             self.finished_at_millis = Some(pending.due_at_millis);
             self.failure_reason = failure_reason.map(str::to_string);
         }
+        // The DRIVER's own steps — it starting when the run is admitted, and the end it
+        // reached — are what a run's monitoring destination is sent. A step of the control
+        // plane alone (a cancellation accepted, say) is not the driver's and writes
+        // nothing.
+        if next_state == JOB_RUNNING || job_state_is_terminal(next_state) {
+            self.driver_log_lines(next_state, failure_reason, pending.due_at_millis)
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// The lines this run owes its CloudWatch monitoring destination for the step that
+    /// moved it into `state` at `at_millis`, and none at all for a run that configured no
+    /// such destination ([`driver_log_delivery::cloud_watch_destination`]).
+    fn driver_log_lines(
+        &self,
+        state: &str,
+        failure_reason: Option<&str>,
+        at_millis: i64,
+    ) -> Vec<DriverLogLine> {
+        let Some((log_group, prefix)) =
+            driver_log_delivery::cloud_watch_destination(self.configuration_overrides.as_ref())
+        else {
+            return Vec::new();
+        };
+        vec![DriverLogLine {
+            region: self.region.clone(),
+            log_group: log_group.to_string(),
+            log_stream: driver_log_delivery::driver_log_stream(
+                prefix,
+                &self.virtual_cluster_id,
+                &self.id,
+                driver_log_delivery::driver_container_stream(state),
+            ),
+            at_millis,
+            message: driver_log_delivery::driver_log_message(state, failure_reason),
+        }]
     }
 
     /// How the retry policy this run carries has been executed, as
@@ -2417,6 +2464,13 @@ pub struct ComAmazonawsEmrcontainersAwschicagowebserviceState {
     pub pending_job_runs: HashSet<String>,
     /// The ids of the managed endpoints that owe the clock a transition.
     pub pending_managed_endpoints: HashSet<String>,
+    /// The driver log lines the clock's transitions owe the CloudWatch Logs groups the
+    /// runs' monitoring configurations name, queued by [`Self::settle`] and taken by the
+    /// call that settled them once it has released this store
+    /// ([`Self::take_pending_driver_logs`], [`driver_log_delivery::publish`]) — so this
+    /// service's store and CloudWatch Logs' are never locked at once. Bounded by
+    /// [`MAX_PENDING_DRIVER_LOG_LINES`].
+    pub pending_driver_logs: Vec<DriverLogLine>,
     /// Monotonic counter behind [`Self::mint_id`].
     pub id_counter: u64,
 }
@@ -2458,6 +2512,11 @@ impl ComAmazonawsEmrcontainersAwschicagowebserviceState {
     /// number of transitions in flight, not the size of the store.
     pub fn settle(&mut self) {
         let now = Instant::now();
+        // What the job-run transitions materialised below owe the CloudWatch Logs groups
+        // their monitoring configurations name, collected here and queued on the store for
+        // the call that settled them to deliver once it has released it
+        // ([`driver_log_delivery`]).
+        let mut queued_logs: Vec<DriverLogLine> = Vec::new();
         for id in std::mem::take(&mut self.pending_clusters) {
             let still_pending = match self.virtual_clusters.get_mut(&id) {
                 Some(record) => {
@@ -2510,7 +2569,8 @@ impl ComAmazonawsEmrcontainersAwschicagowebserviceState {
             }
             let still_pending = match self.job_runs.get_mut(&id) {
                 Some(record) => {
-                    record.settle(now, compute_available);
+                    let owed = record.settle(now, compute_available);
+                    queued_logs.extend(owed);
                     record.pending.is_some()
                 }
                 None => false,
@@ -2547,6 +2607,32 @@ impl ComAmazonawsEmrcontainersAwschicagowebserviceState {
         for id in expired {
             self.remove_endpoint_session(&id);
         }
+        // The lines the steps above owe, queued for the call that settled them. Past the
+        // ceiling nothing more is queued: a line is queued by a call and taken by the next
+        // one of the job-run API, and the ceiling is what holds that wait to a fixed size
+        // rather than letting it grow with the calls served.
+        let room = MAX_PENDING_DRIVER_LOG_LINES.saturating_sub(self.pending_driver_logs.len());
+        if queued_logs.len() > room {
+            ::tracing::warn!(
+                queued = queued_logs.len(),
+                room,
+                "the driver log lines waiting for delivery are at the ceiling; the lines past \
+                 it are not delivered"
+            );
+            queued_logs.truncate(room);
+        }
+        self.pending_driver_logs.append(&mut queued_logs);
+    }
+
+    /// Take the driver log lines the clock's transitions owe, for the caller to deliver
+    /// once it has released this store ([`driver_log_delivery::publish`]).
+    ///
+    /// Called by the job-run operations (`DescribeJobRun`, `ListJobRuns`, `CancelJobRun`),
+    /// each of which settles the store first, so a line a transition produced is delivered
+    /// by the very call that materialised it; one queued by a call that delivers nothing
+    /// itself waits here for the next of those that takes it.
+    pub fn take_pending_driver_logs(&mut self) -> Vec<DriverLogLine> {
+        std::mem::take(&mut self.pending_driver_logs)
     }
 
     /// How many of this cluster's stored job runs are in a state `wanted` accepts, as the

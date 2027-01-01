@@ -146,15 +146,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ))
         })?;
         let region = crate::state::request_region(ctx);
-        let mut state = store.lock();
-        // Reporting, but it materialises what the clock already owed: the PENDING ->
-        // RUNNING (or CANCEL_PENDING -> CANCELLED) step was due at that instant whether
-        // or not anybody described the run.
-        state.settle();
+        // The guard is taken in a block and released with it: the delivery below reaches
+        // the store of another service, and no call of this service holds two stores at
+        // once ([`crate::state::driver_log_delivery`], LOCK ORDER).
+        let (delivered, found) = {
+            let mut state = store.lock();
+            // Reporting, but it materialises what the clock already owed: the PENDING ->
+            // RUNNING (or CANCEL_PENDING -> CANCELLED) step was due at that instant
+            // whether or not anybody described the run.
+            state.settle();
+            // The driver output those steps owe the monitoring destination they
+            // configured, taken here and delivered once the guard is gone.
+            let delivered = state.take_pending_driver_logs();
+            // Resolved in the region this request is signed for: a run started at another
+            // region's endpoint does not exist here.
+            let found = state
+                .job_run(&region, &input.virtual_cluster_id, &input.id)
+                .map(crate::state::JobRunRecord::to_job_run);
+            (delivered, found)
+        };
+        crate::state::driver_log_delivery::publish(ctx.callback(), &delivered).await;
 
-        // Resolved in the region this request is signed for: a run started at another
-        // region's endpoint does not exist here.
-        let Some(record) = state.job_run(&region, &input.virtual_cluster_id, &input.id) else {
+        let Some(job_run) = found else {
             return Err(DescribeJobRunErrorModeled::ResourceNotFoundException(
                 ResourceNotFoundException {
                     // The one not-found wording of this service
@@ -170,7 +183,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         Ok(DescribeJobRunOutput {
-            job_run: Some(record.to_job_run()),
+            job_run: Some(job_run),
         })
     }
 }

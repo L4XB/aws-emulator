@@ -173,55 +173,66 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ))
         })?;
         let region = crate::state::request_region(ctx);
-        let mut state = store.lock();
-        state.settle();
+        // The guard is taken in a block and released with it: the delivery below reaches
+        // the store of another service, and no call of this service holds two stores at
+        // once ([`crate::state::driver_log_delivery`], LOCK ORDER).
+        let (delivered, answered) = {
+            let mut state = store.lock();
+            state.settle();
+            // The driver output the steps that settling materialised owe the monitoring
+            // destinations they configured, taken here and delivered once the guard is
+            // gone.
+            let delivered = state.take_pending_driver_logs();
 
-        // The `virtualClusterId` path label SCOPES the collection this listing reports; it
-        // is not a resource the request asks for, and this operation binds no not-found
-        // error, so resolving it never gates the answer: an id that names no cluster at
-        // this endpoint scopes the listing to no records and the ordinary page comes back
-        // empty. The records are read through the one place that knows which runs a cluster
-        // holds in this region
-        // ([`crate::state::ComAmazonawsEmrcontainersAwschicagowebserviceState::cluster_job_runs`]),
-        // which reports none for an id nothing is stored under — so a cluster that exists
-        // in any state, a terminated one included, still lists its own runs, and another
-        // region's cluster id lists nothing here. The label's own `@length` / `@pattern`
-        // constraint is enforced before `handle` runs, so an id the model does not admit is
-        // still refused.
-        //
-        // The page itself — the `maxResults` bound, the newest-first order, the cursor
-        // position and the `nextToken` — is the one rule every paginated list in this
-        // service shares ([`crate::state::page_of`]), applied here to the runs this cluster
-        // holds that the request's filters kept. The cursor's scope is this cluster's
-        // job-run listing at this region's endpoint, so a token cannot be carried from one
-        // cluster's pagination to another's, nor between two regions' endpoints; a token
-        // outside that scope, like a page of fewer than one run, is refused as an invalid
-        // request.
-        let page = crate::state::page_of(
-            &crate::state::list_job_runs_scope(&region, &input.virtual_cluster_id),
-            state
-                .cluster_job_runs(&region, &input.virtual_cluster_id)
-                .filter(|record| matches_filters(record, &input)),
-            input.max_results,
-            input.next_token.as_deref(),
-        )
-        .map_err(|refusal| {
-            ListJobRunsError::from(ListJobRunsErrorModeled::ValidationException(
-                ValidationException {
-                    message: Some(refusal.message()),
-                },
-            ))
-        })?;
+            // The `virtualClusterId` path label SCOPES the collection this listing reports;
+            // it is not a resource the request asks for, and this operation binds no
+            // not-found error, so resolving it never gates the answer: an id that names no
+            // cluster at this endpoint scopes the listing to no records and the ordinary
+            // page comes back empty. The records are read through the one place that knows
+            // which runs a cluster holds in this region
+            // ([`crate::state::ComAmazonawsEmrcontainersAwschicagowebserviceState::cluster_job_runs`]),
+            // which reports none for an id nothing is stored under — so a cluster that
+            // exists in any state, a terminated one included, still lists its own runs, and
+            // another region's cluster id lists nothing here. The label's own `@length` /
+            // `@pattern` constraint is enforced before `handle` runs, so an id the model
+            // does not admit is still refused.
+            //
+            // The page itself — the `maxResults` bound, the newest-first order, the cursor
+            // position and the `nextToken` — is the one rule every paginated list in this
+            // service shares ([`crate::state::page_of`]), applied here to the runs this
+            // cluster holds that the request's filters kept. The cursor's scope is this
+            // cluster's job-run listing at this region's endpoint, so a token cannot be
+            // carried from one cluster's pagination to another's, nor between two regions'
+            // endpoints; a token outside that scope, like a page of fewer than one run, is
+            // refused as an invalid request.
+            let page = crate::state::page_of(
+                &crate::state::list_job_runs_scope(&region, &input.virtual_cluster_id),
+                state
+                    .cluster_job_runs(&region, &input.virtual_cluster_id)
+                    .filter(|record| matches_filters(record, &input)),
+                input.max_results,
+                input.next_token.as_deref(),
+            )
+            .map_err(|refusal| {
+                ListJobRunsError::from(ListJobRunsErrorModeled::ValidationException(
+                    ValidationException {
+                        message: Some(refusal.message()),
+                    },
+                ))
+            });
 
-        let job_runs: Vec<JobRun> = page
-            .records
-            .iter()
-            .map(|record| record.to_job_run())
-            .collect();
+            let answered = page.map(|page| {
+                let job_runs: Vec<JobRun> =
+                    page.records.iter().map(|record| record.to_job_run()).collect();
+                ListJobRunsOutput {
+                    job_runs: Some(job_runs),
+                    next_token: page.next_token,
+                }
+            });
+            (delivered, answered)
+        };
+        crate::state::driver_log_delivery::publish(ctx.callback(), &delivered).await;
 
-        Ok(ListJobRunsOutput {
-            job_runs: Some(job_runs),
-            next_token: page.next_token,
-        })
+        answered
     }
 }

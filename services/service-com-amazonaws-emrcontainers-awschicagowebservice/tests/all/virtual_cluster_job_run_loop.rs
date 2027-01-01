@@ -93,7 +93,7 @@ pub(crate) struct Emr {
 
 impl Emr {
     pub(crate) fn new() -> Self {
-        Self::mounted(None, false)
+        Self::mounted(None, false, false)
     }
 
     /// The same emulator, reachable at `base` instead of the unserved default
@@ -110,6 +110,7 @@ impl Emr {
                     .unwrap_or_else(|| panic!("{base:?} is a usable emulator base URL")),
             ),
             false,
+            false,
         )
     }
 
@@ -121,7 +122,58 @@ impl Emr {
     /// the placement (`crate::managed_endpoint_connection`) creates every container cluster
     /// through Amazon EKS's own API and reads the account's subnets from Amazon EC2's.
     pub(crate) fn with_container_clusters() -> Self {
-        Self::mounted(None, true)
+        Self::mounted(None, true, false)
+    }
+
+    /// The same emulator with CloudWatch Logs mounted BESIDE this service on the one
+    /// shared engine, the way the assembled emulator mounts them.
+    ///
+    /// Where a job run's driver output GOES is a log group of CloudWatch Logs, so the
+    /// suite that asserts the delivery (`crate::job_run_log_delivery`) creates the
+    /// destination group through that service's own API and reads the delivered streams
+    /// and events back through its own readers.
+    pub(crate) fn with_cloud_watch_logs() -> Self {
+        Self::mounted(None, false, true)
+    }
+
+    /// One CloudWatch Logs call (`awsJson1_1`, `Logs_20140328.<Operation>`) signed for the
+    /// same Region every call above is, for a suite driving the service mounted beside
+    /// this one through that service's OWN front door.
+    pub(crate) async fn logs(&self, operation: &str, body: Value) -> Answer {
+        let request = http::Request::builder()
+            .method("POST")
+            .uri(format!("https://logs.{REGION}.amazonaws.com/"))
+            .header("host", format!("logs.{REGION}.amazonaws.com"))
+            .header("content-type", "application/x-amz-json-1.1")
+            .header("x-amz-target", format!("Logs_20140328.{operation}"))
+            .header(
+                "authorization",
+                format!(
+                    "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20240101/{REGION}/logs/aws4_request, SignedHeaders=host, Signature=abc"
+                ),
+            )
+            .body(Bytes::from(
+                serde_json::to_vec(&body).expect("a JSON request body serializes"),
+            ))
+            .expect("the test request builds");
+        let response = self.router.dispatch(request).await;
+        let status = response.status().as_u16();
+        let error_code = response
+            .headers()
+            .get("x-amzn-errortype")
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_string);
+        let bytes = response.into_body();
+        let body = if bytes.is_empty() {
+            Value::Null
+        } else {
+            serde_json::from_slice(&bytes).unwrap_or(Value::Null)
+        };
+        Answer {
+            status,
+            error_code,
+            body,
+        }
     }
 
     /// The in-process seam of [`Self::with_container_clusters`]: an AWS SDK client built on
@@ -133,6 +185,7 @@ impl Emr {
     fn mounted(
         url_base: Option<smithy_server_runtime::EndpointUrl>,
         container_clusters: bool,
+        cloud_watch_logs: bool,
     ) -> Self {
         let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
         let mut router = MultiServiceRouter::new();
@@ -152,6 +205,13 @@ impl Emr {
             router.register_service(service_com_amazonaws_ec2_amazonec2::EmulatedService::new(
                 Arc::clone(&engine),
             ));
+        }
+        if cloud_watch_logs {
+            router.register_service(
+                service_com_amazonaws_cloudwatchlogs_logs_20140328::EmulatedService::new(
+                    Arc::clone(&engine),
+                ),
+            );
         }
         let callback = smithy_server_runtime::EmbeddedEmulator::from_router(router.clone());
         Self {

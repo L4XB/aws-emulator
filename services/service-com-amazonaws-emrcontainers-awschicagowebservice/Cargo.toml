@@ -81,6 +81,11 @@ service-com-amazonaws-ec2-amazonec2 = { workspace = true }
 # The subnets the account has are asked of EC2 through its own API over the in-process
 # callback, the same seam this service resolves a placement through.
 aws-sdk-ec2 = { version = "1", default-features = false }
+# Where a job run's driver output GOES is a log group of CloudWatch Logs, so that service
+# is mounted BESIDE this one on the suite's own engine: the destination group is created
+# through its OWN API and the delivered streams and events are read back through its own
+# readers (`tests/all/job_run_log_delivery.rs`).
+service-com-amazonaws-cloudwatchlogs-logs-20140328 = { workspace = true }
 
 [lints]
 workspace = true

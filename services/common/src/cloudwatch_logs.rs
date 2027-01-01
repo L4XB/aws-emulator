@@ -84,6 +84,43 @@ pub const MIN_LOG_GROUP_NAME_CHARS: usize = 1;
 /// accept, whatever memory it would occupy in a store here.
 pub const MAX_LOG_GROUP_NAME_CHARS: usize = 512;
 
+/// The longest log STREAM name CloudWatch Logs holds, which is the same ceiling its log
+/// group names are held to: that service declares the same `@length` on both of its
+/// log-name shapes, so this workspace states the bound once.
+pub const MAX_LOG_STREAM_NAME_CHARS: usize = MAX_LOG_GROUP_NAME_CHARS;
+
+/// The marker a shortened stream name carries before the digest that identifies it; see
+/// [`log_stream_name_within_length`]. A reading aid only — what keeps two shortened names
+/// apart is the digest, not this character.
+const SHORTENED_STREAM_NAME_MARKER: char = '~';
+
+/// `name` held to the number of characters CloudWatch Logs has room for in a stream name:
+/// the name itself where it fits, and otherwise its leading characters followed by the
+/// digest of the WHOLE name.
+///
+/// A service delivering records COMPOSES the stream it writes them to out of its own
+/// values — a destination's name, a resource id, the run and container a log line belongs
+/// to — and the shapes those come from are rarely bounded so that every composition fits
+/// [`MAX_LOG_STREAM_NAME_CHARS`]. A composed name past it is a name CloudWatch Logs holds
+/// no stream under, which loses that deliverer's records while its configuration still
+/// reads back as in force, so the rule lives here, once, for every service that composes
+/// one. Ending the shortened name with the digest is what still tells two long names apart
+/// (two of them name one stream only on a SHA-256 collision), and the digest is the one
+/// hexadecimal rendering of that hash this workspace computes
+/// ([`crate::page_tokens::scope_digest`]).
+#[must_use]
+pub fn log_stream_name_within_length(name: String) -> String {
+    if name.chars().count() <= MAX_LOG_STREAM_NAME_CHARS {
+        return name;
+    }
+    let digest = crate::page_tokens::scope_digest(&name);
+    let head: String = name
+        .chars()
+        .take(MAX_LOG_STREAM_NAME_CHARS.saturating_sub(digest.chars().count() + 1))
+        .collect();
+    format!("{head}{SHORTENED_STREAM_NAME_MARKER}{digest}")
+}
+
 /// The non-alphanumeric characters a log group name may carry, as a refusal names them.
 const LOG_GROUP_PUNCTUATION_CHARACTERS: &str = ". - _ / #";
 

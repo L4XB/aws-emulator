@@ -168,46 +168,73 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ))
         })?;
         let region = crate::state::request_region(ctx);
-        let mut state = store.lock();
-        state.settle();
+        // The guard is taken in a block and released with it: the delivery below reaches
+        // the store of another service, and no call of this service holds two stores at
+        // once ([`crate::state::driver_log_delivery`], LOCK ORDER). The cancellation's own
+        // outcome is taken as a value, so the guard is released — and what the clock owed
+        // delivered — on the refused paths exactly as on the accepted one.
+        let (delivered, refusal) = {
+            let mut state = store.lock();
+            state.settle();
+            // The driver output the steps that settling materialised owe the monitoring
+            // destinations they configured, taken here and delivered once the guard is
+            // gone.
+            let delivered = state.take_pending_driver_logs();
+            let refusal = (|| {
+                // A job run that is not stored under this virtual cluster in this region
+                // is reported MISSING — never answered with a silent success — and a
+                // missing resource of this service is reported in its not-found class,
+                // carrying that class's own wording built from the id the request named
+                // the run by ([`crate::state::ResourceKind`]). The class and the sentence
+                // go together, so the shape is widened onto this operation's error enum
+                // rather than the sentence being carried under a code that says the
+                // request was invalid.
+                let Some(record) = state.job_run(&region, &input.virtual_cluster_id, &input.id)
+                else {
+                    return Some(CancelJobRunError::from(
+                        CancelJobRunErrorModeled::ResourceNotFoundException(
+                            ResourceNotFoundException {
+                                message: Some(
+                                    crate::state::ResourceKind::JobRun
+                                        .not_found_message(&input.id),
+                                ),
+                            },
+                        ),
+                    ));
+                };
+                let current_state = record.state.clone();
 
-        // A job run that is not stored under this virtual cluster in this region is
-        // reported MISSING — never answered with a silent success — and a missing resource
-        // of this service is reported in its not-found class, carrying that class's own
-        // wording built from the id the request named the run by
-        // ([`crate::state::ResourceKind`]). The class and the sentence go together, so the
-        // shape is widened onto this operation's error enum rather than the sentence being
-        // carried under a code that says the request was invalid.
-        let Some(record) = state.job_run(&region, &input.virtual_cluster_id, &input.id) else {
-            return Err(CancelJobRunErrorModeled::ResourceNotFoundException(
-                ResourceNotFoundException {
-                    message: Some(crate::state::ResourceKind::JobRun.not_found_message(&input.id)),
-                },
-            )
-            .into());
+                // A run that has already finished cannot be cancelled; one whose
+                // cancellation is already pending is left exactly as it is, so a retried
+                // cancel is idempotent.
+                if crate::state::job_state_is_terminal(&current_state) {
+                    return Some(CancelJobRunError::from(
+                        CancelJobRunErrorModeled::ValidationException(ValidationException {
+                            // This service's wording for a job run a cancellation can no
+                            // longer reach
+                            // ([`crate::state::job_run_not_cancellable_message`]): the
+                            // request's id is the only part of it that varies.
+                            message: Some(crate::state::job_run_not_cancellable_message(
+                                &input.id,
+                            )),
+                        }),
+                    ));
+                }
+                if current_state != crate::state::JOB_CANCEL_PENDING {
+                    state.move_job_run(
+                        &region,
+                        &input.id,
+                        crate::state::JOB_CANCEL_PENDING,
+                        crate::state::JOB_CANCELLED,
+                    );
+                }
+                None
+            })();
+            (delivered, refusal)
         };
-        let current_state = record.state.clone();
-
-        // A run that has already finished cannot be cancelled; one whose cancellation is
-        // already pending is left exactly as it is, so a retried cancel is idempotent.
-        if crate::state::job_state_is_terminal(&current_state) {
-            return Err(CancelJobRunErrorModeled::ValidationException(
-                ValidationException {
-                    // This service's wording for a job run a cancellation can no longer
-                    // reach ([`crate::state::job_run_not_cancellable_message`]): the
-                    // request's id is the only part of it that varies.
-                    message: Some(crate::state::job_run_not_cancellable_message(&input.id)),
-                },
-            )
-            .into());
-        }
-        if current_state != crate::state::JOB_CANCEL_PENDING {
-            state.move_job_run(
-                &region,
-                &input.id,
-                crate::state::JOB_CANCEL_PENDING,
-                crate::state::JOB_CANCELLED,
-            );
+        crate::state::driver_log_delivery::publish(ctx.callback(), &delivered).await;
+        if let Some(error) = refusal {
+            return Err(error);
         }
 
         Ok(CancelJobRunOutput {

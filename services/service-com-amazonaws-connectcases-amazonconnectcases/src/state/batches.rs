@@ -10,7 +10,9 @@
 //! `smithy_query(query="doc", shape="BatchUpdateCase")`) take the same `cases`
 //! list of `CaseIdentifierUnion`s, answer the same `CaseIdentifier` per entry
 //! and refuse the same request-level mistakes, so the resolution and the
-//! vocabulary live here rather than once per operation.
+//! vocabulary live here rather than once per operation. A refusal each of them
+//! WORDS its own way is not shared: the sentence is passed in by the operation
+//! that is answering.
 
 use super::*;
 
@@ -214,9 +216,13 @@ impl Domain {
     /// (`smithy_query(query="doc", shape="BatchUpdateCase")`). An entry that
     /// names a case ID the domain does not hold is NOT one of them: it fails on
     /// its own, since each case "is processed independently".
+    /// `duplicate_refusal` words the duplicate-case refusal for the operation
+    /// that is answering, which is given the FIRST case id the request
+    /// addresses twice, in the order it addressed them.
     pub fn resolve_batch_cases(
         &self,
         entries: &[&CaseIdentifierUnion],
+        duplicate_refusal: fn(&str) -> ValidationException,
     ) -> Result<Vec<BatchCase>, ValidationException> {
         let mut resolved: Vec<BatchCase> = Vec::with_capacity(entries.len());
         for entry in entries {
@@ -255,9 +261,12 @@ impl Domain {
                     .or(entry.identifier.case_id.as_deref())
             })
             .collect();
-        let duplicates = duplicate_ids(addressed);
-        if !duplicates.is_empty() {
-            return Err(duplicate_batch_cases(&duplicates));
+        // The duplicate is reported in the wording of the OPERATION that is
+        // refusing: both operations refuse the same condition, and each words
+        // its refusal its own way, so the sentence comes from the caller rather
+        // than from here.
+        if let Some(duplicate) = duplicate_ids(addressed).first() {
+            return Err(duplicate_refusal(duplicate));
         }
         Ok(resolved)
     }
@@ -271,17 +280,32 @@ pub fn unresolvable_reference_id(reference_id: &str) -> ValidationException {
     }
 }
 
-/// The modelled 400 the whole batch is refused with for a `cases` list that
-/// addresses one case more than once: two entries for one case say two things
-/// about it at once, which is ambiguous rather than resolvable by an arbitrary
-/// choice — exactly as two values for one field id are on the write paths
-/// ([`duplicate_ids`]).
-pub fn duplicate_batch_cases(duplicates: &[String]) -> ValidationException {
+/// The modelled 400 `BatchCreateRelatedItem` refuses a `cases` list that
+/// addresses one case more than once with: two entries for one case say two
+/// things about it at once, which is ambiguous rather than resolvable by an
+/// arbitrary choice — exactly as two values for one field id are on the write
+/// paths ([`duplicate_ids`]).
+///
+/// The sentence is this operation's own. The two batch operations refuse the
+/// same condition in DIFFERENT words, so neither shares the other's template
+/// ([`duplicate_case_ids_in_a_batch_update`]).
+pub fn duplicate_case_in_a_batch_association(case_id: &str) -> ValidationException {
     ValidationException {
-        message: format!(
-            "cases addresses more than one entry to the cases: {}",
-            name_ids(duplicates)
-        ),
+        message: format!("Duplicate caseId found: {case_id}."),
+    }
+}
+
+/// The modelled 400 `BatchUpdateCase` refuses a `cases` list that addresses one
+/// case more than once with — "The request contains duplicate case IDs" is one
+/// of the mistakes that fail the whole request
+/// (`smithy_query(query="doc", shape="BatchUpdateCase")`).
+///
+/// Worded as this operation words it, which is not how
+/// [`duplicate_case_in_a_batch_association`] words the same condition, and
+/// carries no trailing stop after the id it names.
+pub fn duplicate_case_ids_in_a_batch_update(case_id: &str) -> ValidationException {
+    ValidationException {
+        message: format!("Request can not contain duplicate case IDs. Duplicate: {case_id}"),
     }
 }
 

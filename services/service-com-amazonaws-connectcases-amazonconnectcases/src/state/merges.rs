@@ -533,13 +533,14 @@ pub fn moved_item_types(configuration: Option<&RelatedItemsConfiguration>) -> Ve
     .collect()
 }
 
-/// The modelled 400 for a merge of a case into itself.
-pub fn merge_of_one_case(case_id: &str) -> ValidationException {
+/// The modelled 400 for a merge of a case into itself, as the service words it.
+///
+/// Fixed text with no variable part: the refusal is about the two ids being the
+/// same one, which the request already carries in its own `caseId` and
+/// `secondaryCaseIds` members, so the sentence names neither.
+pub fn merge_of_one_case() -> ValidationException {
     ValidationException {
-        message: format!(
-            "The primary case and the secondary case of a merge must be different cases, but \
-             both are '{case_id}'."
-        ),
+        message: "Primary case ID and secondary case ID must be different.".to_string(),
     }
 }
 

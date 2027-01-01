@@ -296,7 +296,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> BatchCreateRelate
         // The cases the request addresses, resolved in the order it gave them.
         // A reference id that resolves to nothing, and one case addressed
         // twice, fail the whole request; a case ID the domain does not hold
-        // fails only its own entry.
+        // fails only its own entry. The duplicate refusal is worded as THIS
+        // operation words it.
         let addressed = domain
             .resolve_batch_cases(
                 &input
@@ -304,6 +305,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> BatchCreateRelate
                     .iter()
                     .map(|entry| &entry.case_identifier)
                     .collect::<Vec<&CaseIdentifierUnion>>(),
+                crate::state::duplicate_case_in_a_batch_association,
             )
             .map_err(BatchCreateRelatedItemErrorModeled::ValidationException)?;
 

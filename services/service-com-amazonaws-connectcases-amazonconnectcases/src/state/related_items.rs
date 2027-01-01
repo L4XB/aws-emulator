@@ -410,6 +410,21 @@ pub fn custom_fields_filter_field_ids(filter: &CustomFieldsFilter) -> Vec<String
     ids
 }
 
+/// Every custom-item field filter a related-item search's `filters` list
+/// carries: the `fields` tree of each `custom` clause that names one.
+///
+/// Both related-item searches bound and resolve the same trees
+/// ([`custom_fields_filter_too_complex`], [`custom_fields_filter_field_ids`]),
+/// so which clauses carry one is read here rather than once per operation.
+pub fn custom_fields_filters(
+    filters: &[RelatedItemTypeFilter],
+) -> impl Iterator<Item = &CustomFieldsFilter> {
+    filters.iter().filter_map(|filter| match filter {
+        RelatedItemTypeFilter::Custom(custom) => custom.fields.as_ref(),
+        _ => None,
+    })
+}
+
 /// One `RelatedItemTypeFilter` clause rendered so that two requests carrying
 /// the same clause render the same text and two carrying different clauses do
 /// not: what a related-item search builds its paging scope out of, so a

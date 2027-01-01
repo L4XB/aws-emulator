@@ -276,7 +276,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // are different."
         if primary.case_id == secondary.case_id {
             return Err(StartMergeCasesErrorModeled::ValidationException(
-                crate::state::merge_of_one_case(&primary.case_id),
+                crate::state::merge_of_one_case(),
             )
             .into());
         }

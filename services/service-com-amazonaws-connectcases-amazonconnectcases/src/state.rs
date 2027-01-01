@@ -2135,9 +2135,11 @@ pub enum NotFoundWording {
     /// entirely fixed text, quoting no id.
     RelatedItemCase,
     /// What a report of a case's MERGE answers for a case that takes part in
-    /// none: the case itself resolves, so the sentence says which of the two it
-    /// is — "For any other case, it returns a `ResourceNotFoundException`"
-    /// (`smithy_query(query="doc",shape="GetMergeCasesStatus")`).
+    /// none: the case itself resolves, so the sentence says that no merge of it
+    /// is running and names the case it was asked about — "For any other case,
+    /// it returns a `ResourceNotFoundException`"
+    /// (`smithy_query(query="doc",shape="GetMergeCasesStatus")`). The id is not
+    /// quoted.
     CaseNotMerged,
     /// What a create of a case in a domain answers for the domain itself: the
     /// sentence quotes the domain identifier the request carried.
@@ -2158,7 +2160,7 @@ impl NotFoundWording {
             ),
             Self::RelatedItemCase => RELATED_ITEM_CASE_NOT_FOUND_MESSAGE.to_string(),
             Self::CaseNotMerged => {
-                format!("Case '{resource_id}' does not take part in a merge.")
+                format!("No ongoing merge exists for case {resource_id}")
             }
             Self::NamedDomain => format!("Domain '{resource_id}' does not exist."),
         }

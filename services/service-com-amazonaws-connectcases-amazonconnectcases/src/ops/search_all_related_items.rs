@@ -243,7 +243,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         }
-        for fields in custom_fields_filters(&filters) {
+        for fields in crate::state::custom_fields_filters(&filters) {
             if let Some(message) = crate::state::custom_fields_filter_too_complex("filters", fields)
             {
                 return Err(SearchAllRelatedItemsErrorModeled::ValidationException(
@@ -297,7 +297,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
             .collect::<Result<Vec<RelatedItemTypeFilter>, ValidationException>>()
             .map_err(SearchAllRelatedItemsErrorModeled::ValidationException)?;
-        let filtered_ids: Vec<String> = custom_fields_filters(&filters)
+        let filtered_ids: Vec<String> = crate::state::custom_fields_filters(&filters)
             .flat_map(crate::state::custom_fields_filter_field_ids)
             .collect();
         let unknown = domain.unrecorded_field_ids(filtered_ids.iter().map(String::as_str));
@@ -390,17 +390,6 @@ struct Found<'a> {
     case_id: &'a str,
     item: &'a crate::state::RelatedItem,
     content: RelatedItemContent,
-}
-
-/// Every custom-item field filter the request carries: the `fields` tree of each
-/// `custom` clause that names one.
-fn custom_fields_filters(
-    filters: &[RelatedItemTypeFilter],
-) -> impl Iterator<Item = &CustomFieldsFilter> {
-    filters.iter().filter_map(|filter| match filter {
-        RelatedItemTypeFilter::Custom(custom) => custom.fields.as_ref(),
-        _ => None,
-    })
 }
 
 /// The key one result is placed at in the ordering the request asked for: its

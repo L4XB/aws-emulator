@@ -1,15 +1,9 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op SearchRelatedItems
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `SearchRelatedItems`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`SearchRelatedItems::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: reports the related items one case of a domain holds, narrowed
+//! by the request's filters and paged, read from [`crate::state`]. It is the
+//! ONLY file to touch for this operation.
 //!
 //! ## Shape of an operation
 //!
@@ -160,18 +154,207 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `SearchRelatedItems` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(SearchRelatedItemsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
+        let _ = ctx;
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(SearchRelatedItemsErrorModeled::InternalServerException(
+                crate::state::state_unavailable(),
+            )
+            .into());
+        };
+        // @readonly: it resolves the case, reports the associations the case
+        // holds that satisfy the search criteria, and writes nothing. An SLA's
+        // target instant and status are COMPUTED from the stored association and
+        // the clock on every read
+        // (`crate::state::Case::related_item_content`), never stored back.
         //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("SearchRelatedItems"))
+        // Whether the `caseId` in the path is read as an id or as the case's
+        // reference id; "the domain ID and the related item ID are always read
+        // as IDs" (`smithy_query(query="shape",shape="IdentifierType")`).
+        let by_name = crate::state::addresses_by_name(input.identifier_type.as_deref())
+            .map_err(SearchRelatedItemsErrorModeled::ValidationException)?;
+
+        // Every caller-chosen bound is re-checked BEFORE the store lock is
+        // taken, so no caller-sized work happens while every other request is
+        // blocked, and the scan below is bounded by this code rather than by the
+        // boundary validator alone.
+        let filters = input.filters.unwrap_or_default();
+        if let Some(message) = crate::state::list_too_long(
+            "filters",
+            filters.len(),
+            crate::state::MAX_RELATED_ITEM_FILTERS,
+        ) {
+            return Err(
+                SearchRelatedItemsErrorModeled::ValidationException(ValidationException {
+                    message,
+                })
+                .into(),
+            );
+        }
+        for fields in crate::state::custom_fields_filters(&filters) {
+            if let Some(message) = crate::state::custom_fields_filter_too_complex("filters", fields)
+            {
+                return Err(SearchRelatedItemsErrorModeled::ValidationException(
+                    ValidationException { message },
+                )
+                .into());
+            }
+        }
+
+        // The page size this operation admits is its own: `maxResults` is
+        // `@range(1..25)` and the response's `relatedItems` is
+        // `@length(max: 25)`. A size outside that range is refused rather than
+        // clamped, in the one wording this service refuses a page size with, and
+        // a request naming no `maxResults` gets the same number as its default.
+        let limit = input
+            .max_results
+            .unwrap_or(crate::state::MAX_RELATED_ITEMS_PER_PAGE);
+        if !(1..=crate::state::MAX_RELATED_ITEMS_PER_PAGE).contains(&limit) {
+            return Err(SearchRelatedItemsErrorModeled::ValidationException(
+                crate::state::max_results_out_of_range(
+                    limit,
+                    crate::state::MAX_RELATED_ITEMS_PER_PAGE,
+                ),
+            )
+            .into());
+        }
+
+        let mut store = state.lock();
+        // A merge runs asynchronously, so its completion — which moves related
+        // items from one case to another — is a transition the CLOCK owes: it is
+        // materialised here, before anything is read, so a search reports each
+        // item under the case the merge already left it on.
+        store.settle_due_merges(::std::time::SystemTime::now());
+        let domain = store
+            .domain(&input.domain_id)
+            .map_err(SearchRelatedItemsErrorModeled::ResourceNotFoundException)?;
+        let case_id = domain
+            .addressed_case_id(
+                &input.case_id,
+                by_name,
+                crate::state::NotFoundWording::AddressedResource,
+            )
+            .map_err(SearchRelatedItemsErrorModeled::ResourceNotFoundException)?;
+        let case = domain
+            .case(&case_id)
+            .map_err(SearchRelatedItemsErrorModeled::ResourceNotFoundException)?;
+
+        // The same reference rule the domain-wide search applies: an id the
+        // domain holds no field RECORD for cannot be filtered on, so it is
+        // refused in the service's own words for an unresolvable field
+        // reference. A clause names its field by `id` or by `name`, and every
+        // reference is resolved to the field's id ONCE here, before anything is
+        // matched.
+        let filters: Vec<RelatedItemTypeFilter> = filters
+            .iter()
+            .map(|filter| {
+                crate::state::resolved_related_item_type_filter(domain, "filters", filter)
+            })
+            .collect::<Result<Vec<RelatedItemTypeFilter>, ValidationException>>()
+            .map_err(SearchRelatedItemsErrorModeled::ValidationException)?;
+        let filtered_ids: Vec<String> = crate::state::custom_fields_filters(&filters)
+            .flat_map(crate::state::custom_fields_filter_field_ids)
+            .collect();
+        let unknown = domain.unrecorded_field_ids(filtered_ids.iter().map(String::as_str));
+        if !unknown.is_empty() {
+            return Err(SearchRelatedItemsErrorModeled::ValidationException(
+                crate::state::unknown_fields(&unknown),
+            )
+            .into());
+        }
+
+        // One instant for the whole answer, so every SLA it reports is measured
+        // against the same clock reading.
+        let now = ::std::time::SystemTime::now();
+        // Every association of THIS case, each projected into the content a
+        // reader reports, and kept when the request names no filter — "If no
+        // filters are provided, this returns all related items associated with a
+        // case" — or when ANY of its filters admits it, the filters being an OR
+        // condition. The scan is linear in the items the case holds, which
+        // `crate::state::MAX_RELATED_ITEMS_PER_CASE` bounds, times the clauses
+        // the request carries, which the check above bounds.
+        let mut matching: Vec<(&crate::state::RelatedItem, RelatedItemContent)> = case
+            .related_items
+            .values()
+            .map(|item| (item, case.related_item_content(item, now)))
+            .filter(|(_, content)| {
+                filters.is_empty()
+                    || filters
+                        .iter()
+                        .any(|filter| crate::state::related_item_matches(content, filter))
+            })
+            .collect();
+        // Association order, oldest first, with the item's own id breaking the
+        // tie two associations made in the same instant leave: an answer never
+        // depends on the store's hash iteration order, and a page boundary is
+        // stable across the call that hands out a `nextToken` and the call that
+        // resumes from it.
+        matching.sort_by(|(left, _), (right, _)| {
+            (left.association_time, left.related_item_id.as_str())
+                .cmp(&(right.association_time, right.related_item_id.as_str()))
+        });
+
+        // The cursor is scoped to this case and these criteria, so a token from
+        // another read is refused rather than resumed at a key it never ordered.
+        let keyed: Vec<(String, SearchRelatedItemsResponseItem)> = matching
+            .into_iter()
+            .enumerate()
+            .map(|(rank, (item, content))| {
+                (
+                    format!("{rank:010}#{}", item.related_item_id),
+                    response_item(item, content),
+                )
+            })
+            .collect();
+        let page = crate::state::page(
+            &crate::state::page_scope(
+                Self::NAME,
+                &format!("{}/{case_id}", input.domain_id),
+                &criteria_scope(&filters),
+            ),
+            keyed,
+            Some(limit),
+            input.next_token.as_deref(),
+        )
+        .map_err(|error| {
+            SearchRelatedItemsErrorModeled::ValidationException(
+                crate::state::page_validation_exception(&error),
+            )
+        })?;
+
+        Ok(SearchRelatedItemsOutput {
+            related_items: page.items,
+            next_token: page.next_token,
+        })
     }
+}
+
+/// One association as this operation reports it: the item's own identity, when
+/// it was associated, and the content and attribution the association recorded.
+/// The case is the one the request addressed, so no entry names it again.
+fn response_item(
+    item: &crate::state::RelatedItem,
+    content: RelatedItemContent,
+) -> SearchRelatedItemsResponseItem {
+    SearchRelatedItemsResponseItem {
+        related_item_id: item.related_item_id.clone(),
+        r#type: item.item_type.clone(),
+        association_time: crate::state::timestamp(item.association_time),
+        content,
+        performed_by: item.performed_by.clone(),
+        tags: crate::state::tags_output(&item.tags),
+    }
+}
+
+/// What makes this search a DIFFERENT listing from another one over the same
+/// case, for [`crate::state::page_scope`]: the criteria that decide which
+/// associations match.
+fn criteria_scope(filters: &[RelatedItemTypeFilter]) -> Vec<String> {
+    vec![format!(
+        "filters={}",
+        filters
+            .iter()
+            .map(crate::state::related_item_filter_fingerprint)
+            .collect::<Vec<String>>()
+            .join(",")
+    )]
 }

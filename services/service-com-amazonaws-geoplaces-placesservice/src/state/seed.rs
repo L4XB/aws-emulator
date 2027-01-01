@@ -1665,12 +1665,16 @@ pub(super) fn seed_catalog() -> ComAmazonawsGeoplacesPlacesserviceState {
     }
 
     let mut pricing_buckets = BTreeMap::new();
-    for (operation, bucket) in PRICED_OPERATIONS {
+    for (operation, bucket, stores) in PRICED_OPERATIONS {
         pricing_buckets.insert(operation.to_string(), bucket.to_string());
-        pricing_buckets.insert(
-            format!("{operation}/{INTENDED_USE_STORAGE}"),
-            PRICING_BUCKET_STORAGE.to_string(),
-        );
+        // Only an operation whose own `IntendedUse` enum declares the stored value
+        // has a storage-priced tier to report.
+        if stores {
+            pricing_buckets.insert(
+                format!("{operation}/{INTENDED_USE_STORAGE}"),
+                PRICING_BUCKET_STORED.to_string(),
+            );
+        }
     }
 
     ComAmazonawsGeoplacesPlacesserviceState {

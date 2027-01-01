@@ -23,8 +23,9 @@ use crate::places_catalog::{
 const PRICING_BUCKET_CORE: &str = "Core";
 
 /// The tier a request that declares `IntendedUse: Storage` is charged in: the
-/// per-operation docs say such requests "will be charged at a higher rate".
-const PRICING_BUCKET_STORAGE: &str = "Storage";
+/// per-operation docs say such requests "will be charged at a higher rate". The
+/// tier token belongs to the pricing vocabulary, not to the request enum.
+const PRICING_BUCKET_STORED: &str = "Stored";
 
 /// The catalog record a test names, found by the place's own name and its
 /// `PlaceType` (the catalog holds "Washington" both as a locality and as a region).
@@ -950,7 +951,7 @@ async fn the_pricing_bucket_is_a_tier_and_not_the_operation_name() {
     for (operation, path, body) in rows {
         for (case, intended_use, expected) in [
             ("default", None, PRICING_BUCKET_CORE),
-            ("storage", Some("Storage"), PRICING_BUCKET_STORAGE),
+            ("storage", Some("Storage"), PRICING_BUCKET_STORED),
         ] {
             let mut request = body.clone();
             if let (Some(members), Some(intended_use)) = (request.as_object_mut(), intended_use) {
@@ -981,7 +982,7 @@ async fn the_pricing_bucket_is_a_tier_and_not_the_operation_name() {
         (
             "GetPlace-storage",
             "?intended-use=Storage",
-            PRICING_BUCKET_STORAGE,
+            PRICING_BUCKET_STORED,
         ),
     ] {
         let call = emulator

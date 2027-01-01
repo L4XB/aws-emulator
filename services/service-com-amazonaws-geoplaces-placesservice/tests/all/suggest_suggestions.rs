@@ -25,10 +25,10 @@ use crate::places_catalog::{
     PRICING_BUCKET_HEADER, VALIDATION_EXCEPTION,
 };
 
-/// The pricing tier Suggest's responses are charged in: the core tier every query
-/// answered from the core fields alone falls in, catalog search and type-ahead
-/// alike.
-const PRICING_BUCKET_CORE: &str = "Core";
+/// The pricing tier a Suggest response that asks for nothing in particular is
+/// charged in: the tier the operations that complete what a user is typing are
+/// priced in, apart from the catalog searches' tier.
+const PRICING_BUCKET_LABEL: &str = "Label";
 
 /// Suggest's route (`POST /v2/suggest`, this crate's `OPERATIONS.md`).
 const SUGGEST: &str = "/v2/suggest";
@@ -1050,8 +1050,8 @@ async fn suggest_changes_nothing_a_later_caller_sees() {
 
 /// Every success carries the `@required` `PricingBucket`, and `IntendedUse` models
 /// only `SingleUse` ("currently, Suggest does not support storage of results"), so
-/// every call is charged in the same tier: the core tier every query answered from
-/// the core fields alone falls in.
+/// every call that asks for nothing in particular is charged in the same tier: the
+/// one the type-ahead operations are priced in.
 #[tokio::test]
 async fn suggest_reports_the_pricing_bucket_every_response_requires() {
     let emulator = Emulator::new();
@@ -1071,8 +1071,8 @@ async fn suggest_reports_the_pricing_bucket_every_response_requires() {
         // (`@httpHeader(x-amz-geo-pricing-bucket)`), not to the body.
         assert_eq!(
             call.header(PRICING_BUCKET_HEADER),
-            PRICING_BUCKET_CORE,
-            "case {case}: expected the core pricing tier, got {:?}",
+            PRICING_BUCKET_LABEL,
+            "case {case}: expected the type-ahead pricing tier, got {:?}",
             call.header(PRICING_BUCKET_HEADER)
         );
     }

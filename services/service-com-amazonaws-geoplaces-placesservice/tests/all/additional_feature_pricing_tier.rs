@@ -8,8 +8,10 @@
 //! values, so the tiers are recorded behaviour, and the rule under test is which
 //! tier a given request falls in: a request that asks for `AdditionalFeatures`
 //! beyond the core result is answered with data beside the core fields and is
-//! charged in the feature tier, whichever operation served it, while a request
-//! that asks for nothing extra stays in that operation's own tier.
+//! charged in the feature tier, whichever operation served it; a request that
+//! names the core-fields value alone asked to be charged for the core fields, so
+//! it falls in the core tier whichever operation served it; and a request that
+//! names no feature at all stays in that operation's own tier.
 //!
 //! The rows are every operation that declares `AdditionalFeatures` (this crate's
 //! `OPERATIONS.md`), each asked in the feature sets its OWN `*AdditionalFeature`
@@ -25,12 +27,18 @@ use crate::places_catalog::{
     assert_success, with_world_search_area, Emulator, Place, PRICING_BUCKET_HEADER,
 };
 
-/// The tier every core query — catalog search and type-ahead alike — is charged in.
+/// The tier the catalog-search operations' core queries are charged in, and the
+/// tier any request that names the core fields by name falls in.
 const CORE: &str = "Core";
 
+/// The tier the type-ahead operations' core queries are charged in.
+const LABEL: &str = "Label";
+
 /// The tier a request that declares `IntendedUse: Storage` is charged in: the
-/// per-operation docs say such a request "will be charged at a higher rate".
-const STORAGE: &str = "Storage";
+/// per-operation docs say such a request "will be charged at a higher rate". The
+/// tier is spelled in the PRICING vocabulary, apart from the request value that
+/// selects it ([`STORAGE_USE`]).
+const STORED: &str = "Stored";
 
 /// The `IntendedUse` value that says the caller will persist the results, from
 /// `GeocodeIntendedUse` (SingleUse | Storage).
@@ -114,7 +122,7 @@ const PRICED: [Priced; 7] = [
         operation: "Suggest",
         beyond_core: &["TimeZone", "Phonemes", "Access", "CrossReferences"],
         declares_core: true,
-        base: CORE,
+        base: LABEL,
         stores: false,
     },
     Priced {
@@ -123,7 +131,7 @@ const PRICED: [Priced; 7] = [
         operation: "Autocomplete",
         beyond_core: &[],
         declares_core: true,
-        base: CORE,
+        base: LABEL,
         stores: false,
     },
 ];
@@ -187,15 +195,16 @@ async fn a_request_that_asks_for_additional_features_is_charged_in_the_feature_t
             priced.base
         );
 
-        // The `Core` value, where the enum declares it, asks for nothing extra.
+        // The `Core` value, where the enum declares it, asks for nothing extra —
+        // and asks to be charged for the core fields, which is the core tier
+        // whichever operation served the request.
         if priced.declares_core {
             let case = format!("{}/{CORE_FEATURE}", priced.operation);
             let bucket = charged(&emulator, &case, priced, &place, &[CORE_FEATURE], false).await;
             assert_eq!(
-                bucket, priced.base,
-                "case {case}: expected the {:?} tier for a request asking only for the \
-                 core fields, got {bucket:?}",
-                priced.base
+                bucket, CORE,
+                "case {case}: expected the {CORE:?} tier for a request asking only for the \
+                 core fields, got {bucket:?}"
             );
         }
 
@@ -255,9 +264,14 @@ async fn a_stored_result_is_charged_in_the_storage_tier() {
             );
             let bucket = charged(&emulator, &case, priced, &place, &asked, true).await;
             assert_eq!(
-                bucket, STORAGE,
-                "case {case}: expected the {STORAGE:?} tier for a request that persists \
+                bucket, STORED,
+                "case {case}: expected the {STORED:?} tier for a request that persists \
                  its results, got {bucket:?}"
+            );
+            assert_ne!(
+                bucket, STORAGE_USE,
+                "case {case}: the tier is a pricing token, never the {STORAGE_USE:?} \
+                 request value that selects it, got {bucket:?}"
             );
         }
     }

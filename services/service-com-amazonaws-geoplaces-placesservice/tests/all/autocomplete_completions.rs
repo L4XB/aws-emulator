@@ -30,9 +30,10 @@ const MAX_RESULTS_MIN: i64 = 1;
 /// See [`MAX_RESULTS_MIN`].
 const MAX_RESULTS_MAX: i64 = 20;
 
-/// The pricing tier a type-ahead completion is charged in: the core tier every
-/// query answered from the core fields alone falls in.
-const PRICING_BUCKET_CORE: &str = "Core";
+/// The pricing tier a type-ahead completion that asks for nothing in particular
+/// is charged in: the tier the operations that complete what a user is typing are
+/// priced in, apart from the catalog searches' tier.
+const PRICING_BUCKET_LABEL: &str = "Label";
 
 // ---------------------------------------------------------------------------
 // Reading a response
@@ -701,7 +702,7 @@ async fn max_results_bounds_the_number_of_completions() {
         assert_success(row.case, &call);
         assert_eq!(
             call.header(PRICING_BUCKET_HEADER),
-            PRICING_BUCKET_CORE,
+            PRICING_BUCKET_LABEL,
             "case {}: the pricing tier the call is charged in",
             row.case
         );

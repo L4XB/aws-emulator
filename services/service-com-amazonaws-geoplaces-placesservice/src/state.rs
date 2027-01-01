@@ -102,23 +102,36 @@ pub const TYPE_PLACEMENT_AFTER: &str = "AfterBaseName";
 /// they fall in a different pricing bucket than the default `SingleUse`.
 pub const INTENDED_USE_STORAGE: &str = "Storage";
 
-/// The pricing TIER a Places query is charged in when it asks for nothing beyond
-/// the core result.
+/// The pricing TIER a catalog-search query is charged in, and the tier any query
+/// that names the core-fields value of `AdditionalFeatures` falls in.
 ///
 /// `PricingBucket` is "the pricing bucket for which the query is charged at"
 /// (`GeocodeResponse$PricingBucket`), bound to `x-amz-geo-pricing-bucket` and
 /// `@required` on every Places response. The model enumerates no values; recorded
-/// behavior is that the tier names WHAT the request asked for rather than which
-/// operation answered it, so every query answered from the core fields alone —
-/// the catalog searches and the type-ahead completions alike — is charged in this
-/// one, and only a declared storage use ([`PRICING_BUCKET_STORAGE`]) or a request
-/// for additional features ([`PRICING_BUCKET_ADVANCED`]) moves it out of it.
+/// behavior is that the tier names WHAT the request asked for before it names
+/// which operation answered it, so a query that asks for the core fields by name
+/// is charged in this one whichever operation served it, while a declared storage
+/// use ([`PRICING_BUCKET_STORED`]) or a request for features beyond the core
+/// result ([`PRICING_BUCKET_ADVANCED`]) moves it out of it and an operation asked
+/// for nothing in particular is charged in its own tier
+/// ([`PRICING_BUCKET_LABEL`]).
 pub const PRICING_BUCKET_CORE: &str = "Core";
+
+/// The tier a type-ahead query — one that completes what a user is typing rather
+/// than searching the catalog — is charged in when it asks for nothing in
+/// particular: recorded behavior is that those operations are priced together,
+/// apart from the catalog searches' tier ([`PRICING_BUCKET_CORE`]).
+pub const PRICING_BUCKET_LABEL: &str = "Label";
 
 /// The tier a query that declares `IntendedUse: Storage` is charged in: the
 /// per-operation docs say such requests "will be charged at a higher rate", so
 /// they are a tier of their own rather than the operation's default tier.
-pub const PRICING_BUCKET_STORAGE: &str = "Storage";
+///
+/// The token is a value of the PRICING vocabulary, not of the request enum that
+/// selects the tier: `IntendedUse` names what the caller will do with the results
+/// ([`INTENDED_USE_STORAGE`]), while this names the rate the request is billed at,
+/// so the two are spelled apart and the request value is never reported as a tier.
+pub const PRICING_BUCKET_STORED: &str = "Stored";
 
 /// The tier a query that asks for ADDITIONAL FEATURES is charged in.
 ///
@@ -341,6 +354,19 @@ impl<'a> RequestedFeatures<'a> {
     /// declares that value admits, asks for nothing extra.
     pub fn beyond_core(&self) -> bool {
         self.asked.iter().any(|asked| asked != FEATURE_CORE)
+    }
+
+    /// Did the request NAME the core fields and nothing else — the other question the
+    /// pricing tier is resolved on
+    /// ([`ComAmazonawsGeoplacesPlacesserviceState::pricing_bucket`])? A request that
+    /// named no feature at all asked for nothing in particular, so it is not this case.
+    ///
+    /// [`FEATURE_CORE`] gates no member of its own, so naming it changes no
+    /// reported member; what it does say is which fields the request is asking to
+    /// be charged for, and recorded behavior is that such a query is charged in
+    /// the core tier whichever operation served it.
+    pub fn named_core_only(&self) -> bool {
+        !self.asked.is_empty() && !self.beyond_core()
     }
 
     /// `Contacts` of `place`, reported only when the request asked for
@@ -4144,9 +4170,11 @@ pub struct ComAmazonawsGeoplacesPlacesserviceState {
     /// GetPlace's lookup.
     pub place_index: BTreeMap<String, PlaceHandle>,
     /// The `PricingBucket` each operation reports, keyed by operation name and —
-    /// for the storage-priced variant — `"<operation>/Storage"`. The values are
-    /// pricing TIERS ([`PRICING_BUCKET_CORE`], [`PRICING_BUCKET_STORAGE`]),
-    /// seeded from [`PRICED_OPERATIONS`].
+    /// for the storage-priced variant — `"<operation>/<IntendedUse>"`. The KEYS
+    /// carry the request values that select a tier; the VALUES are pricing TIERS
+    /// ([`PRICING_BUCKET_CORE`], [`PRICING_BUCKET_LABEL`],
+    /// [`PRICING_BUCKET_STORED`]), which are spelled in the pricing vocabulary and
+    /// never in the request's, seeded from [`PRICED_OPERATIONS`].
     pub pricing_buckets: BTreeMap<String, String>,
 }
 
@@ -4185,16 +4213,22 @@ impl ComAmazonawsGeoplacesPlacesserviceState {
     /// and the tier follows WHAT the request asked for before it follows which
     /// operation answered it:
     ///
-    /// * a request that declares `IntendedUse: Storage` falls in the storage tier,
-    ///   because the model documents such requests as "charged at a higher rate";
+    /// * a request that declares `IntendedUse: Storage` falls in the storage tier
+    ///   ([`PRICING_BUCKET_STORED`]), because the model documents such requests as
+    ///   "charged at a higher rate"; the tier is reported under its own pricing
+    ///   token, never under the request value that selected it, and an operation
+    ///   whose own `IntendedUse` enum declares no stored value has no such tier to
+    ///   report ([`PRICED_OPERATIONS`]);
     /// * a request that asks for `AdditionalFeatures` beyond the core result is
     ///   answered with data beside the core fields, so it falls in the feature
     ///   tier ([`PRICING_BUCKET_ADVANCED`]) whichever operation served it;
-    /// * every other request falls in its operation's own tier, as
-    ///   [`PRICED_OPERATIONS`] records it: operations priced alike share a tier
-    ///   token while an operation priced on its own carries its own, so the header
-    ///   a client reads differs between operations exactly where their pricing
-    ///   does.
+    /// * a request that names the core-fields value of `AdditionalFeatures` and
+    ///   nothing else asked to be charged for the core fields, so it falls in the
+    ///   core tier ([`PRICING_BUCKET_CORE`]) whichever operation served it;
+    /// * every other request falls in the tier its operation's core query is
+    ///   charged in, as [`PRICED_OPERATIONS`] records it: operations priced alike
+    ///   share a tier token, so the header a client reads differs between
+    ///   operations exactly where their pricing does.
     pub fn pricing_bucket(
         &self,
         operation: &str,
@@ -4203,14 +4237,18 @@ impl ComAmazonawsGeoplacesPlacesserviceState {
     ) -> String {
         let storage = intended_use.is_some_and(|value| value == INTENDED_USE_STORAGE);
         if storage {
-            return self
+            if let Some(bucket) = self
                 .pricing_buckets
                 .get(&format!("{operation}/{INTENDED_USE_STORAGE}"))
-                .cloned()
-                .unwrap_or_else(|| PRICING_BUCKET_STORAGE.to_string());
+            {
+                return bucket.clone();
+            }
         }
         if features.beyond_core() {
             return PRICING_BUCKET_ADVANCED.to_string();
+        }
+        if features.named_core_only() {
+            return PRICING_BUCKET_CORE.to_string();
         }
         self.pricing_buckets
             .get(operation)
@@ -4661,21 +4699,26 @@ pub fn service_state<Eng: Send + Sync + 'static>(
 // The seeded catalog
 // ---------------------------------------------------------------------------
 
-/// The tier each operation's `PricingBucket` reports, keyed by operation name:
+/// The tier each operation's `PricingBucket` reports for a query that asks for
+/// nothing in particular, and whether that operation models a STORED use at all:
 /// every one of the service's modeled operations declares the member as
-/// `@required`, and a query that asks for nothing beyond the core result is
-/// charged in [`PRICING_BUCKET_CORE`] whichever operation served it — the
-/// type-ahead completions included. The table stays keyed by operation because
-/// the storage-priced variants are seeded beside these rows, so an operation
-/// later recorded in a tier of its own is a row here.
-const PRICED_OPERATIONS: [(&str, &str); 7] = [
-    ("Autocomplete", PRICING_BUCKET_CORE),
-    ("Geocode", PRICING_BUCKET_CORE),
-    ("GetPlace", PRICING_BUCKET_CORE),
-    ("ReverseGeocode", PRICING_BUCKET_CORE),
-    ("SearchNearby", PRICING_BUCKET_CORE),
-    ("SearchText", PRICING_BUCKET_CORE),
-    ("Suggest", PRICING_BUCKET_CORE),
+/// `@required`, and recorded behavior prices the operations that complete what a
+/// user is typing — the completion operation and the suggestion operation —
+/// together in [`PRICING_BUCKET_LABEL`], apart from the catalog searches'
+/// [`PRICING_BUCKET_CORE`].
+///
+/// The third column says whether this operation's own `*IntendedUse` enum declares
+/// the stored value beside `SingleUse`: the type-ahead operations model
+/// `SingleUse` alone, so no request of theirs can ask for the stored tier and the
+/// storage-priced row is not seeded for them.
+const PRICED_OPERATIONS: [(&str, &str, bool); 7] = [
+    ("Autocomplete", PRICING_BUCKET_LABEL, false),
+    ("Geocode", PRICING_BUCKET_CORE, true),
+    ("GetPlace", PRICING_BUCKET_CORE, true),
+    ("ReverseGeocode", PRICING_BUCKET_CORE, true),
+    ("SearchNearby", PRICING_BUCKET_CORE, true),
+    ("SearchText", PRICING_BUCKET_CORE, true),
+    ("Suggest", PRICING_BUCKET_LABEL, false),
 ];
 
 /// A time zone as `(name, seconds from UTC)`: the zone's name and how far it sits

@@ -5,10 +5,10 @@
 //! `PricingBucket` is "the pricing bucket for which the query is charged at"
 //! (`GeocodeResponse$PricingBucket`), `@required` on every Places response and
 //! bound to `@httpHeader(x-amz-geo-pricing-bucket)`. The model enumerates no
-//! values, so the tiers are recorded behaviour: the tier names WHAT the request
-//! asked for rather than which operation answered it — a query answered from the
-//! core fields alone is charged in the core tier, the catalog searches and the
-//! type-ahead completions alike, and only a declared storage use moves it.
+//! values, so the tiers are recorded behaviour: a query that asks for nothing in
+//! particular is charged in the tier of the operation that answered it — the
+//! catalog searches share one, while the type-ahead operations, which complete
+//! what a user is typing, share another — and a declared storage use moves it.
 //!
 //! The rows are every implemented operation (this crate's `OPERATIONS.md`), so the
 //! table spans the whole surface the header rides on rather than one recorded
@@ -21,11 +21,16 @@ use crate::places_catalog::{
     assert_success, with_world_search_area, Emulator, PRICING_BUCKET_HEADER,
 };
 
-/// The tier every query answered from the core fields alone is charged in.
+/// The tier the catalog-search operations' core queries are charged in.
 const CORE: &str = "Core";
 
-/// The tier a request that declares `IntendedUse: Storage` is charged in.
-const STORAGE: &str = "Storage";
+/// The tier the type-ahead operations — the completion operation and the
+/// suggestion operation — are charged in.
+const LABEL: &str = "Label";
+
+/// The tier a request that declares `IntendedUse: Storage` is charged in. The
+/// tier is a pricing token of its own, not the request value that selects it.
+const STORED: &str = "Stored";
 
 /// A row of the tier table: an operation, a request it answers, and the tier that
 /// request is charged in.
@@ -83,14 +88,14 @@ async fn the_pricing_tier_is_resolved_per_operation() {
             operation: "Autocomplete",
             route: "/v2/autocomplete",
             body: json!({"QueryText": "Space Need"}),
-            expected: CORE,
+            expected: LABEL,
             stores: false,
         },
         TierRow {
             operation: "Suggest",
             route: "/v2/suggest",
             body: json!({"QueryText": "Space Need"}),
-            expected: CORE,
+            expected: LABEL,
             stores: false,
         },
     ];
@@ -124,8 +129,8 @@ async fn the_pricing_tier_is_resolved_per_operation() {
             assert_success(&case, &call);
             let bucket = call.header(PRICING_BUCKET_HEADER);
             assert_eq!(
-                bucket, STORAGE,
-                "case {case}: expected a stored result to be charged in the {STORAGE:?} tier, \
+                bucket, STORED,
+                "case {case}: expected a stored result to be charged in the {STORED:?} tier, \
                  got {bucket:?}"
             );
         }
@@ -135,7 +140,7 @@ async fn the_pricing_tier_is_resolved_per_operation() {
     // rule as the POST rows.
     for (case, query, expected) in [
         ("GetPlace", "", CORE),
-        ("GetPlace-storage", "?intended-use=Storage", STORAGE),
+        ("GetPlace-storage", "?intended-use=Storage", STORED),
     ] {
         let call = emulator
             .get(&format!("/v2/place/{}{query}", needle.place_id))
@@ -149,13 +154,27 @@ async fn the_pricing_tier_is_resolved_per_operation() {
     }
     seen.push(("GetPlace", CORE.to_string()));
 
-    // The header is a pricing TIER and not a per-operation token: every operation
-    // above, the type-ahead completions included, reports the one tier a core query
-    // is charged in.
-    for (operation, bucket) in &seen {
-        assert_eq!(
-            bucket, CORE,
-            "case {operation}: expected the {CORE:?} tier for a core query, got {bucket:?}"
-        );
-    }
+    // The header is not one global token: the tier the type-ahead operations
+    // report differs from the one every catalog-search operation reports.
+    const TYPE_AHEAD: [&str; 2] = ["Autocomplete", "Suggest"];
+    /// One operation and the tier its response reported, as the table collected it.
+    type Charged<'a> = &'a (&'static str, String);
+    let (type_ahead, searches): (Vec<Charged<'_>>, Vec<Charged<'_>>) = seen
+        .iter()
+        .partition(|(operation, _)| TYPE_AHEAD.contains(operation));
+    assert_eq!(
+        type_ahead.len(),
+        TYPE_AHEAD.len(),
+        "case the-type-ahead-operations: the table drives {TYPE_AHEAD:?}, got {seen:?}"
+    );
+    assert!(
+        type_ahead.iter().all(|(_, bucket)| *bucket == LABEL),
+        "case the-type-ahead-operations: expected the {LABEL:?} tier for every one, \
+         got {seen:?}"
+    );
+    assert!(
+        searches.iter().all(|(_, bucket)| *bucket == CORE),
+        "case the-catalog-search-operations: expected the {CORE:?} tier for every one, \
+         got {seen:?}"
+    );
 }

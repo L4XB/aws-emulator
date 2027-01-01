@@ -148,7 +148,7 @@ const PROVIDER_KEYED_CONNECTORS: &[ProviderKeyedConnector] = &[
             format: Some("Bearer {value}"),
         }],
         properties: &[],
-        addresses: &["https://us.sentry.io", "https://de.sentry.io"],
+        addresses: &["https://sentry.io", "https://de.sentry.io"],
     },
     ProviderKeyedConnector {
         connection_type: "SHORTCUT",

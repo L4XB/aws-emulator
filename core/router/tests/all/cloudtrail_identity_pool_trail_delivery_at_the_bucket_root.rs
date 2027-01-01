@@ -11,13 +11,14 @@
 //! each of the two SELECTOR states (a create's own, and an advanced pair naming the `Data`
 //! category of the identity-pool resource type beside the `Management` one).
 //!
-//! That is the same rule, over the same instrument, that
-//! [`crate::cloudtrail_identity_pool_delivery_per_logged_call`] asserts — one trail, no key
-//! prefix, the count of files beyond the looks already made — and its rows span the same two
-//! axes plus the OPERATION that served each class, so every row here was also a row there. The
-//! promptness of the delivery is [`crate::cloudtrail_identity_pool_trail_delivery_is_prompt`]'s,
-//! and what each delivered RECORD carries is pinned where a gunzip reader lives, in the
-//! CloudTrail crate's own `tests/all/trail_delivery_of_identity_pool_calls.rs`.
+//! That is the same rule, over the same instrument, that the sibling
+//! [`crate::cloudtrail_identity_pool_delivery_per_logged_call`] asserted — one trail, no key
+//! prefix, the count of files beyond the looks already made — whose rows spanned the same two
+//! axes plus the OPERATION that served each class, so every row here was also a row there. That
+//! sibling is now a husk of the same kind, and the rule it carried is pinned, over a wider table
+//! and by reading each delivered file's own records, in the CloudTrail crate's own
+//! `tests/all/trail_delivery_of_identity_pool_calls.rs`. The promptness of the delivery on the
+//! started binary is [`crate::cloudtrail_identity_pool_trail_delivery_is_prompt`]'s.
 //!
 //! Why it is empty: this one test target links every service crate of the workspace, and the
 //! x86-64 release refuses to link a binary whose code reaches further than the limit the merge

@@ -227,30 +227,6 @@ impl Started {
         ))
     }
 
-    /// The same signed call answered with the BYTES it was answered with, for a body that is
-    /// not text: a delivered log file is a gzip stream, and reading one as text loses it.
-    pub(crate) fn call_bytes_in_region(
-        &self,
-        region: &str,
-        signing_name: &str,
-        method: &str,
-        path: &str,
-        headers: &[(&str, &str)],
-        body: Vec<u8>,
-    ) -> (u16, Vec<u8>) {
-        let dialled = self.authority();
-        let host = format!("{signing_name}.{region}.amazonaws.com");
-        self.sent_bytes(
-            (&dialled, &host, region),
-            signing_name,
-            method,
-            path,
-            headers,
-            body,
-        )
-        .unwrap_or_else(|error| panic!("the emulator answers: {error}"))
-    }
-
     /// The exchange every call above is, answered with the response's own bytes.
     fn sent_bytes(
         &self,

@@ -428,7 +428,7 @@ const BASE_ADDRESSES: &[BaseAddress] = &[
         case: "an address published beside the application the connector reads through",
         connection_type: "COPPER",
         addresses: &["https://api.copper.com/developer_api/v1"],
-        property_type: USER_INPUT,
+        property_type: READ_ONLY,
         properties: &[PublishedProperty {
             key: "application",
             property_type: READ_ONLY,

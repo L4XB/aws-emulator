@@ -377,18 +377,54 @@ const PERSONA_KEY_INFLECTION: &str = "kebab";
 /// after the document format its own API speaks.
 const ROOTLY_MEDIA_TYPE: &str = "application/vnd.api+json";
 
-/// The base addresses of the Sentry API, one per region the provider serves an account's own
-/// data in.
+/// The base addresses of the Sentry API: the address that provider serves an organization's own
+/// data at, and the one it serves an account whose data lives in the European Union at.
 const SENTRY_ENDPOINTS: &[PublishedValue] = &[
     described_value(
-        "https://us.sentry.io",
-        "The Sentry API for an account served in the United States.",
+        "https://sentry.io",
+        "The Sentry API for an account served outside the European Union.",
     ),
     described_value(
         "https://de.sentry.io",
         "The Sentry API for an account served in the European Union.",
     ),
 ];
+
+/// The base addresses of the FireHydrant API, one per region the provider serves an account's
+/// own data in — each the address of the release this connector reads through, as that provider
+/// publishes it.
+const FIREHYDRANT_ENDPOINTS: &[PublishedValue] = &[
+    described_value(
+        "https://api.firehydrant.io/v1",
+        "The FireHydrant API for an account served outside the European Union.",
+    ),
+    described_value(
+        "https://api.eu.firehydrant.io/v1",
+        "The FireHydrant API for an account served in the European Union.",
+    ),
+];
+
+/// The base addresses of the Rho API, one per environment of the product a connection may be
+/// created against.
+const RHO_ENDPOINTS: &[PublishedValue] = &[
+    described_value(
+        "https://api.rho.co",
+        "The production environment of the Rho API.",
+    ),
+    described_value(
+        "https://api.sandbox.rho.co",
+        "The customer's own test environment of the Rho API.",
+    ),
+];
+
+/// The scheme the PagerDuty API presents a provider-issued key under: the scheme that provider
+/// named after the token it issues, which names the value as the parameter its own scheme takes.
+const PAGERDUTY_TOKEN_FORMAT: &str = "Token token={value}";
+
+/// The scheme the LogRocket API presents a provider-issued key under: the scheme that provider
+/// named after the token it issues, which carries the key in place of the template's
+/// placeholder.
+const LOGROCKET_TOKEN_FORMAT: &str = "token {value}";
 
 /// The base addresses of the Amplitude API, one per region the provider serves an account's own
 /// data in.
@@ -650,13 +686,20 @@ pub(super) const PROVIDER_API_CONNECTORS: &[ConnectorProfile] = &[
     // through on every request the connector makes.
     profile("COPPER")
         .properties(&[
+            // Recorded: the catalog publishes this header as one a create may leave unstated —
+            // the connector sends the application it reads through whether or not a create names
+            // it — so the requirement is the one this row records and not the one every header a
+            // connector states for itself carries.
             published_header(
                 "application",
                 "The Copper application this connector reads the account's records through.",
                 "developer_api",
             )
+            .optional()
             .sent_as("X-PW-Application"),
-            published_base_address("https://api.copper.com/developer_api/v1").required(),
+            published_base_address("https://api.copper.com/developer_api/v1")
+                .published()
+                .required(),
         ])
         .credentials(&[
             provider_credential(
@@ -697,9 +740,10 @@ pub(super) const PROVIDER_API_CONNECTORS: &[ConnectorProfile] = &[
             "The access token Finch issues for your account.",
         )]),
     // The incident-management platform, read with the key its provider issues presented as a
-    // bearer token, at the address of the release of that API the connector reads through.
+    // bearer token, at the address of the region the account's own data is served in — each the
+    // address of the release of that API the connector reads through.
     profile("FIREHYDRANT")
-        .properties(&[published_base_address("https://api.firehydrant.io/v1").required()])
+        .properties(&[base_address_among(FIREHYDRANT_ENDPOINTS)])
         .credentials(&[bearer_credential(
             "apiKey",
             "The API key FireHydrant issues for your organization.",
@@ -732,6 +776,16 @@ pub(super) const PROVIDER_API_CONNECTORS: &[ConnectorProfile] = &[
         .credentials(&[bearer_credential(
             "api_token",
             "The API token Front issues for your workspace.",
+        )]),
+    // The digital-experience platform, read with the key its provider issues presented under the
+    // BASIC scheme, at the one address it serves that API on.
+    profile("FULLSTORY")
+        .properties(&[published_base_address("https://api.fullstory.com")
+            .published()
+            .required()])
+        .credentials(&[basic_credential(
+            "apiKey",
+            "The API key Fullstory issues for your organization.",
         )]),
     // The email-marketing platform served at the one address its provider runs the release this
     // connector reads through on: that provider takes the key it issues under a header of its own
@@ -888,6 +942,66 @@ pub(super) const PROVIDER_API_CONNECTORS: &[ConnectorProfile] = &[
             "The API key Klaviyo issues for your account.",
             KLAVIYO_API_KEY_FORMAT,
         )]),
+    // The observability platform: its API takes the key it issues under a header of the
+    // provider's own naming, at the one address it serves that API on.
+    profile("NEWRELIC")
+        .properties(&[published_base_address("https://api.newrelic.com")
+            .published()
+            .required()])
+        .credentials(&[provider_credential(
+            "apiKey",
+            "The user API key New Relic issues for your account.",
+        )
+        .sent_as("Api-Key")]),
+    // The knowledge platform: its API takes the key it issues in the one header an authorization
+    // scheme names, written into no template at all — the value is sent as the provider issued
+    // it — at the one address it serves the release this connector reads through on.
+    profile("NUCLINO")
+        .properties(&[published_base_address("https://api.nuclino.com/v0")
+            .published()
+            .required()])
+        .credentials(&[provider_credential(
+            "apiKey",
+            "The API key Nuclino issues for your team.",
+        )
+        .sent_as(AUTHORIZATION_HEADER)]),
+    // The session-replay platform: its API is read with the key its provider issues, presented
+    // under the scheme that provider named after the token, and a request addresses the
+    // ORGANIZATION and the PROJECT whose sessions it reads through segments of the address, which
+    // the published base address is written over.
+    profile("LOGROCKET")
+        .properties(&[
+            addressed_by(
+                "ORGANIZATION_ID",
+                "Enter the identifier of the LogRocket organization this connection reads.",
+                PROPERTY_LOCATION_PATH,
+            ),
+            addressed_by(
+                "PROJECT_ID",
+                "Enter the identifier of the LogRocket project this connection reads.",
+                PROPERTY_LOCATION_PATH,
+            ),
+            published_base_address(
+                "https://api.logrocket.com/v1/orgs/{ORGANIZATION_ID}/apps/{PROJECT_ID}",
+            )
+            .published()
+            .required(),
+        ])
+        .credentials(&[authorization_credential(
+            "apiKey",
+            "The API key LogRocket issues for your organization.",
+            LOGROCKET_TOKEN_FORMAT,
+        )]),
+    // The payments platform, read with the key its provider issues presented as a bearer token, at
+    // the one address it serves the release this connector reads through on.
+    profile("MOLLIE")
+        .properties(&[published_base_address("https://api.mollie.com/v2")
+            .published()
+            .required()])
+        .credentials(&[bearer_credential(
+            "apiKey",
+            "The API key Mollie issues for your organization.",
+        )]),
     // The conversational-AI platform served at the one address its provider runs its app on, read
     // with the key that provider issues presented as a bearer token.
     profile("LIVECHATAI")
@@ -915,6 +1029,18 @@ pub(super) const PROVIDER_API_CONNECTORS: &[ConnectorProfile] = &[
                 "The API key Ontraport issues for that application.",
             ),
         ]),
+    // The incident-response platform, read with the key its provider issues presented under the
+    // scheme that provider named after the token it issues, at the one address it serves that API
+    // on.
+    profile("PAGERDUTY")
+        .properties(&[published_base_address("https://api.pagerduty.com")
+            .published()
+            .required()])
+        .credentials(&[authorization_credential(
+            "apiKey",
+            "The API key PagerDuty issues for your account.",
+            PAGERDUTY_TOKEN_FORMAT,
+        )]),
     // The identity platform, read with the key its provider issues presented as a bearer token:
     // every request states the release of that API the connector reads through and the spelling
     // the provider writes the keys of its documents in.
@@ -939,6 +1065,14 @@ pub(super) const PROVIDER_API_CONNECTORS: &[ConnectorProfile] = &[
             "api_key",
             "The API key Persona issues for your organization.",
         )]),
+    // The banking platform, read with the access token its provider issues presented as a bearer
+    // token, in the environment of the product the account was created against.
+    profile("RHO")
+        .properties(&[base_address_among(RHO_ENDPOINTS)])
+        .credentials(&[bearer_credential(
+            "accessToken",
+            "The access token Rho issues for your account.",
+        )]),
     // The incident-management platform, read with the key its provider issues presented as a
     // bearer token: every request states the media type that provider's API reads and answers its
     // documents in.
@@ -956,6 +1090,16 @@ pub(super) const PROVIDER_API_CONNECTORS: &[ConnectorProfile] = &[
         .credentials(&[bearer_credential(
             "api_key",
             "The API key Rootly issues for your organization.",
+        )]),
+    // The customer-data platform, read with the access token its provider issues presented as a
+    // bearer token, at the one address it serves that API on.
+    profile("RUDDERSTACK")
+        .properties(&[published_base_address("https://api.rudderstack.com")
+            .published()
+            .required()])
+        .credentials(&[bearer_credential(
+            "accessToken",
+            "The access token RudderStack issues for your workspace.",
         )]),
     // The application-monitoring platform, read with the token its provider issues presented as a
     // bearer token, at the address of the region the account's data is served in.
@@ -993,6 +1137,16 @@ pub(super) const PROVIDER_API_CONNECTORS: &[ConnectorProfile] = &[
         .credentials(&[bearer_credential(
             "apiToken",
             "The API token Smartlook issues for your account.",
+        )]),
+    // The site builder, read with the access token its provider issues presented as a bearer
+    // token, at the one address it serves the release this connector reads through on.
+    profile("WEBFLOW")
+        .properties(&[published_base_address("https://api.webflow.com/v2")
+            .published()
+            .required()])
+        .credentials(&[bearer_credential(
+            "accessToken",
+            "The access token Webflow issues for your site.",
         )]),
     // The customer-messaging platform: its API is called with an account's own user name and
     // password ([`REST_CONNECTORS_TAKING_ACCOUNT_CREDENTIALS`](super::REST_CONNECTORS_TAKING_ACCOUNT_CREDENTIALS)),

@@ -130,6 +130,32 @@ const TENANT_ROWS: &[TenantRow] = &[
         addresses_a_tenant: false,
         phase: CONNECTION_CREATION,
     },
+    TenantRow {
+        // The same, for a connector whose row records no phase of its own: the key is still the
+        // connection's, because the credential it is reached with is one the provider ISSUED and
+        // no exchange of an authorization server is addressed on the account's subdomain.
+        case: "a subdomain of a connector reached with a key its provider issued",
+        connection_type: "CHECKOUT",
+        property: "SUBDOMAIN",
+        addresses_a_tenant: false,
+        phase: CONNECTION_CREATION,
+    },
+    TenantRow {
+        // And for a connector called with an ACCOUNT's own user name and password, which no
+        // authorization server issues either.
+        case: "a subdomain of a connector called with an account's own credentials",
+        connection_type: "CHARGEBEE",
+        property: "SUBDOMAIN",
+        addresses_a_tenant: false,
+        phase: CONNECTION_CREATION,
+    },
+    TenantRow {
+        case: "a subdomain of a second connector called with those credentials",
+        connection_type: "TESTRAIL",
+        property: "SUBDOMAIN",
+        addresses_a_tenant: false,
+        phase: CONNECTION_CREATION,
+    },
 ];
 
 /// The descriptor a read publishes for one create property, which must be published at all.

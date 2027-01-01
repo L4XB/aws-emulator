@@ -24,6 +24,27 @@ Issue-Commit: f753cdd385812d919309601a3df8950f06f0d451
 
 # Glue DescribeConnectionType drops RestConfiguration and rewrites custom-auth parameter names for nine REST connectors
 
+## Resolution (partial — what is fixed and what is not)
+
+FIXED, for all nine connection types and for every connector of their clusters (Checkout.com, Copper,
+Finch, FireHydrant with Fullstory and New Relic, LogRocket, Mollie with Nuclino and PagerDuty, Rho
+with RudderStack, Sentry, Webflow): each is now answered from its own catalog row rather than from
+the template of its kind — the credential key(s) its provider takes, with the key each is sent under
+and the template its value is written into; the base address its requests go to, with the addresses
+it admits and who supplies it; the headers the connector states for itself, with the requirement its
+row records; and the segments of the address a create fills in. The tenant a create names is no
+longer reported at the authentication phase, nor matched against the form one host label takes,
+unless an endpoint of the provider's own authorization server is written over it.
+
+NOT FIXED, deliberately: the `RestConfiguration` half of each cause, and the per-connector prose
+`Description` of the seven connectors whose published text the report does not quote (FireHydrant's
+and Mollie's are quoted and are recorded). Both are recorded catalog data nothing available
+discloses — the report quotes entity NAMES only, never an entity's `Label`, `EntityDepth`,
+`SchemaDiscovery.StaticSchema` fields or `SourceConfiguration` — so publishing them would mean
+synthesising per-entity schemas. They are catalog-wide gaps of this surface rather than symptoms of
+these nine rows, and stay with the related issues this report names.
+
+
 > _Note: this issue was identified against the code base at commit `f753cdd385812d919309601a3df8950f06f0d451`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
 
 ## Operation

@@ -9,13 +9,14 @@
 //! of that trail's event selectors admits data events of that resource type — driven against the
 //! built binary, with the identity data plane called without a credential.
 //!
-//! Who holds that rule now: [`crate::cloudtrail_identity_pool_delivery_per_logged_call`] and
-//! [`crate::cloudtrail_identity_pool_trail_delivery_is_prompt`] for the identity-pool data event
-//! and its delivery, and [`crate::cloudtrail_dynamodb_api_call_events`] for the selector that
-//! decides a data event at all.
+//! Who holds that rule now: [`crate::cloudtrail_identity_pool_trail_delivery_is_prompt`] for the
+//! identity-pool data event and its delivery on the started binary, the CloudTrail crate's own
+//! `tests/all/trail_delivery_of_identity_pool_calls.rs` for the records each delivered file
+//! carries, and [`crate::cloudtrail_dynamodb_api_call_events`] for the selector that decides a
+//! data event at all.
 //!
-//! What is knowingly given up: nothing of the rule itself — the two suites named above drive the
-//! same identity-pool delivery on the started binary, so what this file added was a second
+//! What is knowingly given up: nothing of the rule itself — the suites named above drive the
+//! same identity-pool delivery, so what this file added was a second
 //! driving of it beside them. The emulator is also built, booted and served on every submit by
 //! the merge gate's own boot-and-serve check.
 //!

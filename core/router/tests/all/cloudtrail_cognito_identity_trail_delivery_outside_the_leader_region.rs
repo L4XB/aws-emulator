@@ -28,10 +28,10 @@
 //! the whole instrument, because the rule lives in the one log-file writer both event categories
 //! are delivered through (`service_common::trail_log_files::DeliveredLogFile::deliver`): WHICH
 //! records a trail logs is a different rule, held by
-//! [`crate::cloudtrail_identity_pool_delivery_per_logged_call`] and
-//! [`crate::cloudtrail_identity_pool_trail_delivery_is_prompt`] on this same binary, and what a
-//! delivered FILE carries is held where a gunzip reader lives, in the CloudTrail crate's own
-//! `tests/all/trail_delivery_of_identity_pool_calls.rs`. Here a delivered file is asserted by its
+//! [`crate::cloudtrail_identity_pool_trail_delivery_is_prompt`] on this same binary and, over a
+//! wider table, by the CloudTrail crate's own
+//! `tests/all/trail_delivery_of_identity_pool_calls.rs`, which is also where what a delivered
+//! FILE carries is held, a gunzip reader living there. Here a delivered file is asserted by its
 //! key layout and by which bucket it arrived in — on a single look taken straight after the call
 //! answered, with no polling anywhere, because a trail's delivery is made while the call that
 //! caused it is being served.

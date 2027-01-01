@@ -70,7 +70,7 @@ fn list(document: &Value, member: &str) -> Vec<String> {
 const REST_INTEGRATIONS: &[&str] = &[
     "LEMON-SQUEEZY",
     "CLOSE",
-    "PAGERDUTY",
+    "PADDLE",
     "TRELLO",
     "STATUSPAGE",
     "WEBEX",

@@ -290,8 +290,8 @@ async fn a_rest_connectors_published_prose_is_the_text_the_catalog_records() {
         ),
         (
             "a type the catalog records no text of its own for",
-            "FIREHYDRANT",
-            "Connection Type for FireHydrant",
+            "FIVETRAN",
+            "Connection Type for Fivetran",
         ),
     ] {
         let read = describe(&router, connection_type).await;

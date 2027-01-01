@@ -216,6 +216,7 @@ pub const CONNECTION_TYPE_DESCRIPTIONS: &[(&str, &str)] = &[
          environments, repositories, connections, groups, users, service tokens, webhook \
          subscriptions, and notifications.",
     ),
+    ("FIREHYDRANT", "FireHydrant REST API connector"),
     (
         "FOLK",
         "Read Folk people, companies, groups, notes, and tasks for focused CRM relationship and \
@@ -238,6 +239,10 @@ pub const CONNECTION_TYPE_DESCRIPTIONS: &[(&str, &str)] = &[
          access-control roles.",
     ),
     ("HEX", "REST connector for the Hex data-workspace API."),
+    (
+        "MOLLIE",
+        "REST connector for Mollie, a European online payments platform.",
+    ),
 ];
 
 /// The connection type the catalog publishes the product of `connection_type` under, where

@@ -96,6 +96,52 @@ pub struct SesDeliveryOptions {
     pub tls_policy: Option<SesTlsPolicy>,
 }
 
+/// What the ACCOUNT states about one configuration set's delivery options.
+///
+/// THREE states, not two, because a set whose delivery options no write has ever stated is
+/// not the same resource as one a write REMOVED them from: the put that writes a set's
+/// delivery options takes the whole block as an OPTIONAL member, so a put that states none
+/// deletes the sub-resource, and a surface that records a block with every set it creates
+/// has to tell "nobody has written these" from "a write deleted them". Collapsing the two
+/// makes the deletion unobservable — a read goes on reporting the block the create left —
+/// or makes every freshly created set look like one a write emptied.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SesDeliveryOptionsState {
+    /// No write has stated the set's delivery options, so the account states nothing about
+    /// them: each surface reports them as its OWN create records them, which is what a set
+    /// recorded through an API whose create takes the block reports the block for.
+    #[default]
+    Unstated,
+    /// A write stated them: the delivery options the account's set carries
+    /// ([`SesDeliveryOptions`]), which every surface that models the member reports.
+    Stated(SesDeliveryOptions),
+    /// A write stated NO delivery options at all, which REMOVES the sub-resource: the set
+    /// carries none, so no surface reports the member for it until a later write gives the
+    /// set delivery options again.
+    Removed,
+}
+
+impl SesDeliveryOptionsState {
+    /// The delivery options a write STATED for the set, and `None` where none did.
+    ///
+    /// What a surface reports the member from: it states the block exactly where the account
+    /// holds one.
+    pub fn stated(self) -> Option<SesDeliveryOptions> {
+        match self {
+            Self::Stated(options) => Some(options),
+            Self::Unstated | Self::Removed => None,
+        }
+    }
+
+    /// Whether a write REMOVED the set's delivery options.
+    ///
+    /// What a surface whose own create records a delivery block with every set drops that
+    /// block for: the sub-resource the account held is gone, rather than never written.
+    pub fn removed(self) -> bool {
+        matches!(self, Self::Removed)
+    }
+}
+
 /// One configuration set the account holds, as the registry records it: the facts both SES
 /// APIs publish about a set.
 ///
@@ -111,10 +157,10 @@ pub struct SesConfigurationSetRecord {
     /// (`TrackingOptions$CustomRedirectDomain` on both surfaces), and `None` when the set
     /// has no tracking options.
     pub custom_redirect_domain: Option<String>,
-    /// The set's delivery options ([`SesDeliveryOptions`]), and `None` when the set has no
-    /// delivery options at all — one no write has given them, or one a write that stated no
-    /// delivery options removed them from.
-    pub delivery_options: Option<SesDeliveryOptions>,
+    /// What the account states about the set's delivery options
+    /// ([`SesDeliveryOptionsState`]): the block a write stated, nothing at all while no write
+    /// has stated them, or their REMOVAL by a write that stated none.
+    pub delivery_options: SesDeliveryOptionsState,
     /// Whether SES collects reputation metrics for the set
     /// (`ReputationOptions$ReputationMetricsEnabled`).
     pub reputation_metrics_enabled: bool,
@@ -407,7 +453,7 @@ mod tests {
             SesConfigurationSetRecord {
                 name: self.name.clone(),
                 custom_redirect_domain: self.custom_redirect_domain.clone(),
-                delivery_options: None,
+                delivery_options: SesDeliveryOptionsState::Unstated,
                 reputation_metrics_enabled: false,
                 sending_enabled: self.sending_enabled,
                 last_fresh_start: None,
@@ -430,7 +476,7 @@ mod tests {
         SesConfigurationSetRecord {
             name: name.to_string(),
             custom_redirect_domain: None,
-            delivery_options: Some(SesDeliveryOptions {
+            delivery_options: SesDeliveryOptionsState::Stated(SesDeliveryOptions {
                 tls_policy: Some(SesTlsPolicy::Require),
             }),
             reputation_metrics_enabled: false,

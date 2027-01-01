@@ -750,7 +750,7 @@ impl ::service_common::ses_configuration_sets::AccountConfigurationSetRecord
             .delivery_options
             .as_ref()
             .and_then(|options| options.sending_pool_name.clone());
-        self.delivery_options = published.delivery_options.map(|options| {
+        self.delivery_options = published.delivery_options.stated().map(|options| {
             let tls_policy = options.tls_policy.map(|policy| {
                 match policy {
                     ::service_common::ses_configuration_sets::SesTlsPolicy::Require => "REQUIRE",
@@ -812,14 +812,25 @@ impl ::service_common::ses_configuration_sets::AccountConfigurationSetRecord
                 .tracking_options
                 .as_ref()
                 .map(|options| options.custom_redirect_domain.clone()),
-            delivery_options: self.delivery_options.as_ref().map(|options| {
-                ::service_common::ses_configuration_sets::SesDeliveryOptions {
-                    tls_policy: options
-                        .tls_policy
-                        .as_deref()
-                        .and_then(::service_common::ses_configuration_sets::SesTlsPolicy::of),
+            // What the account states about the set's delivery options: the block this
+            // surface holds for it, or nothing at all where it holds none. This API states no
+            // REMOVAL of its own — its delivery-options put is not implemented yet — so a set
+            // it records states its delivery options exactly as its create stated them.
+            delivery_options: match self.delivery_options.as_ref() {
+                Some(options) => {
+                    ::service_common::ses_configuration_sets::SesDeliveryOptionsState::Stated(
+                        ::service_common::ses_configuration_sets::SesDeliveryOptions {
+                            tls_policy: options
+                                .tls_policy
+                                .as_deref()
+                                .and_then(
+                                    ::service_common::ses_configuration_sets::SesTlsPolicy::of,
+                                ),
+                        },
+                    )
                 }
-            }),
+                None => ::service_common::ses_configuration_sets::SesDeliveryOptionsState::Unstated,
+            },
             reputation_metrics_enabled: self
                 .reputation_options
                 .as_ref()

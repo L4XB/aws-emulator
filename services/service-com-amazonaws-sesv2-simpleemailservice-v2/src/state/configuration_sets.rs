@@ -191,21 +191,23 @@ impl ::service_common::ses_configuration_sets::AccountConfigurationSetRecord
             https_policy,
             message_threading,
         });
-        // The set's delivery options are a sub-resource EVERY set recorded on this surface
-        // carries: the dedicated IP pool, the delivery window and the shared-pool delivery mode
-        // are this surface's own members of the block, and the TLS policy is the one member both
-        // surfaces carry — so the account's record decides that member alone and the structure
-        // itself stays, which is what every read of such a set reports
-        // ([`ConfigurationSetRecord::reported_delivery_options`]). An account record that
-        // carries no block at all therefore leaves the set configuring no TLS policy rather
-        // than carrying no sub-resource.
+        // The set's delivery options are a SUB-RESOURCE the account's set either carries or
+        // does not: the dedicated IP pool, the delivery window and the shared-pool delivery
+        // mode are this surface's own members of the block, and the TLS policy is the one
+        // member every surface carries — so while the account states a block, the account
+        // decides that member and the block itself stays, which is what every read of such a
+        // set reports ([`ConfigurationSetRecord::reported_delivery_options`]). A write that
+        // REMOVED the account's delivery options takes this record's block with it, since the
+        // sub-resource it held is gone; an account that states nothing about them leaves the
+        // set carrying the block this surface records with every set, configuring no TLS
+        // policy.
         let held_delivery_options = self.delivery_options.take();
         // The policy is spelled with THIS model's own value set
         // (`crate::ops::types::TLS_POLICY_VALUES`), which the classic surface spells in
         // mixed case: a client of this API reads a value its own model declares.
         let tls_policy = published
             .delivery_options
-            .as_ref()
+            .stated()
             .and_then(|options| options.tls_policy)
             .map(|policy| {
                 match policy {
@@ -214,9 +216,11 @@ impl ::service_common::ses_configuration_sets::AccountConfigurationSetRecord
                 }
                 .to_string()
             });
-        self.delivery_options = Some(crate::ops::types::DeliveryOptions {
-            tls_policy,
-            ..held_delivery_options.unwrap_or_default()
+        self.delivery_options = (!published.delivery_options.removed()).then(|| {
+            crate::ops::types::DeliveryOptions {
+                tls_policy,
+                ..held_delivery_options.unwrap_or_default()
+            }
         });
         self.reputation_metrics_enabled = published.reputation_metrics_enabled;
         self.sending_enabled = published.sending_enabled;
@@ -235,18 +239,31 @@ impl ::service_common::ses_configuration_sets::AccountConfigurationSetRecord
                 .tracking_options
                 .as_ref()
                 .and_then(|options| options.custom_redirect_domain.clone()),
-            // The delivery block both surfaces report, carried exactly while the set
-            // CONFIGURES one ([`Self::configured_delivery_options`]): a set that carries the
-            // structure while configuring nothing in it overrides no delivery behaviour, so
-            // neither surface reports a block for it.
-            delivery_options: self.configured_delivery_options().map(|options| {
-                ::service_common::ses_configuration_sets::SesDeliveryOptions {
-                    tls_policy: options
-                        .tls_policy
-                        .as_deref()
-                        .and_then(::service_common::ses_configuration_sets::SesTlsPolicy::of),
+            // What the account states about the set's delivery options: the block the set
+            // CONFIGURES ([`Self::configured_delivery_options`]), nothing at all for a set
+            // that carries the structure while configuring nothing in it — it overrides no
+            // delivery behaviour, so no surface reports a block for it on the strength of this
+            // one — and their REMOVAL for a set that carries no structure at all, which on
+            // this surface is a set a write deleted the sub-resource from, since every set it
+            // records carries one from the moment it exists.
+            delivery_options: match self.configured_delivery_options() {
+                Some(options) => {
+                    ::service_common::ses_configuration_sets::SesDeliveryOptionsState::Stated(
+                        ::service_common::ses_configuration_sets::SesDeliveryOptions {
+                            tls_policy: options
+                                .tls_policy
+                                .as_deref()
+                                .and_then(
+                                    ::service_common::ses_configuration_sets::SesTlsPolicy::of,
+                                ),
+                        },
+                    )
                 }
-            }),
+                None if self.delivery_options.is_none() => {
+                    ::service_common::ses_configuration_sets::SesDeliveryOptionsState::Removed
+                }
+                None => ::service_common::ses_configuration_sets::SesDeliveryOptionsState::Unstated,
+            },
             reputation_metrics_enabled: self.reputation_metrics_enabled,
             sending_enabled: self.sending_enabled,
             last_fresh_start: self.last_fresh_start,
@@ -525,7 +542,11 @@ impl ConfigurationSetRecord {
     /// this surface records carries one from the moment it exists, configuring nothing in it
     /// until a write states a member — and a read of such a set still reports the structure:
     /// RECORDED, a set created naming no delivery object at all is read back with
-    /// `DeliveryOptions` carrying the shared-pool delivery mode and no other member.
+    /// `DeliveryOptions` carrying the shared-pool delivery mode and no other member. A set the
+    /// sub-resource was REMOVED from carries none — the put that writes a set's delivery
+    /// options takes the whole block as an optional member, so one that states none deletes it
+    /// — and a read of such a set reports no member at all until a later write gives the set
+    /// delivery options again.
     ///
     /// Inside the structure, a member is reported where a write stated it and absent otherwise,
     /// rather than reported as the behaviour a send falls back to: the TLS policy, the
@@ -555,9 +576,12 @@ impl ConfigurationSetRecord {
     /// structure while it configures at least one member
     /// ([`delivery_options_configure_a_member`]), and `None` for a set that configures none.
     ///
-    /// What the ACCOUNT's shared registry carries for the set ([`Self::published`]), where a
-    /// structure configuring nothing is no block at all: it is the override that is published,
-    /// not the view a read of this surface reports ([`Self::reported_delivery_options`]).
+    /// What the ACCOUNT's shared registry carries as the block a write STATED for the set
+    /// ([`Self::published`]), where a structure configuring nothing states nothing at all: it
+    /// is the override that is published, not the view a read of this surface reports
+    /// ([`Self::reported_delivery_options`]). A set carrying no structure at all is a set a
+    /// write REMOVED the sub-resource from, which the registry carries as that removal rather
+    /// than as an override of none.
     pub fn configured_delivery_options(&self) -> Option<crate::ops::types::DeliveryOptions> {
         let options = self.delivery_options.clone()?;
         delivery_options_configure_a_member(&options).then_some(options)

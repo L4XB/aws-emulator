@@ -991,14 +991,17 @@ pub struct ConfigurationSet {
     /// set is only delivered over a TLS connection (`Require`) or may fall back to
     /// plain text (`Optional`).
     ///
-    /// The sub-resource EXISTS exactly while this is `Some`: that is what
-    /// `PutConfigurationSetDeliveryOptions` writes — and what a put carrying no
-    /// `DeliveryOptions` structure at all REMOVES, the member being optional on
-    /// that request — and what `DescribeConfigurationSet` reports as
-    /// `DeliveryOptions`. The model documents no default for
-    /// `DeliveryOptions$TlsPolicy`, so a block that pins no policy carries none
-    /// rather than a policy the service never stored.
-    pub delivery_options: Option<crate::ops::types::DeliveryOptions>,
+    /// What the ACCOUNT states about the set's delivery options
+    /// ([`::service_common::ses_configuration_sets::SesDeliveryOptionsState`]), so the state
+    /// this service writes is the state the other APIs over the account's configuration sets
+    /// read: the block a write STATED, nothing at all while no write has stated one, or their
+    /// REMOVAL. `PutConfigurationSetDeliveryOptions` is what states them — and a put carrying
+    /// no `DeliveryOptions` structure at all REMOVES them, the member being optional on that
+    /// request — and `DescribeConfigurationSet` reports the stated block as `DeliveryOptions`
+    /// ([`Self::delivery_options`]). The model documents no default for
+    /// `DeliveryOptions$TlsPolicy`, so a block that pins no policy carries none rather than a
+    /// policy the service never stored.
+    pub delivery_options: ::service_common::ses_configuration_sets::SesDeliveryOptionsState,
     /// When this set's reputation metrics were last reset — a *fresh start* —
     /// and `None` while sending for the set "has never been disabled and later
     /// re-enabled", which is what `ReputationOptions$LastFreshStart` documents
@@ -1031,6 +1034,21 @@ pub struct ConfigurationSet {
 }
 
 impl ConfigurationSet {
+    /// The modelled `DeliveryOptions` view of this set's delivery options: the block a write
+    /// STATED for it, and `None` for a set the account holds none for — one no write has
+    /// given delivery options and one a write REMOVED them from alike, since neither carries
+    /// the sub-resource this API reports.
+    ///
+    /// One projection shared by every operation of this surface that reports them, so a write
+    /// and the read after it cannot disagree. The policy inside the block is spelled with THIS
+    /// model's own value set ([`spelled_tls_policy`]).
+    pub fn delivery_options(&self) -> Option<crate::ops::types::DeliveryOptions> {
+        self.delivery_options
+            .stated()
+            .map(|options| crate::ops::types::DeliveryOptions {
+                tls_policy: options.tls_policy.map(spelled_tls_policy),
+            })
+    }
     /// Enable or disable email sending for this set, as of `at`.
     ///
     /// Re-enabling a set whose sending was disabled resets the set's reputation
@@ -2059,8 +2077,10 @@ impl ComAmazonawsSesSimpleemailserviceState {
                     // `CreateConfigurationSetTrackingOptions` is what adds one.
                     custom_redirect_domain: None,
                     // And no `DeliveryOptions` sub-resource either:
-                    // `PutConfigurationSetDeliveryOptions` is what writes one.
-                    delivery_options: None,
+                    // `PutConfigurationSetDeliveryOptions` is what writes one,
+                    // so the account states nothing about them yet.
+                    delivery_options:
+                        ::service_common::ses_configuration_sets::SesDeliveryOptionsState::Unstated,
                     // A set whose sending has never been disabled and later
                     // re-enabled has had no fresh start.
                     last_fresh_start: None,
@@ -4352,17 +4372,14 @@ impl ::service_common::ses_configuration_sets::AccountConfigurationSetRecord
         published: &::service_common::ses_configuration_sets::SesConfigurationSetRecord,
     ) {
         self.custom_redirect_domain = published.custom_redirect_domain.clone();
-        // The set's delivery options are a sub-resource the account's set either
-        // carries or does not, so a set the account holds none for carries none here
-        // too. The policy inside the block is spelled with THIS model's own value set
-        // (`crate::ops::types::TLS_POLICY_VALUES`), which the v2 surface spells in upper
-        // case: a client of this API reads a value its own model declares.
-        self.delivery_options =
-            published
-                .delivery_options
-                .map(|options| crate::ops::types::DeliveryOptions {
-                    tls_policy: options.tls_policy.map(spelled_tls_policy),
-                });
+        // The set's delivery options are a sub-resource the account's set either carries or
+        // does not, and what the ACCOUNT states about them is what this record holds: the
+        // block a write stated, nothing while no write has stated one, or their removal by a
+        // write that stated none. The policy inside a stated block is spelled with THIS
+        // model's own value set (`crate::ops::types::TLS_POLICY_VALUES`) where this API
+        // reports it ([`ConfigurationSet::delivery_options`]), which the v2 surface spells in
+        // upper case: a client of this API reads a value its own model declares.
+        self.delivery_options = published.delivery_options;
         self.reputation_metrics_enabled = published.reputation_metrics_enabled;
         self.sending_enabled = published.sending_enabled;
         self.last_fresh_start = published.last_fresh_start;
@@ -4374,14 +4391,7 @@ impl ::service_common::ses_configuration_sets::AccountConfigurationSetRecord
         ::service_common::ses_configuration_sets::SesConfigurationSetRecord {
             name: self.name.clone(),
             custom_redirect_domain: self.custom_redirect_domain.clone(),
-            delivery_options: self.delivery_options.as_ref().map(|options| {
-                ::service_common::ses_configuration_sets::SesDeliveryOptions {
-                    tls_policy: options
-                        .tls_policy
-                        .as_deref()
-                        .and_then(::service_common::ses_configuration_sets::SesTlsPolicy::of),
-                }
-            }),
+            delivery_options: self.delivery_options,
             reputation_metrics_enabled: self.reputation_metrics_enabled,
             sending_enabled: self.sending_enabled,
             last_fresh_start: self.last_fresh_start,
@@ -4401,11 +4411,7 @@ impl ::service_common::ses_configuration_sets::AccountConfigurationSetRecord
             sending_enabled: record.sending_enabled,
             reputation_metrics_enabled: record.reputation_metrics_enabled,
             custom_redirect_domain: record.custom_redirect_domain.clone(),
-            delivery_options: record.delivery_options.map(|options| {
-                crate::ops::types::DeliveryOptions {
-                    tls_policy: options.tls_policy.map(spelled_tls_policy),
-                }
-            }),
+            delivery_options: record.delivery_options,
             last_fresh_start: record.last_fresh_start,
             event_destinations: Vec::new(),
             registered: true,

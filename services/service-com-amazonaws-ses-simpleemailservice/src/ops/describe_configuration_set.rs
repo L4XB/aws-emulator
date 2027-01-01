@@ -218,7 +218,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // `DeliveryOptions$TlsPolicy`, so no policy the service never stored
             // is reported.
             delivery_options: asked_for("deliveryOptions")
-                .then(|| configuration_set.delivery_options.clone())
+                .then(|| configuration_set.delivery_options())
                 .flatten(),
             // `reputationOptions`: `SendingEnabled` is the set's stored sending
             // state and `ReputationMetricsEnabled` is the set's stored

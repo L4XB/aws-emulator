@@ -192,9 +192,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // options become exactly what this request carries. `DeliveryOptions` is an
         // optional member of the request, so a request that states the structure
         // replaces whatever the set held, and one that states NO structure at all
-        // leaves the set with no delivery options — the sub-resource is removed, and
-        // no read of the set reports it afterwards.
-        configuration_set.delivery_options = delivery_options;
+        // REMOVES the sub-resource — the set carries no delivery options afterwards,
+        // which is a different state from one no write has ever stated them for, and
+        // no read of the set on any API over the account's configuration sets reports
+        // the member until a later put gives the set delivery options again.
+        configuration_set.delivery_options = match &delivery_options {
+            Some(options) => ::service_common::ses_configuration_sets::SesDeliveryOptionsState::Stated(
+                ::service_common::ses_configuration_sets::SesDeliveryOptions {
+                    tls_policy: options
+                        .tls_policy
+                        .as_deref()
+                        .and_then(::service_common::ses_configuration_sets::SesTlsPolicy::of),
+                },
+            ),
+            None => ::service_common::ses_configuration_sets::SesDeliveryOptionsState::Removed,
+        };
         // The set's delivery options belong to the ACCOUNT's set, so the change is published
         // to the account's configuration-set registry: the SES v2 surface reports the TLS
         // policy this call wrote, and none where this call left the set carrying none. The

@@ -294,18 +294,18 @@ async fn the_shared_harness_reads_the_wire_error_code_of_every_refusal() {
     let case = "ListTagsForResource on an ARN addressing no resource";
     list_tags(&h, &absent).await.error(case, status, code);
 
-    // A filter neither list documents, on each list.
+    // A filter neither list addresses, on each list.
     let (status, code) = INVALID_FILTER;
     for (path, filter, why) in [
         (
             SUBSCRIPTIONS,
             json!({ "Name": "Region", "Values": ["us-west-2"] }),
-            "Region is documented for the instance list, not for this one",
+            "Region is addressed by the instance list, not by this one",
         ),
         (
             INSTANCES,
-            json!({ "Name": "Subscription", "Values": ["RHEL"] }),
-            "Subscription is documented for the subscription list, not for this one",
+            json!({ "Name": "SubscriptionName", "Values": ["RHEL"] }),
+            "SubscriptionName is addressed by the subscription list, not by this one",
         ),
     ] {
         let case = format!("{path} {filter}: {why}");

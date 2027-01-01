@@ -127,11 +127,9 @@ async fn an_enum_refusal_lists_the_values_in_the_order_the_front_door_states_the
     // punctuation), the POSITION of the offending filter, and how many filters the
     // request carries — none of which may reach the listing.
     //
-    // `Filter$Name` is a name each list documents
-    // (`smithy_query(query="operation", operation="ListLinuxSubscriptions")` and the same
-    // for `ListLinuxSubscriptionInstances`), so the enum is the one constraint the request
-    // fails. The value stays inside the modelled `@length 1..20` of `Operator` for the
-    // same reason.
+    // `Filter$Name` is a name each list addresses, so the enum is the one constraint the
+    // request fails. The value stays inside the modelled `@length 1..20` of `Operator` for
+    // the same reason.
     let operator_forms: &[(&str, &str)] = &[
         ("a word outside the set", "NotAnOperator"),
         ("the documented lowercase spelling", "equals"),
@@ -139,7 +137,7 @@ async fn an_enum_refusal_lists_the_values_in_the_order_the_front_door_states_the
         ("a value carrying punctuation", "Equal!"),
     ];
     for (list, operation, name) in [
-        (SUBSCRIPTIONS, "ListLinuxSubscriptions", "Subscription"),
+        (SUBSCRIPTIONS, "ListLinuxSubscriptions", "SubscriptionName"),
         (INSTANCES, "ListLinuxSubscriptionInstances", "Region"),
     ] {
         for (form, operator) in operator_forms {
@@ -249,7 +247,7 @@ async fn an_enum_refusal_lists_the_values_in_the_order_the_front_door_states_the
 
     // A row carrying a modelled value is accepted by the same members, so the rows above
     // are refused for the enum and not for something every request of that shape fails.
-    let accepted = call(&h, SUBSCRIPTIONS, &filters("Subscription", 1, "Contains", 2)).await;
+    let accepted = call(&h, SUBSCRIPTIONS, &filters("SubscriptionName", 1, "Contains", 2)).await;
     accepted.ok("ListLinuxSubscriptions with a modelled operator");
 
     // The INDEPENDENT pin, on the wire: the rows above read their listing from the shared
@@ -257,7 +255,7 @@ async fn an_enum_refusal_lists_the_values_in_the_order_the_front_door_states_the
     // listing recorded for this refusal — which a derivation that changed consistently
     // with those rows would not satisfy.
     for (list, operation, name) in [
-        (SUBSCRIPTIONS, "ListLinuxSubscriptions", "Subscription"),
+        (SUBSCRIPTIONS, "ListLinuxSubscriptions", "SubscriptionName"),
         (INSTANCES, "ListLinuxSubscriptionInstances", "Region"),
     ] {
         let case = format!("{operation} with an operator outside the set");

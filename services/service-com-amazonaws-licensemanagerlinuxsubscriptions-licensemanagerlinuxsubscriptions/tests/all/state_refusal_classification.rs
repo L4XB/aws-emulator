@@ -62,9 +62,9 @@ const LOOKUP_REFUSAL: (u16, &str, &str) = (
 );
 
 /// A `Filters` refusal is answered with the same class as a cursor refusal; its sentence
-/// names the list's own addressed members, so a row compares the prefix every one of them
-/// shares (`crate::state::validate_filters`).
-const FILTER_NAME_REFUSAL_PREFIX: &str = "Filters.Name must be one of";
+/// names the rejected filter name, so a row compares the prefix every one of them shares
+/// (`crate::state::validate_filters`).
+const FILTER_NAME_REFUSAL_PREFIX: &str = "Invalid Filter name";
 /// The same for a filter carrying no value to compare against.
 const FILTER_VALUES_REFUSAL_PREFIX: &str = "Filters.Values must carry at least one value";
 
@@ -184,7 +184,7 @@ async fn a_cursor_this_service_never_minted_is_the_operations_validation_excepti
 #[tokio::test]
 async fn a_filter_a_list_cannot_apply_is_the_operations_validation_exception() {
     let h = seeded().await;
-    for (path, addressed) in [(INSTANCES, "Region"), (SUBSCRIPTIONS, "Subscription")] {
+    for (path, addressed) in [(INSTANCES, "Region"), (SUBSCRIPTIONS, "SubscriptionName")] {
         let unknown_name = format!("{path}: a Filters entry naming no member of the list");
         refused_with_prefix(
             &call(
@@ -197,12 +197,11 @@ async fn a_filter_a_list_cannot_apply_is_the_operations_validation_exception() {
             FILTER_NAME_REFUSAL_PREFIX,
         );
 
-        // `addressed` is a name the list DOES address (`ListLinuxSubscriptionsRequest$
-        // Filters`: "The valid names for this filter are: Subscription";
-        // `ListLinuxSubscriptionInstancesRequest$Filters` names nine, among them Region),
-        // so the row below is refused for carrying no value rather than for its name. The
-        // `Values` member is ABSENT rather than empty: `StringList` is `@length(min: 1)`,
-        // so an empty list is refused by the modelled constraints before any handler runs
+        // `addressed` is a name the list DOES address (the subscription list addresses
+        // `SubscriptionName`, the instance list eight names, among them `Region`), so the
+        // row below is refused for carrying no value rather than for its name. The `Values`
+        // member is ABSENT rather than empty: `StringList` is `@length(min: 1)`, so an empty
+        // list is refused by the modelled constraints before any handler runs
         // (`smithy_query(query="shape",shape="Filter")`).
         let no_values = format!("{path}: a Filters entry on {addressed} carrying no value");
         refused_with_prefix(

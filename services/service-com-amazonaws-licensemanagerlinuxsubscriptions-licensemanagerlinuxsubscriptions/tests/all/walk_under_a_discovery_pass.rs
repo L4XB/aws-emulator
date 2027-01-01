@@ -44,9 +44,21 @@ use service_com_amazonaws_licensemanagerlinuxsubscriptions_licensemanagerlinuxsu
 /// hold: a pass keeps the Regions the settings discover and no others.
 const OTHER_REGION: &str = "us-east-1";
 
-/// How many records the walks below page over: enough that every page size in the table
-/// leaves the walk at least one page to report after the writes land.
-const FLEET: usize = 8;
+/// How many records a walk of `list` pages over: enough that every page size that list
+/// admits leaves the walk at least one page to report after the writes land, whichever page
+/// of the first two they land after.
+///
+/// The page sizes are the list's own (`ListLinuxSubscriptions` admits none below 25), so the
+/// fleet is sized from them rather than fixed.
+fn fleet_size(list: &List) -> usize {
+    let largest = list
+        .page_sizes
+        .iter()
+        .copied()
+        .max()
+        .expect("every list states the page sizes it is walked in");
+    2 * largest + 2
+}
 
 /// One discovered instance, stating only what these rules page, group and prune on; every
 /// other member is what discovery leaves for an instance no third-party subscription
@@ -75,8 +87,8 @@ fn record(index: usize, region: &str) -> DiscoveredInstanceRecord {
 /// The records the store holds for the whole walk, in the Region the account discovers.
 ///
 /// Their indexes leave room on both sides for the records a row adds mid-walk.
-fn fleet() -> Vec<DiscoveredInstanceRecord> {
-    (1..=FLEET)
+fn fleet(list: &List) -> Vec<DiscoveredInstanceRecord> {
+    (1..=fleet_size(list))
         .map(|index| record(index * 10, REGION))
         .collect()
 }
@@ -161,7 +173,7 @@ async fn walk(
     // Region it was found in, which is also what makes `OTHER_REGION` a Region no pass may
     // hold a record for.
     enable_discovery(&h, &[REGION]).await;
-    for stored in fleet() {
+    for stored in fleet(list) {
         seed_discovered_instance(&h, stored);
     }
 
@@ -201,7 +213,7 @@ async fn walk(
         }
 
         assert!(
-            pages <= FLEET + 3,
+            pages <= fleet_size(list) + 3,
             "case {case:?}: the walk did not terminate after {pages} pages: {walked:?}"
         );
         if cursor.is_none() {
@@ -216,7 +228,8 @@ async fn a_walk_of_either_discovery_list_reports_the_same_sequence_whoever_else_
     for list in LISTS {
         // The rows differ along what the rule generalises over: which list is walked, the
         // page size, how far into the walk the pass lands, and WHICH call runs it.
-        for page_size in 1..=3 {
+        for page_size in list.page_sizes {
+            let page_size = *page_size;
             for after_page in 1..=2 {
                 let row = format!(
                     "{}: pages of {page_size}, writes after page {after_page}",
@@ -258,7 +271,7 @@ fn assert_walk(list: &List, walked: &[String], case: &str) {
 
     // Every record the store held for the whole walk is reported, and so is the record that
     // appeared ahead of the cursor: it is in a discovered Region, so no pass drops it.
-    let mut held = fleet();
+    let mut held = fleet(list);
     held.push(added_ahead_of_the_cursor());
     for stored in &held {
         let identity = (list.stored)(stored);
@@ -295,11 +308,13 @@ async fn a_walk_whose_remaining_records_a_pass_drops_ends_without_a_refusal() {
         let case = &format!("{}: everything left dropped mid-walk", list.label);
         let h = harness();
         enable_discovery(&h, &[REGION]).await;
-        for stored in fleet() {
+        for stored in fleet(list) {
             seed_discovered_instance(&h, stored);
         }
 
-        let (walked, cursor) = page(&h, list, &json!({ "MaxResults": 1 }), case).await;
+        // The smallest page this list admits, so the first page of the fleet is truncated.
+        let page_size = list.page_sizes[0];
+        let (walked, cursor) = page(&h, list, &json!({ "MaxResults": page_size }), case).await;
         let token = cursor
             .unwrap_or_else(|| panic!("case {case:?}: a truncated page must carry a NextToken"));
 
@@ -311,7 +326,7 @@ async fn a_walk_whose_remaining_records_a_pass_drops_ends_without_a_refusal() {
         let (reported, next) = page(
             &h,
             list,
-            &json!({ "MaxResults": 1, "NextToken": token }),
+            &json!({ "MaxResults": page_size, "NextToken": token }),
             case,
         )
         .await;

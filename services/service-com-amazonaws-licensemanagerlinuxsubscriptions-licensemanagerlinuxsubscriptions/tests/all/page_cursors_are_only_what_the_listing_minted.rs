@@ -32,6 +32,7 @@ use serde_json::{json, Value};
 
 use crate::harness::{
     call, enable_discovery, harness, seed_discovered_instance, seed_provider, Harness, Reply,
+    INSTANCES_SMALLEST_PAGE, SUBSCRIPTIONS_SMALLEST_PAGE,
 };
 use service_com_amazonaws_licensemanagerlinuxsubscriptions_licensemanagerlinuxsubscriptions::ops::types::SUBSCRIPTION_PROVIDER_SOURCE_VALUES;
 use service_com_amazonaws_licensemanagerlinuxsubscriptions_licensemanagerlinuxsubscriptions::state::{
@@ -49,14 +50,29 @@ const PROVIDERS: &str = "/subscription/ListRegisteredSubscriptionProviders";
 /// discover, so the seeded records are the inventory the two discovery lists project.
 const REGION: &str = "us-west-2";
 
-/// The discovered instances the walks below page over: three instances carrying three
-/// subscription names, so both discovery lists hold three elements and a page size of one
-/// truncates twice.
-const DISCOVERED: &[(&str, &str)] = &[
-    ("i-0a1", "RHEL"),
-    ("i-0b2", "SUSE Linux Enterprise Server"),
-    ("i-0c3", "Ubuntu Pro"),
-];
+/// How many discovered instances the walks below page over, each using a subscription of its
+/// own: one more than the largest page size a row asks for, so the first page of either
+/// discovery list is truncated whichever size that list admits.
+const DISCOVERED: usize = SUBSCRIPTIONS_SMALLEST_PAGE + 1;
+
+/// How many registrations the provider list pages over, on the same rule.
+const REGISTERED: usize = INSTANCES_SMALLEST_PAGE + 1;
+
+/// The id of the discovered instance at `index` of the fixture, and the name of the
+/// subscription it uses: both spelled so that the fixture's order is plain string order,
+/// which is the order both discovery lists report in.
+fn instance_id(index: usize) -> String {
+    format!("i-{index:03}")
+}
+
+fn subscription_name(index: usize) -> String {
+    format!("Subscription {index:03}")
+}
+
+/// Every subscription name the fixture holds, in the list's order.
+fn every_subscription_name() -> Vec<String> {
+    (0..DISCOVERED).map(subscription_name).collect()
+}
 
 /// One paged list, as a case drives it: its path, the member its page reports and the member
 /// that identifies an element of it.
@@ -69,6 +85,9 @@ struct Listing {
     /// The member of an entry that identifies it — which is also what a cursor of this list
     /// names.
     identity: &'static str,
+    /// The page size every row asks this list for: the smallest size its own `MaxResults`
+    /// rule admits.
+    page_size: i32,
 }
 
 /// The three paged lists, each the operation of one of the former call sites of the cursor
@@ -79,31 +98,34 @@ const LISTINGS: &[Listing] = &[
         path: INSTANCES,
         items: "Instances",
         identity: "InstanceID",
+        page_size: INSTANCES_SMALLEST_PAGE as i32,
     },
     Listing {
         label: "ListLinuxSubscriptions",
         path: SUBSCRIPTIONS,
         items: "Subscriptions",
         identity: "Name",
+        page_size: SUBSCRIPTIONS_SMALLEST_PAGE as i32,
     },
     Listing {
         label: "ListRegisteredSubscriptionProviders",
         path: PROVIDERS,
         items: "RegisteredSubscriptionProviders",
         identity: "SubscriptionProviderArn",
+        page_size: 1,
     },
 ];
 
 /// An emulator holding what all three lists page over: the discovered inventory the two
-/// discovery lists project, and three registrations the provider list reports.
+/// discovery lists project, and the registrations the provider list reports.
 async fn seeded() -> Harness {
     let h = harness();
     enable_discovery(&h, &[REGION]).await;
-    for (instance_id, subscription_name) in DISCOVERED {
+    for index in 0..DISCOVERED {
         seed_discovered_instance(
             &h,
             DiscoveredInstanceRecord {
-                instance_id: (*instance_id).to_string(),
+                instance_id: instance_id(index),
                 account_id: "000000000000".to_string(),
                 ami_id: "ami-0001".to_string(),
                 instance_type: "t3.micro".to_string(),
@@ -111,13 +133,13 @@ async fn seeded() -> Harness {
                 region: REGION.to_string(),
                 usage_operation: "RunInstances:0010".to_string(),
                 product_codes: vec!["pc-linux".to_string()],
-                subscription_name: (*subscription_name).to_string(),
+                subscription_name: subscription_name(index),
                 subscription_type: "Subscription-included (Amazon EC2)".to_string(),
                 ..DiscoveredInstanceRecord::default()
             },
         );
     }
-    for index in 0..DISCOVERED.len() {
+    for index in 0..REGISTERED {
         seed_provider(
             &h,
             &provider_id(0x3000 + index as u64),
@@ -166,11 +188,11 @@ fn next_token(reply: &Reply, case: &str) -> Option<String> {
         .map(str::to_string)
 }
 
-/// The cursor the FIRST page of `listing` hands out at a page size of one, with the identity
-/// that page reported.
+/// The cursor the FIRST page of `listing` hands out at the smallest page size it admits,
+/// with the identity that page reported LAST — the element its cursor names.
 async fn first_cursor(h: &Harness, listing: &Listing) -> (String, String) {
     let case = &format!("{}: the first page of a truncated walk", listing.label);
-    let reply = page(h, listing, 1, None).await;
+    let reply = page(h, listing, listing.page_size, None).await;
     let reported = reported(&reply, listing, case);
     let token = next_token(&reply, case).unwrap_or_else(|| {
         panic!("case {case:?}: expected a NextToken on a truncated page, got {:?}", reply.body)
@@ -178,8 +200,8 @@ async fn first_cursor(h: &Harness, listing: &Listing) -> (String, String) {
     (
         token,
         reported
-            .first()
-            .unwrap_or_else(|| panic!("case {case:?}: expected one element, got {reported:?}"))
+            .last()
+            .unwrap_or_else(|| panic!("case {case:?}: expected a non-empty page, got {reported:?}"))
             .clone(),
     )
 }
@@ -242,16 +264,21 @@ async fn a_cursor_a_page_minted_resumes_the_walk_of_every_paged_list() {
     let h = seeded().await;
 
     for listing in LISTINGS {
-        let case = &format!("{}: a walk at a page size of one", listing.label);
+        let case = &format!(
+            "{}: a walk at a page size of {}",
+            listing.label, listing.page_size
+        );
+        // What one unpaged request reports: the list the walk below must cover exactly.
+        let whole = reported(&select(&h, listing, &json!({}), None, None).await, listing, case);
         let mut walked: Vec<String> = Vec::new();
         let mut token: Option<String> = None;
         loop {
-            let reply = page(&h, listing, 1, token.as_deref()).await;
+            let reply = page(&h, listing, listing.page_size, token.as_deref()).await;
             walked.extend(reported(&reply, listing, case));
             token = next_token(&reply, case);
             assert!(
-                walked.len() <= DISCOVERED.len() + 1,
-                "case {case:?}: the walk did not terminate, reported {walked:?}"
+                walked.len() <= whole.len(),
+                "case {case:?}: the walk did not terminate, reported {walked:?} of {whole:?}"
             );
             if token.is_none() {
                 break;
@@ -267,10 +294,8 @@ async fn a_cursor_a_page_minted_resumes_the_walk_of_every_paged_list() {
              order, got {walked:?}"
         );
         assert_eq!(
-            walked.len(),
-            DISCOVERED.len(),
-            "case {case:?}: expected {} elements, got {walked:?}",
-            DISCOVERED.len()
+            walked, whole,
+            "case {case:?}: expected the walk to cover {whole:?}, got {walked:?}"
         );
     }
 }
@@ -345,7 +370,7 @@ async fn a_cursor_the_listing_did_not_mint_is_refused_by_every_paged_list() {
 
         for (variation, token) in forged {
             let case = &format!("{} sent {variation}", listing.label);
-            page(&h, listing, 1, Some(&token))
+            page(&h, listing, listing.page_size, Some(&token))
                 .await
                 .error(case, 400, "ValidationException");
         }
@@ -353,12 +378,15 @@ async fn a_cursor_the_listing_did_not_mint_is_refused_by_every_paged_list() {
         // The genuine cursor is still honoured, after every refusal above: a refused value
         // changes nothing about the walk the listing offered.
         let case = &format!("{}: the cursor its own page minted", listing.label);
-        let reply = page(&h, listing, 1, Some(cursor)).await;
+        let reply = page(&h, listing, listing.page_size, Some(cursor)).await;
         let reported = reported(&reply, listing, case);
+        // The fixture holds one element more than a page of this list, so exactly one is
+        // left for the continuation to report.
         assert_eq!(
             reported.len(),
             1,
-            "case {case:?}: expected the next page to report one element, got {reported:?}"
+            "case {case:?}: expected the next page to report the one element left of the \
+             walk, got {reported:?}"
         );
         assert!(
             reported[0] > *element,
@@ -412,14 +440,14 @@ fn one_selection_two_spellings() -> Vec<(&'static str, &'static Listing, Value, 
         (
             "an absent Operator and the Equal it means",
             instances,
-            json!({ "Filters": [{ "Name": "Status", "Values": ["running"] }] }),
-            json!({ "Filters": [{ "Name": "Status", "Values": ["running"], "Operator": "Equal" }] }),
+            json!({ "Filters": [{ "Name": "Region", "Values": [REGION] }] }),
+            json!({ "Filters": [{ "Name": "Region", "Values": [REGION], "Operator": "Equal" }] }),
         ),
         (
             "the Values of an Equal filter in another order",
             instances,
-            json!({ "Filters": [{ "Name": "InstanceID", "Values": ["i-0a1", "i-0b2", "i-0c3"], "Operator": "Equal" }] }),
-            json!({ "Filters": [{ "Name": "InstanceID", "Values": ["i-0c3", "i-0a1", "i-0b2"], "Operator": "Equal" }] }),
+            json!({ "Filters": [{ "Name": "InstanceID", "Values": [instance_id(0), instance_id(1), instance_id(2)], "Operator": "Equal" }] }),
+            json!({ "Filters": [{ "Name": "InstanceID", "Values": [instance_id(2), instance_id(0), instance_id(1)], "Operator": "Equal" }] }),
         ),
         (
             "the Values of a Contains filter in another order",
@@ -431,21 +459,21 @@ fn one_selection_two_spellings() -> Vec<(&'static str, &'static Listing, Value, 
             "two filters in another order",
             instances,
             json!({ "Filters": [
-                { "Name": "Status", "Values": ["running"] },
+                { "Name": "Region", "Values": [REGION] },
                 { "Name": "AccountID", "Values": ["000000000000"] },
             ] }),
             json!({ "Filters": [
                 { "Name": "AccountID", "Values": ["000000000000"] },
-                { "Name": "Status", "Values": ["running"] },
+                { "Name": "Region", "Values": [REGION] },
             ] }),
         ),
         (
             "one filter named once and twice",
             instances,
-            json!({ "Filters": [{ "Name": "Status", "Values": ["running"] }] }),
+            json!({ "Filters": [{ "Name": "Region", "Values": [REGION] }] }),
             json!({ "Filters": [
-                { "Name": "Status", "Values": ["running"] },
-                { "Name": "Status", "Values": ["running"] },
+                { "Name": "Region", "Values": [REGION] },
+                { "Name": "Region", "Values": [REGION] },
             ] }),
         ),
         (
@@ -457,14 +485,14 @@ fn one_selection_two_spellings() -> Vec<(&'static str, &'static Listing, Value, 
         (
             "an absent Operator and the Equal it means",
             subscriptions,
-            json!({ "Filters": [{ "Name": "Subscription", "Values": ["RHEL", "Ubuntu Pro"] }] }),
-            json!({ "Filters": [{ "Name": "Subscription", "Values": ["RHEL", "Ubuntu Pro"], "Operator": "Equal" }] }),
+            json!({ "Filters": [{ "Name": "SubscriptionName", "Values": every_subscription_name() }] }),
+            json!({ "Filters": [{ "Name": "SubscriptionName", "Values": every_subscription_name(), "Operator": "Equal" }] }),
         ),
         (
             "the Values of an Equal filter in another order",
             subscriptions,
-            json!({ "Filters": [{ "Name": "Subscription", "Values": ["RHEL", "Ubuntu Pro"], "Operator": "Equal" }] }),
-            json!({ "Filters": [{ "Name": "Subscription", "Values": ["Ubuntu Pro", "RHEL"], "Operator": "Equal" }] }),
+            json!({ "Filters": [{ "Name": "SubscriptionName", "Values": every_subscription_name(), "Operator": "Equal" }] }),
+            json!({ "Filters": [{ "Name": "SubscriptionName", "Values": every_subscription_name().into_iter().rev().collect::<Vec<_>>(), "Operator": "Equal" }] }),
         ),
         (
             "one source named once and twice",
@@ -516,9 +544,9 @@ async fn one_walk_continues_whichever_way_its_selection_is_spelled() {
              {whole_other:?}"
         );
         assert!(
-            whole.len() >= 2,
-            "case {case:?}: a row has to select at least two elements for a page size of \
-             one to truncate, got {whole:?}"
+            whole.len() > listing.page_size as usize,
+            "case {case:?}: a row has to select more elements than one page holds for the \
+             walk to truncate, got {whole:?}"
         );
 
         // The walk, with the spelling ALTERNATING from page to page: every cursor is
@@ -529,7 +557,14 @@ async fn one_walk_continues_whichever_way_its_selection_is_spelled() {
         let mut token: Option<String> = None;
         loop {
             let selection = spellings.next().expect("the spellings cycle is endless");
-            let reply = select(&h, listing, selection, Some(1), token.as_deref()).await;
+            let reply = select(
+                &h,
+                listing,
+                selection,
+                Some(listing.page_size),
+                token.as_deref(),
+            )
+            .await;
             walked.extend(reported(&reply, listing, case));
             token = next_token(&reply, case);
             assert!(
@@ -558,8 +593,8 @@ fn two_selections() -> Vec<(&'static str, &'static Listing, Value, Value)> {
         (
             "the same values compared with another Operator",
             instances,
-            json!({ "Filters": [{ "Name": "Status", "Values": ["running"] }] }),
-            json!({ "Filters": [{ "Name": "Status", "Values": ["running"], "Operator": "NotEqual" }] }),
+            json!({ "Filters": [{ "Name": "Region", "Values": [REGION] }] }),
+            json!({ "Filters": [{ "Name": "Region", "Values": [REGION], "Operator": "NotEqual" }] }),
         ),
         (
             "Contains against the Equal of the same value",
@@ -570,14 +605,14 @@ fn two_selections() -> Vec<(&'static str, &'static Listing, Value, Value)> {
         (
             "another member addressed",
             instances,
-            json!({ "Filters": [{ "Name": "Status", "Values": ["running"] }] }),
-            json!({ "Filters": [{ "Name": "InstanceID", "Values": ["i-0a1"] }] }),
+            json!({ "Filters": [{ "Name": "Region", "Values": [REGION] }] }),
+            json!({ "Filters": [{ "Name": "InstanceID", "Values": [instance_id(0)] }] }),
         ),
         (
             "another set of values",
             subscriptions,
-            json!({ "Filters": [{ "Name": "Subscription", "Values": ["RHEL", "Ubuntu Pro"] }] }),
-            json!({ "Filters": [{ "Name": "Subscription", "Values": ["SUSE Linux Enterprise Server"] }] }),
+            json!({ "Filters": [{ "Name": "SubscriptionName", "Values": every_subscription_name() }] }),
+            json!({ "Filters": [{ "Name": "SubscriptionName", "Values": [subscription_name(0)] }] }),
         ),
     ]
 }
@@ -602,14 +637,14 @@ async fn a_cursor_is_refused_by_a_request_meaning_another_selection() {
              {whole:?}"
         );
 
-        let first = select(&h, listing, &one, Some(1), None).await;
+        let first = select(&h, listing, &one, Some(listing.page_size), None).await;
         let token = next_token(&first, case).unwrap_or_else(|| {
             panic!(
                 "case {case:?}: expected a NextToken on a truncated page, got {:?}",
                 first.body
             )
         });
-        select(&h, listing, &other, Some(1), Some(&token))
+        select(&h, listing, &other, Some(listing.page_size), Some(&token))
             .await
             .error(case, 400, "ValidationException");
     }

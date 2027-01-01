@@ -31,7 +31,6 @@ use serde_json::{json, Value};
 
 use crate::discovery_from_ec2::{
     reported_instance_ids, reported_subscriptions, Ami, Fleet, AMIS, ENABLED, OTHER_REGION, RHEL,
-    STATE_RUNNING, STATE_STOPPED,
 };
 use crate::harness::REGION;
 
@@ -42,8 +41,9 @@ const ASKED_INSTANCE_TYPE: &str = "t3.micro";
 
 /// A `DualSubscription` value, the member nothing EC2 reports establishes
 /// (`Instance$DualSubscription` is "indicates that you have two different license
-/// subscriptions for the same software on your instance").
-const A_DUAL_SUBSCRIPTION: &str = "Yes";
+/// subscriptions for the same software on your instance") — one of the two spellings a
+/// truth-valued member is filtered by.
+const A_DUAL_SUBSCRIPTION: &str = "true";
 
 /// The AMI row of the fleet suite's table whose `Image$PlatformDetails` is
 /// `platform_details`.
@@ -217,9 +217,8 @@ async fn every_documented_filter_name_selects_on_the_fact_ec2_reported() {
     let suse_usage_operation = ami("SUSE Linux").usage_operation.to_string();
 
     // (the `Filter$Name`, its `Operator` — `None` is an absent one, its `Values`, the
-    // instance ids it must select in the list's order). Every `Name` the model documents
-    // for `ListLinuxSubscriptionInstancesRequest$Filters` appears, matched against the fact
-    // EC2 reported for the instance.
+    // instance ids it must select in the list's order). Every `Name` this list addresses
+    // appears, matched against the fact EC2 reported for the instance.
     let cases: Vec<InstanceFilterCase> = vec![
         (
             "AccountID",
@@ -234,13 +233,13 @@ async fn every_documented_filter_name_selects_on_the_fact_ec2_reported() {
             nothing.clone(),
         ),
         (
-            "AmiID",
+            "AmiId",
             Some("Equal"),
             vec![inventory.rhel_image.clone()],
             red_hat.clone(),
         ),
         (
-            "AmiID",
+            "AmiId",
             Some("NotEqual"),
             vec![inventory.rhel_image.clone()],
             sorted(vec![inventory.suse.clone(), inventory.marketplace.clone()]),
@@ -248,7 +247,7 @@ async fn every_documented_filter_name_selects_on_the_fact_ec2_reported() {
         // The instance whose AMI bills no Linux subscription is not in the store at all, so
         // neither its AMI nor its own id can reach it.
         (
-            "AmiID",
+            "AmiId",
             Some("Equal"),
             vec![inventory.unbilled_image.clone()],
             nothing.clone(),
@@ -329,27 +328,8 @@ async fn every_documented_filter_name_selects_on_the_fact_ec2_reported() {
             vec!["us-".to_string()],
             discovered.clone(),
         ),
-        // Every record the report holds is one EC2 reports `running`, so that is the state
-        // the filter selects on — and the stopped instance, which the report withholds, is
-        // out of reach of the state it is really in and of the negation of `running`.
-        (
-            "Status",
-            Some("Equal"),
-            vec![STATE_RUNNING.to_string()],
-            discovered.clone(),
-        ),
-        (
-            "Status",
-            Some("Equal"),
-            vec![STATE_STOPPED.to_string()],
-            nothing.clone(),
-        ),
-        (
-            "Status",
-            Some("NotEqual"),
-            vec![STATE_RUNNING.to_string()],
-            nothing.clone(),
-        ),
+        // The stopped instance, which the report withholds, is out of reach of its own id
+        // as well — the one value that names exactly that record.
         (
             "InstanceID",
             Some("Equal"),
@@ -397,7 +377,7 @@ async fn every_documented_filter_name_selects_on_the_fact_ec2_reported() {
     let reply = inventory
         .fleet
         .instances(&json!({ "Filters": [
-            filter("AmiID", Some("Equal"), std::slice::from_ref(&inventory.rhel_image)),
+            filter("AmiId", Some("Equal"), std::slice::from_ref(&inventory.rhel_image)),
             filter("InstanceType", Some("Equal"), &[ASKED_INSTANCE_TYPE.to_string()]),
         ] }))
         .await;
@@ -440,8 +420,8 @@ async fn a_subscription_filter_selects_over_what_the_discovered_fleet_aggregates
     let high_availability = subscription(ami("RHEL with HA"), 1).0;
 
     // (the `Operator` — `None` is an absent one, the `Values`, and the subscriptions of the
-    // fleet the filter must select, by name). `Subscription` is the only `Name` this list
-    // documents and it addresses the subscription's name.
+    // fleet the filter must select, by name). `SubscriptionName` is the only `Name` this
+    // list addresses and it addresses the subscription's name.
     let cases: Vec<(Option<&str>, Vec<String>, Vec<&str>)> = vec![
         (Some("Equal"), vec![suse.clone()], vec![suse.as_str()]),
         (None, vec![suse.clone()], vec![suse.as_str()]),
@@ -480,10 +460,12 @@ async fn a_subscription_filter_selects_over_what_the_discovered_fleet_aggregates
     ];
 
     for (operator, values, names) in cases {
-        let case = &format!("Subscription {operator:?} {values:?}");
+        let case = &format!("SubscriptionName {operator:?} {values:?}");
         let reply = inventory
             .fleet
-            .subscriptions(&json!({ "Filters": [filter("Subscription", operator, &values)] }))
+            .subscriptions(
+                &json!({ "Filters": [filter("SubscriptionName", operator, &values)] }),
+            )
             .await;
         let actual = reported_subscriptions(&reply, case);
         let expected = rows(&full, &names);
@@ -511,7 +493,7 @@ async fn a_paged_walk_of_a_filtered_discovery_list_covers_that_selection_once() 
         let mut body = json!({
             "MaxResults": 1,
             "Filters": [
-                filter("AmiID", Some("Equal"), std::slice::from_ref(&inventory.rhel_image)),
+                filter("AmiId", Some("Equal"), std::slice::from_ref(&inventory.rhel_image)),
             ],
         });
         if let Some(token) = &token {

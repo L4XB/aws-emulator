@@ -27,6 +27,7 @@ use serde_json::{json, Value};
 
 use crate::harness::{
     call, enable_discovery, harness, seed_discovered_instance, Harness, Reply, REGION,
+    SUBSCRIPTIONS_SMALLEST_PAGE,
 };
 use service_com_amazonaws_licensemanagerlinuxsubscriptions_licensemanagerlinuxsubscriptions::state::discovery::{
     SUBSCRIPTION_TYPE_BYOS, SUBSCRIPTION_TYPE_INCLUDED, SUBSCRIPTION_TYPE_MARKETPLACE,
@@ -59,8 +60,13 @@ pub(crate) struct List {
     /// element per record, a subscription list one per distinct (name, type) pair.
     pub(crate) stored: fn(&DiscoveredInstanceRecord) -> String,
     /// The multi-filter rows this list's conjunction is asserted over; a list's filters can
-    /// only name the `Filter$Name` values it documents.
+    /// only name the `Filter$Name` values it addresses.
     pub(crate) conjunctions: fn() -> Vec<Conjunction>,
+    /// The page sizes a walk of this list is driven in: the smallest size this list's own
+    /// page-size rule admits, and the two sizes above it. The rule is the operation's own —
+    /// this service's two discovery lists do not admit the same sizes — so a suite that pages
+    /// either of them states the sizes per list rather than per service.
+    pub(crate) page_sizes: &'static [usize],
 }
 
 pub(crate) const LISTS: &[List] = &[
@@ -71,6 +77,11 @@ pub(crate) const LISTS: &[List] = &[
         reported: reported_subscription,
         stored: stored_subscription,
         conjunctions: subscription_conjunctions,
+        page_sizes: &[
+            SUBSCRIPTIONS_SMALLEST_PAGE,
+            SUBSCRIPTIONS_SMALLEST_PAGE + 1,
+            SUBSCRIPTIONS_SMALLEST_PAGE + 2,
+        ],
     },
     List {
         label: "ListLinuxSubscriptionInstances",
@@ -79,6 +90,7 @@ pub(crate) const LISTS: &[List] = &[
         reported: reported_instance,
         stored: stored_instance,
         conjunctions: instance_conjunctions,
+        page_sizes: &[1, 2, 3],
     },
 ];
 
@@ -159,7 +171,8 @@ struct Seed {
     region: &'static str,
     usage_operation: &'static str,
     product_codes: &'static [&'static str],
-    /// `None` is a record that leaves the member UNSET, which no filter can select on.
+    /// `None` is a record that leaves the member UNSET, which no filter can select on; the
+    /// two values it is otherwise held in are the truth value's own spellings.
     dual_subscription: Option<&'static str>,
     subscription_name: &'static str,
     subscription_type: &'static str,
@@ -206,70 +219,50 @@ async fn discover(h: &Harness, seeds: &[Seed]) {
     }
 }
 
-/// The records a gate row starts from: four instances in the ONE Region the account
-/// discovers, each using a different subscription, so both lists hold four elements over
+/// The records a gate row starts from: `count` instances in the ONE Region the account
+/// discovers, each using a different subscription, so both lists hold `count` elements over
 /// which a walk can be paged.
-const RETAINED: &[Seed] = &[
-    Seed {
-        instance_id: "i-001",
-        account_id: "000000000000",
-        ami_id: "ami-0001",
-        instance_type: "t3.micro",
-        status: "running",
-        region: REGION,
-        usage_operation: "RunInstances:0010",
-        product_codes: &["pc-rhel"],
-        dual_subscription: Some("No"),
-        subscription_name: "RHEL",
-        subscription_type: SUBSCRIPTION_TYPE_INCLUDED,
-    },
-    Seed {
-        instance_id: "i-002",
-        account_id: "000000000000",
-        ami_id: "ami-0002",
-        instance_type: "t3.small",
-        status: "running",
-        region: REGION,
-        usage_operation: "RunInstances:0010",
-        product_codes: &["pc-rhel-sap"],
-        dual_subscription: Some("No"),
-        subscription_name: "RHEL for SAP",
-        subscription_type: SUBSCRIPTION_TYPE_INCLUDED,
-    },
-    Seed {
-        instance_id: "i-003",
-        account_id: "000000000000",
-        ami_id: "ami-0003",
-        instance_type: "m5.large",
-        status: "running",
-        region: REGION,
-        usage_operation: "RunInstances:000g",
-        product_codes: &["pc-suse"],
-        dual_subscription: None,
-        subscription_name: "SUSE Linux Enterprise Server",
-        subscription_type: SUBSCRIPTION_TYPE_INCLUDED,
-    },
-    Seed {
-        instance_id: "i-004",
-        account_id: "000000000000",
-        ami_id: "ami-0004",
-        instance_type: "c6g.medium",
-        status: "running",
-        region: REGION,
-        usage_operation: "RunInstances:0g00",
-        product_codes: &["pc-suse-sap"],
-        dual_subscription: None,
-        subscription_name: "SUSE Linux Enterprise Server for SAP",
-        subscription_type: SUBSCRIPTION_TYPE_INCLUDED,
-    },
-];
+///
+/// How many there are is the row's, because the page sizes a list admits are its own: a row
+/// asks for a page the list admits and needs more elements than that page holds for the walk
+/// it observes to be truncated.
+///
+/// The ids and the subscription names are all the same length and none is a prefix of
+/// another, so a record's position in either list is the position of its identity in plain
+/// string order, and [`DROPPED`] sorts after every one of them.
+pub(crate) fn retained(count: usize) -> Vec<DiscoveredInstanceRecord> {
+    (0..count)
+        .map(|index| DiscoveredInstanceRecord {
+            instance_id: format!("i-{index:03}"),
+            account_id: "000000000000".to_string(),
+            ami_id: format!("ami-{index:04}"),
+            instance_type: "t3.micro".to_string(),
+            status: "running".to_string(),
+            region: REGION.to_string(),
+            usage_operation: "RunInstances:0010".to_string(),
+            product_codes: vec!["pc-rhel".to_string()],
+            subscription_name: format!("Subscription {index:03}"),
+            subscription_type: SUBSCRIPTION_TYPE_INCLUDED.to_string(),
+            ..DiscoveredInstanceRecord::default()
+        })
+        .collect()
+}
+
+/// Place `records` in the store, with the account's settings that make them discovered data:
+/// discovery enabled for the Region they were found in.
+pub(crate) async fn discover_records(h: &Harness, records: &[DiscoveredInstanceRecord]) {
+    enable_discovery(h, &[REGION]).await;
+    for record in records {
+        seed_discovered_instance(h, record.clone());
+    }
+}
 
 /// The record a pass DROPS: it is held for a Region the account's settings do not name, and
 /// a pass holds data for the Regions it discovers and no others.
 ///
-/// It sorts LAST in both lists — after `i-004` by instance id, and after every subscription
-/// of [`RETAINED`] by name — so a walk continuing from any page of those four reaches it if
-/// and only if it is still in the store.
+/// It sorts LAST in both lists — after every instance id of [`retained`] and after every
+/// subscription name it uses — so a walk continuing from any page of those records reaches it
+/// if and only if it is still in the store.
 const DROPPED: Seed = Seed {
     instance_id: "i-900",
     account_id: "000000000000",
@@ -284,14 +277,11 @@ const DROPPED: Seed = Seed {
     subscription_type: SUBSCRIPTION_TYPE_MARKETPLACE,
 };
 
-/// The identities `seeds` are reported under in `list`, each distinct element once, in a
+/// The identities `records` are reported under in `list`, each distinct element once, in a
 /// total order — so a page can be compared against them whatever order the list reports in
 /// (which this suite's rules are not about: `tests/all/linux_subscriptions.rs` pins it).
-fn identities(list: &List, seeds: &[Seed]) -> Vec<String> {
-    let mut all: Vec<String> = seeds
-        .iter()
-        .map(|seed| (list.stored)(&seed.record()))
-        .collect();
+pub(crate) fn record_identities(list: &List, records: &[DiscoveredInstanceRecord]) -> Vec<String> {
+    let mut all: Vec<String> = records.iter().map(|record| (list.stored)(record)).collect();
     all.sort();
     all.dedup();
     all
@@ -300,19 +290,23 @@ fn identities(list: &List, seeds: &[Seed]) -> Vec<String> {
 #[tokio::test]
 async fn both_discovery_lists_materialize_a_pass_on_every_report() {
     for list in LISTS {
-        // The rows differ along the page size, so the walk whose continuation requests are
-        // observed here is one, two and three pages long.
-        for page_size in [1_usize, 2, 3] {
+        // The rows differ along the page size: each is a size this list admits, over a fleet
+        // holding two more elements than the page does, so the walk whose continuation
+        // requests are observed here is more than one page long.
+        for page_size in list.page_sizes {
+            let page_size = *page_size;
             let case = &format!("{}: a walk in pages of {page_size}", list.label);
             let h = harness();
-            discover(&h, RETAINED).await;
+            let held = retained(page_size + 2);
+            discover_records(&h, &held).await;
 
             let (mut walked, mut cursor) =
                 page(&h, list, &json!({ "MaxResults": page_size }), case).await;
             assert!(
                 cursor.is_some(),
-                "case {case:?}: a page of {page_size} of four elements must be truncated and \
-                 carry a NextToken, got {walked:?}"
+                "case {case:?}: a page of {page_size} of {} elements must be truncated and \
+                 carry a NextToken, got {walked:?}",
+                held.len()
             );
 
             // Placed between the first page of the walk and its continuation: every pass
@@ -338,7 +332,7 @@ async fn both_discovery_lists_materialize_a_pass_on_every_report() {
             }
             // And the walk still reported every record the store held throughout it, once
             // each: what keeps it whole under a pass is its cursor, not a frozen store.
-            let expected = identities(list, RETAINED);
+            let expected = record_identities(list, &held);
             let mut covered = walked.clone();
             covered.sort();
             assert_eq!(
@@ -391,9 +385,9 @@ fn filter(name: &str, operator: Option<&str>, values: &[&str]) -> Value {
     filter
 }
 
-/// `ListLinuxSubscriptions` documents ONE `Filter$Name` ("The valid names for this filter
-/// are: Subscription"), so its rows combine filters addressing that one member — including
-/// two that cannot both hold, and one row carrying no filter at all.
+/// `ListLinuxSubscriptions` addresses ONE `Filter$Name` (`SubscriptionName`, the member the
+/// handler's table pairs it with), so its rows combine filters addressing that one member —
+/// including two that cannot both hold, and one row carrying no filter at all.
 fn subscription_conjunctions() -> Vec<Conjunction> {
     vec![
         Conjunction {
@@ -403,23 +397,23 @@ fn subscription_conjunctions() -> Vec<Conjunction> {
         },
         Conjunction {
             label: "one filter",
-            filters: vec![filter("Subscription", Some("Contains"), &["S"])],
+            filters: vec![filter("SubscriptionName", Some("Contains"), &["S"])],
             narrowing: false,
         },
         Conjunction {
             label: "a substring and an exclusion",
             filters: vec![
-                filter("Subscription", Some("Contains"), &["R"]),
-                filter("Subscription", Some("NotEqual"), &["RHEL"]),
+                filter("SubscriptionName", Some("Contains"), &["R"]),
+                filter("SubscriptionName", Some("NotEqual"), &["RHEL"]),
             ],
             narrowing: true,
         },
         Conjunction {
             label: "a substring and the exclusion of another name",
             filters: vec![
-                filter("Subscription", Some("Contains"), &["S"]),
+                filter("SubscriptionName", Some("Contains"), &["S"]),
                 filter(
-                    "Subscription",
+                    "SubscriptionName",
                     Some("NotEqual"),
                     &["SUSE Linux Enterprise Server"],
                 ),
@@ -429,39 +423,37 @@ fn subscription_conjunctions() -> Vec<Conjunction> {
         Conjunction {
             label: "an equality and an exclusion of the same value",
             filters: vec![
-                filter("Subscription", Some("Equal"), &["RHEL"]),
-                filter("Subscription", Some("NotEqual"), &["RHEL"]),
+                filter("SubscriptionName", Some("Equal"), &["RHEL"]),
+                filter("SubscriptionName", Some("NotEqual"), &["RHEL"]),
             ],
             narrowing: false,
         },
         Conjunction {
             label: "two equalities that cannot both hold",
             filters: vec![
-                filter("Subscription", Some("Equal"), &["RHEL"]),
-                filter("Subscription", Some("Equal"), &["Ubuntu Pro"]),
+                filter("SubscriptionName", Some("Equal"), &["RHEL"]),
+                filter("SubscriptionName", Some("Equal"), &["Ubuntu Pro"]),
             ],
             narrowing: false,
         },
         Conjunction {
             label: "three filters, the operator of one absent",
             filters: vec![
-                filter("Subscription", Some("Contains"), &["R"]),
-                filter("Subscription", None, &["RHEL", "RHEL for SAP"]),
-                filter("Subscription", Some("NotEqual"), &["RHEL"]),
+                filter("SubscriptionName", Some("Contains"), &["R"]),
+                filter("SubscriptionName", None, &["RHEL", "RHEL for SAP"]),
+                filter("SubscriptionName", Some("NotEqual"), &["RHEL"]),
             ],
             narrowing: true,
         },
     ]
 }
 
-/// `ListLinuxSubscriptionInstances` documents nine `Filter$Name` values, so its rows combine
+/// `ListLinuxSubscriptionInstances` addresses eight `Filter$Name` values, so its rows combine
 /// filters addressing DIFFERENT members — a scalar one, the list member `ProductCode`, and
 /// one left unset on some records — under each of the three operators and an absent one.
 ///
-/// A row whose filters each select something the others do not cannot be built out of the
-/// state the report is of: this list is of the running instances, so `Status` equal to that
-/// state selects the whole report and narrows nothing. It is one of the four members of the
-/// last row all the same, because it is a `Filter$Name` the list documents.
+/// A filter over the truth-valued member is asked under an absent `Operator` and so under
+/// the equality it stands for: the substring comparison is not one that member admits.
 fn instance_conjunctions() -> Vec<Conjunction> {
     vec![
         Conjunction {
@@ -485,7 +477,7 @@ fn instance_conjunctions() -> Vec<Conjunction> {
         Conjunction {
             label: "an AMI, a product code and an account",
             filters: vec![
-                filter("AmiID", Some("Contains"), &["ami-"]),
+                filter("AmiId", Some("Contains"), &["ami-"]),
                 filter("ProductCode", Some("Contains"), &["pc-"]),
                 filter("AccountID", Some("NotEqual"), &["222222222222"]),
             ],
@@ -502,7 +494,7 @@ fn instance_conjunctions() -> Vec<Conjunction> {
         Conjunction {
             label: "a member some records leave unset, its operator absent",
             filters: vec![
-                filter("DualSubscription", None, &["Yes", "No"]),
+                filter("DualSubscription", None, &["true", "false"]),
                 filter("InstanceID", Some("NotEqual"), &["i-0a1"]),
             ],
             narrowing: true,
@@ -518,9 +510,9 @@ fn instance_conjunctions() -> Vec<Conjunction> {
         Conjunction {
             label: "four filters over four members",
             filters: vec![
-                filter("AmiID", Some("Contains"), &["ami-"]),
+                filter("AmiId", Some("Contains"), &["ami-"]),
                 filter("InstanceID", Some("NotEqual"), &["i-0a1"]),
-                filter("Status", Some("Equal"), &["running"]),
+                filter("InstanceType", Some("Contains"), &["."]),
                 filter("AccountID", Some("NotEqual"), &["222222222222"]),
             ],
             narrowing: true,
@@ -547,7 +539,7 @@ const FLEET: &[Seed] = &[
         region: REGION,
         usage_operation: "RunInstances:0010",
         product_codes: &["pc-rhel"],
-        dual_subscription: Some("No"),
+        dual_subscription: Some("false"),
         subscription_name: "RHEL",
         subscription_type: SUBSCRIPTION_TYPE_INCLUDED,
     },
@@ -560,7 +552,7 @@ const FLEET: &[Seed] = &[
         region: REGION,
         usage_operation: "RunInstances:0010",
         product_codes: &["pc-rhel"],
-        dual_subscription: Some("Yes"),
+        dual_subscription: Some("true"),
         subscription_name: "RHEL",
         subscription_type: SUBSCRIPTION_TYPE_INCLUDED,
     },
@@ -573,7 +565,7 @@ const FLEET: &[Seed] = &[
         region: REGION,
         usage_operation: "RunInstances:0010",
         product_codes: &["pc-rhel-sap", "pc-extra"],
-        dual_subscription: Some("Yes"),
+        dual_subscription: Some("true"),
         subscription_name: "RHEL for SAP",
         subscription_type: SUBSCRIPTION_TYPE_INCLUDED,
     },
@@ -612,7 +604,7 @@ const FLEET: &[Seed] = &[
         region: REGION,
         usage_operation: "RunInstances:0g00",
         product_codes: &["pc-ubuntu"],
-        dual_subscription: Some("No"),
+        dual_subscription: Some("false"),
         subscription_name: "Ubuntu Pro",
         subscription_type: SUBSCRIPTION_TYPE_MARKETPLACE,
     },

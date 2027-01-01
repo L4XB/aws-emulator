@@ -30,7 +30,10 @@
 
 use serde_json::{json, Value};
 
-use crate::harness::{call, enable_discovery, harness, seed_discovered_instance, Harness, Reply};
+use crate::harness::{
+    call, enable_discovery, harness, seed_discovered_instance, Harness, Reply,
+    DISCOVERY_LARGEST_PAGE, INSTANCES_SMALLEST_PAGE, SUBSCRIPTIONS_SMALLEST_PAGE,
+};
 use service_com_amazonaws_licensemanagerlinuxsubscriptions_licensemanagerlinuxsubscriptions::state::DiscoveredInstanceRecord;
 
 /// `POST /subscription/ListLinuxSubscriptions` (`OPERATIONS.md`).
@@ -78,7 +81,7 @@ const DISCOVERED: &[Row] = &[
         "us-west-2",
         "RunInstances:0010",
         &["pc-rhel"],
-        "No",
+        "false",
         "RHEL",
         TYPE_INCLUDED,
     ),
@@ -117,7 +120,7 @@ const DISCOVERED: &[Row] = &[
         "us-east-1",
         "RunInstances",
         &[],
-        "Yes",
+        "true",
         "RHEL",
         TYPE_BYOS,
     ),
@@ -407,7 +410,7 @@ async fn a_subscription_filter_selects_along_its_operator() {
     discover(&h, DISCOVERED).await;
 
     // (operator — `None` is an absent `Operator`, values, the subscription names expected
-    // in (name, type) order). `Subscription` is the only `Name` this list documents, and
+    // in (name, type) order). `SubscriptionName` is the only `Name` this list addresses, and
     // it addresses the subscription's name.
     let cases: &[(Option<&str>, &[&str], &[&str])] = &[
         (None, &["RHEL"], &["RHEL", "RHEL"]),
@@ -442,8 +445,8 @@ async fn a_subscription_filter_selects_along_its_operator() {
     ];
 
     for (operator, values, expected) in cases {
-        let case = &format!("Subscription {operator:?} {values:?}");
-        let mut filter = json!({ "Name": "Subscription", "Values": values });
+        let case = &format!("SubscriptionName {operator:?} {values:?}");
+        let mut filter = json!({ "Name": "SubscriptionName", "Values": values });
         if let Some(operator) = operator {
             filter["Operator"] = json!(operator);
         }
@@ -464,13 +467,13 @@ async fn an_instance_filter_selects_on_the_member_it_names() {
     let h = harness();
     discover(&h, DISCOVERED).await;
 
-    // Every `Filter$Name` the model documents for this list, with the instance ids it
-    // selects (in instance-id order).
+    // Every `Filter$Name` this list addresses, with the instance ids it selects (in
+    // instance-id order).
     let cases: &[(&str, &str, &[&str], &[&str])] = &[
         ("AccountID", "Equal", &["111111111111"], &["i-0d4"]),
-        ("AmiID", "Equal", &["ami-0003"], &["i-0e5"]),
-        ("DualSubscription", "Equal", &["Yes"], &["i-0d4"]),
-        ("DualSubscription", "Equal", &["No"], &["i-0a1"]),
+        ("AmiId", "Equal", &["ami-0003"], &["i-0e5"]),
+        ("DualSubscription", "Equal", &["true"], &["i-0d4"]),
+        ("DualSubscription", "Equal", &["false"], &["i-0a1"]),
         ("InstanceID", "Equal", &["i-0b2"], &["i-0b2"]),
         // A record the report withholds is out of reach of its own id, too.
         ("InstanceID", "Equal", &["i-0c3"], &[]),
@@ -482,9 +485,6 @@ async fn an_instance_filter_selects_on_the_member_it_names() {
         ),
         ("ProductCode", "Equal", &["pc-extra"], &["i-0e5"]),
         ("Region", "Contains", &["us-west"], &["i-0a1", "i-0b2"]),
-        // Every record the report holds is a running one, so the negation of that state
-        // selects none of them.
-        ("Status", "NotEqual", &["running"], &[]),
         (
             "UsageOperation",
             "Equal",
@@ -509,13 +509,13 @@ async fn an_instance_filter_selects_on_the_member_it_names() {
     }
 
     // Several filters select what satisfies ALL of them.
-    let case = "Region us-west AND Status running";
+    let case = "Region us-west AND UsageOperation RunInstances:0010";
     let reply = call(
         &h,
         INSTANCES,
         &json!({ "Filters": [
             { "Name": "Region", "Values": ["us-west"], "Operator": "Contains" },
-            { "Name": "Status", "Values": ["running"], "Operator": "Equal" },
+            { "Name": "UsageOperation", "Values": ["RunInstances:0010"], "Operator": "Equal" },
         ] }),
     )
     .await;
@@ -523,28 +523,29 @@ async fn an_instance_filter_selects_on_the_member_it_names() {
     assert_eq!(
         listed,
         vec!["i-0a1".to_string(), "i-0b2".to_string()],
-        "case {case:?}: expected the running us-west instances, got {listed:?}"
+        "case {case:?}: expected the us-west instances of that usage operation, got {listed:?}"
     );
 }
 
-/// Every `Filter$Name` this list documents, with the `Instance` member it addresses.
+/// Every `Filter$Name` this list addresses, with the `Instance` member it addresses and a
+/// value NO discovered instance holds for that member (`None` where the member's own domain
+/// admits no such value).
 ///
-/// The names are the model's documentation for
-/// `ListLinuxSubscriptionInstancesRequest$Filters` ("you can specify one of the following
-/// values for the `Name` key"); the member each addresses is the `Instance` member of that
-/// name — note that the `AmiID` filter addresses `Instance$AmiId`, and that `ProductCode`
-/// addresses a LIST member (`Instance$ProductCode`), so a record can hold several values
-/// for it or none.
-const FILTERED_MEMBERS: &[(&str, &str)] = &[
-    ("AccountID", "AccountID"),
-    ("AmiID", "AmiId"),
-    ("DualSubscription", "DualSubscription"),
-    ("InstanceID", "InstanceID"),
-    ("InstanceType", "InstanceType"),
-    ("ProductCode", "ProductCode"),
-    ("Region", "Region"),
-    ("Status", "Status"),
-    ("UsageOperation", "UsageOperation"),
+/// The names are the ones the handler's table carries; the member each addresses is the
+/// `Instance` member of that name — note that the `AmiId` filter addresses `Instance$AmiId`,
+/// and that `ProductCode` addresses a LIST member (`Instance$ProductCode`), so a record can
+/// hold several values for it or none. `DualSubscription` addresses a truth-valued member,
+/// whose only values are its two spellings and both of them are held in this fixture, so
+/// there is no unheld value to compare it against.
+const FILTERED_MEMBERS: &[(&str, &str, Option<&str>)] = &[
+    ("AccountID", "AccountID", Some("999999999999")),
+    ("AmiId", "AmiId", Some("ami-9999")),
+    ("DualSubscription", "DualSubscription", None),
+    ("InstanceID", "InstanceID", Some("i-9999")),
+    ("InstanceType", "InstanceType", Some("x9.enormous")),
+    ("ProductCode", "ProductCode", Some("pc-nothing")),
+    ("Region", "Region", Some("me-central-1")),
+    ("UsageOperation", "UsageOperation", Some("RunInstances:9999")),
 ];
 
 /// One filter case: the `Filter$Name`, its `Operator` (`None` is an absent one), its
@@ -589,24 +590,22 @@ async fn a_filter_cannot_select_an_instance_whose_member_holds_nothing() {
     // (the filter's Name, its Operator — `None` is an absent one, its Values, the
     // instance ids it selects in instance-id order). Only the records that HOLD a value
     // for the addressed member can be selected, whatever the operator: `i-0d4` is the
-    // only reported record carrying a `DualSubscription` of "Yes" and the only one whose
+    // only reported record carrying a `DualSubscription` of "true" and the only one whose
     // AMI reported no product code at all, while `i-0b2` and `i-0e5` hold no
     // `DualSubscription`.
     let cases: &[FilterCase] = &[
         // A record holding nothing for the member is out of every answer, including the
         // negated one — the defect this pins: it used to be in all of them.
-        ("DualSubscription", Some("NotEqual"), &["Yes"], &["i-0a1"]),
-        ("DualSubscription", Some("NotEqual"), &["No"], &["i-0d4"]),
-        ("DualSubscription", Some("NotEqual"), &["Yes", "No"], &[]),
+        ("DualSubscription", Some("NotEqual"), &["true"], &["i-0a1"]),
+        ("DualSubscription", Some("NotEqual"), &["false"], &["i-0d4"]),
         (
             "DualSubscription",
             Some("NotEqual"),
-            &["neither-value"],
-            &["i-0a1", "i-0d4"],
+            &["true", "false"],
+            &[],
         ),
-        ("DualSubscription", Some("Contains"), &["o"], &["i-0a1"]),
-        ("DualSubscription", Some("Equal"), &["No"], &["i-0a1"]),
-        ("DualSubscription", None, &["No"], &["i-0a1"]),
+        ("DualSubscription", Some("Equal"), &["false"], &["i-0a1"]),
+        ("DualSubscription", None, &["false"], &["i-0a1"]),
         // The same for the list member: an instance whose AMI reported no product code
         // holds no value, so it differs from nothing.
         (
@@ -633,12 +632,13 @@ async fn a_filter_cannot_select_an_instance_whose_member_holds_nothing() {
             &["pc-rhel"],
             &["i-0a1", "i-0b2"],
         ),
-        // A member every record holds is unaffected: the equality there still selects every
-        // record whose value matches, which for the state the report is of is all of them.
+        // A member every record holds is unaffected: the substring comparison there still
+        // selects every record whose value matches, which for the instance types of this
+        // fixture is all of them.
         (
-            "Status",
-            Some("Equal"),
-            &["running"],
+            "InstanceType",
+            Some("Contains"),
+            &["."],
             &["i-0a1", "i-0b2", "i-0d4", "i-0e5"],
         ),
         (
@@ -672,9 +672,9 @@ async fn a_filter_cannot_select_an_instance_whose_member_holds_nothing() {
 fn member_of(name: &str) -> &'static str {
     FILTERED_MEMBERS
         .iter()
-        .find(|(filter_name, _)| *filter_name == name)
-        .map(|(_, member)| *member)
-        .unwrap_or_else(|| panic!("{name} is a documented Filter$Name"))
+        .find(|(filter_name, _, _)| *filter_name == name)
+        .map(|(_, member, _)| *member)
+        .unwrap_or_else(|| panic!("{name} is an addressed Filter$Name"))
 }
 
 #[tokio::test]
@@ -685,24 +685,29 @@ async fn equal_and_not_equal_partition_the_instances_that_hold_the_member() {
     let unfiltered = call(&h, INSTANCES, &json!({})).await;
     let all = entries(&unfiltered, "Instances", "every discovered instance").clone();
 
-    // Asserted for EVERY documented filter name, not only the two whose members a record
+    // Asserted for EVERY addressed filter name, not only the two whose members a record
     // can leave unset: for one set of values, the instances `Equal` selects and the ones
     // `NotEqual` selects are disjoint, and together they are exactly the instances that
     // hold a value for the addressed member.
-    for (name, member_name) in FILTERED_MEMBERS {
+    for (name, member_name, unheld) in FILTERED_MEMBERS {
         let holders: Vec<String> = all
             .iter()
             .filter(|entry| !held_values(entry, member_name).is_empty())
             .map(|entry| member(entry, "InstanceID", "holders"))
             .collect();
 
-        // One value some instance holds, and one no instance holds: the two sides of the
-        // partition are non-trivial for the first and the whole of it for the second.
+        // One value some instance holds, and — where the member's domain has one — one no
+        // instance holds: the two sides of the partition are non-trivial for the first and
+        // the whole of it for the second.
         let held = all
             .iter()
             .find_map(|entry| held_values(entry, member_name).into_iter().next())
             .unwrap_or_else(|| panic!("{member_name} is held by some discovered instance"));
-        for values in [vec![held.as_str()], vec!["no-instance-holds-this-value"]] {
+        let mut value_sets: Vec<Vec<&str>> = vec![vec![held.as_str()]];
+        if let Some(unheld) = unheld {
+            value_sets.push(vec![*unheld]);
+        }
+        for values in value_sets {
             let case = &format!("{name} partition on {values:?}");
             let mut equal = instance_ids(
                 &call(&h, INSTANCES, &instance_filter(name, Some("Equal"), &values)).await,
@@ -738,9 +743,26 @@ async fn max_results_pages_each_list_exactly_once() {
     let h = harness();
     discover(&h, DISCOVERED).await;
 
-    for (path, key, total) in [
-        (SUBSCRIPTIONS, "Subscriptions", EXPECTED_SUBSCRIPTIONS.len()),
-        (INSTANCES, "Instances", reported_rows().len()),
+    for (path, key, total, page_sizes) in [
+        (
+            SUBSCRIPTIONS,
+            "Subscriptions",
+            EXPECTED_SUBSCRIPTIONS.len(),
+            // The sizes this list admits: its own rule takes no page below 25.
+            vec![
+                SUBSCRIPTIONS_SMALLEST_PAGE,
+                SUBSCRIPTIONS_SMALLEST_PAGE + 1,
+                DISCOVERY_LARGEST_PAGE,
+            ],
+        ),
+        (
+            INSTANCES,
+            "Instances",
+            reported_rows().len(),
+            // This list admits a page of one, so every size from there to one past the
+            // whole list is a row.
+            (INSTANCES_SMALLEST_PAGE..=reported_rows().len() + 1).collect(),
+        ),
     ] {
         // One page of everything is the reference the paged walks must reproduce.
         let case = &format!("{path} unpaged");
@@ -753,7 +775,7 @@ async fn max_results_pages_each_list_exactly_once() {
             reply.body
         );
 
-        for page_size in 1..=total + 1 {
+        for page_size in page_sizes {
             let case = &format!("{path} MaxResults={page_size}");
             let mut walked: Vec<Value> = Vec::new();
             let mut token: Option<String> = None;
@@ -792,8 +814,8 @@ async fn max_results_pages_each_list_exactly_once() {
             );
         }
 
-        // A page size below 1 makes no progress, and a cursor that is not one this list
-        // minted is not a client-chosen value: both are refused.
+        // A page size below the smallest this list admits makes no progress, and a cursor
+        // that is not one this list minted is not a client-chosen value: both are refused.
         for (label, body) in [
             ("MaxResults=0", json!({ "MaxResults": 0 })),
             ("NextToken=not-a-token", json!({ "NextToken": "zzz" })),
@@ -818,7 +840,7 @@ async fn max_results_pages_each_list_exactly_once() {
     call(
         &h,
         INSTANCES,
-        &json!({ "MaxResults": 1, "NextToken": token, "Filters": [{ "Name": "Status", "Values": ["running"], "Operator": "Equal" }] }),
+        &json!({ "MaxResults": 1, "NextToken": token, "Filters": [{ "Name": "UsageOperation", "Values": ["RunInstances:0010"], "Operator": "Equal" }] }),
     )
     .await
     .error(case, 400, "ValidationException");
@@ -834,7 +856,7 @@ async fn a_filter_a_list_cannot_apply_is_refused() {
         (
             SUBSCRIPTIONS,
             json!({ "Name": "Region", "Values": ["us-west-2"] }),
-            "Region is documented for the instance list, not for this one",
+            "Region is addressed by the instance list, not by this one",
         ),
         (
             SUBSCRIPTIONS,
@@ -843,22 +865,22 @@ async fn a_filter_a_list_cannot_apply_is_refused() {
         ),
         (
             SUBSCRIPTIONS,
-            json!({ "Name": "Subscription" }),
+            json!({ "Name": "SubscriptionName" }),
             "a filter with no Values has nothing to compare",
         ),
         (
             SUBSCRIPTIONS,
-            json!({ "Name": "subscription", "Values": ["RHEL"] }),
-            "the documented Name is case-sensitive",
+            json!({ "Name": "subscriptionname", "Values": ["RHEL"] }),
+            "the addressed Name is case-sensitive",
         ),
         (
             INSTANCES,
-            json!({ "Name": "Subscription", "Values": ["RHEL"] }),
-            "Subscription is documented for the subscription list, not for this one",
+            json!({ "Name": "SubscriptionName", "Values": ["RHEL"] }),
+            "SubscriptionName is addressed by the subscription list, not by this one",
         ),
         (
             INSTANCES,
-            json!({ "Name": "Status", "Values": ["running"], "Operator": "Equals" }),
+            json!({ "Name": "Region", "Values": ["us-west-2"], "Operator": "Equals" }),
             "Equals is outside the modelled Operator set",
         ),
     ];

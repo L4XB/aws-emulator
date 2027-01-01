@@ -1209,6 +1209,36 @@ pub fn is_known_region(region: &str) -> bool {
         .is_ok()
 }
 
+/// The page sizes ONE list admits, and how that list words a refusal of a `MaxResults`
+/// outside them.
+///
+/// A list states its own rule because the bound and its wording are the list's own: the
+/// admissible sizes are not a property of paging in general, and two lists of one service
+/// word the same class of refusal differently. The rule is applied BEFORE the store is read
+/// ([`PageSizeRule::check`]), so a caller that over-asks for a page is told to fix the
+/// request rather than served a page it would read as the whole selection.
+pub struct PageSizeRule {
+    /// The smallest page size the list admits.
+    pub min: i32,
+    /// The largest one.
+    pub max: i32,
+    /// How the list words the refusal of a size outside `min..=max`, given that size.
+    pub refusal: fn(&PageSizeRule, i32) -> String,
+}
+
+impl PageSizeRule {
+    /// Refuse `max_results` when the list does not admit it. An absent `MaxResults` asks
+    /// for no particular size and is admitted by every list.
+    pub fn check(&self, max_results: Option<i32>) -> Result<(), StateError> {
+        match max_results {
+            Some(requested) if requested < self.min || requested > self.max => Err(
+                StateError::Validation((self.refusal)(self, requested)),
+            ),
+            _ => Ok(()),
+        }
+    }
+}
+
 /// One page of `items`, plus the token that reaches the next one.
 ///
 /// `MaxResults` is the page size; a `NextToken` is this service's opaque cursor, minted
@@ -1480,60 +1510,126 @@ pub fn filter_operator(filter: &Filter) -> &str {
     filter.operator.as_deref().unwrap_or(OPERATOR_EQUAL)
 }
 
-/// One `Filter$Name` a `Filters`-driven list addresses, paired with what the member that
-/// name addresses holds on one of the records that list reports: one value for a scalar
-/// member, every value for a list member, and none for a member the record leaves unset.
-///
-/// A list's TABLE of these is the single statement of which names it addresses and which
-/// member each of them addresses. Both halves of a list read that one table:
-/// [`validate_filters`] refuses a name the table does not carry, and [`filters_select`]
-/// applies the very projection the table pairs with the name it admitted. So a name cannot
-/// be admitted by validation without a member to apply it to — which would be the silently
-/// empty page validation exists to prevent — and a projection cannot be stated for a name
-/// validation refuses, which would make it unreachable.
-pub type FilteredMember<T> = (&'static str, fn(&T) -> Vec<String>);
+/// What the member a `Filter$Name` addresses HOLDS, which is what settles the comparisons
+/// that member can be filtered by: a filter asks for a comparison against the values a
+/// member holds, so a comparison the member's own domain has no meaning for, and a value
+/// outside that domain, are refusals rather than a selection nothing can satisfy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MemberDomain {
+    /// A member holding free text (an id, a Region code, a name): every `Operator` the
+    /// model declares applies to it, and any value is a value it could hold.
+    Text,
+    /// A member holding a TRUTH value, spelled [`TRUTH_TRUE`] or [`TRUTH_FALSE`]: the only
+    /// comparisons over two spellings are the equalities, and the only values to compare
+    /// against are those two spellings.
+    Truth,
+}
 
-/// The member `name` addresses in `members`, or `None` when that table addresses no such
+/// The two values a [`MemberDomain::Truth`] member holds, and the only values a filter
+/// addressing one may compare against.
+pub const TRUTH_TRUE: &str = "true";
+/// The other one.
+pub const TRUTH_FALSE: &str = "false";
+
+impl MemberDomain {
+    /// Whether a filter addressing a member of this domain may ask for `operator`.
+    ///
+    /// A truth value is one of two spellings rather than text to search, so a SUBSTRING
+    /// comparison over it asks for something the member cannot answer; the equalities —
+    /// `Equal`, `NotEqual` and the equality an absent `Operator` stands for — partition it.
+    fn admits_operator(self, operator: &str) -> bool {
+        match self {
+            MemberDomain::Text => true,
+            MemberDomain::Truth => operator != OPERATOR_CONTAINS,
+        }
+    }
+
+    /// Whether `value` is a value a member of this domain could hold, and so a value a
+    /// filter addressing it may compare against.
+    fn admits_value(self, value: &str) -> bool {
+        match self {
+            MemberDomain::Text => true,
+            MemberDomain::Truth => value == TRUTH_TRUE || value == TRUTH_FALSE,
+        }
+    }
+}
+
+/// One `Filter$Name` a `Filters`-driven list addresses: the name, the domain of the member
+/// it addresses, and what that member holds on one of the records that list reports — one
+/// value for a scalar member, every value for a list member, and none for a member the
+/// record leaves unset.
+///
+/// A list's TABLE of these is the single statement of which names it addresses, which
+/// comparisons and values each of them admits, and which member each of them addresses. Both
+/// halves of a list read that one table: [`validate_filters`] refuses a name the table does
+/// not carry and a filter the addressed member's domain has no meaning for, and
+/// [`filters_select`] applies the very projection the table pairs with the name it admitted.
+/// So a name cannot be admitted by validation without a member to apply it to — which would
+/// be the silently empty page validation exists to prevent — and a projection cannot be
+/// stated for a name validation refuses, which would make it unreachable.
+pub struct FilteredMember<T> {
+    /// The `Filter$Name` this entry addresses, matched exactly: a name is a spelling of the
+    /// member it addresses, so another spelling of it addresses nothing.
+    pub name: &'static str,
+    /// The domain of the member that name addresses.
+    pub domain: MemberDomain,
+    /// What that member holds on one record.
+    pub values: fn(&T) -> Vec<String>,
+}
+
+/// The entry `name` addresses in `members`, or `None` when that table addresses no such
 /// name. The ONE lookup in that table, so the question "does this list address this name?"
-/// and the question "what does the member it addresses hold?" cannot be answered from two
-/// different sets of names.
-fn addressed_member<T>(
-    members: &[FilteredMember<T>],
+/// and the questions "what may a filter on it ask for?" and "what does the member it
+/// addresses hold?" cannot be answered from two different sets of names.
+fn addressed_member<'a, T>(
+    members: &'a [FilteredMember<T>],
     name: &str,
-) -> Option<fn(&T) -> Vec<String>> {
-    members
-        .iter()
-        .find(|(addressed, _)| *addressed == name)
-        .map(|(_, member)| *member)
+) -> Option<&'a FilteredMember<T>> {
+    members.iter().find(|addressed| addressed.name == name)
 }
 
 /// Refuse a filter the list it was given to cannot apply.
 ///
-/// `members` is that list's table of addressed members ([`FilteredMember`]): a filter
-/// naming anything the table does not carry addresses no member, so it can select nothing
-/// and is a `ValidationException` rather than a silently empty page. A filter carrying no
-/// value has nothing to compare against (the modelled `Values` list is `len 1..100`).
+/// `members` is that list's table of addressed members ([`FilteredMember`]), and a filter is
+/// held to the member its `Name` addresses: a name the table does not carry addresses no
+/// member at all, an `Operator` that member's domain gives no meaning to asks for a
+/// comparison it cannot answer, and a value outside that domain is a value it could never
+/// hold. Each is a `ValidationException` rather than a silently empty page. A filter
+/// carrying no value has nothing to compare against (the modelled `Values` list is
+/// `len 1..100`).
 ///
-/// The filter's `Operator` is NOT re-checked here: it targets a modelled enum, so WHICH
-/// values it admits is stated by the generated input schema and enforced by the
-/// framework's boundary walk before any handler runs — a value outside that set never
-/// reaches this function.
+/// The `Operator` is checked HERE against the addressed member even though it targets a
+/// modelled enum: the enum states which operators the wire admits, which the framework's
+/// boundary walk enforces before any handler runs, while which of them a given `Name`
+/// admits follows from the member that name addresses and so is this layer's to state.
 pub fn validate_filters<T>(
     filters: &[Filter],
     members: &[FilteredMember<T>],
 ) -> Result<(), StateError> {
-    let valid_names: Vec<&str> = members.iter().map(|(name, _)| *name).collect();
     for filter in filters {
         let name = filter.name.as_deref().unwrap_or_default();
-        if addressed_member(members, name).is_none() {
+        let Some(addressed) = addressed_member(members, name) else {
+            return Err(StateError::Validation(format!("Invalid Filter name {name}")));
+        };
+        let operator = filter_operator(filter);
+        if !addressed.domain.admits_operator(operator) {
             return Err(StateError::Validation(format!(
-                "Filters.Name must be one of {valid_names:?}, got {name:?}"
+                "Invalid Filter operator {operator}"
             )));
         }
-        if filter.values.as_ref().is_none_or(Vec::is_empty) {
+        let values = filter.values.as_deref().unwrap_or_default();
+        if values.is_empty() {
             return Err(StateError::Validation(format!(
                 "Filters.Values must carry at least one value to filter {name:?} by"
             )));
+        }
+        if values
+            .iter()
+            .any(|value| !addressed.domain.admits_value(value))
+        {
+            return Err(StateError::Validation(
+                "Invalid Filter value for this field".to_string(),
+            ));
         }
     }
     Ok(())
@@ -1586,7 +1682,7 @@ pub fn filters_select<T>(filters: &[Filter], members: &[FilteredMember<T>], reco
     filters.iter().all(|filter| {
         let name = filter.name.as_deref().unwrap_or_default();
         addressed_member(members, name)
-            .is_some_and(|member| filter_selects(filter, &member(record)))
+            .is_some_and(|addressed| filter_selects(filter, &(addressed.values)(record)))
     })
 }
 

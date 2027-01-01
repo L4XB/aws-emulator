@@ -162,6 +162,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let filters = input.filters.clone().unwrap_or_default();
         crate::state::validate_filters(&filters, FILTERED_MEMBERS)
             .map_err(crate::state::modelled_refusal)?;
+        PAGE_SIZE
+            .check(input.max_results)
+            .map_err(crate::state::modelled_refusal)?;
 
         // Discovery is what fills the store this list aggregates, and it runs whether or
         // not anybody calls: the pass this report materializes asks the owner of instances
@@ -237,12 +240,36 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// names this table carries and the selection applies the projection it pairs with the
 /// admitted name.
 ///
-/// From the model's documentation for `ListLinuxSubscriptionsRequest$Filters`: "The valid
-/// names for this filter are: Subscription" — it addresses the subscription's name.
+/// The one name this list addresses is `SubscriptionName`, which addresses the
+/// subscription's own name, matched EXACTLY. The model's prose for
+/// `ListLinuxSubscriptionsRequest$Filters` says "the valid names for this filter are:
+/// Subscription"; the service addresses that name to nothing, and what it accepts is what
+/// this table carries.
 const FILTERED_MEMBERS: &[crate::state::FilteredMember<crate::state::DiscoveredSubscription>] =
-    &[("Subscription", |subscription| {
-        vec![subscription.name.clone()]
-    })];
+    &[crate::state::FilteredMember {
+        name: "SubscriptionName",
+        domain: crate::state::MemberDomain::Text,
+        values: |subscription| vec![subscription.name.clone()],
+    }];
+
+/// The page sizes this list admits, and how IT words the refusal of one it does not: the
+/// fixed text `Invalid value for MaxResults: `, the size the request asked for, and the two
+/// bounds of the sizes it admits.
+///
+/// The model declares no `@range` on `ListLinuxSubscriptionsRequest$MaxResults`
+/// (`smithy_query(query="shape",shape="ListLinuxSubscriptionsRequest")`), so the bound is
+/// the service's own: this list pages the subscriptions of an account in pages of 25 to 100,
+/// which is the range its refusal states.
+const PAGE_SIZE: crate::state::PageSizeRule = crate::state::PageSizeRule {
+    min: 25,
+    max: 100,
+    refusal: |rule, requested| {
+        format!(
+            "Invalid value for MaxResults: {requested}, valid values are between {} and {}",
+            rule.min, rule.max
+        )
+    },
+};
 
 /// The modelled shapes this operation states a state-layer refusal with, which
 /// `crate::state::modelled_refusal` classifies one onto. This operation models no

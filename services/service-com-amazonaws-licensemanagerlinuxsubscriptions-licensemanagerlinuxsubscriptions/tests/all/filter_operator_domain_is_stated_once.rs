@@ -6,12 +6,13 @@
 //! `ListLinuxSubscriptionInstances`).
 //!
 //! The rule: a member targeting a modelled enum is admitted or refused by that enum alone,
-//! so the domain is stated ONCE — by the generated input schema the framework's boundary
+//! so the WIRE domain is stated ONCE — by the generated input schema the framework's boundary
 //! walk checks before any handler runs — and a request carrying a value outside it is
 //! answered with the constraint envelope that walk's refusal is worded into
 //! (`src/service/validation.rs`), never with a sentence a handler or the state layer wrote.
 //! The shared pre-check therefore states only what the model cannot: the `Filter$Name`
-//! values a given list addresses, and a filter that carries no `Values` at all.
+//! values a given list addresses, which of the modelled operators the member a name
+//! addresses admits, and a filter that carries no `Values` at all.
 //!
 //! The rows span what the rule generalises over: which list is called (and so which
 //! `Filter$Name` the request carries), the form of the rejected value (a word outside the
@@ -29,14 +30,13 @@ use service_common::validation_message::hashed_enum_order;
 use crate::harness::{call, harness};
 
 /// The two `Filters`-driven lists (`OPERATIONS.md`): where each is reached, and a
-/// `Filter$Name` it addresses (`ListLinuxSubscriptionsRequest$Filters`: Subscription;
-/// `ListLinuxSubscriptionInstancesRequest$Filters`: AccountID, AmiID, DualSubscription,
-/// InstanceID, InstanceType, ProductCode, Region, Status, UsageOperation).
+/// `Filter$Name` it addresses onto a text-valued member, which every modelled operator
+/// applies to.
 const LISTS: &[(&str, &str, &str)] = &[
     (
         "ListLinuxSubscriptions",
         "/subscription/ListLinuxSubscriptions",
-        "Subscription",
+        "SubscriptionName",
     ),
     (
         "ListLinuxSubscriptionInstances",
@@ -138,13 +138,12 @@ async fn the_operator_domain_is_stated_by_the_model_and_the_pre_check_states_wha
         )
         .await;
         reply.error(&case, 400, "ValidationException");
-        assert!(
-            reply
-                .message()
-                .starts_with("Filters.Name must be one of ")
-                && reply.message().ends_with("got \"NotAFilterName\""),
-            "case {case:?}: expected the pre-check's own refusal of an unaddressed name, got \
-             {:?}",
+        let expected = "Invalid Filter name NotAFilterName";
+        assert_eq!(
+            reply.message(),
+            expected,
+            "case {case:?}: expected the pre-check's own refusal of an unaddressed name \
+             {expected:?}, got {:?}",
             reply.message()
         );
 

@@ -15,9 +15,9 @@
 //! The rows span what the rule generalises over: every `InstanceState$Name` EC2 publishes,
 //! how many instances a subscription has in each of them, one subscription name licensed two
 //! different ways, a subscription whose only instance is not running, and the `Filter$Name`
-//! values addressing the instance state and the instance's own id under each `Operator`. The
-//! two lists are also read against each other, because the instances this one reports are
-//! exactly the ones the sibling counts.
+//! values addressing the members a withheld record holds — its own id included — under each
+//! `Operator`. The two lists are also read against each other, because the instances this one
+//! reports are exactly the ones the sibling counts.
 //!
 //! The records of the table are placed through the harness's seeding seam — discovery reads
 //! the account's EC2 inventory and no operation of this service writes a discovered
@@ -106,6 +106,10 @@ const FIXTURE: &[Seeded] = &[
     },
 ];
 
+/// The AMI every fixture record was launched from, so a filter addressing that member names
+/// one value that reaches every record the store holds.
+const FIXTURE_AMI: &str = "ami-00000000000000001";
+
 /// One seeded record, as a case names it: its instance id, the state it is held in, and the
 /// subscription name it uses.
 struct Held {
@@ -130,7 +134,7 @@ async fn discover(h: &Harness) -> Vec<Held> {
                 DiscoveredInstanceRecord {
                     instance_id: instance_id.clone(),
                     account_id: ACCOUNT.to_string(),
-                    ami_id: "ami-00000000000000001".to_string(),
+                    ami_id: FIXTURE_AMI.to_string(),
                     instance_type: "t3.micro".to_string(),
                     status: (*status).to_string(),
                     region: REGION.to_string(),
@@ -312,42 +316,51 @@ async fn no_filter_selects_a_record_the_report_withholds() {
     let held = discover(&h).await;
     let running = running_ids(&held);
     let nothing: Vec<String> = Vec::new();
-    let running_state = INSTANCE_STATUS_RUNNING.to_string();
 
     // (the `Filter$Name`, its `Operator` — `None` is an absent one, its `Values`, the ids it
-    // must select in the report's order).
+    // must select in the report's order). Every record of the fixture holds the same value
+    // for each member below, running or not, so a filter naming that value reaches the
+    // running ones and no other.
     let mut cases: Vec<FilterCase> = vec![
         (
-            "Status",
+            "AccountID",
             Some("Equal"),
-            vec![running_state.clone()],
+            vec![ACCOUNT.to_string()],
             running.clone(),
         ),
-        ("Status", None, vec![running_state.clone()], running.clone()),
-        // A value every reported state contains, and none of the withheld records could be
-        // reached by either way of asking.
+        ("AccountID", None, vec![ACCOUNT.to_string()], running.clone()),
         (
-            "Status",
+            "AmiId",
+            Some("Equal"),
+            vec![FIXTURE_AMI.to_string()],
+            running.clone(),
+        ),
+        (
+            "InstanceType",
             Some("Contains"),
-            vec!["ing".to_string()],
+            vec!["t3.".to_string()],
             running.clone(),
         ),
         (
-            "Status",
+            "Region",
+            Some("Equal"),
+            vec![REGION.to_string()],
+            running.clone(),
+        ),
+        (
+            "UsageOperation",
             Some("NotEqual"),
-            vec![running_state],
+            vec!["RunInstances:9999".to_string()],
+            running.clone(),
+        ),
+        // A value no record holds reaches none of them, withheld or not.
+        (
+            "Region",
+            Some("Equal"),
+            vec!["me-central-1".to_string()],
             nothing.clone(),
         ),
     ];
-    for state in INSTANCE_STATES
-        .iter()
-        .filter(|state| **state != INSTANCE_STATUS_RUNNING)
-    {
-        let values = vec![(*state).to_string()];
-        cases.push(("Status", Some("Equal"), values.clone(), nothing.clone()));
-        // Every record the report holds differs from a state no reported record is in.
-        cases.push(("Status", Some("NotEqual"), values, running.clone()));
-    }
     // Nor by its own id, which is the one value that names exactly one record.
     for record in held
         .iter()
@@ -425,14 +438,14 @@ async fn an_instance_the_account_stops_leaves_the_report_and_stays_discovered() 
          expected {expected:?}, got {actual:?}"
     );
 
-    // And the state it is held in reaches no caller through the filter addressing that
-    // member either.
+    // And the record it holds is out of reach of the filter addressing the instance's own
+    // id, the one value that names exactly that record.
     let selection = json!({
-        "Filters": [{ "Name": "Status", "Values": [STATE_STOPPED], "Operator": "Equal" }]
+        "Filters": [{ "Name": "InstanceID", "Values": [ids[1].clone()], "Operator": "Equal" }]
     });
     let listed = reported_instance_ids(&fleet.instances(&selection).await, case);
     assert!(
         listed.is_empty(),
-        "case {case:?}: a Status filter must reach no withheld record, got {listed:?}"
+        "case {case:?}: a filter must reach no withheld record, got {listed:?}"
     );
 }

@@ -57,6 +57,17 @@ pub const INVALID: &str = PROVIDER_STATUS_INVALID;
 /// it back out of the handler it is testing.
 pub const TOKEN_REFUSAL_MESSAGE: &str = "The subscription provider token is invalid or expired";
 
+/// The smallest page size `ListLinuxSubscriptions` admits, and the smallest its sibling
+/// `ListLinuxSubscriptionInstances` admits: each of the two lists bounds its own `MaxResults`
+/// (25 to 100 on the first, 1 to 100 on the second), so a suite that pages one of them asks
+/// for a size THAT list admits and sizes its fixture from it.
+pub const SUBSCRIPTIONS_SMALLEST_PAGE: usize = 25;
+/// The same for the instance list, whose admissible sizes start at the one element that
+/// makes a walk progress.
+pub const INSTANCES_SMALLEST_PAGE: usize = 1;
+/// The largest page size either discovery list admits.
+pub const DISCOVERY_LARGEST_PAGE: usize = 100;
+
 /// The IAM principal every request to this emulator speaks for — read from the shared
 /// definition of that identity, so a suite states the principal rather than a literal ARN.
 pub fn caller_principal() -> String {

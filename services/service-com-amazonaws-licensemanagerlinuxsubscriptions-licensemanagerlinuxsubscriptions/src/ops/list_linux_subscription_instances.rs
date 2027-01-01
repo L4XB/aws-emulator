@@ -16,8 +16,7 @@
 //! lists the RUNNING instances, so a record discovery holds in any other EC2 instance state
 //! is not an element of this report. It stays in the store — that is what keeps the
 //! subscription it uses reported by the sibling list, with the count of running instances
-//! that subscription has — and the documented `Status` filter still selects on the
-//! `Instance$Status` the reported records carry.
+//! that subscription has.
 //!
 //! ## Shape of an operation
 //!
@@ -172,6 +171,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let filters = input.filters.clone().unwrap_or_default();
         crate::state::validate_filters(&filters, FILTERED_MEMBERS)
             .map_err(crate::state::modelled_refusal)?;
+        PAGE_SIZE
+            .check(input.max_results)
+            .map_err(crate::state::modelled_refusal)?;
 
         // The same discovery pass the sibling list materializes: both report from the ONE
         // store of discovered instances, so neither can be shown an inventory the other was
@@ -226,31 +228,78 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// admitted name, so no name can be accepted without a member to apply it to and no
 /// projection can be written for a name that is refused.
 ///
-/// The names are the model's documentation for
-/// `ListLinuxSubscriptionInstancesRequest$Filters` ("you can specify one of the following
-/// values for the `Name` key": AccountID, AmiID, DualSubscription, InstanceID,
-/// InstanceType, ProductCode, Region, Status, UsageOperation); each addresses the
-/// `Instance` member of that name.
+/// The names this list addresses are AccountID, AmiId, DualSubscription, InstanceID,
+/// InstanceType, ProductCode, Region and UsageOperation, each addressing the `Instance`
+/// member it spells (`AmiId` is `Instance$AmiId`), matched EXACTLY: a name is a spelling of
+/// the member it addresses, so another spelling of the same member (`AmiID`) addresses
+/// nothing, and neither does a name for a member this list does not admit a filter on
+/// (`Status`, whose values a report of the running instances can only hold one of). The
+/// model's prose for `ListLinuxSubscriptionInstancesRequest$Filters` lists `AmiID` and
+/// `Status` among the valid names; the service accepts neither, and what it accepts is what
+/// this table carries.
 ///
 /// A projection answers one value for a scalar member, every value for the list member
 /// `ProductCode`, and none for a member the record leaves unset (which no filter can then
 /// select on, whatever its `Operator`: [`crate::state::filter_selects`] compares against
 /// the values a record HOLDS).
 const FILTERED_MEMBERS: &[crate::state::FilteredMember<crate::state::DiscoveredInstanceRecord>] = &[
-    ("AccountID", |record| vec![record.account_id.clone()]),
-    ("AmiID", |record| vec![record.ami_id.clone()]),
-    ("DualSubscription", |record| {
-        record.dual_subscription.clone().into_iter().collect()
-    }),
-    ("InstanceID", |record| vec![record.instance_id.clone()]),
-    ("InstanceType", |record| vec![record.instance_type.clone()]),
-    ("ProductCode", |record| record.product_codes.clone()),
-    ("Region", |record| vec![record.region.clone()]),
-    ("Status", |record| vec![record.status.clone()]),
-    ("UsageOperation", |record| {
-        vec![record.usage_operation.clone()]
-    }),
+    crate::state::FilteredMember {
+        name: "AccountID",
+        domain: crate::state::MemberDomain::Text,
+        values: |record| vec![record.account_id.clone()],
+    },
+    crate::state::FilteredMember {
+        name: "AmiId",
+        domain: crate::state::MemberDomain::Text,
+        values: |record| vec![record.ami_id.clone()],
+    },
+    // `Instance$DualSubscription` "indicates that you have two different license
+    // subscriptions for the same software on your instance": a truth value, so only the
+    // equalities and only its two spellings apply to it.
+    crate::state::FilteredMember {
+        name: "DualSubscription",
+        domain: crate::state::MemberDomain::Truth,
+        values: |record| record.dual_subscription.clone().into_iter().collect(),
+    },
+    crate::state::FilteredMember {
+        name: "InstanceID",
+        domain: crate::state::MemberDomain::Text,
+        values: |record| vec![record.instance_id.clone()],
+    },
+    crate::state::FilteredMember {
+        name: "InstanceType",
+        domain: crate::state::MemberDomain::Text,
+        values: |record| vec![record.instance_type.clone()],
+    },
+    crate::state::FilteredMember {
+        name: "ProductCode",
+        domain: crate::state::MemberDomain::Text,
+        values: |record| record.product_codes.clone(),
+    },
+    crate::state::FilteredMember {
+        name: "Region",
+        domain: crate::state::MemberDomain::Text,
+        values: |record| vec![record.region.clone()],
+    },
+    crate::state::FilteredMember {
+        name: "UsageOperation",
+        domain: crate::state::MemberDomain::Text,
+        values: |record| vec![record.usage_operation.clone()],
+    },
 ];
+
+/// The page sizes this list admits, and how IT words the refusal of one it does not: the
+/// fixed text `Invalid value for maximum results: ` and the size the request asked for.
+///
+/// The model declares no `@range` on `ListLinuxSubscriptionInstancesRequest$MaxResults`
+/// (`smithy_query(query="shape",shape="ListLinuxSubscriptionInstancesRequest")`), so the
+/// bound is the service's own: a page of at most 100 elements, and at least the one element
+/// that makes the walk progress.
+const PAGE_SIZE: crate::state::PageSizeRule = crate::state::PageSizeRule {
+    min: 1,
+    max: 100,
+    refusal: |_rule, requested| format!("Invalid value for maximum results: {requested}"),
+};
 
 /// The `Instance` the model describes, built entirely from the stored record — every
 /// member is what discovery found.

@@ -22,6 +22,7 @@ use serde_json::{json, Value};
 
 use crate::harness::{
     call, enable_discovery, harness, seed_discovered_instance, seed_provider, Harness, Reply,
+    INSTANCES_SMALLEST_PAGE, SUBSCRIPTIONS_SMALLEST_PAGE,
 };
 use service_com_amazonaws_licensemanagerlinuxsubscriptions_licensemanagerlinuxsubscriptions::state::{
     provider_id, DiscoveredInstanceRecord,
@@ -31,14 +32,13 @@ use service_com_amazonaws_licensemanagerlinuxsubscriptions_licensemanagerlinuxsu
 /// discover, so the seeded records are the inventory the two discovery lists project.
 const REGION: &str = "us-west-2";
 
-/// The discovered instances the walks below page over: three instances carrying three
-/// subscription names, so both discovery lists hold three elements and a page size of one
-/// truncates.
-const DISCOVERED: &[(&str, &str)] = &[
-    ("i-0a1", "RHEL"),
-    ("i-0b2", "SUSE Linux Enterprise Server"),
-    ("i-0c3", "Ubuntu Pro"),
-];
+/// How many discovered instances the walks below page over, each using a subscription of its
+/// own: one more than the largest page size any row asks for, so the first page of either
+/// discovery list is truncated whichever size that list admits.
+const DISCOVERED: usize = SUBSCRIPTIONS_SMALLEST_PAGE + 1;
+
+/// How many registrations they page over, on the same rule.
+const REGISTERED: usize = INSTANCES_SMALLEST_PAGE + 1;
 
 /// One paged list, as a case drives it: its path, the member its page reports and the
 /// member that identifies an element of it (which is what a cursor of this list names).
@@ -48,6 +48,9 @@ struct Listing {
     path: &'static str,
     items: &'static str,
     identity: &'static str,
+    /// The page size every row asks this list for: the smallest it admits, which its own
+    /// `MaxResults` rule states.
+    page_size: i32,
 }
 
 /// The three paged lists of this service, each a call site of the one cursor path.
@@ -57,18 +60,21 @@ const LISTINGS: &[Listing] = &[
         path: "/subscription/ListLinuxSubscriptionInstances",
         items: "Instances",
         identity: "InstanceID",
+        page_size: INSTANCES_SMALLEST_PAGE as i32,
     },
     Listing {
         label: "ListLinuxSubscriptions",
         path: "/subscription/ListLinuxSubscriptions",
         items: "Subscriptions",
         identity: "Name",
+        page_size: SUBSCRIPTIONS_SMALLEST_PAGE as i32,
     },
     Listing {
         label: "ListRegisteredSubscriptionProviders",
         path: "/subscription/ListRegisteredSubscriptionProviders",
         items: "RegisteredSubscriptionProviders",
         identity: "SubscriptionProviderArn",
+        page_size: 1,
     },
 ];
 
@@ -76,11 +82,11 @@ const LISTINGS: &[Listing] = &[
 async fn seeded() -> Harness {
     let h = harness();
     enable_discovery(&h, &[REGION]).await;
-    for (instance_id, subscription_name) in DISCOVERED {
+    for index in 0..DISCOVERED {
         seed_discovered_instance(
             &h,
             DiscoveredInstanceRecord {
-                instance_id: (*instance_id).to_string(),
+                instance_id: format!("i-{index:03}"),
                 account_id: "000000000000".to_string(),
                 ami_id: "ami-0001".to_string(),
                 instance_type: "t3.micro".to_string(),
@@ -88,13 +94,13 @@ async fn seeded() -> Harness {
                 region: REGION.to_string(),
                 usage_operation: "RunInstances:0010".to_string(),
                 product_codes: vec!["pc-linux".to_string()],
-                subscription_name: (*subscription_name).to_string(),
+                subscription_name: format!("Subscription {index:03}"),
                 subscription_type: "Subscription-included (Amazon EC2)".to_string(),
                 ..DiscoveredInstanceRecord::default()
             },
         );
     }
-    for index in 0..DISCOVERED.len() {
+    for index in 0..REGISTERED {
         seed_provider(
             &h,
             &provider_id(0x4000 + index as u64),
@@ -132,11 +138,11 @@ fn reported(reply: &Reply, listing: &Listing, case: &str) -> Vec<String> {
         .collect()
 }
 
-/// The cursor the FIRST page of `listing` hands out at a page size of one, with the identity
-/// that page reported.
+/// The cursor the FIRST page of `listing` hands out at the smallest page size it admits,
+/// with the identity that page reported LAST — which is the element its cursor names.
 async fn first_cursor(h: &Harness, listing: &Listing) -> (String, String) {
     let case = &format!("{}: the first page of a truncated walk", listing.label);
-    let reply = page(h, listing, 1, None).await;
+    let reply = page(h, listing, listing.page_size, None).await;
     let reported = reported(&reply, listing, case);
     let token = reply
         .ok(case)
@@ -150,8 +156,8 @@ async fn first_cursor(h: &Harness, listing: &Listing) -> (String, String) {
         })
         .to_string();
     let element = reported
-        .first()
-        .unwrap_or_else(|| panic!("case {case:?}: expected one element, got {reported:?}"))
+        .last()
+        .unwrap_or_else(|| panic!("case {case:?}: expected a non-empty page, got {reported:?}"))
         .clone();
     (token, element)
 }
@@ -255,7 +261,7 @@ async fn a_cursor_re_spelled_in_another_rendering_is_refused_by_every_paged_list
                 ::hex::decode(&respelt).ok()
             );
 
-            page(&h, listing, 1, Some(&respelt))
+            page(&h, listing, listing.page_size, Some(&respelt))
                 .await
                 .error(case, 400, "ValidationException");
         }
@@ -263,11 +269,18 @@ async fn a_cursor_re_spelled_in_another_rendering_is_refused_by_every_paged_list
         // The cursor the page DID hand out still resumes the walk, after every refusal
         // above: a refused value changes nothing about the walk the listing offered.
         let case = &format!("{}: the cursor its own page minted", listing.label);
-        let reported = reported(&page(&h, listing, 1, Some(&cursor)).await, listing, case);
+        let reported = reported(
+            &page(&h, listing, listing.page_size, Some(&cursor)).await,
+            listing,
+            case,
+        );
+        // The fixture holds one element more than a page of this list, so exactly one is
+        // left for the continuation to report.
         assert_eq!(
             reported.len(),
             1,
-            "case {case:?}: expected the next page to report one element, got {reported:?}"
+            "case {case:?}: expected the next page to report the one element left of the \
+             walk, got {reported:?}"
         );
         assert!(
             reported[0] > element,

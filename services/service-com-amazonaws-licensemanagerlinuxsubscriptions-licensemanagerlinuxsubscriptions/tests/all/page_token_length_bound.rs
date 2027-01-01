@@ -23,7 +23,7 @@ use serde_json::{json, Value};
 
 use crate::harness::{
     call, enable_discovery, harness, list_providers, seed_discovered_instance, seed_provider,
-    Harness, Reply, RED_HAT,
+    Harness, Reply, INSTANCES_SMALLEST_PAGE, RED_HAT, SUBSCRIPTIONS_SMALLEST_PAGE,
 };
 use service_com_amazonaws_licensemanagerlinuxsubscriptions_licensemanagerlinuxsubscriptions::state::{
     provider_id, DiscoveredInstanceRecord, MAX_NEXT_TOKEN,
@@ -39,37 +39,49 @@ const INSTANCES: &str = "/subscription/ListLinuxSubscriptionInstances";
 const MAX_VALUES: usize = 100;
 const MAX_VALUE_LENGTH: usize = 100;
 
-/// The discovered instances every walk below pages over: three subscription names licensed
-/// three ways, so both discovery lists hold three elements and a page size of one truncates
-/// twice. Every record HOLDS each member the filters here address, so a `NotEqual` filter
-/// naming values no record carries selects all three.
-const DISCOVERED: &[(&str, &str, &str)] = &[
-    ("i-0a1", "RHEL", "Subscription-included (Amazon EC2)"),
-    (
-        "i-0b2",
-        "SUSE Linux Enterprise Server",
-        "Subscription-included (Amazon EC2)",
-    ),
-    (
-        "i-0c3",
-        "Ubuntu Pro",
-        "Bring Your Own Subscription model (BYOS)",
-    ),
+/// How many discovered instances every walk below pages over, each using a subscription of
+/// its own: one more than the largest page size a row asks for, so both discovery lists are
+/// truncated at the smallest page size each of them admits. Every record HOLDS each member
+/// the filters here address, so a `NotEqual` filter naming values no record carries selects
+/// all of them.
+const DISCOVERED: usize = SUBSCRIPTIONS_SMALLEST_PAGE + 1;
+
+/// The `Subscription$Type` the fixture records alternate between, so the same list is
+/// reported under both of the spellings discovery records.
+const SUBSCRIPTION_TYPES: &[&str] = &[
+    "Subscription-included (Amazon EC2)",
+    "Bring Your Own Subscription model (BYOS)",
 ];
+
+/// The instance ids and subscription names the fixture holds, in the order the lists report
+/// them (plain string order of the identity each list is keyed by).
+fn instance_ids() -> Vec<String> {
+    (0..DISCOVERED).map(|index| format!("i-{index:03}")).collect()
+}
+
+fn subscription_names() -> Vec<String> {
+    (0..DISCOVERED)
+        .map(|index| format!("Subscription {index:03}"))
+        .collect()
+}
 
 /// The one Region the fixture records were found in, and the Region the account's settings
 /// discover, so the records are the inventory both lists project.
 const REGION: &str = "us-west-2";
 
-/// Put [`DISCOVERED`] in the store through the shared seeding seam (no operation of this
+/// Put the fixture in the store through the shared seeding seam (no operation of this
 /// service writes a discovered instance), with the settings that make them discovered data.
 async fn discover(h: &Harness) {
     enable_discovery(h, &[REGION]).await;
-    for (instance_id, subscription_name, subscription_type) in DISCOVERED {
+    for (index, (instance_id, subscription_name)) in instance_ids()
+        .into_iter()
+        .zip(subscription_names())
+        .enumerate()
+    {
         seed_discovered_instance(
             h,
             DiscoveredInstanceRecord {
-                instance_id: (*instance_id).to_string(),
+                instance_id,
                 account_id: "000000000000".to_string(),
                 ami_id: "ami-0001".to_string(),
                 instance_type: "t3.micro".to_string(),
@@ -77,8 +89,9 @@ async fn discover(h: &Harness) {
                 region: REGION.to_string(),
                 usage_operation: "RunInstances:0010".to_string(),
                 product_codes: vec!["pc-linux".to_string()],
-                subscription_name: (*subscription_name).to_string(),
-                subscription_type: (*subscription_type).to_string(),
+                subscription_name,
+                subscription_type: SUBSCRIPTION_TYPES[index % SUBSCRIPTION_TYPES.len()]
+                    .to_string(),
                 ..DiscoveredInstanceRecord::default()
             },
         );
@@ -135,7 +148,7 @@ fn reported(reply: &Reply, key: &str, case: &str) -> Vec<String> {
         .collect()
 }
 
-/// Walk `path` one element per page with `selection` as the rest of the request body, and
+/// Walk `path` in pages of `page_size` with `selection` as the rest of the request body, and
 /// answer every identity the walk reported together with every cursor it minted.
 ///
 /// Each continuation goes back over the wire carrying the cursor the previous page handed
@@ -146,6 +159,7 @@ async fn walk(
     path: &str,
     key: &str,
     selection: &Value,
+    page_size: usize,
     case: &str,
 ) -> (Vec<String>, Vec<String>) {
     let mut walked: Vec<String> = Vec::new();
@@ -153,7 +167,7 @@ async fn walk(
     let mut token: Option<String> = None;
     loop {
         let mut body = selection.clone();
-        body["MaxResults"] = json!(1);
+        body["MaxResults"] = json!(page_size);
         if let Some(token) = &token {
             body["NextToken"] = json!(token);
         }
@@ -170,7 +184,7 @@ async fn walk(
             tokens.push(token.clone());
         }
         assert!(
-            tokens.len() <= DISCOVERED.len() + 2,
+            tokens.len() <= DISCOVERED + 2,
             "case {case:?}: the walk did not terminate after {} pages",
             tokens.len() + 1
         );
@@ -180,31 +194,38 @@ async fn walk(
     }
 }
 
+/// One row of the table below: what it varies, the list it drives, that list's items
+/// member, the page size it is walked in, the selection it sends, and the identities the
+/// walk must report.
+type WalkRow<'a> = (&'a str, &'a str, &'a str, usize, Value, &'a Vec<String>);
+
 #[tokio::test]
 async fn a_minted_cursor_fits_the_modelled_next_token_bound_whatever_the_selection() {
     let h = harness();
     discover(&h).await;
 
-    // (what the row varies, the list, its items member, the selection) — the rows differ
-    // along how many filters the request carries, how many values each carries and how long
-    // each value is, from the smallest selection to the largest the model allows, over both
-    // `Filters`-driven lists.
-    let instance_ids: Vec<String> = DISCOVERED
-        .iter()
-        .map(|(instance_id, _, _)| (*instance_id).to_string())
-        .collect();
-    let mut subscription_names: Vec<String> = DISCOVERED
-        .iter()
-        .map(|(_, name, _)| (*name).to_string())
-        .collect();
-    subscription_names.sort();
+    // (what the row varies, the list, its items member, the page size, the selection) — the
+    // rows differ along how many filters the request carries, how many values each carries
+    // and how long each value is, from the smallest selection to the largest the model
+    // allows, over both `Filters`-driven lists. The page size is the smallest each list
+    // admits, which is the size that truncates the fixture into the most pages.
+    let instance_ids = instance_ids();
+    let subscription_names = subscription_names();
 
-    let rows: Vec<(&str, &str, &str, Value, &Vec<String>)> = vec![
-        ("no filter", INSTANCES, "Instances", json!({}), &instance_ids),
+    let rows: Vec<WalkRow<'_>> = vec![
+        (
+            "no filter",
+            INSTANCES,
+            "Instances",
+            INSTANCES_SMALLEST_PAGE,
+            json!({}),
+            &instance_ids,
+        ),
         (
             "one filter, one short value",
             INSTANCES,
             "Instances",
+            INSTANCES_SMALLEST_PAGE,
             json!({ "Filters": [filter("InstanceID", 1, 1)] }),
             &instance_ids,
         ),
@@ -212,6 +233,7 @@ async fn a_minted_cursor_fits_the_modelled_next_token_bound_whatever_the_selecti
             "one filter at the modelled StringList maximum",
             INSTANCES,
             "Instances",
+            INSTANCES_SMALLEST_PAGE,
             json!({ "Filters": [filter("InstanceID", MAX_VALUES, MAX_VALUE_LENGTH)] }),
             &instance_ids,
         ),
@@ -219,10 +241,11 @@ async fn a_minted_cursor_fits_the_modelled_next_token_bound_whatever_the_selecti
             "three maximal filters (FilterList carries no bound)",
             INSTANCES,
             "Instances",
+            INSTANCES_SMALLEST_PAGE,
             json!({
                 "Filters": [
                     filter("InstanceID", MAX_VALUES, MAX_VALUE_LENGTH),
-                    filter("AmiID", MAX_VALUES, MAX_VALUE_LENGTH),
+                    filter("AmiId", MAX_VALUES, MAX_VALUE_LENGTH),
                     filter("InstanceType", MAX_VALUES, MAX_VALUE_LENGTH),
                 ]
             }),
@@ -232,6 +255,7 @@ async fn a_minted_cursor_fits_the_modelled_next_token_bound_whatever_the_selecti
             "no filter",
             SUBSCRIPTIONS,
             "Subscriptions",
+            SUBSCRIPTIONS_SMALLEST_PAGE,
             json!({}),
             &subscription_names,
         ),
@@ -239,7 +263,8 @@ async fn a_minted_cursor_fits_the_modelled_next_token_bound_whatever_the_selecti
             "one filter at the modelled StringList maximum",
             SUBSCRIPTIONS,
             "Subscriptions",
-            json!({ "Filters": [filter("Subscription", MAX_VALUES, MAX_VALUE_LENGTH)] }),
+            SUBSCRIPTIONS_SMALLEST_PAGE,
+            json!({ "Filters": [filter("SubscriptionName", MAX_VALUES, MAX_VALUE_LENGTH)] }),
             &subscription_names,
         ),
     ];
@@ -248,9 +273,9 @@ async fn a_minted_cursor_fits_the_modelled_next_token_bound_whatever_the_selecti
     // list identity a cursor binds to is a fixed-size value, so two selections of one list
     // mint cursors of the same length however far apart their sizes are.
     let mut lengths: BTreeMap<&str, Vec<(String, Vec<usize>)>> = BTreeMap::new();
-    for (variation, path, key, selection, expected) in rows {
+    for (variation, path, key, page_size, selection, expected) in rows {
         let case = &format!("{path} with {variation}");
-        let (walked, tokens) = walk(&h, path, key, &selection, case).await;
+        let (walked, tokens) = walk(&h, path, key, &selection, page_size, case).await;
 
         assert_eq!(
             walked, *expected,
@@ -258,7 +283,7 @@ async fn a_minted_cursor_fits_the_modelled_next_token_bound_whatever_the_selecti
         );
         assert_eq!(
             tokens.len(),
-            expected.len() - 1,
+            expected.len().div_ceil(page_size) - 1,
             "case {case:?}: expected a cursor on every page but the last, got {} cursor(s)",
             tokens.len()
         );
@@ -316,7 +341,11 @@ async fn a_cursor_from_a_maximal_selection_is_still_bound_to_its_own_list() {
                 "Filters": [filter("InstanceID", MAX_VALUES - 1, MAX_VALUE_LENGTH)],
             }),
         ),
-        ("another list", SUBSCRIPTIONS, json!({ "MaxResults": 1 })),
+        (
+            "another list",
+            SUBSCRIPTIONS,
+            json!({ "MaxResults": SUBSCRIPTIONS_SMALLEST_PAGE }),
+        ),
     ] {
         body["NextToken"] = json!(token);
         call(&h, path, &body)

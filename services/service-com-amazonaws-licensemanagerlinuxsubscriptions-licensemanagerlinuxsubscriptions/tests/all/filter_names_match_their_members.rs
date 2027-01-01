@@ -54,11 +54,8 @@ struct List {
     addressed: &'static [Row],
 }
 
-/// Every `Filter$Name` the instance list documents, with the values that select on the
-/// member each of them addresses in [`FIXTURE`] — the names are the model's documentation
-/// for `ListLinuxSubscriptionInstancesRequest$Filters` ("you can specify one of the
-/// following values for the `Name` key": AccountID, AmiID, DualSubscription, InstanceID,
-/// InstanceType, ProductCode, Region, Status, UsageOperation).
+/// Every `Filter$Name` the instance list addresses, with the values that select on the
+/// member each of them addresses in [`FIXTURE`].
 ///
 /// The rows differ along what the rule generalises over: which member is addressed, how
 /// many of the records hold the named value (one, both), and whether the addressed member
@@ -66,26 +63,22 @@ struct List {
 /// record's AMI reports and on one both report).
 const INSTANCE_ROWS: &[Row] = &[
     ("AccountID", &["111111111111"], &["i-bbb2"]),
-    ("AmiID", &["ami-0001"], &["i-aaa1"]),
-    ("DualSubscription", &["Yes"], &["i-bbb2"]),
+    ("AmiId", &["ami-0001"], &["i-aaa1"]),
+    ("DualSubscription", &["true"], &["i-bbb2"]),
     ("InstanceID", &["i-aaa1"], &["i-aaa1"]),
     ("InstanceType", &["m5.large"], &["i-bbb2"]),
     ("ProductCode", &["pc-suse"], &["i-bbb2"]),
     ("ProductCode", &["pc-shared"], &["i-aaa1", "i-bbb2"]),
     ("Region", &["us-west-2"], &["i-aaa1"]),
-    // Every record this list reports is a running one, so the state they share selects
-    // both of them.
-    ("Status", &[INSTANCE_STATUS_RUNNING], &["i-aaa1", "i-bbb2"]),
     ("UsageOperation", &["RunInstances:0010"], &["i-aaa1"]),
 ];
 
-/// The one `Filter$Name` the subscription list documents ("The valid names for this filter
-/// are: Subscription", `ListLinuxSubscriptionsRequest$Filters`), which addresses the
-/// subscription's own name — selected here for one subscription and for both.
+/// The one `Filter$Name` the subscription list addresses, which addresses the subscription's
+/// own name — selected here for one subscription and for both.
 const SUBSCRIPTION_ROWS: &[Row] = &[
-    ("Subscription", &[RHEL], &[RHEL]),
-    ("Subscription", &[SUSE], &[SUSE]),
-    ("Subscription", &[RHEL, SUSE], &[RHEL, SUSE]),
+    ("SubscriptionName", &[RHEL], &[RHEL]),
+    ("SubscriptionName", &[SUSE], &[SUSE]),
+    ("SubscriptionName", &[RHEL, SUSE], &[RHEL, SUSE]),
 ];
 
 const LISTS: &[List] = &[
@@ -105,25 +98,31 @@ const LISTS: &[List] = &[
     },
 ];
 
-/// Names a candidate row is drawn from: every name either list documents, plus names
-/// neither documents — a documented name in the wrong case, and members of the reported
-/// shapes (`Instance$SubscriptionName`, `Instance$OsVersion`, `Subscription$Type`,
-/// `Subscription$InstanceCount`) that are NOT in either list's documented `Name` set, so a
-/// record holding a value for them is still out of reach of a filter.
+/// Names a candidate row is drawn from: every name either list addresses, plus names
+/// neither addresses — an addressed name in the wrong case, another spelling of an addressed
+/// member (`AmiID`), a member of the reported shape neither list admits a filter on
+/// (`Status`, `InstanceStatus`), the name the model's prose claims for the subscription list
+/// (`Subscription`), and members of the reported shapes (`Instance$OsVersion`,
+/// `Subscription$Type`, `Subscription$InstanceCount`) that no list addresses, so a record
+/// holding a value for them is still out of reach of a filter.
 const CANDIDATE_NAMES: &[&str] = &[
     "AccountID",
+    "AmiId",
     "AmiID",
     "DualSubscription",
     "InstanceID",
     "InstanceType",
     "ProductCode",
     "Region",
+    "region",
     "Status",
+    "InstanceStatus",
     "UsageOperation",
     "Subscription",
     "subscription",
     "accountid",
     "SubscriptionName",
+    "subscriptionname",
     "OsVersion",
     "Type",
     "InstanceCount",
@@ -161,7 +160,7 @@ const FIXTURE: &[Fixture] = &[
         "us-west-2",
         "RunInstances:0010",
         &["pc-rhel", "pc-shared"],
-        "No",
+        "false",
         RHEL,
         SUBSCRIPTION_TYPE_INCLUDED,
     ),
@@ -173,7 +172,7 @@ const FIXTURE: &[Fixture] = &[
         "eu-west-1",
         "RunInstances:000g",
         &["pc-suse", "pc-shared"],
-        "Yes",
+        "true",
         SUSE,
         SUBSCRIPTION_TYPE_BYOS,
     ),
@@ -282,7 +281,14 @@ async fn a_filter_name_a_list_does_not_address_is_refused() {
                 &json!({ "Filters": [{ "Name": name, "Values": ["any value"] }] }),
             )
             .await
-            .error(case, 400, "ValidationException");
+            .refused(
+                case,
+                (
+                    400,
+                    "ValidationException",
+                    &format!("Invalid Filter name {name}"),
+                ),
+            );
         }
     }
 }

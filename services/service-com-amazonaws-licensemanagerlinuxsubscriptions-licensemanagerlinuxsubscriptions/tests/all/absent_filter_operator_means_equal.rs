@@ -25,6 +25,7 @@ use serde_json::{json, Value};
 
 use crate::harness::{
     call, enable_discovery, harness, seed_discovered_instance, Harness, Reply,
+    INSTANCES_SMALLEST_PAGE, SUBSCRIPTIONS_SMALLEST_PAGE,
 };
 use service_com_amazonaws_licensemanagerlinuxsubscriptions_licensemanagerlinuxsubscriptions::state::DiscoveredInstanceRecord;
 
@@ -138,6 +139,9 @@ struct Listing {
     /// The member of an entry that identifies it — which is also what a cursor of this
     /// list names.
     identity: &'static str,
+    /// The smallest page size this list admits, which is the size a walk of it is driven
+    /// in: the two lists do not admit the same sizes.
+    page_size: i32,
 }
 
 /// `ListLinuxSubscriptionInstances`: a page of the discovered instances, each identified by
@@ -147,6 +151,7 @@ const INSTANCES: Listing = Listing {
     path: INSTANCES_PATH,
     items: "Instances",
     identity: "InstanceID",
+    page_size: INSTANCES_SMALLEST_PAGE as i32,
 };
 
 /// `ListLinuxSubscriptions`: a page of what those instances aggregate to, each identified
@@ -156,7 +161,39 @@ const SUBSCRIPTIONS: Listing = Listing {
     path: SUBSCRIPTIONS_PATH,
     items: "Subscriptions",
     identity: "Name",
+    page_size: SUBSCRIPTIONS_SMALLEST_PAGE as i32,
 };
+
+/// How many FILLER subscriptions the fixture holds beside the rows of [`DISCOVERED`]: as
+/// many as the smallest page `ListLinuxSubscriptions` admits, so one selection of them
+/// together with a row's own name is larger than a page of that list and its walk truncates.
+///
+/// Every member a filler record holds is one no other row's filter names, so the rows over
+/// the instance list select exactly what they selected without them.
+const FILLERS: usize = SUBSCRIPTIONS_SMALLEST_PAGE;
+
+/// The Region the filler records were found in, which no row filters on.
+const FILLER_REGION: &str = "eu-central-1";
+
+fn filler_subscription(index: usize) -> String {
+    format!("Filler {index:03}")
+}
+
+fn filler_record(index: usize) -> DiscoveredInstanceRecord {
+    DiscoveredInstanceRecord {
+        instance_id: format!("i-f{index:03}"),
+        account_id: "999999999999".to_string(),
+        ami_id: "ami-9999".to_string(),
+        instance_type: "x9.enormous".to_string(),
+        status: "running".to_string(),
+        region: FILLER_REGION.to_string(),
+        usage_operation: "RunInstances:9999".to_string(),
+        product_codes: vec!["pc-filler".to_string()],
+        subscription_name: filler_subscription(index),
+        subscription_type: TYPE_INCLUDED.to_string(),
+        ..DiscoveredInstanceRecord::default()
+    }
+}
 
 /// An emulator holding [`DISCOVERED`] as the account's discovered inventory: the settings
 /// discover exactly the Regions the records were found in, which is what makes them
@@ -164,9 +201,13 @@ const SUBSCRIPTIONS: Listing = Listing {
 async fn seeded() -> Harness {
     let h = harness();
     let mut regions: Vec<&str> = DISCOVERED.iter().map(|row| row.5).collect();
+    regions.push(FILLER_REGION);
     regions.sort_unstable();
     regions.dedup();
     enable_discovery(&h, &regions).await;
+    for index in 0..FILLERS {
+        seed_discovered_instance(&h, filler_record(index));
+    }
     for row in DISCOVERED {
         let (
             instance_id,
@@ -206,91 +247,95 @@ async fn seeded() -> Harness {
 struct Case {
     listing: &'static Listing,
     name: &'static str,
-    values: &'static [&'static str],
-    expected: &'static [&'static str],
+    values: Vec<String>,
+    expected: Vec<String>,
+}
+
+/// One row, from the values and identities a case names.
+fn case(
+    listing: &'static Listing,
+    name: &'static str,
+    values: &[&str],
+    expected: &[&str],
+) -> Case {
+    Case {
+        listing,
+        name,
+        values: values.iter().map(|value| (*value).to_string()).collect(),
+        expected: expected.iter().map(|id| (*id).to_string()).collect(),
+    }
 }
 
 /// The rows, spanning the forms the rule covers on both lists. `Filter$Name` is taken from
-/// each list's documented set (`ListLinuxSubscriptionInstancesRequest$Filters`:
-/// AccountID, AmiID, DualSubscription, InstanceID, InstanceType, ProductCode, Region,
-/// Status, UsageOperation; `ListLinuxSubscriptionsRequest$Filters`: Subscription).
+/// the set each list addresses.
 ///
 /// Every expected list is the EQUALITY of the values named, and differs from what the two
 /// other modelled comparisons of the same values would report, so a row pins the default
 /// to `Equal` rather than merely to "some comparison": `t3` and `RH` equal nothing while
 /// they are contained in values that are held, and each non-empty row leaves out records
 /// `NotEqual` would report.
-const CASES: &[Case] = &[
-    // A scalar member, one value, selecting most of the inventory.
-    Case {
-        listing: &INSTANCES,
-        name: "Status",
-        values: &["running"],
-        expected: &["i-0a1", "i-0b2", "i-0d4", "i-0e5"],
-    },
-    // A scalar member, one value, selecting a strict subset.
-    Case {
-        listing: &INSTANCES,
-        name: "AccountID",
-        values: &["111111111111"],
-        expected: &["i-0e5"],
-    },
-    // Several values compared against, as the set they are.
-    Case {
-        listing: &INSTANCES,
-        name: "InstanceType",
-        values: &["t3.micro", "m5.large"],
-        expected: &["i-0a1", "i-0d4", "i-0e5"],
-    },
-    // The list member: a record satisfies the filter when ANY code it holds equals a
-    // value named, and the record holding no code at all satisfies none.
-    Case {
-        listing: &INSTANCES,
-        name: "ProductCode",
-        values: &["pc-rhel", "pc-ubuntu"],
-        expected: &["i-0a1", "i-0b2", "i-0d4"],
-    },
-    Case {
-        listing: &INSTANCES,
-        name: "Region",
-        values: &["us-east-1"],
-        expected: &["i-0d4", "i-0e5"],
-    },
-    // A value that is a substring of what the records hold, not what they hold: equality
-    // selects nothing, which `Contains` would not.
-    Case {
-        listing: &INSTANCES,
-        name: "InstanceType",
-        values: &["t3"],
-        expected: &[],
-    },
-    // A member every record leaves unset: there is nothing on any record to equal.
-    Case {
-        listing: &INSTANCES,
-        name: "DualSubscription",
-        values: &["Yes", "No"],
-        expected: &[],
-    },
-    // The sibling list's own `Filter$Name`, over the names the inventory aggregates to.
-    Case {
-        listing: &SUBSCRIPTIONS,
-        name: "Subscription",
-        values: &["RHEL", "Ubuntu Pro"],
-        expected: &["RHEL", "Ubuntu Pro"],
-    },
-    Case {
-        listing: &SUBSCRIPTIONS,
-        name: "Subscription",
-        values: &["SUSE Linux Enterprise Server"],
-        expected: &["SUSE Linux Enterprise Server"],
-    },
-    Case {
-        listing: &SUBSCRIPTIONS,
-        name: "Subscription",
-        values: &["RH"],
-        expected: &[],
-    },
-];
+fn cases() -> Vec<Case> {
+    // The selection the subscription list's walk is driven over: every filler subscription
+    // and one of the rows' own names, which is more than one page of that list holds.
+    let mut many_subscriptions: Vec<String> = (0..FILLERS).map(filler_subscription).collect();
+    many_subscriptions.push("RHEL".to_string());
+    let mut many_reported = many_subscriptions.clone();
+    many_reported.sort();
+
+    vec![
+        // A scalar member, one value, selecting most of the reported instances.
+        case(
+            &INSTANCES,
+            "AccountID",
+            &["000000000000"],
+            &["i-0a1", "i-0b2", "i-0d4"],
+        ),
+        // A scalar member, one value, selecting a strict subset.
+        case(&INSTANCES, "AccountID", &["111111111111"], &["i-0e5"]),
+        // Several values compared against, as the set they are.
+        case(
+            &INSTANCES,
+            "InstanceType",
+            &["t3.micro", "m5.large"],
+            &["i-0a1", "i-0d4", "i-0e5"],
+        ),
+        // The list member: a record satisfies the filter when ANY code it holds equals a
+        // value named, and the record holding no code at all satisfies none.
+        case(
+            &INSTANCES,
+            "ProductCode",
+            &["pc-rhel", "pc-ubuntu"],
+            &["i-0a1", "i-0b2", "i-0d4"],
+        ),
+        case(&INSTANCES, "Region", &["us-east-1"], &["i-0d4", "i-0e5"]),
+        // A value that is a substring of what the records hold, not what they hold: equality
+        // selects nothing, which `Contains` would not.
+        case(&INSTANCES, "InstanceType", &["t3"], &[]),
+        // A member every record leaves unset: there is nothing on any record to equal. Its
+        // values are the two a truth-valued member admits.
+        case(&INSTANCES, "DualSubscription", &["true", "false"], &[]),
+        // The sibling list's own `Filter$Name`, over the names the inventory aggregates to.
+        case(
+            &SUBSCRIPTIONS,
+            "SubscriptionName",
+            &["RHEL", "Ubuntu Pro"],
+            &["RHEL", "Ubuntu Pro"],
+        ),
+        case(
+            &SUBSCRIPTIONS,
+            "SubscriptionName",
+            &["SUSE Linux Enterprise Server"],
+            &["SUSE Linux Enterprise Server"],
+        ),
+        case(&SUBSCRIPTIONS, "SubscriptionName", &["RH"], &[]),
+        Case {
+            listing: &SUBSCRIPTIONS,
+            name: "SubscriptionName",
+            values: many_subscriptions,
+            expected: many_reported,
+        },
+    ]
+}
 
 /// The two spellings of one case's filter: the `Operator` left absent, and the `Equal` it
 /// means spelled out.
@@ -301,7 +346,6 @@ fn spellings(case: &Case) -> [Value; 2] {
     });
     [absent, spelled]
 }
-
 /// One page of `listing` under `selection`, with `max_results` as the page size and
 /// `token` as the continuation, if any.
 async fn page(
@@ -351,11 +395,11 @@ fn next_token(reply: &Reply, case: &str) -> Option<String> {
 async fn a_filter_with_no_operator_selects_what_the_equal_it_means_selects() {
     let h = seeded().await;
 
-    for row in CASES {
-        let expected: Vec<String> = row.expected.iter().map(|id| (*id).to_string()).collect();
+    for row in cases() {
+        let expected = row.expected.clone();
         for (spelling, selection) in ["an absent Operator", "the Equal it means"]
             .into_iter()
-            .zip(spellings(row))
+            .zip(spellings(&row))
         {
             let case = &format!(
                 "{} {} {:?} with {spelling}",
@@ -378,14 +422,15 @@ async fn a_filter_with_no_operator_selects_what_the_equal_it_means_selects() {
 async fn a_cursor_minted_under_one_spelling_of_the_default_continues_under_the_other() {
     let h = seeded().await;
 
-    for row in CASES {
-        if row.expected.len() < 2 {
-            // A selection of fewer than two elements is never truncated, so it hands out
-            // no cursor to continue; the selection itself is pinned by the test above.
+    for row in cases() {
+        if row.expected.len() <= row.listing.page_size as usize {
+            // A selection no larger than one page of this list is never truncated, so it
+            // hands out no cursor to continue; the selection itself is pinned by the test
+            // above.
             continue;
         }
-        let expected: Vec<String> = row.expected.iter().map(|id| (*id).to_string()).collect();
-        let [absent, spelled] = spellings(row);
+        let expected = row.expected.clone();
+        let [absent, spelled] = spellings(&row);
 
         // Start the walk under each spelling in turn, ALTERNATING the spelling from page to
         // page: every cursor is minted under one spelling and sent back under the other, in
@@ -413,7 +458,14 @@ async fn a_cursor_minted_under_one_spelling_of_the_default_continues_under_the_o
             let mut token: Option<String> = None;
             loop {
                 let selection = spellings.next().expect("the spellings cycle is endless");
-                let reply = page(&h, row.listing, selection, Some(1), token.as_deref()).await;
+                let reply = page(
+                    &h,
+                    row.listing,
+                    selection,
+                    Some(row.listing.page_size),
+                    token.as_deref(),
+                )
+                .await;
                 walked.extend(reported(&reply, row.listing, case));
                 token = next_token(&reply, case);
                 assert!(

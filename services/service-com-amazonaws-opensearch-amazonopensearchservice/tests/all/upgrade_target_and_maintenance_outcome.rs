@@ -67,7 +67,7 @@ const UNPUBLISHED_VERSION: &str = "OpenSearch_99.9";
 /// of its upgrade line, the release at the END of a line (whose targets cross into the
 /// next one), and the newest published release, which has nothing to upgrade to at
 /// all.
-const SOURCES: [&str; 3] = ["OpenSearch_2.11", "Elasticsearch_7.10", "OpenSearch_3.7"];
+const SOURCES: [&str; 3] = ["OpenSearch_2.11", "Elasticsearch_7.10", "OpenSearch_3.9"];
 
 /// The sentence the service refuses a dissociation of a package the domain is not
 /// holding with: fixed text carrying no value of the request. Spelled out here rather

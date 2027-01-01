@@ -76,8 +76,8 @@ fn rows() -> Vec<Row> {
             // `CreateDomainRequest$EngineVersion` "defaults to the latest version of
             // OpenSearch", which is the newest OpenSearch release of the published catalog —
             // the version the settled read below asserts this domain runs.
-            engine_version: "OpenSearch_3.7",
-            release: "OpenSearch_3_7_R20270525",
+            engine_version: "OpenSearch_3.9",
+            release: "OpenSearch_3_9_R20270727",
             body: json!({}),
         },
         Row {

@@ -77,7 +77,11 @@ fn sns(emulator: &Emulator) -> ::aws_sdk_sns::Client {
 }
 
 /// The Amazon SQS client for this emulator, over the same callback.
-fn sqs(emulator: &Emulator) -> ::aws_sdk_sqs::Client {
+///
+/// `pub(crate)` because a sibling suite that drives the queue a feature of this service reads
+/// from ([`super::ingestion_from_amazon_s3`]) reaches it HERE rather than building a second
+/// client of its own.
+pub(crate) fn sqs(emulator: &Emulator) -> ::aws_sdk_sqs::Client {
     let callback = emulator.callback();
     let config = ::aws_sdk_sqs::Config::builder()
         .behavior_version(::aws_sdk_sqs::config::BehaviorVersion::latest())

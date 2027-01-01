@@ -149,7 +149,7 @@ fn row_for(matrix: &[(String, Vec<String>)], source: &str) -> Option<Vec<String>
 /// rule covers: the end of the legacy Elasticsearch line (which crosses onto the first
 /// OpenSearch line), the middle and the end of the line before the current one, every
 /// release of the current line, and its terminal row.
-const TAIL_ROWS: [(&str, &[&str]); 6] = [
+const TAIL_ROWS: [(&str, &[&str]); 7] = [
     (
         "7.10",
         &[
@@ -167,19 +167,29 @@ const TAIL_ROWS: [(&str, &[&str]); 6] = [
             "OpenSearch_3.3",
             "OpenSearch_3.5",
             "OpenSearch_3.7",
+            "OpenSearch_3.9",
         ],
     ),
     (
         "OpenSearch_3.1",
-        &["OpenSearch_3.3", "OpenSearch_3.5", "OpenSearch_3.7"],
+        &[
+            "OpenSearch_3.3",
+            "OpenSearch_3.5",
+            "OpenSearch_3.7",
+            "OpenSearch_3.9",
+        ],
     ),
-    ("OpenSearch_3.3", &["OpenSearch_3.5", "OpenSearch_3.7"]),
-    ("OpenSearch_3.5", &["OpenSearch_3.7"]),
+    (
+        "OpenSearch_3.3",
+        &["OpenSearch_3.5", "OpenSearch_3.7", "OpenSearch_3.9"],
+    ),
+    ("OpenSearch_3.5", &["OpenSearch_3.7", "OpenSearch_3.9"]),
+    ("OpenSearch_3.7", &["OpenSearch_3.9"]),
 ];
 
 /// The newest release the service publishes, from that same catalog: the source of no
 /// upgrade, so it carries no row of its own, and the end of every upgrade path.
-const NEWEST_PUBLISHED: &str = "OpenSearch_3.7";
+const NEWEST_PUBLISHED: &str = "OpenSearch_3.9";
 
 /// RULE: every published release an upgrade may LAND on, from the floor the service offers
 /// an upgrade from onwards, is a target of at least one row — so no release the service

@@ -76,7 +76,7 @@ const RELEASES: [&str; 8] = [
 /// version (`VersionString`'s pattern), so the catalog's content is the service's own
 /// statement. Stated here rather than read off the answer under test, so a catalog that
 /// stops a release short fails this suite instead of being asserted against itself.
-const NEWEST_RELEASE: &str = "OpenSearch_3.7";
+const NEWEST_RELEASE: &str = "OpenSearch_3.9";
 
 /// One row of the capability table: an instance type and whether its FAMILY is one the two
 /// encryption features are available on at all.

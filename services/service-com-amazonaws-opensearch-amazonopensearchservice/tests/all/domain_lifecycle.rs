@@ -236,6 +236,26 @@ impl Emulator {
         emulator
     }
 
+    /// The same emulator with Amazon S3 and Amazon SQS mounted on the SAME shared engine, so
+    /// a suite can drive an INGESTION end to end: the objects an ingestion reads are read
+    /// through Amazon S3's own operations over the in-process callback, and the Amazon S3
+    /// event notifications a stream consumes arrive on a queue Amazon SQS serves — both the
+    /// services this service reaches while an ingestion runs.
+    pub(crate) fn with_ingestion_sources() -> Self {
+        let mut emulator = Self::new();
+        emulator.router.register_service(
+            service_com_amazonaws_s3_amazons3::EmulatedService::new(std::sync::Arc::clone(
+                &emulator.engine,
+            )),
+        );
+        emulator.router.register_service(
+            service_com_amazonaws_sqs_amazonsqs::EmulatedService::new(std::sync::Arc::clone(
+                &emulator.engine,
+            )),
+        );
+        emulator
+    }
+
     /// The same emulator with Amazon OpenSearch Serverless mounted on the SAME shared
     /// engine, so a suite can create the COLLECTION an application attaches as a data
     /// source through that service's own `CreateCollection` — the store this service

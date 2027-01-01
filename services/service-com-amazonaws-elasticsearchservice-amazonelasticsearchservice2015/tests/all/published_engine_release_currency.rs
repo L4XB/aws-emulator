@@ -62,15 +62,16 @@ const POLL_INTERVAL: Duration = Duration::from_millis(20);
 /// the catalog's CONTENT is the service's own statement. It is written out here
 /// rather than imported, so a catalog that stops a release short fails this suite
 /// instead of being asserted against itself.
-const CURRENT_LINE: [&str; 4] = [
+const CURRENT_LINE: [&str; 5] = [
     "OpenSearch_3.1",
     "OpenSearch_3.3",
     "OpenSearch_3.5",
     "OpenSearch_3.7",
+    "OpenSearch_3.9",
 ];
 
 /// The newest release the service publishes: the last entry of [`CURRENT_LINE`].
-const NEWEST: &str = "OpenSearch_3.7";
+const NEWEST: &str = "OpenSearch_3.9";
 
 /// The last release of the line BEFORE the current one — the release an upgrade
 /// crosses into the current line from, so its targets are that whole line.

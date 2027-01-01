@@ -160,6 +160,7 @@ const UPGRADE_ROWS: [UpgradeRow; 7] = [
             "OpenSearch_3.3",
             "OpenSearch_3.5",
             "OpenSearch_3.7",
+            "OpenSearch_3.9",
         ],
     },
 ];

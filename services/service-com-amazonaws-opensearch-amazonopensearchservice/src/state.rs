@@ -419,7 +419,7 @@ use crate::ops::types::{
 /// version-less create runs and the one a refusal offers as the newest retry. A release
 /// the service does not offer is therefore not projected from here by extrapolating the
 /// line one minor further.
-pub const SUPPORTED_ENGINE_VERSIONS: [&str; 36] = [
+pub const SUPPORTED_ENGINE_VERSIONS: [&str; 37] = [
     "Elasticsearch_1.5",
     "Elasticsearch_2.3",
     "Elasticsearch_5.1",
@@ -456,6 +456,7 @@ pub const SUPPORTED_ENGINE_VERSIONS: [&str; 36] = [
     "OpenSearch_3.3",
     "OpenSearch_3.5",
     "OpenSearch_3.7",
+    "OpenSearch_3.9",
 ];
 
 /// The published catalog in the order the service PUBLISHES it: newest release first,

@@ -48,11 +48,11 @@ const REGION: &str = "us-west-2";
 /// catalog's CONTENT is the service's own statement; it is written out here
 /// rather than imported so a matrix that stops a release short of the catalog
 /// fails this suite.
-const NEWEST_PUBLISHED: &str = "OpenSearch_3.7";
+const NEWEST_PUBLISHED: &str = "OpenSearch_3.9";
 
 /// The release the newest one is reached from in ONE upgrade: the release before
 /// it in the same line, from the same published catalog.
-const BEFORE_NEWEST: &str = "OpenSearch_3.5";
+const BEFORE_NEWEST: &str = "OpenSearch_3.7";
 
 /// A version's place in the upgrade order — engine lineage, then major and minor
 /// as NUMBERS — computed here from the version string itself, independently of

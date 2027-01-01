@@ -49,7 +49,8 @@ use super::version_catalog::{list, versions};
 /// releases exist is the endpoint's own statement and is written out here rather than read
 /// off `crate::state`, so a catalog that gains a release the endpoint does not offer — or
 /// drops one it does — fails this suite instead of being asserted against itself.
-const OFFERED_RELEASES: [&str; 36] = [
+const OFFERED_RELEASES: [&str; 37] = [
+    "OpenSearch_3.9",
     "OpenSearch_3.7",
     "OpenSearch_3.5",
     "OpenSearch_3.3",
@@ -94,8 +95,8 @@ const OFFERED_RELEASES: [&str; 36] = [
 /// inside the span the set covers, and a major of the older engine line the service never
 /// ran. Each is refused for its MEMBERSHIP of the set rather than for its spelling.
 const UNOFFERED_RELEASES: [&str; 5] = [
-    "OpenSearch_3.9",
     "OpenSearch_3.11",
+    "OpenSearch_3.13",
     "OpenSearch_4.0",
     "OpenSearch_2.18",
     "Elasticsearch_8.1",

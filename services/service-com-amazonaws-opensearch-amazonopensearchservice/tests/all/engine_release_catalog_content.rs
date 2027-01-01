@@ -47,8 +47,8 @@ use super::version_catalog::{list, versions};
 /// of the two OpenSearch lines and of two Elasticsearch lines, and the oldest release the
 /// catalog carries — including releases no report cited.
 const OFFERED: [&str; 7] = [
+    "OpenSearch_3.9",
     "OpenSearch_3.7",
-    "OpenSearch_3.5",
     "OpenSearch_2.17",
     "OpenSearch_1.2",
     "Elasticsearch_6.3",
@@ -65,8 +65,8 @@ const OFFERED: [&str; 7] = [
 /// Same source as [`OFFERED`]: a release is offered only by being a member of the published
 /// set, so each of these is refused for its membership rather than for its spelling.
 const NOT_OFFERED: [&str; 5] = [
-    "OpenSearch_3.9",
     "OpenSearch_3.11",
+    "OpenSearch_3.13",
     "OpenSearch_4.1",
     "OpenSearch_2.18",
     "Elasticsearch_8.1",
@@ -75,7 +75,7 @@ const NOT_OFFERED: [&str; 5] = [
 /// The newest release the service offers: the head of [`OFFERED`], which every read of the
 /// catalog reports as the latest version — the head of the published listing, the version a
 /// create naming none runs, and the end of every upgrade path.
-const NEWEST_OFFERED: &str = "OpenSearch_3.7";
+const NEWEST_OFFERED: &str = "OpenSearch_3.9";
 
 /// A release of the current line OLDER than the newest one, which a create may name: it is
 /// what the delete case below pins the echoed version on, so that answer is shown to report

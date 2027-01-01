@@ -25,129 +25,18 @@ use super::sql_engine::{Cell, EngineError, EngineErrorKind, InstanceDatabase, Re
 use super::wire_session::{SessionFacts, StatementAnswer, WireNotice, MYSQL_SYSTEM_DATABASES};
 use super::EngineWire;
 
-/// One extension an Amazon RDS for PostgreSQL DB instance ships.
-#[derive(Debug, Clone, Copy)]
-pub struct Extension {
-    /// The name `CREATE EXTENSION` installs it under.
-    pub name: &'static str,
-    /// The version its control file declares as the default, which is what
-    /// `pg_extension.extversion` reports for an install that names no version.
-    pub version: &'static str,
-    /// The one-line description its control file declares, which is what
-    /// `pg_available_extensions.comment` reports for it.
-    pub comment: &'static str,
-    /// The extensions it requires, which `CASCADE` installs with it.
-    pub requires: &'static [&'static str],
-}
+/// One extension an Amazon RDS for PostgreSQL DB instance ships, named where every
+/// PostgreSQL surface of this emulator names the extensions it has: the ONE list such a
+/// resource resolves a name against ([`::service_common::pg_extensions`], which carries that
+/// list and its source), so the engine endpoints a client dials and the HTTP data planes that
+/// run a statement for it cannot disagree about which extensions a resource has.
+pub use ::service_common::pg_extensions::Extension;
 
-/// The extensions this endpoint ships, which is what `CREATE EXTENSION` can install.
-///
-/// Source: the list of extensions Amazon RDS for PostgreSQL supports, in the Amazon RDS
-/// User Guide ("Extension versions for Amazon RDS for PostgreSQL"), with each default
-/// version and each `comment` as that extension's own control file declares them. A name
-/// this list does not carry is one the instance has no control file for, which is the
-/// condition PostgreSQL answers `extension "<name>" is not available` to.
-const EXTENSIONS: &[Extension] = &[
-    Extension {
-        name: "plpgsql",
-        version: "1.0",
-        comment: "PL/pgSQL procedural language",
-        requires: &[],
-    },
-    Extension {
-        name: "aws_commons",
-        version: "1.2",
-        comment: "Common data types across AWS services and their functions",
-        requires: &[],
-    },
-    // The two integrations whose functions live in these extensions: `aws_s3` imports and
-    // exports S3 objects, `aws_lambda` invokes a function, and AWS documents both as
-    // requiring `aws_commons`.
-    Extension {
-        name: "aws_s3",
-        version: "1.1",
-        comment: "AWS S3 extension for importing data from S3",
-        requires: &["aws_commons"],
-    },
-    Extension {
-        name: "aws_lambda",
-        version: "1.0",
-        comment: "AWS Lambda Postgres integration",
-        requires: &["aws_commons"],
-    },
-    Extension {
-        name: "pgcrypto",
-        version: "1.3",
-        comment: "cryptographic functions",
-        requires: &[],
-    },
-    Extension {
-        name: "uuid-ossp",
-        version: "1.1",
-        comment: "generate universally unique identifiers (UUIDs)",
-        requires: &[],
-    },
-    Extension {
-        name: "hstore",
-        version: "1.8",
-        comment: "data type for storing sets of (key, value) pairs",
-        requires: &[],
-    },
-    Extension {
-        name: "citext",
-        version: "1.6",
-        comment: "data type for case-insensitive character strings",
-        requires: &[],
-    },
-    Extension {
-        name: "ltree",
-        version: "1.2",
-        comment: "data type for hierarchical tree-like structures",
-        requires: &[],
-    },
-    Extension {
-        name: "pg_trgm",
-        version: "1.6",
-        comment: "text similarity measurement and index searching based on trigrams",
-        requires: &[],
-    },
-    Extension {
-        name: "btree_gin",
-        version: "1.3",
-        comment: "support for indexing common datatypes in GIN",
-        requires: &[],
-    },
-    Extension {
-        name: "btree_gist",
-        version: "1.7",
-        comment: "support for indexing common datatypes in GiST",
-        requires: &[],
-    },
-    Extension {
-        name: "tablefunc",
-        version: "1.0",
-        comment: "functions that manipulate whole tables, including crosstab",
-        requires: &[],
-    },
-    Extension {
-        name: "pg_stat_statements",
-        version: "1.10",
-        comment: "track planning and execution statistics of all SQL statements executed",
-        requires: &[],
-    },
-    Extension {
-        name: "vector",
-        version: "0.8.0",
-        comment: "vector data type and ivfflat and hnsw access methods",
-        requires: &[],
-    },
-];
-
-/// The extensions this endpoint ships, in the order it publishes them; see [`EXTENSIONS`].
+/// The extensions this endpoint ships, in the order it publishes them; see [`Extension`].
 /// What `pg_available_extensions` is built from (`super::pg_server`).
 #[must_use]
 pub fn available_extensions() -> &'static [Extension] {
-    EXTENSIONS
+    ::service_common::pg_extensions::available_extensions()
 }
 
 /// The extension `name` names among the ones this endpoint ships.
@@ -156,7 +45,7 @@ pub fn available_extensions() -> &'static [Extension] {
 /// case-sensitive, so this is an exact match.
 #[must_use]
 pub fn extension(name: &str) -> Option<&'static Extension> {
-    EXTENSIONS.iter().find(|entry| entry.name == name)
+    ::service_common::pg_extensions::extension(name)
 }
 
 /// `pg_extension`, as this server keeps it: one row per extension installed in THIS
@@ -164,20 +53,21 @@ pub fn extension(name: &str) -> Option<&'static Extension> {
 ///
 /// The catalog lives inside the database the extension is installed in, because that is
 /// what an extension belongs to on PostgreSQL — installing it in one database does not
-/// install it in another.
-const PG_EXTENSION_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS pg_extension (\
-     oid integer PRIMARY KEY, extname text NOT NULL, extowner text NOT NULL, \
-     extnamespace text NOT NULL, extversion text NOT NULL)";
+/// install it in another. Its shape is the one every surface of these resources writes
+/// ([`::service_common::pg_extensions`]), so an extension installed through one door is read
+/// back through the others.
+const PG_EXTENSION_SCHEMA: &str = ::service_common::pg_extensions::CREATE_EXTENSION_CATALOG;
 
 /// The schema an extension's objects go in when the statement names none, which is the
 /// schema a client's own objects are in.
-const DEFAULT_EXTENSION_SCHEMA: &str = "public";
+const DEFAULT_EXTENSION_SCHEMA: &str =
+    ::service_common::pg_extensions::DEFAULT_EXTENSION_SCHEMA;
 
 /// The extension every PostgreSQL database is created with.
 ///
 /// `CREATE DATABASE` copies `template1`, which carries the procedural language, so a
 /// client reads it back from the catalog of a database nobody has installed anything in.
-const PRE_INSTALLED_EXTENSION: &str = "plpgsql";
+const PRE_INSTALLED_EXTENSION: &str = ::service_common::pg_extensions::PRE_INSTALLED_EXTENSION;
 
 /// Bring a PostgreSQL database's extension catalog into existence, once, with the
 /// extension the database was created with already in it.
@@ -503,23 +393,17 @@ fn extension_is_not_supported(name: &str) -> EngineError {
     .with_sqlstate("42501")
 }
 
-/// The extensions `entry` requires that are not installed yet, deepest first.
+/// The extensions `entry` requires that are not installed yet, deepest first — the one
+/// reading of that walk every surface of these resources shares
+/// ([`::service_common::pg_extensions::required_extensions`]).
 fn required_extensions(
     entry: &Extension,
     installed: &[String],
     order: &mut Vec<Extension>,
 ) {
-    for required in entry.requires {
-        if installed.iter().any(|known| known == required)
-            || order.iter().any(|queued| queued.name == *required)
-        {
-            continue;
-        }
-        if let Some(required) = extension(required) {
-            required_extensions(required, installed, order);
-            order.push(*required);
-        }
-    }
+    order.extend(::service_common::pg_extensions::required_extensions(
+        entry, installed,
+    ));
 }
 
 /// Write one installed extension into the database's `pg_extension`.
@@ -533,8 +417,7 @@ fn record_extension(
     database.execute_in(
         facts.connection_id,
         &facts.database,
-        "INSERT INTO pg_extension (oid, extname, extowner, extnamespace, extversion) \
-         VALUES (NULL, ?, ?, ?, ?)",
+        ::service_common::pg_extensions::RECORD_EXTENSION,
         &[
             Some(entry.name.to_string()),
             Some(facts.user.clone()),

@@ -237,9 +237,11 @@ const SERVER_VERSION_NUMBER_SETTING: &str =
 ///
 /// Only the PostgreSQL family has the function, so a MySQL cluster leaves it undefined and
 /// refuses a call of it as the engine refuses a function it does not have. What it answers is
-/// the version the CLUSTER publishes and the parameters every PostgreSQL surface of this
-/// emulator holds one value of ([`::service_common::pg_session_parameters`], which the
-/// cluster's own engine endpoints answer from too); a parameter the server does not hold is
+/// what the SESSION has in force ([`super::session_settings::SessionSettings::in_force`]: its
+/// own `SET`, then the parameters the cluster's DB cluster parameter group sets), the version
+/// the CLUSTER publishes, and the parameters every PostgreSQL surface of this emulator holds
+/// one value of ([`::service_common::pg_session_parameters`], which the cluster's own engine
+/// endpoints answer from too); a parameter the server does not hold is
 /// refused as PostgreSQL refuses one, unless the call asked for the missing value to be
 /// answered as NULL — "if missing_ok is true … NULL is returned".
 fn register_setting_function(
@@ -271,9 +273,12 @@ fn register_setting_function(
                 }
             };
             let missing_is_null = context.len() == 2 && context.get::<bool>(1).unwrap_or(false);
-            // What this SESSION holds for the parameter comes first: a `SET` of one of its
-            // statements is what the next one reads back ([`super::session_settings`]).
-            if let Some(held) = session.value(&named) {
+            // What is IN FORCE for the parameter comes first: a `SET` of one of this session's
+            // statements is what the next one reads back, and under it the configuration the
+            // CLUSTER runs with — the parameters its DB cluster parameter group sets, which
+            // are parameters of the server this door answers for
+            // ([`super::session_settings`]).
+            if let Some(held) = session.in_force(&named) {
                 return Ok(Value::Text(held));
             }
             if named.eq_ignore_ascii_case(SERVER_VERSION_SETTING) {

@@ -52,7 +52,7 @@
 //! Admitting a call resolves facts and changes nothing: no cluster, database, secret or
 //! transaction is created here, so a refused call leaves the store exactly as it was.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The error classes a call can be refused with before it runs, each the modelled class
 /// AWS answers for that leg of the chain. The operation that was called turns one of
@@ -269,6 +269,10 @@ pub async fn admit<Eng: Send + Sync + 'static>(
     // across an await point.
     let held = held_databases(engine, call.resource_arn);
     let cluster = describe_cluster(ctx, addressed.cluster_region, call.resource_arn).await;
+    // The DB INSTANCE that runs this call, for the cluster whose control plane answered: its
+    // own state decides whether anything runs, and its own DB parameter group is part of the
+    // configuration the statement's session runs under ([`parameters_in_force`]).
+    let mut serving = None;
     if let Some(cluster) = &cluster {
         if !cluster.serves_the_data_api {
             return Err(http_endpoint_not_enabled(call.resource_arn));
@@ -278,7 +282,7 @@ pub async fn admit<Eng: Send + Sync + 'static>(
         // member that would have is read from the instance store so that its own state
         // decides too.
         let writer = cluster.require_a_db_instance(call.resource_arn)?;
-        let serving = describe_instance(ctx, addressed.cluster_region, writer).await;
+        serving = describe_instance(ctx, addressed.cluster_region, writer).await;
         cluster.require_the_instance_is_running(serving.as_ref())?;
     }
     let credentials =
@@ -300,6 +304,23 @@ pub async fn admit<Eng: Send + Sync + 'static>(
         cluster.require_database(database, &held)?;
     }
     require_a_transaction_id_of_the_resource(call)?;
+    // HOW the server running this call is CONFIGURED: the parameters the cluster's group sets
+    // and the ones the serving member's own group sets over them, which the statement's session
+    // reads like any other parameter of the server ([`parameters_in_force`]). Resolved last,
+    // after every leg that can refuse the call, so a refused caller learns nothing from it and
+    // a call that never runs asks the control plane nothing.
+    let configured = match &cluster {
+        Some(cluster) => {
+            parameters_in_force(
+                ctx,
+                addressed.cluster_region,
+                cluster.parameter_group.as_deref(),
+                serving.as_ref().map_or(&[][..], |serving| &serving.parameter_groups),
+            )
+            .await
+        }
+        None => None,
+    };
     // WHICH LOGIN this call authenticated as, read before the credentials are consumed: a
     // transaction belongs to the login that opened it, and this is what a later call's
     // credentials are compared by.
@@ -341,6 +362,7 @@ pub async fn admit<Eng: Send + Sync + 'static>(
         backtrack_window: cluster
             .as_ref()
             .and_then(|cluster| cluster.backtrack_window),
+        configured,
     })
 }
 
@@ -380,6 +402,13 @@ pub struct Admitted {
     /// is kept as a consistent point of the cluster ([`super::consistent_points`]). `None`
     /// where no control plane answered.
     pub backtrack_window: Option<i64>,
+    /// The CONFIGURATION PARAMETERS the cluster runs with: the ones its DB cluster parameter
+    /// group sets, by the name the group holds them under
+    /// ([`configured_parameters`]). They are parameters of the server behind this data plane,
+    /// so a session reads them where it has set none of its own
+    /// ([`super::session_settings`]). `None` where no control plane answered, which says
+    /// nothing about how the cluster is configured.
+    pub configured: Option<BTreeMap<String, String>>,
 }
 
 /// Refuse a `transactionId` that cannot be a transaction id of the resource the call
@@ -538,6 +567,11 @@ struct ClusterFacts {
     /// disable backtracking, set this value to 0"). `None` for a cluster whose record names
     /// none, which decides nothing.
     backtrack_window: Option<i64>,
+    /// `DBClusterParameterGroup`: the DB cluster parameter group in force on the cluster,
+    /// which is where the CONFIGURATION PARAMETERS its engine runs with are set
+    /// ([`configured_parameters`]). `None` for a cluster whose record names none, which is
+    /// configured by no group this service can read.
+    parameter_group: Option<String>,
 }
 
 impl ClusterFacts {
@@ -555,6 +589,7 @@ impl ClusterFacts {
             engine_version: None,
             resource_id: None,
             backtrack_window: None,
+            parameter_group: None,
         }
     }
 
@@ -766,8 +801,160 @@ async fn describe_cluster(
         engine_version: record.engine_version().map(str::to_string),
         resource_id: record.db_cluster_resource_id().map(str::to_string),
         backtrack_window: record.backtrack_window(),
+        parameter_group: record.db_cluster_parameter_group().map(str::to_string),
     })
 }
+
+/// The CONFIGURATION PARAMETERS the server running this call is configured with: the ones the
+/// cluster's own DB cluster parameter group sets, and the ones the DB parameter group of the
+/// member SERVING the call sets over them.
+///
+/// A DB cluster's engine runs with the parameters of the group in force on the cluster — "the
+/// DB cluster parameter group to associate with this DB cluster" — and an instance of it runs
+/// with its own DB parameter group as well, whose settings take precedence over the
+/// cluster-level ones for the instance they are applied to (Amazon Aurora User Guide, "Amazon
+/// Aurora DB cluster and DB instance parameters"). So a parameter either group sets is a
+/// parameter of the server behind this data plane, which a session reads through
+/// `current_setting()` like any other ([`super::session_settings`]).
+///
+/// `None` when the question is UNDECIDED, for the same reasons [`describe_cluster`] answers
+/// `None`: an owner that could not be asked says nothing about how the server is configured,
+/// which leaves what a previous call resolved exactly as it was. An ANSWER carrying no
+/// parameter is a group that sets none, which is an answer and not a silence — and a resource
+/// that names no group at all sets nothing through one.
+async fn parameters_in_force(
+    ctx: &::smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    cluster_group: Option<&str>,
+    instance_groups: &[String],
+) -> Option<BTreeMap<String, String>> {
+    let mut configured = BTreeMap::new();
+    for level in cluster_group
+        .map(ParameterGroupLevel::Cluster)
+        .into_iter()
+        .chain(
+            instance_groups
+                .iter()
+                .map(|group| ParameterGroupLevel::Instance(group)),
+        )
+    {
+        configured.extend(group_parameters(ctx, region, level).await?);
+    }
+    Some(configured)
+}
+
+/// WHICH group a report of configured parameters is about, which is what says which operation
+/// answers it: a DB CLUSTER parameter group's parameters are `DescribeDBClusterParameters`'s
+/// and a DB parameter group's are `DescribeDBParameters`'s.
+#[derive(Debug, Clone, Copy)]
+enum ParameterGroupLevel<'a> {
+    Cluster(&'a str),
+    Instance(&'a str),
+}
+
+/// Ask Amazon RDS which parameters the group `level` names carries a value of its own for, in
+/// the Region the cluster was resolved in.
+///
+/// Selected by the `Source` whose values a request CONFIGURED ("user"): the rest of a group's
+/// list is the engine's own defaults, which every surface of this emulator answers for itself
+/// ([`::service_common::pg_session_parameters`]). `None` when the question is undecided, see
+/// [`parameters_in_force`].
+async fn group_parameters(
+    ctx: &::smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    level: ParameterGroupLevel<'_>,
+) -> Option<BTreeMap<String, String>> {
+    let mut configured = BTreeMap::new();
+    let mut marker: Option<String> = None;
+    for _ in 0..CONFIGURED_PARAMETER_PAGES {
+        let (page, next) = match level {
+            ParameterGroupLevel::Cluster(group) => {
+                let answer = rds(ctx, region)
+                    .describe_db_cluster_parameters()
+                    .db_cluster_parameter_group_name(group)
+                    .source(CONFIGURED_PARAMETER_SOURCE)
+                    .max_records(CONFIGURED_PARAMETERS_PER_PAGE)
+                    .set_marker(marker.take())
+                    .send()
+                    .await
+                    .inspect_err(|error| unresolved_configuration(region, error))
+                    .ok()?;
+                (
+                    configured_values(answer.parameters()),
+                    answer.marker().map(str::to_string),
+                )
+            }
+            ParameterGroupLevel::Instance(group) => {
+                let answer = rds(ctx, region)
+                    .describe_db_parameters()
+                    .db_parameter_group_name(group)
+                    .source(CONFIGURED_PARAMETER_SOURCE)
+                    .max_records(CONFIGURED_PARAMETERS_PER_PAGE)
+                    .set_marker(marker.take())
+                    .send()
+                    .await
+                    .inspect_err(|error| unresolved_configuration(region, error))
+                    .ok()?;
+                (
+                    configured_values(answer.parameters()),
+                    answer.marker().map(str::to_string),
+                )
+            }
+        };
+        configured.extend(page);
+        marker = next;
+        if marker.is_none() {
+            break;
+        }
+    }
+    Some(configured)
+}
+
+/// The name and value of each reported parameter that carries both, which is what a session
+/// reads a configuration parameter as.
+fn configured_values(
+    reported: &[::aws_sdk_rds::types::Parameter],
+) -> BTreeMap<String, String> {
+    reported
+        .iter()
+        .filter_map(|parameter| {
+            Some((
+                parameter.parameter_name()?.to_string(),
+                parameter.parameter_value()?.to_string(),
+            ))
+        })
+        .collect()
+}
+
+/// Report a configuration this call could not resolve, for the reason [`describe_cluster`]
+/// reports its own: a statement admitted because the owner could not be asked reads exactly
+/// like one admitted because the server really is configured that way.
+fn unresolved_configuration<E>(region: &str, error: &E)
+where
+    E: ::aws_sdk_rds::error::ProvideErrorMetadata + ::std::error::Error,
+{
+    if error
+        .code()
+        .is_some_and(|code| TRANSPORT_REFUSALS.contains(&code))
+    {
+        return;
+    }
+    ::tracing::warn!(
+        %region,
+        error = %::aws_smithy_types::error::display::DisplayErrorContext(error),
+        "the parameters a Data API call's server is configured with could not be resolved"
+    );
+}
+
+/// The `Source` whose parameters a request CONFIGURED on the group ("Valid Values:
+/// engine-default | system | user").
+const CONFIGURED_PARAMETER_SOURCE: &str = "user";
+
+/// How many parameters one page of that report carries, and how many pages are read: a group
+/// holds a bounded number of settings, so this reads the whole of that list in a few pages and
+/// never follows a marker without end.
+const CONFIGURED_PARAMETERS_PER_PAGE: i32 = 100;
+const CONFIGURED_PARAMETER_PAGES: usize = 8;
 
 /// What the Amazon RDS control plane answers about the DB instance that serves the
 /// cluster.
@@ -779,6 +966,10 @@ struct InstanceFacts {
     /// `DBInstanceStatus`: the lifecycle state the instance reports, which is what says
     /// whether it runs anything.
     status: Option<String>,
+    /// `DBParameterGroups`: the DB parameter groups applied to the instance, by name — where
+    /// the parameters this member runs with over the cluster's own are set
+    /// ([`parameters_in_force`]). Empty for an instance whose record names none.
+    parameter_groups: Vec<String>,
 }
 
 /// Ask Amazon RDS about the DB instance `identifier` names, in the Region the cluster was
@@ -818,6 +1009,12 @@ async fn describe_instance(
     Some(InstanceFacts {
         resource_id: record.dbi_resource_id().map(str::to_string),
         status: record.db_instance_status().map(str::to_string),
+        parameter_groups: record
+            .db_parameter_groups()
+            .iter()
+            .filter_map(::aws_sdk_rds::types::DbParameterGroupStatus::db_parameter_group_name)
+            .map(str::to_string)
+            .collect(),
     })
 }
 
@@ -1347,6 +1544,7 @@ mod tests {
             engine_version: None,
             resource_id: Some("cluster-DEMO".to_string()),
             backtrack_window: None,
+            parameter_group: None,
         };
         let held = Credentials {
             username: "admin".to_string(),
@@ -1493,6 +1691,7 @@ mod tests {
             engine_version: None,
             resource_id: Some("cluster-DEMO".to_string()),
             backtrack_window: None,
+            parameter_group: None,
         };
         // The ARN is the request's, so the sentence names whichever cluster was addressed.
         for arn in [
@@ -1535,6 +1734,7 @@ mod tests {
         let instance = |status: Option<&str>, resource_id: Option<&str>| InstanceFacts {
             resource_id: resource_id.map(str::to_string),
             status: status.map(str::to_string),
+            parameter_groups: Vec::new(),
         };
         let cluster_in = |status: &str| ClusterFacts {
             serves_the_data_api: true,
@@ -1547,6 +1747,7 @@ mod tests {
             engine_version: None,
             resource_id: Some("cluster-DEMO".to_string()),
             backtrack_window: None,
+            parameter_group: None,
         };
         let stopped_sentence = |state: &str| {
             format!(
@@ -1629,6 +1830,7 @@ mod tests {
             engine_version: None,
             resource_id: Some("cluster-CREATED".to_string()),
             backtrack_window: None,
+            parameter_group: None,
         };
         let held: BTreeSet<String> = ["already_held"].into_iter().map(str::to_string).collect();
         // (case, the database the call names, the refusal expected)

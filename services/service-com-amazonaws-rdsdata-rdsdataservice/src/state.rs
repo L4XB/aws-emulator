@@ -116,7 +116,7 @@
 //!   `the_engine_heap_ceiling_refuses_an_allocation_heavy_statement` at the foot
 //!   of this file pins that.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -716,6 +716,15 @@ pub struct Cluster {
     /// quote holds it ([`preconditions::Admitted`]): the identity the engine reports for the
     /// session a statement runs in.
     login: Option<String>,
+    /// The CONFIGURATION PARAMETERS this cluster runs with — the ones its DB cluster
+    /// parameter group sets, as the control plane that owns the cluster answered them
+    /// ([`preconditions::Admitted`]).
+    ///
+    /// They are parameters of the server this front door answers for, so a session of any of
+    /// its databases reads one where it has set none of its own
+    /// ([`session_settings::SessionSettings::in_force`]). Empty for a cluster no control plane
+    /// answered about, which is configured by no group this service can read.
+    configured: BTreeMap<String, String>,
     /// Whether the cluster KEEPS a backtrack window, as the control plane that owns it
     /// answered ([`preconditions::Admitted`]): a cluster that can be rewound to a time it
     /// held the data of, so the instants a statement here changes its data at are instants
@@ -820,6 +829,7 @@ impl Cluster {
     pub fn resolved(&mut self, admitted: &preconditions::Admitted) {
         self.runs_engine(admitted.engine);
         self.publishes_engine_version(admitted.engine_version.clone());
+        self.configured_with(admitted.configured.clone());
         self.serves_volume(
             admitted.volume.clone(),
             admitted.default_database.clone(),
@@ -845,6 +855,28 @@ impl Cluster {
         for transaction in self.transactions.values_mut() {
             if let Some(pending) = transaction.pending.as_mut() {
                 pending.publishes_engine_version(&version);
+            }
+        }
+    }
+
+    /// Record the CONFIGURATION PARAMETERS this cluster runs with, as the call that was just
+    /// admitted resolved them from the control plane that owns the cluster.
+    ///
+    /// Every database of it — and the private copy every open transaction writes into — is a
+    /// session of the same server, so each reads the same parameters, for the reason
+    /// [`Self::runs_engine`] gives. Kept only when the call RESOLVED them: a call that reached
+    /// no control plane says nothing about how the cluster is configured.
+    pub fn configured_with(&mut self, configured: Option<BTreeMap<String, String>>) {
+        let Some(configured) = configured else {
+            return;
+        };
+        self.configured = configured;
+        for database in self.databases.values_mut() {
+            database.configured_with(&self.configured);
+        }
+        for transaction in self.transactions.values_mut() {
+            if let Some(pending) = transaction.pending.as_mut() {
+                pending.configured_with(&self.configured);
             }
         }
     }
@@ -898,6 +930,9 @@ impl Cluster {
             // And they report the version of its engine the cluster publishes, which is what
             // a client asking the server what it is talking to reads.
             database.publishes_engine_version(&self.engine_version);
+            // ... and they run with the parameters the cluster is configured with, which a
+            // session of this database reads where it has set none of its own.
+            database.configured_with(&self.configured);
             self.databases.insert(name.to_string(), database);
         }
         Ok(self
@@ -1699,6 +1734,26 @@ fn schema_objects(conn: &Connection, schema: &str) -> Vec<(String, String)> {
     rows.filter_map(Result::ok).collect()
 }
 
+/// The EXTENSIONS installed in the database, by the name each was installed under, in the
+/// order they were installed.
+///
+/// Read out of the database's own extension catalog
+/// (`::service_common::pg_extensions::EXTENSION_CATALOG`), which is where every surface of the
+/// cluster records an install: a database nothing has been installed in holds no such catalog,
+/// which is no extension rather than a failure to read one.
+fn installed_extensions(conn: &Connection) -> Vec<String> {
+    let Ok(mut statement) = conn.prepare(&format!(
+        "SELECT extname FROM {} ORDER BY oid",
+        ::service_common::pg_extensions::EXTENSION_CATALOG
+    )) else {
+        return Vec::new();
+    };
+    let Ok(rows) = statement.query_map([], |row| row.get::<_, String>(0)) else {
+        return Vec::new();
+    };
+    rows.filter_map(Result::ok).collect()
+}
+
 /// `text` as the literal part of a pattern: the engine's own wildcards, escaped with the
 /// character the pattern names as its escape, so a schema whose name carries one matches
 /// itself and nothing else.
@@ -2423,6 +2478,19 @@ impl Database {
         self.user = user.to_string();
     }
 
+    /// Record the CONFIGURATION PARAMETERS the cluster holding this database runs with, which
+    /// a session of it reads where it has set none of its own
+    /// ([`session_settings::SessionSettings::in_force`]).
+    ///
+    /// Resolved from the control plane that owns the cluster, which may answer after this
+    /// database was opened and may answer other values once a request has changed the group
+    /// ([`Cluster::resolved`]) — so the record is replaced with it, exactly as
+    /// [`Self::publishes_engine_version`] replaces the version. The connection's own functions
+    /// share that record, so nothing is re-defined here.
+    pub fn configured_with(&mut self, configured: &BTreeMap<String, String>) {
+        self.session.configured_with(configured);
+    }
+
     /// Begin a NEW session on this database's connection: the configuration parameters a
     /// previous call's statement set are not in force for a call of its own
     /// ([`session_settings`]).
@@ -2595,6 +2663,10 @@ impl Database {
         // `BeginTransaction` opened, so a parameter one of them set is in force for the next
         // ([`session_settings`]).
         copy.session.carry_over(self.session.held());
+        // ... on the same server, so it runs with the same configuration: the parameters the
+        // cluster's own group sets, which a statement of the transaction reads where it has
+        // set none of its own.
+        copy.configured_with(&self.session.configured());
         // And for the same engine version, which is what a client on the transaction reads.
         copy.publishes_engine_version(&self.engine_version);
         // And the engine reports every row it writes into that copy, which is what the rows
@@ -3031,6 +3103,9 @@ impl Database {
                 },
                 holds_schema: &|schema: &str| holds_schema(&self.conn, schema),
                 schema_objects: &|schema: &str| schema_objects(&self.conn, schema),
+                // The EXTENSIONS this database holds, read out of its own extension catalog:
+                // what decides whether a statement installing or dropping one is carried out.
+                installed_extensions: &|| installed_extensions(&self.conn),
                 // What the server is doing, as this front door's own record of it says
                 // ([`sessions`]): the sessions it is serving now, and which of their backends
                 // is serving THIS statement.

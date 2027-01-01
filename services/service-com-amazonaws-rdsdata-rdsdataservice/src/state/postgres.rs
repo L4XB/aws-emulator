@@ -96,6 +96,10 @@ pub use json_operators::JsonOperand;
 /// them.
 mod set_returning;
 
+/// The statements that install an EXTENSION into the database and take one out again.
+mod extensions;
+use extensions::plan_extension;
+
 /// Whether a type READS a value written as text as one of its own.
 mod input_format;
 pub(crate) use input_format::array_document;
@@ -469,6 +473,13 @@ const SQLSTATE_UNDEFINED_FUNCTION: &str = "42883";
 /// And the one an OBJECT the server does not have is refused under (class 42, undefined
 /// object), which is the class a configuration parameter nothing holds earns.
 const SQLSTATE_UNDEFINED_OBJECT: &str = "42704";
+/// And the one an object that is already there is refused under, where the object has no class
+/// of its own (class 42, duplicate object) — an extension already installed among them.
+const SQLSTATE_DUPLICATE_OBJECT: &str = "42710";
+/// And the one something the server's own installation does not have at all is refused under
+/// (class 0A, feature not supported), which is what an extension it ships no control file for
+/// earns.
+const SQLSTATE_FEATURE_NOT_SUPPORTED: &str = "0A000";
 /// And the two the DATABASE namespace has: a database that is already there, and a
 /// name no database of the cluster answers to.
 const SQLSTATE_DUPLICATE_DATABASE: &str = "42P04";
@@ -1116,6 +1127,12 @@ pub fn plan(sql: &str, catalog: &Catalog<'_>) -> Result<Plan, SqlError> {
     if let Some(planned) = plan_schema(&statement, catalog)? {
         return Ok(planned);
     }
+    // And one that installs or drops an EXTENSION is planned from what the database holds
+    // too, for the same reason: an extension belongs to a database, and this data plane keeps
+    // that record inside it ([`plan_extension`]).
+    if let Some(planned) = plan_extension(&statement, catalog)? {
+        return Ok(planned);
+    }
     // A statement that DEFINES an object in a schema needs that schema to be there, which is
     // the one thing only the database can say.
     require_defined_schema(&statement, catalog)?;
@@ -1152,7 +1169,7 @@ pub fn plan(sql: &str, catalog: &Catalog<'_>) -> Result<Plan, SqlError> {
     // And whether the statement is about the SESSION rather than about rows: a `SET` of one of
     // the server's configuration parameters is read off the parse as the caller wrote it,
     // before the rewrites below, because the session applies it and the engine never sees it.
-    let session_setting = session_assignment(&statement);
+    let session_setting = session_assignment(&statement, catalog.engine);
     // And the columns its placeholders assign to, for the same reason: a rewrite may
     // wrap a placeholder in an expression, and what a value is assigned to is what the
     // statement itself wrote.
@@ -2377,6 +2394,10 @@ pub struct Catalog<'a> {
     /// is held under: what a drop of that schema has to take with it, and what makes a drop
     /// that would leave them behind a refusal.
     pub schema_objects: &'a dyn Fn(&str) -> Vec<(String, String)>,
+    /// The EXTENSIONS installed in the database, by name — what the database's own extension
+    /// catalog holds ([`::service_common::pg_extensions`]), which is what decides whether a
+    /// statement installing or dropping one is carried out ([`plan_extension`]).
+    pub installed_extensions: &'a dyn Fn() -> Vec<String>,
     /// The sessions this front door is SERVING right now, which is what the server's own view
     /// of its activity reports ([`crate::state::sessions`]).
     pub sessions: &'a [super::Session],
@@ -3751,7 +3772,10 @@ const ZONE_AWARE_TIMESTAMP: &str = "timestamptz";
 /// Read off the PARSE, like every other decision here: the parameter is the name the
 /// statement assigns to and the value is the one it assigns, each taken from the parsed
 /// statement and never from its text.
-fn session_assignment(statement: &Statement) -> Option<(String, String)> {
+fn session_assignment(
+    statement: &Statement,
+    engine: super::EngineFamily,
+) -> Option<(String, String)> {
     let Statement::Set(set) = statement else {
         return None;
     };
@@ -3765,11 +3789,36 @@ fn session_assignment(statement: &Statement) -> Option<(String, String)> {
             variable, values, ..
         } => {
             let value = values.first()?;
-            Some((bare_name(variable)?, assigned_text(value)))
+            Some((parameter_assigned(variable, engine)?, assigned_text(value)))
         }
         _ => None,
     }
 }
+
+/// The CONFIGURATION PARAMETER an assignment names, as the engine behind this door reads it.
+///
+/// PostgreSQL names the customized options of an extension in a NAMESPACE —
+/// `<extension>.<option>`, which the parse carries as a qualified name — and such a parameter
+/// is that whole name: `SET pgaudit.log TO 'none'` sets the option `pgaudit.log`, which is the
+/// name a later `current_setting()` asks for, and sets nothing called `log`. The MySQL family
+/// has no namespaced variables: a qualified spelling there is the SCOPE a variable is assigned
+/// in (`@@session.<variable>`), so the variable is the last part of the name.
+fn parameter_assigned(name: &ObjectName, engine: super::EngineFamily) -> Option<String> {
+    if engine != super::EngineFamily::PostgreSql {
+        return bare_name(name);
+    }
+    let named = name
+        .0
+        .iter()
+        .map(|part| part.to_string().trim_matches('"').to_string())
+        .collect::<Vec<_>>()
+        .join(NAMESPACE_SEPARATOR);
+    (!named.is_empty()).then_some(named)
+}
+
+/// What a PostgreSQL configuration parameter writes between an extension's name and the option
+/// of it that the parameter is.
+const NAMESPACE_SEPARATOR: &str = ".";
 
 /// The parameter a session's TIME ZONE is held under, named where every PostgreSQL surface of
 /// this emulator names it (`::service_common::pg_session_parameters`).

@@ -1426,6 +1426,10 @@ pub mod sql_wire_planes;
 /// product words them with, for every surface of this emulator that answers for a
 /// PostgreSQL-compatible resource — so the doors of one resource cannot disagree about them.
 pub mod pg_session_parameters;
+/// The EXTENSIONS a PostgreSQL-compatible resource of this emulator ships and the catalog a
+/// database records the ones installed in it in, for every surface that answers for such a
+/// resource — so the doors of one resource cannot disagree about which extensions it has.
+pub mod pg_extensions;
 /// The ONE home for the two refusals the resource-tagging layer in front of a service
 /// answers with, and for the document that layer passes a request-validation report on in,
 /// for every service whose recordings show that layer's own error classes.

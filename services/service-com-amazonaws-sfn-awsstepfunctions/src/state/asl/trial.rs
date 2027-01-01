@@ -50,6 +50,16 @@ pub struct StateTest<'a> {
     /// reader read, so the state's iterations are derived from it and nothing is read for
     /// them.
     pub map_item_reader_data: Option<&'a str>,
+    /// `stateConfiguration.errorCausedByState`: "the name of the state from which an error
+    /// originates when an error is mocked for a Map or Parallel state".
+    ///
+    /// Whose failure the mocked error output is: a name here is the NESTED state the error
+    /// was raised in, so the failure reaching the state under test is one of its CHILDREN's
+    /// and is folded back into the state that ran it — weighed against the tolerated-failure
+    /// threshold that state declares, whatever that threshold admits. A request naming none
+    /// has mocked the tested state's own report of its invocation, which is passed through
+    /// as the request wrote it.
+    pub error_caused_by_state: Option<&'a str>,
     /// `stateConfiguration.retrierRetryCount`: "The number of retry attempts that
     /// have occurred for the state's Retry that applies to the mocked error", which
     /// is what decides whether the state's failure is still RETRIABLE.
@@ -419,8 +429,13 @@ impl Interpreter<'_> {
         // weighs its items by ([`MapBounds::admits`]). A state whose threshold admits no
         // failed iteration at all has no budget for one to go past, so what ends it is the
         // failure its ITERATION raised, which the mock standing in for that iteration
-        // names ([`MapBounds::breached`]).
-        if let Some(failure) = bounds.breached(test.map_iteration_failures) {
+        // names — unless the request ATTRIBUTES that failure to a state inside this one
+        // ([`StateTest::error_caused_by_state`]), which makes it a child's rather than the
+        // state's own report of its invocation, and a child's failure the state was
+        // allowed none of is the exhaustion of its budget ([`MapBounds::breached`]).
+        let attributed_to_a_child =
+            state_type == MAP_STATE_TYPE && test.error_caused_by_state.is_some();
+        if let Some(failure) = bounds.breached(test.map_iteration_failures, attributed_to_a_child) {
             // The state's own error handling is still REPORTED for that error — the
             // `Retry` entry that answers for it, and the `Catch` entry that would have
             // taken it over — but the breach of the failure budget is what ENDED the
@@ -1067,12 +1082,7 @@ impl Interpreter<'_> {
         let state = test.state;
         // Whether this is the failure the request's `mock` named, which decides how the
         // state's own handlers are matched against it.
-        let mocked = match test.mock {
-            Some(Mock::Error(mocked)) => {
-                mocked.error == failure.error && mocked.cause == failure.cause
-            }
-            _ => false,
-        };
+        let mocked = mocked_failure(test.mock, &failure);
         // Which `Retry` entry answers for this error, whether or not it still has an
         // attempt left: "the array index of the Retry which handled the exception" is
         // what the trial reports for a failure the state's own error handling took
@@ -1187,6 +1197,20 @@ impl Interpreter<'_> {
 /// The state type whose own work is an ITERATION over items, and so the only one with
 /// per-iteration stages and bounds of its own to report.
 const MAP_STATE_TYPE: &str = "Map";
+
+/// Whether `failure` is the one the request's `mock` named, read by the error and the
+/// cause the request wrote for it.
+///
+/// Nothing was invoked for a mocked failure, so what identifies it is the pair the
+/// request stated for the state's work — the same reading the state's own `Retry` and
+/// `Catch` are matched by ([`Interpreter::classify`]).
+fn mocked_failure(mock: Option<&Mock>, failure: &Failure) -> bool {
+    match mock {
+        Some(Mock::Error(mocked)) => mocked.error == failure.error && mocked.cause == failure.cause,
+        _ => false,
+    }
+}
+
 
 /// What this operation answers a `stateConfiguration.mapIterationFailureCount` that
 /// counts more failed iterations than the state under test has iterations.
@@ -1332,21 +1356,29 @@ impl MapBounds {
     /// ([`MapBounds::admits`]), so one `Map` state never reports its failure budget two
     /// ways.
     ///
-    /// What the threshold's own error reports is a budget that was EXCEEDED, and a budget
-    /// admitting no failed iteration at all is none to exceed: a state whose threshold
-    /// tolerates nothing — the figure zero, a share no item of this state fits inside, a
-    /// member the definition never wrote — ends at the failure its ITERATION raised, under
-    /// that iteration's own error and cause, which is what a `Retry` and a `Catch` of the
+    /// What the threshold's own error reports is a budget that was EXCEEDED, and the
+    /// failure the request mocked for a state it attributes to NO state inside it is the
+    /// state's own report of its invocation rather than a child's: a budget admitting no
+    /// failed iteration at all is none for such a report to exceed, so a state whose
+    /// threshold tolerates nothing — the figure zero, a share no item of this state fits
+    /// inside, a member the definition never wrote — ends at the failure that report
+    /// named, under its own error and cause, which is what a `Retry` and a `Catch` of the
     /// state are matched against. Only a state that was allowed to go ON past a failed
     /// iteration reports the BREACH of what allowed it.
-    fn breached(&self, failures: Option<u64>) -> Option<Failure> {
+    ///
+    /// A failure `attributed` to a state INSIDE this one is a CHILD's
+    /// ([`StateTest::error_caused_by_state`]), and a failed child is exactly what the
+    /// budget is a budget of: the count is weighed against the threshold the state
+    /// declares whatever that threshold is, so a state allowed no failed child at all has
+    /// its budget exhausted by the first one. RECORDED.
+    fn breached(&self, failures: Option<u64>, attributed: bool) -> Option<Failure> {
         let failures = failures.filter(|failures| *failures > 0)?;
-        if !self.tolerant {
+        // The budget has to admit a failure before a report of the state's own can go past
+        // it, and it has to not admit the ones the request counted.
+        if !attributed && (!self.tolerant || !self.admits(1)) {
             return None;
         }
-        // The budget has to admit a failure before one can go past it, and it has to not
-        // admit the ones the request counted.
-        if !self.admits(1) || self.admits(failures) {
+        if self.admits(failures) {
             return None;
         }
         Some(named(

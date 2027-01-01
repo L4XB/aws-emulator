@@ -936,12 +936,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // "The name of the state from which an error originates when an error is
         // mocked for a Map or Parallel state": the state it names has to be one the
         // submitted definition declares, so a name no state of it carries is refused
-        // rather than silently standing for no state at all.
-        if let Some(named) = input
+        // rather than silently standing for no state at all. It also says WHOSE failure
+        // the mocked error output is — that nested state's rather than the tested state's
+        // own — which is what the walk reports the state's failure from.
+        let error_caused_by_state = input
             .state_configuration
             .as_ref()
-            .and_then(|configuration| configuration.error_caused_by_state.as_deref())
-        {
+            .and_then(|configuration| configuration.error_caused_by_state.clone());
+        if let Some(named) = error_caused_by_state.as_deref() {
             if !declares_state(&document, named, 0) {
                 return Err(refuse(ERROR_CAUSED_BY_STATE_NOT_FOUND.to_string()));
             }
@@ -1022,6 +1024,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     mock_result: mock_result.as_deref(),
                     map_iteration_failures,
                     map_item_reader_data: map_item_reader_data.as_deref(),
+                    error_caused_by_state: error_caused_by_state.as_deref(),
                     retries_taken,
                     variables: variables.as_ref(),
                     definition_language: definition_language.as_ref(),

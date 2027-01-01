@@ -235,6 +235,11 @@ struct ThresholdRow {
 /// ADMITTED a failed iteration and the count went past it; a threshold that admits none
 /// leaves the failing iteration's own error and cause standing.
 ///
+/// Every row mocks the failure for the STATE's own invocation, attributing it to no state
+/// inside it: a failure the request attributes to a nested state is a CHILD's and is
+/// weighed against the threshold whatever it admits, which
+/// `test_state_child_failure_attribution` holds to.
+///
 /// The rows differ along what the rule generalises over: which member states the threshold
 /// (the count, the percentage, both, neither), the figure it states (none at all, a share
 /// too small for one item of this state, a share one item fits inside, every item), how

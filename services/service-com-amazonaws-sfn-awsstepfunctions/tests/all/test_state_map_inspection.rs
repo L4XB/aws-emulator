@@ -25,8 +25,11 @@
 //!    operation starts no Map Run, so the threshold it weighs the count against is the
 //!    one the state DECLARES, in either processor mode; a state whose threshold admits no
 //!    failed iteration at all — the figure zero, a share no item of the state fits inside,
-//!    a member the definition never wrote — has no budget for a failure to go past, so
-//!    its iteration's own error is what it fails with;
+//!    a member the definition never wrote — has no budget for the failure the request
+//!    mocked for the STATE's own invocation to go past, so its iteration's own error is
+//!    what it fails with (a failure the request attributes to a state INSIDE this one is a
+//!    child's, weighed against the threshold whatever it admits —
+//!    `test_state_child_failure_attribution`);
 //! 3. a failed-iteration count describing more iterations than the state HAS is a
 //!    defect of the request, refused 400 in the service's own sentence;
 //! 4. a failure a `Catch` of the state took over reports the document that catcher's
@@ -350,8 +353,11 @@ struct ThresholdCase {
 
 /// A `Map` state whose failed-iteration count goes past the threshold it declared fails
 /// with the BREACH of that threshold; a count the threshold still tolerates — and a state
-/// whose threshold tolerates no failed iteration at all, which is none to go past — leaves
-/// the iteration's own error standing.
+/// whose threshold tolerates no failed iteration at all, which is none for the failure
+/// mocked for the STATE's own invocation to go past — leaves the iteration's own error
+/// standing. A failure the request attributes to a state INSIDE this one is a CHILD's and
+/// is weighed against the threshold whatever it admits, which
+/// `test_state_child_failure_attribution` holds to; no row here attributes one.
 ///
 /// Rows vary along the processor's mode, which form of the threshold the state declares
 /// (count, percentage, both, neither), where the count falls against it (under, at,

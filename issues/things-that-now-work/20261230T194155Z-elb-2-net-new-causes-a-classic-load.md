@@ -17,6 +17,52 @@ Issue-Commit: 669d4c5bd84e19e3ab9f93624a01c89a48068c9d
 ## Operation
 CreateLoadBalancer
 
+## Resolution
+
+Cause 2 is SERVED and is now pinned end to end. Cause 1 is closed without a code change, for the
+reason stated under it: it needs a change to the read-only core.
+
+Cause 1 of 2 — NOT FIXED, blocked on the core. `DNSName` can be a host the client that was handed
+it can reach (the `host:port` of the socket this emulator opened for that load balancer, which is
+what it publishes today) or a bare regional Elastic Load Balancing host name, and not both. The
+name Elastic Load Balancing's own form gives the load balancer is already minted and stored beside
+the address (`src/state/load_balancer_endpoint.rs`, `published_dns_name` /
+`LoadBalancer::published_host`), every resolver of this emulator answers it with the load
+balancer's nodes, and the data plane already serves a request carrying it as its `Host`
+(`src/service/data_plane.rs`). What cannot be done from inside the emulator is make that NAME
+reachable for a client outside this process: the core assigns the port of every socket it opens
+and offers no way to ask for the port a listener declares
+(`vendor/server/src/listeners.rs`, `Listeners::tcp_plaintext` and the `serve_native` bind beneath
+it, which binds `bind_ip_from_env()` on `listener_port_range_from_env()`), and it owns no name
+front door that maps a service-published host name onto the resource listener behind it. Publishing
+the bare name again was driven through this issue's own recorded checks: the label assertion then
+passes, and all three checks fail on the address itself instead — `its host is not one of the
+emulator's own hosts; a customer of the emulator needs http(s)://127.0.0.1:<port>/<resource path>`
+— two of them EARLIER than they do today. That is the fault already filed as
+20261220T064436Z-elb-reopens-the-classic-load-balancer-s-published--r3.md and, for the
+Application/Network surface, closed for this same reason in
+20261227T120000Z-elbv2-dnsname-bare-host-nlb-source-ip-and-cfn-rule-update.md (Cause 1).
+
+  Required core change: a core listener that can be opened on a REQUESTED port, so a load balancer
+  can be served at the port its listener declares and `<DNSName>:<LoadBalancerPort>` reaches it, or
+  a core-owned name front door that resolves a service-published host name to the resource listener
+  behind it.
+
+Cause 2 of 2 — SERVED. `DescribeLoadBalancerAttributes` reports the documented default
+`elb.http.desyncmitigationmode` = `defensive` for a new load balancer
+(`src/state.rs`, `DEFAULT_DESYNC_MITIGATION_MODE`), the HTTP front end answers a request whose
+framing the stored mode refuses ITSELF with 400 and forwards every request it tolerates
+(`src/service/desync_mitigation.rs`, read per request in `src/service/data_plane.rs`), and a
+registered instance whose own guest answers the configured health check reports `InService`
+(`src/state/instance_checks.rs`). The half that was not pinned — that a refused request carries
+NONE of the registered backend's bytes while a tolerated one is answered with that backend's own
+status and document — is now
+`tests/all/desync_mitigation_over_a_registered_backend.rs`, which drives the whole recorded
+sequence (EC2 backend, create, default mode read back, health check, registration, `InService`,
+then each mode against each framing) through the two services' own APIs and the published address.
+The 60 s replay cut-off the check reports names no divergence this emulator's own driving of that
+sequence reproduces: it settles in under a second.
+
 ## Description
 2 net-new causes in the ELB Classic (elasticloadbalancing) emulator. None of the three failing checks below is marked ALREADY FILED or OWNED in this replay report, so none is gated by an existing issue; open issues that report a related fault from other recorded keys are named per cause.
 

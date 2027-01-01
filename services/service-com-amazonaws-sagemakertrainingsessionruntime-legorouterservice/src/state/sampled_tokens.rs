@@ -22,15 +22,21 @@
 //! reports `length` exactly when that cut is what ended it, and `samplingParams.stop`
 //! really does halt it (`stop`).
 //!
-//! `SampledSequence$logprobs`, `SampleResponse$promptLogprobs` and
-//! `SampleResponse$topkPromptLogprobs` are left unpopulated. A log-probability is a number
-//! only a model's forward pass has, so this emulator has none to report, and all three are
-//! optional members whose absence is what that means; `computeLogprobs`, whose whole
-//! result is that number, therefore keeps the modelled failure status
-//! ([`super::no_model_runtime`]).
+//! `SampledSequence$logprobs` is left unpopulated: a log-probability of a GENERATED token
+//! is a number only a model's forward pass has, and that member is optional, whose absence
+//! is what that means.
+//!
+//! The PROMPT's scores are a different thing: they are the log-probabilities of tokens the
+//! caller itself submitted, which is exactly what the sibling `computeLogprobs` surface
+//! serves, so `SampleResponse$promptLogprobs` and `SampleResponse$topkPromptLogprobs` are
+//! populated from that one place ([`super::prompt_logprobs`]) whenever the submitted
+//! configuration asks for them — the two surfaces then agree on any one prompt.
 
 use ::std::sync::OnceLock;
 
+use super::prompt_logprobs::{
+    max_topk_candidates, scored_prompt_logprobs, topk_prompt_logprobs, MAX_TOPK_PROMPT_ENTRIES,
+};
 use crate::ops::types::{
     ModelInput, SampleConfig, SampleResponse, SampleTokenUsage, SampledSequence,
 };
@@ -200,6 +206,13 @@ pub fn emulated_sequence(
 /// Every sequence says the same thing because nothing was sampled: no model ran, so there
 /// is no distribution for two samples of one prompt to differ along, and a response that
 /// varied its sequences would be claiming one did.
+///
+/// The prompt's own scores are reported exactly as the configuration asked for them:
+/// `promptLogprobs` is "populated only when `includePromptLogprobs` is true" and
+/// `topkPromptLogprobs` "only when `topkPromptLogprobs` is greater than 0", so each member
+/// is absent until its own switch asks for it and neither is filled in because the other
+/// was. Both come from the one place this service's prompt scores are decided
+/// ([`super::prompt_logprobs`]).
 pub fn sample_response(config: &SampleConfig) -> Option<SampleResponse> {
     let prefill = prompt_token_count(&config.prompt);
     let stop = config.sampling_params.stop.as_deref().unwrap_or_default();
@@ -216,10 +229,25 @@ pub fn sample_response(config: &SampleConfig) -> Option<SampleResponse> {
             token_usage: Some(SampleTokenUsage { prefill, decode }),
         })
         .collect();
+    // "The number of top-k log-probabilities to return per prompt token": a count, so a
+    // value at or below zero asks for no rows at all, and one above the vocabulary asks for
+    // candidates that do not exist. Bounded here as `numSamples` is above, so no request
+    // can ask this for an unbounded response: a position carries at most
+    // `max_topk_candidates()` candidates and the whole report at most
+    // `MAX_TOPK_PROMPT_ENTRIES` entries (`topk_prompt_logprobs`), and a configuration past
+    // either bound was already refused at the submit
+    // (`validate_sample_operation_config`).
+    let candidates = usize::try_from(config.topk_prompt_logprobs)
+        .unwrap_or(0)
+        .min(max_topk_candidates())
+        .min(MAX_TOPK_PROMPT_ENTRIES);
     Some(SampleResponse {
         sequences,
-        prompt_logprobs: None,
-        topk_prompt_logprobs: None,
+        prompt_logprobs: config
+            .include_prompt_logprobs
+            .then(|| scored_prompt_logprobs(&config.prompt)),
+        topk_prompt_logprobs: (candidates > 0)
+            .then(|| topk_prompt_logprobs(&config.prompt, candidates)),
     })
 }
 

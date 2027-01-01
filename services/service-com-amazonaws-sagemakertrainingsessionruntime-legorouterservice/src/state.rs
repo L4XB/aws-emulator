@@ -1120,6 +1120,11 @@ pub fn context_tokens(config: &SampleOperationConfig) -> Option<i32> {
 
 /// Refuse an `OperationConfig` the boundary validator accepted but the model's prose
 /// rules out, answering the reason to put in a `ValidationException`.
+///
+/// `loadState`'s `modelPackageArn` is the checkpoint the operation IS — `@required`, with
+/// nothing else in the configuration and no documented default to fall back to — so its
+/// format is judged here; see [`validate_sample_operation_config`] for the members that
+/// merely select a checkpoint and are resolved instead.
 pub fn validate_operation_config(config: &OperationConfig) -> Result<(), String> {
     let kind = training_config_kind(config);
     match config {
@@ -1133,14 +1138,24 @@ pub fn validate_operation_config(config: &OperationConfig) -> Result<(), String>
         }
         OperationConfig::optimizerStep(_) => Ok(()),
         OperationConfig::saveWeights(_) | OperationConfig::saveState(_) => Ok(()),
-        OperationConfig::loadState(inner) => validate_model_package_arn(
-            &format!("operationConfig.{kind}.modelPackageArn"),
-            &inner.model_package_arn,
-        ),
+        OperationConfig::loadState(inner) => {
+            validate_model_package_arn(&inner.model_package_arn)
+        }
     }
 }
 
 /// The `SampleOperationConfig` counterpart of [`validate_operation_config`].
+///
+/// The `modelPackageArn` of `sample` and `computeLogprobs` is NOT judged here. Those
+/// members SELECT which of the session's checkpoints an operation that has other work runs
+/// against — "when absent, the operation runs against the session's latest checkpoint" —
+/// so they are identifiers this surface RESOLVES rather than members whose syntax it
+/// judges, exactly as the inference surfaces resolve the one they take in a header
+/// ([`resolve_sample_checkpoint`]): every value that resolves to no checkpoint of the
+/// session, whatever shape it has, is reported the same way, by the operation itself. The
+/// format is a refusal only where the model package IS the whole operation
+/// (`loadWeightsForSampling`, and `loadState` on the training surface), whose required
+/// member carries nothing to resolve against.
 pub fn validate_sample_operation_config(config: &SampleOperationConfig) -> Result<(), String> {
     let kind = sampling_config_kind(config);
     match config {
@@ -1154,23 +1169,57 @@ pub fn validate_sample_operation_config(config: &SampleOperationConfig) -> Resul
                     inner.topk_prompt_logprobs
                 ));
             }
-            if let Some(arn) = inner.model_package_arn.as_deref() {
-                validate_model_package_arn(&format!("operationConfig.{kind}.modelPackageArn"), arn)?;
-            }
+            validate_topk_prompt_logprobs(kind, inner.topk_prompt_logprobs, &inner.prompt)?;
             Ok(())
         }
         SampleOperationConfig::computeLogprobs(inner) => {
-            validate_model_input(&format!("operationConfig.{kind}.prompt"), &inner.prompt)?;
-            if let Some(arn) = inner.model_package_arn.as_deref() {
-                validate_model_package_arn(&format!("operationConfig.{kind}.modelPackageArn"), arn)?;
-            }
-            Ok(())
+            validate_model_input(&format!("operationConfig.{kind}.prompt"), &inner.prompt)
         }
-        SampleOperationConfig::loadWeightsForSampling(inner) => validate_model_package_arn(
-            &format!("operationConfig.{kind}.modelPackageArn"),
-            &inner.model_package_arn,
-        ),
+        SampleOperationConfig::loadWeightsForSampling(inner) => {
+            validate_model_package_arn(&inner.model_package_arn)
+        }
     }
+}
+
+/// How many candidates a `sample` may ask for per prompt token, and how many entries its
+/// whole top-k report may then carry.
+///
+/// A candidate is a token of the vocabulary this service speaks, so there are only
+/// [`VOCABULARY_TOKENS`] of them to rank and a request for more asks for candidates that do
+/// not exist; and the report holds one row per scored prompt token, so what a request asks
+/// this emulator to hold is that count times the prompt's own length, bounded by
+/// [`MAX_TOPK_PROMPT_ENTRIES`]. Both are refused before anything is allocated for them.
+fn validate_topk_prompt_logprobs(
+    kind: &str,
+    candidates: i32,
+    prompt: &ModelInput,
+) -> Result<(), String> {
+    let candidates = usize::try_from(candidates).unwrap_or(0);
+    let vocabulary = usize::try_from(VOCABULARY_TOKENS).unwrap_or(usize::MAX);
+    if candidates > vocabulary {
+        return Err(format!(
+            "operationConfig.{kind}.topkPromptLogprobs must be at most {vocabulary}, the \
+             number of tokens the vocabulary holds, got {candidates}"
+        ));
+    }
+    // One row per prompt token that has a score: every token after the first.
+    let rows = prompt_logprob_count(prompt).saturating_sub(1);
+    let entries = rows.saturating_mul(candidates);
+    if entries > MAX_TOPK_PROMPT_ENTRIES {
+        return Err(topk_prompt_logprobs_over_limit(kind, entries));
+    }
+    Ok(())
+}
+
+/// How a `sample` asking for a bigger top-k report than one response carries is refused:
+/// the number of entries it asked for and the maximum it was measured against
+/// ([`MAX_TOPK_PROMPT_ENTRIES`]).
+pub fn topk_prompt_logprobs_over_limit(kind: &str, entries: usize) -> String {
+    format!(
+        "operationConfig.{kind}.topkPromptLogprobs asks for {entries} top-k entries over \
+         this prompt, which is more than the {MAX_TOPK_PROMPT_ENTRIES} one response can \
+         carry"
+    )
 }
 
 /// "Must contain at least one datum, and each datum must have a non-empty modelInput
@@ -1250,49 +1299,63 @@ fn document_number(value: &Document) -> Option<f64> {
     }
 }
 
+/// How a `modelPackageArn` that is not a SageMaker model package ARN is refused: ONE
+/// sentence, the same for every invalid value.
+///
+/// The member's own prose is what the sentence states — "Must be a valid SageMaker model
+/// package ARN in the format `arn:aws:sagemaker:REGION:ACCOUNT:model-package/PACKAGE_NAME/
+/// VERSION`. Model package group ARNs are not accepted."
+/// (smithy_query(query="shape",shape="LoadStateConfig,LoadWeightsForSamplingConfig,SampleConfig"))
+/// — so the text names the member as the model names it and is fixed: it carries no
+/// enclosing member path, no account of which part of the value was wrong, and no echo of
+/// the value itself, because the requirement a caller is told is the FORMAT, which does not
+/// vary with the value that missed it.
+pub fn model_package_arn_not_valid() -> String {
+    "modelPackageArn must be a valid SageMaker model package ARN (format: \
+     arn:aws:sagemaker:REGION:ACCOUNT:model-package/PACKAGE_NAME/VERSION). Model package \
+     group ARNs are not accepted."
+        .to_string()
+}
+
 /// Refuse anything that is not a SageMaker model package ARN.
 ///
-/// "Must be a valid SageMaker model package ARN in the format
-/// `arn:aws:sagemaker:REGION:ACCOUNT:model-package/PACKAGE_NAME/VERSION`. Model package
-/// group ARNs are not accepted." — `LoadStateConfig$modelPackageArn`.
-pub fn validate_model_package_arn(member: &str, arn: &str) -> Result<(), String> {
+/// The form is the one the member documents:
+/// `arn:aws:sagemaker:REGION:ACCOUNT:model-package/PACKAGE_NAME/VERSION`, a model-package
+/// resource of the sagemaker namespace — a model package GROUP ARN is a different resource
+/// and is not one. Every value outside it, whichever field of it is wrong, is refused with
+/// the one sentence [`model_package_arn_not_valid`] states.
+pub fn validate_model_package_arn(arn: &str) -> Result<(), String> {
     let fields: Vec<&str> = arn.splitn(6, ':').collect();
-    let malformed = |reason: &str| {
-        Err(format!(
-            "{member} must be a SageMaker model package ARN of the form \
-             arn:aws:sagemaker:REGION:ACCOUNT:model-package/PACKAGE_NAME/VERSION ({reason}), \
-             got {arn:?}"
-        ))
-    };
+    let malformed = || Err(model_package_arn_not_valid());
     if fields.len() != 6 || fields[0] != "arn" {
-        return malformed("six colon-separated fields beginning with arn");
+        return malformed();
     }
     if !matches!(fields[1], "aws" | "aws-cn" | "aws-us-gov" | "aws-iso" | "aws-iso-b") {
-        return malformed("an AWS partition");
+        return malformed();
     }
     if fields[2] != "sagemaker" {
-        return malformed("the sagemaker service namespace");
+        return malformed();
     }
     if fields[3].is_empty() {
-        return malformed("a region");
+        return malformed();
     }
     if fields[4].len() != 12 || !fields[4].chars().all(|c| c.is_ascii_digit()) {
-        return malformed("a 12-digit account id");
+        return malformed();
     }
     let Some(resource) = fields[5].strip_prefix("model-package/") else {
-        return malformed("a model-package resource, not a model package group");
+        return malformed();
     };
     let mut segments = resource.split('/');
     let name = segments.next().unwrap_or_default();
     let version = segments.next().unwrap_or_default();
     if segments.next().is_some() {
-        return malformed("exactly one PACKAGE_NAME and one VERSION");
+        return malformed();
     }
     if name.is_empty() {
-        return malformed("a package name");
+        return malformed();
     }
     if version.is_empty() || !version.chars().all(|c| c.is_ascii_digit()) {
-        return malformed("a numeric package version");
+        return malformed();
     }
     Ok(())
 }

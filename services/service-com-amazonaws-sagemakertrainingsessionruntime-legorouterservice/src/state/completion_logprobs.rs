@@ -30,7 +30,7 @@
 
 use ::serde_json::{json, Value};
 
-use super::prompt_logprobs::{uniform_vocabulary_logprob, VOCABULARY_TOKENS};
+use super::prompt_logprobs::{ranked_candidate_ids, uniform_vocabulary_logprob};
 use super::sampled_tokens::decode_bytes;
 
 /// The most ranked alternatives one served token may be reported with.
@@ -100,15 +100,12 @@ fn scored_token(token: i32, logprob: f64) -> Value {
 
 /// The `alternatives` candidates `token` is reported beside, the served token first.
 ///
-/// Under the maximum-entropy distribution every token of the vocabulary carries the same
-/// score, so there is no ordering among them to read a "most likely" set off: what is
-/// reported is the token that was served, then the lowest vocabulary ids beside it, which
-/// is a stated choice rather than a ranking invented for a distribution no model produced.
+/// The candidate ids are the ones [`ranked_candidate_ids`] states for every surface of this
+/// service, so a served token and a scored prompt position are reported beside the same
+/// set; what this adds is the chat completion protocol's own entry shape.
 fn ranked_alternatives(token: i32, alternatives: usize, logprob: f64) -> Vec<Value> {
-    let vocabulary = i32::try_from(VOCABULARY_TOKENS).unwrap_or(i32::MAX);
-    ::std::iter::once(token)
-        .chain((0..vocabulary).filter(|candidate| *candidate != token))
-        .take(alternatives)
+    ranked_candidate_ids(token, alternatives)
+        .into_iter()
         .map(|candidate| scored_token(candidate, logprob))
         .collect()
 }

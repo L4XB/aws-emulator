@@ -2,17 +2,20 @@
 
 //! That the run of health checks a registration's verdict is counted from is owed inside ONE span
 //! this emulator owes a clock-owed move for the target group that asked for NO cadence — and is
-//! exactly the run its own cadence asks for for the group that asked for one.
+//! the run its own cadence asks for, up to the longest run a polling client is held at, for the
+//! group that asked for one.
 //!
 //! RULE under test: **the checks of a registration come one `HealthCheckIntervalSeconds` apart
 //! ("the approximate amount of time, in seconds, between health checks of an individual target",
 //! range 5-300) at exactly the value the create carries, so the run of
 //! `HealthyThresholdCount`/`UnhealthyThresholdCount` consecutive checks the verdict is counted
 //! from takes that many of them end to end — the window the client that configured those two
-//! members is waiting on. A group whose create asked for NO cadence is waiting on no such number:
-//! the figure its create materialised is the documented default a READ answers, so the run its
-//! thresholds count is a move this emulator makes on its own clock and is owed inside one span of
-//! its own, whatever those thresholds are.**
+//! members is waiting on — for as long as that whole run is one a client POLLING for the verdict
+//! can reach. Past that, the run is paced to the span such a client is held at, keeping its shape:
+//! as many checks as the threshold counts, at the widest spacing that fits. A group whose create
+//! asked for NO cadence is waiting on no such number at all: the figure its create materialised is
+//! the documented default a READ answers, so the run its thresholds count is a move this emulator
+//! makes on its own clock and is owed inside one span of its own, whatever those thresholds are.**
 //!
 //! Why it matters: `DescribeTargetHealth` is the one signal a deployment gate has for whether the
 //! load balancer will route to a target. A client that asked to be checked every few seconds and
@@ -54,6 +57,11 @@ use crate::provisioning_loop::{action, call, emulator, first_text, health_block,
 /// The whole run of checks a verdict is counted from has to fit inside it for the group that asked
 /// for no cadence of its own.
 const CLOCK_OWED_SPAN: Duration = Duration::from_secs(3);
+
+/// The longest run of checks a client POLLING for the verdict is held at, stated here for the same
+/// reason: the run a group that DID ask for a cadence makes is its own arithmetic up to this, and
+/// paced to it past it.
+const POLLED_RUN: Duration = Duration::from_secs(15);
 
 /// How long a verdict is waited for, and how often it is looked for. Many times the longest run
 /// any row below is polled on, because the deadline is only here so a run that never reaches its
@@ -139,11 +147,13 @@ impl Row {
             })
     }
 
-    /// The whole run this row's own configuration asks for: that many checks, one cadence apart —
-    /// and, for a row that asked for no cadence, the run this emulator owes on its own clock.
+    /// The whole run this row's own configuration asks for, held to the longest run a polling
+    /// client is kept at — and, for a row that asked for no cadence, the run this emulator owes on
+    /// its own clock.
     fn run(&self) -> Duration {
-        self.asked_for()
-            .map_or(CLOCK_OWED_SPAN, |cadence| cadence * self.checks())
+        self.asked_for().map_or(CLOCK_OWED_SPAN, |cadence| {
+            (cadence * self.checks()).min(POLLED_RUN)
+        })
     }
 
     /// Whether that run is owed well inside [`DEADLINE`], which is what decides whether the
@@ -265,11 +275,12 @@ async fn a_verdict_is_owed_inside_one_clock_owed_span_at_any_schedule() {
         match row.asked_for() {
             Some(cadence) => assert_eq!(
                 run,
-                cadence * row.checks(),
-                "case {case:?}: expected the run of {} checks the verdict counts to be {} of the \
-                 {cadence:?} cadence its create asked for, got {} checks {spacing:?} apart, which \
-                 is {run:?}",
+                row.run(),
+                "case {case:?}: expected the run of {} checks the verdict counts to be {:?} — {} of \
+                 the {cadence:?} cadence its create asked for, held to {POLLED_RUN:?} — got {} \
+                 checks {spacing:?} apart, which is {run:?}",
                 row.checks(),
+                row.run(),
                 row.checks(),
                 row.checks()
             ),

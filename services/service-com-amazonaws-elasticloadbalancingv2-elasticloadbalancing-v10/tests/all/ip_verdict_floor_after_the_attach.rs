@@ -38,8 +38,9 @@
 //! with the run its threshold makes — the shortest cadence the member admits at the fewest
 //! consecutive failures it admits, that same cadence at one more failure, and a longer cadence at
 //! the fewest — and along whether the registration names its own port or takes the target
-//! group's. Each row states the spacing its own configuration asks for, so the floor below is the
-//! rule's arithmetic rather than a restatement of the handler's.
+//! group's. Each row states the spacing its own configuration asks for, held to the pace a run a
+//! client polls for is made at ([`effective_spacing`]), so the floor below is the rule's
+//! arithmetic rather than a restatement of the handler's.
 //!
 //! How it is asserted WITHOUT a clock assertion: the verdict is POLLED for until it arrives or a
 //! generous deadline passes, and what is then asserted is the SCHEDULE the store holds for the
@@ -146,10 +147,18 @@ struct Row {
 }
 
 /// The spacing one row's checks really come at: the cadence it asked for, at the value its create
-/// carries — nothing shortens a duration the caller configured, so a row states its CONFIGURATION
-/// and the floor is that configuration's own arithmetic.
+/// carries, held to the widest spacing that still keeps the whole run of checks the verdict is
+/// counted from inside the longest run a client POLLING for that verdict is kept at
+/// (`elb::polled_spacing_ceiling`, read from the crate rather than re-derived) — so a row states
+/// its CONFIGURATION and the floor is that configuration's own arithmetic, at the pace the run is
+/// really made at.
 fn effective_spacing(row: &Row) -> Duration {
+    let healthy = HEALTHY_THRESHOLD
+        .parse::<i32>()
+        .expect("the suite states a healthy threshold");
+    let unhealthy = i32::try_from(row.unhealthy_threshold).expect("a threshold fits an i32");
     row.spacing
+        .min(elb::polled_spacing_ceiling(healthy, unhealthy))
 }
 
 /// The rows: the two configurations the rule crosses — the cadence a group carries and the run

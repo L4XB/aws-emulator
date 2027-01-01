@@ -29,7 +29,8 @@
 //! `checks_due_at` less one spacing, and the rule says that instant is at least
 //! `UnhealthyThresholdCount` spacings into the checking. Nothing here measures how fast this host
 //! ran, and nothing restates the handler's arithmetic: each row states the spacing its own
-//! configuration asks for.
+//! configuration asks for, held to the pace a run a client polls for is made at
+//! ([`effective_spacing`]).
 //!
 //! The rows differ along what the rule generalises over: the cadence the group carries crossed
 //! with the run its threshold makes — the shortest cadence the member admits ("the range is
@@ -116,11 +117,19 @@ struct Row {
 const HEALTHY_THRESHOLD: i32 = 2;
 
 /// The spacing one row's checks really come at: the cadence it asked for, at the value its create
-/// carries — nothing shortens a duration the caller configured, so a row states its CONFIGURATION
-/// and the floor below is that configuration's own arithmetic. A row that asked for no cadence is
-/// checked at the span this emulator owes a transition of its own in.
+/// carries, held to the widest spacing that still keeps the whole run of checks the verdict is
+/// counted from inside the longest run a client POLLING for that verdict is kept at
+/// (`elb::polled_spacing_ceiling`, read from the crate rather than re-derived) — so a row states
+/// its CONFIGURATION and the floor below is that configuration's own arithmetic at the pace the
+/// run is really made at. A row that asked for no cadence is checked at the span this emulator
+/// owes a transition of its own in.
 fn effective_spacing(row: &Row) -> Duration {
+    if row.interval.is_none() {
+        return row.spacing;
+    }
+    let unhealthy = i32::try_from(row.unhealthy_threshold).expect("a threshold fits an i32");
     row.spacing
+        .min(elb::polled_spacing_ceiling(HEALTHY_THRESHOLD, unhealthy))
 }
 
 /// The rows: both configurations the rule crosses — the cadence a group carries and the run its

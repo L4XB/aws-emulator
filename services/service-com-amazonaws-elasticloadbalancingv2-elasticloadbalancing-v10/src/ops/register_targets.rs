@@ -337,14 +337,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         for ((target, (id, port)), zone) in input.targets.iter().zip(requested).zip(zones) {
             let key = (id.clone(), port);
-            match group.targets.get(&key) {
-                // Being deregistered: this registration cancels that drain, and the record
-                // below returns the target to service — `draining` is the state of a target
-                // "in the process of being deregistered and the deregistration delay period
-                // has not expired" (`TargetHealth$Reason`
-                // `Target.DeregistrationInProgress`), which a target registered again is
-                // not.
-                Some(held) if held.draining_until.is_some() => {}
+            match group.targets.get_mut(&key) {
+                // Being deregistered: this registration CANCELS that drain and the
+                // registration stays the one that was there — `draining` is the state of a
+                // target "in the process of being deregistered and the deregistration delay
+                // period has not expired" (`TargetHealth$Reason`
+                // `Target.DeregistrationInProgress`), which a target registered again is not,
+                // and the deregistration it was in never took it out of the group. The
+                // checks of it did not stop either — `unhealthy.draining`
+                // (`TargetHealthStateEnum`) is the model's own word for a draining
+                // registration whose checks are failing, so such a registration is one the
+                // load balancer goes on checking — which is why the history those checks
+                // built up is the same registration's and is kept: re-stating it determines
+                // nothing anew, exactly as re-stating one in service does below.
+                Some(held) if held.draining_until.is_some() => {
+                    held.draining_until = None;
+                    continue;
+                }
                 // Already IN SERVICE: a request that names a target this group holds
                 // re-states the registration that exists rather than making a second one,
                 // so that registration is left exactly as it is — with the zone it was

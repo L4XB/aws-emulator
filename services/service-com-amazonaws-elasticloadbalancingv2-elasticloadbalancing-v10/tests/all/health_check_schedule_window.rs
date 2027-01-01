@@ -12,7 +12,9 @@
 //! cadence the CALLER asked for, the group's own `HealthCheckIntervalSeconds` ("the approximate
 //! amount of time, in seconds, between health checks of an individual target"), because a
 //! client configures a cadence precisely to decide how fast this one signal may move, and
-//! nothing shortens it. A group
+//! nothing shortens it short of the point where the whole run would outlast every poll loop a
+//! client runs (`elb::MAX_POLLED_VERDICT_RUN`), past which the run is paced into that span rather
+//! than left beyond reach. A group
 //! whose create asked for no cadence at all carries the documented default as a value a read
 //! answers rather than a wait a client is on, so its checks come at the span this emulator owes
 //! a transition of its own in, held so the whole run its thresholds count still fits one such
@@ -87,13 +89,27 @@ const ROWS: [Row; 6] = [
     ),
 ];
 
-/// The longest spacing the checks of a row that asked for NO cadence may come at: the crate's own
-/// ceiling on the whole run of checks either of the row's thresholds counts
-/// (`elb::spacing_ceiling`), read from the crate rather than re-derived here. A row that asked for
-/// a cadence is checked at exactly it.
+/// The longest spacing the checks of a row may come at. For a row that asked for NO cadence it is
+/// the crate's own ceiling on the whole run of checks either of the row's thresholds counts
+/// (`elb::spacing_ceiling`), and for a row that asked for one the wider ceiling a run a client
+/// POLLS for is held to (`elb::polled_spacing_ceiling`) — both read from the crate rather than
+/// re-derived here. A row whose cadence fits under its ceiling is checked at exactly that cadence.
 fn ceiling_of(row: &Row) -> Duration {
     let count = |threshold: &str| threshold.parse::<i32>().expect("the row states a threshold");
-    elb::spacing_ceiling(count(row.2 .0), count(row.2 .1))
+    if row.1.is_none() {
+        return elb::spacing_ceiling(count(row.2 .0), count(row.2 .1));
+    }
+    elb::polled_spacing_ceiling(count(row.2 .0), count(row.2 .1))
+}
+
+/// The spacing one row's checks really come at: the cadence its create asked for, held to
+/// [`ceiling_of`], and the span this emulator owes a transition of its own in for a row that asked
+/// for no cadence.
+fn spacing_of(row: &Row) -> Duration {
+    row.1.map_or(elb::SETTLE_AFTER.min(ceiling_of(row)), |interval| {
+        Duration::from_secs(interval.parse::<u64>().expect("the row states a cadence"))
+            .min(ceiling_of(row))
+    })
 }
 
 /// Create an HTTP target group under one row's schedule, and answer its ARN.
@@ -204,9 +220,7 @@ async fn the_checks_of_a_registration_are_made_on_the_cadence_its_group_carries(
     // only its schedule read: a row is waited on only where the schedule its own configuration
     // asks for puts the whole run well inside the deadline above.
     let waited_for = |row: &Row| {
-        let spacing = row.1.map_or(elb::SETTLE_AFTER.min(ceiling_of(row)), |interval| {
-            Duration::from_secs(interval.parse::<u64>().expect("the row states a cadence"))
-        });
+        let spacing = spacing_of(row);
         let checks = row.2 .0.parse::<u32>().expect("the row states a threshold");
         spacing * checks * 3 <= DEADLINE
     };
@@ -222,19 +236,20 @@ async fn the_checks_of_a_registration_are_made_on_the_cadence_its_group_carries(
         let configured = interval.map(|interval| {
             Duration::from_secs(interval.parse::<u64>().expect("the row states a cadence"))
         });
-        // ...and the span a group that asked for NO cadence is checked at is held so the whole
-        // run of checks either threshold counts falls inside the span this emulator owes a move of
-        // its own in, which is the crate's own reading (`elb::spacing_ceiling`) rather than one
-        // restated here.
-        let expected = configured.unwrap_or_else(|| elb::SETTLE_AFTER.min(ceiling_of(row)));
+        // ...and every row's spacing is held under the ceiling its own configuration puts on the
+        // whole run of checks either threshold counts ([`ceiling_of`]): the span this emulator owes
+        // a move of its own in for a group that asked for no cadence, and the longest run a polling
+        // client is kept at for one that did.
+        let expected = spacing_of(row);
         assert_eq!(
             spacing, expected,
             "case {case:?}: expected the checks {expected:?} apart, got {spacing:?}"
         );
         assert!(
-            configured.is_none_or(|configured| spacing == configured),
-            "case {case:?}: expected the checks exactly the cadence the group carries \
-             ({configured:?}) apart, got {spacing:?}"
+            configured.is_none_or(|configured| spacing == configured.min(ceiling_of(row))),
+            "case {case:?}: expected the checks the cadence the group carries ({configured:?}) \
+             apart, held to {:?}, got {spacing:?}",
+            ceiling_of(row)
         );
         let into = checks_due_at
             .duration_since(registered_at)

@@ -14,10 +14,12 @@
 //!   (`TargetHealth$State`), which a registration whose checks have already decided is not in
 //!   — so re-stating one determines nothing anew and starts no run of checks again. A key the
 //!   group does NOT hold is a new registration and does begin its checking; one a
-//!   deregistration put in `draining` is returned to service, since `draining` is "in the
-//!   process of being deregistered and the deregistration delay period has not expired"
-//!   (`TargetHealth$Reason` `Target.DeregistrationInProgress`), which a target registered
-//!   again is not.
+//!   deregistration put in `draining` is returned to service as the SAME registration, since
+//!   `draining` is "in the process of being deregistered and the deregistration delay period
+//!   has not expired" (`TargetHealth$Reason` `Target.DeregistrationInProgress`), which a target
+//!   registered again is not, and the checks of it never stopped — `unhealthy.draining`
+//!   (`TargetHealthStateEnum`) is the model's own word for a draining registration whose checks
+//!   are failing — so it keeps the verdict those checks reached.
 //! * THE DRAIN A DEREGISTRATION WAITS OUT. It is the value the attribute CARRIES for the
 //!   group — `deregistration_delay.timeout_seconds`, "the amount of time, in seconds, for
 //!   Elastic Load Balancing to wait before changing the state of a deregistering target from
@@ -190,8 +192,9 @@ struct Restated {
 }
 
 /// RULE: a request that names a target the group already holds re-states the registration that
-/// exists — it keeps its identity and the verdict its health checks reached — while a key the
-/// group does not hold is a new registration and one that is draining is returned to service.
+/// exists — it keeps its identity and the verdict its health checks reached, whether that
+/// registration is in service or draining — while a key the group does not hold is a new
+/// registration.
 #[tokio::test]
 async fn a_re_registration_re_states_the_registration_that_exists() {
     let rows: [Restated; 6] = [
@@ -243,10 +246,12 @@ async fn a_re_registration_re_states_the_registration_that_exists() {
             case: "a target a deregistration put in draining",
             names: &[(HELD, None)],
             draining: true,
-            // Returned to service: whatever the checks then say about it, it is no longer
-            // leaving the group.
-            expected: &[(HELD, GROUP_PORT, "!draining")],
-            keeps_its_instant: false,
+            // Returned to service: the deregistration is cancelled and the registration is the
+            // one that was there all along — its checks never stopped, which is what
+            // `unhealthy.draining` is the model's word for — so it keeps the verdict they
+            // reached.
+            expected: &[(HELD, GROUP_PORT, "healthy")],
+            keeps_its_instant: true,
         },
     ];
 

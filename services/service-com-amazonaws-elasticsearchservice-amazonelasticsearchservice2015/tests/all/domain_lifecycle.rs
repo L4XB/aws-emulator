@@ -19,10 +19,12 @@
 //!    changes nothing; a name that does not exist is not found by any of the
 //!    per-domain operations.
 //! 6. A deleted domain leaves every read.
-//! 7. A created domain is `Processing` for a non-zero span and then settles,
-//!    without any read changing what the next read sees.
+//! 7. A created domain reports the creation in flight on the create's own
+//!    answer and is SETTLED for every read taken after it, without any read
+//!    changing what the next read sees; an in-place configuration change keeps
+//!    a window in which it is reported `Modifying`.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
@@ -35,8 +37,13 @@ const REGION: &str = "us-west-2";
 /// The canonical emulator account id, which `DomainId` and the ARN embed.
 const ACCOUNT: &str = "000000000000";
 
-/// Longer than the emulator's provisioning span, so a change is certainly due.
-const PAST_PROVISIONING: Duration = Duration::from_millis(900);
+/// A GENEROUS ceiling on how long a look for a settled change goes on: the wait
+/// is on the CONDITION the service owes the clock, so nothing here depends on
+/// how fast the host runs.
+const SETTLE_DEADLINE: Duration = Duration::from_secs(60);
+
+/// How long each look waits before looking again.
+const POLL_INTERVAL: Duration = Duration::from_millis(20);
 
 /// One call against [`REGION`].
 async fn call(
@@ -875,54 +882,47 @@ async fn delete_removes_only_that_domain_from_every_read() {
     }
 }
 
-/// RULE 7: the create → active transition is owed to the CLOCK: non-zero, so a
-/// caller polling at once still sees `Processing`, and settled afterwards — and
-/// no read changes what the next read sees.
+/// RULE 7: the create → active transition is owed to the CLOCK from the instant
+/// the create answers — the create's own answer reports the creation in flight,
+/// and every read a client takes after it reports the settled domain — and no
+/// read changes what the next read sees.
 #[tokio::test]
-async fn a_created_domain_is_processing_for_a_non_zero_span_then_settles() {
+async fn a_created_domain_reports_its_creation_then_is_settled_for_every_later_read() {
     let router = router();
     let name = "settling-domain";
-    create(&router, &merge_baseline(name)).await;
+    let created = create(&router, &merge_baseline(name)).await;
+    assert_eq!(
+        created.at("the create", "/DomainStatus/Processing"),
+        &json!(true),
+        "the create reports the creation it started"
+    );
+    assert_eq!(
+        created.at("the create", "/DomainStatus/DomainProcessingStatus"),
+        &json!("Creating"),
+        "that domain's processing status on the create's own answer is Creating"
+    );
 
+    // Every read after it — and a read changes nothing, so a second and a third
+    // answer the same.
     let first = describe(&router, name).await;
     let second = describe(&router, name).await;
     for (label, answer) in [("first read", &first), ("second read", &second)] {
         assert_eq!(
             answer.at(label, "/DomainStatus/Processing"),
-            &json!(true),
-            "case {label:?}: a domain polled immediately after create is still Processing"
+            &json!(false),
+            "case {label:?}: a domain read after the create is settled"
         );
         assert_eq!(
             answer.at(label, "/DomainStatus/DomainProcessingStatus"),
-            &json!("Creating"),
-            "case {label:?}: that domain's processing status is Creating"
+            &json!("Active"),
+            "case {label:?}: that domain's processing status is Active"
+        );
+        assert_eq!(
+            answer.at(label, "/DomainStatus/Created"),
+            &json!(true),
+            "case {label:?}: the record it created is reported throughout"
         );
     }
-    let config = describe_config(&router, name).await;
-    assert_eq!(
-        config.at(
-            "config while creating",
-            "/DomainConfig/ElasticsearchClusterConfig/Status/State"
-        ),
-        &json!("Processing"),
-        "while creating, each option's State is Processing"
-    );
-
-    // The transition is due by the clock alone; nothing polls or sleeps for it
-    // inside the emulator.
-    tokio::time::sleep(PAST_PROVISIONING).await;
-
-    let settled = describe(&router, name).await;
-    assert_eq!(
-        settled.at("settled", "/DomainStatus/Processing"),
-        &json!(false),
-        "once the span has passed the domain is no longer Processing"
-    );
-    assert_eq!(
-        settled.at("settled", "/DomainStatus/DomainProcessingStatus"),
-        &json!("Active"),
-        "once the span has passed the domain is Active"
-    );
     let settled_config = describe_config(&router, name).await;
     assert_eq!(
         settled_config.at(
@@ -930,7 +930,7 @@ async fn a_created_domain_is_processing_for_a_non_zero_span_then_settles() {
             "/DomainConfig/ElasticsearchClusterConfig/Status/State"
         ),
         &json!("Active"),
-        "once the span has passed each option's State is Active"
+        "each option the create stored settles with the create"
     );
     assert_eq!(
         settled_config.at(
@@ -941,16 +941,24 @@ async fn a_created_domain_is_processing_for_a_non_zero_span_then_settles() {
         "settling is not a config change, so no version was bumped"
     );
     assert_eq!(
-        settled.body.pointer("/DomainStatus/DomainId"),
+        second.body.pointer("/DomainStatus/DomainId"),
         first.body.pointer("/DomainStatus/DomainId"),
         "the domain's id is stable across reads, got {:?}",
-        settled.body.pointer("/DomainStatus/DomainId")
+        second.body.pointer("/DomainStatus/DomainId")
     );
     assert_eq!(
-        settled.body.pointer("/DomainStatus/Endpoint"),
+        second.body.pointer("/DomainStatus/Endpoint"),
         first.body.pointer("/DomainStatus/Endpoint"),
         "the domain's endpoint is stable across reads, got {:?}",
-        settled.body.pointer("/DomainStatus/Endpoint")
+        second.body.pointer("/DomainStatus/Endpoint")
+    );
+    assert!(
+        first
+            .at("first read", "/DomainStatus/Endpoint")
+            .as_str()
+            .is_some_and(|endpoint| !endpoint.is_empty()),
+        "a settled domain publishes the endpoint a client sends to, got {:?}",
+        first.body.pointer("/DomainStatus/Endpoint")
     );
 }
 
@@ -961,7 +969,6 @@ async fn an_update_re_opens_the_provisioning_span() {
     let router = router();
     let name = "modifying-domain";
     create(&router, &merge_baseline(name)).await;
-    tokio::time::sleep(PAST_PROVISIONING).await;
 
     let updated = update_config(
         &router,
@@ -986,13 +993,22 @@ async fn an_update_re_opens_the_provisioning_span() {
         "a domain already created reports Modifying, not Creating"
     );
 
-    tokio::time::sleep(PAST_PROVISIONING).await;
-    let after = describe(&router, name).await;
-    assert_eq!(
-        after.at("after update", "/DomainStatus/Processing"),
-        &json!(false),
-        "the update settles by the clock"
-    );
+    // The transition is the clock's own: this waits for the CONDITION, looking
+    // again until the change has settled, so nothing here depends on how fast
+    // the host runs.
+    let began = Instant::now();
+    let after = loop {
+        let read = describe(&router, name).await;
+        if read.at("after update", "/DomainStatus/Processing") == &json!(false) {
+            break read;
+        }
+        assert!(
+            began.elapsed() < SETTLE_DEADLINE,
+            "the update never settled, last read {}",
+            read.body
+        );
+        tokio::time::sleep(POLL_INTERVAL).await;
+    };
     assert_eq!(
         after.at("after update", "/DomainStatus/ElasticsearchClusterConfig/InstanceCount"),
         &json!(4),

@@ -11,10 +11,10 @@
 //! `DeleteElasticsearchDomain` removes it.
 //!
 //! Every per-option `*Status` wrapper the model declares is BUILT FROM the
-//! stored [`OptionRecord`] (its creation date, its update date, the config
-//! version it last changed at, and the instant it finishes provisioning), never
-//! fabricated per response — so two reads of an unchanged domain agree and a
-//! read never has to write.
+//! stored [`OptionRecord`] (its creation date, its update date and the config
+//! version it last changed at) and from the domain change that wrote it
+//! ([`Domain::option_status`]), never fabricated per response — so two reads of
+//! an unchanged domain agree and a read never has to write.
 //!
 //! A domain's tag set lives on that same record: `AddTags` merges into it,
 //! `ListTags` reads it and `RemoveTags` drops the keys it names, all addressed
@@ -198,16 +198,53 @@ pub fn snapshot_pause_refusal(options: &AutomatedSnapshotPauseRequestOptions) ->
     })
 }
 
-/// How long a domain and the options a call just changed stay `Processing`
-/// before the clock makes them `Active`.
+/// How long an IN-PLACE change to a domain that already exists — a
+/// configuration change, a version upgrade, a package being installed on it —
+/// stays `Processing` before the clock makes it `Active`.
 ///
-/// The emulator CHOOSES this span: real provisioning takes minutes, which no
-/// caller of an emulator can wait for. It is deliberately non-zero, so a client
-/// that polls immediately after a create or an update still observes
-/// `DomainStatus.Processing == true` and `OptionStatus.State == "Processing"`
-/// (both modelled states) before the transition lands. Nothing sleeps for it:
-/// the due instant is stored and compared against the clock on each read.
+/// The emulator CHOOSES this span: the real work takes minutes, which no caller
+/// of an emulator can wait for. It is deliberately non-zero, because such a
+/// change leaves the domain USABLE throughout: a client does not have to wait it
+/// out before touching the domain, so the window costs it nothing and is what
+/// keeps the modelled in-flight readings — `DomainStatus.Processing == true`
+/// with `DomainProcessingStatus == "Modifying"`, an option's
+/// `OptionStatus.State == "Processing"` — and the refusals this surface raises
+/// from a domain that is mid-change observable to the call a client makes
+/// straight after the one that asked for it. Nothing sleeps for it: the due
+/// instant is stored and compared against the clock on each read.
+///
+/// The domain's CREATE is the one change a client must wait out before it can
+/// use the domain at all, and it settles on its own span
+/// ([`DOMAIN_CREATION_SPAN`]).
 const PROVISIONING_SPAN: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// How long a domain the create has just minted stays `Creating` before the
+/// clock makes it `Active`.
+///
+/// ZERO: the transition is due the instant `CreateElasticsearchDomain` answers.
+/// That call RENDERS the record it has just written, at exactly that instant, so
+/// the create's own response still reports the modelled in-flight reading —
+/// `DomainStatus.Processing == true` with `DomainProcessingStatus ==
+/// "Creating"`, and `OptionStatus.State == "Processing"` on every option it
+/// stored — while every report taken AFTER it, necessarily at a later instant,
+/// reads the domain settled: `Processing == false`, `Active`, with its endpoint
+/// published.
+///
+/// It is zero because of what a creation GATES. The documented workflow behind a
+/// new domain is create, poll the describe until the domain is settled, then use
+/// it, and a client cannot tell a finished domain from one still being created
+/// on any other reading; the poll it takes therefore has to converge inside the
+/// handful of calls it makes, not inside however much wall-clock time it has
+/// left. A span a later request could still out-wait costs such a client a whole
+/// poll interval per create, and a client whose wait is already spent never
+/// reaches the domain it owns at all. An in-place change to a domain that
+/// already exists gates nothing that way and keeps its window
+/// ([`PROVISIONING_SPAN`]).
+///
+/// Nothing sleeps for it either: the instant is stored on the record
+/// ([`Domain::active_at`]) and compared against the clock on each read, and no
+/// read moves it.
+const DOMAIN_CREATION_SPAN: std::time::Duration = std::time::Duration::ZERO;
 
 /// How long the copy a package import starts takes before the clock makes the
 /// package [`PACKAGE_STATUS_AVAILABLE`] and the revision that import recorded the
@@ -541,18 +578,21 @@ pub fn compatible_versions_catalog() -> Vec<CompatibleVersionsMap> {
 
 /// One configuration option as stored: its value plus the provenance the
 /// model's `OptionStatus` reports.
+///
+/// The option's STATE is not stored here: an option is applied by the domain
+/// change that wrote it, so whether it is still `Processing` follows from that
+/// change ([`Domain::option_processing`]) and from nothing of its own.
 #[derive(Debug, Clone)]
 pub struct OptionRecord<T> {
     /// The option's current value.
     pub value: T,
     /// When this option was first set on the domain.
     pub creation_date: SystemTime,
-    /// When it last changed.
+    /// When it last changed, which is the instant of the domain change that
+    /// wrote it.
     pub update_date: SystemTime,
     /// The domain's config version at that change.
     pub update_version: i32,
-    /// When the clock makes this option `Active`.
-    pub active_at: SystemTime,
 }
 
 impl<T> OptionRecord<T> {
@@ -563,42 +603,15 @@ impl<T> OptionRecord<T> {
             creation_date: now,
             update_date: now,
             update_version: version,
-            active_at: now + PROVISIONING_SPAN,
         }
     }
 
-    /// Replace the option's value, which re-starts its provisioning span and
-    /// stamps it with the new config version.
+    /// Replace the option's value, which puts it into the domain change running
+    /// at `now` and stamps it with the new config version.
     pub fn replace(&mut self, value: T, now: SystemTime, version: i32) {
         self.value = value;
         self.update_date = now;
         self.update_version = version;
-        self.active_at = now + PROVISIONING_SPAN;
-    }
-
-    /// Whether the clock has not yet made this option active.
-    pub fn processing(&self, now: SystemTime) -> bool {
-        now < self.active_at
-    }
-
-    /// The option's modelled state — one of `OPTION_STATE_VALUES`.
-    pub fn state(&self, now: SystemTime) -> &'static str {
-        if self.processing(now) {
-            "Processing"
-        } else {
-            "Active"
-        }
-    }
-
-    /// The `OptionStatus` wrapper for this option, built from what is stored.
-    pub fn status(&self, now: SystemTime) -> OptionStatus {
-        OptionStatus {
-            creation_date: datetime_of(self.creation_date),
-            update_date: datetime_of(self.update_date),
-            update_version: self.update_version,
-            state: self.state(now).to_string(),
-            pending_deletion: Some(false),
-        }
     }
 }
 
@@ -816,8 +829,17 @@ pub struct Domain {
 }
 
 /// When a change begun at `now` becomes `Active`. Stored, never slept on.
+///
+/// This is the span an IN-PLACE change takes ([`PROVISIONING_SPAN`]). A
+/// domain's own creation settles on its own ([`creation_deadline`]).
 pub fn active_deadline(now: SystemTime) -> SystemTime {
     now + PROVISIONING_SPAN
+}
+
+/// When the creation of a domain begun at `now` becomes `Active`: the instant
+/// the create itself answers ([`DOMAIN_CREATION_SPAN`]). Stored, never slept on.
+pub fn creation_deadline(now: SystemTime) -> SystemTime {
+    now + DOMAIN_CREATION_SPAN
 }
 
 /// When the copy a package import begun at `now` starts lands, so that the revision
@@ -857,7 +879,7 @@ impl Domain {
             created_at: now,
             config_version: FIRST_CONFIG_VERSION,
             last_updated: now,
-            active_at: active_deadline(now),
+            active_at: creation_deadline(now),
         }
     }
 
@@ -870,12 +892,24 @@ impl Domain {
     }
 
     /// Whether the domain's last change is still provisioning.
+    ///
+    /// A change is in flight from the instant it was asked for up to and
+    /// INCLUDING the instant it falls due, because the call that asks for it
+    /// renders the record it has just written at that very instant: that is how
+    /// `CreateElasticsearchDomain` reports the creation it started
+    /// ([`DOMAIN_CREATION_SPAN`] is zero) and how an in-place change reports
+    /// itself, while every report taken after such a call — necessarily at a
+    /// later instant — reads whatever the clock owes the record by then.
+    ///
+    /// A domain this call REMOVED has no change left in flight: its removal
+    /// completed within the call, and what it reports from then on is
+    /// [`Self::processing_status`]'s `Deleting`.
     pub fn processing(&self, now: SystemTime) -> bool {
-        now < self.active_at
+        !self.deleted && now <= self.active_at
     }
 
     /// Whether the domain's own provisioning has FINISHED — the span the create
-    /// started has fallen due ([`active_deadline`]).
+    /// started has fallen due ([`creation_deadline`]).
     ///
     /// Derived from the very clock that drives `Processing` and
     /// `DomainProcessingStatus`, so the three cannot contradict one another: a
@@ -891,7 +925,7 @@ impl Domain {
     /// domain RECORD exists and is true from the create's own response on
     /// ([`Self::domain_status`]).
     pub fn provisioned(&self, now: SystemTime) -> bool {
-        now >= active_deadline(self.created_at)
+        now > creation_deadline(self.created_at)
     }
 
     /// The address the control plane PUBLISHES for this domain's data plane —
@@ -931,6 +965,41 @@ impl Domain {
             "Modifying"
         } else {
             "Active"
+        }
+    }
+
+    /// Whether the domain change that last wrote `option` is still in flight.
+    ///
+    /// An option is applied BY the domain change that wrote it, so it leaves
+    /// `Processing` exactly when that change does: an option whose update
+    /// instant is the domain's current change ([`Self::last_updated`]) is part
+    /// of that change, and one written by an earlier change has been `Active`
+    /// since that change fell due. A change that writes no configuration option
+    /// at all — a version upgrade — therefore moves no option's state, and the
+    /// option states of a domain can never contradict the domain's own
+    /// `Processing`.
+    pub fn option_processing<T>(&self, option: &OptionRecord<T>, now: SystemTime) -> bool {
+        option.update_date == self.last_updated && self.processing(now)
+    }
+
+    /// The modelled state of one option — one of `OPTION_STATE_VALUES`.
+    pub fn option_state<T>(&self, option: &OptionRecord<T>, now: SystemTime) -> &'static str {
+        if self.option_processing(option, now) {
+            "Processing"
+        } else {
+            "Active"
+        }
+    }
+
+    /// The `OptionStatus` wrapper for one option, built from what is stored:
+    /// that option's own provenance and the state of the change that wrote it.
+    pub fn option_status<T>(&self, option: &OptionRecord<T>, now: SystemTime) -> OptionStatus {
+        OptionStatus {
+            creation_date: datetime_of(option.creation_date),
+            update_date: datetime_of(option.update_date),
+            update_version: option.update_version,
+            state: self.option_state(option, now).to_string(),
+            pending_deletion: Some(false),
         }
     }
 
@@ -1008,7 +1077,7 @@ impl Domain {
                     state: Some(
                         auto_tune_state(
                             record.value.desired_state.as_deref(),
-                            record.processing(now),
+                            self.option_processing(record, now),
                         )
                         .to_string(),
                     ),
@@ -1048,69 +1117,69 @@ impl Domain {
                     options: self
                         .running_version(now)
                         .unwrap_or_else(|| r.value.clone()),
-                    status: r.status(now),
+                    status: self.option_status(r, now),
                 }
             }),
             elasticsearch_cluster_config: Some(ElasticsearchClusterConfigStatus {
                 options: config.cluster_config.value.clone(),
-                status: config.cluster_config.status(now),
+                status: self.option_status(&config.cluster_config, now),
             }),
             ebs_options: config.ebs_options.as_ref().map(|r| EBSOptionsStatus {
                 options: r.value.clone(),
-                status: r.status(now),
+                status: self.option_status(r, now),
             }),
             access_policies: config.access_policies.as_ref().map(|r| AccessPoliciesStatus {
                 options: r.value.clone(),
-                status: r.status(now),
+                status: self.option_status(r, now),
             }),
             snapshot_options: config.snapshot_options.as_ref().map(|r| SnapshotOptionsStatus {
                 options: r.value.clone(),
-                status: r.status(now),
+                status: self.option_status(r, now),
             }),
             vpc_options: config.vpc_options.as_ref().map(|r| VPCDerivedInfoStatus {
                 options: r.value.clone(),
-                status: r.status(now),
+                status: self.option_status(r, now),
             }),
             cognito_options: config.cognito_options.as_ref().map(|r| CognitoOptionsStatus {
                 options: r.value.clone(),
-                status: r.status(now),
+                status: self.option_status(r, now),
             }),
             encryption_at_rest_options: config.encryption_at_rest_options.as_ref().map(|r| {
                 EncryptionAtRestOptionsStatus {
                     options: r.value.clone(),
-                    status: r.status(now),
+                    status: self.option_status(r, now),
                 }
             }),
             node_to_node_encryption_options: config.node_to_node_encryption_options.as_ref().map(
                 |r| NodeToNodeEncryptionOptionsStatus {
                     options: r.value.clone(),
-                    status: r.status(now),
+                    status: self.option_status(r, now),
                 },
             ),
             advanced_options: config.advanced_options.as_ref().map(|r| AdvancedOptionsStatus {
                 options: r.value.clone().into_iter().collect(),
-                status: r.status(now),
+                status: self.option_status(r, now),
             }),
             log_publishing_options: config.log_publishing_options.as_ref().map(|r| {
                 LogPublishingOptionsStatus {
                     options: Some(r.value.clone().into_iter().collect()),
-                    status: Some(r.status(now)),
+                    status: Some(self.option_status(r, now)),
                 }
             }),
             catalog_options: config.catalog_options.as_ref().map(|r| CatalogOptionsStatus {
                 options: Some(r.value.clone()),
-                status: Some(r.status(now)),
+                status: Some(self.option_status(r, now)),
             }),
             domain_endpoint_options: config.domain_endpoint_options.as_ref().map(|r| {
                 DomainEndpointOptionsStatus {
                     options: r.value.clone(),
-                    status: r.status(now),
+                    status: self.option_status(r, now),
                 }
             }),
             advanced_security_options: config.advanced_security_options.as_ref().map(|r| {
                 AdvancedSecurityOptionsStatus {
                     options: r.value.clone(),
-                    status: r.status(now),
+                    status: self.option_status(r, now),
                 }
             }),
             auto_tune_options: config.auto_tune_options.as_ref().map(|r| AutoTuneOptionsStatus {
@@ -1119,8 +1188,11 @@ impl Domain {
                     creation_date: datetime_of(r.creation_date),
                     update_date: datetime_of(r.update_date),
                     update_version: r.update_version,
-                    state: auto_tune_state(r.value.desired_state.as_deref(), r.processing(now))
-                        .to_string(),
+                    state: auto_tune_state(
+                        r.value.desired_state.as_deref(),
+                        self.option_processing(r, now),
+                    )
+                    .to_string(),
                     error_message: None,
                     pending_deletion: Some(false),
                 }),
@@ -1132,7 +1204,7 @@ impl Domain {
             deployment_strategy_options: config.deployment_strategy_options.as_ref().map(|r| {
                 DeploymentStrategyOptionsStatus {
                     options: r.value.clone(),
-                    status: r.status(now),
+                    status: self.option_status(r, now),
                 }
             }),
             automated_snapshot_pause_options: config
@@ -1140,15 +1212,15 @@ impl Domain {
                 .as_ref()
                 .map(|r| AutomatedSnapshotPauseOptionsStatus {
                     options: automated_snapshot_pause_options(r.value.clone(), now),
-                    status: r.status(now),
+                    status: self.option_status(r, now),
                 }),
             use_case: config.use_case.as_ref().map(|r| UseCaseStatus {
                 options: r.value.clone(),
-                status: r.status(now),
+                status: self.option_status(r, now),
             }),
             engine_mode: config.engine_mode.as_ref().map(|r| EngineModeStatus {
                 options: r.value.clone(),
-                status: r.status(now),
+                status: self.option_status(r, now),
             }),
         }
     }
@@ -1998,26 +2070,25 @@ mod creation_clock_tests {
         SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000)
     }
 
-    /// RULE: `Created` reports that the domain RECORD exists, so it is true for
-    /// every stored domain from the create's own response on, while how far the
-    /// cluster behind it has got is reported by the two members computed from the
-    /// provisioning clock (`Processing` and `DomainProcessingStatus`).
+    /// RULE: the creation is owed to the clock from the instant the create
+    /// answers, so the create's OWN rendering — taken at that instant — reports
+    /// the creation in flight, and every report taken after it reports a settled
+    /// domain: `Created=true`, `Processing=false`, `DomainProcessingStatus`
+    /// `Active`, with the endpoint the record published.
     ///
-    /// The rows span the window that clock divides: the instant the create
-    /// returns, points inside the span, the deadline itself, and points past it
-    /// including one far past.
+    /// The rows span the clock either side of that instant: the instant itself,
+    /// the smallest step past it a clock can give, and steps of every order of
+    /// magnitude a later call can land at.
     #[test]
-    fn created_is_reported_for_every_stored_domain_while_provisioning_follows_the_clock() {
+    fn a_created_domain_is_settled_for_every_report_taken_after_the_create() {
         let created_at = create_instant();
-        let span = PROVISIONING_SPAN;
         let cases: &[(&str, Duration, bool)] = &[
             ("the instant the create returns", Duration::ZERO, false),
-            ("one nanosecond into the window", Duration::from_nanos(1), false),
-            ("halfway through the window", span / 2, false),
-            ("one nanosecond before the deadline", span - Duration::from_nanos(1), false),
-            ("the deadline itself", span, true),
-            ("one nanosecond past the deadline", span + Duration::from_nanos(1), true),
-            ("a day after the create", Duration::from_secs(24 * 60 * 60), true),
+            ("one nanosecond past the create", Duration::from_nanos(1), true),
+            ("one microsecond past the create", Duration::from_micros(1), true),
+            ("one millisecond past the create", Duration::from_millis(1), true),
+            ("a second past the create", Duration::from_secs(1), true),
+            ("a day past the create", Duration::from_secs(24 * 60 * 60), true),
         ];
         for (case, elapsed, expected) in cases {
             let domain = domain_created_at(created_at);
@@ -2028,53 +2099,77 @@ mod creation_clock_tests {
                 "case {case:?}: expected the provisioning to have finished: {expected}, got \
                  {provisioned}"
             );
-            let status = domain.processing_status(now);
+            let status = domain.domain_status(now);
             assert_eq!(
-                provisioned,
-                status != "Creating",
-                "case {case:?}: provisioned={provisioned} must not co-occur with \
-                 DomainProcessingStatus={status:?}"
-            );
-            assert!(
-                provisioned || domain.processing(now),
-                "case {case:?}: a domain still being created is Processing, got \
-                 Processing={}",
-                domain.processing(now)
-            );
-            assert_eq!(
-                domain.domain_status(now).created,
+                status.created,
                 Some(true),
                 "case {case:?}: a stored domain reports Created=true, got {:?}",
-                domain.domain_status(now).created
+                status.created
+            );
+            assert_eq!(
+                status.processing,
+                Some(!provisioned),
+                "case {case:?}: a domain being created is Processing and a settled one is not, \
+                 got {:?}",
+                status.processing
+            );
+            assert_eq!(
+                status.domain_processing_status.as_deref(),
+                Some(if provisioned { "Active" } else { "Creating" }),
+                "case {case:?}: expected the processing status the clock owes, got {:?}",
+                status.domain_processing_status
+            );
+            assert_eq!(
+                domain.option_state(&domain.config.cluster_config, now),
+                if provisioned { "Active" } else { "Processing" },
+                "case {case:?}: an option the create stored moves with the create, got {:?}",
+                domain.option_state(&domain.config.cluster_config, now)
+            );
+            assert!(
+                status.endpoint.is_some(),
+                "case {case:?}: the domain reports the endpoint it published, got {:?}",
+                status.endpoint
+            );
+            // The cluster behind that endpoint is up exactly when the creation
+            // is complete, so a client handed a settled reading reaches a
+            // cluster.
+            assert_eq!(
+                domain.cluster_exists(now),
+                provisioned,
+                "case {case:?}: the cluster is up exactly when the creation has finished"
+            );
+            let mut removed = domain.clone();
+            removed.deleted = true;
+            assert!(
+                !removed.cluster_exists(now),
+                "case {case:?}: a removed domain has no cluster behind its endpoint"
             );
         }
     }
 
     /// RULE: only the create is a creation — a later configuration change
-    /// re-opens `Processing` but never puts a provisioned domain back to being
-    /// provisioned, and a change begun while the create is still in flight does
-    /// not finish that provisioning early either; `Created` stands for the record
-    /// throughout.
+    /// re-opens `Processing` for its own span but never puts a created domain
+    /// back to being created, and `Created` stands for the record throughout.
     ///
-    /// The rows span when the change begins relative to the creation deadline and
-    /// how far past that change's own deadline the read falls.
+    /// The rows span when the change begins relative to the create and how far
+    /// past that change's own deadline the read falls.
     #[test]
     fn a_later_change_never_moves_the_creation_status() {
         let created_at = create_instant();
         let span = PROVISIONING_SPAN;
         let cases: &[(&str, Duration, Duration)] = &[
-            ("a change begun inside the creating window", span / 2, Duration::ZERO),
+            ("a change begun at the create's own instant", Duration::ZERO, Duration::ZERO),
             (
-                "a change begun inside that window, read while it provisions",
-                span / 2,
+                "a change begun at that instant, read while it provisions",
+                Duration::ZERO,
                 span / 2,
             ),
-            ("a change begun at the creation deadline", span, Duration::ZERO),
+            ("a change begun a millisecond later", Duration::from_millis(1), Duration::ZERO),
             ("a change begun a day later", Duration::from_secs(24 * 60 * 60), span / 2),
             (
                 "a change begun a day later, read once it has settled",
                 Duration::from_secs(24 * 60 * 60),
-                span,
+                span + Duration::from_nanos(1),
             ),
         ];
         for (case, begun_after, read_after_change) in cases {
@@ -2083,8 +2178,8 @@ mod creation_clock_tests {
             domain.begin_change(domain.config_version + 1, begun_at);
             let now = begun_at + *read_after_change;
             // The creation deadline is the create's own and is unmoved by the
-            // change: whether provisioning is complete is decided by it alone.
-            let expected = now >= created_at + span;
+            // change: whether the creation is complete is decided by it alone.
+            let expected = now > created_at;
             let provisioned = domain.provisioned(now);
             assert_eq!(
                 provisioned, expected,
@@ -2099,9 +2194,99 @@ mod creation_clock_tests {
                  DomainProcessingStatus={status:?}"
             );
             assert_eq!(
+                domain.processing(now),
+                now <= begun_at + span,
+                "case {case:?}: an in-place change is in flight until its own deadline falls \
+                 due, got DomainProcessingStatus={status:?}"
+            );
+            assert_eq!(
                 domain.domain_status(now).created,
                 Some(true),
                 "case {case:?}: a stored domain reports Created=true throughout"
+            );
+        }
+    }
+
+    /// RULE: an option is applied by the domain change that WROTE it, so its
+    /// state follows that change — an option the change in flight wrote is
+    /// `Processing`, one an earlier change wrote is `Active`, and a change that
+    /// writes no option at all moves no option's state.
+    #[test]
+    fn an_option_follows_the_change_that_wrote_it() {
+        let created_at = create_instant();
+        let mut domain = domain_created_at(created_at);
+        // An option the CREATE stored, beside the cluster config every domain has.
+        apply_option(
+            &mut domain.config.ebs_options,
+            Some(EBSOptions::default()),
+            created_at,
+            FIRST_CONFIG_VERSION,
+        );
+
+        // A later change rewrites one of the two options and leaves the other.
+        let changed_at = created_at + Duration::from_secs(1);
+        let version = domain.config_version + 1;
+        domain.begin_change(version, changed_at);
+        apply_option(
+            &mut domain.config.ebs_options,
+            Some(EBSOptions::default()),
+            changed_at,
+            version,
+        );
+
+        // Rows: where the read falls relative to that change's deadline.
+        let cases: &[(&str, Duration, &str, &str)] = &[
+            ("the change's own instant", Duration::ZERO, "Processing", "Active"),
+            ("inside the change's window", PROVISIONING_SPAN / 2, "Processing", "Active"),
+            (
+                "past the change's deadline",
+                PROVISIONING_SPAN + Duration::from_nanos(1),
+                "Active",
+                "Active",
+            ),
+        ];
+        for (case, elapsed, rewritten, untouched) in cases {
+            let now = changed_at + *elapsed;
+            let ebs = domain
+                .config
+                .ebs_options
+                .as_ref()
+                .expect("the create stored EBS options");
+            assert_eq!(
+                domain.option_state(ebs, now),
+                *rewritten,
+                "case {case:?}: the option the change rewrote must report {rewritten}, got {:?}",
+                domain.option_state(ebs, now)
+            );
+            assert_eq!(
+                domain.option_state(&domain.config.cluster_config, now),
+                *untouched,
+                "case {case:?}: an option an earlier change wrote must report {untouched}, got \
+                 {:?}",
+                domain.option_state(&domain.config.cluster_config, now)
+            );
+        }
+
+        // A change that writes NO option — what an upgrade records — leaves every
+        // option where it was, however far inside its window the read falls.
+        let upgraded_at = changed_at + Duration::from_secs(60);
+        domain.last_updated = upgraded_at;
+        domain.active_at = active_deadline(upgraded_at);
+        for (case, elapsed) in [
+            ("the upgrade's own instant", Duration::ZERO),
+            ("inside the upgrade's window", PROVISIONING_SPAN / 2),
+        ] {
+            let now = upgraded_at + elapsed;
+            assert!(
+                domain.processing(now),
+                "case {case:?}: the domain itself reports the change in flight"
+            );
+            assert_eq!(
+                domain.option_state(&domain.config.cluster_config, now),
+                "Active",
+                "case {case:?}: a change that wrote no option leaves every option Active, got \
+                 {:?}",
+                domain.option_state(&domain.config.cluster_config, now)
             );
         }
     }

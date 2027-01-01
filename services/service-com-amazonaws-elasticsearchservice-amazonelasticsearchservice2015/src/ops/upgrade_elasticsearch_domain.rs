@@ -324,8 +324,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         domain.upgrade = Some(upgrade);
         // The domain is undergoing a change — an in-place move onto the target release,
         // or the cloned cluster being stood up — so it provisions for the same span
-        // every other change of this surface does. The config version is NOT bumped:
-        // an upgrade changes no configuration OPTION, so no option's provenance moves.
+        // every other IN-PLACE change of this surface does. The config version is NOT
+        // bumped: an upgrade changes no configuration OPTION, so no option's provenance
+        // moves.
         domain.last_updated = now;
         domain.active_at = crate::state::active_deadline(now);
         let change = crate::state::DomainChange {

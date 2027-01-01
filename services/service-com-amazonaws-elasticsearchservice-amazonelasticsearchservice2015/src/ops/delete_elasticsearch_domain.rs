@@ -173,9 +173,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The removed record is what the response reports. The removal is
         // complete when this call returns, so the reported status is terminal:
-        // Deleted, and no change left pending (`active_at` moves to now, so
-        // `Processing` is false rather than advertising a window no later read
-        // could observe).
+        // Deleted, with no change left pending — a removed domain reports no
+        // change in flight (`Domain::processing`) rather than advertising a
+        // window no later read could observe — and `Deleting` as its processing
+        // status.
         domain.deleted = true;
         domain.last_updated = now;
         domain.active_at = now;

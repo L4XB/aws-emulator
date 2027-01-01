@@ -1200,17 +1200,36 @@ async fn what_this_cluster_does_not_serve_is_refused_as_the_engine_refuses_it() 
         created.status, created.body
     );
 
-    // A domain still being provisioned has no cluster behind its endpoint yet, so
-    // the address it published answers the block the engine answers while a
-    // cluster is coming up. Read before the provisioning span is waited out.
-    let address = format!("{}/_aws/es-2015-01-01/{domain}", emulator_authority());
-    let creating = emulator.at_address(&address, "GET", "/", None).await;
+    // A domain this call TORE DOWN publishes nothing a client can reach: the
+    // address it published is no longer claimed by this plane at all, because
+    // the record behind it is gone.
+    let torn_down = "refusal-probe-torn-down";
+    let created = emulator.create_domain(torn_down).await;
     assert_eq!(
-        (creating.status, error_type(&creating).as_str()),
-        (503, "cluster_block_exception"),
-        "case \"a domain still being provisioned\": expected the cluster block, got {} with {:?}",
-        creating.status,
-        creating.body
+        created.status, 200,
+        "case \"a domain whose cluster is gone\": the create must answer 200, got {} with {:?}",
+        created.status, created.body
+    );
+    let deleted = emulator
+        .dispatch(
+            emulator_authority(),
+            "DELETE",
+            &format!("{PREFIX}/domain/{torn_down}"),
+            None,
+        )
+        .await;
+    assert_eq!(
+        deleted.status, 200,
+        "case \"a domain whose cluster is gone\": the delete must answer 200, got {} with {:?}",
+        deleted.status, deleted.body
+    );
+    let address = format!("{}/_aws/es-2015-01-01/{torn_down}", emulator_authority());
+    let gone = emulator.at_address(&address, "GET", "/", None).await;
+    assert_ne!(
+        gone.status, 200,
+        "case \"a domain whose cluster is gone\": the address of a removed domain must serve \
+         nothing, got {} with {:?}",
+        gone.status, gone.body
     );
 
     let address = emulator

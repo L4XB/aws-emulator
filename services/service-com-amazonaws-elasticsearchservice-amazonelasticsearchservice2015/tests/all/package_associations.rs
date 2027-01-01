@@ -43,10 +43,6 @@ use crate::harness::{call_in, router, Answer};
 /// The region the test signs for.
 const REGION: &str = "us-west-2";
 
-/// Longer than the emulator's provisioning span, so a transition is certainly
-/// due.
-const PAST_PROVISIONING: Duration = Duration::from_millis(900);
-
 /// The refusal AWS gives an associate against a domain that is not yet on the
 /// latest service software. The sentence pair is the whole message, trailing
 /// space included; nothing is interpolated into it.
@@ -233,40 +229,50 @@ fn member_of(entries: &[Value], member: &str) -> Vec<String> {
         .collect()
 }
 
-/// RULE 1: a domain that has not finished provisioning is not on the latest
-/// service software, so the associate is refused and nothing is written.
+/// RULE 1: a domain that has not finished provisioning a change is not on the
+/// latest service software, so the associate is refused and nothing is written.
 #[tokio::test]
 async fn an_associate_on_a_domain_that_is_still_provisioning_is_refused_and_writes_nothing() {
-    // Rows differ along WHICH change left the domain provisioning: its own
-    // create, and a later config update that starts a fresh span.
-    for case in ["while the create is provisioning", "while an update is provisioning"] {
+    // A domain's CREATE settles with the call that asks for it, so what a later
+    // call can find in flight is an IN-PLACE change; the rows differ along what
+    // that change touches, because none of that decides the gate.
+    let changes: &[(&str, Value)] = &[
+        (
+            "while a cluster resize is provisioning",
+            json!({"ElasticsearchClusterConfig": {
+                "InstanceType": "t2.small.elasticsearch",
+                "InstanceCount": 2
+            }}),
+        ),
+        (
+            "while a storage change is provisioning",
+            json!({"EBSOptions": {"EBSEnabled": true, "VolumeType": "gp2", "VolumeSize": 20}}),
+        ),
+        (
+            "while an advanced option is provisioning",
+            json!({"AdvancedOptions": {"rest.action.multi.allow_explicit_index": "true"}}),
+        ),
+    ];
+    for (case, change) in changes {
         let router = router();
         let package_id = package(&router, "assoc-gate-dict").await;
         let domain_name = domain(&router, "assoc-gate-domain").await;
 
-        if case == "while an update is provisioning" {
-            // Let the create settle, then start another change: the gate is
-            // about the domain being mid-change, not about it being new.
-            tokio::time::sleep(PAST_PROVISIONING).await;
-            let updated = call_in(
-                &router,
-                REGION,
-                "POST",
-                &format!("/2015-01-01/es/domain/{domain_name}/config"),
-                Some(&json!({
-                    "ElasticsearchClusterConfig": {
-                        "InstanceType": "t2.small.elasticsearch",
-                        "InstanceCount": 2
-                    }
-                })),
-            )
-            .await;
-            assert_eq!(
-                updated.status, 200,
-                "case {case:?}: the config update must answer 200, got {} {}",
-                updated.status, updated.body
-            );
-        }
+        // The gate is about the domain being mid-change, so the change is
+        // started here and the associate below arrives while it is in flight.
+        let updated = call_in(
+            &router,
+            REGION,
+            "POST",
+            &format!("/2015-01-01/es/domain/{domain_name}/config"),
+            Some(change),
+        )
+        .await;
+        assert_eq!(
+            updated.status, 200,
+            "case {case:?}: the config update must answer 200, got {} {}",
+            updated.status, updated.body
+        );
 
         let refused = associate(&router, &package_id, &domain_name).await;
         assert_eq!(
@@ -441,7 +447,6 @@ async fn each_list_reports_its_own_resources_associations_and_pages_them() {
     }
     let first = domain(&router, "assoc-domain-first").await;
     let second = domain(&router, "assoc-domain-second").await;
-    tokio::time::sleep(PAST_PROVISIONING).await;
 
     for package_id in &package_ids {
         let answer = associate(&router, package_id, &first).await;
@@ -583,7 +588,6 @@ async fn deleting_a_domain_takes_its_associations_with_it() {
     let package_id = package(&router, "assoc-deleted-dict").await;
     let kept = domain(&router, "assoc-kept-domain").await;
     let doomed = domain(&router, "assoc-doomed-domain").await;
-    tokio::time::sleep(PAST_PROVISIONING).await;
 
     for domain_name in [&kept, &doomed] {
         let answer = associate(&router, &package_id, domain_name).await;

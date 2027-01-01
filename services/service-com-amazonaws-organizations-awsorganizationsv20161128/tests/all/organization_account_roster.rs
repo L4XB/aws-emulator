@@ -320,8 +320,8 @@ async fn the_listing_pages_the_whole_roster_exactly_once_for_every_page_size() {
     };
 
     // The member accounts of the organization, recorded where the control plane records
-    // them: `CreateAccount` is a stub, so the roster the listing pages over is written
-    // through the state the handlers answer from.
+    // them. This suite uses fixed IDs to test ordering and pagination independently
+    // of the request-generated IDs covered by the member_accounts suite.
     {
         let state = engine.state::<ComAmazonawsOrganizationsAwsorganizationsv20161128State>();
         let mut store = state.lock();

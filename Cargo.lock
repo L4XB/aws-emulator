@@ -14286,6 +14286,7 @@ dependencies = [
  "quick-xml",
  "rcgen",
  "regex",
+ "reqwest",
  "serde",
  "serde_json",
  "service-com-amazonaws-accessanalyzer-accessanalyzer",

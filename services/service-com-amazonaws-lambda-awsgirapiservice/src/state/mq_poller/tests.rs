@@ -16,8 +16,10 @@ use ::serde_json::{json, Value};
 use ::service_com_amazonaws_mq_mq::state::message_broker::Message;
 
 use super::{
-    batching_window, filter_event, rabbitmq_event, rabbitmq_record, rendered_timestamp,
-    BrokerTarget, DEFAULT_BATCHING_WINDOW, MAX_HEADER_DEPTH,
+    batching_window, filter_event, rabbitmq_event, rabbitmq_record, reading_owed_by_queue,
+    rendered_timestamp, BrokerTarget, DEFAULT_BATCHING_WINDOW,
+    LAST_PROCESSING_RESULT_BROKER_CONNECT_FAILED, LAST_PROCESSING_RESULT_NO_RECORDS,
+    MAX_HEADER_DEPTH,
 };
 
 /// A message carrying `properties` and `body`, as a publish hands one over.
@@ -442,6 +444,41 @@ fn a_timestamp_property_is_rendered_on_a_twelve_hour_clock() {
             rendered.as_deref(),
             Some(expected),
             "case {case:?}: expected {expected:?}, got {rendered:?}"
+        );
+    }
+}
+
+/// RULE: the reading a READ of a mapping may stand in for is the reading of a pass whose whole
+/// effect IS that reading — a source that cannot be consumed reports that it could not be
+/// reached, a queue that is there and holds nothing reports that no record was processed — while
+/// a queue that HOLDS something is a pass that delivers and is left to the poller alone.
+///
+/// The rows differ along what the rule generalises over: whether the source has a queue to hold
+/// anything at all, and how many messages a queue that is there holds — none, one, a batch's
+/// worth and far more than one batch.
+#[test]
+fn a_read_stands_in_only_for_a_pass_that_delivers_nothing() {
+    // (case, how many messages the mapping's queue holds, the reading the read owes)
+    let rows: Vec<(&str, Option<usize>, Option<&str>)> = vec![
+        (
+            "no queue of that name on the broker",
+            None,
+            Some(LAST_PROCESSING_RESULT_BROKER_CONNECT_FAILED),
+        ),
+        (
+            "a declared queue holding nothing",
+            Some(0),
+            Some(LAST_PROCESSING_RESULT_NO_RECORDS),
+        ),
+        ("a declared queue holding one message", Some(1), None),
+        ("a declared queue holding a batch", Some(10), None),
+        ("a declared queue holding many batches", Some(4_096), None),
+    ];
+    for (case, held, expected) in rows {
+        let owed = reading_owed_by_queue(held);
+        assert_eq!(
+            owed, expected,
+            "case {case:?}: expected the read to owe {expected:?}, got {owed:?}"
         );
     }
 }

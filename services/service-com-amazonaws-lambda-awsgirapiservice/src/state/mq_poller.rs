@@ -199,29 +199,38 @@ struct PollSession {
     gathering: BTreeMap<String, Gathering>,
 }
 
-/// Bring the mappings `reported` names up to the reading their poller ALREADY OWED at `now`:
-/// one whose Amazon MQ source cannot be consumed at this instant reports that it could not
-/// reach it ([`LAST_PROCESSING_RESULT_BROKER_CONNECT_FAILED`]).
+/// Bring the mappings `reported` names up to the reading their poller ALREADY OWED at `now`.
 ///
 /// Called by the operations that REPORT a mapping, before they read the record they answer
 /// with, because the reading of a pass is owed by the SOURCE as it stands and not by the pass
-/// that happens to come next: a client that removes the queue from the broker and reads the
-/// mapping straight afterwards is answered the pass that was already due rather than the one
-/// before it ([`BROKER_POLL_INTERVAL`] is how long a poller otherwise leaves between two of
-/// them). Nothing here depends on who called: the reading is a function of the broker's own
-/// state at this instant, so a caller that makes this call and one that waits for the poller's
-/// next pass are answered the same thing.
+/// that happens to come next: a client that declares or removes the queue on the broker and
+/// reads the mapping straight afterwards is answered the pass that was already due rather than
+/// the one before it ([`BROKER_POLL_INTERVAL`] is how long a poller otherwise leaves between
+/// two of them). Nothing here depends on who called: the reading is a function of the broker's
+/// own state at this instant, so a caller that makes this call and one that waits for the
+/// poller's next pass are answered the same thing.
 ///
-/// Only the reading of an UNREACHABLE source is materialised, because that is the whole of what
-/// such a pass does: a pass over a queue the broker DOES hold takes messages out of it and
-/// hands them to the function, which is work no read may do, so it stays the poller's alone —
-/// and so does the reading that pass comes to. A mapping on a broker of another engine is left
-/// untouched for the same reason the poller leaves it ([`serves_another_engine`]).
+/// What a read may materialise is every pass whose WHOLE effect is the reading it comes to,
+/// which is two of them:
+///
+/// * a source that cannot be consumed at this instant — the broker is gone, is not up yet, or
+///   holds no queue of the name the mapping consumes — reaches nothing and reports that it
+///   could not reach it ([`LAST_PROCESSING_RESULT_BROKER_CONNECT_FAILED`]);
+/// * a source that IS reachable and holds nothing takes nothing, so it reports that it
+///   processed no record ([`LAST_PROCESSING_RESULT_NO_RECORDS`]) — the reading that clears a
+///   connect failure recorded while the queue was not there yet, which is what makes a mapping
+///   whose queue has just been declared readable as recovered on the FIRST read rather than one
+///   poll interval later.
+///
+/// A queue that HOLDS something is left to the poller alone: that pass takes messages out of
+/// the queue and hands them to the function, which is work no read may do, so neither it nor
+/// the reading it comes to is materialised here. A mapping on a broker of another engine is
+/// left untouched for the same reason the poller leaves it ([`serves_another_engine`]).
 ///
 /// Call it after [`ComAmazonawsLambdaAwsgirapiserviceState::materialize_all`], as the poller's
 /// own pass does: a mapping the clock has only just moved into `Enabled` is one of this
 /// store's polling mappings, and one it has removed is none of them.
-pub fn materialise_unreachable_sources<Eng: Send + Sync + 'static>(
+pub fn materialise_owed_source_readings<Eng: Send + Sync + 'static>(
     engine: &Eng,
     reported: &[String],
     now: SystemTime,
@@ -239,13 +248,41 @@ pub fn materialise_unreachable_sources<Eng: Send + Sync + 'static>(
         if serves_another_engine(engine, &target.broker_name) {
             continue;
         }
-        let reachable = match broker_queues(engine, &target, now) {
-            None => false,
-            Some(queues) => queues.lock().has_queue(&target.queue),
-        };
-        if !reachable {
-            record_attempt(&state, &target, LAST_PROCESSING_RESULT_BROKER_CONNECT_FAILED);
+        if let Some(owed) = owed_reading(engine, &target, now) {
+            record_attempt(&state, &target, owed);
         }
+    }
+}
+
+/// The reading the pass `target`'s mapping already owed at `now` comes to, for the passes whose
+/// whole effect IS that reading, and `None` for a source this read may not stand in for.
+///
+/// The queue's depth is READ rather than drained: "the result of the event source mapping's last
+/// processing attempt" is what is being computed, and a queue holding a message is an attempt
+/// that delivers, which only the poller makes.
+fn owed_reading<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    target: &BrokerTarget,
+    now: SystemTime,
+) -> Option<&'static str> {
+    let held = broker_queues(engine, target, now)
+        .and_then(|queues| queues.lock().queue_depth(&target.queue));
+    reading_owed_by_queue(held)
+}
+
+/// The same decision over the one thing it turns on: how many messages the mapping's queue holds
+/// at this instant, and `None` for a source with no such queue to hold any — a broker this
+/// mapping cannot reach at all, and a broker that holds no queue of that name.
+///
+/// A source that cannot be consumed reaches nothing
+/// ([`LAST_PROCESSING_RESULT_BROKER_CONNECT_FAILED`]); a queue that is there and empty is a pass
+/// that took nothing, so it processed no record ([`LAST_PROCESSING_RESULT_NO_RECORDS`]); and a
+/// queue that HOLDS something is a pass that delivers, which is the poller's alone.
+fn reading_owed_by_queue(held: Option<usize>) -> Option<&'static str> {
+    match held {
+        None => Some(LAST_PROCESSING_RESULT_BROKER_CONNECT_FAILED),
+        Some(0) => Some(LAST_PROCESSING_RESULT_NO_RECORDS),
+        Some(_) => None,
     }
 }
 

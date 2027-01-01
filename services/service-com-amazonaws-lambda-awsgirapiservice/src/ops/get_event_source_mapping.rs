@@ -7,11 +7,13 @@
 //!
 //! What the clock has made due includes the reading of the last pass the mapping's poller
 //! owed: `LastProcessingResult` is "the result of the event source mapping's last processing
-//! attempt", and the reading of a pass that could not REACH the source is owed by that source
-//! as it stands rather than by the pass that happens to come next — so a client that breaks
-//! the source and reads the mapping straight afterwards is answered that reading rather than
-//! the one before it ([`crate::state::materialise_unreachable_sources`], which consumes
-//! nothing and invokes nothing: a pass over a source it CAN reach stays the poller's alone).
+//! attempt", and the reading of a pass whose whole EFFECT is that reading — one that could not
+//! reach the source, and one over a source it reached and found holding nothing — is owed by
+//! that source as it stands rather than by the pass that happens to come next, so a client that
+//! breaks or repairs the source and reads the mapping straight afterwards is answered that
+//! reading rather than the one before it ([`crate::state::materialise_owed_source_readings`],
+//! which consumes nothing and invokes nothing: a pass over a source holding a record stays the
+//! poller's alone).
 //!
 //! The `State` it reports is a statement about the mapping's DATA PLANE — "when true, the
 //! event source mapping is active. When false, Lambda pauses polling and invocation" — so
@@ -288,12 +290,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
         // The reading of the last pass this mapping's poller owed is part of what the clock has
-        // already made due, and a pass that could not reach the source is one a read may
+        // already made due, and a pass whose whole effect is that reading is one a read may
         // materialise because it consumes nothing and invokes nothing
-        // ([`crate::state::materialise_unreachable_sources`]). The store's lock is released
+        // ([`crate::state::materialise_owed_source_readings`]). The store's lock is released
         // first: that pass reads the broker's own store, and no two are ever held at once.
         drop(store);
-        crate::state::materialise_unreachable_sources(
+        crate::state::materialise_owed_source_readings(
             &*self.engine,
             ::std::slice::from_ref(&input.uuid),
             now,

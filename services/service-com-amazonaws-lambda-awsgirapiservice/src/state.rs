@@ -287,7 +287,7 @@ pub use sqs_poller::{
 /// acknowledges it — which is neither how a queue source's records are held nor how a shard's
 /// are positioned. It is re-exported here for the same reason as the two above.
 pub mod mq_poller;
-pub use mq_poller::{drive_mq_pollers, materialise_unreachable_sources};
+pub use mq_poller::{drive_mq_pollers, materialise_owed_source_readings};
 
 /// And [`kafka_poller`] for a mapping on an Amazon MSK cluster's topics, whose records sit in
 /// PARTITIONS and are handed out from an offset the consumer carries, with nothing removed by

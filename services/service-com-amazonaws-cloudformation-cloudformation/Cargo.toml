@@ -220,6 +220,12 @@ automod = { workspace = true }
 # behind the `url` crate), so no test suite hand-rolls a percent-encoder. The floor is the
 # release `url`'s own fix for RUSTSEC-2026-0592 requires, so both resolve together.
 form_urlencoded = "1.2.3"
+# A stock blocking HTTPS client, for the one suite that dials the ADDRESS a control plane
+# published for a resource's own data plane rather than calling an AWS API
+# (`rabbitmq_absent_queue_mapping_records_its_connect_failure` writes RabbitMQ management
+# requests on the console URL an `AWS::AmazonMQ::Broker` publishes), so what is asserted is that
+# the published address answers a client that was handed nothing but that URL.
+reqwest = { workspace = true }
 # The suites here deploy templates declaring resources of types `state::provisioning`
 # creates in the service that OWNS them, so those services are mounted beside
 # CloudFormation on the one engine the test router builds — the same shape

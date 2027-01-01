@@ -292,15 +292,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // position to make sure of below.
         let reported = page.clone();
 
-        // Each entry carries the reading of its mapping's last pass, and the reading of one
-        // whose source cannot be reached is owed by that source as it stands rather than by the
-        // pass that happens to come next, so the page is brought up to it before it is rendered
-        // — exactly as the read of ONE mapping is
-        // ([`crate::state::materialise_unreachable_sources`]), and for the mappings this page
+        // Each entry carries the reading of its mapping's last pass, and the reading of a pass
+        // whose whole effect IS that reading is owed by the source as it stands rather than by
+        // the pass that happens to come next, so the page is brought up to it before it is
+        // rendered — exactly as the read of ONE mapping is
+        // ([`crate::state::materialise_owed_source_readings`]), and for the mappings this page
         // reports and no others. The store's lock is released first: that reading is taken from
         // the broker's own store, and no two are ever held at once.
         drop(store);
-        crate::state::materialise_unreachable_sources(&*self.engine, &reported, now);
+        crate::state::materialise_owed_source_readings(&*self.engine, &reported, now);
         let store = state.lock();
 
         let listed = ListEventSourceMappingsOutput {

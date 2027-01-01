@@ -479,3 +479,153 @@ async fn global_secondaries_resolve_omitted_primary_settings_before_regional_val
         assert_eq!(invalid.text("Code"), Some("InvalidParameterCombination"));
     }
 }
+
+use crate::cache_data_plane::{command, endpoint_of, open_tls_in_vpc, Resp, Session};
+
+async fn tls_endpoint(emulator: &Emulator, group: &Reply, role: &str) -> Session {
+    let (address, port) = endpoint_of(
+        group,
+        &format!("NodeGroup/{role}Endpoint/Address"),
+        &format!("NodeGroup/{role}Endpoint/Port"),
+        role,
+    );
+    open_tls_in_vpc(emulator, role, &address, &port).await
+}
+
+async fn replicated(reader: &mut Session, expected: Resp) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+    loop {
+        let reply = command("secondary read", reader, &["GET", "dispatch:42"]).await;
+        if reply == expected {
+            return;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "expected {expected:?}, last reply {reply:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+#[tokio::test]
+async fn global_secondary_copies_existing_and_new_data_and_stays_read_only_over_tls() {
+    let emulator = Emulator::new();
+    let case = "regional replication over TLS";
+    let global = create_datastore_with_settings(
+        &emulator,
+        case,
+        &[
+            ("EngineVersion", "7.1"),
+            ("NumCacheClusters", "2"),
+            ("MultiAZEnabled", "true"),
+            ("AutomaticFailoverEnabled", "true"),
+            ("TransitEncryptionEnabled", "true"),
+            ("TransitEncryptionMode", "required"),
+            ("AtRestEncryptionEnabled", "true"),
+        ],
+    )
+    .await;
+    let east = describe_group(&emulator, REGION, PRIMARY).await;
+    let mut writer = tls_endpoint(&emulator, &east, "Primary").await;
+    let ok = Resp::Status("OK".into());
+    let key = "dispatch:42";
+    assert_eq!(
+        command(case, &mut writer, &["SET", key, "before-join"]).await,
+        ok
+    );
+    let region = "us-west-2";
+    let id = "global-replica";
+    // A real secondary request omits the primary-only fields. A convenience
+    // helper that fills them in would conceal a regression in the join itself.
+    let joined = emulator
+        .call_in(
+            region,
+            "CreateReplicationGroup",
+            &params(&[
+                ("ReplicationGroupId", id),
+                (
+                    "ReplicationGroupDescription",
+                    "read-only replication target",
+                ),
+                ("NumCacheClusters", "2"),
+                ("MultiAZEnabled", "true"),
+                ("GlobalReplicationGroupId", global.as_str()),
+            ]),
+        )
+        .await;
+    assert_eq!(joined.status, 200, "join failed: {}", joined.body);
+    poll_until(
+        &emulator,
+        region,
+        case,
+        "secondary ready",
+        "DescribeReplicationGroups",
+        &params(&[("ReplicationGroupId", id)]),
+        |reply| reply.text("Status") == Some(state::STATUS_AVAILABLE),
+    )
+    .await;
+    let west = describe_group(&emulator, region, id).await;
+    let mut reader = tls_endpoint(&emulator, &west, "Reader").await;
+    let mut regional_primary = tls_endpoint(&emulator, &west, "Primary").await;
+    replicated(&mut reader, Resp::Bulk("before-join".into())).await;
+    let marker = format!("replicated-{global}");
+    assert_eq!(command(case, &mut writer, &["SET", key, &marker]).await, ok);
+    let current = Resp::Bulk(marker.clone());
+    replicated(&mut reader, current.clone()).await;
+    for client in [&mut reader, &mut regional_primary] {
+        assert_eq!(
+            command(case, client, &["SET", key, "refused"])
+                .await
+                .error_code(),
+            Some("READONLY")
+        );
+        assert_eq!(command(case, client, &["GET", key]).await, current);
+    }
+    assert_eq!(command(case, &mut writer, &["GET", key]).await, current);
+    assert_eq!(
+        command(case, &mut writer, &["DEL", key]).await,
+        Resp::Integer(1)
+    );
+    replicated(&mut reader, Resp::Nil).await;
+    poll_until(
+        &emulator,
+        REGION,
+        case,
+        "both global members available",
+        "DescribeGlobalReplicationGroups",
+        &params(&[
+            ("GlobalReplicationGroupId", &global),
+            ("ShowMemberInfo", "true"),
+        ]),
+        |reply| reply.text("GlobalReplicationGroup/Status") == Some(state::STATUS_AVAILABLE),
+    )
+    .await;
+    let detached = emulator
+        .call(
+            "DisassociateGlobalReplicationGroup",
+            &params(&[
+                ("GlobalReplicationGroupId", &global),
+                ("ReplicationGroupId", id),
+                ("ReplicationGroupRegion", region),
+            ]),
+        )
+        .await;
+    assert_eq!(detached.status, 200, "{}", detached.body);
+    assert_eq!(
+        command(case, &mut regional_primary, &["SET", key, "independent"]).await,
+        ok
+    );
+    assert_eq!(
+        command(case, &mut writer, &["SET", key, "east-only"]).await,
+        ok
+    );
+    tokio::time::sleep(Duration::from_millis(125)).await;
+    assert_eq!(
+        command(case, &mut reader, &["GET", key]).await,
+        Resp::Bulk("independent".into())
+    );
+    assert_eq!(
+        command(case, &mut writer, &["GET", key]).await,
+        Resp::Bulk("east-only".into())
+    );
+}

@@ -179,6 +179,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
+        // The VALUE LIST this delete addresses a partition by is judged before anything is
+        // resolved: a list that names no partition at all is a verdict on the request, so it
+        // is refused as invalid input rather than reported as a miss of whatever the address
+        // was taken under (`crate::state::partition_statistics_address_refusal`).
+        if let Some(message) =
+            crate::state::partition_statistics_address_refusal(&input.partition_values)
+        {
+            return Err(invalid_input(message.to_string()));
+        }
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(
                 DeleteColumnStatisticsForPartitionErrorModeled::InternalServiceException(
@@ -261,9 +270,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 Ok(partition) => partition,
                 Err(
                     refusal @ crate::state::PartitionStatisticsRefusal::ValuesOverAggregateLimit,
-                ) => return Err(invalid_input(refusal.message())),
+                ) => return Err(invalid_input(refusal.message(&input.partition_values))),
                 Err(refusal @ crate::state::PartitionStatisticsRefusal::NotFound) => {
-                    return Err(not_found(refusal.message()))
+                    return Err(not_found(refusal.message(&input.partition_values)))
                 }
             };
 

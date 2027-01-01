@@ -29,9 +29,11 @@
 use serde_json::{json, Value};
 use service_com_amazonaws_glue_awsglue::state::messages::{
     column_statistics_data_member_missing, database_not_found, partition_values_too_large,
-    table_not_found, CATALOG_NOT_FOUND, COLUMN_STATISTICS_NOT_FOUND, PARTITION_NOT_FOUND,
+    table_not_found, CATALOG_NOT_FOUND, COLUMN_STATISTICS_NOT_FOUND,
 };
-use service_com_amazonaws_glue_awsglue::state::MAX_PARTITION_VALUES_AGGREGATE_BYTES;
+use service_com_amazonaws_glue_awsglue::state::{
+    partition_statistics_partition_not_found, MAX_PARTITION_VALUES_AGGREGATE_BYTES,
+};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::column_statistics_persistence::{
@@ -572,7 +574,8 @@ async fn an_entry_that_states_no_figures_is_reported_and_not_stored() {
 
 /// Statistics are addressed THROUGH a stored partition, so an address that resolves to none
 /// refuses the write and the read alike with `EntityNotFoundException` — and persists
-/// nothing.
+/// nothing. A value list this surface resolves no partition for is NAMED by the refusal, as
+/// the bracketed list that names a partition wherever this service names one.
 ///
 /// The rows differ along which part of the address does not resolve: the database, the table,
 /// the catalog (an id no catalog of this account answers to), and a value list the table holds
@@ -615,7 +618,7 @@ async fn an_address_that_resolves_to_no_partition_is_not_found() {
             "address_db",
             "events",
             "2030-12-31",
-            PARTITION_NOT_FOUND.to_string(),
+            partition_statistics_partition_not_found(&["2030-12-31".to_string()]),
         ),
     ];
 

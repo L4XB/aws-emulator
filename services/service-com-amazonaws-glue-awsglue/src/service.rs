@@ -1840,6 +1840,161 @@ fn catalog_name_bound_message(operation: &str, violations: &[Violation]) -> Opti
 }
 
 // ---------------------------------------------------------------------------
+// The surfaces that judge the ADDRESS and the PAIR they were sent, in their own error
+// ---------------------------------------------------------------------------
+//
+// The same layering twice more, over two surfaces that word a refusal of their own input: the
+// statistics of ONE PARTITION, whose value list is an ADDRESS and is refused as one, and the
+// metadata pairs of a schema VERSION, whose key and value that surface names as parameters of
+// its own.
+
+/// The operations that address the statistics of ONE PARTITION by the values naming it: the
+/// read, the write and the delete of those statistics
+/// (`smithy_query(query="operation",operation="GetColumnStatisticsForPartition,UpdateColumnStatisticsForPartition,DeleteColumnStatisticsForPartition")`).
+///
+/// What they share is the ADDRESS: the value list names the partition whose statistics the call
+/// acts on, and the surface refuses a list that names no partition in the operation's own
+/// `InvalidInputException` rather than in the constraint validator's envelope. The partition
+/// READ and DELETE are NOT among them, for the reason [`CONSTRAINT_IN_MODELLED_ERROR_OPERATIONS`]
+/// is stated per operation: their recorded clauses state the element shape's whole requirement
+/// set at the list member inside that envelope, so which of the two layers answers a value list
+/// belongs to the surface reading it.
+const PARTITION_STATISTICS_OPERATIONS: [&str; 3] = [
+    "DeleteColumnStatisticsForPartition",
+    "GetColumnStatisticsForPartition",
+    "UpdateColumnStatisticsForPartition",
+];
+
+/// The member path those operations carry the partition's values at, as the framework's walk
+/// spells it.
+const PARTITION_VALUES_PATH: &str = "partitionValues";
+
+/// The statistics surface's own sentence for a partition ADDRESS that names no partition at
+/// all, or `None` when the refusal is none of that — which keeps the constraint validator's
+/// envelope.
+///
+/// Two halves of one rule, told apart by WHAT the request left out: a missing member carries no
+/// list at all ([`crate::state::PARTITION_VALUES_NULL_OR_EMPTY`]), and a list one of whose
+/// values carries no characters is a list of values one of which is no value
+/// ([`crate::state::PARTITION_VALUE_NULL_OR_EMPTY`]). The third half — a list supplied EMPTY —
+/// breaks nothing the model declares, so it reaches the handler and is judged there
+/// (`crate::state::partition_statistics_address_refusal`) from the same pair of sentences.
+///
+/// Every violation of the set has to be one this function words, exactly as
+/// [`schema_registry_bound_message`] requires of its own, so a request that ALSO broke a
+/// constraint the validator answers keeps that envelope rather than losing the clause.
+fn partition_statistics_address_message(
+    operation: &str,
+    violations: &[Violation],
+) -> Option<String> {
+    if !PARTITION_STATISTICS_OPERATIONS.contains(&operation) || violations.is_empty() {
+        return None;
+    }
+    if !violations
+        .iter()
+        .all(partition_address_supplies_no_value)
+    {
+        return None;
+    }
+    // The first violation states the refusal, as a service that checks its members one at a
+    // time states it.
+    violations
+        .iter()
+        .find_map(partition_address_sentence)
+        .map(str::to_string)
+}
+
+/// Whether `violation` says the request supplied no partition ADDRESS at the member it names
+/// ([`partition_address_sentence`]).
+fn partition_address_supplies_no_value(violation: &Violation) -> bool {
+    partition_address_sentence(violation).is_some()
+}
+
+/// The sentence for the ONE violation `violation`, or `None` when it is no statement about a
+/// value-less partition address.
+fn partition_address_sentence(violation: &Violation) -> Option<&'static str> {
+    if !supplies_no_value(violation) {
+        return None;
+    }
+    if ::service_common::validation::list_of_element(&violation.path) == Some(PARTITION_VALUES_PATH)
+    {
+        return Some(crate::state::PARTITION_VALUE_NULL_OR_EMPTY);
+    }
+    (violation.path == PARTITION_VALUES_PATH).then_some(crate::state::PARTITION_VALUES_NULL_OR_EMPTY)
+}
+
+/// The operations that address ONE metadata pair of a schema version by the wrapper carrying
+/// it: the put and the remove
+/// (`smithy_query(query="operation",operation="PutSchemaVersionMetadata,RemoveSchemaVersionMetadata")`).
+///
+/// `QuerySchemaVersionMetadata` is NOT among them: its `MetadataList` carries SEARCH pairs,
+/// whose two members are each optional and name what to match rather than a pair to record, so
+/// a value outside one of their expressions keeps the boundary's constraint envelope.
+const SCHEMA_VERSION_METADATA_PAIR_OPERATIONS: [&str; 2] =
+    ["PutSchemaVersionMetadata", "RemoveSchemaVersionMetadata"];
+
+/// The member paths those operations carry the pair's two members at, as the framework's walk
+/// spells each, beside the PARAMETER that surface names each by
+/// ([`crate::state::METADATA_KEY_PARAMETER`] and its sibling).
+const SCHEMA_VERSION_METADATA_PAIR_MEMBERS: [(&str, &str); 2] = [
+    (
+        "metadataKeyValue.metadataKey",
+        crate::state::METADATA_KEY_PARAMETER,
+    ),
+    (
+        "metadataKeyValue.metadataValue",
+        crate::state::METADATA_VALUE_PARAMETER,
+    ),
+];
+
+/// The metadata surface's own sentence for a pair member outside what the type it targets
+/// admits, or `None` when the refusal is none of that — which keeps the constraint validator's
+/// envelope.
+///
+/// Every violation of the set has to be one this function words, exactly as
+/// [`schema_registry_bound_message`] requires of its own. Both checks the surface makes of a
+/// pair member are worded here and named by the same parameter: the CHARACTER SET its value was
+/// outside of, and the `@length` it was outside of — so one member's two refusals read as one
+/// surface's.
+fn metadata_pair_member_message(operation: &str, violations: &[Violation]) -> Option<String> {
+    if !SCHEMA_VERSION_METADATA_PAIR_OPERATIONS.contains(&operation) || violations.is_empty() {
+        return None;
+    }
+    if !violations
+        .iter()
+        .all(|violation| metadata_pair_sentence(violation).is_some())
+    {
+        return None;
+    }
+    // The first violation states the refusal, as a service that checks its members one at a
+    // time states it.
+    violations.iter().find_map(metadata_pair_sentence)
+}
+
+/// The sentence for the ONE violation `violation`, or `None` when it is about no member of a
+/// metadata pair or no check that surface words.
+fn metadata_pair_sentence(violation: &Violation) -> Option<String> {
+    let parameter = metadata_pair_parameter(&violation.path)?;
+    match violation.kind {
+        ViolationKind::Pattern(_) => {
+            Some(crate::state::metadata_parameter_not_valid(parameter))
+        }
+        ViolationKind::MinLength(_) | ViolationKind::MaxLength(_) => Some(
+            crate::state::metadata_parameter_length_outside_range(parameter),
+        ),
+        _ => None,
+    }
+}
+
+/// The parameter the surface names the member at `path` by, or `None` for every other member.
+fn metadata_pair_parameter(path: &str) -> Option<&'static str> {
+    SCHEMA_VERSION_METADATA_PAIR_MEMBERS
+        .iter()
+        .find(|(member, _)| *member == path)
+        .map(|(_, parameter)| *parameter)
+}
+
+// ---------------------------------------------------------------------------
 // The enumerated members a surface states its own sentence for
 // ---------------------------------------------------------------------------
 //
@@ -2236,6 +2391,28 @@ fn glue_input_validation_table<Eng: Send + Sync + 'static>(
         &mut refusals,
     );
     register_input_validation::<crate::ops::get_partition::GetPartition<Eng>>(&mut refusals);
+    // The operations addressing the statistics of ONE PARTITION by that same value list
+    // ([`PARTITION_STATISTICS_OPERATIONS`]): the list is the ADDRESS of the partition those
+    // statistics belong to, and a list that names no partition at all earns the surface's own
+    // sentence in the operation's modelled error ([`partition_statistics_address_message`]).
+    register_input_validation::<
+        crate::ops::delete_column_statistics_for_partition::DeleteColumnStatisticsForPartition<Eng>,
+    >(&mut refusals);
+    register_input_validation::<
+        crate::ops::get_column_statistics_for_partition::GetColumnStatisticsForPartition<Eng>,
+    >(&mut refusals);
+    register_input_validation::<
+        crate::ops::update_column_statistics_for_partition::UpdateColumnStatisticsForPartition<Eng>,
+    >(&mut refusals);
+    // The schema VERSION METADATA writes, which name the two members of the pair they address
+    // as parameters of their own and refuse a value outside what either admits in that wording
+    // ([`metadata_pair_member_message`]).
+    register_input_validation::<
+        crate::ops::put_schema_version_metadata::PutSchemaVersionMetadata<Eng>,
+    >(&mut refusals);
+    register_input_validation::<
+        crate::ops::remove_schema_version_metadata::RemoveSchemaVersionMetadata<Eng>,
+    >(&mut refusals);
     // The operations whose own request model spells a member of theirs differently from the
     // wire input shape, or carries it in more than one place ([`REQUEST_MODEL_MEMBERS`]): the
     // wrapper is the only layer that knows WHICH operation read the request and can therefore
@@ -2893,6 +3070,8 @@ fn stated_refusal(
     let own = supplies_no_value_message(operation, &violations)
         .or_else(|| schema_registry_bound_message(operation, &violations))
         .or_else(|| catalog_name_bound_message(operation, &violations))
+        .or_else(|| partition_statistics_address_message(operation, &violations))
+        .or_else(|| metadata_pair_member_message(operation, &violations))
         .or_else(|| enum_value_message(operation, &submitted));
     if JSON_ENVELOPE_OPERATIONS.contains(&operation) {
         let text = match own {

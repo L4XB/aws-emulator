@@ -102,6 +102,41 @@ pub fn metadata_pair_members(pair: &MetadataKeyValuePair) -> Option<(&str, &str)
     Some((key, value))
 }
 
+/// The PARAMETER the schema-version metadata surface names a pair's KEY by in its own refusal
+/// sentence, which is that member spelled as that surface's API spells a parameter.
+pub const METADATA_KEY_PARAMETER: &str = "key";
+
+/// The same for a pair's VALUE ([`METADATA_KEY_PARAMETER`]).
+pub const METADATA_VALUE_PARAMETER: &str = "value";
+
+/// The surface's own refusal of a metadata pair member whose value carries a character the
+/// type that member targets does not admit (`MetadataKeyString` and `MetadataValueString`,
+/// pattern `^[a-zA-Z0-9+-=._./@]+$`).
+///
+/// RECORDED template: fixed text around ONE variable part, the PARAMETER the surface names the
+/// member by ([`METADATA_KEY_PARAMETER`] and its sibling). The value the caller sent is
+/// withheld, so the refusal discloses nothing of the request back to it.
+///
+/// It is NOT the sentence the rest of the registry refuses the same class with
+/// (`messages::parameter_value_not_valid`, which names the member as the model spells it): the
+/// metadata surface words its own check, as each surface of this API does.
+#[must_use]
+pub fn metadata_parameter_not_valid(parameter: &str) -> String {
+    format!("Parameter: {parameter} contains one or more characters that are not valid.")
+}
+
+/// The same surface's refusal of a pair member whose value is outside the `@length` the type
+/// that member targets declares (`MetadataKeyString` 1..128, `MetadataValueString` 1..256).
+///
+/// RECORDED template: the fixed sentence plus the same ONE variable part its sibling above
+/// carries, the PARAMETER the surface names the member by — so the two checks of one member
+/// read as one surface's. It states both ends of the bound at once, so a value past the maximum
+/// and one short of the minimum read alike, and it echoes back nothing of what was sent.
+#[must_use]
+pub fn metadata_parameter_length_outside_range(parameter: &str) -> String {
+    format!("Parameter: {parameter} contains too many or too few characters.")
+}
+
 /// The version ADDRESS a metadata write reports back: the two members of the
 /// `SchemaVersionNumber` the REQUEST carried.
 ///

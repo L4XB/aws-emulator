@@ -30,9 +30,11 @@
 use serde_json::{json, Value};
 use service_com_amazonaws_glue_awsglue::state::messages::{
     database_not_found, not_authorized_on_catalog, partition_values_too_large, table_not_found,
-    CATALOG_NOT_FOUND, PARTITION_NOT_FOUND,
+    CATALOG_NOT_FOUND,
 };
-use service_com_amazonaws_glue_awsglue::state::{catalog_arn, MAX_PARTITION_VALUES_AGGREGATE_BYTES};
+use service_com_amazonaws_glue_awsglue::state::{
+    catalog_arn, partition_statistics_partition_not_found, MAX_PARTITION_VALUES_AGGREGATE_BYTES,
+};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::catalog_identity_authorization::{
@@ -457,7 +459,7 @@ async fn an_address_that_resolves_to_no_partition_refuses_the_delete() {
             table: "events",
             values: vec!["2030-12-31".to_string()],
             code: NOT_FOUND_CODE,
-            message: PARTITION_NOT_FOUND.to_string(),
+            message: partition_statistics_partition_not_found(&["2030-12-31".to_string()]),
         },
         AddressCase {
             case: "a value list past the aggregate byte ceiling",

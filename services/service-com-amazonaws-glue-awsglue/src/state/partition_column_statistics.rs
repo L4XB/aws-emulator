@@ -92,6 +92,41 @@ pub fn partition_column_statistics_at_capacity(
     )
 }
 
+/// A call addressing one partition's statistics whose value list carries no value at all, so
+/// it names no partition of any table.
+///
+/// RECORDED constant, and the whole message: the sentence is fixed and has no variable part —
+/// it names neither the table nor the member, so one refusal of a value-less address reads
+/// like every other and a client matching the text recognises the condition whatever was sent.
+pub const PARTITION_VALUES_NULL_OR_EMPTY: &str = "Partition values cannot be null or empty";
+
+/// The same address with a value list that DOES carry values, one or more of which is null or
+/// carries no characters.
+///
+/// RECORDED constant, and the whole message: a DIFFERENT sentence from the one above — the
+/// list itself was supplied, and what this one states is that one of its values is no value —
+/// and it quotes neither the list nor which of its positions was empty.
+pub const PARTITION_VALUE_NULL_OR_EMPTY: &str =
+    "Partition value cannot be null or empty. One or more partition values is null or empty.";
+
+/// Glue's own sentence for the value list a call addresses ONE partition's statistics by when
+/// that list names no partition at all, or `None` for a list that names one.
+///
+/// Judged on the REQUEST, before the catalog, the database and the table it is taken under are
+/// resolved, because what it answers is a verdict on the list the caller sent rather than on
+/// what the catalog holds: a call that addresses no partition is refused as invalid input and
+/// not reported as a miss of whatever the address was taken under.
+///
+/// Only the EMPTY list is judged here. A list carrying a value that is itself empty breaks the
+/// `@length` minimum the value shape declares (`ValueString`, min 1) and so never reaches a
+/// handler, which is why the sentence for that half ([`PARTITION_VALUE_NULL_OR_EMPTY`]) is
+/// stated where the request boundary's own refusal is worded
+/// (`crate::service::partition_statistics_address_message`).
+#[must_use]
+pub fn partition_statistics_address_refusal(values: &[String]) -> Option<&'static str> {
+    values.is_empty().then_some(PARTITION_VALUES_NULL_OR_EMPTY)
+}
+
 /// Why a call that addresses the statistics of ONE partition could not resolve the partition
 /// they belong to.
 ///
@@ -111,18 +146,35 @@ pub enum PartitionStatisticsRefusal {
 }
 
 impl PartitionStatisticsRefusal {
-    /// This refusal's wording, which is the one a partition READ answers the same verdict with
-    /// ([`messages::PARTITION_NOT_FOUND`]): the statistics of a partition are addressed
-    /// through the partition itself, so a call that cannot resolve it says what a read that
-    /// cannot resolve it says. A DELETE of a partition words that absence its own way
+    /// This refusal's wording, over the value list `values` the call addressed the partition by.
+    ///
+    /// The miss NAMES the address it could not resolve
+    /// ([`partition_statistics_partition_not_found`]), which is what this surface states and
+    /// what tells it from the two surfaces that word the same absence without naming anything:
+    /// a partition READ ([`messages::PARTITION_NOT_FOUND`]) and a partition DELETE
     /// ([`messages::PARTITION_NOT_FOUND_ON_DELETE`]).
     #[must_use]
-    pub fn message(self) -> String {
+    pub fn message(self, values: &[String]) -> String {
         match self {
             Self::ValuesOverAggregateLimit => messages::partition_values_too_large(),
-            Self::NotFound => messages::PARTITION_NOT_FOUND.to_string(),
+            Self::NotFound => partition_statistics_partition_not_found(values),
         }
     }
+}
+
+/// The statistics surface's own sentence for a value list the addressed table holds no
+/// partition for.
+///
+/// RECORDED template: fixed text around ONE variable part, the values the request addressed the
+/// partition by, as the bracketed comma-separated list that names a partition wherever this
+/// service names one ([`catalog_events::partition_values_text`]) — a partition has no name of
+/// its own, so the address IS what the refusal can name it by.
+#[must_use]
+pub fn partition_statistics_partition_not_found(values: &[String]) -> String {
+    format!(
+        "Partition {} not found",
+        catalog_events::partition_values_text(values)
+    )
 }
 
 /// The stored partition a statistics READ addresses, or why it resolves none.

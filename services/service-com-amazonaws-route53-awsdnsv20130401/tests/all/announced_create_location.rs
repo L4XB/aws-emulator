@@ -21,9 +21,9 @@
 //! the reading itself in the state module's own tests, since the front door answers no request
 //! addressed to another server's host at all.
 //!
-//! Whichever answers, the address is announced spelled so the client reading it can resolve and
-//! dial it: an address literal of the loopback interface is announced under the name reserved
-//! for that interface, carrying the port the request was answered at.
+//! Whichever answers, the address is announced spelled exactly as the client wrote it: the
+//! caller that follows the header is the caller that just dialled that authority, so the
+//! authority it wrote, port included, is the one that answers its next request.
 //!
 //! The rows differ along what the rule generalises over: which of those three answers the
 //! request earns, the form of the endpoint it states (this process's own served address, the
@@ -45,10 +45,8 @@ use crate::key_signing_keys::{create_signing_kms_key, emulator_with_store};
 const SERVED_BASE: &str = "https://127.0.0.1:37443";
 
 /// The base every URL announced for a client that dialled [`SERVED_BASE`] is rooted at: the
-/// same socket, with the loopback interface written as the NAME reserved for it rather than as
-/// an address literal, which is the spelling a client can resolve, dial and present in a TLS
-/// `server_name` extension.
-const ANNOUNCED_BASE: &str = "https://localhost:37443";
+/// address that client wrote, port included, which is the one it resolved and was answered at.
+const ANNOUNCED_BASE: &str = "https://127.0.0.1:37443";
 
 /// This service's own published endpoint host: its `endpointPrefix` under the zone AWS
 /// publishes its endpoints in (`smithy_query(query="service_info")` reports the prefix
@@ -150,7 +148,7 @@ const ROWS: &[Row] = &[
         // answers on whatever port the base it publishes for itself carries.
         case: "a client that dialled the served interface on another port",
         headers: &[("host", "127.0.0.1:37417")],
-        expected_base: "https://localhost:37417",
+        expected_base: "https://127.0.0.1:37417",
     },
     Row {
         // The loopback interface by its reserved NAME (RFC 6761) rather than by address, on a
@@ -176,7 +174,7 @@ const ROWS: &[Row] = &[
             ("x-forwarded-host", "127.0.0.1"),
             ("x-forwarded-port", "8443"),
         ],
-        expected_base: "https://localhost:8443",
+        expected_base: "https://127.0.0.1:8443",
     },
     Row {
         case: "a front end that terminated a plaintext hop",
@@ -311,13 +309,15 @@ async fn a_created_resource_is_announced_at_an_endpoint_this_emulator_answers_on
 /// other than [`SERVED_BASE`]'s, beside the authority announced for it: the two ends of the
 /// range a TCP port is numbered in, a conventional alternate HTTPS port, an ephemeral port of
 /// the kind a data port bound at zero lands on, and the interface written as its reserved name
-/// (RFC 6761) rather than as an address. The PORT travels in every row; the interface is
-/// announced under its name, which is the spelling a client can resolve and dial.
+/// (RFC 6761). The PORT travels in every row, and so does the SPELLING: the client is handed
+/// back the authority it wrote. (The same interface written as an IPv6 literal is driven over
+/// the reading itself in the state module's tests, because the front door resolves no service
+/// from a bracketed host.)
 const ADDRESSED_AUTHORITIES: &[(&str, &str)] = &[
-    ("127.0.0.1:1", "localhost:1"),
-    ("127.0.0.1:8443", "localhost:8443"),
-    ("127.0.0.1:42387", "localhost:42387"),
-    ("127.0.0.1:65535", "localhost:65535"),
+    ("127.0.0.1:1", "127.0.0.1:1"),
+    ("127.0.0.1:8443", "127.0.0.1:8443"),
+    ("127.0.0.1:42387", "127.0.0.1:42387"),
+    ("127.0.0.1:65535", "127.0.0.1:65535"),
     ("localhost:42387", "localhost:42387"),
 ];
 

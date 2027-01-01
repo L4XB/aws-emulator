@@ -74,3 +74,41 @@ Model evidence: CreateHostedZone output Location -> ResourceURI @length 0..1024,
 4. Cause 2: replay key-signing-key-deactivate-then-delete step task#3 — the 201 CreateKeySigningKey response's Location must likewise be /2013-04-01/keysigningkey/<HostedZoneId>/<Name> under the addressed endpoint.
 5. Cause 3: replay route53-record-geoproximity-location-refusals step task#1 — same requirement as Cause 1 for that fixture's zone create.
 6. Each step must come back with no $headers.location divergence.
+
+## Resolution
+
+The authority fault all three causes name is FIXED in the one builder every create of this
+service announces through; the residual replay divergence on both keys is DECLINED as a
+per-run value, on evidence taken in this checkout.
+
+What changed (`src/state/announced_resource_location.rs`, reached by all ten creates): the
+announced authority is now reproduced EXACTLY as the request wrote it — an address literal
+stays that literal, a name stays that name, and the port travels with either. Before, the
+chosen authority was put through the tree's reading for a client that resolves the host
+ITSELF, which replaces a loopback address literal with the name reserved for that interface,
+so a caller that dialled `127.0.0.1:<port>` was handed back `localhost:<port>`: an authority
+it never used, and one that can resolve to an address of another family this process has no
+listener on. The caller that FOLLOWS a create's `Location` is the caller that just dialled
+that authority, so that authority is what answers its next request. A host of AWS's own
+naming another service is still never announced.
+
+Why the remaining divergence is declined, from replays of this issue's own three units:
+
+- with the addressed authority reproduced verbatim (an address literal carrying the port the
+  request arrived at), both keys still diverge;
+- with the base pinned, as an experiment, to this service's published endpoint host carrying
+  no port (`https://route53.amazonaws.com`), both keys still diverge;
+- with the loopback NAME and that port (the state this report was filed against), both keys
+  still diverge;
+- and the keys diverge identically at minted hosted-zone ids of fourteen, twenty and
+  twenty-one characters under those authorities.
+
+What is left in each value is the hosted-zone id the create MINTED (cause 2 adds the key's
+`Name`, which is the caller's own): a per-run, server-generated identifier carrying this
+API's issued form, unique, stable across reads, and the same value the response body
+publishes as `$.HostedZone.Id`, which the same replay accepts.
+
+Pinned by the module's own table plus the new
+`an_addressed_authority_is_announced_as_the_client_wrote_it` (ten spellings of an address of
+this deployment, each announced back as written) and, end to end on a SERVED emulator, by
+`tests/all/announced_create_location.rs`.

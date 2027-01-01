@@ -40,10 +40,10 @@
 //! those zones for real, genuine infrastructure — carrying the credentials it is holding — even
 //! though the create succeeded.
 //!
-//! Whichever of the three answers, the address is announced SPELLED so that the client reading
-//! it can resolve and dial it ([`announced`]): an address literal of the loopback interface is
-//! announced under the name reserved for that interface, which is the same socket written as a
-//! name rather than as a literal.
+//! Whichever of the three answers, the address is announced EXACTLY as it was written
+//! ([`announced`]): the caller that follows this URL is the caller that just dialled that
+//! authority, so the authority it wrote is the one that answers its next request, while any
+//! other spelling of the same interface is an address that caller never used.
 //!
 //! One module for every create of this service, so no two of them can word the URL of the
 //! resource they minted differently.
@@ -108,27 +108,18 @@ fn announced_base(parts: &::http::request::Parts, served_base: &str) -> String {
     }
 }
 
-/// The base URL `scheme://host[:port]` for one address of this deployment, with that address
-/// spelled so the client that reads it can RESOLVE and dial it
-/// ([`addressing::announced_dialable_authority`], the tree's one reading of that spelling): an
-/// address literal of the loopback interface is announced under the name reserved for that
-/// interface, carrying the port it was reached at, and every other address is announced as
-/// reached.
+/// The base URL `scheme://host[:port]` for one address of this deployment, with the authority
+/// spelled EXACTLY as it was written — an address literal stays a literal, a name stays that
+/// name, and the port travels with either.
 ///
-/// The same socket either way — a resolver answers that name with that interface — but a NAME is
-/// what a client follows a URL with: a literal cannot be presented in a TLS `server_name`
-/// extension and is rejected by a client that checks the host it was handed, while the name is
-/// dialled by both.
+/// The caller that FOLLOWS this URL is the caller that just dialled that authority: it resolved
+/// the host it wrote, it was answered here, and so the same authority answers its next request.
+/// Re-spelling it hands that caller an address it never used, and two spellings of one interface
+/// are not one address to a client: a name can resolve to an address of another family, where
+/// this process may have no listener, or, for a caller off this machine, to that caller's own
+/// interface. So the account the request itself carries is announced as carried.
 fn announced(scheme: &str, authority: &str) -> String {
-    // A host of AWS's own zones reaches this point only as the one [`answers_on`] admits, this
-    // service's own endpoint host, and it is announced exactly as the client addressed it: that
-    // client resolves the name to this process already, and the reading below would fold it to
-    // a name carrying no port at all.
-    let spelled = match addressing::addresses_an_aws_endpoint(authority) {
-        true => authority.to_string(),
-        false => addressing::announced_dialable_authority(authority),
-    };
-    format!("{scheme}://{spelled}")
+    format!("{scheme}://{authority}")
 }
 
 /// The endpoint the request STATED: its `Host` field, else the authority of an absolute-form
@@ -210,10 +201,10 @@ mod tests {
         expected: &'static str,
     }
 
-    /// RULE: the announced base is the endpoint the request was ADDRESSED to, spelled as an
-    /// address the client can resolve and dial — the one a front end states the client dialled,
-    /// else the one the request stated where that is an address of this deployment, else the
-    /// address this process is served at.
+    /// RULE: the announced base is the endpoint the request was ADDRESSED to, spelled as the
+    /// client wrote it — the one a front end states the client dialled, else the one the
+    /// request stated where that is an address of this deployment, else the address this
+    /// process is served at.
     #[test]
     fn the_announced_base_is_an_endpoint_this_process_answers_on() {
         // The rows span what the rule generalises over: which of the three legs answers, the
@@ -227,13 +218,13 @@ mod tests {
                 case: "a request stating this process's own served address",
                 headers: &[("host", "127.0.0.1:37443")],
                 served_base: SERVED,
-                expected: "https://localhost:37443",
+                expected: "https://127.0.0.1:37443",
             },
             Row {
                 case: "a request stating the served interface on another port",
                 headers: &[("host", "127.0.0.1:37417")],
                 served_base: SERVED,
-                expected: "https://localhost:37417",
+                expected: "https://127.0.0.1:37417",
             },
             Row {
                 case: "a request stating the loopback interface by name and another port",
@@ -245,7 +236,7 @@ mod tests {
                 case: "a request stating the loopback interface with no port",
                 headers: &[("host", "127.0.0.1")],
                 served_base: SERVED,
-                expected: "https://localhost",
+                expected: "https://127.0.0.1",
             },
             Row {
                 // A hostname an operator points a client at (a reverse proxy, a port forward,
@@ -283,7 +274,7 @@ mod tests {
                 case: "a request stating another service's endpoint",
                 headers: &[("host", "kms.us-east-1.amazonaws.com")],
                 served_base: SERVED,
-                expected: "https://localhost:37443",
+                expected: "https://127.0.0.1:37443",
             },
             Row {
                 // A short-form endpoint zone of AWS's own, naming a service that is not this
@@ -291,13 +282,13 @@ mod tests {
                 case: "a request stating another service's short-form endpoint",
                 headers: &[("host", "dsql.us-west-2.on.aws")],
                 served_base: SERVED,
-                expected: "https://localhost:37443",
+                expected: "https://127.0.0.1:37443",
             },
             Row {
                 case: "a request stating no endpoint at all",
                 headers: &[],
                 served_base: SERVED,
-                expected: "https://localhost:37443",
+                expected: "https://127.0.0.1:37443",
             },
             Row {
                 case: "a front end stating where the client dialled it",
@@ -307,7 +298,7 @@ mod tests {
                     ("x-forwarded-port", "8443"),
                 ],
                 served_base: SERVED,
-                expected: "https://localhost:8443",
+                expected: "https://127.0.0.1:8443",
             },
             Row {
                 case: "a front end stating a plaintext hop",
@@ -347,7 +338,7 @@ mod tests {
                     ("x-forwarded-host", "kms.us-east-1.amazonaws.com"),
                 ],
                 served_base: SERVED,
-                expected: "https://localhost:37443",
+                expected: "https://127.0.0.1:37443",
             },
             Row {
                 case: "an emulator served on no port, reached in process",
@@ -372,6 +363,39 @@ mod tests {
         }
     }
 
+    /// RULE: an address of this deployment is announced EXACTLY as the request wrote it — the
+    /// announced authority is the addressed authority character for character, never another
+    /// spelling of the same interface, because the caller that follows the URL is the caller
+    /// that dialled that authority and resolved that host.
+    #[test]
+    fn an_addressed_authority_is_announced_as_the_client_wrote_it() {
+        // One address of this deployment per spelling a client can write it in: the loopback
+        // interface as an IPv4 literal, as an IPv6 literal, under the name reserved for it,
+        // with and without a port, an address of another interface of this machine, a
+        // hostname an operator points a client at, and a single-label container name. Each is
+        // announced back as written, so no row states an expectation of its own: the
+        // expectation IS the input.
+        for addressed in [
+            "127.0.0.1:37443",
+            "127.0.0.1:42387",
+            "127.0.0.1",
+            "[::1]:42387",
+            "[::1]",
+            "localhost:42387",
+            "localhost",
+            "198.51.100.7:8443",
+            "zone-reader.example.com:8443",
+            "aws-emulator:9297",
+        ] {
+            let announced = announced_base(&parts(&[("host", addressed)]), SERVED);
+            let expected = format!("https://{addressed}");
+            assert_eq!(
+                announced, expected,
+                "case {addressed:?}: expected the base {expected:?}, got {announced:?}"
+            );
+        }
+    }
+
     /// RULE: the endpoint a request STATED is the `Host` field the client wrote — the client's
     /// own account of where it is talking, which is what a URL announced to it has to lead
     /// back to ([`addressing::addressed_host`]) — and the authority of an absolute-form request
@@ -391,14 +415,14 @@ mod tests {
             .0;
         let announced = announced_base(&request, SERVED);
         assert_eq!(
-            announced, "https://localhost:37417",
+            announced, "https://127.0.0.1:37417",
             "the client's own `Host` is the endpoint it stated, got {announced:?}"
         );
         // With no `Host` field, the target's own authority is the only statement there is.
         request.headers.remove(::http::header::HOST);
         let announced = announced_base(&request, SERVED);
         assert_eq!(
-            announced, "https://localhost:37443",
+            announced, "https://127.0.0.1:37443",
             "an absolute-form target states the endpoint it names, got {announced:?}"
         );
     }
@@ -411,14 +435,14 @@ mod tests {
     fn the_port_the_request_was_addressed_at_outranks_the_published_one() {
         // Each row states a port of the loopback interface other than the published base's,
         // spanning the ends of the port range and the ephemeral ports a data port bound at
-        // zero lands on, and names the authority announced for it: the same socket, with the
-        // interface spelled as the name a client can resolve and dial.
+        // zero lands on, and names the authority announced for it: the same socket, written
+        // the way the client wrote it.
         for (stated, expected_authority) in [
-            ("127.0.0.1:1", "localhost:1"),
-            ("127.0.0.1:8443", "localhost:8443"),
-            ("127.0.0.1:42387", "localhost:42387"),
-            ("127.0.0.1:65535", "localhost:65535"),
-            ("[::1]:42387", "localhost:42387"),
+            ("127.0.0.1:1", "127.0.0.1:1"),
+            ("127.0.0.1:8443", "127.0.0.1:8443"),
+            ("127.0.0.1:42387", "127.0.0.1:42387"),
+            ("127.0.0.1:65535", "127.0.0.1:65535"),
+            ("[::1]:42387", "[::1]:42387"),
             ("localhost:42387", "localhost:42387"),
         ] {
             let announced = announced_base(&parts(&[("host", stated)]), SERVED);

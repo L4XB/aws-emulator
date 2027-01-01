@@ -20,34 +20,36 @@
 //! `UpdateContainerAgent` "updates the Amazon ECS container agent on a specified container
 //! instance", and `NoUpdateAvailableException` is the refusal for an agent with nothing to
 //! update to: "the agent is already running the latest version or ... it's so old that there's
-//! no update path to the current version". So an update is available exactly where the release
-//! AWS recommends ([`LATEST_CONTAINER_AGENT_VERSION`]) is NEWER than the one the host
+//! no update path to the current version". So an update is available exactly where the CURRENT
+//! release of the agent ([`LATEST_CONTAINER_AGENT_VERSION`]) is NEWER than the one the host
 //! reports, compared as the semantic version the agent's releases are numbered with — and an
-//! agent whose version is not one of those at all has no update path to it. A host booted from a
-//! RECOMMENDED image is already running that release, so there is nothing to update it to.
+//! agent whose version is not one of those at all has no update path to it. The agent is
+//! released on its own cadence, and an image bakes in the release that was current when that
+//! image was built, so the release a host BOOTS with is at or behind the current one: the
+//! update this operation makes is the one that closes that gap.
 //!
-//! An accepted update brings the agent to that release: the version it reports and the build
-//! identifier that goes with it move, and the DOCKER version does not — "updates the Amazon ECS
-//! container agent" is an update of the agent, not of the daemon beside it.
+//! An accepted update brings the agent to the current release: the version it reports and the
+//! build identifier that goes with it move, and the DOCKER version does not — "updates the
+//! Amazon ECS container agent" is an update of the agent, not of the daemon beside it.
 
 use ::service_com_amazonaws_ec2_amazonec2::state as ec2;
 use ::sha2::Digest as _;
 
 use super::*;
 
-/// The container-agent release AWS RECOMMENDS, and so the release `UpdateContainerAgent` brings
-/// an agent to and the one an agent already running it has nothing to update to.
+/// The CURRENT container-agent release: the release `UpdateContainerAgent` brings an agent to,
+/// and the one an agent already running it has nothing to update to.
 ///
-/// It is the release the published ECS-optimized AMI catalogue SHIPS
-/// ([`published_agent_catalog`]) rather than a release of this service's own: a recommended image
-/// carries the agent AWS recommends, so a host booted from one is already running the current
-/// release and `UpdateContainerAgent` has nothing to do for it — which is the whole condition
-/// `NoUpdateAvailableException` is defined over ("the agent is already running the latest
-/// version"). Read from the publication the Amazon EC2 service renders about its images
-/// ([`ec2::ECS_AGENT_VERSION`]), so the agent a host REPORTS and the release Amazon ECS
-/// publishes as current cannot name two different builds. The identifier that goes with it is
-/// derived from it ([`agent_build_hash`]).
-pub const LATEST_CONTAINER_AGENT_VERSION: &str = ec2::ECS_AGENT_VERSION;
+/// The agent is released on its OWN cadence, separately from the ECS-optimized AMI catalogue:
+/// each image bakes in the release that was current when that image was built
+/// ([`ec2::ECS_AGENT_VERSION`], the release the published catalogue ships), and the agent's
+/// releases go on from there. The two are therefore held APART — a host booted from a
+/// recommended image reports the release its image baked in and is behind the current one until
+/// an update lands, which is the host `UpdateContainerAgent` has an update to make for, while a
+/// host already on this release is the `NoUpdateAvailableException` condition exactly ("the
+/// agent is already running the latest version"). The identifier that goes with it is derived
+/// from it ([`agent_build_hash`]).
+pub const LATEST_CONTAINER_AGENT_VERSION: &str = "1.108.3";
 
 /// The leaf the ECS-optimized AMI catalogue publishes the container-agent release of an image
 /// under, beside that image's id — "the ECS container agent baked into that image".
@@ -121,9 +123,8 @@ impl PublishedAgentCatalog {
     ///
     /// An ECS host runs the agent its image ships. For an image AWS publishes the agent facts of,
     /// that is those facts; for one it publishes none of, this emulator reports a host running a
-    /// release BEHIND the one AWS recommends — such an image is not one AWS keeps current, and a
-    /// host running an older agent is the case `UpdateContainerAgent` has an update to make for
-    /// ([`agent_update_available`]).
+    /// release BEHIND the one the recommended images ship — such an image is not one AWS keeps
+    /// current ([`UNPUBLISHED_IMAGE_AGENT_VERSION`]).
     pub fn reported_version_info(&self, image_id: Option<&str>) -> Option<VersionInfo> {
         if let Some(published) = image_id.and_then(|image_id| self.by_image.get(image_id)) {
             return Some(published.clone());
@@ -143,13 +144,10 @@ impl PublishedAgentCatalog {
 /// The container-agent release this emulator reports for a host whose image the published
 /// catalogue carries no agent facts about.
 ///
-/// EMULATOR-CHOSEN — no publication carries it — and BELOW the release AWS recommends
-/// ([`LATEST_CONTAINER_AGENT_VERSION`]) by construction, which is the whole point of it: an
-/// image AWS publishes no container-agent facts about is not one it keeps current, so a host
-/// booted from one is behind the recommended release and is the host `UpdateContainerAgent` has
-/// an update to make for. A host booted from a RECOMMENDED image is already running that release
-/// and has nothing to update to, so this is the one reading under which both documented answers
-/// of that operation are reachable.
+/// EMULATOR-CHOSEN — no publication carries it — and BELOW the release the recommended images
+/// ship ([`ec2::ECS_AGENT_VERSION`]) by construction, which is the whole point of it: an image
+/// AWS publishes no container-agent facts about is not one it keeps current, so a host booted
+/// from one runs an older agent than a host booted from a recommended build does.
 pub const UNPUBLISHED_IMAGE_AGENT_VERSION: &str = "1.94.0";
 
 /// Read the published catalogue out of the public Systems Manager parameters the Amazon EC2
@@ -476,42 +474,54 @@ mod tests {
         }
     }
 
-    /// RULE: the release a host outside the published catalogue reports is BEHIND the release
-    /// AWS recommends, so both documented answers of an agent update are reachable: a host on
-    /// the recommended release has nothing to update to, and one outside the catalogue has.
+    /// RULE: the release a host BOOTS with is behind the current release of the agent, whichever
+    /// image it booted, so the update is available for it; the current release itself has nothing
+    /// to update to.
     #[test]
-    fn the_unpublished_image_release_is_behind_the_recommended_one() {
-        assert!(
-            agent_update_available(UNPUBLISHED_IMAGE_AGENT_VERSION),
-            "expected an update to be available for {UNPUBLISHED_IMAGE_AGENT_VERSION}, the \
-             release a host outside the published catalogue reports"
-        );
+    fn every_release_a_host_boots_with_is_behind_the_current_one() {
+        // The rows are the two releases a host of this emulator can boot with: the one the
+        // published catalogue bakes into a recommended image, and the one reported for an image
+        // the catalogue publishes no agent facts about.
+        let rows: [(&str, &str); 2] = [
+            ("the release a recommended image bakes in", ec2::ECS_AGENT_VERSION),
+            (
+                "the release a host outside the published catalogue reports",
+                UNPUBLISHED_IMAGE_AGENT_VERSION,
+            ),
+        ];
+        for (case, booted) in rows {
+            assert!(
+                agent_update_available(booted),
+                "case {case:?}: expected an update to be available for {booted}, behind the \
+                 current release {LATEST_CONTAINER_AGENT_VERSION}"
+            );
+        }
         assert!(
             !agent_update_available(LATEST_CONTAINER_AGENT_VERSION),
-            "expected no update to be available for the release AWS recommends \
+            "expected no update to be available for the current release \
              ({LATEST_CONTAINER_AGENT_VERSION})"
         );
     }
 
-    /// RULE: an update is available exactly where the release AWS recommends is newer
+    /// RULE: an update is available exactly where the current release of the agent is newer
     /// than the one the host reports, over the semantic versions the agent's releases are
     /// numbered with — and a value that is not one of those has no update path to it.
     #[test]
-    fn an_update_is_available_only_for_an_agent_older_than_the_published_release() {
-        // The rows span what the rule generalises over: releases below the published one in each
-        // component, the published one itself, releases above it in each component, and the
-        // values that are not releases at all. They are stated against the release the
-        // recommended images ship, which is the one the comparison is made against.
+    fn an_update_is_available_only_for_an_agent_older_than_the_current_release() {
+        // The rows span what the rule generalises over: releases below the current one in each
+        // component, the current one itself, releases above it in each component, and the
+        // values that are not releases at all. They are stated against the current release of
+        // the agent, which is the one the comparison is made against.
         let rows: [(&str, &str, bool); 10] = [
-            ("a release far below the published one", "1.0.0", true),
-            ("a patch below", "1.94.9", true),
-            ("a minor below", "1.94.0", true),
-            ("the published release itself", LATEST_CONTAINER_AGENT_VERSION, false),
-            ("a patch above", "1.95.1", false),
-            ("a minor above", "1.96.0", false),
+            ("a release far below the current one", "1.0.0", true),
+            ("a patch below", "1.108.2", true),
+            ("a minor below", "1.107.0", true),
+            ("the current release itself", LATEST_CONTAINER_AGENT_VERSION, false),
+            ("a patch above", "1.108.4", false),
+            ("a minor above", "1.109.0", false),
             ("a major above", "2.0.0", false),
             ("no version at all", "", false),
-            ("a version with no patch component", "1.95", false),
+            ("a version with no patch component", "1.108", false),
             ("a version that is not a number", "custom-build", false),
         ];
         for (case, reported, expected) in rows {

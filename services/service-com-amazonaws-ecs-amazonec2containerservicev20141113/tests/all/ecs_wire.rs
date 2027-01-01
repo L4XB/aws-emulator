@@ -1390,6 +1390,22 @@ pub(crate) async fn ec2(
     params: &[(&str, &str)],
     case: &str,
 ) -> String {
+    let (status, payload) = ec2_answered(router, action, params).await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected EC2 {action} to answer 200, got {status} with {payload}"
+    );
+    payload
+}
+
+/// That same call answered with its HTTP STATUS beside its body, for a suite whose table spans
+/// calls Amazon EC2 serves and calls it refuses — a volume id it no longer holds, for one,
+/// where which of the two the call earns is itself what the row is about.
+pub(crate) async fn ec2_answered(
+    router: &MultiServiceRouter,
+    action: &str,
+    params: &[(&str, &str)],
+) -> (u16, String) {
     let mut body = format!("Action={action}&Version={EC2_API_VERSION}");
     for (name, value) in params {
         body.push('&');
@@ -1413,11 +1429,7 @@ pub(crate) async fn ec2(
     let response = router.dispatch(request).await;
     let status = response.status().as_u16();
     let payload = String::from_utf8_lossy(response.body()).to_string();
-    assert_eq!(
-        status, 200,
-        "case {case:?}: expected EC2 {action} to answer 200, got {status} with {payload}"
-    );
-    payload
+    (status, payload)
 }
 
 /// The same call with every parameter VALUE percent-encoded, for a request carrying a value

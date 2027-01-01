@@ -13,14 +13,17 @@
 //! `ListContainerInstances` and leaves it `INACTIVE`.
 //!
 //! Every case goes through the shared wire harness in [`crate::ecs_wire`], the same front
-//! door a client uses, so nothing reaches into the state struct.
+//! door a client uses, so nothing reaches into the state struct. The last reading takes the
+//! same rule to a host the account LAUNCHED through Amazon EC2's own `RunInstances` — whose
+//! registration the launch earns rather than a `RegisterContainerInstance` call — because how
+//! a host came to be the cluster's capacity is not what the rule is about.
 
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::ecs_wire::{
-    count, create_cluster, list, ok, poll_until, refusal, register_definition, register_instance,
-    string,
+    count, create_cluster, ec2_element, ec2_form, emulator_with_ec2, list, ok, poll_until, refusal,
+    register_definition, register_instance, string, SIGNED_REGION,
 };
 
 /// `InvalidParameterException$message` for the force-less deregistration of a host that
@@ -391,6 +394,186 @@ async fn deregister_container_instance_needs_force_while_the_host_still_holds_a_
                  {task}"
             );
         }
+    }
+}
+
+/// The AMI a launched host boots — well-formed (`ami-` followed by 17 hexadecimal digits),
+/// which is all a launch needs.
+const LAUNCH_IMAGE: &str = "ami-00000000000000001";
+
+/// The instance type the launched hosts are, which is what they report as their capacity.
+const LAUNCH_INSTANCE_TYPE: &str = "t3.micro";
+
+/// The network the launched hosts come up in, created through Amazon EC2's OWN API: the
+/// machines are that service's, so the subnet they are placed in is one it minted rather than
+/// an id written here. Answers that subnet's id.
+async fn launch_network(router: &MultiServiceRouter, case: &str) -> String {
+    let vpc = ec2_element(
+        &ec2_form(router, "CreateVpc", &[("CidrBlock", "10.83.0.0/16")], case).await,
+        "vpcId",
+        case,
+    );
+    let zone = format!("{SIGNED_REGION}a");
+    ec2_element(
+        &ec2_form(
+            router,
+            "CreateSubnet",
+            &[
+                ("VpcId", vpc.as_str()),
+                ("CidrBlock", "10.83.0.0/20"),
+                ("AvailabilityZone", zone.as_str()),
+            ],
+            case,
+        )
+        .await,
+        "subnetId",
+        case,
+    )
+}
+
+/// Launch ONE host into `cluster` through Amazon EC2's own `RunInstances`, carrying the user
+/// data that configures the container agent with that cluster, and answer the ARN of the
+/// container instance its agent registers.
+///
+/// That registration is owed by the CLOCK — the agent on the machine makes it, with no client
+/// request in between — so the condition is polled for rather than slept on.
+async fn launched_host(
+    router: &MultiServiceRouter,
+    cluster: &str,
+    subnet: &str,
+    case: &str,
+) -> String {
+    // The documented way of joining a cluster: the user-data program appends the agent's
+    // cluster to its configuration file, carried base64 as a launch carries user data.
+    use ::base64::Engine as _;
+    let user_data = ::base64::engine::general_purpose::STANDARD.encode(format!(
+        "#!/bin/bash\necho ECS_CLUSTER={cluster} >> /etc/ecs/ecs.config\n"
+    ));
+    ec2_form(
+        router,
+        "RunInstances",
+        &[
+            ("ImageId", LAUNCH_IMAGE),
+            ("InstanceType", LAUNCH_INSTANCE_TYPE),
+            ("SubnetId", subnet),
+            ("MinCount", "1"),
+            ("MaxCount", "1"),
+            ("UserData", user_data.as_str()),
+        ],
+        case,
+    )
+    .await;
+    let listed = poll_until(
+        case,
+        "the launched host to register as the cluster's capacity",
+        || {
+            ok(
+                router,
+                "ListContainerInstances",
+                json!({ "cluster": cluster }),
+                case,
+            )
+        },
+        |body| !list(body, "containerInstanceArns", case).is_empty(),
+    )
+    .await;
+    list(&listed, "containerInstanceArns", case)
+        .first()
+        .and_then(|arn| arn.as_str())
+        .unwrap_or_else(|| panic!("case {case:?}: expected the registered host, got {listed}"))
+        .to_string()
+}
+
+#[tokio::test]
+async fn the_same_force_is_needed_by_a_host_the_account_launched_through_amazon_ec2() {
+    // The rule is about the WORK a host holds, not about how the host came to be one of the
+    // cluster's container instances: these rows' hosts are Amazon EC2 instances the account
+    // launched, whose registration the launch earns, rather than hosts an agent registered
+    // through `RegisterContainerInstance`. They differ along the same thing the table above
+    // does — what the call spells for `force` while the host still holds a running task.
+    let router = emulator_with_ec2();
+    register_definition(&router, FAMILY, "setup").await;
+    let subnet = launch_network(&router, "setup").await;
+
+    let rows: [(&str, &str, Option<bool>, bool); 2] = [
+        (
+            "a launched host holding a task, no force member at all",
+            "launchedplain",
+            None,
+            true,
+        ),
+        (
+            "a launched host holding a task, forced",
+            "launchedforced",
+            Some(true),
+            false,
+        ),
+    ];
+
+    for (case, cluster, force, refused) in rows {
+        create_cluster(&router, cluster, case).await;
+        let host = launched_host(&router, cluster, &subnet, case).await;
+        let task = place_task(&router, cluster, &host, case).await;
+
+        let mut request = json!({ "cluster": cluster, "containerInstance": host.clone() });
+        if let Some(force) = force {
+            request["force"] = json!(force);
+        }
+
+        if refused {
+            let (code, message) =
+                refusal(&router, "DeregisterContainerInstance", request, case).await;
+            assert_eq!(
+                (code.as_str(), message.as_str()),
+                (INVALID_PARAMETER, RUNNING_TASKS),
+                "case {case:?}: expected the force-less call to be refused while the launched \
+                 host holds a task, got {code:?} with {message:?}"
+            );
+            let after = describe_instance(&router, cluster, &host, case).await;
+            assert_eq!(
+                string(&after, "status", case),
+                ACTIVE,
+                "case {case:?}: a refused deregistration leaves the launched host registered, \
+                 got {after}"
+            );
+            assert!(
+                listed_instances(&router, cluster, case).await.contains(&host),
+                "case {case:?}: expected the launched host to stay in the cluster's capacity"
+            );
+        } else {
+            let body = ok(&router, "DeregisterContainerInstance", request, case).await;
+            assert_eq!(
+                string(&body["containerInstance"], "status", case),
+                INACTIVE,
+                "case {case:?}: expected the forced deregistration to be served, got {body}"
+            );
+            let after = describe_instance(&router, cluster, &host, case).await;
+            assert_eq!(
+                string(&after, "status", case),
+                INACTIVE,
+                "case {case:?}: expected the stored launched host to be INACTIVE, got {after}"
+            );
+            assert!(
+                !listed_instances(&router, cluster, case).await.contains(&host),
+                "case {case:?}: expected the deregistered host to leave the cluster's capacity"
+            );
+        }
+
+        // Either way the task the host held is left exactly as it stood: the refused call
+        // stopped nothing, and the forced one orphans it rather than stopping it.
+        let held = describe_task(&router, cluster, &task, case).await;
+        assert_eq!(
+            string(&held, "desiredStatus", case),
+            RUNNING,
+            "case {case:?}: expected the task on the launched host to still be wanted running, \
+             got {held}"
+        );
+        assert_ne!(
+            string(&held, "lastStatus", case),
+            STOPPED,
+            "case {case:?}: expected the task on the launched host not to have been stopped, \
+             got {held}"
+        );
     }
 }
 

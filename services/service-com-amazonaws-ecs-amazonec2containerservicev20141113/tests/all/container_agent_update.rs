@@ -55,10 +55,10 @@ const CLUSTER: &str = "agentupdates";
 /// launch needs.
 const IMAGE_ID: &str = "ami-0123456789abcdef0";
 
-/// The agent release AWS recommends, which is the release the published ECS-optimized AMI
-/// catalogue ships (`state::LATEST_CONTAINER_AGENT_VERSION`): what an accepted update brings a
-/// host to.
-const PUBLISHED_AGENT_RELEASE: &str = "1.95.0";
+/// The CURRENT container-agent release, the one an accepted update brings a host to
+/// (`state::LATEST_CONTAINER_AGENT_VERSION`). The agent is released on its own cadence, so it
+/// is ahead of the release any image bakes in.
+const CURRENT_AGENT_RELEASE: &str = "1.108.3";
 
 /// `NoUpdateAvailableException`'s wire message: fixed text in full, with no variable part.
 const NO_UPDATE_AVAILABLE: &str = "There is no update available for your container agent.";
@@ -214,8 +214,8 @@ async fn a_launched_host_reports_its_agent_and_every_resource_it_holds() {
     let instance = describe(&router, &arn, None, case).await;
 
     // Every member of `VersionInfo` is reported, and the release is not the one an update
-    // would bring the host to: the catalogue publishes no agent facts about the image it
-    // booted, so it is not a host AWS keeps current.
+    // would bring the host to: a host boots with the release its image baked in, which is
+    // behind the release the agent's own channel currently publishes.
     for member in ["agentVersion", "agentHash", "dockerVersion"] {
         assert!(
             instance["versionInfo"][member]
@@ -226,8 +226,8 @@ async fn a_launched_host_reports_its_agent_and_every_resource_it_holds() {
     }
     assert_ne!(
         instance["versionInfo"]["agentVersion"].as_str(),
-        Some(PUBLISHED_AGENT_RELEASE),
-        "case {case:?}: expected a release behind the recommended one, got {instance}"
+        Some(CURRENT_AGENT_RELEASE),
+        "case {case:?}: expected a release behind the current one, got {instance}"
     );
 
     // The resources the agent registered, under the documented names. The rows differ along
@@ -347,8 +347,8 @@ async fn an_accepted_agent_update_runs_to_the_published_release_and_is_replayed_
     .await;
     assert_eq!(
         updated["versionInfo"]["agentVersion"].as_str(),
-        Some(PUBLISHED_AGENT_RELEASE),
-        "case {case:?}: expected the published agent release, got {updated}"
+        Some(CURRENT_AGENT_RELEASE),
+        "case {case:?}: expected the current agent release, got {updated}"
     );
     assert_ne!(
         updated["versionInfo"]["agentHash"], reported_before["agentHash"],
@@ -400,7 +400,7 @@ async fn an_accepted_agent_update_runs_to_the_published_release_and_is_replayed_
         );
         assert_eq!(
             instance["versionInfo"]["agentVersion"].as_str(),
-            Some(PUBLISHED_AGENT_RELEASE),
+            Some(CURRENT_AGENT_RELEASE),
             "case {case:?}: expected the release the update landed on, got {instance}"
         );
         for resource in ["PORTS", "PORTS_UDP"] {

@@ -929,6 +929,9 @@ fn retrieval_refusal(
         }
         retrieval::RetrievalRefusal::UnreachableVectorStore(resource)
         | retrieval::RetrievalRefusal::MissingVectorIndex(resource) => dependency_failed(resource),
+        // The filter asks for a comparison the knowledge base's store does not make, which
+        // is a fault in the request rather than of any resource.
+        retrieval::RetrievalRefusal::UnsupportedFilter(message) => validation(message),
     }
 }
 

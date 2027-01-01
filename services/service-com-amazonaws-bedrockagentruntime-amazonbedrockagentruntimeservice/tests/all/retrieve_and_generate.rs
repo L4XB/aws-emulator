@@ -781,13 +781,15 @@ async fn a_leg_this_service_cannot_compute_is_refused() {
             runtime_state::INVALID_MODEL_IDENTIFIER_MESSAGE.to_string(),
         ),
         (
-            "an EXTERNAL_SOURCES configuration, whose sources are not ingested here",
+            "an EXTERNAL_SOURCES configuration naming a model that does not serve that type",
             json!({
                 "input": { "text": "hydraulic pump" },
                 "retrieveAndGenerateConfiguration": {
                     "type": "EXTERNAL_SOURCES",
                     "externalSourcesConfiguration": {
-                        "modelArn": MODEL,
+                        "modelArn": format!(
+                            "arn:aws:bedrock:{REGION}::foundation-model/amazon.nova-lite-v1:0"
+                        ),
                         "sources": [{
                             "sourceType": "S3",
                             "s3Location": { "uri": format!("s3://{BUCKET}/line/pump.txt") },
@@ -797,7 +799,8 @@ async fn a_leg_this_service_cannot_compute_is_refused() {
             }),
             400,
             "ValidationException",
-            "type".to_string(),
+            "The provided model is not supported for EXTERNAL_SOURCES RetrieveAndGenerateType."
+                .to_string(),
         ),
         (
             "no retrieveAndGenerateConfiguration at all",

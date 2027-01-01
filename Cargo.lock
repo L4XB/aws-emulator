@@ -13620,6 +13620,7 @@ dependencies = [
  "bytes",
  "hex",
  "http",
+ "regex",
  "rust-stemmers",
  "serde_json",
  "service-com-amazonaws-bedrockagent-amazonbedrockagentbuildtimelambda",

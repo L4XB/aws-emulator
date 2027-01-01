@@ -43,8 +43,9 @@ pub const MAX_TURNS_PER_KNOWLEDGE_BASE_SESSION: usize = 100;
 pub struct KnowledgeBaseTurn {
     /// The query text the turn was made with.
     pub query: String,
-    /// The knowledge base the query was made to.
-    pub knowledge_base_id: String,
+    /// The knowledge base the query was made to, and `None` for a query made to the
+    /// documents supplied with the request, which names none.
+    pub knowledge_base_id: Option<String>,
     /// The model the response was generated with, as the catalogue spells its id.
     pub model_id: String,
     /// The response this service served for the turn.

@@ -107,19 +107,30 @@ pub fn pushed_document_text<Eng: Send + Sync + 'static>(
 ///
 /// LOCK ORDER: as the module doc says.
 fn object_text<Eng: Send + Sync + 'static>(engine: &Eng, uri: &str) -> Option<String> {
+    object_bytes(engine, uri).map(|body| String::from_utf8_lossy(&body).into_owned())
+}
+
+/// The bytes of the object at `uri`, read in the service that OWNS it, as ONE
+/// buffer — whose size that store bounds. `None` when it holds no such object.
+///
+/// LOCK ORDER: as the module doc says.
+fn object_bytes<Eng: Send + Sync + 'static>(engine: &Eng, uri: &str) -> Option<Vec<u8>> {
     let (bucket, key) = uri.strip_prefix("s3://")?.split_once('/')?;
     let state = ::service_com_amazonaws_s3_amazons3::state::service_state(engine)?;
     let store = state.lock();
-    let object = store.bucket(bucket)?.object(key)?;
-    let body = object.body.read_whole()?;
-    Some(String::from_utf8_lossy(&body).into_owned())
+    store.bucket(bucket)?.object(key)?.body.read_whole()
 }
 
 /// The chunk each of `documents` carries, for a knowledge base whose chunks hold
 /// `dimension` values: the text the document's content holds, chunked and
-/// vectorised the way an ingestion does it ([`IngestedChunk`]). One entry per
-/// document in the order given, carrying `None` for a document whose bytes live
-/// nowhere this emulator holds.
+/// vectorised the way an ingestion does it ([`IngestedChunk`]), with the metadata
+/// attributes the request ingested it with. One entry per document in the order
+/// given, carrying `None` for a document whose bytes live nowhere this emulator
+/// holds.
+///
+/// A document's ATTRIBUTES are read the way its `DocumentMetadata` declares them
+/// ([`pushed_document_attributes`]), so a pushed document carries the attributes a
+/// retrieval filters on exactly as a crawled one carries its metadata file's.
 ///
 /// The chunk is computed ONCE here, for the ingestion to record on the document
 /// and to write into the bound index ([`index_pushed_chunks`]), so the two hold
@@ -128,17 +139,49 @@ fn object_text<Eng: Send + Sync + 'static>(engine: &Eng, uri: &str) -> Option<St
 /// LOCK ORDER: as the module doc says.
 pub fn pushed_document_chunks<Eng: Send + Sync + 'static>(
     engine: &Eng,
-    documents: &[(DocumentKey, DocumentContent)],
+    documents: &[(DocumentKey, DocumentContent, Option<DocumentMetadata>)],
     dimension: i32,
 ) -> Vec<(DocumentKey, Option<IngestedChunk>)> {
     documents
         .iter()
-        .map(|(key, content)| {
+        .map(|(key, content, metadata)| {
+            let attributes = pushed_document_attributes(engine, metadata.as_ref());
             let chunk = pushed_document_text(engine, content)
-                .map(|text| IngestedChunk::of(&text, dimension));
+                .map(|text| IngestedChunk::of(&text, dimension, attributes));
             (key.clone(), chunk)
         })
         .collect()
+}
+
+/// The metadata attributes one pushed document is ingested with, read off the
+/// member the kind its `DocumentMetadata` names carries them in: `IN_LINE_ATTRIBUTE`
+/// carries the attributes themselves, and `S3_LOCATION` names the metadata FILE to
+/// read them from — the same file form a crawled document's sidecar is
+/// ([`crate::state::metadata_attributes`]). A document carrying no metadata at all
+/// carries no attribute, and so does one whose metadata file lives nowhere this
+/// emulator holds: nothing here invents an attribute for it.
+///
+/// LOCK ORDER: as the module doc says.
+pub fn pushed_document_attributes<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    metadata: Option<&DocumentMetadata>,
+) -> ::std::collections::BTreeMap<String, Document> {
+    let Some(metadata) = metadata else {
+        return ::std::collections::BTreeMap::new();
+    };
+    if metadata_is_defined_inline(metadata) {
+        return metadata
+            .inline_attributes
+            .as_deref()
+            .map(inline_attributes)
+            .unwrap_or_default();
+    }
+    metadata
+        .s3_location
+        .as_ref()
+        .and_then(|location| object_bytes(engine, &location.uri))
+        .map(|body| metadata_file_attributes(&body))
+        .unwrap_or_default()
 }
 
 /// Write the chunk of each of `chunks` into the index `bound` names, answering
@@ -170,7 +213,12 @@ pub fn index_pushed_chunks<Eng: Send + Sync + 'static>(
                     key: document_vector_key(key),
                     text: chunk.text.clone(),
                     vector: chunk.vector.clone(),
-                    metadata: chunk_metadata_of(data_source_id, key, &chunk.text),
+                    metadata: chunk_metadata_of(
+                        data_source_id,
+                        key,
+                        &chunk.text,
+                        &chunk.attributes,
+                    ),
                 },
             ))
         })
@@ -195,7 +243,8 @@ pub fn index_pushed_chunks<Eng: Send + Sync + 'static>(
 
 /// The metadata the index records with one document's chunk: the fields an
 /// ingestion records ([`ingestion_index::chunk_metadata`]), with the document's
-/// own identity under the field that names how the document is addressed.
+/// own identity under the field that names how the document is addressed, and the
+/// attributes it was ingested with.
 ///
 /// Read by the knowledge base's own ingestion record too
 /// ([`crate::state::ingestion_record`]), so a chunk carries the same fields
@@ -204,12 +253,19 @@ pub(super) fn chunk_metadata_of(
     data_source_id: &str,
     key: &DocumentKey,
     chunk: &str,
+    attributes: &::std::collections::BTreeMap<String, Document>,
 ) -> Document {
     let provenance = match key {
         DocumentKey::S3(_) => SOURCE_URI_METADATA_KEY,
         DocumentKey::Custom(_) => ingestion_index::DOCUMENT_ID_METADATA_KEY,
     };
-    ingestion_index::chunk_metadata(data_source_id, key.identity(), chunk, provenance)
+    ingestion_index::chunk_metadata(
+        data_source_id,
+        key.identity(),
+        chunk,
+        provenance,
+        attributes,
+    )
 }
 
 /// Take the chunks of `documents` out of the index `bound` names, answering

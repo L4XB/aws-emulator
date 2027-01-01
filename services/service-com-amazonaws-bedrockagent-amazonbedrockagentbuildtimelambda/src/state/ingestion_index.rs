@@ -29,7 +29,7 @@
 use ::aws_smithy_types::Document;
 
 use std::collections::hash_map::DefaultHasher;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::hash::{Hash, Hasher};
 
 /// The field a chunk's TEXT travels under between the plane that ingests it and the plane
@@ -131,10 +131,27 @@ pub fn chunk_id(data_source_id: &str, uri: &str) -> String {
     format!("{:016x}", hasher.finish())
 }
 
-/// The metadata an ingestion records with one chunk's vector: the published fields above,
-/// beside the source URI the ingestion keys its own bookkeeping by.
-pub fn chunk_metadata(data_source_id: &str, uri: &str, chunk: &str, source_uri_key: &str) -> Document {
-    Document::Object(HashMap::from([
+/// The metadata an ingestion records with one chunk's vector: the DOCUMENT's own
+/// attributes, the published fields above, and the source URI the ingestion keys its own
+/// bookkeeping by.
+///
+/// `attributes` are the attributes the document was ingested with
+/// ([`crate::state::metadata_attributes`]) — what a retrieval reports as the result's
+/// `metadata` and what its `filter` is evaluated against. They are written FIRST, so a
+/// published field keeps its own value however a document's attributes are named: the
+/// published names are the service's own, not a document's to redefine.
+pub fn chunk_metadata(
+    data_source_id: &str,
+    uri: &str,
+    chunk: &str,
+    source_uri_key: &str,
+    attributes: &BTreeMap<String, Document>,
+) -> Document {
+    let mut fields: HashMap<String, Document> = attributes
+        .iter()
+        .map(|(key, value)| (key.clone(), value.clone()))
+        .collect();
+    fields.extend([
         (
             source_uri_key.to_string(),
             Document::String(uri.to_string()),
@@ -155,5 +172,6 @@ pub fn chunk_metadata(data_source_id: &str, uri: &str, chunk: &str, source_uri_k
             SOURCE_FILE_MODALITY_METADATA_KEY.to_string(),
             Document::String(SOURCE_FILE_MODALITY_TEXT.to_string()),
         ),
-    ]))
+    ]);
+    Document::Object(fields)
 }

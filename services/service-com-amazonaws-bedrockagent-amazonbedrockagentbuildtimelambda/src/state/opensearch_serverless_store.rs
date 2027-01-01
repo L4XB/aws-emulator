@@ -459,18 +459,32 @@ fn stored_document(index: &OpenSearchServerlessIndex, chunk: &WrittenChunk) -> D
 /// which is how a knowledge base records "metadata about the vector store" in a text field
 /// of its index.
 ///
-/// Every field a chunk records is text ([`ingestion_index::chunk_metadata`]), so the members
-/// rendered are the text ones, in name order — one chunk therefore has one rendering.
+/// Every field a chunk records is rendered as the JSON value it IS
+/// ([`ingestion_index::chunk_metadata`] records the published fields as text and a document's
+/// own attributes as the kind each declares), in name order — so one chunk has one rendering
+/// and a numeric or boolean attribute is not dropped from it.
 fn metadata_text(metadata: &Document) -> String {
     let Document::Object(recorded) = metadata else {
         return String::new();
     };
-    let rendered: ::std::collections::BTreeMap<&str, &str> = recorded
+    let rendered: ::std::collections::BTreeMap<&str, ::serde_json::Value> = recorded
         .iter()
-        .filter_map(|(name, value)| match value {
-            Document::String(value) => Some((name.as_str(), value.as_str())),
-            _ => None,
-        })
+        .filter_map(|(name, value)| Some((name.as_str(), json_value(value)?)))
         .collect();
     ::serde_json::json!(rendered).to_string()
+}
+
+/// One recorded field as the JSON value it is, and `None` for a value no field of a chunk
+/// carries (an object, or a number that is not finite).
+fn json_value(value: &Document) -> Option<::serde_json::Value> {
+    match value {
+        Document::String(text) => Some(::serde_json::Value::String(text.clone())),
+        Document::Bool(flag) => Some(::serde_json::Value::Bool(*flag)),
+        Document::Number(number) => ::serde_json::Number::from_f64(number.to_f64_lossy())
+            .map(::serde_json::Value::Number),
+        Document::Array(items) => Some(::serde_json::Value::Array(
+            items.iter().filter_map(json_value).collect(),
+        )),
+        _ => None,
+    }
 }

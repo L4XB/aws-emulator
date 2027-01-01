@@ -61,7 +61,7 @@
 //! values rather than guards — so each must be called with NO guard of this
 //! service's store held.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 use super::*;
 
@@ -161,6 +161,11 @@ pub struct SourceDocument {
     /// ([`ingestion_index::leading_chunk`]), which is what a retrieval of this
     /// document answers as its content.
     pub chunk: String,
+    /// The document's own metadata ATTRIBUTES, as the metadata file beside it
+    /// declares them ([`crate::state::metadata_attributes`]): what a retrieval
+    /// reports as the result's `metadata` and evaluates its `filter` against.
+    /// Empty for a document no metadata file sits beside.
+    pub attributes: BTreeMap<String, Document>,
     /// Why the knowledge base takes this document in NO further, as the job
     /// reports it in `failureReasons`; `None` for a document it ingests.
     ///
@@ -381,19 +386,22 @@ pub fn crawl_data_source<Eng: Send + Sync + 'static>(
     // `<key>.metadata.json`, and that object has to be the JSON object a
     // metadata file is: the documents whose metadata is not are collected FIRST,
     // so each document is read knowing whether the knowledge base takes it in at
-    // all.
-    let refused: HashSet<&str> = held
-        .objects()
-        .filter(|(key, _)| included(key))
-        .filter_map(|(key, object)| {
-            let document = key.strip_suffix(METADATA_FILE_SUFFIX)?;
-            // Read as one buffer, which the object store bounds the size of: an object it
-            // will not hold as one is no metadata file this knowledge base reads.
-            let read = object.body.read_whole();
-            read.is_none_or(|body| !parses_as_metadata(&body))
-                .then_some(document)
-        })
-        .collect();
+    // all — and so is what the metadata file DECLARES, which the knowledge base
+    // records with the document's chunk.
+    let mut refused: HashSet<&str> = HashSet::new();
+    let mut declared: HashMap<&str, BTreeMap<String, Document>> = HashMap::new();
+    for (key, object) in held.objects().filter(|(key, _)| included(key)) {
+        let Some(document) = key.strip_suffix(METADATA_FILE_SUFFIX) else {
+            continue;
+        };
+        // Read as one buffer, which the object store bounds the size of: an object it
+        // will not hold as one is no metadata file this knowledge base reads.
+        let Some(body) = object.body.read_whole().filter(|body| parses_as_metadata(body)) else {
+            refused.insert(document);
+            continue;
+        };
+        declared.insert(document, metadata_file_attributes(&body));
+    }
 
     let mut crawled = CrawledSource::default();
     for (key, object) in held.objects() {
@@ -436,6 +444,9 @@ pub fn crawl_data_source<Eng: Send + Sync + 'static>(
             // document answers the text the job really read rather than a later look
             // at the object.
             chunk: ingestion_index::leading_chunk(&text),
+            // The attributes the metadata file beside this document declares, which
+            // the knowledge base records with that chunk.
+            attributes: declared.get(key).cloned().unwrap_or_default(),
         });
     }
     Some(crawled)
@@ -506,16 +517,18 @@ pub fn index_source_vectors<Eng: Send + Sync + 'static>(
             key: source_vector_key(&document.uri),
             text: document.chunk.clone(),
             vector: document.vector.clone(),
-            // What the knowledge base records with the chunk: its text, its id, the
-            // data source it came from and its source file's modality, beside the
-            // source URI this plane keys its own bookkeeping by. One place decides
-            // those fields, so the plane that READS them back for a retrieval cannot
-            // drift from this one ([`ingestion_index`]).
+            // What the knowledge base records with the chunk: the document's own
+            // attributes, its text, its id, the data source it came from and its
+            // source file's modality, beside the source URI this plane keys its own
+            // bookkeeping by. One place decides those fields, so the plane that READS
+            // them back for a retrieval cannot drift from this one
+            // ([`ingestion_index`]).
             metadata: ingestion_index::chunk_metadata(
                 data_source_id,
                 &document.uri,
                 &document.chunk,
                 SOURCE_URI_METADATA_KEY,
+                &document.attributes,
             ),
         })
         .collect();
@@ -747,6 +760,7 @@ impl ComAmazonawsBedrockagentAmazonbedrockagentbuildtimelambdaState {
             let chunk = Some(IngestedChunk {
                 text: document.chunk.clone(),
                 vector: document.vector.clone(),
+                attributes: document.attributes.clone(),
             });
             let index = (
                 knowledge_base_id.to_string(),

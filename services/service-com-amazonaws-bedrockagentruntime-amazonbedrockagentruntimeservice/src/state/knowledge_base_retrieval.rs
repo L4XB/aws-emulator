@@ -268,25 +268,60 @@ fn results_bound(number_of_results: Option<i32>) -> usize {
 /// bounds neither. Past either bound the request is refused rather than evaluated, so no
 /// caller can drive the filter walk without end.
 ///
+/// The one bound the MODEL does state is checked here too: an `andAll`/`orAll` holds at
+/// least two filters (`filters::MIN_FILTERS_IN_A_LIST`), and that bound sits on a member of a
+/// union, which the generated runtime schema of a union carries no trait into — so the
+/// boundary walk never sees it and the clause is stated here, in the envelope and wording
+/// every other constraint refusal of this service is stated in. It states no value: the model
+/// marks a `RetrievalFilter` `@sensitive`, so a refusal does not echo the filter the caller
+/// sent.
+///
 /// `Some` carries the sentence the caller's modelled `ValidationException` states.
 pub fn filter_bounds_refusal(search: &SearchConfiguration<'_>) -> Option<String> {
     use crate::state::retrieval_filter as filters;
 
     let filter = search.filter?;
     match filters::within_bounds(filter) {
-        Ok(()) => None,
-        Err(filters::FilterTooBig::Depth) => Some(format!(
-            "{}.filter nests andAll/orAll more than {} levels deep",
-            search.member,
-            filters::MAX_FILTER_DEPTH
-        )),
-        Err(filters::FilterTooBig::Nodes) => Some(format!(
-            "{}.filter holds more than the {} comparisons this service evaluates",
-            search.member,
-            filters::MAX_FILTER_NODES
-        )),
+        Ok(()) => {}
+        Err(filters::FilterTooBig::Depth) => {
+            return Some(format!(
+                "{}.filter nests andAll/orAll more than {} levels deep",
+                search.member,
+                filters::MAX_FILTER_DEPTH
+            ))
+        }
+        Err(filters::FilterTooBig::Nodes) => {
+            return Some(format!(
+                "{}.filter holds more than the {} comparisons this service evaluates",
+                search.member,
+                filters::MAX_FILTER_NODES
+            ))
+        }
     }
+    let too_few = filters::too_few_filters(filter)?;
+    let clause = smithy_server_runtime::Violation {
+        path: format!("{}.filter.{too_few}", search.member),
+        kind: smithy_server_runtime::ViolationKind::MinLength(
+            i64::try_from(filters::MIN_FILTERS_IN_A_LIST).unwrap_or(i64::MAX),
+        ),
+        value: None,
+        sensitive: true,
+    }
+    .message();
+    ::service_common::validation_message::envelope_over(::std::slice::from_ref(&clause))
 }
+
+/// The `ValidationException` message a retrieval answers when its `filter` holds a comparison
+/// the knowledge base's vector store does not make: `startsWith` "is currently only supported
+/// for Amazon OpenSearch Serverless vector stores"
+/// (`smithy_query(query="doc",shape="RetrievalFilter",member="startsWith")`), so a knowledge
+/// base that keeps its vectors anywhere else cannot be narrowed by one.
+///
+/// Entirely FIXED text for this error class: it names neither the knowledge base, nor its
+/// store, nor the value compared, so nothing of the request fills it.
+pub const STARTS_WITH_UNSUPPORTED_MESSAGE: &str = "The startsWith filter is only supported \
+     for Amazon OpenSearch Serverless vector stores. Update the filter then retry your \
+     request.";
 
 /// The `RetrievalResultContentType` of a chunk of text
 /// (`smithy_query(query="shape",shape="RetrievalResultContentType")`).
@@ -314,6 +349,11 @@ pub enum RetrievalRefusal {
     /// the dependency its content lived in is gone. The string is that index,
     /// for the refusal to report as its `resourceName`.
     MissingVectorIndex(String),
+    /// The request's `filter` holds a comparison the store the knowledge base keeps its
+    /// vectors in does not make, so the retrieval cannot be narrowed the way the filter asks
+    /// ([`STARTS_WITH_UNSUPPORTED_MESSAGE`]). A client fault in the request, answered with
+    /// `ValidationException` rather than with the results an unnarrowed query would report.
+    UnsupportedFilter(String),
 }
 
 /// One chunk a retrieval reports: the text the ingestion recorded for it, where its
@@ -495,6 +535,21 @@ pub fn nearest_chunks<Eng: Send + Sync + 'static>(
         };
         bound_index(knowledge_base)
     }?;
+    // Which comparisons a filter may make is a property of the store the knowledge base keeps
+    // its vectors in, so it is decided once the binding is known and before anything is
+    // ranked: `startsWith` is served only by an Amazon OpenSearch Serverless index, and a
+    // retrieval of a knowledge base backed by any other store is refused rather than answered
+    // from the chunks a query without that comparison would have reported.
+    if filter.is_some_and(crate::state::retrieval_filter::holds_starts_with)
+        && !matches!(
+            bound,
+            Some(agent_state::BoundVectorIndex::OpenSearchServerless { .. })
+        )
+    {
+        return Err(RetrievalRefusal::UnsupportedFilter(
+            STARTS_WITH_UNSUPPORTED_MESSAGE.to_string(),
+        ));
+    }
     let recorded =
         || nearest_recorded_chunks(engine, knowledge_base_id, dimension, query, keep, filter);
     let Some(bound) = bound else {

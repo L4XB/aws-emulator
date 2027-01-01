@@ -1356,11 +1356,12 @@ async fn the_metadata_filter_decides_which_chunks_are_reported() {
             json!({ "stringContains": { "key": data_source_key, "value": &codes[..6] } }),
             only_codes.clone(),
         ),
-        (
-            "startsWith on an id's own prefix",
-            json!({ "startsWith": { "key": data_source_key, "value": &menu[..6] } }),
-            only_menu.clone(),
-        ),
+        // `startsWith` is NOT among the rows: it "is currently only supported for Amazon
+        // OpenSearch Serverless vector stores"
+        // (`smithy_query(query="doc",shape="RetrievalFilter",member="startsWith")`), and this
+        // knowledge base keeps its vectors in an S3 Vectors index, so a retrieval of it
+        // carrying one is refused rather than narrowed — which
+        // `tests/all/document_metadata_attributes.rs` is where the rule is asserted.
         (
             "andAll of two comparisons that both hold",
             json!({

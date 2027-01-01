@@ -69,9 +69,10 @@ pub fn record_dimension(knowledge_base: &KnowledgeBaseRecord) -> i32 {
 
 /// The chunk one ingestion recorded for one document.
 ///
-/// Both members are bounded by the ingestion rather than by any request: the
-/// text by [`ingestion_index::CHUNK_MAX_BYTES`], and the vector by the dimension
-/// [`record_dimension`] answers, which the model bounds.
+/// Every member is bounded by the ingestion rather than by any request: the
+/// text by [`ingestion_index::CHUNK_MAX_BYTES`], the vector by the dimension
+/// [`record_dimension`] answers, which the model bounds, and the attributes by
+/// the model's own maxima ([`crate::state::metadata_attributes`]).
 #[derive(Debug, Clone, PartialEq)]
 pub struct IngestedChunk {
     /// The chunk of the document's text the ingestion read
@@ -81,15 +82,24 @@ pub struct IngestedChunk {
     /// The vector of the document's text ([`document_vector`]), which is what
     /// orders this chunk against a query.
     pub vector: Vec<f32>,
+    /// The metadata ATTRIBUTES the document was ingested with, which is what a
+    /// retrieval reports as the result's `metadata` and evaluates its `filter`
+    /// against.
+    pub attributes: ::std::collections::BTreeMap<String, Document>,
 }
 
 impl IngestedChunk {
     /// The chunk of `text`, for a knowledge base whose chunks carry `dimension`
-    /// values.
-    pub fn of(text: &str, dimension: i32) -> Self {
+    /// values, ingested with `attributes`.
+    pub fn of(
+        text: &str,
+        dimension: i32,
+        attributes: ::std::collections::BTreeMap<String, Document>,
+    ) -> Self {
         Self {
             text: ingestion_index::leading_chunk(text),
             vector: document_vector(text, dimension),
+            attributes,
         }
     }
 }
@@ -172,6 +182,7 @@ pub fn recorded_chunk_metadata<Eng: Send + Sync + 'static>(
         &chunk.data_source_id,
         &chunk.key,
         &held.text,
+        &held.attributes,
     ))
 }
 

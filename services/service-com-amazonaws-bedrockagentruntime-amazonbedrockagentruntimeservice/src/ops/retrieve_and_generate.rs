@@ -47,10 +47,16 @@
 //! `guardrailConfiguration` (no guardrail policy is evaluated here, so neither an
 //! intervention nor its absence can be reported), an `orchestrationConfiguration` that asks
 //! for a query transformation (it splits the prompt into queries of its own, which no model
-//! computes here), the `rerankingConfiguration` and
-//! `implicitFilterConfiguration` of the retrieval, and an `EXTERNAL_SOURCES` configuration,
-//! whose sources are documents this plane has ingested nothing of — so there is no chunk to
-//! rank and nothing but the caller's own bytes to cite.
+//! computes here), and the `rerankingConfiguration` and
+//! `implicitFilterConfiguration` of the retrieval.
+//!
+//! An `EXTERNAL_SOURCES` configuration IS served: such a request names the documents
+//! themselves rather than a corpus to search, so the passages a response quotes are those
+//! documents' own text, read where they live ([`crate::state::external_sources`]) — an S3
+//! object in the store that holds it, or the bytes the request carried. Of that request the
+//! model states two rules, and both are applied in the order AWS applies them: the
+//! expression `S3ObjectDoc$uri` declares, and then which generation models serve the request
+//! type at all.
 //!
 //! A member that only directs how a model would WORD its answer is SERVED, because it
 //! decides neither which passages the query retrieves nor which of them the response cites:
@@ -151,14 +157,19 @@
 #[allow(unused_imports)]
 use super::types::*;
 
+use crate::state::external_sources;
 use crate::state::generated_answer as generation;
 use crate::state::knowledge_base_retrieval as retrieval;
 use crate::state::knowledge_base_session as conversations;
 
-/// The `RetrieveAndGenerateType` this service serves: a query against a knowledge base it
-/// holds (`smithy_query(query="shape",shape="RetrieveAndGenerateType")` -> KNOWLEDGE_BASE,
+/// The `RetrieveAndGenerateType` values: a query against a knowledge base this service
+/// holds, and one against the documents supplied WITH the request
+/// (`smithy_query(query="shape",shape="RetrieveAndGenerateType")` -> KNOWLEDGE_BASE,
 /// EXTERNAL_SOURCES).
 const TYPE_KNOWLEDGE_BASE: &str = "KNOWLEDGE_BASE";
+
+/// See [`TYPE_KNOWLEDGE_BASE`].
+const TYPE_EXTERNAL_SOURCES: &str = "EXTERNAL_SOURCES";
 
 /// The member path the request's configuration travels in, so a refusal about it names the
 /// member the caller actually carried.
@@ -166,6 +177,10 @@ const CONFIGURATION_MEMBER: &str = "retrieveAndGenerateConfiguration";
 
 /// See [`CONFIGURATION_MEMBER`]: the knowledge-base leg of that configuration.
 const KNOWLEDGE_BASE_MEMBER: &str = "retrieveAndGenerateConfiguration.knowledgeBaseConfiguration";
+
+/// See [`CONFIGURATION_MEMBER`]: the external-sources leg of that configuration.
+const EXTERNAL_SOURCES_MEMBER: &str =
+    "retrieveAndGenerateConfiguration.externalSourcesConfiguration";
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -324,7 +339,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> RetrieveAndGenera
                      made to and the model the response is generated with"
                 ))
             })?;
-        let knowledge_base = knowledge_base_configuration(configuration)?;
+        match queried_resource(configuration)? {
+            Queried::KnowledgeBase(knowledge_base) => {
+                self.serve_knowledge_base(operation, input, ctx, query, knowledge_base)
+            }
+            Queried::ExternalSources(external) => {
+                self.serve_external_sources(operation, input, ctx, query, external)
+            }
+        }
+    }
+
+    /// The query made to a KNOWLEDGE BASE this emulator holds: the chunks its bound index
+    /// answers for the query, and the response generated from them.
+    fn serve_knowledge_base(
+        &self,
+        operation: &str,
+        input: &RetrieveAndGenerateInput,
+        ctx: &smithy_server_runtime::OperationContext<'_>,
+        query: String,
+        knowledge_base: &KnowledgeBaseRetrieveAndGenerateConfiguration,
+    ) -> Result<RetrieveAndGenerateOutput, GenerationFailure> {
         let asked = generation_configuration(knowledge_base)?;
         let search = retrieval::search_configuration(
             &format!("{KNOWLEDGE_BASE_MEMBER}.retrievalConfiguration"),
@@ -413,6 +447,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> RetrieveAndGenera
                 )
                 .into()
             }
+            // The filter asks for a comparison the knowledge base's store does not make,
+            // which is a fault in the request rather than of any resource.
+            retrieval::RetrievalRefusal::UnsupportedFilter(message) => refuse(message),
         })?;
 
         let answer = generation::compose_answer(
@@ -424,7 +461,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> RetrieveAndGenera
         // The turn is recorded under the session that carries it, which is also where a
         // session is OPENED when the request named none: the id the response reports is
         // therefore always the id of a session this store holds.
-        let session_id = self.record_turn(&store, input, &answer, &model, knowledge_base, query)?;
+        let session_id = self.record_turn(
+            &store,
+            input,
+            &answer,
+            &model,
+            Some(knowledge_base.knowledge_base_id.clone()),
+            query,
+        )?;
 
         Ok(RetrieveAndGenerateOutput {
             session_id,
@@ -432,6 +476,122 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> RetrieveAndGenera
             output: RetrieveAndGenerateOutput2 { text: answer.text },
             // No guardrail is evaluated on this path — a request naming one is refused
             // above — so there is no intervention, and no absence of one, to report.
+            guardrail_action: None,
+        })
+    }
+
+    /// The query made to the documents supplied WITH the request: the passages those
+    /// documents hold, and the response generated from them
+    /// ([`crate::state::external_sources`]).
+    ///
+    /// The order the request is read in is the order the service refuses it in: what the
+    /// MODEL states about a source is checked first (a URI outside the expression
+    /// `S3ObjectDoc$uri` declares names no object, whatever model the request went on to
+    /// name), then whether the generation model serves this request type at all, and only
+    /// then the members this emulator cannot compute.
+    fn serve_external_sources(
+        &self,
+        operation: &str,
+        input: &RetrieveAndGenerateInput,
+        ctx: &smithy_server_runtime::OperationContext<'_>,
+        query: String,
+        external: &ExternalSourcesRetrieveAndGenerateConfiguration,
+    ) -> Result<RetrieveAndGenerateOutput, GenerationFailure> {
+        if let Some(message) = ::service_common::validation_message::envelope_over(
+            &external_sources::source_violations(
+                &format!("{EXTERNAL_SOURCES_MEMBER}.sources"),
+                &external.sources,
+            )
+            .iter()
+            .map(|violation| crate::service::quoted_pattern_violation(violation).message())
+            .collect::<Vec<String>>(),
+        ) {
+            return Err(refuse(message).into());
+        }
+
+        // Authorization is decided against the model the response is generated with — the
+        // one resource such a request names, and the resource an identity-based policy for
+        // `bedrock:<operation>` names for a query made to no knowledge base — and before any
+        // store is read.
+        if let Err(denied) =
+            crate::state::authorize(&*self.engine, ctx, operation, &external.model_arn)
+        {
+            return Err(GenerationFailure::Request(
+                RetrieveAndGenerateErrorModeled::AccessDeniedException(denied).into(),
+            ));
+        }
+
+        let store = crate::state::service_state(&*self.engine)
+            .ok_or_else(|| internal("the session store is unavailable"))?;
+        self.session_preflight(&store, input)?;
+
+        let model = generation::resolve_model(
+            &*self.engine,
+            &format!("{EXTERNAL_SOURCES_MEMBER}.modelArn"),
+            &external.model_arn,
+        )
+        .map_err(|refusal| match refusal {
+            generation::GenerationRefusal::StoreUnavailable => {
+                internal("the model catalogue is unavailable")
+            }
+            generation::GenerationRefusal::InvalidModel(message) => refuse(message),
+            generation::GenerationRefusal::ModelNotFound(message) => not_found(message),
+        })?;
+        // Not every model this emulator publishes serves this request type; the API states
+        // which do, and a request naming any other is refused in that API's own words.
+        if !external_sources::supports_external_sources(&model.model_id) {
+            return Err(refuse(external_sources::UNSUPPORTED_MODEL_MESSAGE.to_string()).into());
+        }
+
+        let asked = external_generation_configuration(external)?;
+        if let Some(message) = asked
+            .model_parameters
+            .and_then(|fields| model.unsupported_parameter(fields))
+        {
+            return Err(GenerationFailure::ModelRejected(message));
+        }
+
+        // The documents themselves, read where they live: nothing is ranked, because the
+        // request named the documents rather than a corpus to search.
+        let supplied = external_sources::supplied_passages(&*self.engine, &external.sources)
+            .map_err(|refusal| match refusal {
+                external_sources::SourceRefusal::StoreUnavailable => {
+                    internal("the store the supplied sources live in is unavailable")
+                }
+                external_sources::SourceRefusal::NoDocument(source_type) => refuse(format!(
+                    "{EXTERNAL_SOURCES_MEMBER}.sources: a source of type {source_type:?} carries \
+                     no document to generate a response from; supply the member its \
+                     sourceType names"
+                )),
+                // The document is the caller's own object and this emulator holds nothing
+                // at it, so the request's DEPENDENCY failed — which is the modelled error
+                // for exactly that, and never a response generated from nothing.
+                external_sources::SourceRefusal::ObjectMissing(resource) => {
+                    RetrieveAndGenerateErrorModeled::DependencyFailedException(
+                        DependencyFailedException {
+                            message: Some(external_sources::unreadable_source_message(&resource)),
+                            resource_name: Some(resource),
+                        },
+                    )
+                    .into()
+                }
+            })?;
+
+        let answer = generation::compose_answer_over(
+            &model.model_id,
+            supplied,
+            model.budget(asked.max_tokens),
+            &asked.stop_sequences,
+            generation::PassageSource::ExternalSources,
+        );
+        // The turn is recorded in the session that carries it exactly as a knowledge-base
+        // turn is, and names no knowledge base, because this query was made to none.
+        let session_id = self.record_turn(&store, input, &answer, &model, None, query)?;
+
+        Ok(RetrieveAndGenerateOutput {
+            session_id,
+            citations: Some(citations_of(&answer)),
+            output: RetrieveAndGenerateOutput2 { text: answer.text },
             guardrail_action: None,
         })
     }
@@ -511,13 +671,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> RetrieveAndGenera
         input: &RetrieveAndGenerateInput,
         answer: &generation::GeneratedAnswer,
         model: &generation::GenerationModel,
-        knowledge_base: &KnowledgeBaseRetrieveAndGenerateConfiguration,
+        knowledge_base_id: Option<String>,
         query: String,
     ) -> Result<String, RetrieveAndGenerateError> {
         let at = crate::state::now();
         let turn = conversations::KnowledgeBaseTurn {
             query,
-            knowledge_base_id: knowledge_base.knowledge_base_id.clone(),
+            knowledge_base_id,
             model_id: model.model_id.clone(),
             text: answer.text.clone(),
             citations: answer.passages.len(),
@@ -676,39 +836,84 @@ fn query_text(input: &RetrieveAndGenerateInput2) -> Result<String, RetrieveAndGe
     Ok(input.text.clone())
 }
 
-/// The knowledge base leg of the request's configuration.
+/// Which of the two resources a `RetrieveAndGenerate` request makes its query to, as the
+/// configuration of that resource.
+#[derive(Debug)]
+enum Queried<'request> {
+    /// A knowledge base this emulator holds, queried through its bound vector index.
+    KnowledgeBase(&'request KnowledgeBaseRetrieveAndGenerateConfiguration),
+    /// The documents supplied WITH the request.
+    ExternalSources(&'request ExternalSourcesRetrieveAndGenerateConfiguration),
+}
+
+/// The resource leg of the request's configuration.
 ///
-/// `type` names which KIND of resource the query is made to, so a request naming
-/// `EXTERNAL_SOURCES` is refused: an external source is a document supplied with the
-/// request, which this plane has ingested nothing of — there is no chunk of it to rank and
-/// nothing but the caller's own bytes to cite, so a response generated from it would report
-/// a citation that resolves to nothing.
-fn knowledge_base_configuration(
+/// `type` names which KIND of resource the query is made to, and the model declares two —
+/// each with a configuration of its own, which is the member the named type's detail travels
+/// in. So a request is read by the type it NAMED: the configuration of the other kind is not
+/// the one it asked for, and a request carrying it beside a type it does not belong to is
+/// refused rather than served from whichever member happens to be set.
+fn queried_resource(
     configuration: &RetrieveAndGenerateConfiguration,
-) -> Result<&KnowledgeBaseRetrieveAndGenerateConfiguration, RetrieveAndGenerateError> {
-    if configuration.r#type != TYPE_KNOWLEDGE_BASE {
-        return Err(refuse(format!(
-            "{CONFIGURATION_MEMBER}.type: {:?} names no resource this service generates a \
-             response from. A response is generated from the passages a knowledge base of \
-             this emulator retrieved, so each one can be cited to the source it was ingested \
-             from; supply {TYPE_KNOWLEDGE_BASE} with a knowledge base this emulator holds",
-            configuration.r#type
-        )));
+) -> Result<Queried<'_>, RetrieveAndGenerateError> {
+    match configuration.r#type.as_str() {
+        TYPE_KNOWLEDGE_BASE => {
+            if configuration.external_sources_configuration.is_some() {
+                return Err(carries_the_wrong_configuration(
+                    "externalSourcesConfiguration",
+                    TYPE_KNOWLEDGE_BASE,
+                ));
+            }
+            configuration
+                .knowledge_base_configuration
+                .as_ref()
+                .map(Queried::KnowledgeBase)
+                .ok_or_else(|| {
+                    refuse(format!(
+                        "{KNOWLEDGE_BASE_MEMBER} is required when {CONFIGURATION_MEMBER}.type \
+                         is {TYPE_KNOWLEDGE_BASE}: it names the knowledge base queried and the \
+                         model the response is generated with"
+                    ))
+                })
+        }
+        TYPE_EXTERNAL_SOURCES => {
+            if configuration.knowledge_base_configuration.is_some() {
+                return Err(carries_the_wrong_configuration(
+                    "knowledgeBaseConfiguration",
+                    TYPE_EXTERNAL_SOURCES,
+                ));
+            }
+            configuration
+                .external_sources_configuration
+                .as_ref()
+                .map(Queried::ExternalSources)
+                .ok_or_else(|| {
+                    refuse(format!(
+                        "{EXTERNAL_SOURCES_MEMBER} is required when {CONFIGURATION_MEMBER}.type \
+                         is {TYPE_EXTERNAL_SOURCES}: it names the documents the response is \
+                         generated from and the model it is generated with"
+                    ))
+                })
+        }
+        // The boundary validator refuses a value outside the enumerated type before a
+        // handler runs, so this is the unreachable arm of a total match rather than a type
+        // this service declines to serve.
+        other => Err(refuse(format!(
+            "{CONFIGURATION_MEMBER}.type: {other:?} is not a type of resource a response is \
+             generated from"
+        ))),
     }
-    if configuration.external_sources_configuration.is_some() {
-        return Err(refuse(format!(
-            "{CONFIGURATION_MEMBER} must carry only the configuration its type names: \
-             externalSourcesConfiguration configures a query this service does not serve, \
-             and this request carries it beside type {TYPE_KNOWLEDGE_BASE}"
-        )));
-    }
-    configuration.knowledge_base_configuration.as_ref().ok_or_else(|| {
-        refuse(format!(
-            "{KNOWLEDGE_BASE_MEMBER} is required when {CONFIGURATION_MEMBER}.type is \
-             {TYPE_KNOWLEDGE_BASE}: it names the knowledge base queried and the model the \
-             response is generated with"
-        ))
-    })
+}
+
+/// The refusal a request carrying the configuration of the kind of resource its `type` does
+/// NOT name earns: the two configurations are the two kinds, so one request names one of
+/// them.
+fn carries_the_wrong_configuration(member: &str, named: &str) -> RetrieveAndGenerateError {
+    refuse(format!(
+        "{CONFIGURATION_MEMBER} must carry only the configuration its type names: {member} \
+         configures a query to the other kind of resource, and this request carries it beside \
+         type {named}"
+    ))
 }
 
 /// What the request asks of the generation stage.
@@ -773,6 +978,40 @@ fn generation_configuration(
     if configuration.guardrail_configuration.is_some() {
         return Err(refuse(format!(
             "{KNOWLEDGE_BASE_MEMBER}.generationConfiguration.guardrailConfiguration: this \
+             service evaluates no guardrail policy, so neither an intervention nor its \
+             absence can be reported; omit it to generate without a guardrail"
+        )));
+    }
+    let inference = configuration
+        .inference_config
+        .as_ref()
+        .and_then(|inference| inference.text_inference_config.as_ref());
+    Ok(GenerationAsked {
+        max_tokens: inference.and_then(|inference| inference.max_tokens),
+        stop_sequences: inference
+            .and_then(|inference| inference.stop_sequences.clone())
+            .unwrap_or_default(),
+        model_parameters: configuration.additional_model_request_fields.as_ref(),
+    })
+}
+
+/// Read an EXTERNAL-SOURCES request's `generationConfiguration`, the sibling member of the
+/// one above.
+///
+/// The same rule, and for the same reasons ([`generation_configuration`]): what bounds the
+/// TEXT is honoured, a `guardrailConfiguration` is refused because no guardrail policy is
+/// evaluated here, and what only directs how a model would WORD its answer is served. The
+/// one difference is that this configuration has no orchestration stage at all — the request
+/// names the documents rather than a corpus to query, so there is no query to transform.
+fn external_generation_configuration(
+    external: &ExternalSourcesRetrieveAndGenerateConfiguration,
+) -> Result<GenerationAsked<'_>, RetrieveAndGenerateError> {
+    let Some(configuration) = external.generation_configuration.as_ref() else {
+        return Ok(GenerationAsked::default());
+    };
+    if configuration.guardrail_configuration.is_some() {
+        return Err(refuse(format!(
+            "{EXTERNAL_SOURCES_MEMBER}.generationConfiguration.guardrailConfiguration: this \
              service evaluates no guardrail policy, so neither an intervention nor its \
              absence can be reported; omit it to generate without a guardrail"
         )));

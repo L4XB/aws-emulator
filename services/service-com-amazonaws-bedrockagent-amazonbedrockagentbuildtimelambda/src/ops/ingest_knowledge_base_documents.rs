@@ -427,8 +427,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // same progression, and the details reported are the records just
         // written rather than the request.
         let mut document_details = Vec::with_capacity(keys.len());
-        let mut ingested: Vec<(crate::state::DocumentKey, DocumentContent)> =
-            Vec::with_capacity(keys.len());
+        let mut ingested: Vec<(
+            crate::state::DocumentKey,
+            DocumentContent,
+            Option<DocumentMetadata>,
+        )> = Vec::with_capacity(keys.len());
         for (key, document) in keys.iter().cloned().zip(input.documents) {
             let record = crate::state::DocumentRecord::starting(
                 input.knowledge_base_id.clone(),
@@ -440,7 +443,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 now,
             );
             document_details.push(record.to_detail());
-            ingested.push((key.clone(), record.content.clone()));
+            ingested.push((
+                key.clone(),
+                record.content.clone(),
+                record.metadata.clone(),
+            ));
             state.documents.insert(
                 (
                     input.knowledge_base_id.clone(),

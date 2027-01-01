@@ -41,7 +41,9 @@
 //! do not write it; editing the entry would let this file drift from the model.
 
 use service_common::event_stream::EventStreamRoute;
-use smithy_server_runtime::{http, ErasedOperation, Refusal, Refused, Service, Violation};
+use smithy_server_runtime::{
+    http, ErasedOperation, Refusal, Refused, Service, Violation, ViolationKind,
+};
 use std::sync::Arc;
 
 use crate::ops::agentic_retrieve_stream::{self, AgenticRetrieveStream};
@@ -112,6 +114,23 @@ fn quoted_pattern(modelled: &str) -> String {
         .find(|(stale, _)| *stale == modelled)
         .map_or(modelled, |(_, published)| *published);
     service_common::validation::whole_value_expression(published)
+}
+
+/// `violation` with a `@pattern` requirement quoting the expression THIS service quotes
+/// ([`quoted_pattern`]), and every other violation class unchanged.
+///
+/// The seam a handler states a constraint clause through for a member the boundary walk does
+/// not reach (`crate::state::external_sources`), so a clause worded in a handler quotes the
+/// expression in the same dialect as one the boundary wrote: the expression's rendering is
+/// decided HERE, once, whoever states the clause.
+pub(crate) fn quoted_pattern_violation(violation: &Violation) -> Violation {
+    let ViolationKind::Pattern(modelled) = &violation.kind else {
+        return violation.clone();
+    };
+    Violation {
+        kind: ViolationKind::Pattern(quoted_pattern(modelled)),
+        ..violation.clone()
+    }
 }
 
 /// The enumerated value sets this service states in an order of its OWN: one row per

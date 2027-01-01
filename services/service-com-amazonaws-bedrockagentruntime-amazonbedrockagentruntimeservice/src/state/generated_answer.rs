@@ -317,6 +317,17 @@ pub fn compose_managed_answer(chunks: Vec<RetrievedChunk>) -> GeneratedAnswer {
     compose_answer(MANAGED_MODEL, chunks, u32::MAX, &[])
 }
 
+/// Where the passages a response quotes came FROM, which is what the response's opening
+/// says of them: the two kinds of resource `RetrieveAndGenerateType` admits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PassageSource {
+    /// The chunks a knowledge base of this emulator retrieved for the query.
+    KnowledgeBase,
+    /// The documents supplied WITH the request
+    /// ([`crate::state::external_sources`]).
+    ExternalSources,
+}
+
 /// The response this service generates for a query whose retrieval answered `chunks`, most
 /// relevant chunk first.
 ///
@@ -329,10 +340,30 @@ pub fn compose_answer(
     budget: u32,
     stop_sequences: &[String],
 ) -> GeneratedAnswer {
+    compose_answer_over(
+        model_id,
+        chunks,
+        budget,
+        stop_sequences,
+        PassageSource::KnowledgeBase,
+    )
+}
+
+/// [`compose_answer`], for a response whose passages came from `source`: the composition is
+/// the same one — the same notice, the same quoting, the same budget and the same spans —
+/// and only what the opening says the passages ARE differs, because a supplied document was
+/// not retrieved from a knowledge base.
+pub fn compose_answer_over(
+    model_id: &str,
+    chunks: Vec<RetrievedChunk>,
+    budget: u32,
+    stop_sequences: &[String],
+    source: PassageSource,
+) -> GeneratedAnswer {
     let opening = if chunks.is_empty() {
-        nothing_retrieved_notice(model_id)
+        nothing_retrieved_notice(model_id, source)
     } else {
-        quoted_passages_notice(model_id)
+        quoted_passages_notice(model_id, source)
     };
     // A budget smaller than the notice is the only way a response is cut off before it has
     // quoted anything: there is no room for the opening, so there is none for a passage.
@@ -413,21 +444,37 @@ fn halt_generation(answer: GeneratedAnswer, stop_sequences: &[String]) -> Genera
 
 /// The opening of a response that quotes retrieved passages: that no model generated it, and
 /// what the passages that follow are.
-fn quoted_passages_notice(model_id: &str) -> String {
+fn quoted_passages_notice(model_id: &str, source: PassageSource) -> String {
+    let passages = match source {
+        PassageSource::KnowledgeBase => {
+            "The passages the knowledge base retrieved for it follow, each cited to the \
+             source it was ingested from."
+        }
+        PassageSource::ExternalSources => {
+            "The passages of the sources supplied with it follow, each cited to the source \
+             it was read from."
+        }
+    };
     format!(
-        "{} {model_id} generated no response for this query. The passages the knowledge \
-         base retrieved for it follow, each cited to the source it was ingested from.",
+        "{} {model_id} generated no response for this query. {passages}",
         runtime_state::EMULATED_COMPLETION_FLOOR
     )
 }
 
-/// The whole response to a query the knowledge base retrieved nothing for: there is no
-/// passage to quote, so there is nothing to cite either, and the response says so rather
-/// than carrying an answer no source supports.
-fn nothing_retrieved_notice(model_id: &str) -> String {
+/// The whole response to a query there is no passage to quote for: there is nothing to cite
+/// either, and the response says so rather than carrying an answer no source supports.
+fn nothing_retrieved_notice(model_id: &str, source: PassageSource) -> String {
+    let nothing = match source {
+        PassageSource::KnowledgeBase => {
+            "the knowledge base retrieved no passage for it"
+        }
+        PassageSource::ExternalSources => {
+            "the sources supplied with it carry no passage to quote"
+        }
+    };
     format!(
-        "{} {model_id} generated no response for this query, and the knowledge base \
-         retrieved no passage for it, so this response cites no source.",
+        "{} {model_id} generated no response for this query, and {nothing}, so this response \
+         cites no source.",
         runtime_state::EMULATED_COMPLETION_FLOOR
     )
 }

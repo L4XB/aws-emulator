@@ -61,6 +61,9 @@ pub mod document_content;
 /// See the module docs: whether the customer managed key a request named for the data it has
 /// encrypted is one AWS KMS holds.
 pub mod encryption_key;
+/// See the module docs: the documents supplied WITH a query, which an `EXTERNAL_SOURCES`
+/// response is generated from.
+pub mod external_sources;
 /// See the module docs: whether one condition of a flow's condition node holds for the
 /// values that arrived at it.
 pub mod flow_condition;

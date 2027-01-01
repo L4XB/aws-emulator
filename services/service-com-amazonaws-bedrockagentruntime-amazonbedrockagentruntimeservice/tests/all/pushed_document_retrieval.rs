@@ -104,7 +104,7 @@ struct Row {
 }
 
 /// A custom document whose content is defined inline as text.
-fn inline_text_document(id: &str, text: &str) -> Value {
+pub(crate) fn inline_text_document(id: &str, text: &str) -> Value {
     json!({
         "content": {
             "dataSourceType": "CUSTOM",
@@ -137,7 +137,7 @@ fn inline_byte_document(id: &str, text: &str) -> Value {
 }
 
 /// A custom document whose content is the object it names.
-fn custom_object_document(id: &str, uri: &str) -> Value {
+pub(crate) fn custom_object_document(id: &str, uri: &str) -> Value {
     json!({
         "content": {
             "dataSourceType": "CUSTOM",
@@ -158,7 +158,7 @@ fn s3_document(uri: &str) -> Value {
 }
 
 /// The identifier a custom document is stored under.
-fn custom_identifier(id: &str) -> Value {
+pub(crate) fn custom_identifier(id: &str) -> Value {
     json!({ "dataSourceType": "CUSTOM", "custom": { "id": id } })
 }
 
@@ -169,7 +169,11 @@ fn s3_identifier(uri: &str) -> Value {
 
 /// Attach a CUSTOM data source — the kind documents are pushed into rather than crawled
 /// from a source of its own — and answer its minted id.
-async fn custom_data_source(emulator: &Emulator, knowledge_base_id: &str, name: &str) -> String {
+pub(crate) async fn custom_data_source(
+    emulator: &Emulator,
+    knowledge_base_id: &str,
+    name: &str,
+) -> String {
     let (status, body) = call(
         &emulator.router,
         "PUT",
@@ -189,7 +193,7 @@ async fn custom_data_source(emulator: &Emulator, knowledge_base_id: &str, name: 
 
 /// Push `documents` into one data source, asserting the ingestion was accepted, and answer
 /// the `documentDetails` it reported.
-async fn ingest(
+pub(crate) async fn ingest(
     emulator: &Emulator,
     knowledge_base_id: &str,
     data_source_id: &str,
@@ -238,7 +242,7 @@ async fn delete_documents(
 /// Look again until every document of `identifiers` reports [`INDEXED`], the terminal
 /// status the plane's clock owes a document it accepted — the CONDITION the retrieval below
 /// is about, rather than a fixed wait.
-async fn wait_until_indexed(
+pub(crate) async fn wait_until_indexed(
     emulator: &Emulator,
     knowledge_base_id: &str,
     data_source_id: &str,
@@ -649,7 +653,11 @@ async fn a_deleted_document_is_no_longer_retrievable() {
 /// Create a knowledge base whose vectors live in the store `storage` names, and answer its
 /// minted id — the sibling harness mints the one backed by an S3 Vectors index, and this is
 /// every other store the modelled `KnowledgeBaseStorageType` admits.
-async fn knowledge_base_backed_by(emulator: &Emulator, name: &str, storage: Value) -> String {
+pub(crate) async fn knowledge_base_backed_by(
+    emulator: &Emulator,
+    name: &str,
+    storage: Value,
+) -> String {
     let (status, body) = call(
         &emulator.router,
         "PUT",

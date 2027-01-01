@@ -8,7 +8,9 @@
 //! the chunk ([`crate::state::knowledge_base_retrieval::RetrievedChunk::metadata`]): a
 //! chunk the filter excludes is not reported, and a chunk carrying no attribute of the
 //! name the filter tests satisfies no comparison over it — "no such attribute" is not a
-//! match.
+//! match, except for the ONE comparison the model documents it as a match for
+//! (`notEquals`, which returns a data source when the attribute does not match "or the key
+//! is not present in the document").
 //!
 //! The filter a caller may send is BOUNDED in both directions it can grow. `andAll` and
 //! `orAll` hold filters of their own, so a request could nest them arbitrarily deep, and
@@ -25,6 +27,7 @@
 use std::cmp::Ordering::{Equal, Greater, Less};
 use std::collections::BTreeMap;
 
+use ::aws_smithy_schema_server::constraints::path;
 use ::aws_smithy_types::{Document, Number};
 
 use crate::ops::types::{FilterAttribute, RetrievalFilter};
@@ -89,6 +92,82 @@ pub fn within_bounds(filter: &RetrievalFilter) -> Result<(), FilterTooBig> {
     walk(filter, 0, &mut nodes)
 }
 
+/// How many filters an `andAll` / `orAll` holds at least: the `@length` minimum the model
+/// puts on `RetrievalFilterList`
+/// (`smithy_query(query="shape",shape="RetrievalFilter")` -> `andAll`/`orAll`
+/// `@length min 2`).
+///
+/// A composition is a comparison ACROSS filters, so the model admits none holding fewer: the
+/// bound sits on a member of a union, which the generated runtime schema of a union carries
+/// no trait into, so it is checked here ([`too_few_filters`]) rather than by the boundary
+/// walk.
+pub const MIN_FILTERS_IN_A_LIST: usize = 2;
+
+/// The path of the first `andAll` / `orAll` of `filter` that holds fewer than
+/// [`MIN_FILTERS_IN_A_LIST`] filters, relative to the member the filter itself travelled in,
+/// and `None` for a filter whose every composition holds enough.
+///
+/// The path is spelled the way the framework's own validating walk spells one — a member by
+/// its lowerCamel name and a list element by its 1-based position followed by the collection
+/// step — so a clause stated from it names the position a boundary refusal would have named.
+/// The walk stops at [`MAX_FILTER_DEPTH`], which a served request never reaches because
+/// [`within_bounds`] is asked first.
+pub fn too_few_filters(filter: &RetrievalFilter) -> Option<String> {
+    fn walk(filter: &RetrievalFilter, depth: usize) -> Option<String> {
+        if depth > MAX_FILTER_DEPTH {
+            return None;
+        }
+        let (member, filters) = match filter {
+            RetrievalFilter::andAll(filters) => (AND_ALL_MEMBER, filters),
+            RetrievalFilter::orAll(filters) => (OR_ALL_MEMBER, filters),
+            _ => return None,
+        };
+        let member = path::member(member);
+        if filters.len() < MIN_FILTERS_IN_A_LIST {
+            return Some(member);
+        }
+        filters.iter().enumerate().find_map(|(position, inner)| {
+            walk(inner, depth + 1).map(|inside| {
+                path::join(&[member.clone(), path::element(position + 1), inside])
+            })
+        })
+    }
+
+    walk(filter, 0)
+}
+
+/// The members a `RetrievalFilter` composes other filters in, as the model names them.
+const AND_ALL_MEMBER: &str = "andAll";
+/// See [`AND_ALL_MEMBER`].
+const OR_ALL_MEMBER: &str = "orAll";
+
+/// Whether `filter` holds a `startsWith` comparison anywhere inside it.
+///
+/// The one comparison whose support depends on WHERE the knowledge base keeps its vectors:
+/// it "is currently only supported for Amazon OpenSearch Serverless vector stores"
+/// (`smithy_query(query="doc",shape="RetrievalFilter",member="startsWith")`), so a retrieval
+/// of a knowledge base backed by any other store is refused rather than answered from a
+/// comparison that store does not make
+/// ([`crate::state::knowledge_base_retrieval::nearest_chunks`]).
+///
+/// The walk stops at [`MAX_FILTER_DEPTH`], as every walk here does.
+pub fn holds_starts_with(filter: &RetrievalFilter) -> bool {
+    fn walk(filter: &RetrievalFilter, depth: usize) -> bool {
+        if depth > MAX_FILTER_DEPTH {
+            return false;
+        }
+        match filter {
+            RetrievalFilter::startsWith(_) => true,
+            RetrievalFilter::andAll(filters) | RetrievalFilter::orAll(filters) => {
+                filters.iter().any(|inner| walk(inner, depth + 1))
+            }
+            _ => false,
+        }
+    }
+
+    walk(filter, 0)
+}
+
 /// Whether `metadata` satisfies `filter`.
 ///
 /// Total: a sub-filter deeper than [`MAX_FILTER_DEPTH`] is treated as not satisfied, which
@@ -110,9 +189,13 @@ fn admits_at(
         RetrievalFilter::Equals(attribute) => compares(metadata, attribute, |held, value| {
             same_value(held, value)
         }),
-        RetrievalFilter::notEquals(attribute) => compares(metadata, attribute, |held, value| {
-            !same_value(held, value)
-        }),
+        RetrievalFilter::notEquals(attribute) => {
+            // The one comparison a chunk carrying NO such attribute satisfies: data sources
+            // are returned when the attribute's value does not match the one given "or the
+            // key is not present in the document"
+            // (`smithy_query(query="doc",shape="RetrievalFilter",member="notEquals")`).
+            absent_or(metadata, attribute, |held, value| !same_value(held, value))
+        }
         RetrievalFilter::greaterThan(attribute) => {
             compares(metadata, attribute, |held, value| ordering(held, value) == Some(Greater))
         }
@@ -171,6 +254,19 @@ fn compares(
     metadata
         .get(&attribute.key)
         .is_some_and(|held| verdict(held, &attribute.value))
+}
+
+/// [`compares`], for the one comparison a chunk carrying NO attribute of that name satisfies:
+/// the absence of the key is itself a match, so the comparison is applied only where the
+/// chunk does carry it.
+fn absent_or(
+    metadata: &BTreeMap<String, Document>,
+    attribute: &FilterAttribute,
+    verdict: impl Fn(&Document, &Document) -> bool,
+) -> bool {
+    metadata
+        .get(&attribute.key)
+        .is_none_or(|held| verdict(held, &attribute.value))
 }
 
 /// Whether two attribute values are the same value: compared as text, as a number or as

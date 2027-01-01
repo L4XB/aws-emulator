@@ -33,6 +33,10 @@ use service_com_amazonaws_bedrockdataautomation_amazonbedrockkeystonebuildtimese
 /// which is what a finished job's output is written from.
 pub mod asset_extraction;
 
+/// What a refusal states when a constraint was broken by one element of a list, or one
+/// value of a map, the request carried.
+pub mod collection_constraints;
+
 /// Whether the bytes of an asset are an image this service can process, which is what a
 /// job pointed at an image settles its outcome on.
 pub mod input_image;
@@ -235,19 +239,32 @@ pub fn validation_envelope(clauses: &[String]) -> String {
 }
 
 /// The `ValidationException` message for the tag keys outside [`TAG_KEY_PATTERN`] a
-/// request carried, one clause per offending key at the input path `paths` names it at.
+/// request carried, reported at the input paths `paths` names them at.
 ///
 /// Every offender is stated, not just the first, because that is what the boundary walk
 /// does with the constraints it CAN apply: it descends the whole list and accumulates a
-/// violation per element, and [`validation_envelope`] joins them. The count is bounded by
-/// the list itself (`@length(max: 200)`, [`MAX_TAGS`]).
+/// violation per element. The count is bounded by the list itself (`@length(max: 200)`,
+/// [`MAX_TAGS`]).
+///
+/// The offenders are handed to the SAME clause pipeline the boundary walk's own refusals go
+/// through (`crate::service::stated_clauses`), so one logical failure cannot read two ways
+/// depending on which side caught it: a key of a `tags` element is stated at that element's
+/// own member, a key of a list of bare keys is stated at the LIST member with the element
+/// shape's whole declared set ([`collection_constraints`]), and two offending elements of
+/// one list are one validation error about one member either way.
 pub fn malformed_tag_key_message(paths: &[String]) -> String {
-    let requirement = pattern_requirement(TAG_KEY_PATTERN);
-    let clauses: Vec<String> = paths
+    let violations: Vec<::smithy_server_runtime::Violation> = paths
         .iter()
-        .map(|path| violation_clause(path, &requirement))
+        .map(|path| ::smithy_server_runtime::Violation {
+            path: path.clone(),
+            kind: ::smithy_server_runtime::ViolationKind::Pattern(TAG_KEY_PATTERN.to_string()),
+            // The key itself is not echoed: this service states no submitted value in a
+            // refusal, which is what `crate::service::clause_for_violation` words.
+            value: None,
+            sensitive: false,
+        })
         .collect();
-    validation_envelope(&clauses)
+    validation_envelope(&crate::service::stated_clauses(&violations))
 }
 
 /// The Smithy member name of the list of whole tags, which both operations that accept
@@ -592,6 +609,54 @@ pub fn unknown_invocation_refusal<E>(
     crate::scaffolded::Scaffolded::client_error(not_found(ResourceNotFoundException {
         message: Some(INVOCATION_NOT_FOUND_MESSAGE.to_string()),
     }))
+}
+
+/// What this service answers a caller-supplied resource ARN that cannot belong to the
+/// region the endpoint being called serves — the one message behind `ValidationException`
+/// for every operation here that resolves an ARN.
+///
+/// A fixed string with no variable parts: it names neither the region the ARN carried nor
+/// the one being served, so nothing of the request is echoed back. What a client branches on
+/// is the HTTP 400 and the `ValidationException` code.
+pub const FOREIGN_REGION_ARN_MESSAGE: &str = "The provided ARN is invalid for the service region";
+
+/// Admit `resource_arn` for a request served in `served_region`, or the refusal it earns
+/// when its region field names a different region.
+///
+/// An endpoint serves ONE region, and a resource ARN names the region its resource lives in,
+/// so an ARN whose region field is not the region being called addresses a resource this
+/// endpoint could never hold — whatever the rest of the ARN says, and whether or not such a
+/// resource exists elsewhere. That is an input fault, not a lookup miss: it is stated as the
+/// modelled `ValidationException` BEFORE the store is asked, so a caller is never told to
+/// retry an ARN no endpoint of this region can ever resolve, and the store never sees a
+/// value it cannot answer for.
+///
+/// The region of the ARN is read through the shared parse (`service_common::arn::parse`),
+/// and `served_region` is the region the request is served in ([`request_region`]) — the same
+/// region an ARN this service MINTS carries ([`invocation_arn`]), so every ARN this service
+/// handed out is admitted by the endpoint that minted it. An ARN whose fields cannot be read
+/// at all is left to the framework's `@pattern` walk, which refuses it as a constraint
+/// violation.
+///
+/// `validation` is the calling operation's own `ValidationException` variant — the shape is
+/// the one generated struct every operation here shares, so the variant constructor is all
+/// that differs between callers, exactly as for [`unknown_invocation_refusal`].
+pub fn arn_region_refusal<E>(
+    resource_arn: &str,
+    served_region: &str,
+    validation: impl FnOnce(ValidationException) -> E,
+) -> Result<(), crate::scaffolded::Scaffolded<E>> {
+    let Some(parsed) = ::service_common::arn::parse(resource_arn) else {
+        return Ok(());
+    };
+    if parsed.region == served_region {
+        return Ok(());
+    }
+    Err(crate::scaffolded::Scaffolded::Modeled(validation(
+        ValidationException {
+            message: Some(FOREIGN_REGION_ARN_MESSAGE.to_string()),
+        },
+    )))
 }
 
 /// The account field of an ARN that marks a resource AWS itself owns rather than one an

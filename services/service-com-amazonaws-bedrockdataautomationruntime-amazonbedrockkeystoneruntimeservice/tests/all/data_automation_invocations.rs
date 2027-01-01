@@ -727,13 +727,14 @@ async fn every_arn_keyed_operation_refuses_unknown_and_malformed_arns() {
         }),
     ];
 
-    // Well formed under the modelled pattern, but naming nothing this emulator minted.
-    // Rows differ in region, partition and resource-id shape.
+    // Well formed under the modelled pattern, naming THIS region (an ARN naming another
+    // region is an input fault rather than a lookup miss — `arn_region_admissibility`), but
+    // naming nothing this emulator minted. Rows differ in account and resource-id shape.
     let unknown = [
         format!("arn:aws:bedrock:{REGION}:{account}:data-automation-invocation/does-not-exist"),
-        format!("arn:aws:bedrock:eu-west-1:{account}:data-automation-invocation/0"),
-        format!("arn:aws-us-gov:bedrock:us-gov-west-1:{account}:data-automation-invocation/a_B-9"),
-        format!("arn:aws-cn:bedrock:cn-north-1:{account}:data-automation-invocation/{}", "x".repeat(40)),
+        format!("arn:aws:bedrock:{REGION}:{account}:data-automation-invocation/0"),
+        format!("arn:aws:bedrock:{REGION}:{account}:data-automation-invocation/a_B-9"),
+        format!("arn:aws:bedrock:{REGION}:210987654321:data-automation-invocation/{}", "x".repeat(40)),
     ];
     // Outside the modelled pattern or length: refused by the boundary, before any
     // lookup. Rows differ in which part of the ARN is wrong.

@@ -488,9 +488,37 @@ pub async fn poll_until_terminal(
 /// The refusal message a tag key outside the modelled pattern earns at input path `path`:
 /// the `ValidationException` envelope around one clause naming the member and the
 /// constraint it failed, with the offending value NOT echoed.
+///
+/// For a key carried as a member of a STRUCTURE element (`tags.<position>.member.key`),
+/// which is the position a clause names. A key carried as a scalar ELEMENT of a list is
+/// stated at the list member instead, with that element shape's whole declared set —
+/// [`tag_keys_refusal_message`].
 pub fn tag_key_refusal_message(path: &str) -> String {
     format!(
         "1 validation error detected: Value at '{path}' failed to satisfy constraint: \
          Member must satisfy regular expression pattern: {UNANCHORED_TAG_KEY_PATTERN}"
+    )
+}
+
+/// Every requirement the modelled `TagKey` shape declares, in the order a grouped clause
+/// states them (`smithy_query` shape `TagKey`: `@length(min: 1, max: 128)` and the pattern
+/// above) — the length ceiling, then its floor, then the expression.
+pub fn tag_key_constraint_set() -> String {
+    format!(
+        "Member must have length less than or equal to 128, \
+         Member must have length greater than or equal to 1, \
+         Member must satisfy regular expression pattern: {UNANCHORED_TAG_KEY_PATTERN}"
+    )
+}
+
+/// The refusal message an offending ELEMENT of `tagKeys` earns, whichever constraint of the
+/// element shape it broke and however many elements broke one: the envelope around ONE
+/// clause, stated at the LIST member — no element position — carrying the whole constraint
+/// set every element of that member has to satisfy.
+pub fn tag_keys_refusal_message() -> String {
+    format!(
+        "1 validation error detected: Value at 'tagKeys' failed to satisfy constraint: \
+         Member must satisfy constraint: [{}]",
+        tag_key_constraint_set()
     )
 }

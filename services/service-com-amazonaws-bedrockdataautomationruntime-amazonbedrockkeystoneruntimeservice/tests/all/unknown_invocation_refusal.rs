@@ -184,27 +184,27 @@ async fn one_unknown_invocation_refusal_is_answered_by_every_arn_keyed_operation
 
     // Rows are ARNs the modelled `InvocationArn` pattern and `@length` admit — so the
     // request boundary passes them to a handler — that name no retained invocation. They
-    // differ along partition, region, account, resource-id form and length, and the last
-    // row is one character from a retained ARN.
+    // differ along account, resource-id form and length, and the last row is one character
+    // from a retained ARN. Every one of them names THIS region: an ARN naming another region
+    // is not a lookup miss at all but an input fault, which the sibling suite
+    // `arn_region_admissibility` is about.
     let unknown: [(&str, String); 6] = [
         (
             "this region, an id nothing minted",
             format!("arn:aws:bedrock:{REGION}:{account}:data-automation-invocation/absent"),
         ),
         (
-            "another region, a single-digit id",
-            format!("arn:aws:bedrock:eu-central-1:{account}:data-automation-invocation/7"),
+            "a single-digit id",
+            format!("arn:aws:bedrock:{REGION}:{account}:data-automation-invocation/7"),
         ),
         (
-            "the GovCloud partition, every id character class",
-            format!(
-                "arn:aws-us-gov:bedrock:us-gov-east-1:{account}:data-automation-invocation/aZ_9-x"
-            ),
+            "every id character class",
+            format!("arn:aws:bedrock:{REGION}:{account}:data-automation-invocation/aZ_9-x"),
         ),
         (
-            "the China partition, a long id",
+            "a long id",
             format!(
-                "arn:aws-cn:bedrock:cn-northwest-1:{account}:data-automation-invocation/{}",
+                "arn:aws:bedrock:{REGION}:{account}:data-automation-invocation/{}",
                 "7".repeat(40)
             ),
         ),

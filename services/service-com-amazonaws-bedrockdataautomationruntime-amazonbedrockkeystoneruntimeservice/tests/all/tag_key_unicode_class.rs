@@ -20,7 +20,7 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use crate::support::{
     call, tag_key_refusal_message as expected_refusal, tag_key_router, tag_key_submission,
-    tag_keys,
+    tag_keys, tag_keys_refusal_message,
 };
 
 /// Where the submissions below write their output. What this suite reads back is the tag
@@ -125,29 +125,31 @@ async fn the_modelled_tag_key_class_admits_only_the_categories_it_names() {
         admitted,
     } in CLASS_ROWS
     {
-        // One row per operation that accepts a tag key, with the input path that
-        // operation's request carries it at: the submission and `TagResource` carry whole
-        // tags, `UntagResource` carries bare keys. All three are bound by the same
+        // One row per operation that accepts a tag key, with the refusal that operation's
+        // request earns: the submission and `TagResource` carry whole tags, so a clause
+        // names the offending element's own `key` member; `UntagResource` carries bare
+        // keys, so one is a scalar ELEMENT of its list and a clause is stated at the list
+        // member with that element shape's whole set. All three are bound by the same
         // `TagKey` shape, so one character cannot be admitted by one and refused by
         // another.
-        let operations: [(&str, Value, &str); 3] = [
+        let operations: [(&str, Value, String); 3] = [
             (
                 "InvokeDataAutomationAsync",
                 submission(Some(json!([{"key": key, "value": "v"}]))),
-                "tags.1.member.key",
+                expected_refusal("tags.1.member.key"),
             ),
             (
                 "TagResource",
                 json!({"resourceARN": arn, "tags": [{"key": key, "value": "v"}]}),
-                "tags.1.member.key",
+                expected_refusal("tags.1.member.key"),
             ),
             (
                 "UntagResource",
                 json!({"resourceARN": arn, "tagKeys": [key]}),
-                "tagKeys.1.member",
+                tag_keys_refusal_message(),
             ),
         ];
-        for (operation, body, path) in operations {
+        for (operation, body, expected) in operations {
             let answer = call(&router, operation, body).await;
             if *admitted {
                 assert_eq!(
@@ -161,10 +163,10 @@ async fn the_modelled_tag_key_class_admits_only_the_categories_it_names() {
             } else {
                 assert_eq!(
                     (answer.status, answer.error_code(), answer.message()),
-                    (400, "ValidationException", expected_refusal(path).as_str()),
+                    (400, "ValidationException", expected.as_str()),
                     "case {case:?} ({key:?}) on {operation}: the key carries a character \
                      outside the modelled TagKey class, expected {:?}, got {} / {}",
-                    (400, "ValidationException", expected_refusal(path)),
+                    (400, "ValidationException", &expected),
                     answer.status,
                     answer.body
                 );

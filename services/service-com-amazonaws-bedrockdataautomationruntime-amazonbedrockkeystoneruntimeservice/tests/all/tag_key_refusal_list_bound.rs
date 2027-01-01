@@ -70,12 +70,6 @@ fn tags_key_path(position: usize) -> String {
     format!("tags.{position}.member.key")
 }
 
-/// The input path the `tagKeys` element at 1-based `position` occupies: the list holds the
-/// keys themselves, so the path stops at the collection step.
-fn tag_keys_path(position: usize) -> String {
-    format!("tagKeys.{position}.member")
-}
-
 /// The whole refusal message for tag keys outside the modelled pattern at `paths`: the AWS
 /// constraint-violation envelope (`1 validation error detected: …` / `N validation errors
 /// detected: …; …`) around one clause per offending element, with the offending value NOT
@@ -94,6 +88,26 @@ fn expected_pattern_message(paths: &[String]) -> String {
         1 => format!("1 validation error detected: {}", clauses[0]),
         n => format!("{n} validation errors detected: {}", clauses.join("; ")),
     }
+}
+
+/// The refusal offending members of `tags` earn: one clause per offender, each naming that
+/// element's own `key` member.
+fn tags_key_refusal(offending: &[usize]) -> String {
+    let paths: Vec<String> = offending.iter().copied().map(tags_key_path).collect();
+    expected_pattern_message(&paths)
+}
+
+/// The refusal offending elements of `tagKeys` earn, at whatever positions and however many
+/// of them offend: ONE clause, stated at the LIST member with the whole constraint set the
+/// element shape declares (`smithy_query` shape `TagKey`: `@length(min: 1, max: 128)` and the
+/// pattern above), in the order a clause states it.
+fn tag_keys_refusal(_offending: &[usize]) -> String {
+    format!(
+        "1 validation error detected: Value at 'tagKeys' failed to satisfy constraint: \
+         Member must satisfy constraint: [Member must have length less than or equal to 128, \
+         Member must have length greater than or equal to 1, \
+         Member must satisfy regular expression pattern: {TAG_KEY_PATTERN}]"
+    )
 }
 
 /// The refusal message a list longer than its modelled maximum earns: the same envelope,
@@ -213,13 +227,13 @@ async fn submit(router: &MultiServiceRouter, output: &str) -> String {
 }
 
 /// How one operation carries a list of tag keys: the request body built from the keys, the
-/// input path an element of that list reports at, the collection member's own name, and
-/// whether applying that list can GROW the resource's tag set (which the tagging front end
-/// holds to its own, smaller ceiling).
+/// refusal the keys at the 1-based positions handed it earn, the collection member's own
+/// name, and whether applying that list can GROW the resource's tag set (which the tagging
+/// front end holds to its own, smaller ceiling).
 struct Carrier {
     operation: &'static str,
     body: fn(&str, &[String]) -> Value,
-    path: fn(usize) -> String,
+    refusal: fn(&[usize]) -> String,
     member: &'static str,
     grows_the_tag_set: bool,
 }
@@ -231,21 +245,21 @@ const CARRIERS: [Carrier; 3] = [
     Carrier {
         operation: "TagResource",
         body: |arn, keys| json!({"resourceARN": arn, "tags": tags_of(keys)}),
-        path: tags_key_path,
+        refusal: tags_key_refusal,
         member: "tags",
         grows_the_tag_set: true,
     },
     Carrier {
         operation: "InvokeDataAutomationAsync",
         body: |_, keys| submission("s3://out-bucket/list-bound/", tags_of(keys)),
-        path: tags_key_path,
+        refusal: tags_key_refusal,
         member: "tags",
         grows_the_tag_set: true,
     },
     Carrier {
         operation: "UntagResource",
         body: |arn, keys| json!({"resourceARN": arn, "tagKeys": keys}),
-        path: tag_keys_path,
+        refusal: tag_keys_refusal,
         member: "tagKeys",
         grows_the_tag_set: false,
     },
@@ -272,7 +286,7 @@ async fn a_malformed_tag_key_is_named_at_every_position_the_list_bound_admits() 
     // position to the modelled list maximum, so it covers a single-digit, a two-digit and
     // a three-digit position as well as the published bound itself.
     //
-    // (case, the list's length, the 1-based positions a refusal must name).
+    // (case, the list's length, the 1-based positions of the offending keys).
     let rows: [(&str, usize, &[usize]); 6] = [
         ("the only key is malformed", 1, &[1]),
         ("ten keys, the last malformed", 10, &[10]),
@@ -297,11 +311,7 @@ async fn a_malformed_tag_key_is_named_at_every_position_the_list_bound_admits() 
         let keys = keys_with_offenders_at(length, offending);
         for carrier in &CARRIERS {
             let operation = carrier.operation;
-            let paths: Vec<String> = offending
-                .iter()
-                .map(|position| (carrier.path)(*position))
-                .collect();
-            let expected = expected_pattern_message(&paths);
+            let expected = (carrier.refusal)(offending);
             let answer = call(&router, operation, (carrier.body)(&arn, &keys)).await;
             assert_eq!(
                 (answer.status, answer.error_code(), answer.message()),

@@ -184,6 +184,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             GetDataAutomationStatusErrorModeled::InternalServerException,
         )?;
 
+        // An ARN that cannot belong to the region this endpoint serves is an input fault,
+        // refused before the store is asked — the one admissibility step every operation
+        // here that resolves an ARN takes (`crate::state::arn_region_refusal`).
+        crate::state::arn_region_refusal(
+            &input.invocation_arn,
+            &crate::state::request_region(ctx.parts()),
+            GetDataAutomationStatusErrorModeled::ValidationException,
+        )?;
+
         let now = ::std::time::SystemTime::now();
         // The modelled `@pattern` and `@length` on `invocationArn` are refused before
         // this handler runs, so an ARN that reaches here is well formed; one naming no

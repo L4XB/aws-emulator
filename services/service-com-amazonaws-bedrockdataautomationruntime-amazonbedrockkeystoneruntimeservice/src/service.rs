@@ -43,6 +43,7 @@
 use smithy_server_runtime::{
     http, ErasedOperation, Refusal, Refused, Service, Violation, ViolationKind,
 };
+use std::collections::HashSet;
 use std::sync::Arc;
 
 /// The error code this service names for a request its own rules refused — the one its
@@ -59,6 +60,10 @@ const VALIDATION_EXCEPTION: &str = "ValidationException";
 /// enforcing a rule the walk cannot express reaches too, so one logical failure cannot
 /// read two ways.
 ///
+/// A third: a violation one scalar ELEMENT of a list or one scalar VALUE of a map committed
+/// is not stated at that element at all, but at the collection member carrying the whole set
+/// its elements must satisfy ([`crate::state::collection_constraints`]).
+///
 /// The requirement half of each clause is the AWS envelope's own phrasing, restated here
 /// for every violation kind so that a request with TWO violations cannot answer with two
 /// different styles in one message. A kind this service does not restate (the enum is
@@ -69,7 +74,13 @@ const VALIDATION_EXCEPTION: &str = "ValidationException";
 /// framework-derived requirement half to replace, so a restatement cannot drift from the
 /// framework's wording. See the PENDING MIGRATION note on
 /// `crate::state::pattern_requirement`: this change does not own that migration.
-fn clause_for_violation(violation: &Violation) -> String {
+pub(crate) fn clause_for_violation(violation: &Violation) -> String {
+    // A constraint one ELEMENT of a list or one VALUE of a map broke is stated at the
+    // COLLECTION member, with the whole set that element shape declares — see
+    // `crate::state::collection_constraints`, which is where that rule lives.
+    if let Some(grouped) = crate::state::collection_constraints::collection_set_clause(violation) {
+        return grouped;
+    }
     let requirement = match &violation.kind {
         ViolationKind::MinLength(min) => {
             format!("Member must have length greater than or equal to {min}")
@@ -93,6 +104,39 @@ fn clause_for_violation(violation: &Violation) -> String {
         _ => return violation.message(),
     };
     crate::state::violation_clause(&violation.path, &requirement)
+}
+
+/// The clauses `violations` earn, in the order this service states them and with an
+/// identical clause stated once.
+///
+/// THE ORDER: the members in the order the validating walk found them, and within one member
+/// the EXPRESSION it must match ahead of the bounds on it
+/// (`service_common::validation_message::in_pattern_first_order`, the shared home for that
+/// order) — which is the order the recorded wire for this service states two violations of
+/// one member in. Only the order is this function's: each clause is
+/// [`clause_for_violation`]'s.
+///
+/// AN IDENTICAL CLAUSE ONCE: a grouped clause names the collection member, so however many
+/// of its elements broke a constraint, the member is named one time — which is what makes a
+/// list with three offending elements ONE validation error about one member, the way the
+/// recorded wire states it.
+///
+/// `pub(crate)` because a rule the framework's walk cannot express reaches it too
+/// (`crate::state::malformed_tag_key_message`, for the `TagKey` look-ahead the walk's regex
+/// engine cannot compile), so one logical failure cannot read two different ways depending
+/// on which side caught it.
+pub(crate) fn stated_clauses(violations: &[Violation]) -> Vec<String> {
+    let mut clauses: Vec<String> = Vec::with_capacity(violations.len());
+    // Through a set rather than by scanning what is already collected, so the cost stays
+    // linear in the violation count the walk hands over.
+    let mut stated: HashSet<String> = HashSet::with_capacity(violations.len());
+    for violation in service_common::validation_message::in_pattern_first_order(violations) {
+        let clause = clause_for_violation(violation);
+        if stated.insert(clause.clone()) {
+            clauses.push(clause);
+        }
+    }
+    clauses
 }
 
 /// The `com-amazonaws-bedrockdataautomationruntime-amazonbedrockkeystoneruntimeservice` emulated service: the generated [`ServiceDefinition`] plus
@@ -193,7 +237,7 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         let Refusal::Invalid(violations) = refusal else {
             return None;
         };
-        let clauses: Vec<String> = violations.iter().map(clause_for_violation).collect();
+        let clauses = stated_clauses(violations);
         if clauses.is_empty() {
             return None;
         }

@@ -44,11 +44,31 @@ const PROJECT_ARN: &str =
 /// constraint it failed, with the declared `TagKey` pattern (`smithy_query` shape
 /// `TagKey`) printed without the outer anchors a Smithy `@pattern` does not need, and the
 /// offending value NOT echoed.
+///
+/// For a key carried as a member of a STRUCTURE element of a list of whole tags, which is
+/// the position a clause names. A key that is itself a scalar ELEMENT of a list is stated at
+/// the LIST member instead, with that element shape's whole declared set
+/// ([`expected_list_refusal`]).
 fn expected_refusal(path: &str) -> String {
     format!(
         "1 validation error detected: Value at '{path}' failed to satisfy constraint: \
          Member must satisfy regular expression pattern: \
          (?!aws:)[\\p{{L}}\\p{{Z}}\\p{{N}}_.:/=+\\-@]*"
+    )
+}
+
+/// The refusal message an offending scalar ELEMENT of the list `member` must read as: the
+/// same envelope around ONE clause stated at the list member — no element position — whose
+/// requirement is the whole constraint set the element shape declares (`smithy_query` shape
+/// `TagKey`: `@length(min: 1, max: 128)` and the pattern above), in the order a clause states
+/// it.
+fn expected_list_refusal(member: &str) -> String {
+    format!(
+        "1 validation error detected: Value at '{member}' failed to satisfy constraint: \
+         Member must satisfy constraint: [Member must have length less than or equal to 128, \
+         Member must have length greater than or equal to 1, \
+         Member must satisfy regular expression pattern: \
+         (?!aws:)[\\p{{L}}\\p{{Z}}\\p{{N}}_.:/=+\\-@]*]"
     )
 }
 
@@ -248,34 +268,36 @@ async fn every_tag_key_accepting_operation_states_the_tag_key_refusal_identicall
     let mut admitted_keys: Vec<String> = Vec::new();
 
     for (case, key, admitted) in keys {
-        // One row per operation that accepts a tag key, with the input path that
-        // operation's request carries it at. `InvokeDataAutomationAsync` and
-        // `TagResource` carry whole tags; `UntagResource` carries bare keys.
-        // Every row below submits a ONE-element list, so the element the path names is at
-        // position 1; the positions themselves are spanned by
+        // One row per operation that accepts a tag key, with the refusal a malformed key
+        // earns there. `InvokeDataAutomationAsync` and `TagResource` carry whole tags, so a
+        // clause names the offending element's own `key` member; `UntagResource` carries
+        // bare keys, so one is a scalar ELEMENT of its list and a clause is stated at the
+        // list member with that element shape's whole set.
+        // Every row below submits a ONE-element list, so the element the member-path form
+        // names is at position 1; the positions themselves are spanned by
         // `tag_key_refusal_element_path`.
-        let operations: [(&str, Value, &str); 3] = [
+        let operations: [(&str, Value, String); 3] = [
             (
                 "InvokeDataAutomationAsync",
                 submission(
                     "s3://out-bucket/tag-key-refusal/",
                     Some(json!([{"key": key, "value": "v"}])),
                 ),
-                "tags.1.member.key",
+                expected_refusal("tags.1.member.key"),
             ),
             (
                 "TagResource",
                 json!({"resourceARN": arn, "tags": [{"key": key, "value": "v"}]}),
-                "tags.1.member.key",
+                expected_refusal("tags.1.member.key"),
             ),
             (
                 "UntagResource",
                 json!({"resourceARN": arn, "tagKeys": [key]}),
-                "tagKeys.1.member",
+                expected_list_refusal("tagKeys"),
             ),
         ];
 
-        for (operation, body, path) in operations {
+        for (operation, body, expected) in operations {
             let answer = call(&router, operation, body).await;
             if admitted {
                 assert_eq!(
@@ -290,9 +312,9 @@ async fn every_tag_key_accepting_operation_states_the_tag_key_refusal_identicall
             }
             assert_eq!(
                 (answer.status, answer.error_code(), answer.message()),
-                (400, "ValidationException", expected_refusal(path).as_str()),
+                (400, "ValidationException", expected.as_str()),
                 "case {case:?} ({key:?}) on {operation}: expected {:?}, got {} / {}",
-                (400, "ValidationException", expected_refusal(path)),
+                (400, "ValidationException", &expected),
                 answer.status,
                 answer.body
             );

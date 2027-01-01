@@ -31,7 +31,7 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use crate::support::{
     call, tag_key_refusal_message as expected_refusal, tag_key_router, tag_key_submission,
-    tag_keys,
+    tag_keys, tag_keys_refusal_message,
 };
 
 /// The tag-key prefix the declared pattern's leading look-around excludes (`smithy_query`
@@ -72,17 +72,16 @@ async fn invocation(router: &MultiServiceRouter) -> String {
 /// Assert that `key` is refused, with the one wording this service states, by each of the
 /// three operations that accept a tag key — the submission that mints a resource
 /// (`InvokeDataAutomationAsync`), the one that adds tags (`TagResource`) and the one that
-/// removes them (`UntagResource`) — each at the input path its own request carries the key
-/// at.
+/// removes them (`UntagResource`) — each with the refusal its own request earns.
 async fn assert_refused(router: &MultiServiceRouter, arn: &str, case: &str, key: &str) {
-    for (operation, body, path) in tag_key_requests(arn, key) {
+    for (operation, body, expected) in tag_key_requests(arn, key) {
         let answer = call(router, operation, body).await;
         assert_eq!(
             (answer.status, answer.error_code(), answer.message()),
-            (400, "ValidationException", expected_refusal(path).as_str()),
+            (400, "ValidationException", expected.as_str()),
             "case {case:?} ({key:?}) on {operation}: the key carries a character outside \
              the modelled TagKey class, expected {:?}, got {} / {}",
-            (400, "ValidationException", expected_refusal(path)),
+            (400, "ValidationException", &expected),
             answer.status,
             answer.body
         );
@@ -124,26 +123,28 @@ async fn assert_admitted(router: &MultiServiceRouter, arn: &str, case: &str, key
     );
 }
 
-/// One request per tag-key-accepting operation carrying `key`, with the input path that
-/// operation's request carries it at: the submission and `TagResource` carry whole tags,
-/// `UntagResource` carries bare keys. All three are bound by the same `TagKey` shape, so
-/// one character cannot be admitted by one and refused by another.
-fn tag_key_requests(arn: &str, key: &str) -> [(&'static str, Value, &'static str); 3] {
+/// One request per tag-key-accepting operation carrying `key`, with the refusal a malformed
+/// one earns there: the submission and `TagResource` carry whole tags, so a clause names the
+/// offending element's own `key` member; `UntagResource` carries bare keys, so one is a
+/// scalar ELEMENT of its list and a clause is stated at the list member with that element
+/// shape's whole declared set. All three are bound by the same `TagKey` shape, so one
+/// character cannot be admitted by one and refused by another.
+fn tag_key_requests(arn: &str, key: &str) -> [(&'static str, Value, String); 3] {
     [
         (
             "InvokeDataAutomationAsync",
             submission(Some(json!([{"key": key, "value": "v"}]))),
-            "tags.1.member.key",
+            expected_refusal("tags.1.member.key"),
         ),
         (
             "TagResource",
             json!({"resourceARN": arn, "tags": [{"key": key, "value": "v"}]}),
-            "tags.1.member.key",
+            expected_refusal("tags.1.member.key"),
         ),
         (
             "UntagResource",
             json!({"resourceARN": arn, "tagKeys": [key]}),
-            "tagKeys.1.member",
+            tag_keys_refusal_message(),
         ),
     ]
 }

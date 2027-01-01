@@ -1,19 +1,20 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! WHICH element of a list of tag keys a refusal names.
+//! WHICH member of a request a refusal about a list of tag keys names.
 //!
 //! Every assertion goes through `MultiServiceRouter::dispatch`, so it exercises the same
 //! awsJson1_1 path a real SDK takes.
 //!
-//! The rule under test: a refusal about a constraint one ELEMENT of an input list violates
-//! names that element in its input path — the list member, the element's 1-based position,
-//! the step into the element, then the member within it for a list of structures — and a
-//! request whose list carries several offending elements earns one clause per offender, in
-//! position order. The rule is the request boundary's own path spelling, so this suite
-//! asserts it from BOTH sides of the same member: the `@length` bound on a tag key, which
-//! the boundary walk enforces, and the `@pattern` on that same key, which a handler
+//! The rule under test: a refusal about a constraint one element of an input list violates
+//! names the position of that element only where the offending value is a member INSIDE the
+//! element — the list member, the element's 1-based position, the step into the element,
+//! then the member within it — while a constraint one SCALAR element broke is stated at the
+//! LIST member itself, with no position at all and with the whole constraint set every
+//! element of that member has to satisfy. The rule is the request boundary's own, so this
+//! suite asserts it from BOTH sides of the same member: the `@length` bound on a tag key,
+//! which the boundary walk enforces, and the `@pattern` on that same key, which a handler
 //! enforces because the expression's leading look-ahead cannot be compiled. One member
-//! cannot read back as two different paths depending on which side caught it.
+//! cannot read back two different ways depending on which side caught it.
 
 use std::sync::Arc;
 
@@ -59,13 +60,6 @@ fn tags_key_path(position: usize) -> String {
     format!("tags.{position}.member.key")
 }
 
-/// The input path the `tagKeys` element at 1-based `position` occupies: the list holds the
-/// keys themselves, so the path stops at the collection step (the same module's
-/// `names.2.member`).
-fn tag_keys_path(position: usize) -> String {
-    format!("tagKeys.{position}.member")
-}
-
 /// The whole refusal message for tag keys outside the modelled pattern at `paths`: the AWS
 /// constraint-violation envelope (`1 validation error detected: …` / `N validation errors
 /// detected: …; …`) around one clause per offending element, with the offending value NOT
@@ -84,6 +78,19 @@ fn expected_message(paths: &[String]) -> String {
         1 => format!("1 validation error detected: {}", clauses[0]),
         n => format!("{n} validation errors detected: {}", clauses.join("; ")),
     }
+}
+
+/// The whole refusal message an offending scalar ELEMENT of `tagKeys` earns, at whatever
+/// position and however many elements offend: ONE clause, stated at the list member with the
+/// element shape's whole declared set (`smithy_query` shape `TagKey`: `@length(min: 1, max:
+/// 128)` and the pattern above), in the order a clause states it.
+fn expected_list_message() -> String {
+    format!(
+        "1 validation error detected: Value at 'tagKeys' failed to satisfy constraint: \
+         Member must satisfy constraint: [Member must have length less than or equal to 128, \
+         Member must have length greater than or equal to 1, \
+         Member must satisfy regular expression pattern: {TAG_KEY_PATTERN}]"
+    )
 }
 
 /// Every input path the clauses of `message` name, in the order the message states them.
@@ -206,11 +213,24 @@ async fn submit(router: &MultiServiceRouter, output: &str) -> String {
 }
 
 /// How one operation carries a list of tag keys: the request body built from the keys, and
-/// the input path an element of that list reports at.
+/// the refusal the keys at the 1-based `offending` positions earn there.
 struct Carrier {
     operation: &'static str,
     body: fn(&str, &[&str]) -> Value,
-    path: fn(usize) -> String,
+    refusal: fn(&[usize]) -> String,
+}
+
+/// The refusal offending members of `tags` earn: one clause per offender, each naming that
+/// element's own `key` member.
+fn tags_key_refusal(offending: &[usize]) -> String {
+    let paths: Vec<String> = offending.iter().copied().map(tags_key_path).collect();
+    expected_message(&paths)
+}
+
+/// The refusal offending elements of `tagKeys` earn: one clause at the list member, whatever
+/// the positions are.
+fn tag_keys_refusal(_offending: &[usize]) -> String {
+    expected_list_message()
 }
 
 /// `TagResource` and `InvokeDataAutomationAsync` carry whole tags (`tags`);
@@ -220,24 +240,26 @@ const CARRIERS: [Carrier; 3] = [
     Carrier {
         operation: "TagResource",
         body: |arn, keys| json!({"resourceARN": arn, "tags": tags_of(keys)}),
-        path: tags_key_path,
+        refusal: tags_key_refusal,
     },
     Carrier {
         operation: "InvokeDataAutomationAsync",
         body: |_, keys| submission("s3://out-bucket/element-path/", tags_of(keys)),
-        path: tags_key_path,
+        refusal: tags_key_refusal,
     },
     Carrier {
         operation: "UntagResource",
         body: |arn, keys| json!({"resourceARN": arn, "tagKeys": keys}),
-        path: tag_keys_path,
+        refusal: tag_keys_refusal,
     },
 ];
 
 #[tokio::test]
-async fn a_malformed_tag_key_is_refused_at_its_own_element_position() {
+async fn a_malformed_tag_key_is_refused_at_the_member_the_rule_names() {
     // Rows differ along the list's LENGTH, WHICH positions offend and HOW MANY do — what
-    // the rule generalises over. The malformed keys themselves span both halves of the
+    // the rule generalises over: a list of whole tags names each offending element's own
+    // `key` member, and a list of bare keys names the list member once however many of its
+    // elements offend. The malformed keys themselves span both halves of the
     // modelled pattern (the reserved-namespace look-ahead and the character class), which
     // the sibling suite `tag_key_refusal` is about.
     //
@@ -288,11 +310,7 @@ async fn a_malformed_tag_key_is_refused_at_its_own_element_position() {
                 );
                 continue;
             }
-            let paths: Vec<String> = offending
-                .iter()
-                .map(|position| (carrier.path)(*position))
-                .collect();
-            let expected = expected_message(&paths);
+            let expected = (carrier.refusal)(offending);
             assert_eq!(
                 (answer.status, answer.error_code(), answer.message()),
                 (400, "ValidationException", expected.as_str()),
@@ -306,11 +324,11 @@ async fn a_malformed_tag_key_is_refused_at_its_own_element_position() {
 }
 
 #[tokio::test]
-async fn the_walk_and_the_handler_name_the_same_element_of_the_same_member() {
+async fn the_walk_and_the_handler_name_the_same_member_of_the_same_list() {
     // The two halves of the SAME member: `TagKey` carries `@length(min: 1, max: 128)`,
     // which the request boundary enforces, and a `@pattern` whose leading look-ahead the
     // boundary cannot compile, which the handler enforces. A key at `position` breaks one
-    // or the other, and both refusals must name that element the same way.
+    // or the other, and both refusals must name the same member.
     let too_long = "k".repeat(PAST_MAXIMUM_LENGTH);
     let router = service();
     let arn = submit(&router, "s3://out-bucket/element-path-agreement/").await;
@@ -332,7 +350,10 @@ async fn the_walk_and_the_handler_name_the_same_element_of_the_same_member() {
 
         for carrier in &CARRIERS {
             let operation = carrier.operation;
-            let expected = vec![(carrier.path)(position)];
+            // The members the table says a refusal about the key at `position` names — read
+            // out of that very message, so the walk's wording and the handler's are
+            // compared on the same footing.
+            let expected = clause_paths(&(carrier.refusal)(&[position]));
 
             let long_keys = keys(&too_long);
             let borrowed: Vec<&str> = long_keys.iter().map(String::as_str).collect();
@@ -349,7 +370,7 @@ async fn the_walk_and_the_handler_name_the_same_element_of_the_same_member() {
                 clause_paths(from_walk.message()),
                 expected,
                 "case position {position} on {operation}: the boundary's length refusal \
-                 must name the offending element, got {:?}",
+                 must name the member the rule states it at, got {:?}",
                 from_walk.message()
             );
 
@@ -368,7 +389,7 @@ async fn the_walk_and_the_handler_name_the_same_element_of_the_same_member() {
                 clause_paths(from_handler.message()),
                 expected,
                 "case position {position} on {operation}: the handler's pattern refusal \
-                 must name the offending element the way the boundary does, got {:?}",
+                 must name the member the way the boundary does, got {:?}",
                 from_handler.message()
             );
         }

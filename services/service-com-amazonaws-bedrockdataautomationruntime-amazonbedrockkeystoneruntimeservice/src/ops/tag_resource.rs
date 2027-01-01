@@ -153,8 +153,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        let _ = ctx;
-
         // Every tag key must satisfy the modelled `TagKey` pattern, which the boundary
         // walk cannot enforce (see `crate::state::malformed_tag_refusal`). A malformed
         // key is refused before the resource is resolved, so nothing is edited.
@@ -173,6 +171,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let state = crate::state::store_or_unavailable_refusal(
             &*self.engine,
             TagResourceErrorModeled::InternalServerException,
+        )?;
+
+        // An ARN that cannot belong to the region this endpoint serves is an input fault,
+        // refused before the store is asked — the one admissibility step every operation
+        // here that resolves an ARN takes (`crate::state::arn_region_refusal`).
+        crate::state::arn_region_refusal(
+            &input.resource_arn,
+            &crate::state::request_region(ctx.parts()),
+            TagResourceErrorModeled::ValidationException,
         )?;
 
         let mut store = state.lock();

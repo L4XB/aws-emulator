@@ -154,13 +154,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        let _ = ctx;
         // Reached through the store's own reach-or-refuse step, so this operation and its
         // siblings answer an engine holding no store of this service's type identically
         // (`crate::state::store_or_unavailable_refusal`).
         let state = crate::state::store_or_unavailable_refusal(
             &*self.engine,
             ListTagsForResourceErrorModeled::InternalServerException,
+        )?;
+
+        // An ARN that cannot belong to the region this endpoint serves is an input fault,
+        // refused before the store is asked — the one admissibility step every operation
+        // here that resolves an ARN takes (`crate::state::arn_region_refusal`).
+        crate::state::arn_region_refusal(
+            &input.resource_arn,
+            &crate::state::request_region(ctx.parts()),
+            ListTagsForResourceErrorModeled::ValidationException,
         )?;
 
         let store = state.lock();

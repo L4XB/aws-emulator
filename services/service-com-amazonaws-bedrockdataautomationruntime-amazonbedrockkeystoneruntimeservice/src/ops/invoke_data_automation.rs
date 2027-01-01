@@ -174,6 +174,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // request metadata.
         let _ = ctx;
 
+        // The KEYS of the encryption context are the one modelled constraint class the
+        // boundary walk does not apply (see
+        // `crate::state::collection_constraints::encryption_context_key_refusal`), so they
+        // are applied here, ahead of every rule about what the submission MEANS: a key
+        // outside its shape is a malformed request, not a request that describes the wrong
+        // thing.
+        if let Some(message) = crate::state::collection_constraints::encryption_context_key_refusal(
+            input.encryption_configuration.as_ref(),
+        ) {
+            return Err(InvokeDataAutomationErrorModeled::ValidationException(
+                ValidationException {
+                    message: Some(message),
+                },
+            )
+            .into());
+        }
+
         // A submission has to say WHAT to extract, in exactly one of two members: a
         // data-automation project or an inline `blueprints` list. The model marks both
         // optional and expresses no "exactly one of", so the rule is enforced here with

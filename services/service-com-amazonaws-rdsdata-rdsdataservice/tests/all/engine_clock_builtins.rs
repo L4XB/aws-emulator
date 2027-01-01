@@ -1,0 +1,476 @@
+// SPDX-License-Identifier: CC0-1.0
+
+//! What a Data API statement that asks the cluster's engine for ITS OWN CLOCK is answered
+//! with, and how a function that engine does not have is refused.
+//!
+//! RULE: `ExecuteStatement` "runs a SQL statement against a database" of the DB cluster the
+//! call addresses, so the statement is read in the dialect of the engine THAT CLUSTER RUNS: a
+//! function that engine's own reference documents as a built-in is computed by the engine and
+//! answered as a result (HTTP 200), and a function it does not define — one belonging to the
+//! other engine family, or one neither family has — is refused as that engine refuses an
+//! undefined function, in its own sentence with its own vendor error number and SQLSTATE
+//! (MySQL `ER_SP_DOES_NOT_EXIST`, number 1305, SQLSTATE `42000`, "FUNCTION
+//! `<database>.<name>` does not exist"; PostgreSQL SQLSTATE `42883`, "function `<name>()`
+//! does not exist"). The backing engine of this emulator is neither of those products, so
+//! none of its own wording — and nothing of the statement it was parsing — reaches the
+//! caller.
+//!
+//! The DATE AND TIME built-ins are where a client meets that rule first: a workflow timestamps
+//! a write, computes a window or compares its own clock to the engine's by asking the server
+//! for the time. The value is the engine's clock at the instant the statement ran, so what is
+//! asserted here is its FORM — the fields the engine's reference says that function answers
+//! with, at the fractional-seconds precision the call asked for — and never one run's digits.
+//! The SYSTEM INFORMATION built-ins each family documents for "which database am I in" are the
+//! second kind of the same rule, and their value is the database the CALL addressed.
+//!
+//! The rows span what the rule generalises over: which engine the addressed cluster runs,
+//! which family documents the function, what the function reads (a timestamp, a date, a time
+//! of day, whole seconds since the epoch), the fractional-seconds precision the call asks
+//! for, and a function neither family defines.
+//!
+//! The facts the rule turns on are other services': Amazon RDS holds the cluster whose
+//! `resourceArn` a call names and the ENGINE it runs, and Secrets Manager holds the
+//! credentials the call authenticates with — so the suite drives the emulator
+//! [`crate::call_preconditions`] assembles, which mounts those owners beside this service over
+//! one engine, exactly as the production router mounts them.
+//!
+//! Sources: `smithy_query(query="operation", operation="ExecuteStatement")` on the rdsdata
+//! model for the call's own members and its `DatabaseErrorException`; the MySQL Reference
+//! Manual's "Date and Time Functions" and its "Server Error Message Reference" for
+//! `ER_SP_DOES_NOT_EXIST`; the PostgreSQL documentation's "Date/Time Functions and Operators"
+//! and its "Error Codes" appendix.
+
+use serde_json::{json, Value};
+
+use crate::call_preconditions::{Cloud, DATABASE};
+
+/// The engine families a Data API cluster runs, and the `Engine` each is created with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Family {
+    MySql,
+    PostgreSql,
+}
+
+impl Family {
+    /// The `Engine` a cluster of this family is created with.
+    fn engine(self) -> &'static str {
+        match self {
+            Self::MySql => "aurora-mysql",
+            Self::PostgreSql => "aurora-postgresql",
+        }
+    }
+
+    /// The sentence THIS engine refuses a function it does not have with, for the function
+    /// `called` as the statement named it, in the statement `call` that called it.
+    fn undefined_function(self, call: &str, called: &str) -> String {
+        match self {
+            // `ER_SP_DOES_NOT_EXIST`: MySQL qualifies the routine by the schema it looked for
+            // it in, and carries its own error number and SQLSTATE.
+            Self::MySql => format!(
+                "FUNCTION {DATABASE}.{called} does not exist; Error code: 1305; SQLState: 42000"
+            ),
+            // PostgreSQL closes the sentence with WHERE the call it could not resolve is
+            // written: the 1-based character offset the function's name starts at in the
+            // submitted statement.
+            Self::PostgreSql => {
+                let written_at = call
+                    .to_ascii_lowercase()
+                    .find(called)
+                    .map(|at| at + 1)
+                    .unwrap_or_else(|| panic!("{called} is not written in {call}"));
+                format!(
+                    "ERROR: function {called}() does not exist; Position: {written_at}; \
+                     SQLState: 42883"
+                )
+            }
+        }
+    }
+}
+
+/// One cluster a statement below is addressed to: the engine it runs, and the members every
+/// call on it carries ([`Cloud::statements_on`]).
+struct Addressed<'a> {
+    family: Family,
+    call: &'a dyn Fn(Value) -> Value,
+}
+
+impl Addressed<'_> {
+    /// The ONE value a statement that must be served answered with.
+    async fn value(&self, cloud: &Cloud, case: &str, sql: &str) -> String {
+        let (status, answered) = cloud.execute((self.call)(json!({"sql": sql}))).await;
+        assert_eq!(
+            status,
+            200,
+            "case {case:?} on {}: {sql:?} must be served, got {status} with {answered}",
+            self.family.engine()
+        );
+        let records = answered["records"].as_array().cloned().unwrap_or_default();
+        assert_eq!(
+            records.len(),
+            1,
+            "case {case:?} on {}: {sql:?} answers exactly one row, got {answered}",
+            self.family.engine()
+        );
+        let fields = records[0].as_array().cloned().unwrap_or_default();
+        assert_eq!(
+            fields.len(),
+            1,
+            "case {case:?} on {}: {sql:?} answers exactly one column, got {answered}",
+            self.family.engine()
+        );
+        for member in ["stringValue", "longValue"] {
+            if let Some(value) = fields[0].get(member) {
+                return match value {
+                    Value::String(text) => text.clone(),
+                    other => other.to_string(),
+                };
+            }
+        }
+        panic!(
+            "case {case:?} on {}: the field carries a value this suite reads, got {answered}",
+            self.family.engine()
+        )
+    }
+
+    /// The MESSAGE a statement that must be refused was refused with.
+    async fn refusal(&self, cloud: &Cloud, case: &str, sql: &str) -> String {
+        let (status, refused) = cloud.execute((self.call)(json!({"sql": sql}))).await;
+        assert_eq!(
+            status,
+            400,
+            "case {case:?} on {}: {sql:?} must be refused as a database error, got {status} \
+             with {refused}",
+            self.family.engine()
+        );
+        refused["message"]
+            .as_str()
+            .unwrap_or_else(|| {
+                panic!(
+                    "case {case:?} on {}: a refusal carries its message, got {refused}",
+                    self.family.engine()
+                )
+            })
+            .to_string()
+    }
+}
+
+/// Whether `value` has the shape `mask` spells: a `0` stands for one decimal digit and every
+/// other character for itself.
+fn shaped_like(value: &str, mask: &str) -> bool {
+    value.chars().count() == mask.chars().count()
+        && value.chars().zip(mask.chars()).all(|(held, expected)| {
+            if expected == '0' {
+                held.is_ascii_digit()
+            } else {
+                held == expected
+            }
+        })
+}
+
+/// One clock built-in: the statement a client sends, which family documents it, and the shape
+/// of the value it answers with (none for one that answers a number).
+struct Builtin {
+    case: &'static str,
+    /// The call as the client writes it, and the function's own name, which is what a refusal
+    /// names.
+    call: &'static str,
+    name: &'static str,
+    family: Family,
+    /// The mask the answered value must have, or `None` for a reading that is a number.
+    shape: Option<&'static str>,
+}
+
+/// The built-ins each family's reference documents, with the shape each answers in.
+///
+/// MySQL renders a date and time with a space between the two and the fractional seconds the
+/// `fsp` asked for (none at all when the call asks for none); PostgreSQL's `timestamp with
+/// time zone` carries the microseconds it holds. The ZONE such a value carries is not part of
+/// what a Data API caller reads back — the API displays a date-and-time value without a zone
+/// designator — so no mask below carries one.
+const BUILTINS: &[Builtin] = &[
+    Builtin {
+        case: "the engine's UTC clock to microseconds",
+        call: "SELECT UTC_TIMESTAMP(6)",
+        name: "utc_timestamp",
+        family: Family::MySql,
+        shape: Some("0000-00-00 00:00:00.000000"),
+    },
+    Builtin {
+        case: "the engine's UTC clock to milliseconds",
+        call: "SELECT UTC_TIMESTAMP(3)",
+        name: "utc_timestamp",
+        family: Family::MySql,
+        shape: Some("0000-00-00 00:00:00.000"),
+    },
+    Builtin {
+        case: "the engine's UTC clock in whole seconds",
+        call: "SELECT UTC_TIMESTAMP()",
+        name: "utc_timestamp",
+        family: Family::MySql,
+        shape: Some("0000-00-00 00:00:00"),
+    },
+    Builtin {
+        case: "the engine's own clock",
+        call: "SELECT NOW()",
+        name: "now",
+        // `NOW()` is documented by BOTH families, so it is served on either cluster; the row
+        // below spans the PostgreSQL rendering of it.
+        family: Family::MySql,
+        shape: Some("0000-00-00 00:00:00"),
+    },
+    Builtin {
+        case: "the engine's clock as the other family renders it",
+        call: "SELECT now()",
+        name: "now",
+        family: Family::PostgreSql,
+        shape: Some("0000-00-00 00:00:00.000000"),
+    },
+    Builtin {
+        case: "the engine's clock read at the moment of the call",
+        call: "SELECT clock_timestamp()",
+        name: "clock_timestamp",
+        family: Family::PostgreSql,
+        shape: Some("0000-00-00 00:00:00.000000"),
+    },
+    Builtin {
+        case: "the instant the transaction began",
+        call: "SELECT transaction_timestamp()",
+        name: "transaction_timestamp",
+        family: Family::PostgreSql,
+        shape: Some("0000-00-00 00:00:00.000000"),
+    },
+    Builtin {
+        case: "the engine's own date",
+        call: "SELECT CURDATE()",
+        name: "curdate",
+        family: Family::MySql,
+        shape: Some("0000-00-00"),
+    },
+    Builtin {
+        case: "the engine's UTC date",
+        call: "SELECT UTC_DATE()",
+        name: "utc_date",
+        family: Family::MySql,
+        shape: Some("0000-00-00"),
+    },
+    Builtin {
+        case: "the engine's own time of day",
+        call: "SELECT CURTIME()",
+        name: "curtime",
+        family: Family::MySql,
+        shape: Some("00:00:00"),
+    },
+    Builtin {
+        case: "the engine's UTC time of day to microseconds",
+        call: "SELECT UTC_TIME(6)",
+        name: "utc_time",
+        family: Family::MySql,
+        shape: Some("00:00:00.000000"),
+    },
+    Builtin {
+        case: "the engine's clock as whole seconds since the epoch",
+        call: "SELECT UNIX_TIMESTAMP()",
+        name: "unix_timestamp",
+        family: Family::MySql,
+        shape: None,
+    },
+];
+
+/// A function NEITHER family documents, which both engines refuse in their own words.
+const NO_SUCH_BUILTIN: &str = "not_a_builtin";
+
+/// The backing engine's OWN wording for a function it does not have, which no client of
+/// either Aurora engine may ever see.
+const BACKING_ENGINE_SENTENCE: &str = "no such function";
+
+#[tokio::test]
+async fn a_clusters_engine_computes_its_own_clock_builtins_and_refuses_the_others() {
+    let cloud = Cloud::new();
+    let on_mysql = cloud
+        .statements_on("emu-clock-mysql", Family::MySql.engine())
+        .await;
+    let on_postgres = cloud
+        .statements_on("emu-clock-pg", Family::PostgreSql.engine())
+        .await;
+    let mysql = Addressed {
+        family: Family::MySql,
+        call: &on_mysql,
+    };
+    let postgres = Addressed {
+        family: Family::PostgreSql,
+        call: &on_postgres,
+    };
+
+    for builtin in BUILTINS {
+        let case = builtin.case;
+        let (serves, refuses) = match builtin.family {
+            Family::MySql => (&mysql, &postgres),
+            Family::PostgreSql => (&postgres, &mysql),
+        };
+
+        // The cluster whose engine documents the built-in COMPUTES it: one row, one column,
+        // carrying the reading that function answers with, in the form its own engine renders
+        // it.
+        let answered = serves.value(&cloud, case, builtin.call).await;
+        match builtin.shape {
+            Some(mask) => assert!(
+                shaped_like(&answered, mask),
+                "case {case:?} on {}: expected a value shaped {mask:?} from {}, got {answered:?}",
+                serves.family.engine(),
+                builtin.call
+            ),
+            // A reading that is a count of seconds: a number the engine computed from its
+            // clock, which is what its own reference says the function answers.
+            None => {
+                let seconds: i64 = answered.parse().unwrap_or_else(|error| {
+                    panic!(
+                        "case {case:?} on {}: expected whole seconds from {}, got \
+                         {answered:?} ({error})",
+                        serves.family.engine(),
+                        builtin.call
+                    )
+                });
+                assert!(
+                    seconds > 0,
+                    "case {case:?} on {}: expected an instant past the epoch, got {seconds}",
+                    serves.family.engine()
+                );
+            }
+        }
+
+        // ... and the one whose engine does NOT have it refuses it in that engine's own
+        // sentence, with that engine's own code — unless both families document it, which is
+        // the one row below that is served on either cluster.
+        if builtin.name == "now" {
+            continue;
+        }
+        let refused = refuses.refusal(&cloud, case, builtin.call).await;
+        assert_eq!(
+            refused,
+            refuses.family.undefined_function(builtin.call, builtin.name),
+            "case {case:?} on {}: expected the engine's own undefined-function sentence for \
+             {}, got {refused:?}",
+            refuses.family.engine(),
+            builtin.call
+        );
+        assert!(
+            !refused.contains(BACKING_ENGINE_SENTENCE) && !refused.contains(builtin.call),
+            "case {case:?} on {}: a refusal carries neither the backing engine's wording nor \
+             the statement it was parsing, got {refused:?}",
+            refuses.family.engine()
+        );
+    }
+
+    // A function NEITHER family documents is refused by each cluster in its own engine's
+    // words, for the same reason: what the caller is told is the engine the cluster runs.
+    for cluster in [&mysql, &postgres] {
+        let case = "a function neither family documents";
+        let call = format!("SELECT {NO_SUCH_BUILTIN}()");
+        let refused = cluster.refusal(&cloud, case, &call).await;
+        assert_eq!(
+            refused,
+            cluster.family.undefined_function(&call, NO_SUCH_BUILTIN),
+            "case {case:?} on {}: expected the engine's own undefined-function sentence, got \
+             {refused:?}",
+            cluster.family.engine()
+        );
+    }
+
+    // The same rule over the SYSTEM INFORMATION built-ins each family documents for "which
+    // database am I in", whose value is the database the CALL addressed: the family's own is
+    // computed by the engine, and the other family's is refused in that engine's own words.
+    for (case, cluster, call, expected) in [
+        (
+            "PostgreSQL's own name for the current database",
+            &postgres,
+            "SELECT current_database()",
+            DATABASE,
+        ),
+        (
+            "PostgreSQL's current schema",
+            &postgres,
+            "SELECT current_schema()",
+            "public",
+        ),
+        (
+            "MySQL's own name for the current database",
+            &mysql,
+            "SELECT DATABASE()",
+            DATABASE,
+        ),
+        (
+            "MySQL's synonym for it",
+            &mysql,
+            "SELECT SCHEMA()",
+            DATABASE,
+        ),
+    ] {
+        let answered = cluster.value(&cloud, case, call).await;
+        assert_eq!(
+            answered, expected,
+            "case {case:?} on {}: expected {expected:?} from {call}, got {answered:?}",
+            cluster.family.engine()
+        );
+    }
+    for (case, cluster, call, name) in [
+        (
+            "PostgreSQL's information function on a MySQL cluster",
+            &mysql,
+            "SELECT current_database()",
+            "current_database",
+        ),
+        (
+            "MySQL's information function on a PostgreSQL cluster",
+            &postgres,
+            "SELECT database()",
+            "database",
+        ),
+    ] {
+        let refused = cluster.refusal(&cloud, case, call).await;
+        assert_eq!(
+            refused,
+            cluster.family.undefined_function(call, name),
+            "case {case:?} on {}: expected the engine's own undefined-function sentence, got \
+             {refused:?}",
+            cluster.family.engine()
+        );
+    }
+
+    // The built-ins are the ENGINE's, so a statement may compute WITH one: the clock a row is
+    // timestamped with server-side is the value the engine wrote, read back through the API.
+    mysql
+        .value(
+            &cloud,
+            "a row timestamped by the engine",
+            "SELECT 1 FROM (SELECT UTC_TIMESTAMP(6) AS at) AS reading WHERE at IS NOT NULL",
+        )
+        .await;
+    for (case, ddl) in [
+        (
+            "a table to timestamp a row in",
+            "CREATE TABLE events (id INT PRIMARY KEY, at VARCHAR(32) NOT NULL)",
+        ),
+        (
+            "a row the engine timestamps",
+            "INSERT INTO events (id, at) VALUES (1, UTC_TIMESTAMP(6))",
+        ),
+    ] {
+        let (status, answered) = cloud.execute(on_mysql(json!({"sql": ddl}))).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: {ddl:?} must be served, got {status} with {answered}"
+        );
+    }
+    let stored = mysql
+        .value(
+            &cloud,
+            "the stored timestamp",
+            "SELECT at FROM events WHERE id = 1",
+        )
+        .await;
+    assert!(
+        shaped_like(&stored, "0000-00-00 00:00:00.000000"),
+        "case \"the stored timestamp\": the row carries the instant the engine computed, got \
+         {stored:?}"
+    );
+}

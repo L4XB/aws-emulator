@@ -5,22 +5,31 @@
 //! The rule under test: every input member this service models as a string enum —
 //! a member that targets an enum, and every ELEMENT of a list whose member targets
 //! one — admits exactly the values the model spells and nothing else, matched
-//! case-sensitively and without trimming; a value outside that set is refused with
-//! HTTP 400 `ValidationException` whose message names the offending value, the
-//! member's dotted position in the request and the admitted value set, and is
-//! never served a success, whatever else the request carries. An admitted value,
-//! conversely, always reaches the handler.
+//! case-sensitively and without trimming; a value outside that set is never served
+//! a success, whatever else the request carries, and an admitted value always
+//! reaches the handler.
+//!
+//! HOW such a value is refused depends on what the member names. A member that
+//! merely carries data is refused at the request boundary: HTTP 400
+//! `ValidationException` whose message is this service's schema finding for the
+//! value — `[instance value ("<value>") not found in enum (possible values:
+//! ["…",…])]`, the offending value and the type's whole value set, naming neither
+//! the member nor its path. A member that names WHAT the call acts on is refused
+//! before that, where the call's authorization is decided: HTTP 403
+//! `AccessDeniedException` naming the signing identity and the action, closed with
+//! the note that the request named no such target.
 //!
 //! This service models three such members
 //! (`smithy_query(query="operation", operation="…")` over its twenty-one
 //! operations): `AlternateContactType`, which targets the `AlternateContactType`
 //! enum (`BILLING | OPERATIONS | SECURITY`) on `GetAlternateContact`,
-//! `PutAlternateContact` and `DeleteAlternateContact`,
-//! `RegionOptStatusContains`, which targets `RegionOptStatusList` whose member is
-//! the `RegionOptStatus` enum (`ENABLED | ENABLING | DISABLING | DISABLED |
-//! ENABLED_BY_DEFAULT`) on `ListRegions`, and `ProtectedActionsVersion`, which
-//! targets the `ProtectedActionsVersion` enum (`V1`) on `PutMpaConfiguration`.
-//! The table below spans all three: its rows differ along the member, the
+//! `PutAlternateContact` and `DeleteAlternateContact` and NAMES the contact each
+//! of them acts on, `RegionOptStatusContains`, which targets `RegionOptStatusList`
+//! whose member is the `RegionOptStatus` enum (`ENABLED | ENABLING | DISABLING |
+//! DISABLED | ENABLED_BY_DEFAULT`) on `ListRegions`, and `ProtectedActionsVersion`,
+//! which targets the `ProtectedActionsVersion` enum (`V1`) on
+//! `PutMpaConfiguration`.
+//! The tables below span all three: their rows differ along the member, the
 //! operation carrying it, the enum behind it, the number of values that enum
 //! admits, the form of the inadmissible value (an unknown token, an admitted
 //! value in the wrong case, one padded with spaces, the empty string, a
@@ -32,19 +41,21 @@
 //! Nothing about the rest of the request changes the answer, and nothing about
 //! the operation does either: the member on `PutMpaConfiguration` is `@required`
 //! on an `@idempotent` operation whose success is a `202`, and a value outside
-//! its value set is still refused `400` rather than recorded as a pending
+//! its value set is still refused rather than recorded as a pending
 //! configuration request and reported back by `GetMpaConfiguration`.
 //!
 //! Each value set is spelled out here rather than imported from the crate, so an
 //! implementation that admits the wrong set cannot make this suite pass. The
 //! message clauses are likewise spelled out: they are what the request itself
-//! determines (the value sent, the member path, the modelled value set), not a
-//! recorded sentence.
+//! determines (the value sent, the modelled value set, the action addressed), not
+//! a recorded sentence.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use bytes::Bytes;
 use serde_json::{json, Value};
+use service_com_amazonaws_account_account::state::default_account_id;
 use service_com_amazonaws_account_account::EmulatedService;
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -230,37 +241,29 @@ fn inadmissible_values(admitted: &[&str], foreign: &str) -> Vec<(String, String)
     forms
 }
 
-/// The dotted position a message states for a top-level member: the member name
-/// in lowerCamel.
-fn member_path(member: &str) -> String {
-    let mut path = member.to_string();
-    path.replace_range(0..1, &member[0..1].to_lowercase());
-    path
-}
-
-/// The dotted position a message states for the 1-based `position`th element of a
-/// list-valued member.
-fn element_path(member: &str, position: usize) -> String {
-    format!("{}.{position}.member", member_path(member))
-}
-
-/// The clause a refusal states for a value outside `admitted` — the constraint
-/// itself, as the request and the model determine it.
-fn enum_clause(admitted: &[&str]) -> String {
+/// The finding this service states for a value outside `admitted`: the value the
+/// request carried and every value the type admits, each double-quoted and
+/// separated by a bare comma, in the order the model declares them.
+fn not_found_in_enum(value: &str, admitted: &[&str]) -> String {
+    let quoted: Vec<String> = admitted
+        .iter()
+        .map(|value| format!("\"{value}\""))
+        .collect();
     format!(
-        "failed to satisfy constraint: Member must satisfy enum value set: [{}]",
-        admitted.join(", ")
+        "instance value (\"{value}\") not found in enum (possible values: [{}])",
+        quoted.join(",")
     )
 }
 
-/// The framework's ceiling on the value a refusal echoes verbatim: a longer value
-/// reaches the message elided, so no row past this length asserts the echo.
-const ECHOED_VALUE_CAP: usize = 256;
+/// The findings of one refusal, as the message carries them: a bracketed list.
+fn bracketed(findings: &[String]) -> String {
+    format!("[{}]", findings.join(", "))
+}
 
-/// One refused request: it must answer 400 `ValidationException`, naming the
-/// offending value (when it is short enough to be echoed), its dotted position
-/// and the admitted value set.
-fn assert_refused(case: &str, answer: &Answer, value: &str, path: &str, admitted: &[&str]) {
+/// One request refused at the boundary for a value outside an enumerated type: it
+/// must answer 400 `ValidationException` whose message is exactly this service's
+/// finding for that value — which names neither the member nor its position.
+fn assert_refused(case: &str, answer: &Answer, value: &str, admitted: &[&str]) {
     assert_eq!(
         answer.status, VALIDATION_STATUS,
         "case {case:?}: expected {VALIDATION_STATUS}, got {} with {:?}",
@@ -272,26 +275,67 @@ fn assert_refused(case: &str, answer: &Answer, value: &str, path: &str, admitted
         "case {case:?}: expected {VALIDATION_EXCEPTION}, got {:?}",
         answer.body
     );
-    let clause = enum_clause(admitted);
-    assert!(
-        answer.message().contains(&clause),
-        "case {case:?}: the message must state {clause:?}, got {:?}",
+    assert_eq!(
+        answer.message(),
+        bracketed(&[not_found_in_enum(value, admitted)]),
+        "case {case:?}: expected the schema finding for the value, got {:?}",
         answer.message()
     );
-    let position = format!("at '{path}'");
-    assert!(
-        answer.message().contains(&position),
-        "case {case:?}: the message must state {position:?}, got {:?}",
+}
+
+/// The modelled error code and HTTP status of this service's authorization
+/// refusal, from `smithy_query(query="service_info")`: `AccessDeniedException` is
+/// a common error of every operation, at HTTP 403.
+const ACCESS_DENIED_EXCEPTION: &str = "AccessDeniedException";
+const ACCESS_DENIED_STATUS: u16 = 403;
+
+/// The IAM principal this emulator's credential speaks for, which an
+/// authorization refusal names as the caller: the identity `GetCallerIdentity`
+/// reports for it — an IAM user of the emulator's account.
+fn caller_arn() -> String {
+    format!("arn:aws:iam::{}:user/emulator", default_account_id())
+}
+
+/// The sentence this service refuses a call with whose target the request did not
+/// name: the caller, the action asked for — the service's action namespace and
+/// the operation — and the note saying which target was not named.
+fn not_authorized(operation: &str, note: &str) -> String {
+    format!(
+        "User: {} is not authorized to perform: account:{operation} ({note})",
+        caller_arn()
+    )
+}
+
+/// The note closing the refusal of a call whose `AlternateContactType` names no
+/// contact type.
+const INVALID_CONTACT_TYPE_NOTE: &str = "You specified an invalid Alternate Contact type.";
+
+/// What an operation name is replaced by when one refusal's sentence is compared
+/// against another's: a string no operation name contains, so masking cannot hide
+/// a difference.
+const MASKED_OPERATION: &str = "\u{0}";
+
+/// One request refused because the contact type it named is no contact type at
+/// all: the modelled 403 `AccessDeniedException` naming the action the request
+/// addressed.
+fn assert_denied(case: &str, answer: &Answer, operation: &str) {
+    assert_eq!(
+        answer.status, ACCESS_DENIED_STATUS,
+        "case {case:?}: expected {ACCESS_DENIED_STATUS}, got {} with {:?}",
+        answer.status, answer.body
+    );
+    assert_eq!(
+        answer.error_code(),
+        ACCESS_DENIED_EXCEPTION,
+        "case {case:?}: expected {ACCESS_DENIED_EXCEPTION}, got {:?}",
+        answer.body
+    );
+    assert_eq!(
+        answer.message(),
+        not_authorized(operation, INVALID_CONTACT_TYPE_NOTE),
+        "case {case:?}: expected the authorization refusal naming {operation}, got {:?}",
         answer.message()
     );
-    if value.len() <= ECHOED_VALUE_CAP {
-        let echo = format!("Value '{value}'");
-        assert!(
-            answer.message().contains(&echo),
-            "case {case:?}: the message must echo {echo:?}, got {:?}",
-            answer.message()
-        );
-    }
 }
 
 /// `RegionOptStatusContains` refuses an element the `RegionOptStatus` enum does
@@ -333,13 +377,7 @@ async fn the_region_status_filter_refuses_a_value_the_enum_does_not_admit() {
             json!({"RegionOptStatusContains": statuses}),
         )
         .await;
-        assert_refused(
-            &case,
-            &answer,
-            value,
-            &element_path("RegionOptStatusContains", position),
-            &REGION_OPT_STATUSES,
-        );
+        assert_refused(&case, &answer, value, &REGION_OPT_STATUSES);
         assert!(
             answer.body["Regions"].is_null(),
             "case {case:?}: a refused filter must list nothing, got {:?}",
@@ -369,21 +407,17 @@ async fn the_region_status_filter_refuses_a_value_the_enum_does_not_admit() {
         ),
     ] {
         let answer = call(&router, "/listRegions", request).await;
-        assert_refused(
-            case,
-            &answer,
-            "BOGUS",
-            &element_path("RegionOptStatusContains", 1),
-            &REGION_OPT_STATUSES,
-        );
+        assert_refused(case, &answer, "BOGUS", &REGION_OPT_STATUSES);
     }
 }
 
-/// `AlternateContactType` refuses a value the enum does not admit, on every
-/// operation that carries it — the same rule as the Region status filter, for the
-/// service's other enum-valued member.
+/// `AlternateContactType` NAMES the contact each of the three operations that
+/// carry it acts on, so a value the enum does not admit names no contact at all
+/// and the call's authorization cannot be decided: every one of the three answers
+/// the modelled `AccessDeniedException` (HTTP 403) naming the action it was asked
+/// to perform, rather than a complaint about the value's form.
 #[tokio::test]
-async fn the_alternate_contact_type_refuses_a_value_the_enum_does_not_admit() {
+async fn the_alternate_contact_type_denies_a_value_the_enum_does_not_admit() {
     let router = emulator();
     let forms = inadmissible_values(&ALTERNATE_CONTACT_TYPES, REGION_OPT_STATUSES[0]);
 
@@ -407,13 +441,7 @@ async fn the_alternate_contact_type_refuses_a_value_the_enum_does_not_admit() {
         ] {
             let case = format!("{operation} for {label}");
             let answer = call(&router, uri, request).await;
-            assert_refused(
-                &case,
-                &answer,
-                value,
-                &member_path("AlternateContactType"),
-                &ALTERNATE_CONTACT_TYPES,
-            );
+            assert_denied(&case, &answer, operation);
         }
     }
 }
@@ -443,13 +471,7 @@ async fn the_protected_actions_version_refuses_a_value_the_enum_does_not_admit()
         let case = format!("PutMpaConfiguration for {label}");
 
         let answer = call(&router, "/putMpaConfiguration", request).await;
-        assert_refused(
-            &case,
-            &answer,
-            value,
-            &member_path("ProtectedActionsVersion"),
-            &PROTECTED_ACTIONS_VERSIONS,
-        );
+        assert_refused(&case, &answer, value, &PROTECTED_ACTIONS_VERSIONS);
         assert!(
             answer.body["NewTeamSessionArn"].is_null()
                 && answer.body["CurrentTeamSessionArn"].is_null(),
@@ -628,8 +650,8 @@ async fn a_refused_enum_value_changes_nothing() {
     for value in ["MARKETING", "billing", ""] {
         let refused = call(&router, "/putAlternateContact", contact_request(value)).await;
         assert_eq!(
-            refused.status, VALIDATION_STATUS,
-            "case {value:?}: expected {VALIDATION_STATUS}, got {} with {:?}",
+            refused.status, ACCESS_DENIED_STATUS,
+            "case {value:?}: expected {ACCESS_DENIED_STATUS}, got {} with {:?}",
             refused.status, refused.body
         );
     }
@@ -782,52 +804,61 @@ async fn an_admitted_contact_type_round_trips_through_all_three_operations() {
     }
 }
 
-/// And a value the enum does not admit is refused the SAME way by all three: the
-/// same status and the same body, whichever operation carries it.
+/// And a value the enum does not admit is refused by all three through the SAME
+/// decision: the same status and the same code, and one sentence whose only
+/// varying part is the action the request addressed — so none of the three words
+/// that refusal its own way.
 #[tokio::test]
 async fn an_inadmissible_contact_type_is_refused_the_same_way_on_all_three_operations() {
     let router = emulator();
 
     for (label, value) in inadmissible_values(&ALTERNATE_CONTACT_TYPES, REGION_OPT_STATUSES[0]) {
-        let put = call(&router, "/putAlternateContact", contact_request(&value)).await;
-        let get = call(
-            &router,
-            "/getAlternateContact",
-            json!({"AlternateContactType": value}),
-        )
-        .await;
-        let delete = call(
-            &router,
-            "/deleteAlternateContact",
-            json!({"AlternateContactType": value}),
-        )
-        .await;
+        let answers = [
+            (
+                "PutAlternateContact",
+                call(&router, "/putAlternateContact", contact_request(&value)).await,
+            ),
+            (
+                "GetAlternateContact",
+                call(
+                    &router,
+                    "/getAlternateContact",
+                    json!({"AlternateContactType": value}),
+                )
+                .await,
+            ),
+            (
+                "DeleteAlternateContact",
+                call(
+                    &router,
+                    "/deleteAlternateContact",
+                    json!({"AlternateContactType": value}),
+                )
+                .await,
+            ),
+        ];
 
-        for (operation, answer) in [
-            ("GetAlternateContact", &get),
-            ("DeleteAlternateContact", &delete),
-        ] {
-            let case = format!("{operation} against PutAlternateContact for {label}");
-            assert_eq!(
-                answer.status, put.status,
-                "case {case:?}: expected the status {}, got {} with {:?}",
-                put.status, answer.status, answer.body
-            );
-            assert_eq!(
-                answer.body, put.body,
-                "case {case:?}: expected the body {:?}, got {:?}",
-                put.body, answer.body
-            );
+        let mut masked: BTreeSet<String> = BTreeSet::new();
+        for (operation, answer) in &answers {
+            let case = format!("{operation} for {label}");
+            // The refusal itself, with its sentence spelled out here as every
+            // other case in this file spells them: the caller, the action and the
+            // note naming the target the request did not name.
+            assert_denied(&case, answer, operation);
+            masked.insert(answer.message().replace(operation, MASKED_OPERATION));
         }
-        // The refusal itself, with its clauses spelled out here as every other
-        // case in this file spells them: the value, the member's dotted position
-        // and the admitted value set.
-        assert_refused(
-            &format!("PutAlternateContact for {label}"),
-            &put,
-            &value,
-            &member_path("AlternateContactType"),
-            &ALTERNATE_CONTACT_TYPES,
+
+        // One decision, so the three sentences differ in the action alone:
+        // masking it leaves one and the same sentence.
+        assert_eq!(
+            masked.len(),
+            1,
+            "case {label:?}: masking the action must leave one sentence, got {masked:?}"
+        );
+        assert_eq!(
+            masked.iter().next(),
+            Some(&not_authorized(MASKED_OPERATION, INVALID_CONTACT_TYPE_NOTE)),
+            "case {label:?}: unexpected fixed text, got {masked:?}"
         );
     }
 }

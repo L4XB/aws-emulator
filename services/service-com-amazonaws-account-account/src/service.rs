@@ -48,6 +48,11 @@ use smithy_server_runtime::{
 };
 use std::sync::Arc;
 
+/// The refusal this service answers when the member naming what a call acts on
+/// carries a value that names no such target at all — an authorization refusal,
+/// decided before the request is admitted.
+mod target_authorization;
+
 /// The error code Account answers an input-constraint violation with: the modeled
 /// `ValidationException`, which this service declares as a common error with
 /// `@error("client")` and `@httpError(400)` (the framework's own default code for a
@@ -216,25 +221,56 @@ fn length_clause(violation: &Violation) -> Option<String> {
 /// Where the finding for one violated constraint sits among the findings of ONE
 /// request: Account's validator holds them by the JSON-Schema keyword each finding
 /// states — the keywords of the schema the request was read against — and states
-/// the keyword groups in the order below, `maxLength`, `minLength`, `maximum`,
-/// `minimum`, `pattern`, then `required`.
+/// the keyword groups in the order below, `enum`, `maxLength`, `minLength`,
+/// `maximum`, `minimum`, `pattern`, then `required`.
 ///
 /// An explicit position rather than the spelling of the keyword, so adding or
 /// renaming one cannot silently reorder a message.
+///
+/// The positions of every keyword but `enum` are read off refusals stating two
+/// findings at once. No refusal states an enumerated-type finding BESIDE another
+/// keyword's — a value outside an enumerated type is refused on its own in every
+/// recording of this service — so `enum` is given the position that leaves the
+/// order of the others exactly as they were observed.
 ///
 /// Last for a violation class this service words no finding for; such a refusal
 /// declines whole ([`refusal_message`]), so the position it would be stated at is
 /// never read.
 fn finding_position(kind: &ViolationKind) -> u8 {
     match kind {
-        ViolationKind::MaxLength(_) => 0,
-        ViolationKind::MinLength(_) => 1,
-        ViolationKind::MaxValue(_) => 2,
-        ViolationKind::MinValue(_) => 3,
-        ViolationKind::Pattern(_) => 4,
-        ViolationKind::MissingRequiredMember => 5,
+        ViolationKind::EnumValue(_) => 0,
+        ViolationKind::MaxLength(_) => 1,
+        ViolationKind::MinLength(_) => 2,
+        ViolationKind::MaxValue(_) => 3,
+        ViolationKind::MinValue(_) => 4,
+        ViolationKind::Pattern(_) => 5,
+        ViolationKind::MissingRequiredMember => 6,
         _ => u8::MAX,
     }
+}
+
+/// One enumerated-type violation as Account states it: the value the request
+/// carried and every value the type admits, in the order the MODEL declares
+/// them — in the same JSON-Schema voice as [`pattern_clause`] and
+/// [`length_clause`], naming neither the member nor its path, and so naming
+/// neither the position of an offending list ELEMENT nor the collection step
+/// that reaches it.
+///
+/// The value set is the one the violation carries, which the validating walk
+/// read off that member's own schema, so the finding lists the type as its
+/// definition reads and no table here can drift from the model.
+///
+/// `None` for anything that is not an enumerated-type violation, and for one
+/// whose value the refusal does not carry: the value found is half of the
+/// finding, so there is no stating it without the value.
+fn enum_clause(violation: &Violation) -> Option<String> {
+    let ViolationKind::EnumValue(admitted) = &violation.kind else {
+        return None;
+    };
+    let value = violation.value.as_deref()?;
+    Some(service_common::validation_message::enum_value_not_found(
+        value, admitted,
+    ))
 }
 
 /// The reason Account states for ONE violation, or `None` for a violation class
@@ -244,6 +280,7 @@ fn refusal_clause(violation: &Violation) -> Option<String> {
         .or_else(|| length_clause(violation))
         .or_else(|| missing_property_clause(violation))
         .or_else(|| range_clause(violation))
+        .or_else(|| enum_clause(violation))
 }
 
 /// The `ValidationException` message for a refusal every one of whose violations
@@ -401,6 +438,10 @@ type CollectRefusing =
 struct StatedPerOperation {
     operation: Box<dyn ErasedOperation>,
     collect: CollectRefusing,
+    /// The operation's own name ([`Operation::NAME`], the key the generated
+    /// routing table uses), which the authorization refusal below names as the
+    /// action the request asked for.
+    name: &'static str,
 }
 
 impl StatedPerOperation {
@@ -410,6 +451,7 @@ impl StatedPerOperation {
         Self {
             operation: Box::new(operation),
             collect: service_common::validation::refusing_violations_with_echoes::<O>,
+            name: O::NAME,
         }
     }
 }
@@ -492,7 +534,26 @@ impl ErasedOperation for StatedPerOperation {
             // The definition is read, used and dropped inside each statement:
             // `&dyn ErasedServiceDefinition` is not `Sync`, so holding it across the await
             // below would make this future non-`Send`.
-            let refused = stated_over((self.collect)(svc.definition().protocol(), req));
+            let collected = (self.collect)(svc.definition().protocol(), req);
+            // The AUTHORIZATION refusal first: where the member naming what this
+            // call acts on carries a value that names no such target, the
+            // decision the call needs cannot be taken at all, which AWS answers
+            // before it answers anything about the request's form
+            // ([`target_authorization`]). Its body is the modelled
+            // `AccessDeniedException` at the status that error declares, which
+            // the refusal envelope below cannot carry.
+            let violations: Vec<Violation> = collected
+                .iter()
+                .map(|(violation, _)| violation.clone())
+                .collect();
+            if let Some(response) = target_authorization::refused_target(
+                svc.definition().protocol(),
+                self.name,
+                &violations,
+            ) {
+                return response;
+            }
+            let refused = stated_over(collected);
             if let Some((violations, stated)) = refused {
                 return svc.definition().refusal_response(
                     ProtocolError::Invalid(violations),
@@ -572,14 +633,15 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // - an ABSENT `@required` member as the object missing a property its
         //   schema requires, naming that property as the model declares it;
         // - a `@range` violation as the bound the number is outside of and the
-        //   number the request carried, one template per bound.
+        //   number the request carried, one template per bound;
+        // - a value outside an enumerated type as the value the request
+        //   carried and every value the type admits.
         //
         // The code stays the modeled `ValidationException` (HTTP 400), which is
         // what the framework would have answered; only the wording changes.
         //
-        // Every other refusal — an enum value, an authentication failure —
-        // keeps the framework's wording: nothing records how this service
-        // phrases those.
+        // Every other refusal — an authentication failure — keeps the
+        // framework's wording: nothing records how this service phrases those.
         match refusal {
             Refusal::Invalid(violations) => Some(Refused {
                 code: VALIDATION_EXCEPTION.to_string(),

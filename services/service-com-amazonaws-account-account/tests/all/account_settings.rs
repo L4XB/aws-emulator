@@ -731,7 +731,9 @@ async fn a_write_that_would_add_an_account_past_the_bound_is_refused() {
 }
 
 /// An input outside a modelled constraint is refused with HTTP 400
-/// `ValidationException`, and a refused call stores nothing.
+/// `ValidationException` — except where the member names what the call acts on,
+/// which is refused 403 `AccessDeniedException` where the call's authorization is
+/// decided — and a refused call stores nothing.
 #[tokio::test]
 async fn inputs_outside_the_modelled_constraints_are_refused() {
     // One long local part, so the email cases can sit exactly on the modelled
@@ -787,17 +789,10 @@ async fn inputs_outside_the_modelled_constraints_are_refused() {
             "/putAccountName",
             json!({}),
         ),
-        // AlternateContactType: BILLING | OPERATIONS | SECURITY
-        (
-            "a contact type the enum does not admit",
-            "/putAlternateContact",
-            contact_request("MARKETING", "Ada"),
-        ),
-        (
-            "a contact type in the wrong case",
-            "/getAlternateContact",
-            json!({"AlternateContactType": "billing"}),
-        ),
+        // AlternateContactType: BILLING | OPERATIONS | SECURITY. A value the enum
+        // does not admit names no contact for the call to act on, which is the
+        // authorization refusal asserted after this table rather than a refusal of
+        // the request's form; an ABSENT member is still a malformed request.
         (
             "no contact type on a delete",
             "/deleteAlternateContact",
@@ -896,6 +891,35 @@ async fn inputs_outside_the_modelled_constraints_are_refused() {
             answer.error_code(),
             "ValidationException",
             "case {case:?}: expected ValidationException, got {:?}",
+            answer.body
+        );
+    }
+
+    // The contact type names WHAT the call acts on, so a value naming no contact
+    // type is refused where the call's authorization is decided instead: the
+    // modelled 403, which is still a refusal that stores nothing.
+    for (case, uri, request) in [
+        (
+            "a contact type the enum does not admit",
+            "/putAlternateContact",
+            contact_request("MARKETING", "Ada"),
+        ),
+        (
+            "a contact type in the wrong case",
+            "/getAlternateContact",
+            json!({"AlternateContactType": "billing"}),
+        ),
+    ] {
+        let answer = call(&router, uri, request).await;
+        assert_eq!(
+            answer.status, 403,
+            "case {case:?}: {uri} must answer 403, got {} with {:?}",
+            answer.status, answer.body
+        );
+        assert_eq!(
+            answer.error_code(),
+            "AccessDeniedException",
+            "case {case:?}: expected AccessDeniedException, got {:?}",
             answer.body
         );
     }

@@ -217,10 +217,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // (`state::alternate_contact_type_target`), shared with
         // `GetAlternateContact` and `DeleteAlternateContact` and decided, like
         // theirs, after the account target and before the store is touched, so a
-        // refused put creates nothing and writes nothing.
-        let contact_type =
-            crate::state::alternate_contact_type_target(&input.alternate_contact_type)
-                .map_err(PutAlternateContactErrorModeled::ValidationException)?;
+        // refused put creates nothing and writes nothing. A value naming no
+        // contact type is the authorization refusal that rule states, which
+        // `crate::service` already answers ahead of the request walk — the
+        // decision a call's target scopes is taken before the request is
+        // admitted — so this arm is the same answer reached the other way.
+        let contact_type = crate::state::alternate_contact_type_target(
+            &input.alternate_contact_type,
+            Self::NAME,
+        )
+        .map_err(PutAlternateContactErrorModeled::AccessDeniedException)?;
 
         // The record is built before the lock, so nothing but the creating half
         // of the account-target rule stands between the lock and the write.

@@ -1348,11 +1348,12 @@ async fn the_rules_two_halves_in_order_answer_what_the_whole_composition_answers
 
 // The three alternate-contact operations reach the same rule, and the member
 // they carry beside the account id is the one `refusable_rows` cannot hold:
-// `AlternateContactType` is a modelled enum, so a value outside its value set is
-// refused by the request BOUNDARY, which the rule places ahead of everything a
-// handler decides. The rows below pin both ends of that order on all three
-// operations — the account target answered whole and first for every value the
-// boundary admits, and the boundary's own refusal for every value it does not,
+// `AlternateContactType` NAMES the contact the call acts on, so a value outside
+// its value set leaves the call's authorization undecidable and is refused where
+// that decision is taken — ahead of everything a handler decides. The rows below
+// pin both ends of that order on all three operations — the account target
+// answered whole and first for every value the enum admits, and the
+// authorization refusal of the named target for every value it does not,
 // whatever the account target would have been.
 
 /// The values `AlternateContactType` admits, in the order the model declares
@@ -1370,9 +1371,18 @@ const CONTACT_NOT_FOUND: (u16, &str) = (404, "ResourceNotFoundException");
 /// set, spelled out rather than imported for the same reason as the value set.
 const CONTACT_NOT_FOUND_MESSAGE: &str = "No contact of the inputted alternate contact type found.";
 
-/// The dotted position the boundary's refusal states for the member: the member
-/// name in lowerCamel.
-const CONTACT_TYPE_POSITION: &str = "at 'alternateContactType'";
+/// The sentence this service refuses a call with whose target the request did
+/// not name: the caller (the identity `GetCallerIdentity` reports for this
+/// emulator's credential), the action asked for, and the note saying which target
+/// was not named. Spelled out here rather than imported, so a wrong sentence in
+/// the implementation cannot make this test pass.
+fn not_authorized_for_contact_type(operation: &str) -> String {
+    format!(
+        "User: arn:aws:iam::{}:user/emulator is not authorized to perform: \
+         account:{operation} (You specified an invalid Alternate Contact type.)",
+        default_account_id()
+    )
+}
 
 /// Values outside the modelled value set, one per form a client gets wrong: an
 /// unknown token, an admitted value in the wrong case, an admitted value padded
@@ -1602,14 +1612,15 @@ async fn an_account_target_refusal_outranks_every_alternate_contact_outcome() {
     }
 }
 
-/// The member those three carry is a modelled enum, so a value outside its value
-/// set is refused by the request BOUNDARY — HTTP 400 stating the constraint, the
-/// offending value and its position — and that refusal precedes the whole
-/// account-target rule: the same 400 whether the account target would have
+/// The member those three carry NAMES the contact the call acts on, so a value
+/// outside its value set names no contact at all: the call's authorization cannot
+/// be decided, which is the modelled `AccessDeniedException` (HTTP 403) naming the
+/// action the request addressed — and that refusal precedes the whole
+/// account-target rule: the same refusal whether the account target would have
 /// resolved, would have been refused for either of its causes, or would have
-/// created the record. The handler's own statement of that rule is therefore
-/// never what answers a request, so it can neither outrank the account target
-/// nor be outranked by it.
+/// created the record. The handler's own statement of that rule is therefore never
+/// what answers a request, so it can neither outrank the account target nor be
+/// outranked by it.
 #[tokio::test]
 async fn an_inadmissible_contact_type_is_refused_before_the_account_target() {
     let router = emulator();
@@ -1627,13 +1638,6 @@ async fn an_inadmissible_contact_type_is_refused_before_the_account_target() {
         created.status, created.body
     );
 
-    // The constraint clause the boundary states for this member, built from the
-    // value set the model declares.
-    let clause = format!(
-        "failed to satisfy constraint: Member must satisfy enum value set: [{}]",
-        ALTERNATE_CONTACT_TYPES.join(", ")
-    );
-
     let targets: [(&str, Option<&str>); 4] = [
         ("the standalone call", None),
         ("the caller's own account", Some(own.as_str())),
@@ -1648,25 +1652,16 @@ async fn an_inadmissible_contact_type_is_refused_before_the_account_target() {
                 let answer = call(&router, uri, body(account, value)).await;
                 assert_eq!(
                     (answer.status, answer.error_code()),
-                    REFUSED_MEMBER,
-                    "case {case:?}: expected {REFUSED_MEMBER:?}, got {} with {:?}",
+                    DENIED,
+                    "case {case:?}: expected {DENIED:?}, got {} with {:?}",
                     answer.status,
                     answer.body
                 );
-                assert!(
-                    answer.message().contains(&clause),
-                    "case {case:?}: the message must state {clause:?}, got {:?}",
-                    answer.message()
-                );
-                assert!(
-                    answer.message().contains(CONTACT_TYPE_POSITION),
-                    "case {case:?}: the message must state {CONTACT_TYPE_POSITION:?}, got {:?}",
-                    answer.message()
-                );
-                let echo = format!("Value '{value}'");
-                assert!(
-                    answer.message().contains(&echo),
-                    "case {case:?}: the message must echo {echo:?}, got {:?}",
+                assert_eq!(
+                    answer.message(),
+                    not_authorized_for_contact_type(label),
+                    "case {case:?}: expected the authorization refusal naming {label}, \
+                     got {:?}",
                     answer.message()
                 );
             }

@@ -8,15 +8,19 @@
 //! service's Region catalog paired with the `RegionOptStatus` that account carries
 //! for it — the status recorded against that Region for the account, else the
 //! Region's catalogued default — keeping only the Regions whose status is one of
-//! `RegionOptStatusContains` when the request names that member, and cutting the
-//! kept Regions into pages of at most `MaxResults`, with `NextToken` present in a
-//! response exactly when a further kept Region follows the last one on the page.
+//! `RegionOptStatusContains` when the request names a status to keep by, and
+//! cutting the kept Regions into pages of at most `MaxResults`, with `NextToken`
+//! present in a response exactly when a further kept Region follows the last one
+//! on the page. A request that names NO status to keep by — the member left out,
+//! or sent as an empty list — keeps every Region: the member narrows the catalog
+//! down to the statuses it lists, so listing none of them narrows nothing.
 //!
 //! Every case goes through the router, so it exercises routing, deserialization,
 //! the boundary constraint walk, the handler, the persisted store and
 //! serialization: the same path a client takes. The tables below differ along what
 //! the rule generalises over — the filter (each `RegionOptStatus` value, several
-//! values at once, none, and a status no Region carries), the page size (each
+//! values at once, a status no Region carries, and a filter naming no status at
+//! all), the page size (each
 //! published bound of `MaxResults` and sizes in between), the account (the
 //! caller's own and a named one), and the recorded per-account statuses.
 //!
@@ -465,7 +469,6 @@ async fn the_filter_keeps_exactly_the_listed_statuses() {
         "a status listed twice".to_string(),
         vec!["DISABLED", "DISABLED"],
     ));
-    cases.push(("no status at all".to_string(), Vec::new()));
 
     for (case, statuses) in cases {
         let answer = list_regions(
@@ -498,6 +501,86 @@ async fn the_filter_keeps_exactly_the_listed_statuses() {
             answer.next_token()
         );
     }
+}
+
+/// A `RegionOptStatusContains` that names NO status narrows nothing: the member
+/// filters the catalog down to the statuses it lists, so a request listing none of
+/// them is answered with the same Region catalog a request carrying no filter at
+/// all is — never with an empty catalog, which a client could not tell from "this
+/// account has no Regions".
+///
+/// The rows differ along the forms the same request takes — the member left out,
+/// the member sent empty, each of those beside a page size and beside an account
+/// id that resolves — and every row is compared against the listing of the same
+/// store with no filter, so the rule is about the FILTER and not about a
+/// particular catalog.
+#[tokio::test]
+async fn an_empty_status_filter_lists_the_same_catalog_as_no_filter() {
+    let (router, engine) = emulator();
+    let account = default_account_id().to_string();
+    // A store in which every status is represented, so "the whole catalog" is not
+    // one status repeated and an empty filter cannot coincide with a status filter.
+    record_region_status(&engine, &account, "af-south-1", "ENABLED");
+    record_region_status(&engine, &account, "ap-east-1", "ENABLING");
+    record_region_status(&engine, &account, "eu-central-2", "DISABLING");
+
+    let everything = whole_list(&router).await;
+    assert!(
+        everything.len() > 1,
+        "case \"the whole catalog\": the store must hold more than one Region, got {everything:?}"
+    );
+
+    // (case, the request that carries no status to filter by)
+    let cases: Vec<(&str, Value)> = vec![
+        ("the member left out", json!({})),
+        ("an empty list", json!({"RegionOptStatusContains": []})),
+        (
+            "an empty list beside a page size covering the catalog",
+            json!({"RegionOptStatusContains": [], "MaxResults": MAX_RESULTS_MAX}),
+        ),
+    ];
+
+    for (case, request) in cases {
+        let answer = list_regions(&router, request).await;
+        assert_eq!(
+            answer.status, 200,
+            "case {case:?}: expected 200, got {} with {:?}",
+            answer.status, answer.body
+        );
+        assert_eq!(
+            answer.regions(),
+            everything,
+            "case {case:?}: a filter naming no status must list the whole catalog, got {:?}",
+            answer.regions()
+        );
+    }
+
+    // Paged, so the rule is not an artifact of the one page the catalog fits in:
+    // an empty filter paged two Regions at a time walks the whole catalog.
+    let mut walked: Vec<(String, String)> = Vec::new();
+    let mut token: Option<String> = None;
+    loop {
+        let mut request = json!({"RegionOptStatusContains": [], "MaxResults": 2});
+        if let Some(resume) = &token {
+            request["NextToken"] = json!(resume);
+        }
+        let page = list_regions(&router, request).await;
+        assert_eq!(
+            page.status, 200,
+            "case \"the paged empty filter\": expected 200, got {} with {:?}",
+            page.status, page.body
+        );
+        walked.extend(page.regions());
+        token = page.next_token();
+        if token.is_none() {
+            break;
+        }
+    }
+    assert_eq!(
+        walked, everything,
+        "case \"the paged empty filter\": the pages must reassemble the whole catalog, \
+         got {walked:?}"
+    );
 }
 
 /// `MaxResults` cuts the kept Regions into pages: each page holds at most that

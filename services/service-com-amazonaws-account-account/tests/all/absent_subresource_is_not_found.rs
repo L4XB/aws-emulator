@@ -366,8 +366,9 @@ async fn the_same_call_reports_the_subresource_once_it_is_stored() {
 }
 
 /// The three conditions stay distinguishable by status code: an invalid input
-/// parameter is the 400 and an account the caller may not read is the 403, on
-/// the very calls whose missing sub-resource is the 404 above.
+/// parameter is the 400, and an account the caller may not read — or a call whose
+/// target the request did not name at all — is the 403, on the very calls whose
+/// missing sub-resource is the 404 above.
 #[tokio::test]
 async fn an_invalid_input_and_an_unreadable_account_keep_their_own_refusals() {
     let router = emulator();
@@ -379,10 +380,19 @@ async fn an_invalid_input_and_an_unreadable_account_keep_their_own_refusals() {
     // member, and an account the store holds no record of for the 403 rows.
     let cases: Vec<(&str, &str, Value, (u16, &str))> = vec![
         (
+            "an AccountId outside the modelled pattern, on the contact read",
+            "/getAlternateContact",
+            json!({"AccountId": "not-an-id", "AlternateContactType": "BILLING"}),
+            INVALID,
+        ),
+        (
+            // The member NAMES the contact the call acts on, so a value naming
+            // none of them leaves the call's authorization undecidable: that is
+            // the 403 and not the 400 of a malformed request.
             "an AlternateContactType outside the modelled enum, on a readable account",
             "/getAlternateContact",
             json!({"AccountId": known, "AlternateContactType": "BILLING_CONTACT"}),
-            INVALID,
+            DENIED,
         ),
         (
             "an AccountId outside the modelled pattern, on the status read",

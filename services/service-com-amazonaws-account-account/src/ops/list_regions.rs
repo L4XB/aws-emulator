@@ -263,14 +263,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         // The filter is applied BEFORE the page is cut, so a page carries up to
-        // `MaxResults` MATCHING Regions rather than up to `MaxResults` candidates. An
-        // absent `RegionOptStatusContains` filters nothing; a Region is reported when
-        // its status is one of the listed ones. Every listed value is one the
-        // `RegionOptStatus` enum admits: the validating walk refused anything else with
-        // the modelled `ValidationException` before this handler was reached, so an
-        // empty page here means no Region carries a listed status — never that the
-        // request named a status that does not exist.
-        let wanted = input.region_opt_status_contains.as_deref();
+        // `MaxResults` MATCHING Regions rather than up to `MaxResults` candidates. A
+        // `RegionOptStatusContains` that names no status filters nothing — whether the
+        // request left the member out or sent an EMPTY list, which are the same request
+        // to this listing: the member filters the catalog DOWN to the statuses it names
+        // ("passing in a value of ENABLING will only return a list of Regions with a
+        // Region status of ENABLING"), so a list naming none of them narrows nothing and
+        // the whole catalog is reported. A Region is otherwise reported when its status
+        // is one of the listed ones. Every listed value is one the `RegionOptStatus` enum
+        // admits: the validating walk refused anything else with the modelled
+        // `ValidationException` before this handler was reached, so an empty page here
+        // means no Region carries a listed status — never that the request named a status
+        // that does not exist.
+        let wanted = input
+            .region_opt_status_contains
+            .as_deref()
+            .filter(|statuses| !statuses.is_empty());
         // One page, plus one lookahead Region: the token is present exactly when a
         // matching Region follows the last one on this page, so the final page carries
         // none.

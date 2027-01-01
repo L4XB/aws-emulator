@@ -31,11 +31,27 @@
 //! documentation names, rule 2 over Regions from five geographies and both opt
 //! operations — and each rule carries its counter-cases, so neither collapses
 //! into "refuse everything" or "word every refusal this way".
+//!
+//! A third rule answers the member that names WHAT the call acts on, where the
+//! value names no such thing at all:
+//!
+//! 3. A value that cannot name the target a call's authorization is scoped to —
+//!    an `AlternateContactType` outside the value set its enumerated type
+//!    declares, a `RegionName` outside the length a Region code is modelled with —
+//!    leaves that decision undecidable, so the call is refused 403
+//!    `AccessDeniedException` (a common error of every operation of this service,
+//!    `smithy_query(query="service_info")`) whose message names the signing
+//!    identity, the action asked for, and which target the request failed to
+//!    name. It is NOT a refusal about the value's form, so none of the
+//!    `ValidationException` payload above is stated for it; its table spans both
+//!    members, every operation taking one, and the forms of a value that names no
+//!    target, with the counter-cases that keep it apart from rule 2.
 
 use std::sync::Arc;
 
 use bytes::Bytes;
 use serde_json::{json, Value};
+use service_com_amazonaws_account_account::state::default_account_id;
 use service_com_amazonaws_account_account::EmulatedService;
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -50,6 +66,12 @@ const SIGNED_FOR_US_EAST_1: &str = "AWS4-HMAC-SHA256 \
 /// client`, `httpError: 400`).
 const VALIDATION_EXCEPTION: &str = "ValidationException";
 const VALIDATION_STATUS: u16 = 400;
+
+/// The wire error code and status of the modelled `AccessDeniedException`, from
+/// `smithy_query(query="shape", shape="AccessDeniedException")` (`errorKind:
+/// client`, `httpError: 403`).
+const ACCESS_DENIED_EXCEPTION: &str = "AccessDeniedException";
+const ACCESS_DENIED_STATUS: u16 = 403;
 
 /// The `ValidationExceptionReason` a refusal detected on one input member
 /// reports, from
@@ -330,6 +352,232 @@ async fn a_region_that_is_not_an_opt_target_is_refused_naming_the_region_member(
             );
         }
     }
+}
+
+/// The members that name WHAT a call acts on, each with the operations carrying
+/// it, values that name no such thing, and the note the refusal closes with.
+///
+/// `AlternateContactType` targets an enumerated type, so a value names a contact
+/// type exactly when the type admits it; `RegionName` is modelled
+/// `@length(min: 1, max: 50)`, which is the form of a Region code, so a value
+/// outside that length is no Region code at all. The operations and the member
+/// constraints are from
+/// `smithy_query(query="operation", operation="GetAlternateContact,\
+/// PutAlternateContact,DeleteAlternateContact,GetRegionOptStatus,EnableRegion,\
+/// DisableRegion")`.
+type TargetMemberRows = Vec<(&'static str, Vec<(&'static str, &'static str)>, Vec<(String, String)>, &'static str)>;
+
+/// The note closing the refusal of a call whose contact type names no contact.
+const INVALID_CONTACT_TYPE: &str = "You specified an invalid Alternate Contact type.";
+
+/// The note closing the refusal of a call whose Region name names no Region.
+const INVALID_TARGET_REGION: &str = "You specified an invalid target region.";
+
+/// `RegionName`'s modelled maximum length, from
+/// `smithy_query(query="shape", shape="RegionName")`.
+const REGION_NAME_MAX: usize = 50;
+
+/// One row per member that names a call's target: the member, the operations
+/// taking it, `(case, value)` pairs that name no target, and the note.
+fn target_member_rows() -> TargetMemberRows {
+    vec![
+        (
+            "AlternateContactType",
+            vec![
+                ("GetAlternateContact", "/getAlternateContact"),
+                ("PutAlternateContact", "/putAlternateContact"),
+                ("DeleteAlternateContact", "/deleteAlternateContact"),
+            ],
+            vec![
+                ("an unknown token".to_string(), "MARKETING".to_string()),
+                (
+                    "an admitted value lower-cased".to_string(),
+                    "billing".to_string(),
+                ),
+                (
+                    "an admitted value padded with spaces".to_string(),
+                    " SECURITY ".to_string(),
+                ),
+                ("the empty string".to_string(), String::new()),
+            ],
+            INVALID_CONTACT_TYPE,
+        ),
+        (
+            "RegionName",
+            vec![
+                ("GetRegionOptStatus", "/getRegionOptStatus"),
+                ("EnableRegion", "/enableRegion"),
+                ("DisableRegion", "/disableRegion"),
+            ],
+            vec![
+                ("the empty string".to_string(), String::new()),
+                (
+                    "one character past the modelled maximum".to_string(),
+                    format!("zz-example-{}", "q".repeat(REGION_NAME_MAX + 1 - "zz-example-".len())),
+                ),
+                (
+                    "far past the modelled maximum".to_string(),
+                    "r".repeat(REGION_NAME_MAX * 4),
+                ),
+            ],
+            INVALID_TARGET_REGION,
+        ),
+    ]
+}
+
+/// The request one operation takes for `value`, with every OTHER member of it
+/// satisfying its modelled constraints — so a refusal of it is a refusal of the
+/// target member alone.
+fn naming(member: &str, value: &str) -> Value {
+    match member {
+        "AlternateContactType" => json!({
+            "AlternateContactType": value,
+            "Name": "Ada Lovelace",
+            "Title": "CFO",
+            "EmailAddress": "ada@example.com",
+            "PhoneNumber": "+1 206-555-0188",
+        }),
+        _ => json!({ member: value }),
+    }
+}
+
+/// The sentence rule 3 states: the caller (the identity `GetCallerIdentity`
+/// reports for this emulator's credential — an IAM user of its account), the
+/// action asked for (this service's action namespace, which is its SigV4 signing
+/// name, and the operation), and the note naming the target the request did not
+/// name. Spelled out here rather than imported, so a wrong sentence in the
+/// implementation cannot make this suite pass.
+fn not_authorized(operation: &str, note: &str) -> String {
+    format!(
+        "User: arn:aws:iam::{}:user/emulator is not authorized to perform: \
+         account:{operation} ({note})",
+        default_account_id()
+    )
+}
+
+/// Assert `answer` is the modelled 403 `AccessDeniedException` whose `message` is
+/// rule 3's sentence for `operation` and `note`.
+fn assert_target_refusal(case: &str, answer: &Answer, operation: &str, note: &str) {
+    assert_eq!(
+        answer.status, ACCESS_DENIED_STATUS,
+        "case {case:?}: expected {ACCESS_DENIED_STATUS}, got {} with {:?}",
+        answer.status, answer.body
+    );
+    assert_eq!(
+        answer.error_code(),
+        ACCESS_DENIED_EXCEPTION,
+        "case {case:?}: expected {ACCESS_DENIED_EXCEPTION}, got {:?}",
+        answer.body
+    );
+    assert_eq!(
+        answer.message(),
+        not_authorized(operation, note),
+        "case {case:?}: expected {:?}, got {:?}",
+        not_authorized(operation, note),
+        answer.message()
+    );
+}
+
+/// Rule 3, over both members that name what a call acts on and every operation
+/// taking one: a value that names no such target is the modelled 403
+/// `AccessDeniedException` naming the caller, the action and the target it failed
+/// to name — never a complaint about the value's form, and never a success.
+#[tokio::test]
+async fn a_value_naming_no_target_is_refused_where_authorization_is_decided() {
+    let router = emulator();
+
+    for (member, operations, values, note) in target_member_rows() {
+        for (label, value) in &values {
+            for (operation, uri) in &operations {
+                let case = format!("{operation} with {label} in {member}");
+                let answer = call(&router, uri, naming(member, value)).await;
+                assert_target_refusal(&case, &answer, operation, note);
+            }
+        }
+    }
+}
+
+/// The counter-cases for rule 3: a value that DOES name a target is never
+/// answered that refusal. An admitted contact type reaches the contact lookup, a
+/// Region code inside the modelled length reaches this service's Region rules —
+/// whether or not the catalog holds it, which is rule 2's sentence — and the
+/// member left out altogether is a malformed request rather than an unnamed
+/// target.
+#[tokio::test]
+async fn a_value_that_names_a_target_is_never_that_refusal() {
+    let router = emulator();
+
+    // (case, uri, request, the note that must NOT be stated)
+    let cases: Vec<(String, &str, Value, &str)> = vec![
+        (
+            "an admitted contact type".to_string(),
+            "/getAlternateContact",
+            json!({"AlternateContactType": "BILLING"}),
+            INVALID_CONTACT_TYPE,
+        ),
+        (
+            "an admitted contact type on a write".to_string(),
+            "/putAlternateContact",
+            naming("AlternateContactType", "OPERATIONS"),
+            INVALID_CONTACT_TYPE,
+        ),
+        (
+            "no contact type at all".to_string(),
+            "/deleteAlternateContact",
+            json!({}),
+            INVALID_CONTACT_TYPE,
+        ),
+        (
+            "a Region code the catalog holds".to_string(),
+            "/getRegionOptStatus",
+            json!({"RegionName": OPT_IN[0]}),
+            INVALID_TARGET_REGION,
+        ),
+        (
+            "a Region code the catalog does not hold".to_string(),
+            "/getRegionOptStatus",
+            json!({"RegionName": NOT_REGION_CODES[0]}),
+            INVALID_TARGET_REGION,
+        ),
+        (
+            "a value exactly at the modelled maximum".to_string(),
+            "/enableRegion",
+            json!({"RegionName": "r".repeat(REGION_NAME_MAX)}),
+            INVALID_TARGET_REGION,
+        ),
+        (
+            "no Region name at all".to_string(),
+            "/disableRegion",
+            json!({}),
+            INVALID_TARGET_REGION,
+        ),
+    ];
+
+    for (case, uri, request, note) in cases {
+        let answer = call(&router, uri, request).await;
+        assert!(
+            !answer.message().contains(note),
+            "case {case:?}: a value that names a target must not be refused for naming none, \
+             got {} with {:?}",
+            answer.status,
+            answer.body
+        );
+    }
+
+    // And the Region code the catalog does not hold is still rule 2's refusal,
+    // so the two rules partition that member rather than overlapping on it.
+    let answer = call(
+        &router,
+        "/enableRegion",
+        json!({"RegionName": NOT_REGION_CODES[1]}),
+    )
+    .await;
+    assert_member_refusal(
+        "EnableRegion on a Region code the catalog does not hold",
+        &answer,
+        "RegionName",
+        &not_an_opt_target(NOT_REGION_CODES[1]),
+    );
 }
 
 /// The counter-cases for rule 2: a Region that IS an opt target is not refused

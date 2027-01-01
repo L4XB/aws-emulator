@@ -438,30 +438,22 @@ async fn two_pattern_violations_are_listed_in_one_message() {
 }
 
 /// A refusal that is NOT one of the violations this service words itself keeps
-/// the framework's wording: Account has no recorded phrasing for a value outside
-/// an enum, and a value whose echo is an ELISION rather than the value itself
-/// carries neither the input string nor a length the constraint counted — so
-/// neither is dressed in the bracketed JSON-Schema form. The classes that ARE
-/// worded that way are pinned above and in
+/// the framework's wording: a value whose echo is an ELISION rather than the
+/// value itself carries neither the input string nor a length the constraint
+/// counted, so it is not dressed in the bracketed JSON-Schema form. The classes
+/// that ARE worded that way are pinned above and in
 /// `tests/all/schema_finding_refusal_wording.rs`.
 #[tokio::test]
 async fn other_refusals_are_not_worded_as_pattern_violations() {
-    let cases: Vec<(&str, &str, Value)> = vec![
-        (
-            "a value outside an enum",
-            "/getAlternateContact",
-            json!({"AlternateContactType": "MARKETING"}),
-        ),
-        (
-            // Past the ceiling on what one message may quote, the value is not
-            // read back at all and the clause is left with the elision the
-            // framework's own walk wrote — a prefix plus the marker naming the
-            // bytes behind it, which is no value a caller sent.
-            "a value whose echo is elided rather than quoted",
-            "/listRegions",
-            json!({"NextToken": "t".repeat(64 * 1024)}),
-        ),
-    ];
+    let cases: Vec<(&str, &str, Value)> = vec![(
+        // Past the ceiling on what one message may quote, the value is not
+        // read back at all and the clause is left with the elision the
+        // framework's own walk wrote — a prefix plus the marker naming the
+        // bytes behind it, which is no value a caller sent.
+        "a value whose echo is elided rather than quoted",
+        "/listRegions",
+        json!({"NextToken": "t".repeat(64 * 1024)}),
+    )];
 
     let router = emulator();
     for (case, uri, request) in cases {

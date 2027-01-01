@@ -94,7 +94,6 @@ use ::aws_smithy_schema_server::constraints::{validate, PatternTrait};
 use crate::ops::types::{
     AccessDeniedException, AlternateContact, ConflictException, ContactInformation,
     PrimaryEmailMpaStatus, ResourceNotFoundException, ValidationException, ValidationExceptionField,
-    ALTERNATE_CONTACT_TYPE_VALUES,
 };
 
 /// The multi-party approval slice of this state: the configuration an account
@@ -660,7 +659,8 @@ impl AlternateContactType {
 /// Which [`AlternateContactType`] a wire value names, and the refusal it earns
 /// when it names none: the type for a value the enum admits
 /// ([`AlternateContactType::from_wire`]), the
-/// [`invalid_alternate_contact_type`] payload for every other value.
+/// [`unauthorized_alternate_contact_type`] payload for every other value, which
+/// is the authorization refusal a call whose target cannot be named earns.
 ///
 /// The ONE statement of that rule — the counterpart of [`region_opt_target`]
 /// and [`validated_contact_information`] — so `PutAlternateContact`,
@@ -671,10 +671,20 @@ impl AlternateContactType {
 /// operation's error enum. Which
 /// values name a contact type, and which refusal every other value earns,
 /// changes here alone and cannot drift between the three operations.
+///
+/// `operation` is the operation the request addressed, which the refusal names
+/// as the action it was not authorized to perform.
+///
+/// A request carrying a value outside the set never reaches a handler: which
+/// contact type a call acts on is what the call's authorization is scoped to, so
+/// `crate::service` answers that refusal ahead of the request walk
+/// (`service/target_authorization.rs`) with the payload this function states.
 pub fn alternate_contact_type_target(
     value: &str,
-) -> Result<AlternateContactType, ValidationException> {
-    AlternateContactType::from_wire(value).ok_or_else(|| invalid_alternate_contact_type(value))
+    operation: &str,
+) -> Result<AlternateContactType, AccessDeniedException> {
+    AlternateContactType::from_wire(value)
+        .ok_or_else(|| unauthorized_alternate_contact_type(operation))
 }
 
 /// One alternate contact, exactly as `PutAlternateContact` stored it.
@@ -2206,22 +2216,77 @@ pub fn gov_cloud_account_not_linked(standard_account_id: &str) -> ResourceNotFou
     }
 }
 
-/// The `ValidationException` payload for an `AlternateContactType` value the
-/// modelled enum does not admit.
+/// The namespace this service publishes its IAM actions under: its ARN
+/// namespace, which is its SigV4 signing name
+/// (`smithy_query(query="service_info")`: `arnNamespace` and `sigv4Name` are
+/// both `account`). An action is that namespace and the operation's own name.
+pub const ACTION_NAMESPACE: &str = "account";
+
+/// The note an authorization refusal closes with when the request named no
+/// alternate contact the call could be authorized FOR: the value of
+/// `AlternateContactType` is outside the set the model declares, so it selects
+/// no contact type the decision can be scoped to.
+pub const INVALID_ALTERNATE_CONTACT_TYPE: &str = "You specified an invalid Alternate Contact type.";
+
+/// The note an authorization refusal closes with when the request named no
+/// target Region the call could be authorized FOR: the value of `RegionName` is
+/// outside the length the model declares for a Region code, so it names no
+/// Region the decision can be scoped to.
+pub const INVALID_TARGET_REGION: &str = "You specified an invalid target region.";
+
+/// The `AccessDeniedException` payload for a request whose authorization cannot
+/// be decided because the member naming what the call acts ON carries a value
+/// that names no such target at all.
 ///
-/// `reason` is `fieldValidationFailed` (one of `ValidationExceptionReason`'s two
-/// values) and `fieldList` names the member, so a client can see which input was
-/// invalid and why.
-pub fn invalid_alternate_contact_type(value: &str) -> ValidationException {
-    let admitted = ALTERNATE_CONTACT_TYPE_VALUES.join(" | ");
-    ValidationException {
-        message: format!("AlternateContactType must be one of {admitted}"),
-        reason: Some(FIELD_VALIDATION_FAILED.to_string()),
-        field_list: Some(vec![ValidationExceptionField {
-            name: "AlternateContactType".to_string(),
-            message: format!("{value:?} is not one of {admitted}"),
-        }]),
+/// The sentence is the one AWS refuses an unauthorized call with — the signing
+/// identity, then the action it asked for — closed with the note saying which
+/// target the request failed to name. Both halves come from the request: the
+/// principal is the identity that signed it
+/// ([`::service_common::caller_principal::ambient_user_arn`], the one this
+/// emulator's credential speaks for and the one `GetCallerIdentity` reports),
+/// and the action is [`ACTION_NAMESPACE`] with the operation the request
+/// addressed, so nothing here is a recorded constant.
+///
+/// The ONE statement of that wording, shared by every member that names such a
+/// target ([`unauthorized_alternate_contact_type`],
+/// [`unauthorized_target_region`]), so two members cannot word one refusal two
+/// ways.
+fn not_authorized_for_target(operation: &str, note: &str) -> AccessDeniedException {
+    let action = ::service_common::iam_authorization::iam_action(ACTION_NAMESPACE, operation);
+    let refused = ::service_common::iam_authorization::not_authorized_to_perform_action(
+        &::service_common::caller_principal::ambient_user_arn(),
+        &action,
+    );
+    AccessDeniedException {
+        message: format!("{refused} ({note})"),
+        error_type: None,
     }
+}
+
+/// The `AccessDeniedException` payload for an `AlternateContactType` value the
+/// modelled enum does not admit, on the operation the request addressed.
+///
+/// Which contact type a call acts on is what its authorization is scoped to, so
+/// a value naming none of them is refused BEFORE the request is admitted, by the
+/// decision that cannot be taken rather than by the value's form: the modelled
+/// value set is `ALTERNATE_CONTACT_TYPE_VALUES` in `ops::types`, and everything
+/// outside it names no contact type.
+pub fn unauthorized_alternate_contact_type(operation: &str) -> AccessDeniedException {
+    not_authorized_for_target(operation, INVALID_ALTERNATE_CONTACT_TYPE)
+}
+
+/// The `AccessDeniedException` payload for a `RegionName` outside the length a
+/// Region code is modelled with, on the operation the request addressed.
+///
+/// The sibling of [`unauthorized_alternate_contact_type`] for the other member
+/// that names what a call acts on: a value no Region code can be — shorter than
+/// `RegionName`'s modelled minimum, or longer than its maximum — names no target
+/// Region, so the authorization of the call cannot be decided at all. A value
+/// INSIDE that length is a Region code shaped like one, and whether this service
+/// holds it is the question [`region_opt_target`] and
+/// [`Account::reported_region_status`] answer with a refusal of their own.
+pub fn unauthorized_target_region(operation: &str) -> AccessDeniedException {
+    not_authorized_for_target(operation, INVALID_TARGET_REGION)
 }
 
 /// The Smithy member the Region operations take their Region code in, which a

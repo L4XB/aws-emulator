@@ -188,10 +188,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Which contact this call names, through the ONE statement of the rule
         // the model cannot express (`state::alternate_contact_type_target`),
         // decided after the account target like every other refusal this
-        // service's handlers decide about an input member of their own.
-        let contact_type =
-            crate::state::alternate_contact_type_target(&input.alternate_contact_type)
-                .map_err(GetAlternateContactErrorModeled::ValidationException)?;
+        // service's handlers decide about an input member of their own. A value
+        // naming no contact type is the authorization refusal that rule states,
+        // which `crate::service` already answers ahead of the request walk — the
+        // decision a call's target scopes is taken before the request is
+        // admitted — so this arm is the same answer reached the other way.
+        let contact_type = crate::state::alternate_contact_type_target(
+            &input.alternate_contact_type,
+            Self::NAME,
+        )
+        .map_err(GetAlternateContactErrorModeled::AccessDeniedException)?;
 
         match account.alternate_contacts.get(&contact_type) {
             Some(record) => Ok(GetAlternateContactOutput {

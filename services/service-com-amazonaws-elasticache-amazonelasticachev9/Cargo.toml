@@ -115,6 +115,13 @@ sha1 = "0.10"
 # authorization gate reads the identifier its request addresses a resource by out of it
 # (`src/service/authorization.rs`).
 form_urlencoded = "1"
+# `chrono`: the CALENDAR the monthly engine patch-update series is stated on — one
+# published update per calendar month, its recommended apply-by and end dates whole
+# months out from the month it is published for — so the months a window spans and the
+# length of each of them are that crate's arithmetic rather than a calendar written here
+# (`src/state/service_updates.rs`). Only the standard-library integration is needed: the
+# clock itself is read through `SystemTime`, the way the rest of this crate reads it.
+chrono = { version = "0.4", default-features = false, features = ["std"] }
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }

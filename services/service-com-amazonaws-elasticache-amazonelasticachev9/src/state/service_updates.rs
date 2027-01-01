@@ -26,6 +26,22 @@ pub const SERVICE_UPDATE_TYPE: &str = "security-update";
 /// rather than the one value the enum lists.
 pub const SERVICE_UPDATE_TYPE_ENGINE_MAJOR_VERSION: &str = "engine-major-version-update";
 
+/// The type an ENGINE PATCH update carries: the update that carries the nodes a
+/// resource runs onto the engines' latest patch release, without changing the
+/// engine version the resource is configured with.
+///
+/// As with [`SERVICE_UPDATE_TYPE_ENGINE_MAJOR_VERSION`], `ServiceUpdateType`'s
+/// enum lists only [`SERVICE_UPDATE_TYPE`] while ElastiCache publishes this type
+/// beside it, and `ServiceUpdate$ServiceUpdateType` is a plain string on the
+/// wire, so an update reports the type of its own kind.
+pub const SERVICE_UPDATE_TYPE_ENGINE_PATCH: &str = "engine-update";
+
+/// How `ServiceUpdate$Engine` names the engines one update applies to when it
+/// applies to SEVERAL: "the Elasticache engine to which the update applies" is
+/// one string, so an update released for more than one engine names them all in
+/// it, separated by this.
+pub const ENGINE_LIST_SEPARATOR: &str = ", ";
+
 /// The `EstimatedUpdateTime` a SECURITY update carries: "The estimated length
 /// of time the service update will take".
 ///
@@ -183,6 +199,157 @@ const EOL_RELEASE_DATE: &str = "2025-04-15T00:00:00Z";
 /// See [`EOL_RELEASE_DATE`]; one of `ServiceUpdateSeverity`'s values.
 const EOL_SEVERITY: &str = "important";
 
+// ---------------------------------------------------------------------------
+// The monthly engine patch updates
+//
+// The bulk of what ElastiCache publishes: the engines' own patch releases are
+// carried onto the nodes that run them on a MONTHLY cadence, one published
+// update per calendar month, rather than only when a security issue or an end
+// of life forces one.
+// ---------------------------------------------------------------------------
+
+/// The engines one published PATCH update covers, in the order
+/// `ServiceUpdate$Engine` names them in.
+///
+/// A patch update carries a release of the engine onto the nodes that run it,
+/// and Valkey and Redis OSS are patched by one release — Valkey continues that
+/// code base and its version numbering — so ONE published update covers both
+/// rather than one per engine. Memcached's releases are patched on their own,
+/// which is why that engine is not among them; its updates are the per-engine
+/// rows of [`PUBLISHED_UPDATES`].
+const PATCH_UPDATE_ENGINES: [&str; 2] = [ENGINE_VALKEY, DEFAULT_ENGINE];
+
+/// The severity a patch update carries, one of `ServiceUpdateSeverity`'s values:
+/// a patch release is to be taken to stay current rather than at once, which is
+/// the band below the one a security fix is published in.
+const PATCH_SEVERITY: &str = "important";
+
+/// This update's own `ServiceUpdateDescription` ("provides details of the
+/// service update"): one published sentence for the kind of update it is, the
+/// way each row of [`PUBLISHED_UPDATES`] carries its own.
+const PATCH_DESCRIPTION: &str = "Cache engine patch update. Applying this update carries the nodes \
+                                 onto the latest patch release of the engine they run; it does \
+                                 not change the engine version the resource is configured with.";
+
+/// Months from a patch update's release to its recommended apply-by date.
+///
+/// The catalog's own window rather than a documented duration: a patch update is
+/// published for the month it is released in and is recommended to be applied
+/// within the quarter that follows it.
+const PATCH_APPLY_BY_MONTHS: u32 = 3;
+
+/// Months from a patch update's release to its end date, after which it is "no
+/// longer available" — by then a year of later patch updates has superseded it.
+/// See [`PATCH_APPLY_BY_MONTHS`].
+pub const PATCH_END_MONTHS: u32 = 12;
+
+/// How many months of patch updates the catalog publishes, counting back from
+/// the month the store comes up in.
+///
+/// An update past its end date stays LISTED rather than being dropped —
+/// `ServiceUpdateStatus` reports it as `expired`, which is what lets a client
+/// filtering by that status find one — so the catalog keeps a patch update for a
+/// quarter beyond the end of the year it is offered for, and drops it after
+/// that. The retention past the end date is this catalog's own: AWS states none
+/// for an update it has stopped offering.
+pub const PATCH_CATALOG_MONTHS: u32 = PATCH_END_MONTHS + PATCH_APPLY_BY_MONTHS;
+
+/// The first day of the calendar month `at` falls in, or `None` for an instant
+/// outside the calendar.
+///
+/// A patch update is published FOR a month, so the month is what the series is
+/// built from, and every date it states is the start of one. The calendar is
+/// `chrono`'s: the months a window spans, and the length of each of them, are
+/// that crate's arithmetic rather than this module's.
+fn month_of(at: SystemTime) -> Option<::chrono::NaiveDate> {
+    use ::chrono::Datelike;
+    ::chrono::DateTime::<::chrono::Utc>::from(at)
+        .date_naive()
+        .with_day(1)
+}
+
+/// The instant `month` begins at.
+fn month_instant(month: ::chrono::NaiveDate) -> Option<SystemTime> {
+    Some(SystemTime::from(month.and_hms_opt(0, 0, 0)?.and_utc()))
+}
+
+/// The `ServiceUpdateName` the patch update published for `month` carries: the
+/// service, the month's own abbreviation, the kind of update and the month
+/// itself.
+///
+/// The same string on every store that covers the month, so a client that read
+/// it once can name it again to `BatchApplyUpdateAction`.
+fn patch_update_name(month: ::chrono::NaiveDate) -> String {
+    let abbreviation = month.format("%b").to_string().to_lowercase();
+    format!(
+        "{ARN_NAMESPACE}-{abbreviation}-patch-update-{}",
+        month.format("%Y%m")
+    )
+}
+
+/// `ServiceUpdateEngineVersion` for a patch update: "the Elasticache engine
+/// version to which the update applies".
+///
+/// A patch update applies to every release from a version FLOOR onwards rather
+/// than to one release, so it reports that floor as the engine and the major
+/// version it starts at — the oldest major the engines a patch update covers are
+/// still offered in, read off the published engine-version catalog
+/// ([`CACHE_ENGINE_VERSIONS`]) so the floor cannot drift from the versions this
+/// service actually serves.
+fn patched_version_line() -> String {
+    let floor = CACHE_ENGINE_VERSIONS
+        .iter()
+        .filter(|row| PATCH_UPDATE_ENGINES.contains(&row.engine))
+        .map(|row| row.engine_version)
+        .min_by_key(|version| version_sort_key(version))
+        .expect("the published engine-version catalog offers a version of a patched engine");
+    let major = floor.split('.').next().unwrap_or(floor);
+    // The engines share one version numbering, which Valkey continued, so the
+    // floor is stated under the engine that numbering began with.
+    format!("{DEFAULT_ENGINE} {major}.x and onwards")
+}
+
+/// The monthly engine patch updates the catalog publishes at `now`: one per
+/// calendar month, from the month the store comes up in back over
+/// [`PATCH_CATALOG_MONTHS`].
+///
+/// A month whose dates fall outside the calendar publishes nothing rather than a
+/// date this service cannot state, which is the only way a row is left out.
+fn published_patch_updates(now: SystemTime) -> Vec<ServiceUpdateRecord> {
+    let Some(current) = month_of(now) else {
+        return Vec::new();
+    };
+    let engine_version = patched_version_line();
+    (0..PATCH_CATALOG_MONTHS)
+        .filter_map(|age| {
+            let month = current.checked_sub_months(::chrono::Months::new(age))?;
+            Some(ServiceUpdateRecord {
+                service_update_name: patch_update_name(month),
+                engines: PATCH_UPDATE_ENGINES
+                    .iter()
+                    .map(|engine| (*engine).to_string())
+                    .collect(),
+                engine_version: engine_version.clone(),
+                severity: PATCH_SEVERITY.to_string(),
+                update_type: SERVICE_UPDATE_TYPE_ENGINE_PATCH.to_string(),
+                description: PATCH_DESCRIPTION.to_string(),
+                release_date: month_instant(month)?,
+                recommended_apply_by_date: month_instant(
+                    month.checked_add_months(::chrono::Months::new(PATCH_APPLY_BY_MONTHS))?,
+                )?,
+                end_date: month_instant(
+                    month.checked_add_months(::chrono::Months::new(PATCH_END_MONTHS))?,
+                )?,
+                // A patch update is taken when the customer asks for it: it
+                // replaces the engine binary every node runs, which is a
+                // maintenance event on the resource.
+                auto_update_after_recommended_apply_by_date: false,
+                estimated_update_time: SERVICE_UPDATE_ESTIMATED_TIME_PER_NODE.to_string(),
+            })
+        })
+        .collect()
+}
+
 /// One published service update, as this emulator holds it.
 ///
 /// `ServiceUpdateStatus` is NOT stored: it follows from the update's dates and
@@ -193,8 +360,15 @@ pub struct ServiceUpdateRecord {
     /// "The unique ID of the service update", and the identity
     /// `ServiceUpdateName` names it by.
     pub service_update_name: String,
-    /// "The Elasticache engine to which the update applies."
-    pub engine: String,
+    /// "The Elasticache engine to which the update applies" — the engines a
+    /// resource has to run one of for this update to be an action on it.
+    ///
+    /// A LIST, because one published update applies to as many engines as the
+    /// release behind it patched: the monthly engine patch update covers every
+    /// engine whose releases it carries, while a security or end-of-life update
+    /// names the one engine it was released for. `Engine` is one string on the
+    /// wire, so [`Self::engine_label`] is what names them in it.
+    pub engines: Vec<String>,
     /// "The Elasticache engine version to which the update applies."
     pub engine_version: String,
     /// One of `ServiceUpdateSeverity`'s values.
@@ -217,6 +391,27 @@ pub struct ServiceUpdateRecord {
 }
 
 impl ServiceUpdateRecord {
+    /// `ServiceUpdate$Engine`: the engines this update applies to, named the way
+    /// the catalog publishes them — one engine on its own, several separated by
+    /// [`ENGINE_LIST_SEPARATOR`].
+    pub fn engine_label(&self) -> String {
+        self.engines.join(ENGINE_LIST_SEPARATOR)
+    }
+
+    /// Whether this update applies to a resource running `engine`.
+    ///
+    /// The one reading of `ServiceUpdate$Engine` as a question about a resource,
+    /// so the report of the actions an update has
+    /// (`DescribeUpdateActions`) and the batch calls that start and stop them
+    /// cannot disagree about which resources an update is an action on. The
+    /// comparison ignores ASCII case, because an engine name is stored lowercase
+    /// and is not identified by its case.
+    pub fn applies_to_engine(&self, engine: &str) -> bool {
+        self.engines
+            .iter()
+            .any(|named| named.eq_ignore_ascii_case(engine))
+    }
+
     /// This update's `ServiceUpdateStatus` at `now`.
     ///
     /// `ServiceUpdateEndDate` is "the date after which the service update is no
@@ -247,7 +442,7 @@ impl ServiceUpdateRecord {
             service_update_status: Some(self.status(now).to_string()),
             service_update_description: Some(self.description.clone()),
             service_update_type: Some(self.update_type.clone()),
-            engine: Some(self.engine.clone()),
+            engine: Some(self.engine_label()),
             engine_version: Some(self.engine_version.clone()),
             auto_update_after_recommended_apply_by_date: Some(
                 self.auto_update_after_recommended_apply_by_date,
@@ -259,10 +454,14 @@ impl ServiceUpdateRecord {
 
 /// The published service-update catalog, keyed by `ServiceUpdateName`.
 ///
-/// Two kinds of update make it up, which is what gives
+/// Three kinds of update make it up, which is what gives
 /// `BatchApplyUpdateAction` / `DescribeUpdateActions` the names a client reads
 /// off this catalog:
 ///
+/// * an engine PATCH update per calendar month ([`published_patch_updates`]),
+///   named `elasticache-<mon>-patch-update-<YYYYMM>` — the monthly cadence the
+///   engines' own releases are carried onto the nodes on, and the bulk of the
+///   catalog;
 /// * a SECURITY update per engine per row of [`PUBLISHED_UPDATES`], named
 ///   `elasticache-<engine>-<slug>`: the service, the engine the update applies
 ///   to and the row's own [`PublishedUpdate::slug`];
@@ -270,13 +469,19 @@ impl ServiceUpdateRecord {
 ///   [`PUBLISHED_EOL_UPDATES`], named
 ///   `elasticache-<engine-name>-<major>-eol-<resource-kind>`.
 ///
-/// Every entry is fixed by the catalog — its name, its engine, its severity, its
-/// type AND its three dates — so the set a store publishes does not depend on
-/// the instant that store came up, and a client that reads it twice, or reads it
-/// from two stores, sees one catalog. A `BTreeMap` is what gives
-/// `DescribeServiceUpdates` the stable total order its `Marker` indexes into.
+/// Every entry is fixed by the catalog — its name, its engines, its severity,
+/// its type AND its three dates — so a client that reads it twice, or reads it
+/// from two stores of one emulator, sees one catalog. The monthly series is the
+/// one thing the catalog states RELATIVELY: an update is published for a month,
+/// so which months the series covers is taken once, from the clock the store
+/// comes up on, and then holds for the life of that store. A `BTreeMap` is what
+/// gives `DescribeServiceUpdates` the stable total order its `Marker` indexes
+/// into.
 pub fn published_service_updates() -> BTreeMap<String, ServiceUpdateRecord> {
     let mut catalog = BTreeMap::new();
+    for record in published_patch_updates(SystemTime::now()) {
+        catalog.insert(record.service_update_name.clone(), record);
+    }
     for row in &PUBLISHED_UPDATES {
         for engine in ENGINES {
             let name = format!("{ARN_NAMESPACE}-{engine}-{}", row.slug);
@@ -285,7 +490,7 @@ pub fn published_service_updates() -> BTreeMap<String, ServiceUpdateRecord> {
                 name.clone(),
                 ServiceUpdateRecord {
                     service_update_name: name,
-                    engine: engine.to_string(),
+                    engines: vec![engine.to_string()],
                     engine_version: engine_version.to_string(),
                     severity: row.severity.to_string(),
                     update_type: SERVICE_UPDATE_TYPE.to_string(),
@@ -310,7 +515,7 @@ pub fn published_service_updates() -> BTreeMap<String, ServiceUpdateRecord> {
                 name.clone(),
                 ServiceUpdateRecord {
                     service_update_name: name,
-                    engine: engine.to_string(),
+                    engines: vec![engine.to_string()],
                     // "The Elasticache engine version to which the update
                     // applies": an end-of-life update applies to a whole
                     // version LINE rather than to one release, so the version

@@ -81,6 +81,20 @@ struct Resource {
     nodes: usize,
 }
 
+impl CatalogUpdate {
+    /// Whether this update applies to a resource running `engine`.
+    ///
+    /// `Engine` is "the Elasticache engine to which the update applies" — one
+    /// string, naming the one engine the update was released for or the several
+    /// the release behind it patched together — so the question is whether the
+    /// resource's engine is among the ones it names.
+    fn applies_to(&self, engine: &str) -> bool {
+        self.engine
+            .split(state::ENGINE_LIST_SEPARATOR)
+            .any(|named| named.eq_ignore_ascii_case(engine))
+    }
+}
+
 /// `CacheClusterId` sorts before `ReplicationGroupId`, which is the order the
 /// service reports the two kinds of resource in within one service update.
 fn kind_rank(member: &str) -> u8 {
@@ -145,7 +159,7 @@ async fn catalog(emulator: &Emulator) -> Vec<CatalogUpdate> {
 fn available_update_for(published: &[CatalogUpdate], engine: &str) -> CatalogUpdate {
     published
         .iter()
-        .find(|update| update.engine == engine && update.status == state::SERVICE_UPDATE_AVAILABLE)
+        .find(|update| update.applies_to(engine) && update.status == state::SERVICE_UPDATE_AVAILABLE)
         .unwrap_or_else(|| panic!("the catalog publishes an available update for {engine}"))
         .clone()
 }
@@ -415,7 +429,7 @@ fn expected_pairs(
     let mut pairs: Vec<(String, &'static str, String)> = Vec::new();
     for update in published {
         for resource in resources {
-            if resource.engine == update.engine {
+            if update.applies_to(&resource.engine) {
                 pairs.push((update.name.clone(), resource.member, resource.id.clone()));
             }
         }
@@ -465,7 +479,7 @@ async fn every_published_update_has_an_action_for_every_resource_its_engine_appl
         // The service update's own members are reported exactly as the catalog
         // has them.
         for (name, want, got) in [
-            ("Engine", &update.engine, member(action, &case, "Engine")),
+            ("Engine", &resource.engine, member(action, &case, "Engine")),
             (
                 "ServiceUpdateSeverity",
                 &update.severity,
@@ -634,7 +648,7 @@ async fn each_filter_reports_exactly_the_actions_it_names() {
             Box::new({
                 let names: Vec<String> = published
                     .iter()
-                    .filter(|update| update.engine == "memcached")
+                    .filter(|update| update.applies_to("memcached"))
                     .map(|update| update.name.clone())
                     .collect();
                 move |pair: &(String, &'static str, String)| names.contains(&pair.0)
@@ -646,7 +660,7 @@ async fn each_filter_reports_exactly_the_actions_it_names() {
             Box::new({
                 let names: Vec<String> = published
                     .iter()
-                    .filter(|update| update.engine == "valkey")
+                    .filter(|update| update.applies_to("valkey"))
                     .map(|update| update.name.clone())
                     .collect();
                 move |pair: &(String, &'static str, String)| names.contains(&pair.0)
@@ -760,7 +774,7 @@ async fn each_filter_reports_exactly_the_actions_it_names() {
             params(&[("ServiceUpdateName", &expired.name), ("Engine", "memcached")]),
             Box::new({
                 let name = expired.name.clone();
-                let memcached = expired.engine == "memcached";
+                let memcached = expired.applies_to("memcached");
                 move |pair: &(String, &'static str, String)| memcached && pair.0 == name
             }),
         ),
@@ -1036,6 +1050,10 @@ async fn pagination_covers_every_action_at_every_page_size() {
     // records, plus the request that names no MaxRecords at all.
     let mut rows: Vec<Option<i32>> = (1..=total + 1).map(Some).collect();
     rows.push(None);
+    // A walk reports at least one record per page until the last, so it cannot
+    // take more pages than there are records, plus the one that reports the
+    // tail: more than that is a walk that does not terminate.
+    let page_cap = expected.len() + 1;
     for max_records in rows {
         let case = format!("MaxRecords {max_records:?}");
         let mut walked: Vec<(String, &'static str, String)> = Vec::new();
@@ -1043,7 +1061,10 @@ async fn pagination_covers_every_action_at_every_page_size() {
         let mut pages = 0;
         loop {
             pages += 1;
-            assert!(pages <= 64, "case {case}: pagination did not terminate");
+            assert!(
+                pages <= page_cap,
+                "case {case}: pagination did not terminate within {page_cap} pages"
+            );
             let mut pairs: Vec<(String, String)> = Vec::new();
             if let Some(size) = max_records {
                 pairs.push(("MaxRecords".to_string(), size.to_string()));

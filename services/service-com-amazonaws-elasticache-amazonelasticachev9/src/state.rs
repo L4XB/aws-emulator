@@ -3484,7 +3484,12 @@ pub fn update_action_view(
         node_group_update_status: node_groups,
         cache_node_update_status: cache_nodes,
         estimated_update_time: Some(update.estimated_update_time.clone()),
-        engine: Some(update.engine.clone()),
+        // "The Elasticache engine to which the update applies": an action is
+        // about ONE resource, so the engine it reports is the engine that
+        // resource runs — which is one of the engines the update applies to,
+        // because an update is no action on a resource running another
+        // (`ServiceUpdateRecord::applies_to_engine`).
+        engine: Some(target.engine.clone()),
     }
 }
 

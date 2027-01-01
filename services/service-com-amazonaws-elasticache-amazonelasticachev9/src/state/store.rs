@@ -1422,14 +1422,12 @@ impl ComAmazonawsElasticacheAmazonelasticachev9State {
     ) -> Option<UpdateActionResults> {
         let mut results = UpdateActionResults::default();
         // `ServiceUpdate$Engine` is "the Elasticache engine to which the update
-        // applies", so an update released for one engine is no action on a
-        // resource running another. Resolving the name here is also what makes
-        // the not-found answer unmissable: there is no results message for an
-        // update this account does not hold.
-        let update_engine = self
-            .service_updates
-            .get(&request.service_update_name)
-            .map(|update| update.engine.clone())?;
+        // applies", so an update released for an engine is no action on a
+        // resource running one it was not released for. Resolving the name here
+        // is also what makes the not-found answer unmissable: there is no
+        // results message for an update this account does not hold.
+        let update = self.service_updates.get(&request.service_update_name)?.clone();
+        let update_engines = update.engine_label();
         let named: Vec<(UpdateActionResource, &String)> = request
             .cache_cluster_ids
             .iter()
@@ -1456,9 +1454,9 @@ impl ComAmazonawsElasticacheAmazonelasticachev9State {
                     continue;
                 }
             };
-            if engine != update_engine {
+            if !update.applies_to_engine(&engine) {
                 let message = format!(
-                    "Service update {name} applies to {update_engine}, not to {} {id} running \
+                    "Service update {name} applies to {update_engines}, not to {} {id} running \
                      {engine}.",
                     kind.label()
                 );

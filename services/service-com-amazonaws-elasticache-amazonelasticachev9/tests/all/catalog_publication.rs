@@ -30,7 +30,7 @@
 //! the XML body are inspected.
 
 use std::collections::BTreeSet;
-use std::time::{Duration, SystemTime};
+use std::time::SystemTime;
 
 use service_com_amazonaws_elasticache_amazonelasticachev9::state;
 
@@ -627,13 +627,20 @@ async fn every_offering_publishes_its_hourly_recurring_charge() {
 }
 
 #[tokio::test]
-async fn published_service_updates_do_not_move_with_the_clock() {
-    // The axis: the instant the catalog is read at, spanning years either side
-    // of now. NOTHING a catalog publishes may depend on it — neither the
-    // identities nor the dates — because the catalog is a published set rather
-    // than one computed from the clock the store came up on.
+async fn published_service_update_dates_are_the_catalogs_own() {
+    // The axis: repeated readings of the catalog, and every entry of each. A
+    // published update's identity and its three dates are the catalog's own for
+    // the life of a store: they are the same on every reading that store serves,
+    // their window runs release < apply-by < end, and each of them is a calendar
+    // DATE at midnight UTC rather than the instant the catalog was read at.
+    //
+    // What this does NOT claim is that the catalog is the same on two stores
+    // brought up in different MONTHS: the monthly patch series is published for
+    // the months up to the one its store comes up in (see
+    // `published_patch_updates`, and the `monthly_engine_patch_updates` suite,
+    // which drives that series month by month), so what is fixed here is that
+    // nothing moves once a store holds it.
     let now = SystemTime::now();
-    let year = Duration::from_secs(365 * 24 * 60 * 60);
 
     let expected: BTreeSet<String> = state::published_service_updates()
         .keys()
@@ -679,8 +686,9 @@ async fn published_service_updates_do_not_move_with_the_clock() {
             "case {name}: a published window must run release < apply-by < end, got \
              {release} {apply_by} {end}"
         );
-        // None of the three dates may sit at the instant the catalog was read:
-        // that is what a date derived from the store's own clock looks like.
+        // A published date is a DATE — midnight UTC — and never the instant the
+        // catalog was read: a date derived from that instant would carry its
+        // time of day.
         let read_at = now
             .duration_since(SystemTime::UNIX_EPOCH)
             .expect("the clock is after the epoch")
@@ -690,10 +698,11 @@ async fn published_service_updates_do_not_move_with_the_clock() {
             ("ServiceUpdateRecommendedApplyByDate", apply_by),
             ("ServiceUpdateEndDate", end),
         ] {
-            assert!(
-                date.abs_diff(read_at) > year.as_secs() / 365,
-                "case {name}: {member} must be a published date, got {date} within a day of \
-                 the instant the catalog was read ({read_at})"
+            assert_eq!(
+                date % (24 * 60 * 60),
+                0,
+                "case {name}: {member} must be a published date at midnight UTC, got {date} \
+                 (the catalog was read at {read_at})"
             );
         }
     }

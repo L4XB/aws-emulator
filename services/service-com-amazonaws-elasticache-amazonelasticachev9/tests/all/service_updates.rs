@@ -178,39 +178,76 @@ async fn the_published_catalog_is_reported_with_every_member_of_the_shape() {
             "case {case}: {name} must be named for the service"
         );
         assert!(
-            name.contains(&update.engine),
-            "case {case}: {name} must name the engine it applies to, got {:?}",
-            update.engine
-        );
-        assert!(
             name.split('-')
                 .all(|part| !(part.len() == 8 && part.chars().all(|c| c.is_ascii_digit()))),
             "case {case}: {name} must not be named after a date the clock supplied"
         );
 
-        // `Engine` is "the Elasticache engine to which the update applies" and
-        // `EngineVersion` "the Elasticache engine version". A security update
-        // applies to one released version; an end-of-life update applies to a
-        // whole version LINE, reported as the engine and that line.
+        // `Engine` is "the Elasticache engine to which the update applies" — one
+        // string, naming the one engine an update was released for or the
+        // several the release behind it patched together.
+        let engines: Vec<&str> = update
+            .engine
+            .split(state::ENGINE_LIST_SEPARATOR)
+            .collect();
         assert!(
-            state::ENGINES.contains(&update.engine.as_str()),
-            "case {case}: {name} must apply to one of {:?}, got {:?}",
+            !engines.is_empty()
+                && engines
+                    .iter()
+                    .all(|engine| state::ENGINES.contains(engine)),
+            "case {case}: {name} must apply to engines drawn from {:?}, got {:?}",
             state::ENGINES,
             update.engine
         );
+        // An update released for ONE engine names that engine; one covering
+        // several is named for the month it was published for instead.
+        if let [engine] = engines.as_slice() {
+            assert!(
+                name.contains(engine),
+                "case {case}: {name} must name the engine it applies to, got {:?}",
+                update.engine
+            );
+        }
+
+        // `EngineVersion` is "the Elasticache engine version". A security update
+        // applies to one released version; an end-of-life update applies to a
+        // whole version LINE, reported as the engine and that line; a monthly
+        // patch update applies to every release from a FLOOR onwards, reported
+        // as the engine and that floor.
         if update.update_type == state::SERVICE_UPDATE_TYPE {
             assert_eq!(
                 update.engine_version,
-                state::default_engine_version(&update.engine),
+                state::default_engine_version(engines[0]),
                 "case {case}: {name} must apply to the version this service publishes for {}, \
                  got {:?}",
-                update.engine,
+                engines[0],
+                update.engine_version
+            );
+        } else if update.update_type == state::SERVICE_UPDATE_TYPE_ENGINE_PATCH {
+            let floor = update
+                .engine_version
+                .strip_suffix(" and onwards")
+                .unwrap_or_else(|| {
+                    panic!(
+                        "case {case}: {name} must report the floor of the versions it applies \
+                         to, got {:?}",
+                        update.engine_version
+                    )
+                });
+            let (engine, major) = floor.split_once(' ').unwrap_or((floor, ""));
+            assert!(
+                engines.contains(&engine)
+                    && major
+                        .strip_suffix(".x")
+                        .is_some_and(|number| number.parse::<u32>().is_ok()),
+                "case {case}: {name} must report one of the engines it applies to and the major \
+                 version it applies from, got {:?}",
                 update.engine_version
             );
         } else {
             let line = update
                 .engine_version
-                .strip_prefix(&format!("{} ", update.engine))
+                .strip_prefix(&format!("{} ", engines[0]))
                 .unwrap_or_else(|| {
                     panic!(
                         "case {case}: {name} must report the engine and the version line it \
@@ -219,23 +256,26 @@ async fn the_published_catalog_is_reported_with_every_member_of_the_shape() {
                     )
                 });
             assert!(
-                state::parameter_group_family(&update.engine, line).is_some(),
+                state::parameter_group_family(engines[0], line).is_some(),
                 "case {case}: {name} must apply to a version line this service publishes, got \
                  {line:?}"
             );
         }
 
-        // `ServiceUpdateType` is published in two spellings — the modelled
-        // `security-update` and the end-of-life update beside it — and
-        // `ServiceUpdateSeverity` carries one of four values.
+        // `ServiceUpdateType` is published in three spellings — the modelled
+        // `security-update`, the monthly engine patch update and the
+        // end-of-life update beside them — and `ServiceUpdateSeverity` carries
+        // one of four values.
         assert!(
             [
                 state::SERVICE_UPDATE_TYPE,
+                state::SERVICE_UPDATE_TYPE_ENGINE_PATCH,
                 state::SERVICE_UPDATE_TYPE_ENGINE_MAJOR_VERSION,
             ]
             .contains(&update.update_type.as_str()),
-            "case {case}: {name} must be a {} or {} update, got {:?}",
+            "case {case}: {name} must be a {}, {} or {} update, got {:?}",
             state::SERVICE_UPDATE_TYPE,
+            state::SERVICE_UPDATE_TYPE_ENGINE_PATCH,
             state::SERVICE_UPDATE_TYPE_ENGINE_MAJOR_VERSION,
             update.update_type
         );

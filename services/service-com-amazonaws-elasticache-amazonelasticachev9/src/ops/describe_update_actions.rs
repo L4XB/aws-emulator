@@ -276,7 +276,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut marker = None;
         'pairs: for (name, update) in &store.service_updates {
             if service_update_name.is_some_and(|wanted| wanted != name)
-                || engine.as_deref().is_some_and(|wanted| wanted != update.engine)
+                || engine
+                    .as_deref()
+                    .is_some_and(|wanted| !update.applies_to_engine(wanted))
                 || (!update_statuses.is_empty()
                     && !update_statuses
                         .iter()
@@ -290,10 +292,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 continue;
             }
             for target in &targets {
-                // `ServiceUpdate$Engine` is the engine the update applies to,
-                // so an update released for one engine is no action on a
-                // resource running another.
-                if target.engine != update.engine {
+                // `ServiceUpdate$Engine` is the engine, or engines, the update
+                // applies to, so an update is no action on a resource running
+                // one it was not released for.
+                if !update.applies_to_engine(&target.engine) {
                     continue;
                 }
                 if names_resources {

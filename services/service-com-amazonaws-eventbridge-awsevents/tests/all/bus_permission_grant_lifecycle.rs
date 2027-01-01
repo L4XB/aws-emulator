@@ -6,8 +6,8 @@
 //! once, grant again.
 //!
 //! The RULE asserted here: the statement `PutPermission` assembles from a grant's own members
-//! carries the ACCOUNT the REQUEST supplied, in the policy language's canonical spelling for a
-//! whole account — a 12-digit account id as that account's root ARN under the `AWS` principal
+//! carries the value the REQUEST supplied as `Principal`, verbatim — a 12-digit account id as
+//! that bare id under the `AWS` principal
 //! type, and the
 //! wildcard as the untyped scalar the policy language writes
 //! "every principal" as — whatever else happens to the policy around it.
@@ -59,12 +59,12 @@ fn event_bus_arn(name: &str) -> String {
 }
 
 /// The `Principal` element a grant of `principal` must install: the wildcard as the bare
-/// string, every account id as that account's root ARN under the `AWS` principal type.
+/// string, every account id as that bare id under the `AWS` principal type.
 fn expected_principal(principal: &str) -> Value {
     if principal == WILDCARD {
         json!(WILDCARD)
     } else {
-        json!({ "AWS": format!("arn:aws:iam::{principal}:root") })
+        json!({ "AWS": principal })
     }
 }
 

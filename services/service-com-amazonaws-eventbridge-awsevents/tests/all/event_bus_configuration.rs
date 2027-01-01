@@ -591,17 +591,12 @@ async fn a_granted_permission_is_reported_in_the_bus_policy() {
         // The policy language writes "every principal" as the bare string "*"
         // and a NAMED principal as an object keyed by the kind of principal it
         // is, so an account is an Amazon Web Services principal under `AWS` —
-        // stated in that language's canonical spelling for a whole account, the
-        // account's root ARN.
+        // stated as the bare 12-digit id the grant carried, which is the only
+        // value the modelled member can hold.
         let expected_principal = if grant["Principal"] == json!("*") {
             json!("*")
         } else {
-            json!({
-                "AWS": format!(
-                    "arn:aws:iam::{}:root",
-                    grant["Principal"].as_str().unwrap_or_default()
-                )
-            })
+            json!({ "AWS": grant["Principal"].as_str().unwrap_or_default() })
         };
         assert_eq!(
             statement["Principal"], expected_principal,

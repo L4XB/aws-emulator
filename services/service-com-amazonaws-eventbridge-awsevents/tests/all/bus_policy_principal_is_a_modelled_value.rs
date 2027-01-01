@@ -8,9 +8,8 @@
 //! states the account that grant NAMED, and nothing else. `PutPermission$Principal` is
 //! modelled `@length(min: 1, max: 12)` with `@pattern ^(\d{12}|\*)$`
 //! (`smithy_query(query="shape", shape="Principal")`), so the value is a bare 12-digit
-//! account id or the wildcard — and the statement reports exactly that account, in the policy
-//! language's canonical spelling for a whole account: a named account as that account's root
-//! ARN under the `AWS` principal type, the wildcard as the bare
+//! account id or the wildcard — and the statement reports exactly that value: a named account
+//! as the bare account id under the `AWS` principal type, the wildcard as the bare
 //! string the policy language writes "every
 //! principal" as. The consequence this suite pins is the one a client depends on: every
 //! `Principal.AWS` such a document reports is a principal of the account its grant named and
@@ -40,27 +39,16 @@ const PUT_EVENTS_ACTION: &str = "events:PutEvents";
 /// The only value of `Principal` that is not a 12-digit account id, per its modelled pattern.
 const WILDCARD: &str = "*";
 
-/// `arn:aws:iam::<account id>:root` — an account's root ARN, the policy language's canonical
-/// spelling for a whole account; written out here so a case can assert the reported policy
-/// states exactly that value.
-fn account_root_arn(account_id: &str) -> String {
-    format!("arn:aws:iam::{account_id}:root")
-}
-
-/// The account id a stated `AWS` principal names, or `None` for a value that names no whole
-/// account: the wildcard is answered as itself, and an account is named by the root ARN it
-/// carries, whose account segment is 12 decimal digits — the two values a grant of
-/// `PutPermission$Principal` (`@pattern ^(\d{12}|\*)$`) can ever produce.
+/// The value a stated `AWS` principal carries, when it is one of the two a grant of
+/// `PutPermission$Principal` (`@length(min: 1, max: 12)`, `@pattern ^(\d{12}|\*)$`) can ever
+/// produce: the wildcard as itself, or a bare 12-digit account id. Anything else names no
+/// value the member admits and is answered with `None`.
 fn the_account_named(value: &str) -> Option<String> {
     if value == WILDCARD {
         return Some(WILDCARD.to_string());
     }
-    let account = value
-        .strip_prefix("arn:aws:iam::")?
-        .strip_suffix(":root")?;
-    let digits =
-        account.len() == 12 && account.chars().all(|character| character.is_ascii_digit());
-    digits.then(|| account.to_string())
+    let digits = value.len() == 12 && value.chars().all(|character| character.is_ascii_digit());
+    digits.then(|| value.to_string())
 }
 
 /// Install one grant, which must be accepted.
@@ -123,8 +111,8 @@ async fn reported_principals(
 }
 
 /// Assert `principal` is a principal element a grant of `expected` produces: the wildcard as
-/// the bare string, or that account's root ARN under `AWS` — and in either case a value that
-/// names the account the grant named and no other.
+/// the bare string, or that account's bare 12-digit id under `AWS` — and in either case a
+/// value the modelled member admits, naming the account the grant named and no other.
 fn assert_principal_form(case: &str, principal: &Value, expected: &str) {
     let stated = if expected == WILDCARD {
         assert_eq!(
@@ -139,13 +127,8 @@ fn assert_principal_form(case: &str, principal: &Value, expected: &str) {
             panic!("case {case:?}: expected an account under AWS, got {principal}")
         });
         assert_eq!(
-            named,
-            account_root_arn(expected),
-            "case {case:?}: expected the root ARN of the account the grant named, got {named:?}"
-        );
-        assert_ne!(
             named, expected,
-            "case {case:?}: expected that account's root ARN rather than the bare account id"
+            "case {case:?}: expected the id of the account the grant named, got {named:?}"
         );
         named.to_string()
     };
@@ -153,13 +136,13 @@ fn assert_principal_form(case: &str, principal: &Value, expected: &str) {
     assert_eq!(
         names.as_deref(),
         Some(expected),
-        "case {case:?}: every principal a bus policy reports must name the account its grant \
-         named, got {stated:?}"
+        "case {case:?}: every principal a bus policy reports must be a value the modelled \
+         member admits, naming the account its grant named, got {stated:?}"
     );
 }
 
 /// RULE: every principal a bus policy this service assembled reports names the account its
-/// grant named, by that account's root ARN — over every
+/// grant named, by the id that grant carried — over every
 /// account id the pattern admits, over the wildcard, after a re-grant under a held statement
 /// id, and after the document a client read is submitted back whole.
 #[tokio::test]

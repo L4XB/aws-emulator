@@ -8,14 +8,13 @@
 //! unique", `smithy_query(query="doc",shape="PutPermissionRequest",member="StatementId")`), so
 //! granting again under an id already installed REPLACES that one statement in place; and what
 //! the replaced statement reports under `Principal.AWS` is the ACCOUNT the second grant
-//! carried, in the policy language's canonical spelling for a whole account — that account's
-//! root ARN.
+//! carried, as that grant supplied it: the bare 12-digit account id.
 //! `PutPermission$Principal` is "the 12-digit Amazon Web Services account
 //! ID that you are permitting to put events to your default event bus", whose modelled
 //! `@length(min 1, max 12)` and `@pattern ^(\d{12}|\*)$`
 //! (`smithy_query(query="shape",shape="Principal")`) admit a bare account id and the wildcard
-//! alone. The wildcard, which names every principal there is, stays the bare string the policy
-//! language writes it as.
+//! alone — a length that cannot even express an ARN. The wildcard, which names every
+//! principal there is, stays the bare string the policy language writes it as.
 //!
 //! The rows span what the rule generalises over: which pair of accounts the first and second
 //! grant name (an account other than this one, this emulator's own, an id carrying leading
@@ -91,15 +90,18 @@ fn statement_of<'a>(case: &str, held: &'a [Value], sid: &str) -> &'a Value {
         .unwrap_or_else(|| panic!("case {case:?}: no statement {sid:?} among {held:?}"))
 }
 
-/// `arn:aws:iam::<account id>:root` — an account's root ARN, the policy language's canonical
-/// spelling for a whole account, which is what a statement assembled from a grant states for
-/// the account id the grant carried.
-fn account_root_arn(account_id: &str) -> String {
-    format!("arn:aws:iam::{account_id}:root")
+/// The `Principal` element a grant of `principal` installs: the wildcard as the bare string,
+/// an account id as that id itself under the `AWS` principal type.
+fn expected_principal(principal: &str) -> Value {
+    if principal == WILDCARD {
+        json!(WILDCARD)
+    } else {
+        json!({ "AWS": principal })
+    }
 }
 
 /// RULE: re-granting a statement id already held replaces that one statement, and the replaced
-/// statement names the account the second grant carried.
+/// statement names the principal the second grant carried, as the request supplied it.
 #[tokio::test]
 async fn a_regrant_under_a_held_statement_id_reports_the_second_account() {
     // (case, the account the first grant names, the account the second grant names)
@@ -123,6 +125,16 @@ async fn a_regrant_under_a_held_statement_id_reports_the_second_account() {
             "replaced by the largest id the pattern admits",
             "000123456789".to_string(),
             "999999999999".to_string(),
+        ),
+        (
+            "an account replaced by every account there is",
+            "111122223333".to_string(),
+            WILDCARD.to_string(),
+        ),
+        (
+            "every account there is replaced by one account",
+            WILDCARD.to_string(),
+            "111122223333".to_string(),
         ),
     ];
 
@@ -162,8 +174,8 @@ async fn a_regrant_under_a_held_statement_id_reports_the_second_account() {
         );
         assert_eq!(
             statement_of(case, &held, REPLACED_SID)["Principal"],
-            json!({ "AWS": account_root_arn(&first) }),
-            "case {case:?}: expected the account the first grant carried, got {held:?}"
+            expected_principal(&first),
+            "case {case:?}: expected the principal the first grant carried, got {held:?}"
         );
 
         // The SAME statement id, a different account: one statement is replaced in place, the
@@ -191,16 +203,9 @@ async fn a_regrant_under_a_held_statement_id_reports_the_second_account() {
             let replaced = statement_of(case, &held, REPLACED_SID);
             assert_eq!(
                 replaced["Principal"],
-                json!({ "AWS": account_root_arn(&second) }),
-                "case {case:?} attempt {attempt}: expected the account the second \
+                expected_principal(&second),
+                "case {case:?} attempt {attempt}: expected the principal the second \
                  grant carried, got {replaced}"
-            );
-            assert_ne!(
-                replaced["Principal"],
-                json!({ "AWS": second.clone() }),
-                "case {case:?} attempt {attempt}: the statement names the account by that \
-                 account's root ARN, not by the bare id the grant carried, got \
-                 {replaced}"
             );
 
             // The wildcard neighbours are untouched, and the wildcard is still the bare

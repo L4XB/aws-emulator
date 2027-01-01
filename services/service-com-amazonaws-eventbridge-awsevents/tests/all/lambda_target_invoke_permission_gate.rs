@@ -22,7 +22,7 @@
 //! quiet window.
 //!
 //! What the sibling suites own and this one does not repeat: the whole table of policy shapes a
-//! handover is decided by (`core/router/tests/all/events_lambda_target_resource_policy.rs`),
+//! handover is decided by (`tests/all/lambda_target_resource_policy.rs`),
 //! the per-delivery accounting of granted and refused legs
 //! (`tests/all/function_target_grant_takes_effect_on_the_next_event.rs`), and the invoking
 //! rule's ARN reaching the handler

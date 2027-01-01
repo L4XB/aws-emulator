@@ -24,7 +24,7 @@
 //! The rows differ along what the rule generalises over: whether the function carries a
 //! statement at all, and — where it does — whether the grant is scoped by `aws:SourceArn` and
 //! whether that scope names the rule that invokes it.
-//! `core/router/tests/all/events_lambda_target_resource_policy.rs` is the suite for the whole
+//! `tests/all/lambda_target_resource_policy.rs` is the suite for the whole
 //! table of policy shapes a handover is decided by; what this one adds is the handler actually
 //! RUNNING and the invoking rule's ARN reaching it.
 

@@ -21,12 +21,12 @@
 //! 3. `ManagedScaling$minimumScalingStepSize` and `$maximumScalingStepSize` are the floor
 //!    and the ceiling of one scale-out step, so a block whose minimum is above its maximum
 //!    is refused — before the request is weighed against what the account already holds.
-//! 4. `ContinueServiceDeployment$hookId` names the hook the rollout is WAITING at; a hookId
-//!    naming a hook of that rollout whose action has already been taken asks for an action
-//!    that has already happened, so it is answered and changes nothing, a value outside the
-//!    form the service mints one in is refused for that form, and every other value — a
-//!    well-formed id of no hook of the rollout, the hook that took the other action — earns
-//!    the one sentence that says the id names no hook this call can act on.
+//! 4. `ContinueServiceDeployment$hookId` names the hook the rollout is WAITING at and is a
+//!    one-shot capability on that one wait: a value outside the form the service mints one in
+//!    is refused for that form, and every other value that names no hook the rollout is
+//!    waiting at — a well-formed id of no hook of the rollout, or one of its own hooks whose
+//!    action has already been taken — earns the one sentence that says the id names no hook
+//!    this call can act on, and changes nothing.
 //! 5. The `cluster` a request names is the SCOPE it acts in, so it is resolved before any
 //!    other resource the request references: a request naming a cluster this account does
 //!    not hold earns `ClusterNotFoundException` whatever else it names, and the refusal the
@@ -884,42 +884,25 @@ async fn the_action_on_a_hook_is_taken_once_and_a_repeat_changes_nothing() {
         "case {taken:?}: expected the hook to carry the status its taken action left"
     );
 
-    // And the id is spent for any OTHER action: the hook is no longer paused, so presenting
-    // its id with the action it was not closed by names none of the hooks this call can act on
-    // — exactly what the association sentence states of a `hookId` "either completed,
-    // unavailable, or not associated with the given Resource ARN" — and nothing moves. The
-    // action it WAS closed by is the call that has already had its effect, so that one is
-    // answered and leaves the hook exactly as it stood.
-    for (attempt, refused) in [("ROLLBACK", true), ("CONTINUE", false)] {
+    // And the id is SPENT: the hook is no longer paused, so presenting its id with either
+    // action names none of the hooks this call can act on — exactly what the association
+    // sentence states of a `hookId` "either completed, unavailable, or not associated with the
+    // given Resource ARN", which names a completed hook first — and nothing moves.
+    for attempt in ["ROLLBACK", "CONTINUE"] {
         let case = format!("{case}: {attempt} on the hook already acted on");
-        if refused {
-            let (code, message) = refusal(
-                &router,
-                "ContinueServiceDeployment",
-                json!({ "serviceDeploymentArn": arn, "hookId": hook_id, "action": attempt }),
-                &case,
-            )
-            .await;
-            assert_eq!(
-                (code.as_str(), message.as_str()),
-                (INVALID_PARAMETER, HOOK_UNAVAILABLE),
-                "case {case:?}: expected the other action to be reported as one this call \
-                 cannot take, got {code} with {message:?}"
-            );
-        } else {
-            let answer = ok(
-                &router,
-                "ContinueServiceDeployment",
-                json!({ "serviceDeploymentArn": arn, "hookId": hook_id, "action": attempt }),
-                &case,
-            )
-            .await;
-            assert_eq!(
-                string(&answer, "serviceDeploymentArn", &case),
-                arn,
-                "case {case:?}: expected the repeat to answer with the rollout's own ARN"
-            );
-        }
+        let (code, message) = refusal(
+            &router,
+            "ContinueServiceDeployment",
+            json!({ "serviceDeploymentArn": arn, "hookId": hook_id, "action": attempt }),
+            &case,
+        )
+        .await;
+        assert_eq!(
+            (code.as_str(), message.as_str()),
+            (INVALID_PARAMETER, HOOK_UNAVAILABLE),
+            "case {case:?}: expected the spent id to be reported as one this call cannot act \
+             on, got {code} with {message:?}"
+        );
         assert_eq!(
             hook_status(&describe_deployment(&router, &arn, &case).await, &hook_id, &case),
             SUCCEEDED,

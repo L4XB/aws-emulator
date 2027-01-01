@@ -9,9 +9,9 @@
 //! moves it on — `CONTINUE` to the next such stage, or to the end of the rollout when it
 //! has none left, and `ROLLBACK` onto the service revision the rollout before it released —
 //! and a request that names a rollout nothing recorded, or a hook that is not the one
-//! waiting for an action, is refused and changes nothing. The action a hook was closed BY is
-//! the exception: presented again it is the call that has already had its effect, answered
-//! rather than refused, and it reopens nothing.
+//! waiting for an action, is refused and changes nothing. A `hookId` is a ONE-SHOT capability
+//! on the one wait it was issued for, and this operation carries no idempotency token, so a
+//! hook that has been closed is refused whatever action is presented on it again.
 //!
 //! The docs the rows are read off:
 //!
@@ -897,16 +897,16 @@ async fn requests_that_name_no_waiting_hook_are_refused() {
     }
 }
 
-/// RULE: the action a `PAUSE` hook was closed BY is idempotent — the same action presented on
-/// that hook again is the call that has already had its effect, so it is answered with the
-/// rollout's own ARN and reopens nothing — while the OTHER action names a hook this call can no
-/// longer act on and is refused.
+/// RULE: a `hookId` is a ONE-SHOT capability on the one wait it was issued for — once the hook
+/// has been closed, the same action presented on it again names a hook this call can no longer
+/// act on, so it is refused with the sentence that names a completed hook first, and so is the
+/// other action; neither writes anything.
 ///
 /// The rows differ along how often the action is presented again and the stage it is taken at;
-/// each configures a second hooked stage behind that one, so the rollout stands at a hook for
+/// each configures a second hooked stage behind that one, so the rollout stays under way for
 /// as long as the presentations take and no row depends on how fast the host runs.
 #[tokio::test]
-async fn the_action_a_hook_was_closed_by_is_idempotent() {
+async fn a_closed_hook_is_refused_whatever_action_is_presented_on_it_again() {
     let router = service();
     cluster_with_capacity(&router, CLUSTER, "capacity").await;
 
@@ -926,9 +926,9 @@ async fn the_action_a_hook_was_closed_by_is_idempotent() {
         let definition = register_definition(&router, &family, case).await;
         let name = format!("idempotent-service-{index}");
         // A `CONTINUE` takes the rollout on to the stage behind the one it was waiting at, so
-        // every row configures one there: the rollout then waits at that hook however long the
-        // presentations below take, rather than reaching an end its own status would be read
-        // for.
+        // every row configures one there: the rollout then stays under way however long the
+        // presentations below take, rather than reaching an end whose own refusal this
+        // operation reports before any hook of it.
         let arn = create_service(
             &router,
             &name,
@@ -944,16 +944,35 @@ async fn the_action_a_hook_was_closed_by_is_idempotent() {
         let (hook, _) = awaiting_hook(&deployment, case);
         let hook_id = string(&hook, "hookId", case);
 
-        // The call that closes the hook, and then the same call again: each of them answers
-        // with the rollout's own ARN, and the hook keeps the status its action left it in.
-        for presented in 0..=*repeats {
-            let answered =
-                continue_deployment(&router, &arn, &hook_id, Some("CONTINUE"), case).await;
-            assert_eq!(
-                answered, arn,
-                "case {case:?}: presentation {presented}: expected the rollout's own ARN, got \
-                 {answered:?}"
-            );
+        // The call that closes the hook: it alone is answered with the rollout's own ARN.
+        let answered = continue_deployment(&router, &arn, &hook_id, Some("CONTINUE"), case).await;
+        assert_eq!(
+            answered, arn,
+            "case {case:?}: expected the rollout's own ARN, got {answered:?}"
+        );
+
+        // Every presentation after it — the same action and the other one alike — names a hook
+        // that has been closed, and the hook keeps the status its one action left it in.
+        for presented in 1..=*repeats {
+            for action in ["CONTINUE", "ROLLBACK"] {
+                let (code, message) = refusal(
+                    &router,
+                    "ContinueServiceDeployment",
+                    json!({
+                        "serviceDeploymentArn": &arn,
+                        "hookId": &hook_id,
+                        "action": action,
+                    }),
+                    case,
+                )
+                .await;
+                assert_eq!(
+                    (code.as_str(), message.as_str()),
+                    ("InvalidParameterException", HOOK_UNAVAILABLE),
+                    "case {case:?}: presentation {presented} of {action}: expected the closed \
+                     hook's refusal, got {code} with {message:?}"
+                );
+            }
             let after = describe_deployment(&router, &arn, case).await;
             let standing = list(&after, "lifecycleHookDetails", case)
                 .into_iter()
@@ -971,27 +990,6 @@ async fn the_action_a_hook_was_closed_by_is_idempotent() {
                  got {standing}"
             );
         }
-
-        // The OTHER action is not the call that was made: it names a hook this call can no
-        // longer act on, and the rollout is still under way, so the hook is the only thing the
-        // refusal can be about.
-        let (code, message) = refusal(
-            &router,
-            "ContinueServiceDeployment",
-            json!({
-                "serviceDeploymentArn": &arn,
-                "hookId": &hook_id,
-                "action": "ROLLBACK",
-            }),
-            case,
-        )
-        .await;
-        assert_eq!(
-            (code.as_str(), message.as_str()),
-            ("InvalidParameterException", HOOK_UNAVAILABLE),
-            "case {case:?}: expected the other action on a closed hook to be refused, got {code} \
-             with {message:?}"
-        );
     }
 }
 

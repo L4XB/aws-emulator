@@ -208,8 +208,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let mut store = state.lock();
         let Some(runtime) = store.settled_runtime_mut(&input.runtime_name, now) else {
+            // This operation words its own refusal for a runtime it cannot resolve, rather
+            // than stating the tree's shared sentence
+            // ([`runtimes::CREATE_RUNTIME_ALIAS_RUNTIME_ABSENT`]).
             return Err(CreateRuntimeAliasErrorModeled::ResourceNotFoundException(
-                runtimes::not_found(runtimes::RuntimeResource::Runtime),
+                runtimes::not_found_stating(runtimes::CREATE_RUNTIME_ALIAS_RUNTIME_ABSENT),
             )
             .into());
         };

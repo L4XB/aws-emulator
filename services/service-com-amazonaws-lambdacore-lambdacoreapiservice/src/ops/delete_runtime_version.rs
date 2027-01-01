@@ -168,15 +168,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .unwrap_or(now);
 
         let mut store = state.lock();
+        // The resource this call addresses is the runtime VERSION, and that is what it
+        // reports absent whichever half of the pair is missing — the version under a runtime
+        // this account holds, or the runtime itself
+        // ([`runtimes::DELETE_RUNTIME_VERSION_ABSENT`]).
         let Some(runtime) = store.settled_runtime_mut(&input.runtime_name, now) else {
             return Err(DeleteRuntimeVersionErrorModeled::ResourceNotFoundException(
-                runtimes::not_found(runtimes::RuntimeResource::Runtime),
+                runtimes::not_found_stating(runtimes::DELETE_RUNTIME_VERSION_ABSENT),
             )
             .into());
         };
         let Some(version) = runtime.versions.get_mut(&input.name) else {
             return Err(DeleteRuntimeVersionErrorModeled::ResourceNotFoundException(
-                runtimes::not_found(runtimes::RuntimeResource::Version),
+                runtimes::not_found_stating(runtimes::DELETE_RUNTIME_VERSION_ABSENT),
             )
             .into());
         };

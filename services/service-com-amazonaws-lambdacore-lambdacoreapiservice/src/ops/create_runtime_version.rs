@@ -192,8 +192,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let mut store = state.lock();
         let Some(runtime) = store.settled_runtime_mut(&input.runtime_name, now) else {
+            // The sentence this operation states for a runtime that cannot take a new
+            // version names the call and both conditions that stop it
+            // ([`runtimes::CREATE_RUNTIME_VERSION_RUNTIME_UNUSABLE`]).
             return Err(CreateRuntimeVersionErrorModeled::ResourceNotFoundException(
-                runtimes::not_found(runtimes::RuntimeResource::Runtime),
+                runtimes::not_found_stating(runtimes::CREATE_RUNTIME_VERSION_RUNTIME_UNUSABLE),
             )
             .into());
         };

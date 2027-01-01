@@ -240,9 +240,49 @@ impl RuntimeResource {
     }
 }
 
+/// The `ResourceNotFoundException` payload stating `message` and nothing else.
+///
+/// The sentence a not-found refusal carries belongs to the OPERATION that refused and to the
+/// branch of it that could not resolve its target: the service words each of them itself, so
+/// an operation whose wording this emulator knows states that wording through here
+/// ([`CREATE_RUNTIME_ALIAS_RUNTIME_ABSENT`] and the constants beside it), and one whose
+/// wording it does not know falls back to this tree's shared sentence ([`not_found`]). The
+/// connector family of this same service already words one refusal two ways for the same
+/// reason ([`crate::state::connector_not_found_naming_the_identifier`]).
+pub fn not_found_stating(message: impl Into<String>) -> ResourceNotFoundException {
+    ResourceNotFoundException {
+        // `Type` is "the exception type", a value no documented rule gives for this class, so
+        // it is left unset rather than invented — as it is for every not-found this service
+        // answers.
+        r#type: None,
+        message: Some(message.into()),
+    }
+}
+
+/// What `CreateRuntimeAlias` states when its `RuntimeName` names no runtime of this account
+/// and Region: this operation's own fixed sentence, ending in the exclamation mark the
+/// service ends it with.
+pub const CREATE_RUNTIME_ALIAS_RUNTIME_ABSENT: &str = "Runtime does not exist!";
+
+/// What `CreateRuntimeVersion` states when the runtime its `RuntimeName` names cannot take a
+/// new version: one fixed sentence naming the call that could not be served and both
+/// conditions that stop it — the runtime is not there, or it is there and not active.
+pub const CREATE_RUNTIME_VERSION_RUNTIME_UNUSABLE: &str =
+    "Could not create version! Runtime does not exist or is not active.";
+
+/// What `DeleteRuntimeVersion` states for a runtime version it cannot resolve, whether the
+/// version is absent under a runtime this account holds or its runtime is absent as well:
+/// the resource this call addresses is the VERSION, so the version is what the refusal
+/// names in either case.
+pub const DELETE_RUNTIME_VERSION_ABSENT: &str = "Runtime version not found";
+
+/// What `RestoreRuntime` states when its `RuntimeAlias` query parameter — the one that
+/// scopes the restore to an alias — names an alias the runtime does not hold.
+pub const RESTORE_RUNTIME_ALIAS_ABSENT: &str = "Alias does not exist";
+
 /// The `ResourceNotFoundException` payload for an identifier that names no resource of this
-/// account and Region: the one FIXED sentence this tree states a missing resource in,
-/// naming the KIND of resource the request addressed and nothing else.
+/// account and Region, as every operation of this tree whose own wording is not known states
+/// it: one FIXED sentence naming the KIND of resource the request addressed and nothing else.
 ///
 /// The sentence carries no variable part at all — not the identifier the caller supplied and
 /// not an ARN built from it. A resource that is not there has no ARN of this account to
@@ -251,19 +291,13 @@ impl RuntimeResource {
 /// The connector family, whose recordings DO echo what the request addressed, keeps its own
 /// sentence ([`crate::state::NOT_FOUND_PREFIX`]).
 pub fn not_found(resource: RuntimeResource) -> ResourceNotFoundException {
-    ResourceNotFoundException {
-        // `Type` is "the exception type", a value no documented rule gives for this class, so
-        // it is left unset rather than invented — as it is for every not-found this service
-        // answers.
-        r#type: None,
-        message: Some(format!(
-            "{} {NOT_FOUND_PREDICATE}",
-            resource.sentence_start()
-        )),
-    }
+    not_found_stating(format!(
+        "{} {NOT_FOUND_PREDICATE}",
+        resource.sentence_start()
+    ))
 }
 
-/// What this tree's not-found sentence states of the resource kind it names
+/// What this tree's shared not-found sentence states of the resource kind it names
 /// ([`not_found`]).
 pub const NOT_FOUND_PREDICATE: &str = "does not exist";
 

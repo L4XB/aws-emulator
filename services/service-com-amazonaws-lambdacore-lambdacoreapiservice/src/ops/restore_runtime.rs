@@ -243,8 +243,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 arn = runtimes::alias_arn(&runtime_arn, alias_name);
                 target = alias_name.to_string();
                 let Some(alias) = runtime.aliases.get_mut(alias_name) else {
+                    // The alias scope words its own refusal
+                    // ([`runtimes::RESTORE_RUNTIME_ALIAS_ABSENT`]); the version scope and the
+                    // runtime itself keep the tree's shared sentence.
                     return Err(RestoreRuntimeErrorModeled::ResourceNotFoundException(
-                        runtimes::not_found(resource),
+                        runtimes::not_found_stating(runtimes::RESTORE_RUNTIME_ALIAS_ABSENT),
                     )
                     .into());
                 };

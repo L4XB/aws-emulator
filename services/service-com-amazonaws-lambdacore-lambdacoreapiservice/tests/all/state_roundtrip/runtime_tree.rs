@@ -100,8 +100,8 @@ fn alias_arn(name: &str, alias: &str) -> String {
 }
 
 /// The `Message` a `ResourceNotFoundException` of this tree carries for a RUNTIME this
-/// account does not hold: one fixed sentence naming the kind of resource addressed, with no
-/// part of the request in it.
+/// account does not hold, from an operation that words the refusal no other way: one fixed
+/// sentence naming the kind of resource addressed, with no part of the request in it.
 pub(crate) const RUNTIME_ABSENT: &str = "Runtime does not exist";
 
 /// The same for a runtime VERSION its runtime does not hold.
@@ -109,6 +109,22 @@ pub(crate) const VERSION_ABSENT: &str = "Runtime version does not exist";
 
 /// The same for a runtime ALIAS.
 pub(crate) const ALIAS_ABSENT: &str = "Runtime alias does not exist";
+
+/// What `CreateRuntimeAlias` states instead when the runtime it would hang the alias off is
+/// not there: this operation's own sentence, down to the exclamation mark.
+pub(crate) const CREATE_ALIAS_RUNTIME_ABSENT: &str = "Runtime does not exist!";
+
+/// What `CreateRuntimeVersion` states instead: one sentence naming the call and both
+/// conditions that stop it.
+pub(crate) const CREATE_VERSION_RUNTIME_UNUSABLE: &str =
+    "Could not create version! Runtime does not exist or is not active.";
+
+/// What `DeleteRuntimeVersion` states instead, for either half of the pair it resolves.
+pub(crate) const DELETE_VERSION_ABSENT: &str = "Runtime version not found";
+
+/// What `RestoreRuntime` states instead when the `RuntimeAlias` that scopes it names no
+/// alias of the runtime.
+pub(crate) const RESTORE_ALIAS_ABSENT: &str = "Alias does not exist";
 
 /// The `Message` a `ResourceConflictException` of this tree carries for a `Name` already
 /// held: one fixed sentence naming the kind of resource the create asked for, with no part
@@ -554,12 +570,20 @@ async fn a_runtime_is_addressed_by_its_name_or_by_its_arn() {
     );
 }
 
-/// RULE: a resource the request names and this account does not hold is reported absent with
-/// the one FIXED sentence naming the KIND of resource addressed — the same sentence whichever
-/// operation addressed it, and carrying nothing of the request: not the identifier supplied,
-/// and not an ARN built from it.
+/// RULE: a resource the request names and this account does not hold is reported
+/// `ResourceNotFoundException` (404) with the sentence THE OPERATION THAT REFUSED words for
+/// it — the text belongs to the operation and to the branch of it that could not resolve its
+/// target, not to the kind of resource alone, so four of these operations state their own
+/// sentence and the rest state this tree's shared one. Whichever sentence it is, it is FIXED
+/// text and carries nothing of the request: not the identifier supplied, and not an ARN
+/// built from it.
+///
+/// The rows are every runtime-scoped operation that can refuse this way, each paired with
+/// the resource of the tree whose absence it is answering — so an operation whose wording is
+/// its own and one that shares the tree's sentence are asserted side by side, and
+/// `DeleteRuntimeVersion` is asked with each half of the pair it resolves missing.
 #[tokio::test]
-async fn a_resource_this_account_does_not_hold_is_named_by_its_kind_alone() {
+async fn a_resource_this_account_does_not_hold_is_named_as_the_refusing_operation_words_it() {
     let router = emulator();
     runtime(&router, "held").await;
     assert_eq!(
@@ -572,83 +596,158 @@ async fn a_resource_this_account_does_not_hold_is_named_by_its_kind_alone() {
 
     let rows = [
         (
-            "a read of a runtime this account does not hold",
+            "GetRuntime on a runtime this account does not hold",
             "GET",
             format!("{PREFIX}/absent.runtime"),
+            None,
             RUNTIME_ABSENT,
         ),
         (
-            "an update of a runtime this account does not hold",
+            "UpdateRuntime on a runtime this account does not hold",
             "PUT",
             format!("{PREFIX}/absent.runtime"),
+            Some(json!({ "Description": "nothing to update" })),
             RUNTIME_ABSENT,
         ),
         (
-            "a delete of a runtime this account does not hold",
+            "DeleteRuntime on a runtime this account does not hold",
             "DELETE",
             format!("{PREFIX}/absent.runtime"),
+            None,
             RUNTIME_ABSENT,
         ),
         (
-            "a read of a runtime this account does not hold, addressed by its ARN",
+            "GetRuntime on a runtime this account does not hold, addressed by its ARN",
             "GET",
             format!("{PREFIX}/{}", label(&runtime_arn("absent.runtime"))),
+            None,
             RUNTIME_ABSENT,
         ),
         (
-            "a read of a version its runtime does not hold",
+            "ListRuntimeAliases over a runtime that is not there",
+            "GET",
+            format!("{PREFIX}/absent.runtime/aliases"),
+            None,
+            RUNTIME_ABSENT,
+        ),
+        (
+            "ListRuntimeVersions over a runtime that is not there",
+            "GET",
+            format!("{PREFIX}/absent.runtime/versions"),
+            None,
+            RUNTIME_ABSENT,
+        ),
+        (
+            "GetRuntimeVersion under a runtime that is not there either",
+            "GET",
+            format!("{PREFIX}/absent.runtime/versions/v1"),
+            None,
+            RUNTIME_ABSENT,
+        ),
+        (
+            "GetRuntimeVersion on a version its runtime does not hold",
             "GET",
             format!("{PREFIX}/held/versions/absent"),
+            None,
             VERSION_ABSENT,
         ),
         (
-            "a delete of a version its runtime does not hold",
-            "DELETE",
+            "UpdateRuntimeVersion on a version its runtime does not hold",
+            "PATCH",
             format!("{PREFIX}/held/versions/absent"),
+            Some(json!({ "ReleaseNotes": "nothing to update" })),
             VERSION_ABSENT,
         ),
         (
-            "a read of an alias its runtime does not hold",
+            "GetRuntimeAlias on an alias its runtime does not hold",
             "GET",
             format!("{PREFIX}/held/aliases/absent"),
+            None,
             ALIAS_ABSENT,
         ),
         (
-            "a child of a runtime that is not there either",
-            "GET",
-            format!("{PREFIX}/absent.runtime/versions/v1"),
-            RUNTIME_ABSENT,
+            "DeleteRuntimeAlias on an alias its runtime does not hold",
+            "DELETE",
+            format!("{PREFIX}/held/aliases/absent"),
+            None,
+            ALIAS_ABSENT,
         ),
         (
-            "a listing over a runtime that is not there",
-            "GET",
+            "UpdateRuntimeAlias on an alias its runtime does not hold",
+            "PUT",
+            format!("{PREFIX}/held/aliases/absent"),
+            Some(json!({ "RuntimeVersion": "v1" })),
+            ALIAS_ABSENT,
+        ),
+        (
+            "CreateRuntimeAlias under a runtime this account does not hold",
+            "POST",
             format!("{PREFIX}/absent.runtime/aliases"),
+            Some(json!({ "Name": "current", "RuntimeVersion": "v1" })),
+            CREATE_ALIAS_RUNTIME_ABSENT,
+        ),
+        (
+            "CreateRuntimeAlias pointing at a version its runtime does not hold",
+            "POST",
+            format!("{PREFIX}/held/aliases"),
+            Some(json!({ "Name": "dangling", "RuntimeVersion": "absent" })),
+            VERSION_ABSENT,
+        ),
+        (
+            "CreateRuntimeVersion under a runtime this account does not hold",
+            "POST",
+            format!("{PREFIX}/absent.runtime/versions"),
+            Some(json!({ "Name": "v1", "ImageUri": "registry/image:v1" })),
+            CREATE_VERSION_RUNTIME_UNUSABLE,
+        ),
+        (
+            "DeleteRuntimeVersion on a version its runtime does not hold",
+            "DELETE",
+            format!("{PREFIX}/held/versions/absent"),
+            None,
+            DELETE_VERSION_ABSENT,
+        ),
+        (
+            "DeleteRuntimeVersion under a runtime that is not there either",
+            "DELETE",
+            format!("{PREFIX}/absent.runtime/versions/v1"),
+            None,
+            DELETE_VERSION_ABSENT,
+        ),
+        (
+            "RestoreRuntime scoped to an alias its runtime does not hold",
+            "POST",
+            format!("{PREFIX}/held/restore?RuntimeAlias=absent"),
+            None,
+            RESTORE_ALIAS_ABSENT,
+        ),
+        (
+            "RestoreRuntime scoped to a version its runtime does not hold",
+            "POST",
+            format!("{PREFIX}/held/restore?RuntimeVersion=absent"),
+            None,
+            VERSION_ABSENT,
+        ),
+        (
+            "RestoreRuntime on a runtime this account does not hold",
+            "POST",
+            format!("{PREFIX}/absent.runtime/restore"),
+            None,
             RUNTIME_ABSENT,
         ),
     ];
-    for (case, method, uri, message) in &rows {
-        let body = (*method == "PUT").then(|| json!({ "Description": "nothing to update" }));
-        let refused = call(&router, method, uri, body).await;
+    for (case, method, uri, body, message) in &rows {
+        let refused = call(&router, method, uri, body.clone()).await;
         assert_refusal(case, &refused, 404, "ResourceNotFoundException", message);
         let stated = text(&refused.body, "/Message");
-        for leaked in ["absent", "arn:", "runtime/"] {
+        for leaked in ["absent", "arn:", "runtime/", "held", "v1"] {
             assert!(
                 !stated.contains(leaked),
-                "case {case:?}: the refusal states the resource KIND alone, with nothing of \
-                 the request in it ({leaked:?}), got {stated:?}"
+                "case {case:?}: the refusal states FIXED text, with nothing of the request in \
+                 it ({leaked:?}), got {stated:?}"
             );
         }
     }
-
-    // An alias can only point at a version its runtime holds.
-    let refused = create_alias(&router, "held", "dangling", "absent", json!({})).await;
-    assert_refusal(
-        "an alias pointing at a version that is not there",
-        &refused,
-        404,
-        "ResourceNotFoundException",
-        VERSION_ABSENT,
-    );
 }
 
 /// RULE: each `Delete…` SCHEDULES its resource — it enters `PENDING_DELETION`, reports the
@@ -1455,7 +1554,7 @@ async fn a_repeated_create_is_a_retry_and_a_dry_run_creates_nothing() {
         &refused,
         404,
         "ResourceNotFoundException",
-        RUNTIME_ABSENT,
+        CREATE_VERSION_RUNTIME_UNUSABLE,
     );
 }
 

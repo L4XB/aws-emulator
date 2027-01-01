@@ -3768,3 +3768,244 @@ async fn an_unappliable_path_is_refused_in_the_class_that_path_falls_in() {
         );
     }
 }
+
+// The two sentences an unappliable `AttributePath` is refused with, spelled out HERE as
+// AWS words them rather than read from the service's own helper: the WORDING is what the
+// suite below pins, so the expected text may not be produced by the code under test. Each
+// sentence is fixed text either side of one variable part — the path, quoted exactly as
+// the request spelled it.
+const UNSUPPORTED_UPDATE_PREFIX: &str = "Updates for AttributePath: ";
+const UNSUPPORTED_UPDATE_SUFFIX: &str = " is not supported";
+const UNKNOWN_PATH_PREFIX: &str = "Invalid Attribute Path: ";
+const UNKNOWN_PATH_SUFFIX: &str = " does not support in schema";
+
+/// One refusal whose SENTENCE the suite below pins.
+///
+/// `value` is `None` for an operation that carries no `AttributeValue` — the form that
+/// removes an attribute — and `declared` is `true` where the resource HAS the attribute the
+/// path names and no update may change it.
+struct WordingCase {
+    case: &'static str,
+    operation: &'static str,
+    path: &'static str,
+    value: Option<Value>,
+    declared: bool,
+}
+
+/// The sentence a path of this class earns, built from the fixed text above.
+fn worded_refusal(path: &str, declared: bool) -> String {
+    match declared {
+        true => format!("{UNSUPPORTED_UPDATE_PREFIX}{path}{UNSUPPORTED_UPDATE_SUFFIX}"),
+        false => format!("{UNKNOWN_PATH_PREFIX}{path}{UNKNOWN_PATH_SUFFIX}"),
+    }
+}
+
+/// Every row of the wording table: the class each path falls in, over both operations that
+/// take `Operations`, in both operation forms, and over paths beyond the ones any recording
+/// names.
+fn wording_cases(user_id: &str) -> Vec<WordingCase> {
+    vec![
+        WordingCase {
+            case: "the user's own id, set to another user's",
+            operation: "UpdateUser",
+            path: "userId",
+            value: Some(json!("11111111-2222-3333-4444-555555555555")),
+            declared: true,
+        },
+        WordingCase {
+            case: "the user's own id spelled in mixed case",
+            operation: "UpdateUser",
+            path: "UsErId",
+            value: Some(json!(user_id.to_string())),
+            declared: true,
+        },
+        WordingCase {
+            case: "an audit instant the service stamps",
+            operation: "UpdateUser",
+            path: "updatedAt",
+            value: Some(json!("2026-01-01T00:00:00Z")),
+            declared: true,
+        },
+        WordingCase {
+            case: "an audit principal, asked to be REMOVED rather than set",
+            operation: "UpdateUser",
+            path: "updatedBy",
+            value: None,
+            declared: true,
+        },
+        WordingCase {
+            case: "the external ids the identity provider owns, removed",
+            operation: "UpdateUser",
+            path: "externalIds",
+            value: None,
+            declared: true,
+        },
+        WordingCase {
+            case: "a sub-attribute the user's Name does not declare",
+            operation: "UpdateUser",
+            path: "name.nickName",
+            value: Some(json!("Ada")),
+            declared: false,
+        },
+        WordingCase {
+            case: "a path into a multi-valued attribute, removed",
+            operation: "UpdateUser",
+            path: "phoneNumbers.value",
+            value: None,
+            declared: false,
+        },
+        WordingCase {
+            case: "the group's created instant",
+            operation: "UpdateGroup",
+            path: "createdAt",
+            value: Some(json!("2026-01-01T00:00:00Z")),
+            declared: true,
+        },
+        WordingCase {
+            case: "the group's ARN, removed",
+            operation: "UpdateGroup",
+            path: "groupArn",
+            value: None,
+            declared: true,
+        },
+        WordingCase {
+            case: "the group's audit principal",
+            operation: "UpdateGroup",
+            path: "updatedBy",
+            value: Some(json!("someone")),
+            declared: true,
+        },
+        WordingCase {
+            case: "a path into the group's membership, which is no group attribute",
+            operation: "UpdateGroup",
+            path: "members.memberId",
+            value: Some(json!("x")),
+            declared: false,
+        },
+        WordingCase {
+            case: "an attribute no group has, removed",
+            operation: "UpdateGroup",
+            path: "favouriteColour",
+            value: None,
+            declared: false,
+        },
+    ]
+}
+
+/// RULE: an `AttributePath` naming an attribute the resource DECLARES but no update may
+/// change is refused `ValidationException` (HTTP 400) worded about the UPDATE it asks for —
+/// `Updates for AttributePath: <path> is not supported` — while a path the resource's schema
+/// has no attribute for is refused as the unknown path it is — `Invalid Attribute Path:
+/// <path> does not support in schema`. In each sentence the ONLY variable part is the path,
+/// quoted exactly as the request spelled it; both codes and statuses are modelled
+/// (`smithy_query(query="operation",operation="UpdateUser,UpdateGroup")`: `ValidationException`,
+/// errorKind client, httpError 400), and the wording is recorded behavior.
+///
+/// This suite pins the TEXT: the expected sentences are written out above rather than taken
+/// from the service's own message helpers, so a change of wording fails here. The rows span
+/// both operations that take `Operations`, both classes, both forms of an operation (one
+/// carrying an `AttributeValue` and one carrying none), a path whose case the request
+/// varies, and an unappliable operation standing after an applicable one — and the resources
+/// come out of every refusal unchanged, while a mutable path still applies.
+#[tokio::test]
+async fn an_unappliable_path_refusal_carries_the_wording_of_its_class() {
+    let router = emulator();
+    let seed = "attribute path wording";
+    let user = create_user(&router, json!({ "UserName": user_name(seed, 0) }), seed).await;
+    let created = ok(
+        &router,
+        "CreateGroup",
+        json!({ "IdentityStoreId": STORE, "DisplayName": "attribute-path-wording" }),
+        seed,
+    )
+    .await;
+    let group = string(&created, "GroupId", seed);
+    let describe_group = json!({ "IdentityStoreId": STORE, "GroupId": group.clone() });
+    let user_before = describe(&router, &user, seed).await;
+    let group_before = ok(&router, "DescribeGroup", describe_group.clone(), seed).await;
+
+    for WordingCase {
+        case,
+        operation,
+        path,
+        value,
+        declared,
+    } in wording_cases(&user)
+    {
+        let mut asked = json!({ "AttributePath": path });
+        if let Some(value) = value {
+            asked["AttributeValue"] = value;
+        }
+        let mut request = json!({ "IdentityStoreId": STORE, "Operations": [asked] });
+        match operation {
+            "UpdateUser" => request["UserId"] = json!(user.clone()),
+            _ => request["GroupId"] = json!(group.clone()),
+        }
+        let refusal = refused(
+            &router,
+            operation,
+            request,
+            400,
+            "ValidationException",
+            case,
+        )
+        .await;
+        let expected = worded_refusal(path, declared);
+        assert_eq!(
+            error_message(&refusal),
+            expected,
+            "case {case:?}: expected {expected:?}, got {refusal}"
+        );
+    }
+
+    // The same sentence when the unappliable operation is not the first one: the whole
+    // request is refused for the path it names, not for the one that would have applied.
+    let case = "an immutable path standing after an applicable one";
+    let refusal = refused(
+        &router,
+        "UpdateUser",
+        json!({
+            "IdentityStoreId": STORE,
+            "UserId": user.clone(),
+            "Operations": [
+                { "AttributePath": "title", "AttributeValue": "Builder" },
+                { "AttributePath": "userArn" },
+            ],
+        }),
+        400,
+        "ValidationException",
+        case,
+    )
+    .await;
+    assert_eq!(
+        error_message(&refusal),
+        worded_refusal("userArn", true),
+        "case {case:?}: expected the refusal of the path it could not apply, got {refusal}"
+    );
+
+    assert_eq!(
+        describe(&router, &user, seed).await,
+        user_before,
+        "case {seed:?}: expected every refused update to leave the user as it was"
+    );
+    assert_eq!(
+        ok(&router, "DescribeGroup", describe_group, seed).await,
+        group_before,
+        "case {seed:?}: expected every refused update to leave the group as it was"
+    );
+
+    // A path the update DOES own still applies, so the refusals above are about the paths
+    // they name rather than about the operation refusing everything.
+    let case = "a mutable attribute after the refusals";
+    let (revision, _) = update(&router, &user, set("nickName", json!("Ada")), case).await;
+    assert_eq!(
+        revision, "2",
+        "case {case:?}: expected the first applied update to be the user's second revision"
+    );
+    let described = describe(&router, &user, case).await;
+    assert_eq!(
+        described.get("NickName").and_then(Value::as_str),
+        Some("Ada"),
+        "case {case:?}: expected the applied update to be reported back, got {described}"
+    );
+}

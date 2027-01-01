@@ -41,9 +41,13 @@
 //! do not write it; editing the entry would let this file drift from the model.
 
 use smithy_server_runtime::{
-    http, ErasedOperation, Refusal, Refused, Service,
+    http, ErasedOperation, Refusal, Refused, Service, Violation,
 };
 use std::sync::Arc;
+
+/// The order a boundary refusal of this service lists an enumerated type's admissible values
+/// in. Reached from `override_refusal` below.
+mod enum_value_sets;
 
 /// What answers when a client dials one of the addresses a meeting's `MediaPlacement`
 /// published to it. Mounted below: claimed in `can_handle` and served from
@@ -210,10 +214,24 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // paths, the echoed value and the requirement wording of every other constraint class
         // — stays the framework's, and `Refusal::Unauthenticated` keeps the framework's 403.
         //
+        // The second rendering that is AWS's rather than the framework's is an ORDER, not a
+        // sentence: a value outside an enumerated type is refused by NAMING the values that
+        // type admits, and the set is listed in lexicographic order of the values' own text
+        // rather than in the order the model declares them ([`enum_value_sets`]). It is a
+        // rendering of what the violation CARRIES, so it is made here, once, before any clause
+        // is written from it, and it holds for every enumerated type of every operation of
+        // this service — a network family, a feature status, a transcription language, region
+        // or specialty — wherever one is carried, nested members and list elements included.
+        //
         // The whole body is `service_common`'s one implementation of that AWS dialect rather
         // than a copy here, so this service cannot drift from the rest of the emulator over
-        // how an expression, or a clause about a collection, is quoted.
-        ::service_common::validation_message::aws_validation_refusal(refusal)
+        // how an expression, a clause about a collection, or an enumerated type's value set is
+        // rendered.
+        let Refusal::Invalid(violations) = refusal else {
+            return ::service_common::validation_message::aws_validation_refusal(refusal);
+        };
+        let stated: Vec<Violation> = violations.iter().map(enum_value_sets::as_stated).collect();
+        ::service_common::validation_message::aws_validation_refusal(&Refusal::Invalid(stated))
     }
 
     fn override_routing_error(

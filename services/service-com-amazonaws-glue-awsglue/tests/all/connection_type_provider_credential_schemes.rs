@@ -183,12 +183,14 @@ const PROVIDER_CREDENTIALS: &[ProviderCredential] = &[
                 key: "SUBDOMAIN",
                 location: PATH,
                 property_type: USER_INPUT,
-                default_value: None,
+                // The tenant the provider serves a workspace of its own product on, which the
+                // catalog records as the value a create that states none is served with.
+                default_value: Some("app"),
             },
             PublishedProperty {
                 key: BASE_ADDRESS,
                 location: "",
-                property_type: USER_INPUT,
+                property_type: READ_ONLY,
                 default_value: Some("https://{SUBDOMAIN}.hex.tech"),
             },
         ],
@@ -216,7 +218,8 @@ const PROVIDER_CREDENTIALS: &[ProviderCredential] = &[
             key: "POD",
             location: PATH,
             property_type: USER_INPUT,
-            default_value: None,
+            // The pod the provider serves an account on when its catalog names no other.
+            default_value: Some("na1"),
         }],
     },
     ProviderCredential {

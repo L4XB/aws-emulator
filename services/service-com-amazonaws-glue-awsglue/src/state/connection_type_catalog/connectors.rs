@@ -789,30 +789,32 @@ impl ConnectorProfile {
         self
     }
 
-    /// The addresses this connector's own catalog publishes: the endpoints of the provider's
-    /// authorization server, and the addresses its own descriptors publish as the value a create
-    /// that states none is served with — the address of a tenant's own instance is published
-    /// that way and is an address of this connector just as its endpoints are.
-    fn published_addresses(&self) -> impl Iterator<Item = &'static str> + '_ {
+    /// The endpoints of the provider's own AUTHORIZATION SERVER this connector's catalog
+    /// publishes: the addresses its row records for that server, and the ones its OAuth2
+    /// descriptors publish as the value a create that states none is served with.
+    ///
+    /// The base address of the API the connector CALLS is not one of them: that address is
+    /// where the SOURCE is read, not where an authorization exchange is addressed, so a key
+    /// written into it is a key of the connection and of no exchange.
+    fn published_authorization_endpoints(&self) -> impl Iterator<Item = &'static str> + '_ {
         self.authorization_code_urls
             .iter()
             .chain(self.token_urls)
             .map(|published| published.value)
             .chain(
-                self.connection_properties
+                self.oauth2_properties
                     .iter()
-                    .chain(self.oauth2_properties)
                     .filter_map(|spec| spec.default_value),
             )
     }
 
-    /// Whether this connector's published addresses are addressed BY `key`: whether any of them
-    /// writes that key as one LABEL of the provider's host
+    /// Whether the endpoints of the provider's own authorization server are addressed BY `key`:
+    /// whether any of them writes that key as one LABEL of the provider's host
     /// ([`written_as_a_host_label`]), which is what makes the value it is filled with the TENANT
-    /// the provider serves an account under.
+    /// that server authorizes an account of.
     #[must_use]
     pub(super) fn addresses_a_tenant_by(&self, key: &str) -> bool {
-        self.published_addresses()
+        self.published_authorization_endpoints()
             .any(|address| written_as_a_host_label(address, key))
     }
 
@@ -876,12 +878,14 @@ impl ConnectorProfile {
         {
             descriptor.default_value = Some(port.to_string());
         }
-        // A create property this connector's own published addresses write as one LABEL of the
-        // provider's host is the TENANT the provider serves this account under: the provider's
-        // authorization server is addressed by it, so its value is read when the user is sent to
-        // that server rather than when the connection is created, and what it admits is what one
-        // label of a host admits. A descriptor whose own row records either of those keeps what
-        // the catalog records for it.
+        // A create property the endpoints of this connector's own AUTHORIZATION SERVER are
+        // addressed on — written as one LABEL of the provider's host — is the TENANT that server
+        // authorizes an account of: its value is read when the user is sent to that server rather
+        // than when the connection is created, and what it admits is what one label of a host
+        // admits. A descriptor whose own row records either of those keeps what the catalog
+        // records for it, and a key only the address of the API the connector CALLS is written
+        // over is the connection's own, published with the phase and the form its row records and
+        // with no form the catalog records none of.
         for (key, descriptor) in &mut published {
             if !self.addresses_a_tenant_by(key) {
                 continue;

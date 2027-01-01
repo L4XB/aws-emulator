@@ -192,6 +192,7 @@ pub const REST_CONNECTORS_TAKING_ACCOUNT_CREDENTIALS: &[&str] = &[
     "CHARGEBEE",
     "CRISP",
     "GORGIAS",
+    "JENKINS",
     "MABL",
     "MAXIO",
     "PIPELINER",

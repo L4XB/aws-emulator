@@ -3,21 +3,20 @@
 //! End-to-end tests for the create property a connector's own published addresses are
 //! ADDRESSED BY.
 //!
-//! The rule under test: a create property whose key one of the addresses the connector's own
-//! catalog publishes — the endpoints of its provider's authorization server, and the address a
-//! descriptor of its own publishes as the value a create that states none is served with —
-//! writes as one LABEL of the provider's host names the TENANT the provider serves that account
-//! under, so the authorization server is addressed by it: its value is read when the user is
-//! sent to that server rather than when the connection is created (`Phase` is the authentication
-//! phase), and what it admits is what one label of a host admits (the published `Validations`
-//! are that form). A key the connector's published addresses write as a whole address, or as a
-//! segment of a request's path, or do not write at all, is the connection's own and stays at the
-//! create's phase with whatever form its own row records.
+//! The rule under test: a create property whose key one of the endpoints of the provider's own
+//! AUTHORIZATION SERVER writes as one LABEL of that provider's host names the TENANT the server
+//! authorizes that account of, so the exchange is addressed by it: its value is read when the
+//! user is sent to that server rather than when the connection is created (`Phase` is the
+//! authentication phase), and what it admits is what one label of a host admits (the published
+//! `Validations` are that form). A key those endpoints write as a whole address, or as a segment
+//! of a request's path, or do not write at all — including one only the address of the API the
+//! connector CALLS is written over — is the connection's own and stays at the create's phase with
+//! whatever form its own row records.
 //!
 //! The rows differ along what the rule generalises over: the shape of the key (a subdomain, a
 //! whole instance address, a tenant written into a path), which of the connector's published
-//! addresses names it (an authorization endpoint, a token endpoint, the address another
-//! descriptor publishes as its default), and whether it is named at all.
+//! addresses names it (an authorization endpoint, a token endpoint, the base address of the API
+//! it calls), and whether it is named at all.
 //!
 //! The members read are the modelled ones
 //! (`smithy_query(query="operation", operation="DescribeConnectionType")` and
@@ -121,6 +120,15 @@ const TENANT_ROWS: &[TenantRow] = &[
         property: "TENANT_ID",
         addresses_a_tenant: false,
         phase: AUTHENTICATION,
+    },
+    TenantRow {
+        // Only the base address of the API this connector CALLS is written over the subdomain:
+        // no authorization server is addressed by it, so the key is the connection's own.
+        case: "a subdomain only the address of the API the connector calls is written over",
+        connection_type: "HEX",
+        property: "SUBDOMAIN",
+        addresses_a_tenant: false,
+        phase: CONNECTION_CREATION,
     },
 ];
 

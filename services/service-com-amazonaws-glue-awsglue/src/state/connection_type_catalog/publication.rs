@@ -216,6 +216,28 @@ pub const CONNECTION_TYPE_DESCRIPTIONS: &[(&str, &str)] = &[
          environments, repositories, connections, groups, users, service tokens, webhook \
          subscriptions, and notifications.",
     ),
+    (
+        "FOLK",
+        "Read Folk people, companies, groups, notes, and tasks for focused CRM relationship and \
+         follow-up reporting.",
+    ),
+    (
+        "GETRESPONSE",
+        "Connects to GetResponse email marketing platform for contacts, campaigns, newsletters, \
+         autoresponders, webinars, shops, landing pages, tags, and custom fields.",
+    ),
+    (
+        "GHOST",
+        "A REST connector for the Ghost Content API, reading posts, pages, tags, authors, and \
+         tiers.",
+    ),
+    (
+        "GRAFANA",
+        "Grafana Cloud REST connector for data sources, dashboard tags, alerting provisioning \
+         resources (alert rules, contact points, notification templates, mute timings) and \
+         access-control roles.",
+    ),
+    ("HEX", "REST connector for the Hex data-workspace API."),
 ];
 
 /// The connection type the catalog publishes the product of `connection_type` under, where
@@ -478,7 +500,7 @@ pub const CONNECTION_TYPE_DISPLAY_NAMES: &[(&str, &str)] = &[
     ("FINCH", "Finch"),
     ("FIREHYDRANT", "FireHydrant"),
     ("FIVETRAN", "Fivetran"),
-    ("FOLK", "folk"),
+    ("FOLK", "Folk"),
     ("FRONT", "Front"),
     ("FULLSTORY", "Fullstory"),
     ("GETRESPONSE", "GetResponse"),

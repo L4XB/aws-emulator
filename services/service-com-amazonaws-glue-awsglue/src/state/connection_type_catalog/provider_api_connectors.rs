@@ -340,6 +340,18 @@ const HONEYCOMB_ENDPOINTS: &[PublishedValue] = &[
 /// requests state under that provider's own header.
 const GOCARDLESS_API_VERSION: &str = "2015-07-06";
 
+/// The release of the Finch API this connector reads through, which is the version its requests
+/// state under that provider's own header.
+const FINCH_API_VERSION: &str = "2020-09-17";
+
+/// The release of the folk API this connector reads through, under the same rule; see
+/// [`FINCH_API_VERSION`].
+const FOLK_API_VERSION: &str = "2025-06-09";
+
+/// The scheme the GetResponse API presents a provider-issued key under: the scheme that provider
+/// named after the key it issues, which carries the key in place of the template's placeholder.
+const GETRESPONSE_API_KEY_FORMAT: &str = "api-key {value}";
+
 /// The release of the Klaviyo API this connector reads through, which that provider names a
 /// REVISION and takes under a header of that name.
 const KLAVIYO_API_REVISION: &str = "2024-10-15";
@@ -665,6 +677,52 @@ pub(super) const PROVIDER_API_CONNECTORS: &[ConnectorProfile] = &[
         "The API token dbt Cloud issues for your account.",
         DBT_TOKEN_FORMAT,
     )]),
+    // The employment-data platform served at the one address its provider runs its API on, read
+    // with the access token that provider issues presented as a bearer token: every request
+    // states the release of that API the connector reads through, under the provider's own
+    // header for it.
+    profile("FINCH")
+        .properties(&[
+            published_header(
+                "Finch-API-Version",
+                "The version of the Finch API this connector reads through.",
+                FINCH_API_VERSION,
+            ),
+            published_base_address("https://api.tryfinch.com")
+                .published()
+                .required(),
+        ])
+        .credentials(&[bearer_credential(
+            "accessToken",
+            "The access token Finch issues for your account.",
+        )]),
+    // The incident-management platform, read with the key its provider issues presented as a
+    // bearer token, at the address of the release of that API the connector reads through.
+    profile("FIREHYDRANT")
+        .properties(&[published_base_address("https://api.firehydrant.io/v1").required()])
+        .credentials(&[bearer_credential(
+            "apiKey",
+            "The API key FireHydrant issues for your organization.",
+        )]),
+    // The CRM served at the one address its provider runs its API on, read with the key that
+    // provider issues presented as a bearer token: every request states the release of that API
+    // the connector reads through, under the provider's own header for it.
+    profile("FOLK")
+        .properties(&[
+            published_header(
+                "api_version",
+                "The version of the Folk API this connector reads through.",
+                FOLK_API_VERSION,
+            )
+            .sent_as("X-API-Version"),
+            published_base_address("https://api.folk.app")
+                .published()
+                .required(),
+        ])
+        .credentials(&[bearer_credential(
+            "api_key",
+            "The API key Folk issues for your workspace.",
+        )]),
     // The customer-communication platform served at the one address its provider runs its API on,
     // read with the token that provider issues presented as a bearer token.
     profile("FRONT")
@@ -675,6 +733,23 @@ pub(super) const PROVIDER_API_CONNECTORS: &[ConnectorProfile] = &[
             "api_token",
             "The API token Front issues for your workspace.",
         )]),
+    // The email-marketing platform served at the one address its provider runs the release this
+    // connector reads through on: that provider takes the key it issues under a header of its own
+    // naming, written into the scheme it named after that key, and the connector states the media
+    // type it accepts on every request it makes.
+    profile("GETRESPONSE")
+        .properties(&[
+            accepts_json("The media type the GetResponse API answers this connector in."),
+            published_base_address("https://api.getresponse.com/v3")
+                .published()
+                .required(),
+        ])
+        .credentials(&[provider_credential(
+            "api_key",
+            "The API key GetResponse issues for your account.",
+        )
+        .sent_as("X-Auth-Token")
+        .formatted_as(GETRESPONSE_API_KEY_FORMAT)]),
     // The publishing platform, whose content API takes the key it issues as a parameter of the
     // QUERY rather than in a header, and whose requests state how many records of a collection
     // the connector reads at a time.
@@ -684,7 +759,12 @@ pub(super) const PROVIDER_API_CONNECTORS: &[ConnectorProfile] = &[
             "How many records of a Ghost collection this connector reads at a time.",
             "all",
             PROPERTY_LOCATION_QUERY_PARAM,
-        )])
+        )
+        // Recorded: the provider takes the page size under the key the descriptor is named by,
+        // and the connector reads through the size it publishes when a create states none, so
+        // the value is one a create may leave unstated.
+        .sent_as("limit")
+        .optional()])
         .credentials(&[query_credential(
             "key",
             "The content API key Ghost issues for your site.",
@@ -707,6 +787,13 @@ pub(super) const PROVIDER_API_CONNECTORS: &[ConnectorProfile] = &[
             "accessToken",
             "The access token GoCardless issues for your account.",
         )]),
+    // The observability platform, read with the key its provider issues presented as a bearer
+    // token: the catalog records no address of its own for it, because each account's stack is
+    // served on a host of that account's own.
+    profile("GRAFANA").credentials(&[bearer_credential(
+        "api_key",
+        "The access policy token Grafana Cloud issues for your stack.",
+    )]),
     // The software-delivery platform: its API takes the key it issues under a header of its own
     // naming, and a request addresses the ACCOUNT whose pipelines it reads in the query the
     // connector writes.
@@ -734,8 +821,13 @@ pub(super) const PROVIDER_API_CONNECTORS: &[ConnectorProfile] = &[
                 "Enter the subdomain of the Hex workspace this connection reads.",
                 PROPERTY_LOCATION_PATH,
             )
-            .supplied_at_connection_creation(),
-            published_base_address("https://{SUBDOMAIN}.hex.tech"),
+            .supplied_at_connection_creation()
+            // Recorded: the subdomain the provider serves a workspace of the product's own
+            // tenant on, which is the value a create that states none is served with.
+            .defaulting_to("app"),
+            published_base_address("https://{SUBDOMAIN}.hex.tech")
+                .published()
+                .required(),
         ])
         .credentials(&[bearer_credential(
             "accessToken",
@@ -767,8 +859,13 @@ pub(super) const PROVIDER_API_CONNECTORS: &[ConnectorProfile] = &[
                 "Enter the pod the Insightly account this connection reads lives on.",
                 PROPERTY_LOCATION_PATH,
             )
-            .supplied_at_connection_creation(),
-            published_base_address("https://api.{POD}.insightly.com"),
+            .supplied_at_connection_creation()
+            // Recorded: the pod the provider serves an account on when its catalog names no
+            // other, which is the value a create that states none is served with.
+            .defaulting_to("na1"),
+            published_base_address("https://api.{POD}.insightly.com")
+                .published()
+                .required(),
         ])
         .credentials(&[basic_credential(
             "api_key",
@@ -790,6 +887,16 @@ pub(super) const PROVIDER_API_CONNECTORS: &[ConnectorProfile] = &[
             "api_key",
             "The API key Klaviyo issues for your account.",
             KLAVIYO_API_KEY_FORMAT,
+        )]),
+    // The conversational-AI platform served at the one address its provider runs its app on, read
+    // with the key that provider issues presented as a bearer token.
+    profile("LIVECHATAI")
+        .properties(&[published_base_address("https://app.livechatai.com")
+            .published()
+            .required()])
+        .credentials(&[bearer_credential(
+            "api_key",
+            "The API key LiveChatAI issues for your account.",
         )]),
     // The marketing platform: its API takes the APPLICATION the key was issued for and the key
     // itself, each under a header the provider names after itself, and is served at the one
@@ -934,6 +1041,19 @@ pub(super) const PROVIDER_API_CONNECTORS: &[ConnectorProfile] = &[
         addressed_by(
             "INSTANCE_HOST",
             "Enter the host of the Pipeliner instance this connection reaches.",
+            PROPERTY_LOCATION_PATH,
+        ),
+        published_base_address("https://{INSTANCE_HOST}"),
+    ]),
+    // The automation server served on the account's OWN INSTANCE, called with an account's own
+    // user name and password
+    // ([`REST_CONNECTORS_TAKING_ACCOUNT_CREDENTIALS`](super::REST_CONNECTORS_TAKING_ACCOUNT_CREDENTIALS)):
+    // the host that instance answers on is the one thing a create has to name, and the address
+    // the connector reaches is written over it.
+    profile("JENKINS").properties(&[
+        addressed_by(
+            "INSTANCE_HOST",
+            "Enter the host of the Jenkins instance this connection reaches.",
             PROPERTY_LOCATION_PATH,
         ),
         published_base_address("https://{INSTANCE_HOST}"),

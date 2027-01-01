@@ -22,11 +22,11 @@
 //!
 //! "Failures for individual sessions are returned in the errors list and do not fail the
 //! whole request": an ARN that names no session of this caller — unknown, past its own
-//! expiry, or owned by another identity or another account — is one `errors` entry carrying
-//! the same error code and sentence this service's `ResourceNotFoundException` states for a
-//! resource that does not exist, and every other named session is revoked. So the two lists
-//! together name every ARN the request carried, each exactly once, in the order the request
-//! named them.
+//! expiry, or owned by another identity or another account — is one `errors` entry naming
+//! the error class it failed under by its exception NAME and stating that class's own
+//! sentence ([`crate::state::session_not_found_entry`]), and every other named session is
+//! revoked. So the two lists together name every ARN the request carried, each exactly
+//! once, in the order the request named them.
 //!
 //! `reason` is "the reason for revoking the sessions": the model gives a session no member
 //! to report one back on — neither `Session` nor `GetSessionOutput` declares one — so it is
@@ -190,12 +190,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             if store.revoke_session(&session_arn, input.principal_arn.as_deref(), &caller, now) {
                 revoked_sessions.push(RevokedSession { session_arn });
             } else {
-                let not_found = crate::state::resource_not_found();
-                errors.push(BatchRevokeSessionError {
-                    session_arn,
-                    code: not_found.error,
-                    message: not_found.message,
-                });
+                // A partial-failure entry, not a top-level refusal: it carries the NAME of
+                // the error class (`crate::state::session_not_found_entry`), which is what a
+                // client branching on `errors[].code` reads, rather than the OAuth 2.0 enum
+                // value the top-level `ResourceNotFoundException$error` member carries.
+                errors.push(crate::state::session_not_found_entry(session_arn));
             }
         }
 

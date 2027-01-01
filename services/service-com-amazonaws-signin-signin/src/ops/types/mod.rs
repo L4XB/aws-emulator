@@ -13,6 +13,12 @@
 //! `pub mod <operation>;` per operation and glob-re-exports both, so a submodule
 //! here named after an operation would make that operation's own module name
 //! ambiguous inside `ops` (`E0659`).
+//!
+//! The ONE exception to the re-export is `session_not_found_types`, declared below but
+//! NOT glob-re-exported: it holds a second copy of `ResourceNotFoundException` — the one
+//! a SESSION lookup puts on the wire, carrying `message` alone — under the Rust name of
+//! the shape, so a glob exporting it too would make every use of that name ambiguous. The
+//! operations that serialize that copy import it by path, which shadows the glob.
 
 pub mod batch_revoke_sessions_types;
 pub mod create_bearer_token_types;
@@ -30,6 +36,7 @@ pub mod list_sessions_types;
 pub mod put_console_authorization_configuration_types;
 pub mod put_resource_permission_statement_types;
 pub mod revoke_o_auth2_token_with_iam_types;
+pub mod session_not_found_types;
 pub mod shared_types;
 
 #[allow(ambiguous_glob_reexports, unused_imports)]

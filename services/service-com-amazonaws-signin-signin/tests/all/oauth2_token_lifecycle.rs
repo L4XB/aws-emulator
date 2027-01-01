@@ -1095,10 +1095,15 @@ const EXCHANGED_TOKEN_CEILING: i64 = 3600;
 const ACTIVE: &str = "ACTIVE";
 const REVOKED: &str = "REVOKED";
 
-/// The `error` code and the sentence this service states for a resource that does not
-/// exist, which is also what a per-session failure of a batch revoke carries.
-const RESOURCE_NOT_FOUND_CODE: &str = "RESOURCE_NOT_FOUND";
-const RESOURCE_NOT_FOUND_MESSAGE: &str = "Requested resource not found";
+/// The exception NAME a per-session failure of a batch revoke names its error class by —
+/// an `errors` entry of a 200 response carries the name, not the `OAuth2ErrorCode` value a
+/// top-level refusal's `error` member carries — and the sentence that entry states.
+const SESSION_NOT_FOUND_CODE: &str = "ResourceNotFoundException";
+const SESSION_NOT_FOUND_MESSAGE: &str = "No session found for the given sessionArn";
+
+/// The sentence `GetSession` states for a `sessionArn` that resolves to no session this
+/// caller has.
+const ACTIVE_SESSION_NOT_FOUND_MESSAGE: &str = "No active session found for the given sessionArn";
 
 /// One row of [`a_bearer_token_lasts_the_duration_the_grant_admits`]: the case, the
 /// `resource` the token is for, the `durationSeconds` the request states, and either the
@@ -1438,8 +1443,8 @@ async fn a_grant_opens_a_session_that_get_session_reports() {
         "the token's signin_session claim must name the session that was opened"
     );
 
-    // A session this service never opened is not found — reported with this service's own
-    // not-found code and sentence.
+    // A session this service never opened is not found — reported with the sentence this
+    // lookup states, in a body that carries no OAuth 2.0 `error` member.
     let unknown = get_session(
         &em,
         json!({"sessionArn": format!("{prefix}00000000-0000-4000-8000-000000000000")}),
@@ -1449,14 +1454,14 @@ async fn a_grant_opens_a_session_that_get_session_reports() {
         (
             unknown.status,
             unknown.error_code(),
-            unknown.string("error"),
+            unknown.has("error"),
             unknown.string("message")
         ),
         (
             404,
             "ResourceNotFoundException",
-            RESOURCE_NOT_FOUND_CODE,
-            RESOURCE_NOT_FOUND_MESSAGE
+            false,
+            ACTIVE_SESSION_NOT_FOUND_MESSAGE
         ),
         "an unopened session must be reported as not found, got {} with {:?}",
         unknown.status,
@@ -1584,8 +1589,8 @@ async fn whose_sessions_a_request_sees_is_the_principal_filter_rule() {
                 &json!([]),
                 &json!([{
                     "sessionArn": session_arn,
-                    "code": RESOURCE_NOT_FOUND_CODE,
-                    "message": RESOURCE_NOT_FOUND_MESSAGE,
+                    "code": SESSION_NOT_FOUND_CODE,
+                    "message": SESSION_NOT_FOUND_MESSAGE,
                 }])
             ),
             "case {case:?}: a session this caller does not have is a per-session failure, \
@@ -1631,8 +1636,8 @@ async fn revoking_a_session_revokes_its_tokens_and_is_idempotent() {
             &json!([{"sessionArn": session_arn}]),
             &json!([{
                 "sessionArn": unknown,
-                "code": RESOURCE_NOT_FOUND_CODE,
-                "message": RESOURCE_NOT_FOUND_MESSAGE,
+                "code": SESSION_NOT_FOUND_CODE,
+                "message": SESSION_NOT_FOUND_MESSAGE,
             }])
         ),
         "the two lists together must name every ARN the request carried, got {} with {:?}",

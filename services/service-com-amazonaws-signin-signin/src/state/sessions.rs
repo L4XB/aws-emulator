@@ -18,7 +18,9 @@
 
 use std::time::SystemTime;
 
-use crate::ops::types::{GetSessionOutput, Session};
+use crate::ops::types::{
+    BatchRevokeSessionError, GetSessionOutput, ResourceNotFoundException, Session,
+};
 
 use super::{
     epoch_seconds, random_uuid, signin_session_arn, ComAmazonawsSigninSigninState, NewToken,
@@ -50,6 +52,39 @@ const ROLE_ARN_SEGMENT: &str = ":role/";
 /// The largest page `ListSessions` serves, and the page size it uses when the request names
 /// no `maxResults`: `ListSessionsInput$maxResults` is modelled `@range(min: 1, max: 100)`.
 pub const SESSION_PAGE_LIMIT: i32 = 100;
+
+/// What a PER-SESSION failure of `BatchRevokeSessions` states for an ARN that names no
+/// session of this caller.
+///
+/// Fixed text in full: the sentence names the request MEMBER the offending ARN arrived on
+/// (`sessionArns`' element, spelled as the singular the entry's sibling `sessionArn`
+/// carries) rather than interpolating the ARN, which the entry states beside it.
+pub const SESSION_NOT_FOUND_MESSAGE: &str = "No session found for the given sessionArn";
+
+/// What `GetSession` states for a `sessionArn` that names no session this caller has.
+///
+/// Fixed text in full, naming the member the session was addressed by for the same reason
+/// [`SESSION_NOT_FOUND_MESSAGE`] does. The two sentences differ as the operations do: a
+/// lookup reports that no ACTIVE session answers for the ARN, which is what makes an
+/// expired or never-opened session indistinguishable from one of another identity.
+pub const ACTIVE_SESSION_NOT_FOUND_MESSAGE: &str =
+    "No active session found for the given sessionArn";
+
+/// The `errors` entry `BatchRevokeSessions` reports `session_arn` with when it names no
+/// session of this caller.
+///
+/// `BatchRevokeSessions` is a partial-failure batch, so this is an ENTRY of a 200 response
+/// and not a top-level exception: its `code` is therefore the exception NAME of the error
+/// class the entry failed under — read off the modelled shape itself — and not the
+/// `OAuth2ErrorCode` value that shape's own `error` member carries, which belongs on a
+/// top-level refusal. `sessionArn` is the only part taken from the request.
+pub fn session_not_found_entry(session_arn: String) -> BatchRevokeSessionError {
+    BatchRevokeSessionError {
+        session_arn,
+        code: ResourceNotFoundException::shape_name().to_string(),
+        message: SESSION_NOT_FOUND_MESSAGE.to_string(),
+    }
+}
 
 /// One sign-in session, as this emulator persists it.
 #[derive(Debug, Clone)]

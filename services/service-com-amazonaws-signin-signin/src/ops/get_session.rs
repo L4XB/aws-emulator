@@ -98,6 +98,16 @@
 #[allow(unused_imports)]
 use super::types::*;
 
+// This operation's 404 carries `message` ALONE: the copy of `ResourceNotFoundException`
+// declared for a session lookup leaves the OAuth 2.0 `error` member off the wire, which is
+// the body AWS serves for a session that does not answer. The explicit import SHADOWS the
+// glob above, which brings in the copy the resource-policy and console-authorization
+// refusals carry that member on, and the schema comes with it so the error channel
+// describes the shape exactly as this operation puts it on the wire.
+use super::types::session_not_found_types::{
+    ResourceNotFoundException, SCHEMA_RESOURCE_NOT_FOUND_EXCEPTION,
+};
+
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
 // expansion fails with `cannot find macro 'smithy' in this scope` and the
@@ -192,11 +202,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .filter(|session| session.is_owned_by(input.principal_arn.as_deref(), &caller));
         let Some(session) = found else {
             // Unknown, past its own expiry, or owned by another identity or another
-            // account: all of them are reported as the resource not existing, which is
-            // what keeps one account's sessions invisible to another and an ended sign-in
-            // out of the answer.
+            // account: all of them are reported as no ACTIVE session answering for the ARN,
+            // which is what keeps one account's sessions invisible to another and an ended
+            // sign-in out of the answer.
             return Err(GetSessionErrorModeled::ResourceNotFoundException(
-                crate::state::resource_not_found(),
+                ResourceNotFoundException {
+                    message: crate::state::ACTIVE_SESSION_NOT_FOUND_MESSAGE.to_string(),
+                },
             )
             .into());
         };

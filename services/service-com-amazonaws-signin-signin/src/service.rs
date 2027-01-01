@@ -48,12 +48,33 @@
 //! cannot accept is refused with. The anonymous form is also what the claim below reaches:
 //! `CreateOAuth2Token` lists NO auth scheme, so its request carries no SigV4 credential
 //! scope and names no service at all, and is claimed by the route its model binds.
+//!
+//! ## What a constraint clause quotes
+//!
+//! Every operation is served behind the layer that states the VALUE half of a constraint
+//! clause as the request carried it, whole
+//! ([`service_common::quoted_refusals::QuotedRefusals`]): an AWS clause quotes the value that
+//! broke the constraint however long it was, while the framework's own validating walk
+//! renders one past a ceiling of its own as a byte-bounded prefix plus a marker naming the
+//! byte count — text no AWS message carries, and text the caller never sent. That layer
+//! re-reads the request through the framework's OWN deserializer and constraint walk, so it
+//! cannot find a different set of violations from the walk behind it, and the refusal is
+//! worded by [`EmulatedService::override_refusal`] below exactly as that walk would have
+//! worded it. A request that breaks no constraint is handed straight to the operation.
+//!
+//! The REQUIREMENT half of a clause is [`constraint_messages`]: how this service publishes a
+//! `@pattern` back.
 
+pub mod constraint_messages;
 pub mod oauth2_token_endpoint;
 
+#[cfg(test)]
+mod session_refusal_tests;
+
 use oauth2_token_endpoint::{Endpoint, OAuth2TokenEndpoint};
+use service_common::quoted_refusals::QuotedRefusals;
 use smithy_server_runtime::{
-    http, ErasedOperation, OperationRoutingTable, Refusal, Refused, Service,
+    http, ErasedOperation, Operation, OperationRoutingTable, Refusal, Refused, Service,
 };
 use std::sync::Arc;
 
@@ -64,11 +85,15 @@ use std::sync::Arc;
 /// router builds one shared engine and hands it to `new`.
 pub struct EmulatedService<Eng: Send + Sync + 'static> {
     entry: crate::ServiceDefinition<Eng>,
-    /// The three `/v1/token` operations the generated table also holds, each wrapped in
-    /// [`OAuth2TokenEndpoint`] as the form of the endpoint it serves. Keyed by the routing
-    /// key the protocol resolves — the key the generated table uses — and built from the
-    /// SAME shared engine, so a wrapped operation reads and writes the one store.
-    token_endpoints: OperationRoutingTable,
+    /// Every operation the generated table also holds, each wrapped in the layer(s) it is
+    /// served behind: the quoting layer that states a constraint clause's value as the
+    /// request carried it, and — for the three `/v1/token` forms — the
+    /// [`OAuth2TokenEndpoint`] wrapper around it, so a token request is read and refused the
+    /// way that endpoint's OAuth 2.0 wire contract states before any constraint is judged.
+    /// Keyed by the routing key the protocol resolves — the key the generated table uses —
+    /// and built from the SAME shared engine, so a wrapped operation reads and writes the one
+    /// store.
+    operations: OperationRoutingTable,
 }
 
 impl EmulatedService<::engine::InMemoryEngine> {
@@ -76,33 +101,63 @@ impl EmulatedService<::engine::InMemoryEngine> {
     /// generated [`ServiceDefinition`], which constructs each operation from it; the
     /// operation's behaviour lives in that operation's own `impl Operation`.
     pub fn new(engine: Arc<::engine::InMemoryEngine>) -> Self {
-        let mut token_endpoints = OperationRoutingTable::new();
-        token_endpoints.add_operation(
-            "CreateOAuth2Token",
-            Box::new(OAuth2TokenEndpoint::new(
-                crate::ops::create_o_auth2_token::CreateOAuth2Token::new(Arc::clone(&engine)),
-                Endpoint::ClientAuthenticated,
-            )) as Box<dyn ErasedOperation>,
+        let mut operations = OperationRoutingTable::new();
+        // Serve each named operation behind the quoting layer, under its own modelled
+        // routing key.
+        macro_rules! quoting {
+            ($($module:ident :: $operation:ident),+ $(,)?) => {
+                $({
+                    operations.add_operation(
+                        <crate::ops::$module::$operation<::engine::InMemoryEngine> as Operation>::NAME,
+                        Box::new(QuotedRefusals::restoring_elided_values(
+                            crate::ops::$module::$operation::new(Arc::clone(&engine)),
+                        )) as Box<dyn ErasedOperation>,
+                    );
+                })+
+            };
+        }
+        quoting!(
+            batch_revoke_sessions::BatchRevokeSessions,
+            create_o_auth2_token_with_token_exchange::CreateOAuth2TokenWithTokenExchange,
+            delete_console_authorization_configuration::DeleteConsoleAuthorizationConfiguration,
+            delete_resource_permission_statement::DeleteResourcePermissionStatement,
+            get_console_authorization_configuration::GetConsoleAuthorizationConfiguration,
+            get_resource_policy::GetResourcePolicy,
+            get_session::GetSession,
+            introspect_o_auth2_token_with_iam::IntrospectOAuth2TokenWithIAM,
+            list_resource_permission_statements::ListResourcePermissionStatements,
+            list_sessions::ListSessions,
+            put_console_authorization_configuration::PutConsoleAuthorizationConfiguration,
+            put_resource_permission_statement::PutResourcePermissionStatement,
+            revoke_o_auth2_token_with_iam::RevokeOAuth2TokenWithIAM,
         );
-        token_endpoints.add_operation(
-            "CreateOAuth2TokenWithIAM",
-            Box::new(OAuth2TokenEndpoint::new(
-                crate::ops::create_o_auth2_token_with_iam::CreateOAuth2TokenWithIAM::new(
-                    Arc::clone(&engine),
-                ),
-                Endpoint::IamSigned,
-            )) as Box<dyn ErasedOperation>,
-        );
-        token_endpoints.add_operation(
-            "CreateBearerToken",
-            Box::new(OAuth2TokenEndpoint::new(
-                crate::ops::create_bearer_token::CreateBearerToken::new(Arc::clone(&engine)),
-                Endpoint::Bearer,
-            )) as Box<dyn ErasedOperation>,
+        // Serve each `/v1/token` form behind its endpoint wrapper, with the quoting layer
+        // INSIDE it: the endpoint judges the request's OAuth 2.0 parameters first, as it
+        // always did, and a request it accepts reaches the same quoting layer every other
+        // operation is served behind.
+        macro_rules! token_endpoint {
+            ($($module:ident :: $operation:ident => $endpoint:expr),+ $(,)?) => {
+                $({
+                    operations.add_operation(
+                        <crate::ops::$module::$operation<::engine::InMemoryEngine> as Operation>::NAME,
+                        Box::new(OAuth2TokenEndpoint::new(
+                            QuotedRefusals::restoring_elided_values(
+                                crate::ops::$module::$operation::new(Arc::clone(&engine)),
+                            ),
+                            $endpoint,
+                        )) as Box<dyn ErasedOperation>,
+                    );
+                })+
+            };
+        }
+        token_endpoint!(
+            create_o_auth2_token::CreateOAuth2Token => Endpoint::ClientAuthenticated,
+            create_o_auth2_token_with_iam::CreateOAuth2TokenWithIAM => Endpoint::IamSigned,
+            create_bearer_token::CreateBearerToken => Endpoint::Bearer,
         );
         Self {
             entry: crate::ServiceDefinition::new(engine),
-            token_endpoints,
+            operations,
         }
     }
 }
@@ -138,37 +193,49 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         req: &aws_smithy_runtime_api::http::Request,
     ) -> Option<&dyn ErasedOperation> {
         // NOT a re-route: the key is the one the generated table's own protocol resolves,
-        // and the operation it names is the one served — wrapped in `OAuth2TokenEndpoint`
+        // and the operation it names is the one served — wrapped in the layer that quotes a
+        // constraint clause's value as the request carried it, and in `OAuth2TokenEndpoint`
         // for the three `/v1/token` forms, so a token request is read and refused the way
-        // that endpoint's OAuth 2.0 wire contract states. Every other key resolves to
-        // `None` here and is served by the generated table, exactly as before.
+        // that endpoint's OAuth 2.0 wire contract states. Every request that resolves no key
+        // of this model is served exactly as before.
         let key = self.entry.protocol().routing_key(req).ok()?;
-        self.token_endpoints.get(key)
+        self.operations.get(key)
     }
 
     fn override_refusal(&self, refusal: &Refusal) -> Option<Refused> {
         // This service answers the `ValidationException` envelope the framework already
         // renders — same 400, same code, same `N validation error(s) detected:` prefix,
-        // same member paths, same echoed value — with ONE rendering of its own: a
-        // `@pattern` requirement is quoted as the expression a value has to satisfy,
-        // WITHOUT the `^` / `$` the model wraps it in to turn Smithy's find into a
-        // whole-value match. The anchoring is how the model spells that match, not part
-        // of the character grammar this service publishes, so a client that lifts the
-        // expression out of the message and re-validates locally gets the one the
-        // service advertises. The CHECK is unchanged: it still runs the model's pattern
-        // as written.
+        // same member paths — with TWO renderings of its own, both of them about one
+        // clause's REQUIREMENT half and neither about the check, which still runs the
+        // model's pattern as written:
         //
-        // That rendering is shared by every service on a JSON protocol (this one
-        // answers restJson1), so it is reached in `service-common` rather than spelled
-        // here, and it reaches every pattern-constrained member of every operation this
-        // service models rather than the one `@pattern` a recording happened to break.
+        // * a `@pattern` requirement is quoted as the expression a value has to satisfy,
+        //   WITHOUT the `^` / `$` the model wraps it in to turn Smithy's find into a
+        //   whole-value match. The anchoring is how the model spells that match, not part
+        //   of the character grammar this service publishes, so a client that lifts the
+        //   expression out of the message and re-validates locally gets the one the
+        //   service advertises. That rendering is shared by every service on a JSON
+        //   protocol (this one answers restJson1), so it is reached in `service-common`
+        //   rather than spelled here;
+        // * an ARN pattern's partition is published over the partitions an identity ARN can
+        //   name rather than pinned to one, which is this service's own grammar and lives in
+        //   `constraint_messages`.
         //
-        // It words the refusals of this service's own operations. The three forms of
-        // `POST /v1/token` are served behind `oauth2_token_endpoint`, which judges their
-        // parameters itself and answers that endpoint's RFC 6749 §5.2 error object, so a
-        // token request that endpoint refuses never reaches this envelope: an OAuth 2.0
-        // client branches on the `error` code, which an AWS constraint report carries none of.
-        ::service_common::validation_message::aws_validation_refusal(refusal)
+        // Both reach every pattern-constrained member of every operation this service
+        // models, rather than the one `@pattern` a recording happened to break.
+        //
+        // It words the refusals of this service's own operations, whether the framework's
+        // own walk found them or the quoting layer in front of each operation did — that
+        // layer asks this seam, so the two paths cannot word one refusal differently. The
+        // three forms of `POST /v1/token` are served behind `oauth2_token_endpoint`, which
+        // judges their parameters itself and answers that endpoint's RFC 6749 §5.2 error
+        // object, so a token request that endpoint refuses never reaches this envelope: an
+        // OAuth 2.0 client branches on the `error` code, which an AWS constraint report
+        // carries none of.
+        ::service_common::validation_message::aws_validation_refusal_with(
+            refusal,
+            constraint_messages::published_pattern,
+        )
     }
 
     fn override_routing_error(

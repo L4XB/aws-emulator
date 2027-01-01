@@ -450,7 +450,6 @@ struct MapKeyCase {
 
 fn map_key_cases() -> Vec<MapKeyCase> {
     let over_long_option = "a".repeat(65);
-    let over_long_tag_key = "k".repeat(129);
     vec![
         // `ConfigKey`: a key outside its grammar — an upper-case letter.
         MapKeyCase {
@@ -482,14 +481,6 @@ fn map_key_cases() -> Vec<MapKeyCase> {
             body: Some(create_body_with("Tags", json!({ "owner!": "data" }))),
             stated: map_key_clause("tags", 1, 128, TAG_KEY_EXPRESSION),
         },
-        // ...and the same shape, past its maximum, on the TAGGING surface, whose own map it is.
-        MapKeyCase {
-            label: "TagResource.Tags, past the maximum",
-            method: "POST",
-            uri: format!("/tags/{}", encode_label(&environment_arn("Tagged"))),
-            body: Some(json!({ "Tags": { over_long_tag_key.clone(): "data" } })),
-            stated: map_key_clause("tags", 1, 128, TAG_KEY_EXPRESSION),
-        },
         // `TeamNameString`: a team name one character short of its minimum.
         MapKeyCase {
             label: "CreateEnvironment.Teams, below the minimum",
@@ -501,6 +492,16 @@ fn map_key_cases() -> Vec<MapKeyCase> {
         // ...and one outside its grammar, at the member an UPDATE carries the map at — a map
         // nested inside the structure that carries the pair of team changes, and a constraint
         // of the REQUEST, so it is judged before the environment is looked up.
+        // ...and the same shape, past its maximum, on the TAGGING surface, whose own map it is:
+        // that surface resolves the environment it is addressed by BEFORE the map is measured,
+        // so the row is sent at an environment the test below stores first.
+        MapKeyCase {
+            label: "TagResource.Tags, past the maximum",
+            method: "POST",
+            uri: format!("/tags/{}", encode_label(&environment_arn("Tagged"))),
+            body: Some(json!({ "Tags": { "k".repeat(129): "data" } })),
+            stated: map_key_clause("tags", 1, 128, TAG_KEY_EXPRESSION),
+        },
         MapKeyCase {
             label: "UpdateEnvironment.Teams.AddOrUpdate, outside the grammar",
             method: "PATCH",
@@ -516,6 +517,23 @@ fn map_key_cases() -> Vec<MapKeyCase> {
 #[tokio::test]
 async fn a_map_key_outside_its_shapes_set_is_refused_at_the_map_member() {
     let harness = Harness::new();
+    // The tagging row is addressed to a STORED environment: that surface resolves its
+    // environment before the map is measured, so a row sent at an absent one would be the
+    // lookup's 404 rather than the clause under test.
+    let created = harness
+        .send(
+            "PUT",
+            "/environments/Tagged",
+            Some(create_body(&subnet_ids(2), &security_group_ids(1))),
+        )
+        .await;
+    assert_eq!(
+        created.status,
+        200,
+        "the fixture create must succeed, got {} {}",
+        created.status,
+        created.text()
+    );
 
     for case in map_key_cases() {
         let label = case.label;

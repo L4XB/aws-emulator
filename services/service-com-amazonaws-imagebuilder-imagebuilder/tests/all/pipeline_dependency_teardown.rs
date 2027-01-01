@@ -211,15 +211,15 @@ fn resource_dependency_message(arn: &str) -> String {
     )
 }
 
-/// The missing-resource sentence the INFRASTRUCTURE configuration's own read carries: the
-/// ARN the request named, quoted — which that family's own delete words the same
+/// The missing-resource sentence a configuration's own READ carries: the
+/// ARN the request named, quoted — which the INFRASTRUCTURE family's own delete words the same
 /// way.
 fn configuration_not_found_message(arn: &str) -> String {
     format!("The resource ARN '{arn}' was not found.")
 }
 
 /// The missing-resource sentence that names the kind the ARN identifies — what every lookup of
-/// a recipe carries, and what the distribution configuration's own read and delete carry.
+/// a recipe carries, and what the distribution configuration's own delete carries.
 fn required_resource_message(kind: &str, arn: &str) -> String {
     format!("The following required resource '{kind}' cannot be found: '{arn}'.")
 }
@@ -502,7 +502,7 @@ async fn a_pipeline_protects_every_resource_it_references_until_it_is_gone() {
                 read: "/GetDistributionConfiguration?distributionConfigurationArn=",
                 echoed: "distributionConfigurationArn",
                 dependency: resource_dependency_message(&distribution),
-                missing: required_resource_message("DistributionConfiguration", &distribution),
+                missing: configuration_not_found_message(&distribution),
                 missing_on_delete: required_resource_message(
                     "DistributionConfiguration",
                     &distribution,

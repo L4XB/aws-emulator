@@ -77,6 +77,21 @@ fn stated_clause() -> StatedClause {
         .refused_as(super::stated_refusals::stated_over)
 }
 
+/// The same statement for an operation that ADDRESSES its subject and resolves it before the
+/// body's map is measured: everything above less the key check.
+///
+/// A write to the `/tags/{ResourceArn}` surface names its environment in the URI and resolves
+/// it first, so nothing the tag map holds is measured ahead of that lookup and a request
+/// naming no environment of this Region is answered by the lookup whatever its keys spell.
+/// The clause about a bounded COLLECTION is unaffected: that bound is the map MEMBER's own and
+/// the framework's walk reports it, so such a request is still refused with the map the request
+/// carried quoted.
+fn stated_clause_resolving_the_subject_first() -> StatedClause {
+    StatedClause::under(super::VALIDATION_EXCEPTION)
+        .stating_clauses(super::stated_refusals::constraint_clause)
+        .refused_as(super::stated_refusals::stated_over)
+}
+
 /// The operations served so that a constraint clause about a collection member states the
 /// collection the request carried and one about a map's keys is stated at all, each built from
 /// the SAME shared engine, so a wrapped operation reads and writes the one store.
@@ -98,15 +113,24 @@ pub(super) fn quoting_submitted_collections<Eng: Send + Sync + 'static>(
     table.quoting(crate::ops::update_environment::UpdateEnvironment::new(
         Arc::clone(engine),
     ));
-    // The `Tags` map and its keys.
-    table.quoting(crate::ops::tag_resource::TagResource::new(Arc::clone(
-        engine,
-    )));
     // `tagKeys`, a `TagKeyList` bound at `@length(max 50)`.
     table.quoting(crate::ops::untag_resource::UntagResource::new(Arc::clone(
         engine,
     )));
-    table.finish()
+    let mut table = table.finish();
+    // The `Tags` map, whose bound is stated over the map the request carried — and whose KEYS
+    // this surface measures nothing of, because the ARN it is addressed by is resolved first
+    // ([`stated_clause_resolving_the_subject_first`]).
+    table.add_operation(
+        <crate::ops::tag_resource::TagResource<Eng> as ::smithy_server_runtime::Operation>::NAME,
+        Box::new(
+            ::service_common::submitted_collections::QuotingSubmittedCollections::new(
+                crate::ops::tag_resource::TagResource::new(Arc::clone(engine)),
+                stated_clause_resolving_the_subject_first(),
+            ),
+        ),
+    );
+    table
 }
 
 #[cfg(test)]

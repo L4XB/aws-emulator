@@ -12,8 +12,10 @@
 //! cleared through the same member, exactly as the table's own ceiling is
 //! (`OnDemandThroughput$MaxReadRequestUnits`: "to remove the maximum OnDemandThroughput that
 //! is currently set on your table, set the value of MaxReadRequestUnits to -1") — and that
-//! removal value is one the setting TAKES, so a dimension cleared with it reads back as it,
-//! while a dimension no request ever named is left out of the reported block.
+//! removal value REMOVES the maximum rather than becoming it, so a dimension cleared with it
+//! is left out of the block a READ reports exactly as a dimension no request ever named is, and
+//! an index with a maximum in neither dimension is read back with no block at all. The ANSWER
+//! of the call that performed a removal states it, through the member it was asked through.
 //!
 //! The rows span the three shapes a request can state — both dimensions, one of them, and
 //! the removal value — and the update half moves one dimension of an index already capped,
@@ -31,9 +33,9 @@ struct Row {
     reported: Value,
 }
 
-/// `-1` is the value a REQUEST sends to REMOVE a maximum, and the value the setting then
-/// carries for that dimension, so a dimension the request names at -1 reads back as -1 while a
-/// dimension it leaves out has no maximum to report and is left out of the block.
+/// `-1` is the value a REQUEST sends to REMOVE a maximum, so a dimension the request names at
+/// -1 has no maximum and is left out of the reported block, exactly as a dimension the request
+/// leaves out is — and an index with a maximum in neither dimension reports no block at all.
 fn rows() -> Vec<Row> {
     vec![
         Row {
@@ -58,7 +60,13 @@ fn rows() -> Vec<Row> {
             case: "the removal value in both dimensions",
             table: "IndexCeilingNone",
             requested: json!({"MaxReadRequestUnits": -1, "MaxWriteRequestUnits": -1}),
-            reported: json!({"MaxReadRequestUnits": -1, "MaxWriteRequestUnits": -1}),
+            reported: json!(null),
+        },
+        Row {
+            case: "the removal value in one dimension beside a maximum in the other",
+            table: "IndexCeilingOneRemoved",
+            requested: json!({"MaxReadRequestUnits": -1, "MaxWriteRequestUnits": 12}),
+            reported: json!({"MaxWriteRequestUnits": 12}),
         },
     ]
 }
@@ -129,10 +137,9 @@ async fn an_update_moves_one_dimension_of_an_index_ceiling_and_clears_it() {
         "case \"one dimension moved\": a later read reports the moved pair, got {described}"
     );
 
-    // And the removal value clears each dimension: the answer to the call that removed them
-    // states that removal through the member it was asked through, and every later read
-    // reports the same value — the setting carries the removal value for a dimension that has
-    // no maximum.
+    // And the removal value clears each dimension: the ANSWER of the call that removed them
+    // states the removal through the members it was asked through, while a later read reports
+    // only the maxima in force — none, so it reports no block at all.
     let cleared = ok(
         &router,
         "UpdateTable",
@@ -154,9 +161,8 @@ async fn an_update_moves_one_dimension_of_an_index_ceiling_and_clears_it() {
     let described = describe_when_active(&router, "the cleared index", table).await;
     assert_eq!(
         index_named(&described, "by-sort")["OnDemandThroughput"],
-        json!({"MaxReadRequestUnits": -1, "MaxWriteRequestUnits": -1}),
-        "case \"the ceiling removed\": a later read reports the removal value the setting \
-         carries, got {described}"
+        json!(null),
+        "case \"the ceiling removed\": a later read reports no maximum, got {described}"
     );
 }
 

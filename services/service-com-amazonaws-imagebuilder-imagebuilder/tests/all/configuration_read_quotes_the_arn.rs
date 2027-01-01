@@ -7,17 +7,17 @@
 //! observes.
 //!
 //! RULE: which missing-resource sentence a CONFIGURATION's own read carries is a fact of the
-//! RESOURCE it reports missing, not of the route: a DISTRIBUTION configuration an ARN resolves
-//! nothing for is reported, by every route that resolves one — its own read
-//! (`smithy_query(query="operation",operation="GetDistributionConfiguration")`, taking one
-//! required `@httpQuery` ARN and resolving nothing else) beside its update, its delete and the
-//! references other subjects hold — as the required resource it is, under the error this
+//! ROUTE, not of the resource: a call whose whole subject is one configuration's own ARN —
+//! either family's own read
+//! (`smithy_query(query="operation",operation="GetDistributionConfiguration,GetInfrastructureConfiguration")`,
+//! each taking one required `@httpQuery` ARN and resolving nothing else) — quotes the ARN the
+//! request carried and names no kind, under the error this
 //! service models for a resource it does not hold (`ResourceNotFoundException`, HTTP 404,
-//! `smithy_query(query="shape",shape="ResourceNotFoundException")`), naming the kind its ARN
-//! identifies: "The following required resource '<Kind>' cannot be found: '<arn>'." The sibling
-//! INFRASTRUCTURE configuration's own read quotes the ARN the request carried and names no
-//! kind — "The resource ARN '<arn>' was not found." — the sentence recorded for that family's
-//! own read.
+//! `smithy_query(query="shape",shape="ResourceNotFoundException")`): "The resource ARN '<arn>'
+//! was not found." A route that resolves a configuration FOR SOMETHING ELSE — an update, a
+//! distribution configuration's delete, the references other subjects hold — reports it as the
+//! required resource it is, naming the kind its ARN
+//! identifies: "The following required resource '<Kind>' cannot be found: '<arn>'."
 //!
 //! The rows span what the rule generalises over: which configuration family the ARN names, why
 //! the ARN resolves to nothing (nothing ever created it, it was created and deleted, its name
@@ -209,10 +209,10 @@ fn infrastructure_read_sentence(arn: &str) -> String {
     arn_sentence(arn)
 }
 
-/// The DISTRIBUTION configuration's own read names the kind its ARN identifies, as every
-/// other route that resolves one of them reports it.
+/// The DISTRIBUTION configuration's own read quotes the ARN alone too: its whole subject is
+/// that one ARN, exactly as the sibling family's read's is.
 fn distribution_read_sentence(arn: &str) -> String {
-    kind_sentence("DistributionConfiguration", arn)
+    arn_sentence(arn)
 }
 
 const DISTRIBUTION: Family = Family {

@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! End-to-end HTTP tests for the not-found sentence each CONFIGURATION's own READ carries: the
-//! kind-naming sentence the DISTRIBUTION family's read carries, as every other route that
-//! resolves one of its configurations does, against the ARN-only sentence the sibling
-//! INFRASTRUCTURE family's read carries.
+//! ARN-only sentence the DISTRIBUTION family's read carries, as the sibling INFRASTRUCTURE
+//! family's read does, against the kind-naming sentence every route that resolves a
+//! configuration FOR SOMETHING ELSE carries.
 //!
 //! Every case drives the real wire path — the production `MultiServiceRouter`, restJson1
 //! serialization, the modelled-constraint walk and the handlers — so what is asserted is what
@@ -12,15 +12,14 @@
 //! The rule under test: a lookup this service resolves to nothing is refused with the error it
 //! models for a resource it does not hold (`ResourceNotFoundException`, HTTP 404;
 //! `smithy_query(query="shape",shape="ResourceNotFoundException")` gives the shape and no
-//! message text), and WHICH sentence that refusal carries follows the RESOURCE reported missing,
-//! not the route the call took: a DISTRIBUTION configuration's own
-//! read (`smithy_query(query="operation",operation="GetDistributionConfiguration")`, taking one
-//! required `@httpQuery` ARN as its whole subject) reports it as the required resource it is,
-//! naming the kind its ARN identifies, "The
-//! following required resource '<Kind>' cannot be found: '<arn>'." — as its update, its delete, a
-//! tagging write and another resource's reference to one do — while the sibling INFRASTRUCTURE
-//! configuration's own read quotes the ARN it was asked for by itself, "The resource ARN '<arn>'
-//! was not found."
+//! message text), and WHICH sentence that refusal carries follows the ROUTE the lookup was made
+//! on: a call whose WHOLE SUBJECT is one configuration's own ARN — a configuration's own read
+//! (`smithy_query(query="operation",operation="GetDistributionConfiguration,GetInfrastructureConfiguration")`,
+//! each taking one required `@httpQuery` ARN and resolving nothing else) — quotes that ARN by
+//! itself, "The resource ARN '<arn>' was not found.", while a route that resolves a
+//! configuration for something else — its update, its delete, a tagging write, another
+//! resource's reference to one — reports it as the required resource it is, naming the kind its
+//! ARN identifies, "The following required resource '<Kind>' cannot be found: '<arn>'."
 //!
 //! The rows span what the rule generalises over: why the ARN resolves to nothing (nothing ever
 //! created it, it was created and deleted, it was created and then updated and deleted, its name
@@ -56,10 +55,10 @@ fn arn_sentence(arn: &str) -> String {
     format!("The resource ARN '{arn}' was not found.")
 }
 
-/// The sentence the DISTRIBUTION configuration's own read carries: the kind its ARN
-/// identifies, as every other route that resolves one of them reports it.
+/// The sentence a configuration's own read carries: the ARN alone, as the sibling
+/// INFRASTRUCTURE configuration's own read states it too.
 fn distribution_sentence(arn: &str) -> String {
-    kind_sentence("DistributionConfiguration", arn)
+    arn_sentence(arn)
 }
 
 /// One emulator with an empty store, mounted exactly as the router mounts it.
@@ -223,11 +222,11 @@ async fn assert_reports_missing(
 }
 
 /// RULE: the distribution configuration's own read reports an ARN it could not resolve by
-/// naming the kind that ARN identifies, whatever the reason the ARN
+/// quoting that ARN alone, whatever the reason the ARN
 /// resolves to nothing and whatever form the ARN takes — and the ARN is that sentence's only
-/// variable part beside the kind.
+/// variable part.
 #[tokio::test]
-async fn a_distribution_configuration_read_names_the_kind_it_could_not_resolve() {
+async fn a_distribution_configuration_read_quotes_the_arn_it_could_not_resolve() {
     let router = emulator();
 
     // One stored configuration per name form the modelled pattern admits, each read back, so

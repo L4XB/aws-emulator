@@ -3,21 +3,21 @@
 //! A platform branch's VERSION HISTORY as a client reads it over the wire, driven
 //! end to end over the service's awsQuery HTTP surface.
 //!
-//! The rule under test: a platform branch is listed at more than one platform
-//! version. `PlatformSummary$PlatformLifecycleState` is documented "Possible
+//! The rule under test: a listing names the ONE platform version its branch
+//! recommends. `PlatformSummary$PlatformLifecycleState` is documented "Possible
 //! values: `recommended` | empty. If an empty value is returned, the platform
-//! version is supported but isn't the recommended one for its branch", so a
-//! listing serves, besides the one version its branch recommends, the
-//! still-supported versions it superseded — each of them `Ready` and carrying no
-//! life-cycle state. For a supported branch that therefore means TWO OR MORE
-//! `Ready` rows: its newest release and at least one older sibling that sorts
-//! below it, which is the upgrade path a client reads out of the catalog and the
-//! version an environment runs when a platform update is available to it.
+//! version is supported but isn't the recommended one for its branch", and a
+//! branch "has a single recommended platform version, typically the most recent
+//! one" — so a supported branch is ONE `Ready` row carrying that state, while the
+//! still-supported release it superseded is served under its own ARN, which is the
+//! upgrade path a client reads and the version an environment runs when a platform
+//! update is available to it (`tests/all/platform_update_availability.rs` pins that
+//! half).
 //!
 //! Every row here is discovered over the WIRE — the branches from
-//! `ListPlatformBranches`, the versions from `ListPlatformVersions` — so nothing
-//! is asserted against the catalog's own constants, and the rule is asserted for
-//! every supported branch rather than for the one an issue cited. The readings
+//! `ListPlatformBranches`, the versions from `ListPlatformVersions` — so the rule is
+//! asserted for every supported branch rather than for the one an issue cited. The
+//! readings
 //! span how a client asks: one branch's own listing, the `PlatformStatus =
 //! Ready` listing grouped by branch, and a paged read that follows `NextToken`
 //! to the end.
@@ -27,6 +27,8 @@
 //! this suite adds no second copy of either.
 
 use std::collections::BTreeMap;
+
+use service_com_amazonaws_elasticbeanstalk_awselasticbeanstalkservice as eb;
 
 use crate::lifecycle::{Answer, Emulator};
 use crate::platform_branches::{branches, filter_params, list};
@@ -157,46 +159,51 @@ fn by_branch(versions: Vec<Listed>) -> BTreeMap<String, Vec<Listed>> {
     grouped
 }
 
-/// Assert the rule over one branch's rows: two or more `Ready` versions, exactly
-/// one of them the branch's recommended one, and every other one ordering below
-/// it.
+/// Assert the rule over one branch's rows: exactly one `Ready` version, the branch's
+/// recommended one, and the release it superseded named by no row of the listing — that
+/// release is served under its own ARN instead.
 fn holds_for_branch(case: &str, branch_name: &str, versions: &[Listed]) {
     let row = &format!("{case}: {branch_name}");
     let ready: Vec<&Listed> = versions
         .iter()
         .filter(|version| version.status == READY)
         .collect();
-    assert!(
-        ready.len() >= 2,
-        "case {row:?}: a branch is listed at its recommended version and the ones it superseded, \
-         so it must serve two or more {READY} versions, got {versions:?}"
-    );
-    let recommended: Vec<&&Listed> = ready
-        .iter()
-        .filter(|version| version.lifecycle_state == RECOMMENDED)
-        .collect();
     assert_eq!(
-        recommended.len(),
+        ready.len(),
         1,
-        "case {row:?}: a branch has a single recommended platform version, got {versions:?}"
+        "case {row:?}: a branch is listed at the version it recommends, so it must serve exactly \
+         one {READY} version, got {versions:?}"
     );
-    let recommended = recommended[0];
-    for version in ready.iter().filter(|version| {
-        version.version != recommended.version
-    }) {
-        assert_eq!(
-            version.lifecycle_state, "",
-            "case {row:?}: version {:?} is not the recommended one, so it carries no \
-             PlatformLifecycleState, got {:?}",
-            version.version, version.lifecycle_state
-        );
+    let recommended = ready[0];
+    assert_eq!(
+        recommended.lifecycle_state, RECOMMENDED,
+        "case {row:?}: the one version a listing names for a branch is its recommended one, got \
+         {:?}",
+        recommended.lifecycle_state
+    );
+    if let Some(superseded) = superseded_of(branch_name) {
         assert!(
-            orders_below(&version.version, &recommended.version),
-            "case {row:?}: the older sibling {:?} must order below the recommended {:?}",
-            version.version,
+            orders_below(&superseded, &recommended.version),
+            "case {row:?}: the older sibling {superseded:?} must order below the recommended {:?}",
             recommended.version
         );
+        assert!(
+            !versions
+                .iter()
+                .any(|version| version.version == superseded),
+            "case {row:?}: the release the recommended one superseded is no row of a listing, got \
+             {versions:?}"
+        );
     }
+}
+
+/// The release the current version of `branch_name` superseded, read off the service's own
+/// catalog — the release a listing no longer names and an environment can still run.
+fn superseded_of(branch_name: &str) -> Option<String> {
+    eb::state::SOLUTION_STACKS
+        .iter()
+        .find(|stack| stack.branch_name == branch_name)
+        .and_then(|stack| stack.superseded_version())
 }
 
 #[tokio::test]

@@ -167,11 +167,18 @@ pub(crate) struct Branch {
 /// below are asserted over real catalog rows. `pub(crate)` for the reason
 /// [`Branch`] is.
 pub(crate) fn branches(count: usize) -> Vec<Branch> {
+    branches_where(count, |_from, _to| true)
+}
+
+/// [`branches`] over the rows whose two releases satisfy `step` — how far the current
+/// release stands above the one it superseded, which is what an environment's `UpdateLevel`
+/// is held to.
+pub(crate) fn branches_where(count: usize, step: fn(&str, &str) -> bool) -> Vec<Branch> {
     let branches: Vec<Branch> = eb::state::SOLUTION_STACKS
         .iter()
         .filter_map(|stack| {
             let from_version = stack.superseded_version()?;
-            Some(Branch {
+            step(&from_version, stack.platform_version).then(|| Branch {
                 branch_name: stack.branch_name,
                 from_arn: eb::state::platform_arn_of(
                     TEST_REGION,
@@ -192,6 +199,18 @@ pub(crate) fn branches(count: usize) -> Vec<Branch> {
         "case \"catalog spread\": expected {count} branches publishing a superseded release"
     );
     branches
+}
+
+/// Whether `to` stands a MINOR release above `from`: the two differ before their last
+/// component, which is the step an environment held to `patch` may not take.
+pub(crate) fn is_minor_step(from: &str, to: &str) -> bool {
+    let line = |version: &str| {
+        version
+            .rsplit_once('.')
+            .map(|(line, _patch)| line.to_string())
+            .unwrap_or_else(|| version.to_string())
+    };
+    line(from) != line(to)
 }
 
 /// The awsQuery parameters for the configuration `settings`, each a
@@ -480,19 +499,34 @@ async fn an_environments_managed_actions_are_the_maintenance_its_configuration_a
 
 /// RULE: a platform update is scheduled only where the environment's
 /// `UpdateLevel` admits the release it would move to — `patch` admits only a
-/// release inside the version line the environment already runs, and this
-/// catalog's superseded release is a MINOR step below its branch's current one.
+/// release inside the version LINE the environment already runs, so it admits a branch whose
+/// current release is a patch above the one it superseded and not one whose step is a minor
+/// release.
 #[tokio::test]
 async fn a_platform_update_is_scheduled_only_up_to_the_configured_update_level() {
     // Rows: the option's two published values and the unset case, which is held
-    // to neither level.
+    // to neither level — against branches whose step is a MINOR release, which `patch` does
+    // not admit, and then against one whose step is a PATCH, which it does.
     let cases: [(&str, Option<&str>, bool); 3] = [
         ("no update level stated", None, true),
         ("minor updates allowed", Some("minor"), true),
         ("only patch updates allowed", Some("patch"), false),
     ];
+    let within_the_line: [(&str, Option<&str>, bool); 3] = [
+        ("no update level stated", None, true),
+        ("minor updates allowed", Some("minor"), true),
+        ("only patch updates allowed", Some("patch"), true),
+    ];
 
-    for branch in branches(2) {
+    let rows = branches_where(2, is_minor_step)
+        .into_iter()
+        .map(|branch| (cases, branch))
+        .chain(
+            branches_where(1, |from, to| !is_minor_step(from, to))
+                .into_iter()
+                .map(|branch| (within_the_line, branch)),
+        );
+    for (cases, branch) in rows {
         let emulator = Emulator::new();
         application(&emulator, "level-app").await;
         for (index, (case, level, scheduled)) in cases.iter().enumerate() {

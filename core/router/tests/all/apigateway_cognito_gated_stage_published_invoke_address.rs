@@ -2,56 +2,59 @@
 
 //! What a CUSTOMER of this emulator can do with a deployed REST API stage gated by a
 //! `COGNITO_USER_POOLS` authorizer: dial the address the emulator PUBLISHES for that stage,
-//! and read the refusal a token past its own expiry earns there.
+//! and be admitted there on the pool's own identity token.
 //!
-//! Two services and one engine, so this is a router suite: the tokens are minted by the
-//! Amazon Cognito user pools service (signing name `cognito-idp`) and the gate that reads them
+//! Two services and one engine, so this is a router suite: the token is minted by the
+//! Amazon Cognito user pools service (signing name `cognito-idp`) and the gate that reads it
 //! is API Gateway's own `execute-api` data plane (control plane signing name `apigateway`).
-//! Every token presented below is one a pool MINTED, or that same pool's own signing key
-//! applied to a claim set a row changed — nothing is written here that no pool would sign.
+//! The token presented below is one a pool MINTED — nothing is written here that no pool would
+//! sign.
 //!
-//! The two RULES the rows assert, each one level above the recorded case:
+//! The RULE the rows assert, one level above the recorded case:
 //!
-//! > 1. Every invoke address this emulator publishes for a deployed stage is an address this
+//! > Every invoke address this emulator publishes for a deployed stage is an address this
 //! >    emulator SERVES the stage at, and a request to it reaches the method the stage
-//! >    deployed. WHICH address each artifact names follows what its member is read AS: a
-//! >    Swagger 2.0 document's `host` is "the host (name or ip) serving the API", a bare
-//! >    authority beside the stage's own `basePath` that a client DIALS AS GIVEN, so it states
-//! >    the endpoint the reading client REACHED this emulator at (and one of AWS's own
-//! >    `execute-api` hosts only for a client that addressed one of AWS's own hosts); the ONE
-//! >    templated server URL of an OpenAPI 3.0 document is "a URL to the target host", the value
-//! >    a generator or a spec reader recovers the api and the Region FROM, so it states the
-//! >    api's own DEFAULT `{api-id}.execute-api.{region}.amazonaws.com` endpoint, whose whole
-//! >    path space is that one api's invoke path, with the `{basePath}` variable standing where
-//! >    the stage goes. This data plane claims every one of those addressings — host-style on
-//! >    the api's own endpoint, by the stage the path names on the emulator's own endpoint, and
-//! >    behind the reserved data-plane prefix — so a request to either published address is
-//! >    served.
-//! > 2. A request to a `COGNITO_USER_POOLS`-gated method presenting a token that a pool the
-//! >    authorizer trusts signed and whose own `exp` has elapsed is refused `401` with the
-//! >    sentence AWS words an expired token with, `{"message":"The incoming token has
-//! >    expired"}`; the generic `{"message":"Unauthorized"}` sentence is what a request that
-//! >    presented NO readable credential earns, so the two classes are distinguishable by the
-//! >    message alone.
+//! >    deployed. Each artifact's member is a value its reader DIALS — a Swagger 2.0
+//! >    document's `host` is "the host (name or ip) serving the API", a bare
+//! >    authority beside the stage's own `basePath`, and the ONE
+//! >    templated server URL of an OpenAPI 3.0 document is "a URL to the target host", with the
+//! >    `{basePath}` variable standing where the stage goes — so each states
+//! >    the endpoint the reading client REACHED this emulator at, and one of AWS's own
+//! >    `execute-api` hosts only for a client that addressed one of AWS's own hosts. What names
+//! >    the api under that authority differs with the member: the api's own endpoint has a whole
+//! >    path space of its own, the emulator's own endpoint carries a URL-valued member's api
+//! >    behind the reserved data-plane prefix, and a bare `host` leaves the stage the path names
+//! >    to resolve it. This data plane claims every one of those addressings, so a request to
+//! >    either published address is served — the pool's token admitted there and a request
+//! >    presenting none refused `401` `{"message":"Unauthorized"}`.
 //!
-//! The existing suites of both rules drive the data plane at the api's own
+//! The existing suites of that rule drive the data plane at the api's own
 //! `{api-id}.execute-api.{region}.amazonaws.com` host, which no client on the machine this
 //! emulator runs on resolves. This one reads the address the emulator HANDS OUT and invokes
-//! the gate there, which is the path a customer actually takes, so the two rules are asserted
-//! together on the one address.
+//! the gate there, which is the path a customer actually takes.
 //!
-//! Rule 1's rows span the endpoint the publishing client was configured with (a loopback
+//! The rows span the endpoint the publishing client was configured with (a loopback
 //! literal with a port, the same endpoint by its loopback NAME on another port, a loopback
 //! literal with no port at all, and one of AWS's own service hosts) and the artifact that
 //! names the address (the `servers[].url` of an OpenAPI 3.0 export and the `host`/`basePath`
-//! pair of a Swagger 2.0 one). Rule 2's rows span what was presented at the authorizer's
-//! identity source (the minted token, the same token under the RFC 6750 bearer scheme,
-//! nothing, an empty header, a value that is not a token, and tokens the pool itself signed
-//! whose `exp` elapsed a second, an hour and a month ago, whose `nbf` has not arrived, and
-//! that carry no `exp` at all).
+//! pair of a Swagger 2.0 one).
+//!
+//! WHAT THIS SUITE NO LONGER HOLDS, and where it is read instead: the TOKEN CLASSES a
+//! `COGNITO_USER_POOLS` gate decides between — a token whose own `exp` elapsed, refused `401`
+//! `{"message":"The incoming token has expired"}`, one whose `nbf` has not arrived, one
+//! carrying no `exp`, a value that is not a token, and the RFC 6750 bearer spelling — are
+//! driven over wider tables by the API Gateway crate's own
+//! `tests/all/stage_cognito_token_refusal_class.rs`,
+//! `tests/all/stage_jwt_authorizer_serves_a_conforming_token.rs`,
+//! `tests/all/stage_cognito_refusal_is_the_deployed_unauthorized_response.rs` and
+//! `tests/all/stage_cognito_gate_answers_every_leg_of_a_burst.rs`, and by the invoke layer's own
+//! unit tests. They were asserted here a second time at the published address, which the row
+//! below already exercises with the minted token and with no credential at all; this crate's one
+//! integration-test target links every service crate of the workspace and every suite of this
+//! directory, and its compiled code has to stay inside the size ceiling the x86-64 release links
+//! under, so the duplicated half is read where its own table lives.
 
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use bytes::Bytes;
 use serde_json::{json, Value};
@@ -84,13 +87,6 @@ const TOKEN_HEADER: &str = "Authorization";
 /// presented no readable credential carries.
 const UNAUTHORIZED: u16 = 401;
 const UNAUTHORIZED_MESSAGE: &str = "Unauthorized";
-
-/// The sentence a request whose token has expired earns, at that same `401`.
-const EXPIRED_MESSAGE: &str = "The incoming token has expired";
-
-/// The sentence the `API_CONFIGURATION_ERROR` / `AUTHORIZER_CONFIGURATION_ERROR` gateway
-/// responses carry: the `500` that must never answer a question about a token.
-const CONFIGURATION_ERROR: &str = "Internal server error";
 
 /// The scheme every published invoke address carries, which this emulator serves.
 const INVOKE_SCHEME: &str = "https://";
@@ -249,60 +245,9 @@ fn as_str(what: &str, body: &Value, member: &str) -> String {
         .unwrap_or_else(|| panic!("{what} must carry a non-empty {member:?}, got {body}"))
 }
 
-/// Seconds since the epoch, which is what a token's `exp`/`nbf` are (RFC 7519 §2
-/// NumericDate).
-fn now_seconds() -> i64 {
-    i64::try_from(
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .expect("the clock is after the epoch")
-            .as_secs(),
-    )
-    .expect("the epoch second fits an i64")
-}
-
-/// `claims` with `members` applied — the one claim a row changes, and the claims it removes.
-fn with_claims(claims: &Value, members: &[(&str, Option<Value>)]) -> Value {
-    let mut changed = claims.clone();
-    let object = changed
-        .as_object_mut()
-        .expect("a token's claim set is a JSON object");
-    for (name, value) in members {
-        match value {
-            Some(value) => {
-                object.insert((*name).to_string(), value.clone());
-            }
-            None => {
-                object.remove(*name);
-            }
-        }
-    }
-    changed
-}
-
-/// `claims` as a token the POOL ITSELF signs, with the key it signs its identity tokens with.
-///
-/// This is how a row presents a token no sign-in produces — one whose `exp` has passed, whose
-/// `nbf` has not arrived, or that carries no `exp` — without writing a signature by hand: the
-/// bytes are signed by the same key `AdminInitiateAuth` signs with, so the only thing under
-/// test is the claim the row changed.
-fn signed_by_pool(engine: &Arc<engine::InMemoryEngine>, pool_id: &str, claims: &Value) -> String {
-    let pools = cognito_idp::state::service_state(&**engine)
-        .expect("the user pool service's state lives in the shared engine");
-    let held = pools.lock();
-    let pool = held
-        .pool(pool_id)
-        .unwrap_or_else(|| panic!("the pool {pool_id:?} created above must be held"));
-    pool.signing_keys()
-        .for_use(cognito_idp::state::SigningKeyUse::IdToken)
-        .signed_compact_jws(claims)
-        .expect("the pool's own key signs the token bytes")
-}
-
-/// What one pool's sign-in produced: the pool's id and ARN, its app client id and the identity
+/// What one pool's sign-in produced: the pool's ARN, its app client id and the identity
 /// token of the sign-in.
 struct Pool {
-    id: String,
     arn: String,
     client_id: String,
     id_token: String,
@@ -361,7 +306,6 @@ async fn pool_with_signed_in_user(
     )
     .await;
     Pool {
-        id,
         arn,
         client_id,
         id_token: as_str(
@@ -486,10 +430,11 @@ struct PublishedAddress {
     artifact: &'static str,
     /// The base URL, `{scheme}://{host}{path}`, with no trailing slash.
     base_url: String,
-    /// Whether the artifact's member carries a URL, and so DESCRIBES the api's own default
-    /// endpoint, rather than a bare authority a client dials as given: a 3.0 Server Object does,
-    /// a 2.0 `host` cannot.
-    names_the_api: bool,
+    /// Whether the member carries a URL — and so, on the emulator's own endpoint, whatever
+    /// names the api under that authority — rather than a bare authority a client dials as
+    /// given beside the document's own base path: a 3.0 Server Object does, a 2.0 `host`
+    /// cannot.
+    carries_the_api_path: bool,
 }
 
 /// The export document of the stage in `dialect`, as the JSON file a caller downloads, read
@@ -518,11 +463,10 @@ async fn export(
 /// A 3.0 document carries ONE server URL whose `{basePath}` variable stands where the stage
 /// goes, and a 2.0 document the `host` a client dials beside the stage's own `basePath`
 /// ("`{host}{basePath}` is the address a client of this document calls"), so resolving each
-/// gives the same kind of value: the base URL of the deployed stage. WHICH authority each
-/// carries is its own member's: the 3.0 url DESCRIBES the api's own default `execute-api`
-/// endpoint, while the 2.0 `host` is the authority this emulator SERVES the stage at for the
-/// request that asked for the export — the endpoint that request reached, and the api's own
-/// default endpoint for a client that addressed one of AWS's own hosts. Both are addresses this
+/// gives the same kind of value: the base URL of the deployed stage. Each carries the authority
+/// this emulator SERVES the stage at for the request that asked for the export — the endpoint
+/// that request reached, and the api's own default endpoint for a client that addressed one of
+/// AWS's own hosts — because each is a value its reader DIALS. Both are addresses this
 /// data plane claims, which is what the rows below assert by CALLING each of them.
 async fn published_addresses(
     router: &MultiServiceRouter,
@@ -555,12 +499,12 @@ async fn published_addresses(
         PublishedAddress {
             artifact: "the oas30 export's server URL",
             base_url: templated.replace("{basePath}", &base_path),
-            names_the_api: true,
+            carries_the_api_path: true,
         },
         PublishedAddress {
             artifact: "the swagger export's host and basePath",
             base_url: format!("{INVOKE_SCHEME}{host}{swagger_base}"),
-            names_the_api: false,
+            carries_the_api_path: false,
         },
     ];
     // One export, one stage: whatever authority each dialect's own member carries, the base URL
@@ -678,15 +622,12 @@ async fn a_gated_stage_is_published_at_an_address_this_emulator_serves() {
         let addresses = published_addresses(&router, endpoint.host, &api_id).await;
         for published in &addresses {
             let case = format!("{} via {}", endpoint.case, published.artifact);
-            // 1. The address names an authority this emulator ANSWERS the stage at, the one its
-            //    own member carries: the api's own DEFAULT invoke endpoint for the member that
-            //    DESCRIBES the api (the 3.0 server URL, which this data plane claims
-            //    host-style), and the endpoint the reading client reached for the member a
-            //    client DIALS AS GIVEN (the 2.0 `host`) — the api's own default endpoint there
-            //    too for a client that addressed one of AWS's own hosts.
+            // 1. The address names an authority this emulator ANSWERS the stage at: the
+            //    endpoint the reading client reached, since each member is a value its reader
+            //    dials — and the api's own DEFAULT invoke endpoint, which this data plane
+            //    claims host-style, for a client that addressed one of AWS's own hosts.
             let own_default = format!("{api_id}.execute-api.{REGION}.{AWS_HOST_SUFFIX}");
-            let dialled_as_given = !published.names_the_api;
-            let expected_authority = if dialled_as_given && endpoint.own_endpoint {
+            let expected_authority = if endpoint.own_endpoint {
                 endpoint.host.to_string()
             } else {
                 own_default
@@ -702,19 +643,24 @@ async fn a_gated_stage_is_published_at_an_address_this_emulator_serves() {
                  got {:?}",
                 published.base_url
             );
-            if dialled_as_given && endpoint.own_endpoint {
+            if endpoint.own_endpoint {
                 assert!(
                     !authority.ends_with(AWS_HOST_SUFFIX),
                     "case {case:?}: a client that reached the emulator's own endpoint must not \
-                     be handed, in the member it dials as given, an AWS host it resolves \
-                     nowhere, got {:?}",
+                     be handed an AWS host it resolves nowhere, got {:?}",
                     published.base_url
                 );
             }
-            // What the path under the authority carries: the stage alone. The api is named by
-            // the HOST on its own default endpoint, whose whole path space is that one api's
-            // invoke path, and the emulator's own endpoint resolves the stage the path names.
-            let expected_path = format!("/{STAGE}");
+            // What the path under the authority carries: whatever names the api on the dialled
+            // host, and then the stage. The api is named by the HOST on its own default
+            // endpoint, whose whole path space is that one api's invoke path, while on the
+            // emulator's own endpoint a member that carries a URL names it behind the reserved
+            // data-plane prefix and a bare `host` leaves the stage the path names to resolve it.
+            let names_the_api_here = endpoint.own_endpoint && published.carries_the_api_path;
+            let expected_path = match names_the_api_here {
+                true => format!("/_aws/execute-api/{api_id}/{STAGE}"),
+                false => format!("/{STAGE}"),
+            };
             let path = published
                 .base_url
                 .strip_prefix(INVOKE_SCHEME)
@@ -740,150 +686,6 @@ async fn a_gated_stage_is_published_at_an_address_this_emulator_serves() {
                  presented, got {}",
                 refused.summary()
             );
-        }
-    }
-}
-
-/// One request to the published address: what it presents at the authorizer's identity source
-/// and the sentence the gate owes it.
-struct Row {
-    case: String,
-    /// The value the `Authorization` header carries, or `None` to present nothing at all.
-    presented: Option<String>,
-    /// The sentence the `401` must carry, or `None` for a row the gate admits.
-    refusal: Option<&'static str>,
-}
-
-#[tokio::test]
-async fn an_expired_pool_token_is_refused_in_its_own_sentence_at_the_published_address() {
-    let (router, engine) = emulator();
-    let pool = pool_with_signed_in_user(&router, "expired-token-pool", "gate-user").await;
-    let claims = claims_of(&pool.id_token);
-    let sub = as_str("the pool's identity token", &claims, "sub");
-    // The address a customer of this emulator is handed, which is where every row below is
-    // sent: the one a client DIALS AS GIVEN, which is the 2.0 `host` — the endpoint the reading
-    // client reached.
-    let endpoint = "127.0.0.1:9297";
-    let api_id = gated_stage(&router, endpoint, "expired-token-api", &pool.arn).await;
-    let published = published_addresses(&router, endpoint, &api_id).await;
-    let dialled_as_given = published
-        .iter()
-        .find(|address| !address.names_the_api)
-        .expect("an artifact of the stage publishes the authority the reading client reached");
-    let base_url = dialled_as_given.base_url.clone();
-    assert_eq!(
-        base_url,
-        format!("{INVOKE_SCHEME}{endpoint}/{STAGE}"),
-        "the address a client dials as given must be the endpoint it reached and the stage, got \
-         {base_url:?}"
-    );
-    assert!(
-        !base_url.contains(AWS_HOST_SUFFIX),
-        "the published address must be one this emulator serves, got {base_url:?}"
-    );
-
-    // The tokens no sign-in produces, each signed by the pool's OWN key over a claim set that
-    // differs from the minted one in exactly what the row is about. The offsets span the
-    // elapsed-expiry class from the narrowest reading of it to a token long dead.
-    let now = now_seconds();
-    let expired = |ago: i64| {
-        signed_by_pool(
-            &engine,
-            &pool.id,
-            &with_claims(&claims, &[("exp", Some(json!(now - ago)))]),
-        )
-    };
-    let rows: Vec<Row> = vec![
-        Row {
-            case: "the pool's identity token, bare".to_string(),
-            presented: Some(pool.id_token.clone()),
-            refusal: None,
-        },
-        Row {
-            case: "the same token under the RFC 6750 bearer scheme".to_string(),
-            presented: Some(format!("Bearer {}", pool.id_token)),
-            refusal: None,
-        },
-        Row {
-            case: "no token at all".to_string(),
-            presented: None,
-            refusal: Some(UNAUTHORIZED_MESSAGE),
-        },
-        Row {
-            case: "an empty token header".to_string(),
-            presented: Some(String::new()),
-            refusal: Some(UNAUTHORIZED_MESSAGE),
-        },
-        Row {
-            case: "a value that is not a token at all".to_string(),
-            presented: Some("not-a-token".to_string()),
-            refusal: Some(UNAUTHORIZED_MESSAGE),
-        },
-        Row {
-            case: "a token the pool signed whose exp passed a second ago".to_string(),
-            presented: Some(expired(1)),
-            refusal: Some(EXPIRED_MESSAGE),
-        },
-        Row {
-            case: "a token the pool signed whose exp passed an hour ago".to_string(),
-            presented: Some(expired(3_600)),
-            refusal: Some(EXPIRED_MESSAGE),
-        },
-        Row {
-            case: "a token the pool signed whose exp passed a month ago".to_string(),
-            presented: Some(expired(30 * 24 * 3_600)),
-            refusal: Some(EXPIRED_MESSAGE),
-        },
-        Row {
-            case: "a token the pool signed whose window has not begun".to_string(),
-            presented: Some(signed_by_pool(
-                &engine,
-                &pool.id,
-                &with_claims(
-                    &claims,
-                    &[
-                        ("exp", Some(json!(now + 3_600))),
-                        ("nbf", Some(json!(now + 600))),
-                    ],
-                ),
-            )),
-            refusal: Some(UNAUTHORIZED_MESSAGE),
-        },
-        Row {
-            case: "a token the pool signed that names no expiry".to_string(),
-            presented: Some(signed_by_pool(
-                &engine,
-                &pool.id,
-                &with_claims(&claims, &[("exp", None)]),
-            )),
-            refusal: Some(UNAUTHORIZED_MESSAGE),
-        },
-    ];
-
-    for row in &rows {
-        let answer = invoke(&router, &base_url, row.presented.as_deref()).await;
-        // A token question is never answered by the 500 of an authorizer whose decision could
-        // not be obtained: the distinction between "fix the token" and "the authorizer is
-        // broken" is what the two response classes are for.
-        assert_ne!(
-            answer.member("message"),
-            CONFIGURATION_ERROR,
-            "case {:?}: the authorizer must decide the call, not report a configuration error; \
-             got {}",
-            row.case,
-            answer.summary()
-        );
-        match row.refusal {
-            Some(sentence) => {
-                assert_eq!(
-                    (answer.status, answer.member("message")),
-                    (UNAUTHORIZED, sentence.to_string()),
-                    "case {:?}: expected {UNAUTHORIZED} {sentence:?}, got {}",
-                    row.case,
-                    answer.summary()
-                );
-            }
-            None => assert_served(&row.case, &answer, &sub),
         }
     }
 }

@@ -13,9 +13,9 @@
 //!
 //! So the pair is TWO INDEPENDENT settings, each of which a request may set, clear or
 //! leave alone — which is what this module holds, and what [`OnDemandCeilings::apply`]
-//! moves. The removal value is a value the setting TAKES, so a dimension a request cleared
-//! with it reads back as that value, while a dimension no request ever named has no setting
-//! to report — and a resource NEITHER dimension was ever set for carries no such setting at
+//! moves. The removal value REMOVES the setting, so a dimension a request cleared with it
+//! has no maximum and is reported as having none, exactly like a dimension no request ever
+//! named — and a resource NEITHER dimension has a maximum for carries no such setting at
 //! all, so it reports no `OnDemandThroughput` ([`OnDemandCeilings::describe`]).
 //!
 //! What the pair means to a REQUEST is here too: the maximum request units in force for an
@@ -26,11 +26,10 @@ use crate::ops::types::OnDemandThroughput;
 
 use super::RequestError;
 
-/// The value that CLEARS a ceiling, and the value a description reports for a ceiling
-/// that was cleared with it: "To remove the maximum `OnDemandThroughput` that is currently
-/// set on your table, set the value of `MaxReadRequestUnits` to -1"
-/// (`OnDemandThroughput$MaxReadRequestUnits`). The same number means "no maximum" in
-/// both directions, so a client can read a description back into a request unchanged.
+/// The value that CLEARS a ceiling: "To remove the maximum `OnDemandThroughput` that is
+/// currently set on your table, set the value of `MaxReadRequestUnits` to -1"
+/// (`OnDemandThroughput$MaxReadRequestUnits`). It is how a request asks for the maximum to
+/// be REMOVED rather than a maximum a resource can carry, so nothing reports it back.
 pub const NO_ON_DEMAND_CEILING: i64 = -1;
 
 /// The smallest ceiling that can be SET: "set the value of `MaxReadRequestUnits` as
@@ -76,12 +75,11 @@ impl OnDemandCeilings {
     /// `OnDemandThroughput` on your table, set the value of `MaxReadRequestUnits` as
     /// greater than or equal to 1. To remove the maximum `OnDemandThroughput` that is
     /// currently set on your table, set the value of `MaxReadRequestUnits` to -1"
-    /// (`OnDemandThroughput$MaxReadRequestUnits`) — so [`NO_ON_DEMAND_CEILING`] is one of
-    /// the values the setting TAKES, and a dimension set to it reads back as it: a client
-    /// that removed a maximum confirms the removal from the description, and reads that
-    /// description back into its next request unchanged. A dimension no request ever named
-    /// carries no setting, so it is reported for the dimensions a request DID name, and a
-    /// resource neither dimension was ever named for has no such setting at all.
+    /// (`OnDemandThroughput$MaxReadRequestUnits`) — so what is reported is the maximum IN
+    /// FORCE for each dimension, and a dimension that has none is reported for no more than
+    /// a dimension no request ever named: [`NO_ON_DEMAND_CEILING`] is how a request ASKS for
+    /// the removal, not a maximum a resource holds. A resource with a maximum in neither
+    /// dimension has no such setting at all.
     pub fn describe(self) -> Option<OnDemandThroughput> {
         (self.max_read_request_units.is_some() || self.max_write_request_units.is_some())
             .then_some(OnDemandThroughput {
@@ -137,21 +135,54 @@ fn in_force<T>(maximum: Option<i64>, quota: i64, configured: T, account_quota: T
     }
 }
 
-/// One ceiling after a request that may or may not have named it: the value the request
-/// named — the removal value included, which is the setting's own way of carrying "no
-/// maximum" — and the one in force where the request named none.
+/// One ceiling after a request that may or may not have named it: the maximum the request
+/// named where it named one, NO maximum where it named the removal value — that value
+/// removes the setting rather than becoming it — and the one in force where the request
+/// named neither.
 fn moved(in_force: Option<i64>, requested: Option<i64>) -> Option<i64> {
     match requested {
         None => in_force,
+        Some(NO_ON_DEMAND_CEILING) => None,
         Some(units) => Some(units),
     }
+}
+
+/// The pair the call that REMOVED a maximum answers with: the maxima in force (`reported`,
+/// what every later read states) with the removal value put back for each dimension this
+/// request asked to remove.
+///
+/// "To remove the maximum `OnDemandThroughput` that is currently set on your table, set the
+/// value of `MaxReadRequestUnits` to -1" (`OnDemandThroughput$MaxReadRequestUnits`): the call
+/// that performs such a removal states it, through the member it was asked through, so a
+/// caller reads its own removal back off the answer — while a dimension with no maximum is
+/// reported by no later read ([`OnDemandCeilings::describe`]). A dimension the request SET, or
+/// left alone, is reported as the maximum in force in both places.
+#[must_use]
+pub fn stating_requested_removals(
+    reported: Option<OnDemandThroughput>,
+    requested: Option<&OnDemandThroughput>,
+) -> Option<OnDemandThroughput> {
+    let Some(requested) = requested else {
+        return reported;
+    };
+    let removed = |asked: Option<i64>| asked == Some(NO_ON_DEMAND_CEILING);
+    if !removed(requested.max_read_request_units) && !removed(requested.max_write_request_units) {
+        return reported;
+    }
+    let mut stated = reported.unwrap_or_default();
+    if removed(requested.max_read_request_units) {
+        stated.max_read_request_units = Some(NO_ON_DEMAND_CEILING);
+    }
+    if removed(requested.max_write_request_units) {
+        stated.max_write_request_units = Some(NO_ON_DEMAND_CEILING);
+    }
+    Some(stated)
 }
 
 /// Hold every `OnDemandThroughput` member a request names to the values the model's doc
 /// gives it: 1 or more SETS the ceiling, and -1 REMOVES it. Anything else — zero, or a
 /// negative number that is not the removal value — asks for a maximum the capacity model
-/// has no meaning for, so the request is refused whatever the table's state.
-///
+/// has no meaning for, so the request is refused whatever the table's state.///
 /// AWS states that as a RANGE refusal: the member the request asked the ceiling through,
 /// the setting it belongs to and the resource it was asked for, and nothing of the value
 /// sent or of the bounds it fell outside — the same sentence for a figure below the

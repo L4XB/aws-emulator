@@ -8,16 +8,15 @@
 //! a signed AWS SDK request observes.
 //!
 //! The rule under test: which of this service's two not-found sentences a refusal carries
-//! follows the RESOURCE the report is about. Under the error
+//! follows the ROUTE the lookup was made on. Under the error
 //! the model defines for a resource the service does not hold
 //! (`smithy_query(query="shape",shape="ResourceNotFoundException")`: client error, HTTP 404,
-//! one `message` member), every resource of this service is reported as the required resource
+//! one `message` member), a resource of this service is reported as the required resource
 //! it is, naming the kind its ARN identifies — "The following required resource '<Kind>'
-//! cannot be found: '<arn>'." — on every route that resolves one, the reads of the components,
-//! recipes, pipelines, images, workflows and DISTRIBUTION configurations included; the
-//! INFRASTRUCTURE configuration's own read and its
-//! own delete are
-//! the recorded exception, quoting the ARN by
+//! cannot be found: '<arn>'." — on every route that resolves one FOR SOMETHING ELSE, the reads
+//! of the components, recipes, pipelines, images and workflows included; a CONFIGURATION's own
+//! read, of either family, and the INFRASTRUCTURE family's
+//! own delete quote the ARN by
 //! itself: "The resource ARN '<arn>' was not found."
 //!
 //! The rows span what the rule generalises over: the kind the ARN names (the alternation of
@@ -266,7 +265,7 @@ fn routes_of(kind: &str, region: &str, arn: &str) -> Vec<Route> {
                 method: "GET",
                 uri: format!("/GetDistributionConfiguration?distributionConfigurationArn={arn}"),
                 body: None,
-                sentence: Sentence::Kind,
+                sentence: Sentence::Arn,
             },
             Route {
                 operation: "DeleteDistributionConfiguration",

@@ -15,10 +15,9 @@
 //! a run in progress states the delete it refuses rather than the sentence a write to the
 //! crawler's definition earns. Which parts of a sentence are variable is the service's too: the
 //! MISS of a crawler carries exactly one variable part, the `Name` the request sent, echoed as
-//! sent, and so does the refusal `StopCrawler` words for a crawler with no crawl to stop, which
-//! names the crawler it refused before stating that run state; the conflict `StartCrawler`
-//! words for a crawl already under way is a fixed sentence instead, carrying no part of the
-//! request at all.
+//! sent, while a refusal that states a RUN STATE — the conflict `StartCrawler` words for a
+//! crawl already under way and the refusal `StopCrawler` words for a crawler with no crawl to
+//! stop — is a fixed sentence, carrying no part of the request at all.
 //!
 //! The rows below span what the rule generalises over — the requested name's length (one
 //! character, and the longest the model admits), the characters in it (a space, a tab, a
@@ -54,11 +53,8 @@ const PRESENT: &str = "present-crawler";
 const ALREADY_RUNNING: &str = "Crawler is already running.";
 
 /// The sentence the STOP words for a crawler with no crawl to stop, written out here for the
-/// same reason: fixed text naming the crawler the request addressed — the `Name` echoed as
-/// sent — and then the run state the stop found it in, with no terminal period.
-fn not_running(name: &str) -> String {
-    format!("Crawler with name {name} is not running")
-}
+/// same reason: the run state the stop found, as fixed text carrying no part of the request.
+const NOT_RUNNING: &str = "Crawler is not running.";
 
 /// Bounds of `NameString`, the shape `StartCrawlerRequest$Name` and
 /// `DeleteCrawlerRequest$Name` both target: `len 1..255` with the pattern
@@ -473,12 +469,12 @@ async fn concurrent_starts_each_state_the_one_fixed_sentence() {
 // Stopping a crawler with no crawl under way
 // ---------------------------------------------------------------------------
 
-/// `StopCrawler` for a crawler with no crawl to stop states the STOP's own refusal: the
-/// crawler the request addressed, by the name it was sent under, and then the run state the
-/// stop found it in. The rows address crawlers whose names differ along every axis the name
-/// shape admits, so each row reads its OWN sentence back; the crawler-MISS the same call
-/// answers for a name nothing holds names the crawler the same way but states a different
-/// miss, so the two refusals of this one operation stay distinguishable.
+/// `StopCrawler` for a crawler with no crawl to stop states the STOP's own refusal: the run
+/// state it found, in fixed text that carries no part of the request. The rows address
+/// crawlers whose names differ along every axis the name shape admits, so a sentence built
+/// from the request's name would read differently in each while the one under test reads the
+/// same; the crawler-MISS the same call answers for a name nothing holds reports a RESOURCE
+/// and so names it, keeping the two refusals of this one operation distinguishable.
 #[tokio::test]
 async fn stopping_a_crawler_with_no_crawl_states_the_run_state_it_found() {
     let router = emulator();
@@ -503,14 +499,13 @@ async fn stopping_a_crawler_with_no_crawl_states_the_run_state_it_found() {
         )
         .await;
         let actual = error_message(&answer);
-        let expected = not_running(&name);
         assert_eq!(
-            actual, expected,
-            "case {case}: expected {expected:?}, got {actual:?}"
+            actual, NOT_RUNNING,
+            "case {case}: expected {NOT_RUNNING:?}, got {actual:?}"
         );
         assert!(
-            actual.contains(name.as_str()),
-            "case {case}: the sentence names the crawler the request addressed, got {actual:?}"
+            carries_nothing_of(&actual, &name),
+            "case {case}: the run-state refusal carries no part of the request, got {actual:?}"
         );
     }
 
@@ -540,8 +535,7 @@ async fn stopping_a_crawler_with_no_crawl_states_the_run_state_it_found() {
             "case {case}: expected the crawl surface's own miss {expected_miss:?}, got {miss:?}"
         );
         assert_ne!(
-            miss,
-            not_running(&name),
+            miss, NOT_RUNNING,
             "case {case}: the miss and the run-state refusal word the same name differently, \
              got {miss:?} for both"
         );

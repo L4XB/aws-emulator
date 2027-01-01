@@ -2,8 +2,9 @@
 
 //! End-to-end HTTP tests for the routes of the DISTRIBUTION configuration family that report a
 //! configuration they could not resolve by NAMING ITS KIND — the routes that
-//! MUTATE one, its tagging writes and its own READ — against the ARN-only sentence the sibling
-//! INFRASTRUCTURE configuration's read carries.
+//! MUTATE one and its tagging writes — against the ARN-only sentence a call whose whole subject
+//! is one configuration's own ARN carries: the family's own READ, and the sibling
+//! INFRASTRUCTURE configuration's read.
 //!
 //! Every case drives the real wire path — the production `MultiServiceRouter`, restJson1
 //! serialization, the modelled-constraint walk and the handlers — so what is asserted is what
@@ -12,14 +13,15 @@
 //! The rule under test: a lookup this service resolves to nothing is refused with the error it
 //! models for a resource it does not hold (`ResourceNotFoundException`, HTTP 404;
 //! `smithy_query(query="shape",shape="ResourceNotFoundException")` gives the shape and no
-//! message text), and WHICH sentence that refusal carries follows the RESOURCE reported
-//! missing: a
+//! message text), and WHICH sentence that refusal carries follows the ROUTE the lookup was made
+//! on: a
 //! distribution configuration a route that MUTATES one, a
-//! tagging write on one, its own read, or a reference another resource's request carried could
+//! tagging write on one, or a reference another resource's request carried could
 //! not resolve
 //! is reported as the required resource it is, naming the kind its ARN identifies, "The
-//! following required resource '<Kind>' cannot be found: '<arn>'." — while the sibling
-//! INFRASTRUCTURE configuration's own read quotes the ARN it was
+//! following required resource '<Kind>' cannot be found: '<arn>'." — while a read whose whole
+//! subject is that ARN, the family's own and the sibling
+//! INFRASTRUCTURE configuration's alike, quotes the ARN it was
 //! asked for
 //! by itself, "The resource ARN '<arn>' was not found.", which the contrast test pins.
 //!
@@ -254,10 +256,11 @@ fn kind_naming_routes(arn: &str) -> Vec<(String, &'static str, String, Option<Va
     ]
 }
 
-/// RULE: every route of the distribution-configuration family — its own read, the routes that
-/// MUTATE one and the tagging writes — names the kind of an ARN it cannot
+/// RULE: every route of the distribution-configuration family that resolves one FOR SOMETHING
+/// ELSE — the routes that MUTATE one and the tagging writes — names the kind of an ARN it cannot
 /// resolve, whatever the
-/// reason the ARN resolves to nothing and whatever form the ARN takes.
+/// reason the ARN resolves to nothing and whatever form the ARN takes, while the family's own
+/// READ, whose whole subject is that ARN, quotes the ARN alone.
 #[tokio::test]
 async fn a_distribution_configuration_route_names_the_kind_it_could_not_resolve() {
     let router = emulator();
@@ -335,8 +338,8 @@ async fn a_distribution_configuration_route_names_the_kind_it_could_not_resolve(
             );
         }
 
-        // The family's OWN read of the same ARN reports it the same way: every route that
-        // resolves a distribution configuration names the kind that ARN identifies.
+        // The family's OWN read of the same ARN reports it by the ARN ALONE: a call whose
+        // whole subject is one configuration's own ARN quotes that ARN and names no kind.
         let case = format!("GetDistributionConfiguration on {row}");
         let read_message = assert_reports_missing(
             &router,
@@ -345,13 +348,14 @@ async fn a_distribution_configuration_route_names_the_kind_it_could_not_resolve(
             "GET",
             &distribution_read(arn),
             None,
-            &expected,
+            &arn_sentence(arn),
         )
         .await;
         assert_eq!(
-            read_message, expected,
-            "case {case:?}: expected the kind-naming sentence {expected:?}, got \
-             {read_message:?}"
+            read_message,
+            arn_sentence(arn),
+            "case {case:?}: expected the ARN-only sentence {:?}, got {read_message:?}",
+            arn_sentence(arn)
         );
     }
 
@@ -440,15 +444,15 @@ async fn the_infrastructure_configuration_read_quotes_the_arn_alone() {
 
 /// RULE through the whole round trip a caller drives: a configuration is created, read, UPDATED
 /// to another set of target Regions, read back and deleted — and the read of the ARN it was
-/// minted under then reports it as the required resource it is, naming the kind that ARN
-/// identifies, whatever the update did to its `distributions` list.
+/// minted under then reports that ARN alone, whatever the update did to its `distributions`
+/// list.
 ///
 /// The rows differ along what the rule generalises over: how many target Regions the create
 /// asked for and how many the update moves the configuration to (one Region widened to two and
 /// to three, three narrowed to one, none widened to one), and the form of the configuration
 /// name the modelled pattern admits.
 #[tokio::test]
-async fn a_configuration_updated_then_deleted_is_reported_by_its_kind() {
+async fn a_configuration_updated_then_deleted_is_reported_by_its_arn() {
     // (row, the configuration name, the create's target Regions, the update's target Regions)
     let rows: Vec<(&str, &str, Vec<&str>, Vec<&str>)> = vec![
         (
@@ -555,8 +559,7 @@ async fn a_configuration_updated_then_deleted_is_reported_by_its_kind() {
             "case {case:?}: expected HTTP 200, got {status} with {answer}"
         );
 
-        // The read of the dead ARN: the kind that ARN identifies, and that ARN as the request
-        // carried it.
+        // The read of the dead ARN: that ARN alone, as the request carried it.
         let message = assert_reports_missing(
             &router,
             &format!("the read after the delete of the configuration of {row}"),
@@ -564,7 +567,7 @@ async fn a_configuration_updated_then_deleted_is_reported_by_its_kind() {
             "GET",
             &distribution_read(&arn),
             None,
-            &kind_sentence("DistributionConfiguration", &arn),
+            &arn_sentence(&arn),
         )
         .await;
         skeletons.push((row, message.replace(arn.as_str(), "<arn>")));

@@ -387,18 +387,20 @@ async fn a_request_inside_every_constraint_is_served() {
     );
 }
 
-/// A clause for a value refused for exceeding its member's `@length` MAXIMUM: the member
-/// path and the bound, with no value half at all — the fault being the size of that value,
-/// which a message saying it is too long does not carry.
-fn withheld_length_clause(path: &str, max: usize) -> String {
-    format!(
-        "Value at '{path}' failed to satisfy constraint: Member must have length less than or equal to {max}"
+/// A clause for a value refused for exceeding its member's `@length` MAXIMUM: the value the
+/// caller submitted, the member path and the bound — the same three parts every other class
+/// states.
+fn stated_length_clause(value: &str, path: &str, max: usize) -> String {
+    clause(
+        value,
+        path,
+        &format!("Member must have length less than or equal to {max}"),
     )
 }
 
 /// A clause for a value refused for falling UNDER a `@length` minimum, which states the
-/// value the caller submitted like every other class — the contrast that shows the rule
-/// above is about the ceiling and not about the member or its position.
+/// value the caller submitted exactly as the ceiling clause above does — the contrast that
+/// shows one requirement is not worded two ways.
 fn stated_floor_clause(value: &str, path: &str, min: usize) -> String {
     clause(
         value,
@@ -448,7 +450,8 @@ fn over_the_ceiling_rows(arn: &str) -> Vec<Row> {
                     { "Key": long_key, "Value": "over" },
                 ],
             }),
-            clauses: vec![withheld_length_clause(
+            clauses: vec![stated_length_clause(
+                &long_key,
                 "resourceTags.2.member.key",
                 TAG_KEY_MAX,
             )],
@@ -462,7 +465,8 @@ fn over_the_ceiling_rows(arn: &str) -> Vec<Row> {
                 "ResourceArn": arn,
                 "ResourceTags": [{ "Key": long_key, "Value": "over" }],
             }),
-            clauses: vec![withheld_length_clause(
+            clauses: vec![stated_length_clause(
+                &long_key,
                 "resourceTags.1.member.key",
                 TAG_KEY_MAX,
             )],
@@ -479,8 +483,8 @@ fn over_the_ceiling_rows(arn: &str) -> Vec<Row> {
                 ],
             }),
             clauses: vec![
-                withheld_length_clause("resourceTags.1.member.key", TAG_KEY_MAX),
-                withheld_length_clause("resourceTags.3.member.key", TAG_KEY_MAX),
+                stated_length_clause(&other_long_key, "resourceTags.1.member.key", TAG_KEY_MAX),
+                stated_length_clause(&long_key, "resourceTags.3.member.key", TAG_KEY_MAX),
             ],
         },
         // The tag VALUE's own ceiling: a different member, a different bound, one rule.
@@ -491,7 +495,8 @@ fn over_the_ceiling_rows(arn: &str) -> Vec<Row> {
                 "ResourceArn": arn,
                 "ResourceTags": [{ "Key": "region-team", "Value": long_value }],
             }),
-            clauses: vec![withheld_length_clause(
+            clauses: vec![stated_length_clause(
+                &long_value,
                 "resourceTags.1.member.value",
                 TAG_VALUE_MAX,
             )],
@@ -501,7 +506,8 @@ fn over_the_ceiling_rows(arn: &str) -> Vec<Row> {
             label: "an untagged key one past its ceiling",
             operation: "UntagResource",
             body: json!({ "ResourceArn": arn, "ResourceTagKeys": [long_key] }),
-            clauses: vec![withheld_length_clause(
+            clauses: vec![stated_length_clause(
+                &long_key,
                 "resourceTagKeys.1.member",
                 TAG_KEY_MAX,
             )],
@@ -514,7 +520,11 @@ fn over_the_ceiling_rows(arn: &str) -> Vec<Row> {
             body: json!({
                 "Export": export_with(&"N".repeat(EXPORT_NAME_MAX + 1), valid_query),
             }),
-            clauses: vec![withheld_length_clause("export.name", EXPORT_NAME_MAX)],
+            clauses: vec![stated_length_clause(
+                &"N".repeat(EXPORT_NAME_MAX + 1),
+                "export.name",
+                EXPORT_NAME_MAX,
+            )],
         },
         Row {
             label: "an export description one past its ceiling",
@@ -524,7 +534,8 @@ fn over_the_ceiling_rows(arn: &str) -> Vec<Row> {
                 export["Description"] = json!("d".repeat(DESCRIPTION_MAX + 1));
                 json!({ "Export": export })
             },
-            clauses: vec![withheld_length_clause(
+            clauses: vec![stated_length_clause(
+                &"d".repeat(DESCRIPTION_MAX + 1),
                 "export.description",
                 DESCRIPTION_MAX,
             )],
@@ -533,7 +544,7 @@ fn over_the_ceiling_rows(arn: &str) -> Vec<Row> {
             label: "an ARN one past its ceiling, on a read",
             operation: "GetExport",
             body: json!({ "ExportArn": overlong_arn() }),
-            clauses: vec![withheld_length_clause("exportArn", ARN_MAX)],
+            clauses: vec![stated_length_clause(&overlong_arn(), "exportArn", ARN_MAX)],
         },
     ]
 }
@@ -564,12 +575,10 @@ fn under_the_floor_rows(arn: &str) -> Vec<Row> {
 }
 
 /// RULE: a constraint clause of this service echoes the value the request carried at the
-/// member it names, EXCEPT where that value was refused for exceeding the member's `@length`
-/// maximum — the clause then names the member path and the bound alone, because the fault IS
-/// the size of a value the sentence would otherwise have to carry. A COLLECTION over the same
-/// bound is refused for how many elements it holds rather than for the size of one value, so
-/// it keeps the elements the caller sent (the `resourceTags` rows of the table above), and
-/// every other class keeps its value, a `@length` FLOOR at the very same member included.
+/// member it names, whatever class of constraint it broke — a value past its member's
+/// `@length` maximum is quoted exactly as one under the same member's minimum is, and a
+/// COLLECTION over its own bound is quoted as the elements the caller sent (the
+/// `resourceTags` rows of the table above).
 ///
 /// The rows differ along what the rule generalises over: which member carries the value (a
 /// tag key, a tag value, an export name, a description, an ARN), how deep it sits (a
@@ -577,7 +586,7 @@ fn under_the_floor_rows(arn: &str) -> Vec<Row> {
 /// itself the value), its 1-based position in that list, how many values one request breaks,
 /// and which bound each member declares — never along the identity of a value.
 #[tokio::test]
-async fn a_value_past_its_length_ceiling_is_refused_without_being_echoed() {
+async fn a_value_past_its_length_ceiling_is_refused_with_its_value_echoed() {
     let client = Client::new();
     let arn = crate::tagging::untagged_export(&client, "length_ceiling_export").await;
     client

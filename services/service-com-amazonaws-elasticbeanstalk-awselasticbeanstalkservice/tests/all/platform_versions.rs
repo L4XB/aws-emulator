@@ -503,9 +503,9 @@ async fn a_filter_term_selects_by_the_attribute_its_type_names() {
         // model documents the filter VALUE for this attribute in lower case
         // (`PlatformFilter$Values`: "PlatformLifecycleState: recommended") while
         // the state is REPORTED capitalized, so both spellings name the one
-        // state. A listing names every version a branch publishes and only its
-        // newest one is recommended, so the term narrows and its complement
-        // selects the rest.
+        // state. A listing names the version each branch RECOMMENDS, so the term holds for
+        // every row it serves and its complement selects none — what the rows pin is that
+        // both spellings select by the state rather than that they narrow.
         FilterCase {
             case: "PlatformLifecycleState Recommended, operator defaulted",
             params: &[
@@ -513,7 +513,7 @@ async fn a_filter_term_selects_by_the_attribute_its_type_names() {
                 ("Filters.member.1.Values.member.1", "Recommended"),
             ],
             holds: |summary| summary.lifecycle_state == "Recommended",
-            narrows: true,
+            narrows: false,
         },
         FilterCase {
             case: "PlatformLifecycleState recommended, the documented filter spelling",
@@ -523,7 +523,7 @@ async fn a_filter_term_selects_by_the_attribute_its_type_names() {
                 ("Filters.member.1.Values.member.1", "recommended"),
             ],
             holds: |summary| summary.lifecycle_state == "Recommended",
-            narrows: true,
+            narrows: false,
         },
         FilterCase {
             case: "PlatformLifecycleState != recommended",

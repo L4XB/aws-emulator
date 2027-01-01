@@ -9,6 +9,12 @@
 //! to apply, so a request naming one is refused with `ValidationException` (HTTP 400) and
 //! nothing is written.
 //!
+//! The tag map's KEYS are measured once the `ResourceArn` has RESOLVED: this surface names its
+//! environment in the URI, so a request naming no environment of the calling Region is the
+//! lookup's own not-found refusal (HTTP 404) whatever its keys spell, and a key outside
+//! `TagKey`'s own set is then refused with the same sentence the create that seeds the same map
+//! is refused with ([`crate::state::map_key_constraints::map_key_refusal`]).
+//!
 //! Tags are a change applied to the environment the ARN resolves to, so the environment
 //! has to be one a change can be applied to: a record whose teardown has already started
 //! still reads back but takes none ([`crate::state::EnvironmentRecord::accepts_change`]),
@@ -76,6 +82,11 @@
 
 #[allow(unused_imports)]
 use super::types::*;
+
+/// The member path a clause about this operation's tag map names it at: the lowerCamel
+/// spelling of `Tags`, the one map member of this input
+/// (`smithy_query(query="operation",operation="TagResource")`).
+const TAGS_MEMBER: &str = "tags";
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -188,6 +199,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the lookup, so an ARN that resolves to nothing is still a 404, and before
         // anything is written.
         if let Some(message) = stored.change_refusal() {
+            return Err(TagResourceErrorModeled::ValidationException(ValidationException {
+                message: Some(message),
+            })
+            .into());
+        }
+
+        // The tag map's KEYS are measured HERE, once the ARN the request is addressed by has
+        // resolved: this surface names its environment in the URI and resolves it before
+        // anything the map holds is measured, so a request naming no environment of this
+        // Region is the lookup's 404 above whatever its keys spell. The set is the model's own
+        // and the sentence the tree's shared one, so a key outside it is refused here exactly
+        // as it is on the create that seeds the same map
+        // ([`crate::state::map_key_constraints::map_key_refusal`]).
+        if let Some(message) = crate::state::map_key_constraints::map_key_refusal(
+            TAGS_MEMBER,
+            input.tags.keys().map(String::as_str),
+        ) {
             return Err(TagResourceErrorModeled::ValidationException(ValidationException {
                 message: Some(message),
             })

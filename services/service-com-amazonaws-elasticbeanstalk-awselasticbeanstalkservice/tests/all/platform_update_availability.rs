@@ -14,9 +14,9 @@
 //!   it was just told must not be refused its own value. A value in NEITHER
 //!   spelling is still refused.
 //! * A platform branch has a single recommended platform version, and a listing
-//!   names every version the branch publishes, carrying `PlatformLifecycleState`
-//!   `Recommended` on exactly the newest of them; the release it superseded is
-//!   listed and stays `Ready` and launchable under its own ARN, carrying no
+//!   names that one version, carrying `PlatformLifecycleState`
+//!   `Recommended`; the release it superseded is named by no listing and
+//!   stays `Ready` and launchable under its own ARN, carrying no
 //!   life-cycle state. Those older releases are what make a minor
 //!   platform update available to an environment running them.
 //!
@@ -301,8 +301,8 @@ async fn a_tier_type_filter_selects_the_branches_supporting_the_tier() {
 }
 
 /// Every branch a listing names a platform version for names its `Ready`,
-/// `Recommended` release and every release that version superseded, each served
-/// in full under its own ARN — `Ready` and carrying no life-cycle state. Those
+/// `Recommended` release — one row — while the release that version superseded is served
+/// in full under its own ARN: `Ready` and carrying no life-cycle state. Those
 /// older releases are what make a platform update available to an environment
 /// running one.
 #[tokio::test]
@@ -365,17 +365,17 @@ async fn every_published_branch_serves_a_superseded_ready_version() {
         }
 
         // The release that version superseded is not what the listing
-        // recommends, and is served in full — by the listing and under its own
-        // ARN alike.
+        // recommends, so it is no row of the listing at all — and is served in full under its
+        // own ARN.
         let Some(superseded) = superseded_release(case) else {
             continue;
         };
         superseded_releases += 1;
         let arn = eb::state::platform_arn_of(TEST_REGION, case, &superseded);
         assert!(
-            versions.iter().any(|version| version.arn == arn),
-            "case {case:?}: a listing names every release a branch publishes, so the superseded \
-             {superseded} must be among them, got {:?}",
+            !versions.iter().any(|version| version.arn == arn),
+            "case {case:?}: a listing names the release a branch recommends, so the superseded \
+             {superseded} must not be among them, got {:?}",
             published(&versions)
         );
         let described = emulator

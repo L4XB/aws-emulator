@@ -13,11 +13,11 @@
 //! its own, `smithy_query(query="shape",shape="ResourceNotFoundException")`) — and the TEARDOWN
 //! READ, whose whole subject is the ARN it was handed
 //! (`smithy_query(query="operation",operation="GetDistributionConfiguration,GetInfrastructureConfiguration")`
-//! shows it taking one required `@httpQuery` ARN and resolving nothing else), reports it as the
-//! required resource it is, naming the kind that ARN identifies, as every other route of that
-//! family does — its update, its delete, a tagging write on it. The sibling INFRASTRUCTURE
-//! configuration's own read is the recorded exception and quotes the ARN it was handed by
-//! itself, so a caller confirming a teardown reads the sentence of the resource it tore down.
+//! shows it taking one required `@httpQuery` ARN and resolving nothing else), quotes that ARN
+//! by itself and names no kind, exactly as the sibling INFRASTRUCTURE configuration's own read
+//! does. The routes that resolve the configuration FOR SOMETHING ELSE — its update, its delete,
+//! a tagging write on it — name the kind that ARN identifies, so a caller confirming a teardown
+//! reads the sentence of the route it asked on.
 //!
 //! The rows span what the rule generalises over: why the ARN resolves to nothing (it was created
 //! and deleted, it was created, updated and deleted, nothing ever created it, it is a stored
@@ -117,11 +117,11 @@ async fn delete_distribution(router: &MultiServiceRouter, case: &str, arn: &str)
 }
 
 /// RULE: the teardown read of a distribution-configuration ARN the calling Region holds nothing
-/// under names the kind that ARN identifies — whatever the reason the ARN resolves to
+/// under quotes that ARN alone — whatever the reason the ARN resolves to
 /// nothing, whatever the configuration distributed to while it lived and whatever form the ARN
-/// takes — and the ARN is that sentence's only variable part beside the kind.
+/// takes — and the ARN is that sentence's only variable part.
 #[tokio::test]
-async fn a_teardown_read_of_a_configuration_this_region_holds_nothing_under_names_its_kind() {
+async fn a_teardown_read_of_a_configuration_this_region_holds_nothing_under_quotes_its_arn() {
     let router = emulator();
 
     // One configuration per fan-out, each read back and then deleted, so three rows ask for an
@@ -196,7 +196,7 @@ async fn a_teardown_read_of_a_configuration_this_region_holds_nothing_under_name
     ];
 
     for (row, arn) in &rows {
-        let expected = kind_sentence(DISTRIBUTION_KIND, arn);
+        let expected = arn_sentence(arn);
         let message = assert_reports_missing(
             &router,
             &format!("the teardown read on {row}"),
@@ -210,7 +210,7 @@ async fn a_teardown_read_of_a_configuration_this_region_holds_nothing_under_name
         // The rows differ in the ARN alone, so their sentences differ in the ARN alone: strip
         // the ARN out and what is left is one and the same fixed text.
         let skeleton = message.replace(arn.as_str(), "<arn>");
-        let fixed = kind_sentence(DISTRIBUTION_KIND, "<arn>");
+        let fixed = arn_sentence("<arn>");
         assert_eq!(
             skeleton, fixed,
             "case {row:?}: expected the fixed text {fixed:?}, got {skeleton:?}"
@@ -232,13 +232,14 @@ async fn a_teardown_read_of_a_configuration_this_region_holds_nothing_under_name
     assert_reads_back(&router, "the configuration left standing", &standing).await;
 }
 
-/// RULE across the routes, in one store: the routes that resolve the SAME dead ARN — the update
-/// whose target it is, the delete asked for again, a tagging write naming it, and the teardown
-/// read itself — all
+/// RULE across the routes, in one store: the routes that resolve the SAME dead ARN for
+/// something else — the update whose target it is, the delete asked for again, a tagging write
+/// naming it — all
 /// report it as the required resource it is, naming the kind its ARN identifies, while the
-/// sibling INFRASTRUCTURE family's own read quotes its dead ARN alone.
+/// READS whose whole subject is that ARN — the teardown read itself, and the sibling
+/// INFRASTRUCTURE family's own read — quote the dead ARN alone.
 #[tokio::test]
-async fn every_route_that_resolves_the_same_dead_configuration_names_its_kind() {
+async fn every_route_that_resolves_the_same_dead_configuration_states_its_own_sentence() {
     let router = emulator();
 
     let arn = create_distribution(&router, "discriminator-one", &[REGION]).await;
@@ -277,14 +278,15 @@ async fn every_route_that_resolves_the_same_dead_configuration_names_its_kind() 
         assert_reports_missing(&router, case, method, uri, body.as_ref(), &kind).await;
     }
 
-    // The same ARN, in the same store, through its own read: the kind it identifies, as above.
+    // The same ARN, in the same store, through its own read: the ARN alone, the read's whole
+    // subject being that one ARN.
     assert_reports_missing(
         &router,
         "the teardown read of the dead configuration",
         "GET",
         &read_uri(&arn),
         None,
-        &kind,
+        &arn_sentence(&arn),
     )
     .await;
 

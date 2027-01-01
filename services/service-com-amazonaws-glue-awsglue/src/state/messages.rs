@@ -129,25 +129,22 @@ pub const CRAWLER_ALREADY_RUNNING: &str = "Crawler is already running.";
 /// running, stops the crawl", so a crawler sitting in the state with no run in it
 /// ([`super::CRAWLER_STATE_READY`]) has no crawl for the call to stop.
 ///
-/// RECORDED template: the stop NAMES the crawler it refused — the only variable part, the
-/// request's `Name` echoed exactly as sent — between the same fixed opening the crawl
-/// surface's miss uses ([`crawl_crawler_not_found`]) and the run state the stop found it in,
-/// and carries no terminal period. A client stopping several crawlers in one pass reads from
-/// the sentence alone which of them had no crawl to stop.
-pub fn crawler_not_running(name: &str) -> String {
-    format!("Crawler with name {name} is not running")
-}
+/// RECORDED constant, and the WHOLE message: the stop states the RUN STATE it found — that
+/// the crawler has no crawl under way — and echoes back nothing of the request, not even the
+/// `Name` it was asked to stop, exactly as the same surface's start words the opposite run
+/// state ([`CRAWLER_ALREADY_RUNNING`]). The sentence carries a terminal period, where the
+/// crawl surface's MISS ([`crawl_crawler_not_found`]) — which reports a resource rather than
+/// a run state, and so names it — carries none.
+pub const CRAWLER_NOT_RUNNING: &str = "Crawler is not running.";
 
 /// `StopCrawler` for a crawler whose crawl has ALREADY been asked to stop and has not
 /// finished ([`super::CRAWLER_STATE_STOPPING`]): the stop it asks for is already under way,
 /// which is the operation's own modelled `CrawlerStoppingException`.
 ///
 /// NOT recorded itself; worded as the SAME operation's recorded refusal above words this
-/// family ([`crawler_not_running`]) — the crawler the request addressed, by name, and then
-/// the run state the call found it in, with no terminal period.
-pub fn crawler_stopping(name: &str) -> String {
-    format!("Crawler with name {name} is stopping")
-}
+/// family ([`CRAWLER_NOT_RUNNING`]) — the run state the call found the crawl in, echoing
+/// nothing of the request, with a terminal period.
+pub const CRAWLER_STOPPING: &str = "Crawler is stopping.";
 
 
 /// A request to suspend the schedule of a crawler that has NO schedule at all — one

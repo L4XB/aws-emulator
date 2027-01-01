@@ -17,10 +17,12 @@
 //! RULE 2: each dimension of the maximum is set and cleared through its own member — "to
 //! remove the maximum `OnDemandThroughput` that is currently set on your table, set the value
 //! of `MaxReadRequestUnits` to -1" (`OnDemandThroughput$MaxReadRequestUnits`, which
-//! `MaxWriteRequestUnits` repeats) — and the sentinel is one of the values that member TAKES:
-//! the answer to the call that removed a maximum states the removal through the member it was
-//! asked through, and every later read reports the same value for that dimension, while a
-//! dimension no request ever named has no maximum to report and is absent from the block.
+//! `MaxWriteRequestUnits` repeats) — and the sentinel REMOVES the maximum rather than becoming
+//! it: a READ reports the maximum in force for each dimension, so a dimension that was cleared
+//! is absent from the block exactly as a dimension no request ever named is, and a resource
+//! with a maximum in neither dimension reports no block at all — while the ANSWER of the call
+//! that performed the removal states it, through the member it was asked through, which is the
+//! one place a caller reads its own removal back.
 //!
 //! The rows span what the rules generalise over: which member an update names (the table's own
 //! ceiling, an index's ceiling, an index's provisioned pair, an index's warm throughput, an
@@ -196,7 +198,7 @@ async fn an_update_reports_updating_only_for_work_that_outlives_the_call() {
 }
 
 #[tokio::test]
-async fn the_removal_value_is_stored_and_read_back_as_the_maximum_a_dimension_carries() {
+async fn a_cleared_dimension_is_reported_by_no_read_and_stated_by_the_call_that_cleared_it() {
     let router = emulator();
     let table = "CeilingCleared";
     table_with_index(
@@ -207,9 +209,9 @@ async fn the_removal_value_is_stored_and_read_back_as_the_maximum_a_dimension_ca
     .await;
 
     // Each step: the ceiling the update asks for, the block the update's own ANSWER carries,
-    // and the block a later READ reports — the same one, because the removal value is a value
-    // the setting carries for a dimension with no maximum rather than an erasure of the
-    // member.
+    // and the block a later READ reports — they differ exactly where the call REMOVED a
+    // maximum, which the answer states through the member it was asked through while the read
+    // reports only the maxima in force.
     let steps: [(&str, Value, Value, Value); 5] = [
         (
             "one dimension raised",
@@ -221,7 +223,7 @@ async fn the_removal_value_is_stored_and_read_back_as_the_maximum_a_dimension_ca
             "the read dimension cleared",
             json!({"MaxReadRequestUnits": -1}),
             json!({"MaxReadRequestUnits": -1, "MaxWriteRequestUnits": 10}),
-            json!({"MaxReadRequestUnits": -1, "MaxWriteRequestUnits": 10}),
+            json!({"MaxWriteRequestUnits": 10}),
         ),
         (
             "the read dimension set again",
@@ -233,13 +235,13 @@ async fn the_removal_value_is_stored_and_read_back_as_the_maximum_a_dimension_ca
             "the write dimension cleared",
             json!({"MaxWriteRequestUnits": -1}),
             json!({"MaxReadRequestUnits": 1, "MaxWriteRequestUnits": -1}),
-            json!({"MaxReadRequestUnits": 1, "MaxWriteRequestUnits": -1}),
+            json!({"MaxReadRequestUnits": 1}),
         ),
         (
             "the last dimension cleared too",
             json!({"MaxReadRequestUnits": -1}),
-            json!({"MaxReadRequestUnits": -1, "MaxWriteRequestUnits": -1}),
-            json!({"MaxReadRequestUnits": -1, "MaxWriteRequestUnits": -1}),
+            json!({"MaxReadRequestUnits": -1}),
+            json!(null),
         ),
     ];
 

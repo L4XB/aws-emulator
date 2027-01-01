@@ -10,15 +10,15 @@
 //! The rule under test: a call that finds nothing stored under the ARN it names in the
 //! calling Region is refused with the not-found error this service models
 //! (`ResourceNotFoundException`, HTTP 404), and the message that refusal carries is the one
-//! the recorded contract of the RESOURCE it reports missing gives it:
+//! the recorded contract of the ROUTE that made the lookup gives it:
 //!
-//! * the INFRASTRUCTURE configuration's own read — whose whole subject is the one ARN it is
-//!   given — and that family's own delete
-//!   report the ARN the request carried,
+//! * a call whose whole subject is one configuration's own ARN — each family's own read, and
+//!   the INFRASTRUCTURE family's own delete —
+//!   reports the ARN the request carried,
 //!   quoted, naming no kind: "The resource ARN '<arn>' was not found.";
 //! * every other report names the resource KIND the ARN identifies — "The following required
 //!   resource '<Kind>' cannot be found: '<arn>'." — whether the call reads one of the
-//!   versioned families, reads, deletes or updates a distribution configuration, updates an
+//!   versioned families, deletes or updates a distribution configuration, updates an
 //!   infrastructure configuration, tags one or resolves a reference to one.
 //!
 //! The rows span what the rule generalises over: which configuration family the ARN names,
@@ -153,8 +153,9 @@ fn assert_ok(case: &str, status: u16, body: Value) -> Value {
 /// Which of this service's two missing-resource sentences an answer has to carry.
 #[derive(Clone, Copy)]
 enum Sentence {
-    /// The one the INFRASTRUCTURE configuration's OWN read carries, and that family's delete:
-    /// the ARN the request named, quoted.
+    /// The one a call whose whole subject is one configuration's own ARN carries — each
+    /// family's OWN read, and the infrastructure family's delete: the ARN the request named,
+    /// quoted.
     Arn,
     /// The one every other report carries: the kind the ARN identifies, and the ARN.
     Kind(&'static str),
@@ -311,7 +312,7 @@ const DISTRIBUTION: Family = Family {
     minted: "distributionConfigurationArn",
     read: "/GetDistributionConfiguration?distributionConfigurationArn=",
     delete: "/DeleteDistributionConfiguration?distributionConfigurationArn=",
-    sentence: Sentence::Kind("DistributionConfiguration"),
+    sentence: Sentence::Arn,
 };
 
 /// The ARN a configuration of `family` named `name` carries in `region`, as the modelled

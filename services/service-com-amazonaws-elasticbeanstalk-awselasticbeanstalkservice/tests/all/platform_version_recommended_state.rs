@@ -3,12 +3,13 @@
 //! The life-cycle state an AWS-owned platform-version SUMMARY carries, driven end
 //! to end over the service's awsQuery HTTP surface.
 //!
-//! RULE under test: `ListPlatformVersions` serves a summary for every version a
-//! platform branch PUBLISHES, and exactly the version its branch RECOMMENDS
+//! RULE under test: `ListPlatformVersions` serves a summary for the version each
+//! platform branch RECOMMENDS, and that summary
 //! carries `PlatformLifecycleState` — `PlatformSummary$PlatformLifecycleState`
 //! documents "Possible values: `recommended` | empty", which a response spells
-//! `Recommended`, and a summary of a version that is not the recommended one
-//! carries no state at all, the documented "supported but isn't the recommended
+//! `Recommended`, and a version that is not the recommended one of its branch is
+//! named by no listing and described with no state at all, the documented "supported but isn't
+//! the recommended
 //! one for its branch" value. `DescribePlatformVersion` reports the IDENTICAL
 //! value for the same `PlatformArn`, so a client that read a summary needs no
 //! second read to learn which version to pick.
@@ -238,9 +239,9 @@ async fn a_release_the_recommended_version_superseded_is_served_without_the_stat
     let emulator = Emulator::new();
 
     // The complement of the rule, over every branch of the service's own catalog
-    // that holds an earlier release: a listing names that release too, another
-    // version of its branch is the recommended one, so this one carries no
-    // life-cycle state — and it is still a platform version the service serves in
+    // that holds an earlier release: no listing names that release, another
+    // version of its branch being the recommended one — and it is still a platform version
+    // the service serves in
     // full, which is what an environment already running it reads and what a minor
     // platform update starts from.
     let listed: Vec<Summary> = served(
@@ -261,20 +262,10 @@ async fn a_release_the_recommended_version_superseded_is_served_without_the_stat
         rows += 1;
         let case = &format!("{} v{superseded}", stack.branch_name);
         let arn = eb::state::platform_arn_of(TEST_REGION, stack.branch_name, &superseded);
-        let summary = listed
-            .iter()
-            .find(|summary| summary.arn == arn)
-            .unwrap_or_else(|| {
-                panic!(
-                    "case {case:?}: a listing serves every version a branch publishes, so it must \
-                     serve the release its recommended version superseded"
-                )
-            });
-        assert_eq!(
-            summary.lifecycle_state, "",
-            "case {case:?}: a branch has a single recommended platform version, so an earlier \
-             release carries none, got {:?}",
-            summary.lifecycle_state
+        assert!(
+            !listed.iter().any(|summary| summary.arn == arn),
+            "case {case:?}: a listing names the version a branch recommends, so it must not name \
+             the release that version superseded"
         );
         let described = emulator
             .call("DescribePlatformVersion", &[("PlatformArn", arn.as_str())])

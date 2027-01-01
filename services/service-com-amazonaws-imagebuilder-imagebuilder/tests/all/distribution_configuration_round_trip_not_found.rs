@@ -14,15 +14,16 @@
 //! service models for a resource it does not hold (`ResourceNotFoundException`, HTTP 404; the
 //! shape carries one `message` member and no text,
 //! `smithy_query(query="shape",shape="ResourceNotFoundException")`), and the sentence follows the
-//! RESOURCE: a distribution configuration is reported as the
-//! required resource it is on every route of that family, its own READ as much as its UPDATE,
-//! "The following required resource
+//! ROUTE: the family's own READ, whose whole subject is the ARN, quotes that ARN alone, "The
+//! resource ARN '<arn>' was not found.", while its UPDATE, which resolves the ARN for the change
+//! it carries, reports it as the
+//! required resource it is, "The following required resource
 //! 'DistributionConfiguration' cannot be found: '<arn>'."
 //! Nothing
 //! else of the request — the Region it was signed for, the client token, the tags the
-//! configuration carried, how many target Regions it distributed to — reaches that sentence.
+//! configuration carried, how many target Regions it distributed to — reaches either sentence.
 //! The sibling INFRASTRUCTURE configuration's own read, which the boundary test pins, quotes the
-//! ARN alone instead.
+//! ARN alone too.
 //!
 //! The rows span what the rule generalises over: the form of the configuration name the modelled
 //! pattern admits (`DistributionConfigurationArn` is
@@ -226,12 +227,12 @@ struct RoundTrip {
     updated: bool,
 }
 
-/// RULE: a distribution configuration a round trip created and deleted is reported, by every
-/// route that asks for its dead ARN — its own READ as much as its own UPDATE — as the required
-/// resource it is, naming the kind that ARN identifies, whatever the configuration carried while
-/// it lived.
+/// RULE: a distribution configuration a round trip created and deleted is reported by each
+/// route that asks for its dead ARN in THAT ROUTE's sentence — its own READ quoting the ARN
+/// alone and its own UPDATE naming the kind that ARN identifies — whatever the configuration
+/// carried while it lived.
 #[tokio::test]
-async fn a_deleted_distribution_configuration_is_reported_by_its_kind_on_every_route() {
+async fn a_deleted_distribution_configuration_is_reported_by_each_routes_sentence() {
     // The rows differ in the form of the name, the number of target Regions, the optional
     // members the create carried, and whether an update ran before the delete.
     let rows: &[RoundTrip] = &[
@@ -371,9 +372,10 @@ async fn a_deleted_distribution_configuration_is_reported_by_its_kind_on_every_r
             row.case
         );
 
-        // Every route of the family reports the configuration as the required resource it is,
-        // naming the kind its ARN identifies — its own READ as much as its UPDATE.
-        let expected = kind_sentence("DistributionConfiguration", &arn);
+        // Each route reports the configuration in ITS OWN sentence: the family's own READ
+        // quotes the ARN alone, and its UPDATE, which resolves the ARN for the change it
+        // carries, names the kind that ARN identifies.
+        let expected = arn_sentence(&arn);
         let read_message = assert_reports_missing(
             &router,
             &format!("{}: the read after the delete", row.case),
@@ -417,7 +419,7 @@ async fn a_deleted_distribution_configuration_is_reported_by_its_kind_on_every_r
         // The sentence's fixed text is the same for every row: strip the ARN out of it and what
         // is left is the template.
         let skeleton = read_message.replace(arn.as_str(), "<arn>");
-        let template = kind_sentence("DistributionConfiguration", "<arn>");
+        let template = arn_sentence("<arn>");
         assert_eq!(
             skeleton, template,
             "case {:?}: expected the fixed text {template:?}, got {skeleton:?}",
@@ -512,9 +514,9 @@ struct Family {
 }
 
 /// RULE's discriminator, in one store: the sentence a post-delete OWN READ carries is a fact of
-/// the RESOURCE — the INFRASTRUCTURE configuration's read quotes its ARN alone, while the
-/// distribution configuration's and the versioned component's reads are recorded naming the
-/// kind their ARN identifies.
+/// the ROUTE — each CONFIGURATION family's read quotes its ARN alone, its whole subject being
+/// that ARN, while the versioned component's read is recorded naming the
+/// kind its ARN identifies.
 #[tokio::test]
 async fn each_familys_own_read_reports_a_deleted_resource_in_that_familys_sentence() {
     let router = emulator();
@@ -536,7 +538,7 @@ async fn each_familys_own_read_reports_a_deleted_resource_in_that_familys_senten
             minted: "distributionConfigurationArn",
             read: "/GetDistributionConfiguration?distributionConfigurationArn=",
             delete: "/DeleteDistributionConfiguration?distributionConfigurationArn=",
-            read_kind: Some("DistributionConfiguration"),
+            read_kind: None,
         },
         Family {
             case: "the infrastructure configuration",
@@ -678,16 +680,16 @@ struct Teardown {
 }
 
 /// RULE: the sentence a read of a distribution configuration ARN this Region resolves to nothing
-/// carries is a fact of the RESOURCE, not of what the configuration held — so a configuration torn
+/// carries is a fact of the ROUTE, not of what the configuration held — so a configuration torn
 /// down after distributing to SEVERAL target Regions is reported by its own read exactly as a
-/// single-target one is: the kind its ARN identifies, and the ARN the request carried.
+/// single-target one is: the ARN the request carried, quoted alone.
 ///
 /// The rows span how many target Regions the configuration distributed to while it lived (two,
 /// three, four), which Regions those were, and whether an update grew or narrowed that set
 /// before the teardown delete — and each row proves the delete really cleared the store, by the
 /// listing no longer carrying the ARN, rather than by the read alone refusing.
 #[tokio::test]
-async fn a_multi_region_configuration_torn_down_is_reported_by_its_kind() {
+async fn a_multi_region_configuration_torn_down_is_quoted_by_its_arn() {
     let rows: &[Teardown] = &[
         Teardown {
             case: "two target Regions, deleted as created",
@@ -802,9 +804,8 @@ async fn a_multi_region_configuration_torn_down_is_reported_by_its_kind() {
             row.case
         );
 
-        // The read of the ARN the teardown deleted: the kind that ARN identifies, and the ARN
-        // as the request carried it.
-        let expected = kind_sentence("DistributionConfiguration", &arn);
+        // The read of the ARN the teardown deleted: that ARN alone, as the request carried it.
+        let expected = arn_sentence(&arn);
         let message = assert_reports_missing(
             &router,
             &format!("{}: the read after the teardown delete", row.case),
@@ -834,7 +835,7 @@ async fn a_multi_region_configuration_torn_down_is_reported_by_its_kind() {
         // However many Regions the configuration distributed to, the sentence differs in the
         // ARN alone: strip the ARN out and what is left is one and the same fixed text.
         let skeleton = message.replace(arn.as_str(), "<arn>");
-        let template = kind_sentence("DistributionConfiguration", "<arn>");
+        let template = arn_sentence("<arn>");
         assert_eq!(
             skeleton, template,
             "case {:?}: expected the fixed text {template:?}, got {skeleton:?}",

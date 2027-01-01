@@ -13,8 +13,8 @@
 //! gives the shape and no message text) and reports it as the required resource it is, naming
 //! the KIND that ARN identifies: "The following required resource '<Kind>' cannot be found:
 //! '<arn>'." — whichever route performed the lookup, except the routes recorded quoting the ARN
-//! alone, "The resource ARN '<arn>' was not found.", naming no kind: the INFRASTRUCTURE
-//! configuration's own read, and that family's own delete.
+//! alone, "The resource ARN '<arn>' was not found.", naming no kind: a CONFIGURATION's own read,
+//! of either family, and the infrastructure family's own delete.
 //!
 //! The rows span what the rule generalises over: the kind the ARN names (every kind of the
 //! modelled `ImageBuilderArn` alternation whose read is implemented,
@@ -197,7 +197,7 @@ async fn a_read_of_an_absent_arn_names_the_kind_the_arn_identifies() {
         (
             "a distribution configuration nothing created",
             format!("/GetDistributionConfiguration?distributionConfigurationArn={distribution}"),
-            kind_sentence("DistributionConfiguration", &distribution),
+            arn_sentence(&distribution),
         ),
         (
             "a component build version nothing created",
@@ -355,7 +355,7 @@ async fn every_lookup_of_a_gone_distribution_configuration_reports_it_missing() 
                 "GET",
                 read.clone(),
                 None,
-                kind.clone(),
+                arn_sentence(&stored),
             ),
             (
                 "DeleteDistributionConfiguration",

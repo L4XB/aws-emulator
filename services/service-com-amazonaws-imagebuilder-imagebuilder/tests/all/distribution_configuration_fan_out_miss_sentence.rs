@@ -9,17 +9,18 @@
 //! signed AWS SDK request observes.
 //!
 //! The rule under test: WHICH missing-resource sentence a refusal carries is a property of the
-//! RESOURCE reported missing, never of the route that looked it up — so a distribution
-//! configuration an ARN resolves nothing for is reported, by that family's own read as much as by
-//! the routes that MUTATE one (its update, its delete, a tagging write), as the required resource
-//! it is, naming the kind the ARN identifies, "The following required resource '<Kind>' cannot be
-//! found: '<arn>'.", whatever the configuration's `distributions` held, whether an update rewrote
+//! ROUTE the lookup was made on, never of the configuration's contents — so a distribution
+//! configuration an ARN resolves nothing for is quoted by that ARN alone on that family's own
+//! read, whose whole subject is the ARN, and reported as the required resource it is, naming
+//! the kind the ARN identifies, by
+//! the routes that MUTATE one (its update, its delete, a tagging write) — whatever the
+//! configuration's `distributions` held, whether an update rewrote
 //! that list, and whatever form the ARN takes. The refusal
 //! itself is the error the model defines for a
 //! resource this service does not hold (`ResourceNotFoundException`, HTTP 404; the shape carries
 //! one `message` member and no text of its own,
 //! `smithy_query(query="shape",shape="ResourceNotFoundException")`), and the ARN, as the request
-//! carried it, is that sentence's only variable part beside the kind.
+//! carried it, is each sentence's only variable part.
 //!
 //! The rows span what the rule generalises over: the NUMBER of target Regions the configuration
 //! distributed to — one, two, three and four, the list carrying no bound of its own
@@ -46,7 +47,9 @@ use super::image_pipeline_schedule::{assert_ok, call, emulator, text};
 // The two sentences themselves, and the assertion that one call carried one of them, are the
 // sibling call-site suite's: this suite asks the SAME rule of a different axis, so it reads them
 // from there rather than keeping a second copy that can drift.
-use crate::configuration_miss_sentence_by_call_site::{assert_reports_missing, kind_sentence};
+use crate::configuration_miss_sentence_by_call_site::{
+    arn_sentence, assert_reports_missing, kind_sentence,
+};
 
 /// The Region every call of the shared harness is signed for, and one of the targets a row may
 /// distribute to.
@@ -226,11 +229,11 @@ async fn store_then_delete(router: &MultiServiceRouter, row: &FanOut) -> String 
 }
 
 /// RULE: the distribution configuration's own read reports an ARN the calling Region holds
-/// nothing under by naming the kind that ARN identifies, whatever
+/// nothing under by quoting that ARN alone, whatever
 /// the fan-out of the configuration the ARN named — and the ARN is that sentence's only variable
-/// part beside the kind.
+/// part.
 #[tokio::test]
-async fn a_deleted_configuration_is_reported_by_its_kind_whatever_its_fan_out() {
+async fn a_deleted_configuration_is_quoted_by_its_arn_whatever_its_fan_out() {
     let router = emulator();
 
     // What each row's sentence is left with once its own ARN is stripped out of it, so the rows
@@ -239,7 +242,7 @@ async fn a_deleted_configuration_is_reported_by_its_kind_whatever_its_fan_out() 
 
     for row in &ROWS {
         let arn = store_then_delete(&router, row).await;
-        let expected = kind_sentence(DISTRIBUTION_KIND, &arn);
+        let expected = arn_sentence(&arn);
         let message = assert_reports_missing(
             &router,
             row.case,
@@ -264,7 +267,7 @@ async fn a_deleted_configuration_is_reported_by_its_kind_whatever_its_fan_out() 
     }
 
     // An ARN of the same family nothing ever created is reported the same way, so the sentence
-    // follows the resource reported missing rather than the history of the ARN.
+    // follows the route the lookup was made on rather than the history of the ARN.
     let absent = format!(
         "arn:aws:imagebuilder:{REGION}:{ACCOUNT}:distribution-configuration/fan_out_absent_7"
     );
@@ -274,7 +277,7 @@ async fn a_deleted_configuration_is_reported_by_its_kind_whatever_its_fan_out() 
         "GET",
         &distribution_read(&absent),
         None,
-        &kind_sentence(DISTRIBUTION_KIND, &absent),
+        &arn_sentence(&absent),
     )
     .await;
 

@@ -586,11 +586,11 @@ pub fn unpublished_solution_stack_refusal(solution_stack_name: Option<&str>) -> 
 /// published at.
 ///
 /// Elastic Beanstalk issues a platform version number per platform-family
-/// RELEASE, not per branch: it re-publishes a whole family — one platform
-/// category on one operating system generation — at a time, so every branch of
-/// that family carries the SAME `PlatformVersion` and they move up together
-/// (the recorded platform-version responses show two different runtime branches
-/// of the .NET-on-Linux family at one version). A branch no longer receiving
+/// RELEASE LINE rather than per branch: it re-publishes a whole family — one platform
+/// category on one operating system generation — at a time, so the branches of
+/// that family carry a `PlatformVersion` of one line and move up together,
+/// while a branch it publishes ahead of the rest of its family carries a later
+/// release of that same line ([`RELEASE_DOTNET_11_AL2023`]). A branch no longer receiving
 /// releases stays at the number of the release it last got, which is why each
 /// operating system generation has a line of its own.
 ///
@@ -598,8 +598,11 @@ pub fn unpublished_solution_stack_refusal(solution_stack_name: Option<&str>) -> 
 /// platforms continuously and no emulator can track those releases — but a
 /// family's number is named ONCE here and read by every row of
 /// [`SOLUTION_STACKS`] in that family, so no two branches of one family can
-/// drift apart.
+/// drift apart by accident.
 const RELEASE_DOTNET_AL2023: &str = "3.5.0";
+/// See [`RELEASE_DOTNET_AL2023`]: the .NET 11 branch, which Elastic Beanstalk publishes ahead
+/// of the rest of its family, at a later release of the family's own line.
+const RELEASE_DOTNET_11_AL2023: &str = "3.13.2";
 /// See [`RELEASE_DOTNET_AL2023`]: the .NET-on-Windows family, which has a
 /// release line per Windows Server generation.
 const RELEASE_WINDOWS_2025: &str = "2.20.0";
@@ -657,7 +660,7 @@ pub const SOLUTION_STACKS: &[SolutionStack] = &[
     // .NET on Linux.
     SolutionStack {
         branch_name: ".NET 11 running on 64bit Amazon Linux 2023",
-        platform_version: RELEASE_DOTNET_AL2023,
+        platform_version: RELEASE_DOTNET_11_AL2023,
         permitted_file_types: &["zip"],
         platform_category: ".NET Core",
         programming_languages: &[(".NET", "11")],
@@ -2495,22 +2498,15 @@ pub fn platform_branch_named<'a>(
 /// rather than copied into the store, where it would go stale against the
 /// region the caller signed for.
 ///
-/// A listing names EVERY version a branch publishes
-/// ([`SolutionStack::published_versions`]), not only the one Elastic Beanstalk
-/// recommends: `PlatformSummary$PlatformLifecycleState` is documented as
-/// "Possible values: `recommended` | empty — if an empty value is returned, the
-/// platform version is supported but isn't the recommended one for its branch",
-/// and a state a SUMMARY can carry is a state a summary is SERVED with, so a
-/// branch's listing holds its recommended release
-/// ([`PLATFORM_LIFECYCLE_RECOMMENDED`], "each platform branch has a single
-/// recommended platform version, typically the most recent one") beside the
-/// still-supported releases it superseded, which carry no state at all. Those
-/// earlier releases are platform versions the service serves in full — each keeps
-/// its own `PlatformArn`, stays `Ready`, resolves
-/// ([`managed_platform_version`]), is describable and stays launchable — so a
-/// listing of a branch is the upgrade path of an environment running one of them,
-/// and an environment launched on one has a managed platform update to the
-/// branch's newest release.
+/// A listing names the version each branch RECOMMENDS — "each platform branch has
+/// a single recommended platform version, typically the most recent one" — one row
+/// per branch ([`SolutionStack::platform_version`]), which
+/// `PlatformSummary$PlatformLifecycleState` reports as `recommended`
+/// ([`PLATFORM_LIFECYCLE_RECOMMENDED`]). The release that version SUPERSEDED is a
+/// platform version the service still serves in full — it keeps its own
+/// `PlatformArn`, stays `Ready`, resolves ([`managed_platform_version`]), is
+/// describable and stays launchable, which is what makes a minor platform update
+/// available to an environment running it — but it is not a row of this listing.
 ///
 /// Every member the catalog states is projected — the platform's category, the
 /// operating system it runs on, the add-ons it supports, its branch and the
@@ -2529,12 +2525,8 @@ pub fn managed_platform_listings(
             let branch = platform_branch_named(branches, stack.branch_name)?;
             Some((stack, branch))
         })
-        .flat_map(|(stack, branch)| {
-            stack
-                .published_versions()
-                .into_iter()
-                .map(move |platform_version| listed_platform_version(region, stack, branch, platform_version))
-                .collect::<Vec<ListedPlatformVersion>>()
+        .map(|(stack, branch)| {
+            listed_platform_version(region, stack, branch, stack.platform_version.to_string())
         })
         .collect()
 }

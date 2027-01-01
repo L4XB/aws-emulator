@@ -16,12 +16,9 @@
 //!   that member violated — `Value '<value>' at '<path>' failed to satisfy constraint:
 //!   <requirement>`. The value is the one the CALLER SUBMITTED, quoted whole, including
 //!   where the member is a LIST or a STRUCTURE, which the framework's own violation carries
-//!   only a count summary of (`<n> items`) — see [`clause`]. An absent member has no value
-//!   to quote and is reported as the `null` it was;
-//! * a value refused for being LONGER than its member admits states no value at all —
-//!   `Value at '<path>' failed to satisfy constraint: <requirement>` — because the fault IS
-//!   the size of that value, while a collection over the same bound is refused for how many
-//!   elements it carries and still states them (see [`states_the_submitted_value`]);
+//!   only a count summary of (`<n> items`) — see [`clause`] — and including a value refused
+//!   for being longer than its member admits, whose whole fault is that value. An absent
+//!   member has no value to quote and is reported as the `null` it was;
 //! * a `@pattern` requirement quotes the expression WITHOUT the `^` / `$` anchors a model
 //!   spells it with to demand a whole-string match: a client that lifts the advertised
 //!   expression out of the message to repair its request, or asserts on it, must see the
@@ -129,34 +126,6 @@ fn requirement(kind: &ViolationKind) -> Option<String> {
     Some(text)
 }
 
-/// Whether the clause about `violation` states the value the request carried at the member
-/// it names.
-///
-/// A value refused for being LONGER than its member admits is not stated: the clause names
-/// the member path and the bound it broke, and echoes nothing of a value whose only fault
-/// is that it exceeds what that member may carry — the caller already holds it, and the
-/// message that says it is too long would otherwise carry it.
-///
-/// A COLLECTION over the same bound is a different fault and keeps its value half: what the
-/// bound refused there is how many elements the request carried, not the size of one value,
-/// so the clause states the elements the caller sent. Which of the two a violation is about
-/// is read off the summary the validating walk stores for a collection it length-checked,
-/// through the tree's shared reading of that summary
-/// (`service_common::validation_message::submitted_collection`), because the violation
-/// carries the constraint that was broken and not the kind of shape that broke it.
-///
-/// Every other class states its value: a `@pattern`, a `@length` FLOOR, a `@range` bound and
-/// an enumerated type's set each refuse a value the member could have carried, so quoting it
-/// is what tells the caller which one was refused.
-fn states_the_submitted_value(violation: &Violation) -> bool {
-    match violation.kind {
-        ViolationKind::MaxLength(_) => {
-            ::service_common::validation_message::submitted_collection(violation).is_some()
-        }
-        _ => true,
-    }
-}
-
 /// One violation as the clause that goes into the envelope, or `None` for a class this
 /// service has no wording for.
 ///
@@ -168,10 +137,9 @@ fn states_the_submitted_value(violation: &Violation) -> bool {
 /// for every scalar member IS the submitted value, and an absent member is reported as the
 /// `null` it was — a fact of the request's shape rather than a value the caller sent.
 ///
-/// A value the clause states NOTHING of ([`states_the_submitted_value`]) drops that half
-/// altogether: `Value at '<path>' failed to satisfy constraint: <requirement>`, with the
-/// member path and the requirement unchanged — so only the value half of one clause differs
-/// and no requirement can be worded twice.
+/// EVERY class quotes its value, the `@length` CEILING included: a clause about a value
+/// longer than its member admits states that value, exactly as a clause about one outside a
+/// `@pattern` or below a `@length` floor does, so one requirement is never worded two ways.
 pub(crate) fn clause(violation: &Violation, echo: &SubmittedEcho) -> Option<String> {
     let requirement = requirement(&violation.kind)?;
     let path = &violation.path;
@@ -181,10 +149,9 @@ pub(crate) fn clause(violation: &Violation, echo: &SubmittedEcho) -> Option<Stri
         SubmittedEcho::Unrendered => violation.value.as_deref(),
     };
     Some(match value {
-        Some(shown) if states_the_submitted_value(violation) => {
+        Some(shown) => {
             format!("Value '{shown}' at '{path}' failed to satisfy constraint: {requirement}")
         }
-        Some(_) => format!("Value at '{path}' failed to satisfy constraint: {requirement}"),
         None => format!("Value null at '{path}' failed to satisfy constraint: {requirement}"),
     })
 }
@@ -365,46 +332,52 @@ mod tests {
         }
     }
 
-    /// RULE: a value refused for exceeding its member's `@length` MAXIMUM is stated with no
-    /// value half at all, while a COLLECTION over the same bound — refused for how many
-    /// elements it carries — keeps the elements the caller sent, and every other class keeps
-    /// the value it submitted.
+    /// RULE: every class quotes the value the caller submitted, the `@length` CEILING
+    /// included — a scalar over its ceiling states that value just as a collection over the
+    /// same bound states the elements it carried.
     ///
-    /// The rows span the two halves of that split and the classes it leaves alone: a scalar
-    /// over its ceiling (whether the walk rendered the submitted value or left its own text),
-    /// a list over its own ceiling in both of those forms, a `@length` FLOOR at the very
-    /// member a ceiling row withholds, a `@pattern`, a `@range` bound and an absent member.
+    /// The rows span what the rule generalises over: a scalar over its ceiling (whether the
+    /// walk rendered the submitted value or left its own text), a list over its own ceiling
+    /// in both of those forms, a `@length` FLOOR at the very member a ceiling row covers, a
+    /// `@pattern`, a `@range` bound and an absent member.
     #[test]
-    fn a_value_past_its_length_ceiling_is_stated_without_a_value() {
+    fn a_value_past_its_length_ceiling_is_stated_with_its_value() {
         let scalar = |path: &str, max: i64, value: &str| Violation {
             path: path.to_string(),
             kind: ViolationKind::MaxLength(max),
             value: Some(value.to_string()),
             sensitive: false,
         };
+        let over_long_key = "k".repeat(129);
+        let over_long_description = "d".repeat(1025);
         let cases = [
-            // A tag key inside a list element, the recorded shape of this refusal.
+            // A tag key inside a list element.
             (
-                scalar("resourceTags.2.member.key", 128, &"k".repeat(129)),
-                SubmittedEcho::Rendered("k".repeat(129)),
-                "Value at 'resourceTags.2.member.key' failed to satisfy constraint: Member \
-                 must have length less than or equal to 128",
+                scalar("resourceTags.2.member.key", 128, &over_long_key),
+                SubmittedEcho::Rendered(over_long_key.clone()),
+                format!(
+                    "Value '{over_long_key}' at 'resourceTags.2.member.key' failed to satisfy \
+                     constraint: Member must have length less than or equal to 128"
+                ),
             ),
             // A member inside a structure, and a top-level one: the same rule, whatever the
             // depth.
             (
-                scalar("export.description", 1024, &"d".repeat(1025)),
-                SubmittedEcho::Rendered("d".repeat(1025)),
-                "Value at 'export.description' failed to satisfy constraint: Member must \
-                 have length less than or equal to 1024",
+                scalar("export.description", 1024, &over_long_description),
+                SubmittedEcho::Rendered(over_long_description.clone()),
+                format!(
+                    "Value '{over_long_description}' at 'export.description' failed to satisfy \
+                     constraint: Member must have length less than or equal to 1024"
+                ),
             ),
-            // A value the restoring walk declined to render: there is nothing to quote and
-            // nothing is quoted — the framework's own elision never reaches the wire either.
+            // A value the restoring walk declined to render: the framework's own text for it
+            // stands, as it does for every other class.
             (
                 scalar("exportArn", 2048, "arn:aws:... [2049 bytes]"),
                 SubmittedEcho::Unrendered,
-                "Value at 'exportArn' failed to satisfy constraint: Member must have length \
-                 less than or equal to 2048",
+                "Value 'arn:aws:... [2049 bytes]' at 'exportArn' failed to satisfy constraint: \
+                 Member must have length less than or equal to 2048"
+                    .to_string(),
             ),
             // The COLLECTION over its own ceiling: the clause states the elements the caller
             // sent, both where the walk rendered them and where only the walk's summary is at
@@ -413,16 +386,17 @@ mod tests {
                 scalar("resourceTags", 200, "201 items"),
                 SubmittedEcho::Rendered("[ResourceTag(key=k0, value=v0)]".to_string()),
                 "Value '[ResourceTag(key=k0, value=v0)]' at 'resourceTags' failed to satisfy \
-                 constraint: Member must have length less than or equal to 200",
+                 constraint: Member must have length less than or equal to 200"
+                    .to_string(),
             ),
             (
                 scalar("resourceTags", 200, "201 items"),
                 SubmittedEcho::Unrendered,
                 "Value '201 items' at 'resourceTags' failed to satisfy constraint: Member \
-                 must have length less than or equal to 200",
+                 must have length less than or equal to 200"
+                    .to_string(),
             ),
-            // The FLOOR at the member a ceiling row withholds: the class decides, not the
-            // member or its position.
+            // The FLOOR at the very member a ceiling row covers: the clause reads alike.
             (
                 Violation {
                     path: "resourceTags.2.member.key".to_string(),
@@ -432,7 +406,8 @@ mod tests {
                 },
                 SubmittedEcho::Rendered(String::new()),
                 "Value '' at 'resourceTags.2.member.key' failed to satisfy constraint: \
-                 Member must have length greater than or equal to 1",
+                 Member must have length greater than or equal to 1"
+                    .to_string(),
             ),
             (
                 Violation {
@@ -443,7 +418,8 @@ mod tests {
                 },
                 SubmittedEcho::Rendered("301".to_string()),
                 "Value '301' at 'maxResults' failed to satisfy constraint: Member must have \
-                 value less than or equal to 300",
+                 value less than or equal to 300"
+                    .to_string(),
             ),
             (
                 Violation {
@@ -454,7 +430,8 @@ mod tests {
                 },
                 SubmittedEcho::Rendered("bad name!".to_string()),
                 "Value 'bad name!' at 'export.name' failed to satisfy constraint: Member \
-                 must satisfy regular expression pattern: [0-9A-Za-z\\-_]+",
+                 must satisfy regular expression pattern: [0-9A-Za-z\\-_]+"
+                    .to_string(),
             ),
             (
                 Violation {
@@ -465,7 +442,8 @@ mod tests {
                 },
                 SubmittedEcho::Absent,
                 "Value null at 'resourceTags' failed to satisfy constraint: Member must not \
-                 be null",
+                 be null"
+                    .to_string(),
             ),
         ];
         for (violation, echo, expected) in cases {

@@ -10,10 +10,9 @@
 //! The rule under test: a distribution configuration read that the calling Region resolves to
 //! nothing is refused with the
 //! not-found error the model defines (`ResourceNotFoundException`, HTTP 404;
-//! `smithy_query(query="shape",shape="ResourceNotFoundException")`), and its message reports it
-//! as the required resource it is, naming the kind its ARN identifies and quoting the ARN the
-//! request carried — the sentence's only variable part: "The following required resource
-//! 'DistributionConfiguration' cannot be found: '<identifier>'."
+//! `smithy_query(query="shape",shape="ResourceNotFoundException")`), and its message quotes the
+//! ARN the request carried — the sentence's only variable part — and names no kind, the read's
+//! whole subject being that one ARN: "The resource ARN '<identifier>' was not found."
 //! Nothing else of the request — the Region it was
 //! signed for, the client token, the number of target Regions the configuration had — reaches
 //! the sentence, and the refusal is unchanged however many times it is asked for, because a read
@@ -40,15 +39,14 @@ const REGION: &str = "us-west-2";
 const ACCOUNT: &str = "000000000000";
 
 /// The fixed text that opens the sentence a distribution configuration READ carries, up to
-/// the identifier it quotes: every route that resolves one reports it as the required resource
-/// it is, naming the kind its ARN identifies. Spelled out here rather
+/// the identifier it quotes: the read's whole subject is that one ARN, so it quotes the ARN
+/// alone and names no kind. Spelled out here rather
 /// than taken from
 /// the crate, so a reworded refusal fails.
-const TEMPLATE_HEAD: &str = "The following required resource 'DistributionConfiguration' cannot \
-                             be found: '";
+const TEMPLATE_HEAD: &str = "The resource ARN '";
 
 /// The fixed text that closes the sentence after the identifier.
-const TEMPLATE_TAIL: &str = "'.";
+const TEMPLATE_TAIL: &str = "' was not found.";
 
 /// One emulator with an empty store, mounted exactly as the router mounts it.
 fn emulator() -> MultiServiceRouter {

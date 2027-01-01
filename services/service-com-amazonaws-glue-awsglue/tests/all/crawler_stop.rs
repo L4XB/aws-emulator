@@ -108,8 +108,8 @@ async fn a_crawl_under_way_is_stopped_and_comes_back_to_ready() {
     );
     assert_eq!(
         error_message(&body),
-        format!("Crawler with name {name} is stopping"),
-        "the refusal names the crawler and the run state the stop found it in, got {:?}",
+        "Crawler is stopping.",
+        "the refusal states the run state the stop found, got {:?}",
         error_message(&body)
     );
 
@@ -207,10 +207,9 @@ async fn a_crawler_with_no_crawl_under_way_has_none_to_stop() {
             error_code(&body)
         );
         // The WORDING, written out here rather than read from the crate, so the sentence
-        // itself is what the row holds the service to: the crawler the request addressed, by
-        // the name it was sent under, then the run state the stop found it in, and no
-        // terminal period.
-        let expected = format!("Crawler with name {name} is not running");
+        // itself is what the row holds the service to: the run state the stop found, as
+        // fixed text carrying no part of the request.
+        let expected = "Crawler is not running.";
         assert_eq!(
             error_message(&body),
             expected,
@@ -218,8 +217,8 @@ async fn a_crawler_with_no_crawl_under_way_has_none_to_stop() {
             error_message(&body)
         );
         assert!(
-            error_message(&body).contains(name),
-            "case {case:?}: the sentence names the crawler asked for, got {:?}",
+            !error_message(&body).contains(name),
+            "case {case:?}: the run-state refusal carries no part of the request, got {:?}",
             error_message(&body)
         );
     }

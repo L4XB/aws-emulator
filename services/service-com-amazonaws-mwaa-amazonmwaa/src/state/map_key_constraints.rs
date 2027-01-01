@@ -55,7 +55,9 @@ pub const MAP_KEYS: &[StatedMapKeys] = &[
         max_length: CONFIG_KEY_MAX,
         pattern: Some(CONFIG_KEY_PATTERN),
     },
-    // `Tags`, on a create and on the tagging surface.
+    // `Tags`, on the create that seeds the map and on the tagging write — which measures them
+    // in its HANDLER, once the ARN it is addressed by has resolved
+    // ([`map_key_refusal`], [`crate::ops::tag_resource`]).
     StatedMapKeys {
         member: "tags",
         min_length: TAG_KEY_MIN,
@@ -84,6 +86,41 @@ pub const MAP_KEYS: &[StatedMapKeys] = &[
 /// map the last entry of [`MAP_KEYS`] is about.
 pub const DECLARING_SHAPES: &[&::aws_smithy_schema::Schema] =
     &[crate::ops::types::UPDATE_TEAMS_INPUT_SCHEMA];
+
+/// The set [`MAP_KEYS`] states for the member `member`, or `None` for a member it states none
+/// for.
+fn stated_keys(member: &str) -> Option<&'static StatedMapKeys> {
+    MAP_KEYS.iter().find(|keys| keys.member == member)
+}
+
+/// Why a write carrying `keys` at the map member `member` is refused, or `None` when every one
+/// of them is inside the set the model declares for that member's key shape.
+///
+/// The WHOLE message, worded by the tree's shared clause and envelope over the expression this
+/// service advertises — the same sentence the layer in front of the operations whose map keys
+/// are measured from the request body states ([`crate::service::submitted_collections`]), so
+/// one key set cannot be reported two ways. It is stated from a HANDLER for the tagging write,
+/// whose environment is resolved before anything its map holds is measured.
+#[must_use]
+pub fn map_key_refusal<'k>(
+    member: &str,
+    keys: impl IntoIterator<Item = &'k str>,
+) -> Option<String> {
+    let stated = stated_keys(member)?;
+    let outside = keys.into_iter().any(|key| !stated.admits(key));
+    outside.then(|| {
+        ::service_common::validation_message::map_key_refusal_quoting(
+            stated.member,
+            None,
+            stated.min_length,
+            stated.max_length,
+            stated
+                .pattern
+                .map(crate::service::advertised_pattern)
+                .as_deref(),
+        )
+    })
+}
 
 #[cfg(test)]
 mod tests {

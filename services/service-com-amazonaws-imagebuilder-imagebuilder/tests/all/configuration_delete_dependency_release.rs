@@ -247,16 +247,16 @@ fn resource_dependency_message(arn: &str) -> String {
     )
 }
 
-/// The missing-resource sentence the INFRASTRUCTURE configuration's own read carries, and that
-/// family's own delete with it: the ARN the request named, quoted, naming
+/// The missing-resource sentence a call whose whole subject is one configuration's own ARN
+/// carries — each family's own read, and the INFRASTRUCTURE family's own delete with it: the
+/// ARN the request named, quoted, naming
 /// no kind.
 fn configuration_not_found_message(arn: &str) -> String {
     format!("The resource ARN '{arn}' was not found.")
 }
 
 /// The missing-resource sentence that names the kind the ARN identifies — what every lookup
-/// of this service carries except the infrastructure configuration's own read and its own
-/// delete; every route of the distribution configuration family is one of them.
+/// made FOR SOMETHING ELSE carries, the DISTRIBUTION configuration's own delete among them.
 fn required_resource_message(kind: &str, arn: &str) -> String {
     format!("The following required resource '{kind}' cannot be found: '{arn}'.")
 }
@@ -340,7 +340,7 @@ const DISTRIBUTION: Family = Family {
     echoed: "distributionConfigurationArn",
     reference: Reference::Distribution,
     dependency: resource_dependency_message,
-    missing_on_read: |arn| required_resource_message("DistributionConfiguration", arn),
+    missing_on_read: configuration_not_found_message,
     missing_on_delete: |arn| required_resource_message("DistributionConfiguration", arn),
 };
 

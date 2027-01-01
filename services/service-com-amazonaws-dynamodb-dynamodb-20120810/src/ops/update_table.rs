@@ -947,6 +947,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         } else {
             capacity_in_force.restate(&mut description);
         }
+        // And the on-demand maximum this call was asked to REMOVE is stated through the member
+        // it was asked through: a dimension with no maximum is reported by no later read, so
+        // the answer of the call that removed it is where that removal is stated
+        // ([`state_requested_removals`]).
+        state_requested_removals(&mut description, &input);
         // Every regional table of this group and the encryption each HOLDS after the writes
         // above: the local table and, where the request moved a replication group, each
         // replica's own table ([`crate::state::encryption_grant::group_settlements`]). Read
@@ -1389,6 +1394,33 @@ fn moves_provisioned_capacity(input: &UpdateTableInput) -> bool {
                     .as_ref()
                     .is_some_and(|change| change.provisioned_throughput.is_some())
             })
+}
+
+/// The removal of an on-demand maximum this request asked for, stated in the description this
+/// call answers with: the table's own block and the block of every index whose update named
+/// one ([`crate::state::stating_requested_removals`]).
+///
+/// A dimension with no maximum is reported by no later read, so this call's own answer is the
+/// one place the removal it performed is stated — through the member it was asked through.
+fn state_requested_removals(description: &mut TableDescription, input: &UpdateTableInput) {
+    description.on_demand_throughput = crate::state::stating_requested_removals(
+        description.on_demand_throughput.take(),
+        input.on_demand_throughput.as_ref(),
+    );
+    for index in description.global_secondary_indexes.iter_mut().flatten() {
+        let Some(name) = index.index_name.clone() else {
+            continue;
+        };
+        let requested = input
+            .global_secondary_index_updates
+            .iter()
+            .flatten()
+            .filter_map(|update| update.update.as_ref())
+            .find(|change| change.index_name == name)
+            .and_then(|change| change.on_demand_throughput.as_ref());
+        index.on_demand_throughput =
+            crate::state::stating_requested_removals(index.on_demand_throughput.take(), requested);
+    }
 }
 
 /// Every on-demand capacity ceiling this request names: the table's own, and the one

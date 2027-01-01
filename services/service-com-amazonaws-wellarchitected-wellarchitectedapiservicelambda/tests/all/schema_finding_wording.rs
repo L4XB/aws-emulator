@@ -54,31 +54,31 @@ const ABSENT_LENS_ARN: &str =
 /// expression does not admit, so a row about the FINDING needs no profile of its own.
 const NOT_A_PROFILE_ARN: &str = "arn:aws:wellarchitected:us-west-2:000000000000:profile/NotLower";
 
-/// The expressions this suite's rows break, each AS A FINDING QUOTES IT: the text the model
-/// declares, the `^`/`$` pair the model wrote around it included — the schema's own
-/// expression, which is what this layer measured the string against. Spelled out per
-/// expression rather than computed from the model's text, so a row names in full the
-/// expression the message has to quote.
+/// The expressions this suite's rows break, each AS A FINDING QUOTES IT: the character class
+/// the model declares, WITHOUT the `^`/`$` pair the model wrote around it — the expression
+/// this service advertises, of which that pair is the model's own whole-value wrapping.
+/// Spelled out per expression rather than computed from the model's text, so a row names in
+/// full the expression the message has to quote.
 ///
 /// `CreateReviewTemplate$TemplateName` and `$Description` declare
 /// `^[A-Za-z0-9-_.,:/()@!&?#+'’\s]+$` (`smithy_query(query="operation",
 /// operation="CreateReviewTemplate")`).
-const TEMPLATE_QUOTED: &str = r"^[A-Za-z0-9-_.,:/()@!&?#+'’\s]+$";
+const TEMPLATE_QUOTED: &str = r"[A-Za-z0-9-_.,:/()@!&?#+'’\s]+";
 
 /// `CreateWorkload$ArchitecturalDesign` declares
 /// `^(|(https?|ftp):\/\/[^\s/$.?#].[^\s]*)$` (`smithy_query(query="operation",
 /// operation="CreateWorkload")`).
-const DESIGN_QUOTED: &str = r"^(|(https?|ftp):\/\/[^\s/$.?#].[^\s]*)$";
+const DESIGN_QUOTED: &str = r"(|(https?|ftp):\/\/[^\s/$.?#].[^\s]*)";
 
 /// Every `ClientRequestToken` of this service declares `^[\x00-\x7F]*$` — printable and
 /// control ASCII only.
-const TOKEN_QUOTED: &str = r"^[\x00-\x7F]*$";
+const TOKEN_QUOTED: &str = r"[\x00-\x7F]*";
 
 /// The elements of `AssociateProfiles$ProfileArns` declare
 /// `^arn:aws[-a-z]*:wellarchitected:[a-z]{2}(-gov)?-[a-z]+-\d:\d{12}:profile/[a-z0-9]+$`
 /// (`smithy_query(query="shape", shape="ProfileArns")`).
 const PROFILE_ARN_QUOTED: &str =
-    r"^arn:aws[-a-z]*:wellarchitected:[a-z]{2}(-gov)?-[a-z]+-\d:\d{12}:profile/[a-z0-9]+$";
+    r"arn:aws[-a-z]*:wellarchitected:[a-z]{2}(-gov)?-[a-z]+-\d:\d{12}:profile/[a-z0-9]+";
 
 /// One row: a request to send and the finding its whole message has to be.
 struct Row {

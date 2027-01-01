@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! End-to-end HTTP tests for WHICH of this service's two missing-resource sentences a call
-//! carries, decided by the RESOURCE the report is about rather than by the route that looked it
-//! up.
+//! carries, decided by the ROUTE that looked the resource up rather than by the resource
+//! itself.
 //!
 //! Every case drives the real wire path — the production `MultiServiceRouter`, restJson1
 //! serialization, the modelled-constraint walk and the handlers — so what is asserted is what a
@@ -12,17 +12,16 @@
 //! Region is refused with the error the model defines for a resource the service does not hold
 //! (`ResourceNotFoundException`, HTTP 404; the shape carries one `message` member and no text,
 //! `smithy_query(query="shape",shape="ResourceNotFoundException")`), and WHICH sentence that
-//! refusal carries follows the RESOURCE reported missing:
+//! refusal carries follows the ROUTE the lookup was made on:
 //!
-//! * the INFRASTRUCTURE configuration's OWN READ — the route whose whole subject is the single
+//! * a CONFIGURATION's OWN READ — the route whose whole subject is the single
 //!   ARN the request carries, which resolves nothing else (`GetInfrastructureConfiguration`
-//!   takes one required `@httpQuery` ARN and no other member,
+//!   takes one required `@httpQuery` ARN and no other member, and
 //!   `smithy_query(query="operation",operation="GetDistributionConfiguration,GetInfrastructureConfiguration")`
 //!   shows the distribution family's read taking the same one member)
 //!   — quotes that ARN by itself and names no kind: "The resource ARN '<arn>' was not found.";
-//! * every report about a DISTRIBUTION configuration, its own read among them, and every call
-//!   that resolves a configuration FOR SOMETHING ELSE — a pipeline's reference to
-//!   it, the target of an update, a tagging write —
+//! * every call that resolves a configuration FOR SOMETHING ELSE — a pipeline's reference to
+//!   it, the target of an update, a delete of a distribution configuration, a tagging write —
 //!   reports it as the required resource it is, naming the kind its ARN identifies: "The
 //!   following required resource '<Kind>' cannot be found: '<arn>'."
 //!
@@ -120,19 +119,12 @@ struct Family {
     create_body: fn(&str) -> Value,
     /// The members an update of one carries beside the ARN and its client token.
     update_members: fn() -> Value,
-    /// Whether this family's OWN READ names the kind its ARN identifies or quotes that ARN
-    /// alone — the distribution family names the kind, as its other routes do, and the
-    /// infrastructure family quotes the ARN.
-    read_names_kind: bool,
 }
 
-/// The sentence `family`'s own READ carries for `arn`.
-fn read_sentence_of(family: Family, arn: &str) -> String {
-    if family.read_names_kind {
-        kind_sentence(family.kind, arn)
-    } else {
-        arn_sentence(arn)
-    }
+/// The sentence `family`'s own READ carries for `arn`: the ARN alone, the read's whole subject
+/// being that one ARN.
+fn read_sentence_of(_family: Family, arn: &str) -> String {
+    arn_sentence(arn)
 }
 
 /// One `distributions` entry naming [`REGION`] as its target, with the AMI settings that are the
@@ -182,7 +174,6 @@ const DISTRIBUTION: Family = Family {
     update: "/UpdateDistributionConfiguration",
     create_body: distribution_create,
     update_members: distribution_update_members,
-    read_names_kind: true,
 };
 
 const INFRASTRUCTURE: Family = Family {
@@ -197,7 +188,6 @@ const INFRASTRUCTURE: Family = Family {
     update: "/UpdateInfrastructureConfiguration",
     create_body: infrastructure_create,
     update_members: infrastructure_update_members,
-    read_names_kind: false,
 };
 
 /// The ARN a configuration of `family` named `name` carries in [`REGION`] under `account`.

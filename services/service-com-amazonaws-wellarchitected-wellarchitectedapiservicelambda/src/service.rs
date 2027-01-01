@@ -1342,13 +1342,17 @@ fn schema_finding(violation: &Violation, input_schema: &Schema) -> Option<String
         ViolationKind::EnumValue(permitted) => Some(
             service_common::validation_message::enum_value_not_found(value, permitted),
         ),
-        // The expression the member declares, quoted as the MODEL writes it — anchors
-        // included, which is the schema's own expression and what this layer measured the
-        // string against ([`service_common::validation_message::pattern_mismatch`]) — and the
-        // string the caller submitted. `@pattern` applies to a string shape, so a pattern
-        // finding always describes one at whatever depth it was found.
+        // The expression the member declares, quoted as this layer states it: the character
+        // class itself, without the whole-value anchor pair the model wraps it in
+        // ([`service_common::validation::unanchored`]), beside the string the caller
+        // submitted. The CHECK still uses the model's expression as written — only the
+        // quoting drops the pair. `@pattern` applies to a string shape, so a pattern finding
+        // always describes one at whatever depth it was found.
         ViolationKind::Pattern(pattern) => Some(
-            service_common::validation_message::pattern_mismatch(pattern, value),
+            service_common::validation_message::pattern_mismatch(
+                &service_common::validation::unanchored(pattern),
+                value,
+            ),
         ),
         // `@length` counts a STRING's characters here. `@length` also bounds a list or a
         // map, which that layer reports as the collection it is rather than as a string,

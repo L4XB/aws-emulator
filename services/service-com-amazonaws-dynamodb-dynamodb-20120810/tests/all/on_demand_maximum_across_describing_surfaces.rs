@@ -277,9 +277,9 @@ async fn a_backup_records_the_maximum_the_table_carried_when_it_was_taken() {
             before: Some(json!({
                 "OnDemandThroughput": {"MaxReadRequestUnits": -1, "MaxWriteRequestUnits": -1},
             })),
-            // The removal value is the value the setting carries for a dimension with no
-            // maximum, so the record carries it exactly as the table reported it.
-            expected: json!({"MaxReadRequestUnits": -1, "MaxWriteRequestUnits": -1}),
+            // The removal value removes the maximum, so the record \u2014 like the table's own
+            // description at that instant \u2014 reports no maximum at all.
+            expected: Value::Null,
             later: json!({"OnDemandThroughput": {"MaxReadRequestUnits": 9}}),
         },
     ];

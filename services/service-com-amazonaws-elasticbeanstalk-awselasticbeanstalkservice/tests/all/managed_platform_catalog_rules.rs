@@ -10,11 +10,11 @@
 //!    runtime an application is deployed on at all — the custom-platform
 //!    builder — and such a branch reports its `SupportedTierList` as an EMPTY
 //!    list, because no environment of either tier runs on it.
-//! 2. A platform version number belongs to a platform-family RELEASE, not to a
-//!    branch: Elastic Beanstalk re-publishes one platform category on one
+//! 2. A platform version number belongs to a platform-family RELEASE LINE, not to
+//!    a branch: Elastic Beanstalk re-publishes one platform category on one
 //!    operating system generation at a time, so every branch of that family
-//!    reports the same `PlatformVersion`, and a listing names every release each
-//!    branch publishes, marking exactly the newest one
+//!    reports a `PlatformVersion` of the same line, and a listing names the
+//!    release each branch RECOMMENDS — one row per branch, marked
 //!    `PlatformLifecycleState` `Recommended`
 //!    (`PlatformDescription$PlatformLifecycleState`: "Possible
 //!    values: `Recommended` | `null` … Each platform branch has a single
@@ -308,7 +308,7 @@ async fn the_branch_catalog_publishes_every_platform_the_service_publishes() {
 }
 
 #[tokio::test]
-async fn one_release_number_is_published_across_a_platform_familys_branches() {
+async fn one_release_line_is_published_across_a_platform_familys_branches() {
     let emulator = Emulator::new();
     let catalog = listed(&emulator).await;
 
@@ -330,20 +330,25 @@ async fn one_release_number_is_published_across_a_platform_familys_branches() {
             .insert(summary.branch_name.clone(), summary.platform_version.clone());
     }
 
-    // Every family publishes ONE release number across its branches.
+    // Every family is published on ONE release line: its branches' release numbers share the
+    // major component, a branch Elastic Beanstalk publishes ahead of the rest of its family
+    // carrying a later minor or patch of that same line.
     for (family, branches) in &families {
         let case = &format!("{family:?}");
-        let versions: BTreeSet<&String> = branches.values().collect();
+        let lines: BTreeSet<&str> = branches
+            .values()
+            .map(|version| version.split('.').next().unwrap_or_default())
+            .collect();
         assert_eq!(
-            versions.len(),
+            lines.len(),
             1,
             "case {case:?}: a family is re-published as a whole, so its branches must share one \
-             PlatformVersion, got {branches:?}"
+             release line, got {branches:?}"
         );
     }
 
     // And the rows above are families with several branches each, so the
-    // assertion is about a shared number rather than a single-branch family
+    // assertion is about a shared line rather than a single-branch family
     // where sharing is vacuous.
     for row in FAMILY_ROWS {
         let case = &format!(
@@ -367,24 +372,27 @@ async fn one_release_number_is_published_across_a_platform_familys_branches() {
             "case {case:?}: expected at least {} branches of this family, got {branches:?}",
             row.at_least_branches
         );
-        let versions: BTreeSet<&String> = branches.values().collect();
+        let lines: BTreeSet<&str> = branches
+            .values()
+            .map(|version| version.split('.').next().unwrap_or_default())
+            .collect();
         assert_eq!(
-            versions.len(),
+            lines.len(),
             1,
-            "case {case:?}: expected one release number across the family, got {branches:?}"
+            "case {case:?}: expected one release line across the family, got {branches:?}"
         );
     }
 }
 
 #[tokio::test]
-async fn each_branch_is_listed_at_every_release_it_publishes() {
+async fn each_branch_is_listed_at_the_release_it_recommends() {
     let emulator = Emulator::new();
     let catalog = listed(&emulator).await;
 
-    // Every branch the catalog publishes a version of is one row per version: the
-    // listing names every release that branch publishes and marks exactly the
-    // newest one recommended — a branch has a single recommended platform
-    // version.
+    // Every branch the catalog publishes a version of is ONE row: the release that branch
+    // recommends — "each platform branch has a single recommended platform version, typically
+    // the most recent one" — marked recommended. The release it superseded stays Ready,
+    // describable and launchable (its own suites pin that), but is no row of this listing.
     for stack in eb::state::SOLUTION_STACKS {
         let case = stack.branch_name;
         let mine: Vec<&Summary> = catalog
@@ -395,18 +403,16 @@ async fn each_branch_is_listed_at_every_release_it_publishes() {
             mine.iter()
                 .map(|summary| summary.platform_version.clone())
                 .collect::<BTreeSet<String>>(),
-            stack.published_versions().into_iter().collect::<BTreeSet<String>>(),
-            "case {case:?}: expected every release the branch publishes, got {mine:?}"
+            [stack.platform_version.to_string()]
+                .into_iter()
+                .collect::<BTreeSet<String>>(),
+            "case {case:?}: expected the release the branch recommends, got {mine:?}"
         );
         for summary in &mine {
-            let expected = match summary.platform_version == stack.platform_version {
-                true => Some(RECOMMENDED),
-                false => None,
-            };
             assert_eq!(
                 summary.lifecycle_state.as_deref(),
-                expected,
-                "case {case:?} v{}: only the newest release a listing names for a branch is its \
+                Some(RECOMMENDED),
+                "case {case:?} v{}: the release a listing names for a branch is its \
                  recommended one, got {:?}",
                 summary.platform_version,
                 summary.lifecycle_state

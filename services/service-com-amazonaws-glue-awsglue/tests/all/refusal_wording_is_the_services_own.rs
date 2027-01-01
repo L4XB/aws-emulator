@@ -100,9 +100,9 @@ async fn refusal(
 // The sentences that carry nothing of the request
 // ---------------------------------------------------------------------------
 
-/// `StopCrawler` for a crawler with no crawl under way states the RUN STATE it found, naming
-/// the crawler it refused: the `Name` the call was addressed with is the sentence's one
-/// variable part, so every row of the table reads its own sentence back.
+/// `StopCrawler` for a crawler with no crawl under way states the RUN STATE it found, in
+/// fixed text carrying no part of the request: every row of the table, whatever `Name` it is
+/// addressed with, reads the same sentence back.
 #[tokio::test]
 async fn the_stop_of_an_idle_crawler_states_the_run_state_it_found() {
     for (case, name) in addressed_names("stop-wording") {
@@ -120,7 +120,7 @@ async fn the_stop_of_an_idle_crawler_states_the_run_state_it_found() {
             code.ends_with("CrawlerNotRunningException"),
             "case {case}: expected CrawlerNotRunningException, got {code}"
         );
-        let expected = format!("Crawler with name {name} is not running");
+        let expected = "Crawler is not running.";
         assert_eq!(
             message, expected,
             "case {case}: expected {expected:?}, got {message:?}"

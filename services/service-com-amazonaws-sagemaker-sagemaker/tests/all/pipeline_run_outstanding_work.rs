@@ -7,13 +7,13 @@
 //! `awsJson1_1`) through the same `MultiServiceRouter` the production router uses, so what
 //! these tests exercise is what a real SDK client gets.
 //!
-//! The rule under test: a run is reported non-terminal only while something is still to
-//! account for a step of it — here, a step whose work needs a runtime this emulator does
-//! not have, which stands in for the work SageMaker would be doing. Such a run is reported
-//! `Executing` however many times it is read, and the CLOCK moves it to the modelled failure
-//! state. The other side of the rule — a run with nothing left to account for, which is
-//! terminal on its first read — is asserted in `pipeline_control_flow_run_settles`, which
-//! shares this suite's fixtures.
+//! The rule under test: a run that holds work nothing here performs — a step whose work
+//! needs a runtime this emulator does not have, which stands in for the work SageMaker would
+//! be doing — is reported `Executing` however many times it is read while the clock owes its
+//! move, and the CLOCK moves it to the modelled failure state. The window in which a run
+//! whose steps were all performed within the start call is `Executing` — the same rule where
+//! the least is left to account for — is asserted in `pipeline_control_flow_run_settles`,
+//! which shares this suite's fixtures.
 
 use std::time::{Duration, Instant};
 

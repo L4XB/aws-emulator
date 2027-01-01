@@ -705,10 +705,11 @@ fn start_run(
                 .unwrap_or_else(|| crate::state::derived_pipeline_execution_display_name(now)),
             description: input.pipeline_execution_description,
             // A started run is non-terminal: `Executing` is what SageMaker reports for
-            // it, and the clock owes its terminal status from whatever this start left
-            // outstanding (`pipeline_execution_ends_at`) — stored, never slept on. A step
-            // it dispatched that is still waiting for its callback token holds the run
-            // open past that span, as the callback step's own doc says.
+            // it, and the clock owes its terminal status a span from here
+            // (`pipeline_execution_ends_at`) — stored, never slept on — so the run this
+            // start answered for is observably in flight. A step it dispatched that is
+            // still waiting for its callback token holds the run open past that span, as
+            // the callback step's own doc says.
             status: crate::state::PIPELINE_EXECUTION_STATUS_EXECUTING.to_string(),
             failure_reason: None,
             parameters: supplied,
@@ -723,11 +724,7 @@ fn start_run(
             created_by,
             creation_time: now,
             last_modified_time: now,
-            ends_at: crate::state::pipeline_execution_ends_at(
-                now,
-                &steps,
-                dispatch.undispatched,
-            ),
+            ends_at: crate::state::pipeline_execution_ends_at(now),
             role_failure_reason,
             steps,
             undispatched_steps: dispatch.undispatched,

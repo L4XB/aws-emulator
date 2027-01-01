@@ -7,6 +7,7 @@
 #![doc(hidden)]
 //! Service crate for `com-amazonaws-storagegateway-storagegateway-20130630`.
 
+pub mod nfs;
 pub mod ops;
 pub mod scaffolded;
 pub mod service;

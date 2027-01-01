@@ -206,13 +206,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `monitorName` that resolves to nothing is input this service will not
         // accept — the modelled `ValidationException` (400) in the one sentence a
         // missing query owner reads — rather than the absence of the result page the
-        // `queryId` addresses.
-        if !state.monitors.contains_key(&input.monitor_name) {
+        // `queryId` addresses. The store that owner lives in and the wording of an
+        // owner it does not hold are the state's one decision
+        // (`query_owner_refusal`).
+        if let Some(refusal) = state.query_owner_refusal(
+            crate::state::QueryKind::MonitorTopContributors,
+            &input.monitor_name,
+        ) {
             return Err(
-                GetQueryResultsMonitorTopContributorsErrorModeled::ValidationException(
-                    crate::state::query_owner_missing(crate::state::MONITOR_RESOURCE),
-                )
-                .into(),
+                GetQueryResultsMonitorTopContributorsErrorModeled::ValidationException(refusal)
+                    .into(),
             );
         }
 

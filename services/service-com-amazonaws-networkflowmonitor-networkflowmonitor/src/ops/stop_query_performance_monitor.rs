@@ -157,16 +157,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The monitor the query hangs off, before the query itself: this operation
         // DOES model `ResourceNotFoundException`, so a monitor reference the store
-        // cannot resolve is reported as the absence it is.
-        if !state
-            .performance_monitors
-            .contains_key(&input.monitor_name)
-        {
+        // cannot resolve is reported as the absence it is. Which store this family's
+        // owner lives in, and this plane's wording for one the store does not hold,
+        // are decided once in the state (`performance_owner_refusal`); this handler
+        // only lifts the refusal into its own modelled variant.
+        if let Some(refusal) = state.performance_owner_refusal(&region, &input.monitor_name) {
             return Err(
-                StopQueryPerformanceMonitorErrorModeled::ResourceNotFoundException(
-                    crate::state::performance_monitor_not_found(&region, &input.monitor_name),
-                )
-                .into(),
+                StopQueryPerformanceMonitorErrorModeled::ResourceNotFoundException(refusal).into(),
             );
         }
 

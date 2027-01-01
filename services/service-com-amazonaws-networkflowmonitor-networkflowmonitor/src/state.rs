@@ -565,6 +565,27 @@ impl QueryKind {
         Self::WorkloadInsightsTopContributors,
         Self::WorkloadInsightsTopContributorsData,
     ];
+
+    /// The KIND of resource a query of this family hangs off, as the resource type its
+    /// ARN carries: a monitor for the monitor top-contributors family
+    /// ([`MONITOR_RESOURCE`]), a scope for the two workload-insights families
+    /// ([`SCOPE_RESOURCE`], the families [`Self::SCOPE_OWNED`] names) and a performance
+    /// monitor for the performance-monitor family ([`PERFORMANCE_MONITOR_RESOURCE`]).
+    ///
+    /// This is the one variable part of the sentence the top-contributors families word
+    /// an owner the store does not hold with
+    /// ([`ComAmazonawsNetworkflowmonitorNetworkflowmonitorState::query_owner_refusal`]),
+    /// so which owner a family names is stated here, beside the store that owner lives
+    /// in, rather than at each call site that resolves one.
+    pub fn owner_resource(self) -> &'static str {
+        match self {
+            Self::MonitorTopContributors => MONITOR_RESOURCE,
+            Self::WorkloadInsightsTopContributors | Self::WorkloadInsightsTopContributorsData => {
+                SCOPE_RESOURCE
+            }
+            Self::PerformanceMonitor => PERFORMANCE_MONITOR_RESOURCE,
+        }
+    }
 }
 
 /// `QueryStatus`, the lifecycle status of a query. The wire values are the model's
@@ -1539,6 +1560,62 @@ impl ComAmazonawsNetworkflowmonitorNetworkflowmonitorState {
         }
     }
 
+    /// Whether this store holds the resource a `kind` query hangs off under `owner`.
+    ///
+    /// The ONE place this service resolves a query's owner. WHICH store a family's
+    /// `owner` lives in is a property of the family, not of an operation — a monitor
+    /// name for the monitor top-contributors family, a `scopeId` for the two
+    /// workload-insights families ([`QueryKind::SCOPE_OWNED`], the same constant the
+    /// delete path decides it from), a performance monitor's name for the
+    /// performance-monitor family — so it is stated here once, beside the kind whose
+    /// property it is, and the operations of the query interface that resolve an owner
+    /// all decide it from this one mapping rather than each naming a store of its own.
+    pub fn query_owner_held(&self, kind: QueryKind, owner: &str) -> bool {
+        match kind {
+            QueryKind::MonitorTopContributors => self.monitors.contains_key(owner),
+            QueryKind::WorkloadInsightsTopContributors
+            | QueryKind::WorkloadInsightsTopContributorsData => self.scopes.contains_key(owner),
+            QueryKind::PerformanceMonitor => self.performance_monitors.contains_key(owner),
+        }
+    }
+
+    /// The modelled 400 a TOP-CONTRIBUTORS query operation refuses an `owner` this
+    /// store does not hold with, or `None` when it holds it.
+    ///
+    /// This is the WHOLE of the decision those operations make about the resource a
+    /// query hangs off: the store the `kind` family's owner lives in
+    /// ([`Self::query_owner_held`]) and the sentence an owner of that kind reads
+    /// ([`query_owner_missing`], worded from [`QueryKind::owner_resource`]), paired
+    /// once here rather than once per handler — a handler only lifts the refusal into
+    /// its own `ValidationException` variant, so changing which store a family resolves
+    /// against, or how an unheld owner is worded, reaches every one of them at once.
+    /// The operations that resolve NO owner never call it, which is how they go on
+    /// serving the call whatever identifier it carries ([`query_owner_missing`]'s own
+    /// census names them).
+    pub fn query_owner_refusal(&self, kind: QueryKind, owner: &str) -> Option<ValidationException> {
+        (!self.query_owner_held(kind, owner))
+            .then(|| query_owner_missing(kind.owner_resource()))
+    }
+
+    /// The PERFORMANCE-MONITOR plane's counterpart: the modelled 404 its query
+    /// operations report a `monitor_name` this store holds no performance monitor
+    /// under with, or `None` when it holds one.
+    ///
+    /// That plane DOES model `ResourceNotFoundException`, so its refusal is the absence
+    /// of the monitor in this family's own wording ([`performance_monitor_not_found`])
+    /// rather than the top-contributors sentence — the same pairing of store and
+    /// renderer as [`Self::query_owner_refusal`], made once for the plane whose
+    /// renderer it is, with each handler only lifting it into its own
+    /// `ResourceNotFoundException` variant.
+    pub fn performance_owner_refusal(
+        &self,
+        region: &str,
+        monitor_name: &str,
+    ) -> Option<ResourceNotFoundException> {
+        (!self.query_owner_held(QueryKind::PerformanceMonitor, monitor_name))
+            .then(|| performance_monitor_not_found(region, monitor_name))
+    }
+
     /// The query `query_id` names in the `kind` lifecycle of `owner`, or `None` when
     /// no such query is in the store.
     ///
@@ -2166,6 +2243,11 @@ pub fn reference_denied(resource_type: &str) -> AccessDeniedException {
 /// ([`MONITOR_RESOURCE`] or [`SCOPE_RESOURCE`]), which is why one renderer words both
 /// families; nothing of the request or of the store — no name, no id, no ARN — is
 /// interpolated, so a client matching the text matches it for every owner.
+///
+/// Those eight call sites reach this through
+/// [`ComAmazonawsNetworkflowmonitorNetworkflowmonitorState::query_owner_refusal`],
+/// which pairs the store a family's owner lives in with the owner kind its sentence
+/// names, so a handler decides nothing of that itself.
 pub fn query_owner_missing(owner_type: &str) -> ValidationException {
     ValidationException {
         message: Some(refusal_message(format!(

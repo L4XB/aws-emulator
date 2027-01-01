@@ -227,10 +227,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // thing this operation does with the request: a `scopeId` that resolves to no
         // scope is input this service will not accept, so it is the modelled
         // `ValidationException` (400) in the one sentence a missing query owner reads.
-        if !state.scopes.contains_key(&input.scope_id) {
+        // Which store this family's owner lives in, and how an owner it does not hold
+        // is worded, are decided once in the state (`query_owner_refusal`).
+        if let Some(refusal) = state.query_owner_refusal(
+            crate::state::QueryKind::WorkloadInsightsTopContributorsData,
+            &input.scope_id,
+        ) {
             return Err(
                 StartQueryWorkloadInsightsTopContributorsDataErrorModeled::ValidationException(
-                    crate::state::query_owner_missing(crate::state::SCOPE_RESOURCE),
+                    refusal,
                 )
                 .into(),
             );

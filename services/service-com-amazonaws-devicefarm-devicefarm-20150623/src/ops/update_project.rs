@@ -199,6 +199,47 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
+        // The execution role in force once this update lands — the one it sets, or the one
+        // the project already carries — admits a session the project's runs have to fit in,
+        // so the job timeout in force once it lands is measured against that role's
+        // `MaxSessionDuration`, exactly as the create measures it. Asked only where the
+        // request SETS one of the two, since an update that moves neither changes nothing
+        // about the pair. The stored values are read out under the guard and the guard
+        // released before the ask, so no other request waits on this one while it runs, and a
+        // refused update leaves the record as it was.
+        if input.execution_role_arn.is_some() || input.default_job_timeout_minutes.is_some() {
+            let updated = {
+                let store = state.lock();
+                store.projects.get(&input.arn).map(|record| {
+                    (
+                        input
+                            .execution_role_arn
+                            .clone()
+                            .or_else(|| record.execution_role_arn.clone()),
+                        input
+                            .default_job_timeout_minutes
+                            .unwrap_or(record.default_job_timeout_minutes),
+                    )
+                })
+            };
+            if let Some((Some(execution_role_arn), minutes)) = updated {
+                let region = crate::state::request_region(ctx.parts());
+                if let Some(message) = crate::state::job_timeout_beyond_execution_role(
+                    ctx,
+                    &region,
+                    &execution_role_arn,
+                    minutes,
+                )
+                .await
+                {
+                    return Err(UpdateProjectErrorModeled::ArgumentException(ArgumentException {
+                        message: Some(message),
+                    })
+                    .into());
+                }
+            }
+        }
+
         let mut store = state.lock();
         let Some(record) = store.projects.get_mut(&input.arn) else {
             return Err(not_found().into());

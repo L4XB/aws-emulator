@@ -20,6 +20,15 @@ mod vpc_config;
 
 pub use vpc_config::unresolved_vpc_config;
 
+/// The session a project's execution role opens, and the job timeout it admits — the other
+/// rule `CreateProject` and `UpdateProject` both apply before they write.
+mod execution_role;
+
+pub use execution_role::{
+    job_timeout_beyond_execution_role, job_timeout_beyond_session_message,
+    DEFAULT_ROLE_MAX_SESSION_DURATION_SECONDS,
+};
+
 /// The operand of a device-pool selection rule — the one rule every operation that writes
 /// a pool's `rules` applies before it writes.
 mod device_pool_rules;

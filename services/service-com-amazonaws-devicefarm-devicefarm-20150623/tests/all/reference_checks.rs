@@ -25,6 +25,16 @@
 //!    so an id that is not two non-empty segments names no resource of that type at all.
 //! 4. A request carrying both mutually exclusive device-ceiling members is refused with one
 //!    fixed `ArgumentException` sentence and writes nothing.
+//! 5. A value an ARN member cannot hold at all — too short to be an ARN, or outside the
+//!    expression an ARN has to match — is refused at the BOUNDARY, before any handler runs,
+//!    with Device Farm's own ARN sentence ` Invalid arn <value>` under
+//!    `ValidationException`, whatever member carried it and whichever operation it was sent
+//!    to.
+//! 6. Every other value the boundary refuses is reported in AWS's validation envelope over
+//!    the value the request SUBMITTED: a collection as the collection it was (`[]` for one
+//!    with no elements) and never as a count of items, an enumerated type's value set listed
+//!    lexicographically, a `@pattern` quoted as the expression the whole value has to match,
+//!    and a long value quoted whole rather than elided.
 //!
 //! And the lifecycle the first two meet in: `DeleteUpload` releases the upload its ARN
 //! names, so the record is gone — a later `GetUpload` reports it missing with Device Farm's
@@ -1196,5 +1206,232 @@ async fn deleted_uploads_are_gone_from_every_later_read() {
                 response["upload"]
             );
         }
+    }
+}
+
+/// The error code every BOUNDARY refusal of this service carries — the class of refusal the
+/// framework makes before any handler runs, which is a different surface from the
+/// `ArgumentException` a handler answers for an ARN it judged itself (rule 3 above).
+const BOUNDARY_REFUSAL_CODE: &str = "ValidationException";
+
+/// RULE: a value an ARN member of this service cannot hold is refused at the boundary with
+/// Device Farm's own ARN sentence — ` Invalid arn <value>`, the value echoed byte for byte
+/// from the request — and never with the generic constraint report, whatever member carried
+/// it and whichever constraint of the ARN shape it broke. One sentence per request, however
+/// many constraints that one value breaks.
+///
+/// The rows differ along what the rule generalises over: which operation is called, which
+/// member carries the ARN (a top-level one, one nested in a structure, and the tagging
+/// member the model spells in capitals), which ARN shape that member targets (the Device
+/// Farm ARN and the IAM role ARN, whose minima are 32 and 20), and the DEFECT of the value
+/// (too short to be an ARN, the wrong vendor, not an ARN at all, and a value breaking the
+/// length and the expression at once).
+///
+/// Spelled out as a literal: this suite is what pins the sentence, so it may not ask the
+/// implementation what the wording is.
+#[tokio::test]
+async fn a_value_an_arn_member_cannot_hold_is_refused_with_the_arn_sentence() {
+    let emu = Emulator::new();
+
+    // (case, operation, request, the offending value)
+    let rows: Vec<(&str, &str, Value, String)> = vec![
+        (
+            "a device-farm ARN shorter than the shape's minimum of 32",
+            "GetDevicePoolCompatibility",
+            json!({
+                "devicePoolArn": foreign_arn("devicepool"),
+                "test": { "type": "BUILTIN_FUZZ", "testPackageArn": "arn:aws:devicefarm:pppp" },
+            }),
+            "arn:aws:devicefarm:pppp".to_string(),
+        ),
+        (
+            "a role ARN that breaks its minimum of 20 and its expression at once",
+            "CreateProject",
+            json!({ "name": "x", "executionRoleArn": "arn:aws:iam::000000" }),
+            "arn:aws:iam::000000".to_string(),
+        ),
+        (
+            "a role ARN long enough to be one, naming another IAM entity",
+            "CreateProject",
+            json!({
+                "name": "x",
+                "executionRoleArn": format!(
+                    "arn:aws:iam::{}:user/not-a-role", engine::EMULATOR_ACCOUNT_ID
+                ),
+            }),
+            format!("arn:aws:iam::{}:user/not-a-role", engine::EMULATOR_ACCOUNT_ID),
+        ),
+        (
+            "a project ARN of another vendor entirely",
+            "GetProject",
+            json!({ "arn": "arn:aws:s3:::a-bucket-name-long-enough-to-pass-32" }),
+            "arn:aws:s3:::a-bucket-name-long-enough-to-pass-32".to_string(),
+        ),
+        (
+            "the tagging member the model spells in capitals, holding no ARN at all",
+            "ListTagsForResource",
+            json!({ "ResourceARN": "not-an-arn-at-all" }),
+            "not-an-arn-at-all".to_string(),
+        ),
+        (
+            "an ARN member of a list of ARNs",
+            "CreateRemoteAccessSession",
+            json!({
+                "projectArn": foreign_arn("project"),
+                "deviceArn": foreign_arn("device"),
+                "configuration": { "vpceConfigurationArns": ["arn:aws:devicefarm:short"] },
+            }),
+            "arn:aws:devicefarm:short".to_string(),
+        ),
+    ];
+
+    for (case, operation, body, value) in &rows {
+        let (status, response) = emu.call(operation, REGION, body).await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected HTTP 400, got {status} with {response}"
+        );
+        assert_eq!(
+            error_code(&response),
+            BOUNDARY_REFUSAL_CODE,
+            "case {case:?}: expected {BOUNDARY_REFUSAL_CODE}, got {response}"
+        );
+        let expected = format!(" Invalid arn {value}");
+        assert_eq!(
+            response["message"].as_str(),
+            Some(expected.as_str()),
+            "case {case:?}: expected the message {expected:?}, got {:?}",
+            response["message"]
+        );
+    }
+}
+
+/// RULE: every other value the boundary refuses is reported in AWS's validation envelope,
+/// whose `Value` slot names the value the request SUBMITTED — a collection as the collection
+/// it was, never a count of its items — whose enumerated value sets are listed
+/// lexicographically, and whose `@pattern` requirement quotes the expression the WHOLE value
+/// has to match.
+///
+/// The rows differ along the class of value refused: a collection with no elements, a
+/// collection past its maximum (quoted as the elements the request carried), a constraint
+/// broken by one of a collection's ELEMENTS (stated at the collection member, over the
+/// element shape's whole declared set), a value outside an enumerated type's set, a value
+/// outside a `@pattern` the model anchors at neither end, and an ARN past its member's
+/// `@length` maximum — the one ARN defect the boundary reports rather than the ARN parse.
+///
+/// The envelope is spelled out as a literal for the same reason as above.
+#[tokio::test]
+async fn every_other_refused_value_is_reported_as_the_value_the_request_submitted() {
+    let emu = Emulator::new();
+
+    let session = foreign_arn("session");
+    // A Device Farm ARN one character past the shape's maximum of 1011, which is the one
+    // ARN defect stated as a constraint clause rather than as the ARN sentence.
+    let too_long = format!(
+        "arn:aws:devicefarm:us-west-2:{}:project:{}",
+        engine::EMULATOR_ACCOUNT_ID,
+        "0".repeat(
+            1012 - format!(
+                "arn:aws:devicefarm:us-west-2:{}:project:",
+                engine::EMULATOR_ACCOUNT_ID
+            )
+            .len()
+        )
+    );
+
+    // (case, operation, request, the clause the envelope states)
+    let rows: Vec<(&str, &str, Value, String)> = vec![
+        (
+            "a list with no elements, under its minimum of 1",
+            "CreateTestGridProject",
+            json!({
+                "name": "empty-groups",
+                "vpcConfig": {
+                    "vpcId": "vpc-0123456789abcdef0",
+                    "subnetIds": ["subnet-0123456789abcdef0"],
+                    "securityGroupIds": [],
+                },
+            }),
+            "Value '[]' at 'vpcConfig.securityGroupIds' failed to satisfy constraint: Member \
+             must have length greater than or equal to 1"
+                .to_string(),
+        ),
+        (
+            "a list one element past its maximum of 5, quoted as the request sent it",
+            "CreateTestGridProject",
+            json!({
+                "name": "too-many-groups",
+                "vpcConfig": {
+                    "vpcId": "vpc-0123456789abcdef0",
+                    "subnetIds": ["subnet-0123456789abcdef0"],
+                    "securityGroupIds": ["sg-1", "sg-2", "sg-3", "sg-4", "sg-5", "sg-6"],
+                },
+            }),
+            "Value '[sg-1, sg-2, sg-3, sg-4, sg-5, sg-6]' at 'vpcConfig.securityGroupIds' \
+             failed to satisfy constraint: Member must have length less than or equal to 5"
+                .to_string(),
+        ),
+        (
+            "a constraint one of a list's elements broke, stated at the collection member",
+            "CreateTestGridProject",
+            json!({
+                "name": "blank-group",
+                "vpcConfig": {
+                    "vpcId": "vpc-0123456789abcdef0",
+                    "subnetIds": ["subnet-0123456789abcdef0"],
+                    "securityGroupIds": [" "],
+                },
+            }),
+            "Value '[ ]' at 'vpcConfig.securityGroupIds' failed to satisfy constraint: Member \
+             must satisfy constraint: [Member must have length less than or equal to 4096, \
+             Member must have length greater than or equal to 1, Member must satisfy regular \
+             expression pattern: .*\\S.*]"
+                .to_string(),
+        ),
+        (
+            "a value outside an enumerated type's set, listed lexicographically",
+            "ListTestGridSessionArtifacts",
+            json!({ "sessionArn": session, "type": "SCREENSHOT" }),
+            "Value 'SCREENSHOT' at 'type' failed to satisfy constraint: Member must satisfy \
+             enum value set: [LOG, VIDEO]"
+                .to_string(),
+        ),
+        (
+            "a value outside a pattern the model anchors at neither end",
+            "CreateTestGridProject",
+            json!({ "name": " " }),
+            "Value ' ' at 'name' failed to satisfy constraint: Member must satisfy regular \
+             expression pattern: .*\\S.*"
+                .to_string(),
+        ),
+        (
+            "an ARN one character past its member's maximum of 1011, quoted whole",
+            "GetDevicePoolCompatibility",
+            json!({ "devicePoolArn": too_long, "test": { "type": "BUILTIN_FUZZ" } }),
+            format!(
+                "Value '{too_long}' at 'devicePoolArn' failed to satisfy constraint: Member must \
+                 have length less than or equal to 1011"
+            ),
+        ),
+    ];
+
+    for (case, operation, body, clause) in &rows {
+        let (status, response) = emu.call(operation, REGION, body).await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected HTTP 400, got {status} with {response}"
+        );
+        assert_eq!(
+            error_code(&response),
+            BOUNDARY_REFUSAL_CODE,
+            "case {case:?}: expected {BOUNDARY_REFUSAL_CODE}, got {response}"
+        );
+        let expected = format!("1 validation error detected: {clause}");
+        assert_eq!(
+            response["message"].as_str(),
+            Some(expected.as_str()),
+            "case {case:?}: expected the message {expected:?}, got {:?}",
+            response["message"]
+        );
     }
 }

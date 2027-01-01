@@ -37,6 +37,10 @@ aws-sdk-ec2 = { version = "1", default-features = false }
 # address), so `CreateUpload` stands the bucket up and the upload's reads fetch the object
 # back to report its processing.
 aws-sdk-s3 = { version = "1", default-features = false }
+# The AWS SDK for IAM, over the same in-process callback: a project's `executionRoleArn`
+# names an IAM role whose `MaxSessionDuration` bounds how long a run may take, so
+# `CreateProject` and `UpdateProject` read it with `GetRole` before they write.
+aws-sdk-iam = { version = "1", default-features = false }
 # `aws-types`: the request id EC2 answered the read with, which the relayed refusal names
 # the call it reports by.
 aws-types = { version = "1", default-features = false }
@@ -63,6 +67,11 @@ service-com-amazonaws-ec2-amazonec2 = { workspace = true }
 # answers it has to be on the same engine for the content round trip to be driven at all.
 # DEV-ONLY, like the line above.
 service-com-amazonaws-s3-amazons3 = { workspace = true }
+# The OWNER of the IAM role a project's `executionRoleArn` names, mounted beside this
+# service in the test harness: the session duration that role admits is IAM's to report, so
+# the judgement can only be driven end to end with IAM on the same engine.
+# DEV-ONLY, like the lines above.
+service-com-amazonaws-iam-awsidentitymanagementv20100508 = { workspace = true }
 
 [lints]
 workspace = true

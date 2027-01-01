@@ -91,6 +91,27 @@ impl Emulator {
         (Self { router }, callback)
     }
 
+    /// As [`Emulator::new`], with AWS IAM mounted beside this service on the SAME engine,
+    /// and the in-process callback a suite drives IAM's own operations through.
+    ///
+    /// A project's `executionRoleArn` names an IAM role whose session duration is IAM's to
+    /// report, so a suite covering that judgement needs the OWNER of the role answering
+    /// beside this service — which is why that case reaches for this constructor rather than
+    /// a harness of its own.
+    pub(crate) fn with_iam() -> (Self, ::smithy_server_runtime::EmbeddedEmulator) {
+        let engine = Arc::new(engine::InMemoryEngine::new());
+        let mut router = MultiServiceRouter::new();
+        router.set_request_authentication(false);
+        router.register_service(EmulatedService::new(Arc::clone(&engine)));
+        router.register_service(
+            service_com_amazonaws_iam_awsidentitymanagementv20100508::EmulatedService::new(
+                Arc::clone(&engine),
+            ),
+        );
+        let callback = ::smithy_server_runtime::EmbeddedEmulator::from_router(router.clone());
+        (Self { router }, callback)
+    }
+
     /// As [`Emulator::new`], with Amazon S3 mounted beside this service on the SAME engine.
     ///
     /// An upload's content lives in an object of this emulator's own Amazon S3 — the
@@ -2149,4 +2170,295 @@ async fn tag_operations_refuse_an_arn_that_names_no_taggable_resource() {
         reported.is_empty(),
         "case the live project after every refusal: expected no tags, got {reported:?}"
     );
+}
+
+/// The IAM client a case below creates the account's roles with: the AWS SDK driven over
+/// this emulator's own in-process callback, so every role a row names exists only because
+/// IAM minted it.
+fn iam_client(callback: &::smithy_server_runtime::EmbeddedEmulator) -> ::aws_sdk_iam::Client {
+    ::aws_sdk_iam::Client::from_conf(
+        ::aws_sdk_iam::Config::builder()
+            .behavior_version(::aws_sdk_iam::config::BehaviorVersion::latest())
+            .region(::aws_sdk_iam::config::Region::new(
+                REGION.unwrap_or(DEFAULT_REGION).to_string(),
+            ))
+            .endpoint_url("https://iam.amazonaws.com")
+            .credentials_provider(callback.aws_credentials_provider())
+            .http_client(callback.http_client())
+            .retry_config(::aws_sdk_iam::config::retry::RetryConfig::disabled())
+            .timeout_config(::aws_sdk_iam::config::timeout::TimeoutConfig::disabled())
+            .identity_cache(::aws_sdk_iam::config::IdentityCache::no_cache())
+            .stalled_stream_protection(
+                ::aws_sdk_iam::config::StalledStreamProtectionConfig::disabled(),
+            )
+            .build(),
+    )
+}
+
+/// A role of the account, created by IAM itself, whose `MaxSessionDuration` is `seconds`
+/// when the row states one — answered as the ARN IAM reports for it.
+async fn held_role(
+    iam: &::aws_sdk_iam::Client,
+    name: &str,
+    seconds: Option<i32>,
+) -> String {
+    // The trust document every Device Farm execution role carries: the test host assumes it.
+    let trust = r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"Service":"devicefarm.amazonaws.com"},"Action":"sts:AssumeRole"}]}"#;
+    iam.create_role()
+        .role_name(name)
+        .assume_role_policy_document(trust)
+        .set_max_session_duration(seconds)
+        .send()
+        .await
+        .expect("setup: IAM must create the role")
+        .role()
+        .expect("setup: IAM must report the created role")
+        .arn()
+        .to_string()
+}
+
+/// RULE: a project's runs are executed under the IAM role its `executionRoleArn` names, so
+/// the job timeout the project carries may not exceed the session that role admits — the
+/// `MaxSessionDuration` IAM reports for it, or IAM's documented default of one hour for a
+/// role the account holds no record of. A project whose timeout exceeds it is refused with
+/// HTTP 400 `ArgumentException`, naming the role the request sent, and nothing is stored.
+///
+/// The rows differ along what the rule generalises over: the session duration the role
+/// admits (the IAM default, a raised one, and a role IAM holds no record of at all), the
+/// timeout the request states (under the bound, exactly at it, one minute past it, and none
+/// at all, where the project's documented default of 150 minutes is what has to fit), the
+/// FORM of the role ARN (a role at the account root, one under a path, and a name longer
+/// than any role IAM can hold), and whether the project names an execution role at all.
+///
+/// IAM is mounted beside Device Farm on ONE engine and every role a row names exists only
+/// because IAM minted it, so the reading under test runs over the same in-process callback
+/// as in production.
+#[tokio::test]
+async fn a_projects_job_timeout_must_fit_the_session_its_execution_role_admits() {
+    let (emu, callback) = Emulator::with_iam();
+    let iam = iam_client(&callback);
+
+    // One role per session duration a row needs, each minted by IAM's own CreateRole.
+    let hourly = held_role(&iam, "DeviceFarmHourly", None).await;
+    let raised = held_role(&iam, "DeviceFarmRaised", Some(9000)).await;
+    let under_a_path = held_role(&iam, "DeviceFarmPathed", Some(12 * 3600)).await;
+    // A value no role of the account can be named by: IAM bounds `RoleName` at 64
+    // characters (`smithy_query(query="operation", operation="GetRole")`), so this names no
+    // role IAM could ever hold.
+    let unholdable = format!(
+        "arn:aws:iam::{}:role/{}",
+        engine::EMULATOR_ACCOUNT_ID,
+        "r".repeat(100)
+    );
+    let absent = format!(
+        "arn:aws:iam::{}:role/DeviceFarmNeverCreated",
+        engine::EMULATOR_ACCOUNT_ID
+    );
+
+    // (case, executionRoleArn, defaultJobTimeoutMinutes, expected to be served)
+    let rows: Vec<(&str, Option<&str>, Option<i64>, bool)> = vec![
+        (
+            "the IAM default of one hour, a timeout exactly at it",
+            Some(&hourly),
+            Some(60),
+            true,
+        ),
+        (
+            "the IAM default of one hour, a timeout one minute past it",
+            Some(&hourly),
+            Some(61),
+            false,
+        ),
+        (
+            "the IAM default of one hour, the project's own default timeout of 150",
+            Some(&hourly),
+            None,
+            false,
+        ),
+        (
+            "a role raised to 9000 seconds, a timeout exactly at it",
+            Some(&raised),
+            Some(150),
+            true,
+        ),
+        (
+            "a role raised to 9000 seconds, a timeout one minute past it",
+            Some(&raised),
+            Some(151),
+            false,
+        ),
+        (
+            "a role under a path, raised well past the timeout",
+            Some(&under_a_path),
+            Some(600),
+            true,
+        ),
+        (
+            "a role the account holds no record of, a timeout past the default",
+            Some(&absent),
+            Some(61),
+            false,
+        ),
+        (
+            "a role the account holds no record of, a timeout under the default",
+            Some(&absent),
+            Some(59),
+            true,
+        ),
+        (
+            "a name no role of the account could be held under",
+            Some(&unholdable),
+            Some(61),
+            false,
+        ),
+        (
+            "no execution role at all: there is no session to fit",
+            None,
+            Some(10_000),
+            true,
+        ),
+    ];
+
+    for (index, (case, role, minutes, served)) in rows.iter().enumerate() {
+        let mut body = json!({ "name": format!("timeout-case-{index}") });
+        if let Some(role) = role {
+            body["executionRoleArn"] = json!(role);
+        }
+        if let Some(minutes) = minutes {
+            body["defaultJobTimeoutMinutes"] = json!(minutes);
+        }
+        let (status, response) = emu.call("CreateProject", REGION, &body).await;
+        if *served {
+            assert_eq!(
+                status, 200,
+                "case {case:?}: expected the create to be served, got {status} with {response}"
+            );
+            continue;
+        }
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected HTTP 400, got {status} with {response}"
+        );
+        assert_eq!(
+            error_code(&response),
+            "ArgumentException",
+            "case {case:?}: expected ArgumentException, got {response}"
+        );
+        let expected = format!(
+            "The value of JobTimeoutMinutes in your project or job exceeds the \
+             MaxSessionDuration set for role: {}",
+            role.unwrap_or_default()
+        );
+        assert_eq!(
+            response["message"].as_str(),
+            Some(expected.as_str()),
+            "case {case:?}: expected the message {expected:?}, got {:?}",
+            response["message"]
+        );
+    }
+
+    // Every refused create stored nothing: only the served rows are projects of the account.
+    let served = rows.iter().filter(|(_, _, _, served)| *served).count();
+    let (status, response) = emu.call("ListProjects", REGION, &json!({})).await;
+    assert_eq!(status, 200, "ListProjects answered {status}: {response}");
+    let listed = response["projects"]
+        .as_array()
+        .unwrap_or_else(|| panic!("ListProjects returned no projects array: {response}"))
+        .len();
+    assert_eq!(
+        listed, served,
+        "expected only the {served} served creates to be stored, got {listed}"
+    );
+}
+
+/// RULE: the same bound holds for an UPDATE, over the pair the project will carry once it
+/// lands — the role it sets or the one already stored, and the timeout it sets or the one
+/// already stored — and a refused update leaves the record exactly as it was.
+#[tokio::test]
+async fn an_updated_job_timeout_must_fit_the_session_the_execution_role_admits() {
+    let (emu, callback) = Emulator::with_iam();
+    let iam = iam_client(&callback);
+    let hourly = held_role(&iam, "DeviceFarmHourly", None).await;
+    let raised = held_role(&iam, "DeviceFarmRaised", Some(9000)).await;
+
+    // A project the raised role admits: 150 minutes fits its 9000-second session exactly.
+    let project = emu
+        .create(&json!({
+            "name": "updated-timeouts",
+            "defaultJobTimeoutMinutes": 150,
+            "executionRoleArn": raised,
+        }))
+        .await;
+    let arn = arn_of(&project);
+
+    // (case, update body, expected to be served)
+    let rows: Vec<(&str, Value, bool)> = vec![
+        (
+            "a timeout one minute past the stored role's session",
+            json!({ "arn": arn, "defaultJobTimeoutMinutes": 151 }),
+            false,
+        ),
+        (
+            "a role whose session is shorter than the stored timeout",
+            json!({ "arn": arn, "executionRoleArn": hourly }),
+            false,
+        ),
+        (
+            "a role and a timeout that fit each other",
+            json!({ "arn": arn, "executionRoleArn": hourly, "defaultJobTimeoutMinutes": 60 }),
+            true,
+        ),
+        (
+            "an update that moves neither member",
+            json!({ "arn": arn, "name": "renamed" }),
+            true,
+        ),
+    ];
+
+    for (case, body, served) in &rows {
+        let (status, response) = emu.call("UpdateProject", REGION, body).await;
+        if *served {
+            assert_eq!(
+                status, 200,
+                "case {case:?}: expected the update to be served, got {status} with {response}"
+            );
+            continue;
+        }
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected HTTP 400, got {status} with {response}"
+        );
+        assert_eq!(
+            error_code(&response),
+            "ArgumentException",
+            "case {case:?}: expected ArgumentException, got {response}"
+        );
+        assert!(
+            response["message"]
+                .as_str()
+                .is_some_and(|message| message.starts_with(
+                    "The value of JobTimeoutMinutes in your project or job exceeds the \
+                     MaxSessionDuration set for role: "
+                )),
+            "case {case:?}: expected the session-duration sentence, got {:?}",
+            response["message"]
+        );
+
+        // The refused update wrote nothing: the project still carries what it had.
+        let (status, response) = emu.call("GetProject", REGION, &json!({ "arn": arn })).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected the project to still be readable, got {status} with \
+             {response}"
+        );
+        assert_eq!(
+            (
+                response["project"]["defaultJobTimeoutMinutes"].as_i64(),
+                response["project"]["executionRoleArn"].as_str(),
+            ),
+            (Some(150), Some(raised.as_str())),
+            "case {case:?}: expected the stored pair to be untouched, got {}",
+            response["project"]
+        );
+    }
 }

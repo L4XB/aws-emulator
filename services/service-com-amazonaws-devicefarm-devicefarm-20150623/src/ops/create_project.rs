@@ -182,6 +182,32 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
+        // A project's `executionRoleArn` names an IAM role the test host assumes for every
+        // run in the project, so a run cannot outlast the session that assumption opens:
+        // the job timeout the project will carry — the one this request sets, or the
+        // documented default it gets when the request sets none — is measured against the
+        // `MaxSessionDuration` IAM reports for that role, and a timeout beyond it describes a
+        // run the host could never finish. The ask is dispatched IN PROCESS by the
+        // framework's callback, like the `vpcConfig` reads above, and is made BEFORE anything
+        // is minted, so a refused call leaves the store exactly as it was.
+        if let Some(execution_role_arn) = &input.execution_role_arn {
+            if let Some(message) = crate::state::job_timeout_beyond_execution_role(
+                ctx,
+                &region,
+                execution_role_arn,
+                input
+                    .default_job_timeout_minutes
+                    .unwrap_or(crate::state::DEFAULT_JOB_TIMEOUT_MINUTES),
+            )
+            .await
+            {
+                return Err(CreateProjectErrorModeled::ArgumentException(ArgumentException {
+                    message: Some(message),
+                })
+                .into());
+            }
+        }
+
         let mut store = state.lock();
         // The store's own bound: refuse rather than let an unbounded number of calls
         // grow the state without end. `LimitExceededException` is what this operation

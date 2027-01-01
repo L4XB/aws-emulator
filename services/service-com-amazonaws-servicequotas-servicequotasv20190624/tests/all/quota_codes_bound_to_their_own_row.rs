@@ -244,16 +244,20 @@ fn rows() -> Vec<PublishedRow> {
 /// sourced binding displaced is published under the code that binding left, so that code goes
 /// on answering a row — a code AWS publishes a quota under that resolved nothing would make a
 /// quota that exists in AWS look nonexistent.
-const MOVED_ONTO: &[(&str, &str, &str)] = &[
-    ("sns", "L-9A72FF33", "GetSMSAttributes Transactions per Second"),
-    ("sns", "L-CC5551AD", "Message Attributes per Message"),
-];
+const MOVED_ONTO: &[(&str, &str, &str)] = &[(
+    "sns",
+    "L-9A72FF33",
+    "GetSMSAttributes Transactions per Second",
+)];
 
 /// The quota NAMES these catalogs publish under NO code: the planes the bindings above
 /// displaced for which no code was vacated and no source available here states one. Minting a
 /// code would publish a quota under an identity AWS never assigned it.
 const UNPUBLISHED: &[(&str, &str)] = &[
     ("sns", "PublishBatch Transactions per Second"),
+    // The message ATTRIBUTES of one message, which `L-CC5551AD` carried until the recorded
+    // listing bound that code to the TRANSACTIONAL SMS delivery rate.
+    ("sns", "Message Attributes per Message"),
     ("sns", "PutDataProtectionPolicy Transactions per Second"),
     ("sns", "FIFO Topics per Account"),
     ("timestream", "Batch load tasks per account"),

@@ -358,7 +358,7 @@ const PUBLISHED_SENTENCES: &[(&str, &str, &str)] = &[
 /// quota that exists in AWS look nonexistent.
 const MOVED_ONTO: &[(&str, &str, &str)] = &[
     ("cassandra", "L-29E90199", "Max number of tags per resource"),
-    ("workspaces", "L-0E312A12", "WorkSpaces Images"),
+    ("workspaces", "L-BCACAEBC", "WorkSpaces Images"),
 ];
 
 /// The quota NAMES these catalogs publish under NO code: each is a plane a binding above

@@ -189,7 +189,9 @@ fn rows() -> Vec<PublishedRow> {
             "StandardTypeSourceEndpoints",
             1000.0,
         ),
-        published_row("mediaconnect", "L-075679EF", "Bridges", 20.0).fixed(),
+        published_row("mediaconnect", "L-075679EF", "Bridges", 40.0)
+            .fixed()
+            .describe("The maximum number of bridges that a gateway can have."),
         published_row("mediaconnect", "L-F1F62F5D", "Entitlements", 50.0)
             .fixed()
             .describe("The maximum number of entitlements that you can grant on a flow."),

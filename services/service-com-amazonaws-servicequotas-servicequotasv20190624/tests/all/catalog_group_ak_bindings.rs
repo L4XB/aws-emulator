@@ -277,6 +277,9 @@ const SCOPED_ROWS: &[(&str, &str, &str)] = &[
 /// quota under an identity AWS never assigned it.
 const UNPUBLISHED: &[(&str, &str)] = &[
     ("sns", "PublishBatch Transactions per Second"),
+    // The message ATTRIBUTES of one message, which `L-CC5551AD` carried until the recorded
+    // listing bound that code to the TRANSACTIONAL SMS delivery rate.
+    ("sns", "Message Attributes per Message"),
     ("timestream", "Measure name length"),
     ("timestream", "Dimensions per series"),
     ("timestream", "Active queries per account"),
@@ -294,10 +297,11 @@ const UNPUBLISHED: &[(&str, &str)] = &[
 /// sourced binding displaced is published under the code that binding left, so the code goes
 /// on answering a row — a code AWS publishes a quota under that resolved nothing would make a
 /// quota that exists in AWS look nonexistent.
-const MOVED_ONTO: &[(&str, &str, &str)] = &[
-    ("sns", "L-9A72FF33", "GetSMSAttributes Transactions per Second"),
-    ("sns", "L-CC5551AD", "Message Attributes per Message"),
-];
+const MOVED_ONTO: &[(&str, &str, &str)] = &[(
+    "sns",
+    "L-9A72FF33",
+    "GetSMSAttributes Transactions per Second",
+)];
 
 /// RULE: a quota one of these services publishes answers its OWN code, carrying that quota's
 /// published facts and text — through the listing and through the single default read alike —

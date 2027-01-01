@@ -119,6 +119,21 @@ fn throughput(
 /// that binding vacated; the CQL statements of one batch, the ACCOUNT-level READ throughput
 /// and the size of a single COLUMN VALUE the other three displaced name no code any source
 /// available here states, so they too are published under no row.
+///
+/// That listing states three further bindings of this catalog and the sentence of two codes it
+/// had already bound: the KEYSPACES of a Region are the quota published under `L-677FFD22`
+/// (256, as a bare count, with the sentence that words the plane as the keyspaces that may be
+/// created per region), the DIRECT PARENT UDTs of one UDT the quota published under
+/// `L-C63C913D` (ten, the figure the child side of the same nesting relationship is published
+/// at) and the size of a single Amazon S3 OBJECT an import may read the quota published under
+/// `L-D5E49767` (a hundred GIGABYTES, under the name that states the plane it bounds); the
+/// SCHEMA size (`L-E08A04C1`) is worded as the size FOR a table schema and closes with the
+/// service's quotas-page reference, and the tables one UDT may be referenced by (`L-089904FB`)
+/// are worded as the tables that may REFER TO A PARTICULAR UDT, with the count capitalised in
+/// the sentence as that listing capitalises it. The multi-Region replica plane the second of
+/// those bindings displaced is published under `L-2FC1B9A1`, the code this chain vacated; the
+/// Time-to-Live ceiling the first displaced names no code any source available here states, so
+/// it is published under no row.
 pub(in crate::state) fn cassandra_quotas() -> Vec<QuotaRow> {
     vec![
         quota("Max clustering key size", 850.0)
@@ -132,15 +147,14 @@ pub(in crate::state) fn cassandra_quotas() -> Vec<QuotaRow> {
             )),
         // The TABLES ONE UDT may be referenced by, which the recorded listing publishes under
         // THIS code at a hundred — the mirror of the per-table UDT plane published under
-        // `L-96FEFC6D`. Its own sentence is not among the data available here, so the row
-        // carries the UDT-reference class's wording with the plane its own name states (the
-        // sentence `L-96FEFC6D` states for the other side of the same reference), marked here
-        // rather than cited. The ACCOUNT-level READ throughput this code had carried is left
+        // `L-96FEFC6D` — with the sentence it states for the plane: Keyspaces words this side
+        // of the reference as the tables that may REFER TO A PARTICULAR UDT, and capitalises
+        // the count in it. The ACCOUNT-level READ throughput this code had carried is left
         // with no code of its own and is therefore published under no row (see the module
         // header).
         quota("Max number of tables per UDT", 100.0)
             .code("L-089904FB")
-            .describe("The maximum number of tables that can reference a UDT."),
+            .describe("The Maximum number of tables that can refer to a particular UDT."),
         throughput(
             "L-17766544",
             "Table-level read throughput quota",
@@ -176,12 +190,14 @@ pub(in crate::state) fn cassandra_quotas() -> Vec<QuotaRow> {
              account per region; applicable only for tables in provisioned read/write \
              capacity mode.",
         )),
-        quota("Max number of keyspaces per AWS Region", 256.0)
+        // UNSOURCED BINDING: no source names the quota Keyspaces publishes under
+        // `L-2FC1B9A1` — the KEYSPACES of a Region it had carried are published under
+        // `L-677FFD22`, the code the recorded listing binds them to — so this code carries the
+        // multi-Region replica plane that chain displaced, at the limit and in the words that
+        // plane is published with, rather than resolving to nothing.
+        quota("Max number of multi-Region replicas per table", 6.0)
             .code("L-2FC1B9A1")
-            .describe(
-                "The maximum number of keyspaces that can be created per region in this \
-                 account.",
-            ),
+            .describe("The maximum number of Regions that a table can be replicated to."),
         // The PARTITION-KEY size, which the recorded listing publishes under THIS code, in
         // bytes and as NOT adjustable — the adjustability is this code's own published
         // member, which the row it carries does not change. Its sentence is the one that
@@ -278,10 +294,14 @@ pub(in crate::state) fn cassandra_quotas() -> Vec<QuotaRow> {
             .code("L-66D0104D")
             .fixed()
             .describe("The maximum number of Amazon S3 objects per import operation."),
-        quota("Max TTL", 630_720_000.0)
+        // The KEYSPACES of one Region, which the recorded listing publishes under THIS code:
+        // at 256, as a bare count (`Unit` `None`), under the name that states the plane they
+        // are counted on and with the sentence it states for that plane. The Time-to-Live
+        // ceiling this code had carried names no code any source available here states, so it
+        // is published under no row (see the module header).
+        quota("Keyspaces per region", 256.0)
             .code("L-677FFD22")
-            .unit("Seconds")
-            .describe("The maximum Time to Live that can be set on a row or a column."),
+            .describe("The maximum number of keyspaces that can be created per region."),
         quota("Max number of UDTs per AWS Region", 256.0)
             .code("L-7A88D508")
             .describe(
@@ -316,36 +336,39 @@ pub(in crate::state) fn cassandra_quotas() -> Vec<QuotaRow> {
         quota("Max number of fields per UDT", 100.0)
             .code("L-BF48748A")
             .describe("The maximum number of fields supported for a UDT."),
-        quota("Max number of multi-Region replicas per table", 6.0)
+        // The DIRECT PARENT UDTs of one UDT, which the recorded listing publishes under THIS
+        // code at ten — the other side of the nesting relationship whose child plane is
+        // published under `L-F90953AC`. Its own sentence is not among the data available here,
+        // so the row carries the UDT-nesting class's wording with the plane its own name states
+        // (the sentence `L-F90953AC` states for the child side of the same relationship),
+        // marked here rather than cited. The multi-Region replicas this code had carried are
+        // published under `L-2FC1B9A1` above, the code this binding chain vacated.
+        quota("Max amount of direct parent UDTs per UDT", 10.0)
             .code("L-C63C913D")
-            .describe("The maximum number of Regions that a table can be replicated to."),
+            .describe("The maximum number of parent UDTs supported for a UDT."),
         // The size of ONE Amazon S3 OBJECT an import operation may read, which the recorded
-        // listing publishes under THIS code with the sentence it states for the plane. Neither
-        // the name nor the unit nor the limit that listing publishes it at is among the data
-        // available here, so the row carries the name in the import class's `Max … from Amazon
-        // S3` voice and keeps this code's own unit and limit, each marked here rather than
-        // cited. The single-column value size this code had carried is left with no code of its
+        // listing publishes under THIS code: under the name that states the plane it bounds,
+        // measured in GIGABYTES at a hundred of them, with the sentence it states for the
+        // plane. The single-column value size this code had carried is left with no code of its
         // own and is therefore published under no row (see the module header).
-        quota("Max size of a single S3 object per import from Amazon S3", 1.0)
+        quota("Max S3 object size for import from Amazon S3", 100.0)
             .code("L-D5E49767")
-            .unit("Megabytes")
+            .unit("Gigabytes")
             .fixed()
             .describe(
                 "The maximum size of a single Amazon S3 object in an import operation.",
             ),
         // The SCHEMA size, which the recorded listing publishes under THIS code in BYTES at
         // 358,400 — the one plane of this data model Keyspaces measures in bytes beside the
-        // clustering- and partition-key sizes. Its own sentence is not among the data available
-        // here, so the row carries this service's plain size wording (the voice its row and
-        // column sizes are published in) around the plane its own name states, marked here
-        // rather than cited. The CQL statements of one batch this code had carried are left
-        // with no code of their own and are therefore published under no row (see the module
-        // header).
+        // clustering- and partition-key sizes — with the sentence it states for the plane: the
+        // size FOR a table schema, closed with the service's quotas-page reference. The CQL
+        // statements of one batch this code had carried are left with no code of their own and
+        // are therefore published under no row (see the module header).
         quota("Max Schema size", 358_400.0)
             .code("L-E08A04C1")
             .unit("Bytes")
             .fixed()
-            .describe("The maximum size of a table schema."),
+            .describe(&with_quotas_reference("The maximum size for a table schema.")),
         quota("Max number of partition keys per IN clause", 100.0)
             .code("L-E7DB0CFF")
             .describe("The maximum number of partition keys supported in an IN clause."),

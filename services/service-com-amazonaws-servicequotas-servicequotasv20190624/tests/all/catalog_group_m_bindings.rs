@@ -518,7 +518,6 @@ const DISPLACED: &[(&str, &str, &str)] = &[
 /// quota that exists in AWS look nonexistent.
 const MOVED_ONTO: &[(&str, &str, &str)] = &[
     ("sns", "L-9A72FF33", "GetSMSAttributes Transactions per Second"),
-    ("sns", "L-CC5551AD", "Message Attributes per Message"),
     ("timestream", "L-8FD9593E", "UpdateTable request rate"),
 ];
 
@@ -531,6 +530,10 @@ const UNPUBLISHED: &[(&str, &str)] = &[
     // SMS message spend and to the promotional SMS delivery rate: those bindings vacated no
     // code, so both planes are left with none of their own.
     ("sns", "FIFO Topics per Account"),
+    // The message ATTRIBUTES of one message, which `L-CC5551AD` carried until the recorded
+    // listing bound that code to the TRANSACTIONAL SMS delivery rate: that binding vacated no
+    // code, so the plane is left with none of its own.
+    ("sns", "Message Attributes per Message"),
     ("sns", "PutDataProtectionPolicy Transactions per Second"),
     ("storagegateway", "Gateways per Region"),
     ("storagegateway", "Virtual tapes in the tape archive"),

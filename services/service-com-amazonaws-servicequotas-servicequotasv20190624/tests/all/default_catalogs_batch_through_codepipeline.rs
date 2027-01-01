@@ -199,9 +199,9 @@ const ROWS: &[Row] = &[
     Row {
         service_code: "cassandra",
         quota_code: "L-677FFD22",
-        quota_name: "Max TTL",
-        value: 630_720_000.0,
-        unit: "Seconds",
+        quota_name: "Keyspaces per region",
+        value: 256.0,
+        unit: "None",
         adjustable: true,
         period: None,
         metric: Metric::None,
@@ -295,8 +295,9 @@ const ROWS: &[Row] = &[
     Row {
         service_code: "codedeploy",
         quota_code: "L-86A1A2E1",
-        quota_name: "Minutes a deployment lifecycle event can run",
-        value: 60.0,
+        quota_name: "Minutes between the first and last traffic shift during an AWS Lambda \
+                     canary or linear deployment",
+        value: 2880.0,
         unit: "None",
         adjustable: false,
         period: None,
@@ -1034,9 +1035,9 @@ async fn every_row_is_described_in_the_voice_its_service_publishes() {
 
     // Batch opens every sentence with "Maximum "; CodeDeploy states a limit as a COUNT of
     // what it bounds, except the one it publishes as a SHARE — the traffic a Lambda
-    // deployment may shift in one increment is a maximum percentage — and the application
-    // plane of a Region, which is the ONE row the recorded listing states an article-opened
-    // sentence for, so that form is keyed to its code below rather than accepted catalog-wide.
+    // deployment may shift in one increment is a maximum percentage — and the two rows the
+    // recorded listing states an article-opened sentence for, whose form is keyed to their
+    // codes below rather than accepted catalog-wide.
     for (service_code, openings) in [
         ("batch", &["Maximum "][..]),
         (
@@ -1047,7 +1048,13 @@ async fn every_row_is_described_in_the_voice_its_service_publishes() {
         for quota in defaults(&caller, service_code).await {
             let case = format!("{service_code}/{}", quota["QuotaCode"]);
             let described = quota["Description"].as_str().unwrap_or_default();
-            let openings: &[&str] = if quota["QuotaCode"].as_str() == Some("L-3F19B6A5") {
+            // Two codes the recorded listing states an article-opened sentence for: the
+            // application plane of a Region and the ALARMS associated with one deployment
+            // group. That form is keyed to those codes rather than accepted catalog-wide.
+            let openings: &[&str] = if matches!(
+                quota["QuotaCode"].as_str(),
+                Some("L-3F19B6A5") | Some("L-9F835576")
+            ) {
                 &["The maximum number of "]
             } else {
                 openings

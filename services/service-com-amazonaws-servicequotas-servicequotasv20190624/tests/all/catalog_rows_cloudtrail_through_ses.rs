@@ -104,7 +104,7 @@ fn rows() -> Vec<PublishedRow> {
             "cloudtrail",
             "L-82338BB4",
             "Transactions per second (TPS) for the UpdateEventDataStore API",
-            10.0,
+            1.0,
         )
         .fixed()
         .period(1, "SECOND")
@@ -363,7 +363,7 @@ const VACATED: &[(&str, &str, &str)] = &[
     (
         "cloudtrail",
         "L-88C956C4",
-        "Transactions per second (TPS) for the StartQuery API",
+        "Transactions per second (TPS) for the GetResourcePolicy API",
     ),
     (
         "cloudtrail",
@@ -373,7 +373,7 @@ const VACATED: &[(&str, &str, &str)] = &[
     (
         "cloudtrail",
         "L-9387CED7",
-        "Transactions per second (TPS) for the StartDashboardRefresh API",
+        "Transactions per second (TPS) for the GetTrailStatus API",
     ),
 ];
 

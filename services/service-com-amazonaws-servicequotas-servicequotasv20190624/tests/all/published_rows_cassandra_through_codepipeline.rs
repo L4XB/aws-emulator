@@ -460,13 +460,15 @@ const PUBLISHED: &[Published] = &[
     Published {
         service_code: "codedeploy",
         quota_code: "L-86A1A2E1",
-        quota_name: "Minutes a deployment lifecycle event can run",
-        value: 60.0,
+        quota_name: "Minutes between the first and last traffic shift during an AWS Lambda \
+                     canary or linear deployment",
+        value: 2880.0,
         unit: "None",
         adjustable: false,
         period: None,
         metric: None,
-        description: "Maximum number of minutes a deployment lifecycle event can run",
+        description: "Maximum number of minutes between the first and last traffic shift \
+                      during an AWS Lambda canary or linear deployment",
     },
     // A plane no report cited, published in the service's count voice.
     Published {
@@ -856,10 +858,14 @@ async fn every_row_carries_its_service_published_voice() {
         let case = format!("codedeploy/{}", quota["QuotaCode"]);
         let described = quota["Description"].as_str().unwrap_or_default();
         let name = quota["QuotaName"].as_str().unwrap_or_default();
-        // The application plane of a Region is the ONE row the recorded listing states the
-        // article-opened voice for, so that form is keyed to its code rather than accepted
-        // over the whole catalog; every other row opens in the service's count or share voice.
-        let voice = if quota["QuotaCode"].as_str() == Some("L-3F19B6A5") {
+        // The application plane of a Region and the ALARMS of one deployment group are the
+        // rows the recorded listing states the article-opened voice for, so that form is keyed
+        // to their codes rather than accepted over the whole catalog; every other row opens in
+        // the service's count or share voice.
+        let voice = if matches!(
+            quota["QuotaCode"].as_str(),
+            Some("L-3F19B6A5") | Some("L-9F835576")
+        ) {
             described.starts_with("The maximum number of ")
         } else {
             described.starts_with("Maximum number of ")

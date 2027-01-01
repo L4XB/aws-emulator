@@ -65,8 +65,7 @@ use super::*;
 /// association count, the `DescribeAccount` and `CreateTags` rates, the per-directory
 /// certificate count, the `StartWorkspaces`, `AssociateIpGroups`, `RebootWorkspaces`,
 /// `StopWorkspaces`, `CreateWorkspaces` and `DeleteTags`
-/// rates, the image copy requests in progress
-/// and the per-Region IP access control groups
+/// rates and the image copy requests in progress
 /// this catalog used to key on those
 /// codes are NOT published here: no source available here states AWS's code for them, so
 /// they are left to the default-quota-set gap rather than served under another quota's
@@ -103,9 +102,10 @@ use super::*;
 /// no source available here names: the recording fixes its limit (0) and its adjustability
 /// and nothing else, so the row keeps that limit and carries the plane the `L-9A67B5CB`
 /// binding displaced — the `DeleteIpGroup` rate — for the members no source states, as the
-/// module header says such a row does. `L-0E312A12` is another: the recording reports a
+/// module header says such a row does. `L-BCACAEBC` is another: the recording reports a
 /// counted plane of the account under it, so the code carries the account's WorkSpaces
-/// IMAGES — the counted plane the `L-011B3C20` binding displaced — rather than a rate.
+/// IMAGES — the counted plane the `L-0E312A12` binding displaced — rather than the
+/// `DeleteWorkspaceImage` rate it had carried.
 /// `L-18CE281C` is a third: the recording reports a counted plane of the
 /// account under it, so the code carries the `Graphics.g4dn` bundle plane the `L-D6CFBE96`
 /// binding displaced — a counted plane rather than a rate — at this code's own recorded
@@ -135,6 +135,18 @@ use super::*;
 /// their own — the bindings above take those codes to the quotas AWS publishes under them,
 /// and vacate two, which the displaced RATE and the displaced BUNDLE plane take — and are
 /// therefore published under no row.
+///
+/// It states two further bindings and one further sentence: the IP ACCESS CONTROL GROUPS of
+/// the account's Region are the quota published under `L-0E312A12` (a hundred, under the
+/// series that listing names for the plane) and the `Graphics.gr6f.4xlarge` bundle plane the
+/// quota published under `L-C76331EA` (a counted plane of the account like the other bundle
+/// rows, published over the window those counts are published over rather than as an API's
+/// call rate); and the `Description` published under `L-011B3C20` counts the General Purpose
+/// Standard INSTANCES that can be used for WorkSpaces Pools, where that row's own name calls
+/// them streaming instances. The account's WorkSpaces IMAGES the first of those bindings
+/// displaced are published under `L-BCACAEBC`, a code the recording reports a counted plane
+/// for; the `DescribeWorkspaceBundles` rate the second displaced names no code any source
+/// available here states, so it is published under no row.
 pub(in crate::state) fn workspaces_quotas() -> Vec<QuotaRow> {
     let rate = |code: &str, api: &str, per_second: f64| {
         request_rate(code, WORKSPACES_USAGE_SERVICE, api, per_second)
@@ -159,7 +171,7 @@ pub(in crate::state) fn workspaces_quotas() -> Vec<QuotaRow> {
             50.0,
             WORKSPACES_USAGE_SERVICE,
             "GeneralPurposeStandardStreamingInstancesForWorkSpacesPool",
-            "General Purpose Standard streaming instances that can be used for WorkSpaces Pools",
+            "General Purpose Standard instances that can be used for WorkSpaces Pools",
         ),
         resource_count_plane(
             "L-0798A2C9",
@@ -202,20 +214,20 @@ pub(in crate::state) fn workspaces_quotas() -> Vec<QuotaRow> {
             "GraphicsG4dn4xlargeStreamingInstancesForWorkSpacesPool",
             "Graphics.g4dn 4xlarge streaming instances that can be used for WorkSpaces Pools",
         ),
-        // UNSOURCED BINDING: no source names the quota Amazon WorkSpaces publishes under
-        // `L-0E312A12` — the `GraphicsPro.g4dn` bundle plane it had carried is published under
-        // `L-BE9A8466` below, the code the recorded listing binds it to — so the code carries
-        // the account's WorkSpaces IMAGES, the counted plane that binding chain displaced,
-        // rather than resolving to nothing. The recording reports a counted plane of the
-        // account under this code, which is the class the row carries, and its limit and its
-        // adjustability are the code's own.
+        // The IP ACCESS CONTROL GROUPS of the account's Region, which the recorded listing
+        // publishes under THIS code at a hundred: a counted plane of the account, so it is
+        // metered by that plane's own `AWS/Usage` RESOURCE count over the window those counts
+        // are published over, under the series that listing names for it, and described by the
+        // counted-plane sentence with the plane its own name states. The account's WorkSpaces
+        // IMAGES this code had carried are published under `L-BCACAEBC` below, a code the
+        // recording reports a counted plane for (see the header).
         resource_count_plane(
             "L-0E312A12",
-            "WorkSpaces Images",
-            1.0,
+            "IP access control groups",
+            100.0,
             WORKSPACES_USAGE_SERVICE,
-            "WorkSpaceImage",
-            "WorkSpaces images",
+            "IPAccessControlGroup",
+            "IP access control groups",
         )
         .fixed(),
         // A code whose own published quota no source available here states. The recorded
@@ -409,7 +421,21 @@ pub(in crate::state) fn workspaces_quotas() -> Vec<QuotaRow> {
             "Graphics.g7.8xlarge",
             "GraphicsG78xlargeWorkSpace",
         ),
-        rate("L-BCACAEBC", "DeleteWorkspaceImage", 5.0),
+        // A code whose own published quota no source available here states. The recording
+        // reports a counted plane of the account under it — a RESOURCE count over the window
+        // those counts are published over rather than an API's call rate — so the code carries
+        // the account's WorkSpaces IMAGES, the counted plane the `L-0E312A12` binding
+        // displaced, at the limit and in the words that plane is published with. The
+        // `DeleteWorkspaceImage` rate this code had carried is left with no code of its own and
+        // is therefore published under no row (see the header).
+        resource_count_plane(
+            "L-BCACAEBC",
+            "WorkSpaces Images",
+            1.0,
+            WORKSPACES_USAGE_SERVICE,
+            "WorkSpaceImage",
+            "WorkSpaces images",
+        ),
         graphics_bundle(
             "L-BD784BE1",
             "Graphics.g6.16xlarge",
@@ -445,7 +471,17 @@ pub(in crate::state) fn workspaces_quotas() -> Vec<QuotaRow> {
             "GeneralPurpose8xlargeStreamingInstancesForWorkSpace",
             "GeneralPurpose 8xlarge streaming instances that can be used for WorkSpaces",
         ),
-        rate("L-C76331EA", "DescribeWorkspaceBundles", 10.0),
+        // The `Graphics.gr6f.4xlarge` bundle plane, which the recorded listing publishes under
+        // THIS code like the other bundle rows: a counted plane of the account, metered by that
+        // plane's own `AWS/Usage` RESOURCE count over the window those counts are published
+        // over, never as a per-second call count of an API. The `DescribeWorkspaceBundles` rate
+        // this code had carried is left with no code of its own and is therefore published
+        // under no row (see the header).
+        graphics_bundle(
+            "L-C76331EA",
+            "Graphics.gr6f.4xlarge",
+            "GraphicsGr6f4xlargeWorkSpace",
+        ),
         rate("L-D34D6523", "DescribeWorkspaceDirectories", 10.0),
         // The account's WorkSpaces POOLS, which the recorded listing publishes under this
         // code: a counted plane of the account, so it is metered by that plane's own

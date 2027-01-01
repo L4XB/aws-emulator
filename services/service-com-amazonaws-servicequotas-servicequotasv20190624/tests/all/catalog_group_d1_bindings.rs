@@ -189,19 +189,14 @@ const SCOPED_ROWS: &[(&str, &str, &str)] = &[
     ("wafv2", "L-91DEFBB6", "AWS::WAFv2::RuleGroup"),
 ];
 
-/// `(ServiceCode, the code a binding vacated, the plane published under it now)`: a plane a
-/// sourced binding displaced is published under the code that binding left, so the code goes
-/// on answering a row — a code AWS publishes a quota under that resolved nothing would make a
-/// quota that exists in AWS look nonexistent.
-const MOVED_ONTO: &[(&str, &str, &str)] = &[
-    ("sns", "L-CC5551AD", "Message Attributes per Message"),
-];
-
 /// The quota NAMES these catalogs publish under NO code: the planes the bindings above
 /// displaced for which no code was vacated and no source available here states one. Minting a
 /// code would publish a quota under an identity AWS never assigned it.
 const UNPUBLISHED: &[(&str, &str)] = &[
     ("sns", "Message Size"),
+    // The message ATTRIBUTES of one message, which `L-CC5551AD` carried until the recorded
+    // listing bound that code to the TRANSACTIONAL SMS delivery rate.
+    ("sns", "Message Attributes per Message"),
     ("sns", "GetDataProtectionPolicy Transactions per Second"),
     ("sns", "FIFO Topics per Account"),
     ("sns", "PutDataProtectionPolicy Transactions per Second"),
@@ -358,9 +353,12 @@ async fn a_resource_scoped_row_names_the_resource_it_is_counted_on() {
     }
 }
 
-/// RULE: a plane whose code a sourced binding took answers the code that binding vacated, or
-/// no code at all where it vacated none — it never goes on answering the code it moved off,
-/// and no quota of a catalog is published twice.
+/// RULE: a plane whose code a sourced binding took is published under no code of this catalog
+/// where that binding vacated none — it never goes on answering the code it moved off, and no
+/// quota of a catalog is published twice.
+///
+/// The vacated-code cases of these catalogs live in the suites that pin the bindings which
+/// vacated them; this suite carries the planes left with no code at all.
 #[tokio::test]
 async fn a_displaced_plane_answers_the_vacated_code_or_none() {
     let engine = emulator();
@@ -368,21 +366,6 @@ async fn a_displaced_plane_answers_the_vacated_code_or_none() {
 
     for service_code in SERVICE_CODES {
         let catalog = default_quotas_by_code(&caller, service_code).await;
-
-        for (_, code, moved) in MOVED_ONTO
-            .iter()
-            .filter(|(service, _, _)| service == service_code)
-        {
-            let case = format!("{service_code}/{code}");
-            let row = catalog
-                .get(*code)
-                .unwrap_or_else(|| panic!("case {case}: the published catalog carries this code"));
-            assert_eq!(
-                row["QuotaName"].as_str(),
-                Some(*moved),
-                "case {case}: expected the plane the binding displaced onto this code, got {row}"
-            );
-        }
 
         for (_, name) in UNPUBLISHED
             .iter()

@@ -90,16 +90,25 @@ fn api_throttle(code: &str, api_name: &str, per_second: f64) -> QuotaRow {
 /// plane of the Region under `L-FAC66D2D` ([`cloudtrail_quotas`]). The `StartQuery`,
 /// `ListDashboards` and `RemoveTags` throttles those three bindings displaced are published
 /// under the codes they vacated and are marked where they are built.
+///
+/// It states five further bindings of this class: the `UpdateDashboard` throttle is published
+/// under `L-531B4597` at ONE transaction per second, the `StartDashboardRefresh` one under
+/// `L-8191F390`, likewise, the `UpdateEventDataStore` one under `L-82338BB4`, likewise, the
+/// `StartQuery` one under `L-EBC99F5D` at THREE transactions per second and the
+/// `SearchSampleQueries` one under `L-08F66A51` — each with the `Resource` usage dimension
+/// naming that same API. The `DisableFederation`, `GetTrailStatus`, `GetResourcePolicy` and
+/// `CancelQuery` throttles those bindings displaced are published under the codes they vacated
+/// and are marked where they are built.
 const API_THROTTLES: &[(&str, &str, f64)] = &[
     // UNSOURCED BINDING: no source names the API `L-08352D4A` throttles — the EVENT DATA
     // STORE plane it had carried is published under `L-FAC66D2D` — so it carries the throttle
     // that binding displaced, at the rate this class is published at, rather than resolving to
     // nothing.
     ("L-08352D4A", "RemoveTags", 10.0),
-    // UNSOURCED BINDING: no source names the API `L-08F66A51` throttles — the `AddTags`
-    // throttle it had carried is published under `L-0DE8FCE1` — so it carries the throttle
-    // that binding displaced rather than resolving to nothing.
-    ("L-08F66A51", "CancelQuery", 10.0),
+    // The SAMPLE-QUERY SEARCH throttle, which the recorded listing publishes under THIS code.
+    // The `CancelQuery` throttle this code had carried is published under the code
+    // `SearchSampleQueries` vacated.
+    ("L-08F66A51", "SearchSampleQueries", 10.0),
     ("L-0DE8FCE1", "AddTags", 1.0),
     ("L-102075A9", "GetImport", 10.0),
     ("L-1433C85D", "CreateChannel", 10.0),
@@ -133,7 +142,11 @@ const API_THROTTLES: &[(&str, &str, f64)] = &[
     // The event-data-store ingestion STOP throttle, which the recorded listing publishes
     // under this code at ONE transaction per second.
     ("L-4964C79E", "StopEventDataStoreIngestion", 1.0),
-    ("L-531B4597", "DisableFederation", 10.0),
+    // The DASHBOARD-UPDATE throttle, which the recorded listing publishes under THIS code at
+    // ONE transaction per second, the rate this service publishes its plane writes at. The
+    // `DisableFederation` throttle this code had carried is published under the code
+    // `UpdateDashboard` vacated.
+    ("L-531B4597", "UpdateDashboard", 1.0),
     ("L-54F77C56", "EnableFederation", 10.0),
     ("L-58D9CABD", "GenerateQuery", 10.0),
     // UNSOURCED BINDING: no source names the API `L-5E4FC5D2` throttles — the `GetChannel`
@@ -155,9 +168,15 @@ const API_THROTTLES: &[(&str, &str, f64)] = &[
     ("L-773FB33E", "StartLogging", 1.0),
     // The CHANNEL READ throttle, which the recorded listing publishes under this code.
     ("L-7A3F9D4B", "GetChannel", 10.0),
-    ("L-8191F390", "GetTrailStatus", 10.0),
+    // The DASHBOARD-REFRESH throttle, which the recorded listing publishes under THIS code at
+    // ONE transaction per second. The `GetTrailStatus` throttle this code had carried is
+    // published under the code `StartDashboardRefresh` vacated.
+    ("L-8191F390", "StartDashboardRefresh", 1.0),
     ("L-81CCF560", "ListChannels", 10.0),
-    ("L-82338BB4", "UpdateEventDataStore", 10.0),
+    // The event-data-store UPDATE throttle, which the recorded listing publishes under this
+    // code — its `Resource` usage dimension names that same API — at ONE transaction per
+    // second, the rate this service publishes its other plane WRITES at.
+    ("L-82338BB4", "UpdateEventDataStore", 1.0),
     ("L-84EB1525", "ListEventDataStores", 10.0),
     // The trail-UPDATE throttle, which the recorded listing publishes under this code at ONE
     // transaction per second. The `RemoveTags` throttle this code had carried is published
@@ -167,20 +186,21 @@ const API_THROTTLES: &[(&str, &str, f64)] = &[
     // The INSIGHT-SELECTOR WRITE throttle, which the recorded listing publishes under this
     // code at ONE transaction per second, like the service's other plane writes.
     ("L-8719FDD4", "PutInsightSelectors", 1.0),
-    // The QUERY LISTING throttle, which the recorded listing publishes under this code. The
-    // `StartQuery` throttle this code had carried is published under the code `ListQueries`
-    // vacated.
-    ("L-88C956C4", "StartQuery", 10.0),
+    // UNSOURCED BINDING: no source names the API `L-88C956C4` throttles — the `StartQuery`
+    // throttle it had carried is published under `L-EBC99F5D`, the code the recorded listing
+    // binds it to — so it carries the throttle that binding displaced, the resource-policy
+    // read, rather than resolving to nothing.
+    ("L-88C956C4", "GetResourcePolicy", 10.0),
     // UNSOURCED BINDING: no source names the API `L-8F9F4270` throttles — the `ListTags`
     // throttle it had carried is published under `L-AD66B35A` — so it carries the throttle
     // that binding displaced rather than resolving to nothing.
     ("L-8F9F4270", "RegisterOrganizationDelegatedAdmin", 10.0),
     ("L-9260AF5B", "ListTrails", 10.0),
-    // UNSOURCED BINDING: no source names the API `L-9387CED7` throttles — the TRAIL plane it
-    // had carried is published under `L-1568E18E` — so it carries the throttle that binding
-    // displaced, the dashboard refresh, at the rate recorded for THIS code rather than
-    // resolving to nothing.
-    ("L-9387CED7", "StartDashboardRefresh", 5.0),
+    // UNSOURCED BINDING: no source names the API `L-9387CED7` throttles — the dashboard
+    // refresh it had carried is published under `L-8191F390`, the code the recorded listing
+    // binds it to — so it carries the throttle that binding displaced, the trail-status read,
+    // at the rate recorded for THIS code rather than resolving to nothing.
+    ("L-9387CED7", "GetTrailStatus", 5.0),
     ("L-9552D44E", "StopLogging", 1.0),
     // The dashboard-CREATION throttle, which the recorded listing publishes under this code
     // at ONE transaction per second.
@@ -201,7 +221,11 @@ const API_THROTTLES: &[(&str, &str, f64)] = &[
     // The `ListImports` throttle, which the recorded listing publishes under this code.
     ("L-AFFDFD7B", "ListImports", 10.0),
     ("L-B4D176B9", "RestoreEventDataStore", 10.0),
-    ("L-B643CFE7", "SearchSampleQueries", 10.0),
+    // UNSOURCED BINDING: no source names the API `L-B643CFE7` throttles — the
+    // `SearchSampleQueries` throttle it had carried is published under `L-08F66A51`, the code
+    // the recorded listing binds it to — so it carries the throttle that binding displaced,
+    // the query cancellation, rather than resolving to nothing.
+    ("L-B643CFE7", "CancelQuery", 10.0),
     // The ORGANIZATION DELEGATED-ADMIN deregistration throttle, which the recorded listing
     // publishes under this code.
     ("L-BEA14027", "DeregisterOrganizationDelegatedAdmin", 10.0),
@@ -223,11 +247,15 @@ const API_THROTTLES: &[(&str, &str, f64)] = &[
     // The event-data-store ingestion START throttle, which the recorded listing publishes
     // under this code at ONE transaction per second.
     ("L-EA524270", "StartEventDataStoreIngestion", 1.0),
-    // UNSOURCED BINDING: no source names the API `L-EBC99F5D` throttles — the `UpdateChannel`
-    // throttle it had carried is published under `L-9B1A1B4A` — so it carries the throttle
-    // that binding displaced rather than resolving to nothing.
-    ("L-EBC99F5D", "GetResourcePolicy", 10.0),
-    ("L-EF071748", "UpdateDashboard", 10.0),
+    // The QUERY-START throttle, which the recorded listing publishes under THIS code at THREE
+    // transactions per second. The `GetResourcePolicy` throttle this code had carried is
+    // published under the code `StartQuery` vacated.
+    ("L-EBC99F5D", "StartQuery", 3.0),
+    // UNSOURCED BINDING: no source names the API `L-EF071748` throttles — the
+    // `UpdateDashboard` throttle it had carried is published under `L-531B4597`, the code the
+    // recorded listing binds it to — so it carries the throttle that binding displaced, the
+    // federation disable, rather than resolving to nothing.
+    ("L-EF071748", "DisableFederation", 10.0),
     // UNSOURCED BINDING: no source names the API `L-F5FAD268` throttles — the
     // `UpdateEventDataStore` throttle it had carried is published under `L-82338BB4` — so it
     // carries the throttle that binding displaced rather than resolving to nothing.

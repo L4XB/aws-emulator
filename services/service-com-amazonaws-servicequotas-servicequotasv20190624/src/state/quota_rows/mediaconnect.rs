@@ -78,15 +78,14 @@ pub(in crate::state) fn mediaconnect_quotas() -> Vec<QuotaRow> {
         quota("StandardTypeSourceEndpoints", 1000.0)
             .code("L-FC90A5C2")
             .describe(&region_plane_sentence("standard type source endpoints")),
-        // The bridges of the Region, which the recorded listing publishes as NOT adjustable.
-        // UNSOURCED MEMBER: that listing states this row's name and adjustability but neither
-        // its limit nor its sentence, so it carries the limit this service publishes the
-        // Region's other account-counted plane at (the flows above) and the sentence of its own
-        // class.
-        quota("Bridges", 20.0)
+        // The bridges ONE GATEWAY may have, which the recorded listing publishes under THIS
+        // code at 40 with the sentence it states for the plane: a count on one gateway rather
+        // than on the account's Region, so it is not worded in this service's region-plane
+        // voice. That listing publishes the code as NOT adjustable.
+        quota("Bridges", 40.0)
             .code("L-075679EF")
             .fixed()
-            .describe(&region_plane_sentence("bridges")),
+            .describe("The maximum number of bridges that a gateway can have."),
         // The entitlements of the account, which the recorded listing publishes as NOT
         // adjustable: an entitlement is granted to another account rather than provisioned, so
         // no increase can be requested for it. It is counted on ONE flow, like the output plane

@@ -127,6 +127,12 @@ fn action_timeout(code: &str, quota_name: &str, hours: f64, description: &str) -
 /// those actions deploy. The test-action timeout, the Lambda invoke action timeout, the source
 /// revision size and the rules of one condition those bindings displaced name no code any
 /// source available here states, so they are published under no row.
+///
+/// It states one further binding and one further sentence: the ACTION TIMEOUT is the quota
+/// published under `L-5AA45A27` (ONE of the hours its sentence counts in, under the name that
+/// states the plane it bounds), and the sentence published under `L-87C878A5` words its plane
+/// as the days before an AWS CodeDeploy ECS (Blue/Green) ACTION times out rather than before a
+/// deployment of it does.
 pub(in crate::state) fn codepipeline_quotas() -> Vec<QuotaRow> {
     vec![
         // The ceiling on executions in flight at once, which applies to a pipeline whose
@@ -221,18 +227,16 @@ pub(in crate::state) fn codepipeline_quotas() -> Vec<QuotaRow> {
             .code("L-570F1605")
             .fixed()
             .describe(&allowed_in_unstopped("actions", "stage")),
-        // The timeout of ANY OTHER action — the one this service publishes for the actions its
-        // named timeouts do not cover — which the recorded listing publishes under THIS code
-        // with the sentence it states for it, counted in HOURS. Neither the name nor the limit
-        // that listing publishes it at is among the data available here, so the row carries the
-        // name in this service's action-timeout voice and the hours its other hour-counted
-        // timeout (`L-912817AD`) is published at, each marked here rather than cited. The rules
-        // of one condition this code had carried name no code any source available here states,
-        // so they are published under no row (see the catalog header).
+        // The ACTION TIMEOUT, which the recorded listing publishes under THIS code under the
+        // name that states the plane it bounds, at ONE of the hours its sentence counts in.
+        // That sentence is the one that listing states for this code — the timeout of ANY
+        // OTHER action, counted in HOURS — so the row keeps it. The rules of one condition this
+        // code had carried name no code any source available here states, so they are published
+        // under no row (see the catalog header).
         action_timeout(
             "L-5AA45A27",
-            "Other action timeout",
-            24.0,
+            "Action timeout",
+            1.0,
             "The length of time in hours before any other action times out",
         ),
         // The length of an action configuration VALUE, which the recorded listing publishes
@@ -250,19 +254,17 @@ pub(in crate::state) fn codepipeline_quotas() -> Vec<QuotaRow> {
             .code("L-78D200AD")
             .describe("The maximum number of pipelines per AWS Region in an AWS account."),
         // The AWS CodeDeploy ECS (BLUE/GREEN) action timeout, which the recorded listing
-        // publishes under THIS code under the name that states the action it belongs to. Its
-        // own sentence is not among the data available here, so the row carries this service's
-        // named-action timeout voice (the one the sourced `L-CE1F2EE9` CodeDeploy row states)
-        // around this action and the unit this code's own limit is counted in, marked here
-        // rather than cited. The source revision size this code had carried names no code any
+        // publishes under THIS code under the name that states the action it belongs to and
+        // with the sentence it states for it: the days before that ACTION — not a deployment of
+        // it — times out. The source revision size this code had carried names no code any
         // source available here states, so it is published under no row (see the catalog
         // header).
         action_timeout(
             "L-87C878A5",
             "AWS CodeDeploy ECS (Blue/Green) action timeout",
             5.0,
-            "The length of time, in days, before an AWS CodeDeploy ECS (Blue/Green) \
-             deployment action times out",
+            "The length of time, in days, before an AWS CodeDeploy ECS (Blue/Green) action \
+             times out",
         ),
         quota("Total sequential actions per stage", 100.0)
             .code("L-8DF1BAAD")

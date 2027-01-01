@@ -184,7 +184,7 @@ fn bindings() -> Vec<Bound> {
 /// the code goes on answering a row — a code AWS publishes a quota under that resolved
 /// nothing would make a quota that exists in AWS look nonexistent.
 const MOVED_ONTO: &[(&str, &str, &str)] = &[
-    ("workspaces", "L-0E312A12", "WorkSpaces Images"),
+    ("workspaces", "L-BCACAEBC", "WorkSpaces Images"),
     ("cassandra", "L-29E90199", "Max number of tags per resource"),
 ];
 
@@ -195,6 +195,10 @@ const UNPUBLISHED: &[(&str, &str)] = &[
     ("workspaces", "Connection aliases per account"),
     ("workspaces", "Rate of DescribeTags requests"),
     ("workspaces", "Rate of DescribeIpGroups requests"),
+    // The bundle-listing rate, which `L-C76331EA` carried until the recorded listing bound
+    // that code to the `Graphics.gr6f.4xlarge` bundle plane: that binding vacated no code, so
+    // the rate is left with none of its own.
+    ("workspaces", "Rate of DescribeWorkspaceBundles requests"),
     ("sns", "PublishBatch Transactions per Second"),
 ];
 

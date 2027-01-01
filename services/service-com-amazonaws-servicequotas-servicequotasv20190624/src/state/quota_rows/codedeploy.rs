@@ -91,13 +91,21 @@ fn span(code: &str, quota_name: &str, value: f64, counted: &str) -> QuotaRow {
 /// EC2/On-Premises BLUE/GREEN deployment may run the quota published under `L-DC0E5D95` (109,
 /// with the sentence that sets that figure out as the two 48-hour spans beside it plus an hour
 /// for each of thirteen lifecycle events) and the ALARMS ASSOCIATED WITH one deployment group
-/// the quota published under `L-9F835576` (50); and the `Description` published under
-/// `L-AB125F0B` counts the concurrent deployments associated WITH AN AWS ACCOUNT and states
-/// how a deployment to a scaled-up Amazon EC2 instance of an Auto Scaling group is counted.
-/// The tags of an on-premises instance, the deployments in progress to a single instance and
-/// the target groups of a traffic route during an Amazon ECS deployment those three bindings
-/// displaced name no code any source available here states, so they are published under no
-/// row.
+/// the quota published under `L-9F835576` (50, with the sentence that counts them in this
+/// service's ARTICLE voice [`super::maximum_number_phrase`]); and the `Description` published
+/// under `L-AB125F0B` counts the concurrent deployments associated WITH AN AWS ACCOUNT and
+/// states how a deployment to a scaled-up Amazon EC2 instance of an Auto Scaling group is
+/// counted. The tags of an on-premises instance, the deployments in progress to a single
+/// instance and the target groups of a traffic route during an Amazon ECS deployment those
+/// three bindings displaced name no code any source available here states, so they are
+/// published under no row.
+///
+/// It states one further binding: the minutes between the FIRST and the LAST TRAFFIC SHIFT of
+/// an AWS Lambda canary or linear deployment are the quota published under `L-86A1A2E1` (2880,
+/// the window the AWS Lambda deployment run published under `L-604B54B8` sets out as those
+/// minutes plus an hour for each of two lifecycle hooks). The minutes one deployment lifecycle
+/// event may run, which that binding displaced, name no code any source available here states,
+/// so they are published under no row.
 pub(in crate::state) fn codedeploy_quotas() -> Vec<QuotaRow> {
     vec![
         // The deployment groups ONE Amazon ECS SERVICE may be associated with, which the
@@ -239,11 +247,19 @@ pub(in crate::state) fn codedeploy_quotas() -> Vec<QuotaRow> {
             .code("L-826E27D8")
             .fixed()
             .describe(&maximum_number_of("tags in a deployment group")),
+        // The AWS LAMBDA TRAFFIC-SHIFT window: the minutes between the first and the last
+        // traffic shift of a canary or linear deployment, which the recorded listing publishes
+        // under THIS code at 2880 — the 48 hours the AWS Lambda deployment run published under
+        // `L-604B54B8` sets out as that window plus its two lifecycle hooks. The minutes one
+        // deployment lifecycle event may run this code had carried name no code any source
+        // available here states, so they are published under no row (see the catalog header).
         span(
             "L-86A1A2E1",
-            "Minutes a deployment lifecycle event can run",
-            60.0,
-            "minutes a deployment lifecycle event can run",
+            "Minutes between the first and last traffic shift during an AWS Lambda canary or \
+             linear deployment",
+            2880.0,
+            "minutes between the first and last traffic shift during an AWS Lambda canary or \
+             linear deployment",
         )
         .fixed(),
         quota("Event notification triggers in a deployment group", 10.0)
@@ -265,15 +281,15 @@ pub(in crate::state) fn codedeploy_quotas() -> Vec<QuotaRow> {
              command, or (2) the previous lifecycle event is completed.",
         )),
         // The ALARMS one deployment group may have associated with it, which the recorded
-        // listing publishes under THIS code at 50. Its own sentence is not among the data
-        // available here, so the row carries this service's one count voice
-        // ([`maximum_number_of`]) around the plane its own name states, marked here rather than
-        // cited. The target groups of a traffic route during an Amazon ECS deployment, which
+        // listing publishes under THIS code at 50 with the sentence it states for the plane —
+        // this service's OTHER count voice, the one that opens with the article
+        // ([`super::maximum_number_phrase`]), rather than the bare one its spans are published
+        // in. The target groups of a traffic route during an Amazon ECS deployment, which
         // this code had carried, name no code any source available here states, so they are
         // published under no row (see the catalog header).
         quota("Associated alarms per deployment group", 50.0)
             .code("L-9F835576")
-            .describe(&maximum_number_of(
+            .describe(&maximum_number_phrase(
                 "alarms associated with a deployment group",
             )),
         // The hours the instances of the original deployment are kept for after a blue/green

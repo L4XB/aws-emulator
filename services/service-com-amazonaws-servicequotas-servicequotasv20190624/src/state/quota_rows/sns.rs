@@ -56,6 +56,18 @@ fn sns_delivery_rate(
         ))
 }
 
+/// The `Description` Amazon SNS publishes for one of its SMS DELIVERY-RATE quotas: a count of
+/// the messages of one SMS class delivered per second, with that class named in it.
+///
+/// SOURCE: the recorded default-quota listing of `sns`, which carries this exact sentence for
+/// the TRANSACTIONAL and the PROMOTIONAL SMS delivery rates. SNS words the SMS classes as the
+/// messages delivered per second rather than as the messages delivered TO a channel's endpoints
+/// ([`sns_delivery_rate`], the voice of its email rate), so the two wordings are constructors of
+/// their own and neither is reworded into the other.
+fn sms_delivery_rate_description(message_class: &str) -> String {
+    format!("The maximum number of {message_class} messages delivered per second.")
+}
+
 /// The `Description` Amazon SNS publishes for one of its per-API transaction-rate quotas,
 /// with the action it throttles named in it.
 ///
@@ -171,6 +183,14 @@ const SNS_USAGE_SERVICE: &str = "SNS";
 /// displaced name no code any source available here states, and no code is left vacated for
 /// them, so they are published under no row.
 ///
+/// It states the two SMS DELIVERY rates last: the PROMOTIONAL one is published under
+/// `L-6635B4C9` and the TRANSACTIONAL one under `L-CC5551AD`, each at TWENTY messages per
+/// second with the sentence that counts the messages of its own class delivered per second
+/// ([`sms_delivery_rate_description`]) — the promotional row over the one-second window that
+/// listing states for it and the transactional row over no window at all. The message
+/// ATTRIBUTES of one message, which the second of those bindings displaced, name no code any
+/// source available here states, so they are published under no row.
+///
 /// THE SMS-SANDBOX RATES ARE PUBLISHED AT ONE CALL PER SECOND: the recorded listing states
 /// that figure for every sandbox row whose code it binds (`VerifySMSSandboxPhoneNumber` under
 /// `L-B3509C67`, `ListSMSSandboxPhoneNumbers` under `L-C1E19420`,
@@ -192,8 +212,8 @@ const SNS_USAGE_SERVICE: &str = "SNS";
 /// quota to its own code, of the quota that binding displaced (
 /// `L-9A72FF33` carries the `GetSMSAttributes` rate, the one the `L-C1E19420`
 /// binding displaced;
-/// and `L-CC5551AD` carries the message ATTRIBUTE plane of one message, the plane the
-/// `L-A05852B7` binding displaced). Such a row is not a claim that AWS
+/// and `L-CC5551AD` carries the TRANSACTIONAL SMS delivery rate the recorded listing binds to
+/// it). Such a row is not a claim that AWS
 /// publishes that quota under that code, and it is replaced the moment the quota the code
 /// publishes can be sourced.
 ///
@@ -349,20 +369,16 @@ pub(in crate::state) fn sns_quotas() -> Vec<QuotaRow> {
         // it to.
         sns_transaction_rate("L-6521CF3A", "ListOriginationNumbers", 1.0).fixed(),
         // The PROMOTIONAL SMS delivery rate, which the recorded listing publishes under THIS
-        // code under the name that states the message class it delivers. Neither the sentence
-        // nor the limit that listing publishes it at is among the data available here, so the
-        // row carries both from its own CLASS as this service publishes it — the sentence and
-        // the figure of the sourced EMAIL delivery rate (`L-7E62C088`) with the endpoints its
-        // own name states — marked here rather than cited. The `PutDataProtectionPolicy` rate
-        // this code had carried is left with no code of its own and is therefore published
-        // under no row (see the header).
-        sns_delivery_rate(
-            "L-6635B4C9",
-            "Promotional SMS Message Delivery Rate per Second",
-            "promotional SMS",
-            10.0,
-        )
-        .fixed(),
+        // code at TWENTY messages per second, under the name that states the message class it
+        // delivers and with the sentence it states for that class
+        // ([`sms_delivery_rate_description`]) over the one-second window it publishes this row
+        // on. The `PutDataProtectionPolicy` rate this code had carried is left with no code of
+        // its own and is therefore published under no row (see the header).
+        quota("Promotional SMS Message Delivery Rate per Second", 20.0)
+            .code("L-6635B4C9")
+            .fixed()
+            .period(1, "SECOND")
+            .describe(&sms_delivery_rate_description("promotional SMS")),
         // The `RemovePermission` rate, which the recorded listing publishes under THIS code
         // at ten calls per second and as a fixed quota. The `GetTopicAttributes` rate this
         // code had carried is published under `L-820458B0` below, the code the recorded
@@ -488,13 +504,18 @@ pub(in crate::state) fn sns_quotas() -> Vec<QuotaRow> {
         // header). The `GetSMSAttributes` rate this code had carried is published under
         // `L-9A72FF33` above, the code this binding vacated.
         sns_transaction_rate("L-C1E19420", "ListSMSSandboxPhoneNumbers", 1.0).fixed(),
-        // A code whose own published quota no source available here states, carrying the plane
-        // the `L-A05852B7` binding displaced — the message ATTRIBUTES one message may carry —
-        // at this code's own recorded adjustability (see the header).
-        quota("Message Attributes per Message", 10.0)
+        // The TRANSACTIONAL SMS delivery rate, which the recorded listing publishes under THIS
+        // code at TWENTY messages per second, under the name that states the message class it
+        // delivers and with the sentence it states for that class
+        // ([`sms_delivery_rate_description`]). That listing publishes this row with NO window
+        // of its own, unlike the promotional rate beside it, so the row states none. The
+        // message ATTRIBUTES one message may carry, which this code had carried, name no code
+        // any source available here states, so they are published under no row (see the
+        // header).
+        quota("Transactional SMS Message Delivery Rate per Second", 20.0)
             .code("L-CC5551AD")
             .fixed()
-            .describe("The number of message attributes in a message."),
+            .describe(&sms_delivery_rate_description("transactional SMS")),
         sns_transaction_rate("L-E1E48E53", "CreatePlatformEndpoint", 900.0),
         sns_transaction_rate("L-F35E8445", "GetPlatformApplicationAttributes", 900.0),
         // The `SetTopicAttributes` rate, which the recorded listing publishes under THIS

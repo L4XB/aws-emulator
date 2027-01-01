@@ -838,10 +838,13 @@ async fn every_row_carries_its_service_published_voice() {
         let described = quota["Description"].as_str().unwrap_or_default();
         // Every limit is stated as a count, except the one this service publishes as a
         // SHARE: the traffic a Lambda deployment may shift is a maximum percentage. The
-        // application plane of a Region is the ONE row the recorded listing states the
-        // article-opened sentence for, so that form is keyed to its code rather than accepted
-        // over the whole catalog.
-        let voice = if quota["QuotaCode"].as_str() == Some("L-3F19B6A5") {
+        // application plane of a Region and the ALARMS of one deployment group are the rows
+        // the recorded listing states the article-opened sentence for, so that form is keyed
+        // to their codes rather than accepted over the whole catalog.
+        let voice = if matches!(
+            quota["QuotaCode"].as_str(),
+            Some("L-3F19B6A5") | Some("L-9F835576")
+        ) {
             described.starts_with("The maximum number of ")
         } else {
             described.starts_with("Maximum number of ")

@@ -196,7 +196,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(GetConnectionErrorModeled::ResourceNotFoundException(
                 ResourceNotFoundException {
                     // The service's sentence for an ARN that resolves to no connection,
-                    // stated once in `state` and naming the ARN the request supplied. See
+                    // stated once in `state`: fixed text that carries no part of the
+                    // request, so the ARN is not echoed back. See
                     // `state::connection_not_found_message`.
                     message: Some(crate::state::connection_not_found_message(
                         &input.connection_arn,

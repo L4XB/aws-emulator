@@ -169,7 +169,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     // The same sentence every connection-addressed refusal of this
                     // service carries (`state::connection_not_found_message`): a second
                     // delete, and a delete of an ARN that was never minted, are worded
-                    // identically, each naming the ARN the request supplied.
+                    // identically, in fixed text that echoes no part of the request.
                     message: Some(crate::state::connection_not_found_message(
                         &input.connection_arn,
                     )),

@@ -1255,3 +1255,184 @@ async fn an_unknown_sync_blocker_id_is_refused_with_the_surfaces_fixed_sentence(
         }
     }
 }
+
+/// Every operation that addresses a CONNECTION by ARN, and the request body that addresses
+/// one with `arn`: the reader, the delete, and the three ARN-addressed tagging operations
+/// whose generic `AmazonResourceName` resolves a connection ARN against the connections
+/// this service holds (`smithy_query(query="digest")` — the operations whose input carries
+/// a `ConnectionArn` or the generic `ResourceArn`).
+fn connection_addressed_requests(arn: &str) -> Vec<(&'static str, serde_json::Value)> {
+    vec![
+        ("GetConnection", serde_json::json!({ "ConnectionArn": arn })),
+        (
+            "DeleteConnection",
+            serde_json::json!({ "ConnectionArn": arn }),
+        ),
+        (
+            "ListTagsForResource",
+            serde_json::json!({ "ResourceArn": arn }),
+        ),
+        (
+            "TagResource",
+            serde_json::json!({
+                "ResourceArn": arn,
+                "Tags": [{ "Key": "env", "Value": "prod" }],
+            }),
+        ),
+        (
+            "UntagResource",
+            serde_json::json!({ "ResourceArn": arn, "TagKeys": ["env"] }),
+        ),
+    ]
+}
+
+/// The fields of a connection ARN a message could echo if its template interpolated the
+/// request: the whole ARN, the connection id, the account, the region and either service
+/// namespace the modelled patterns admit.
+fn arn_fragments<'a>(arn: &'a str, connection_id: &'a str) -> Vec<&'a str> {
+    vec![
+        arn,
+        connection_id,
+        account(),
+        REGION,
+        "codeconnections",
+        "codestar-connections",
+    ]
+}
+
+/// ONE RULE over the whole connection surface: an ARN that resolves to no connection is
+/// refused with the service's single FIXED sentence, stated identically by every operation
+/// that addresses a connection by ARN — so no operation words that absence its own way —
+/// and carrying no part of the request, neither the ARN nor any field of it.
+///
+/// Rows span the ways an ARN the modelled patterns admit can resolve to no connection (an
+/// id never minted, a connection that was deleted, a live connection's id in another
+/// region, account or partition, the legacy `codestar-connections` namespace) crossed with
+/// the id forms `connection\/[\w\-]+` admits (a UUID, a single character, an underscored
+/// id). `an_unresolvable_connection_arn_is_refused_with_the_services_sentence` asserts the
+/// readers' wording; this asserts that the tagging WRITERS state the same sentence and
+/// that no path interpolates the request into it.
+#[tokio::test]
+async fn one_fixed_sentence_answers_every_connection_addressed_absence() {
+    let router = router();
+    let live = create(&router, "wording-live", "GitHub").await;
+    let doomed = create(&router, "wording-doomed", "Bitbucket").await;
+    let (status, body) = call(
+        &router,
+        "DeleteConnection",
+        serde_json::json!({ "ConnectionArn": doomed }),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "the first DeleteConnection must succeed, got {status} {body}"
+    );
+
+    let account = account();
+    let minted_elsewhere =
+        |id: &str| format!("arn:aws:codeconnections:{REGION}:{account}:connection/{id}");
+    let rows: Vec<(&str, String)> = vec![
+        (
+            "a connection id this store never minted",
+            minted_elsewhere("7f3c1b90-2d44-4f6a-9a1e-5b8c0d2e4f61"),
+        ),
+        (
+            "a single-character id, the shortest the pattern admits",
+            minted_elsewhere("a"),
+        ),
+        (
+            "an underscored id the pattern admits",
+            minted_elsewhere("sync_stack_01"),
+        ),
+        (
+            "the ARN of a connection that was deleted",
+            doomed.clone(),
+        ),
+        (
+            "a live connection's id in another region",
+            live.replace(REGION, "ap-northeast-3"),
+        ),
+        (
+            "a live connection's id in another account",
+            live.replace(account, "314159265358"),
+        ),
+        (
+            "a live connection's id in the aws-us-gov partition",
+            live.replace("arn:aws:", "arn:aws-us-gov:"),
+        ),
+        (
+            "a live connection's id in the legacy codestar-connections namespace",
+            live.replace("codeconnections", "codestar-connections"),
+        ),
+    ];
+
+    let mut stated: Vec<(String, String)> = Vec::new();
+    for (label, arn) in &rows {
+        let connection_id = arn
+            .rsplit_once("connection/")
+            .unwrap_or_else(|| panic!("case {label:?}: {arn:?} is not a connection ARN"))
+            .1;
+        assert!(
+            !connection_id.is_empty(),
+            "case {label:?}: {arn:?} names no connection id"
+        );
+
+        for (operation, request) in connection_addressed_requests(arn) {
+            let case = format!("{operation}: {label}");
+            let (status, body) = call(&router, operation, request).await;
+            assert_eq!(
+                status, CLIENT_ERROR_STATUS,
+                "case {case:?}: expected HTTP {CLIENT_ERROR_STATUS} for an ARN that resolves \
+                 to no connection, got {status} {body}"
+            );
+            assert_eq!(
+                error_code(&body),
+                "ResourceNotFoundException",
+                "case {case:?}: expected ResourceNotFoundException, got {body}"
+            );
+            let message = refusal_message(&case, &body);
+            assert_eq!(
+                message,
+                connection_not_found_message(arn),
+                "case {case:?}: expected the service's one absence sentence, got {message:?}"
+            );
+            for fragment in arn_fragments(arn, connection_id) {
+                assert!(
+                    !message.contains(fragment),
+                    "case {case:?}: the sentence is all fixed text and must not carry \
+                     {fragment:?} from the request, got {message:?}"
+                );
+            }
+            assert!(
+                !message.contains("(Service:"),
+                "case {case:?}: this refusal carries no framework tail, got {message:?}"
+            );
+            stated.push((case, message));
+        }
+    }
+
+    let (first_case, first) = stated
+        .first()
+        .cloned()
+        .unwrap_or_else(|| panic!("the table states at least one refusal"));
+    for (case, message) in &stated {
+        assert_eq!(
+            message, &first,
+            "case {case:?}: every connection-addressed absence states the one sentence \
+             {first:?} that {first_case:?} stated, got {message:?}"
+        );
+    }
+
+    // Absence, not a blanket refusal: the live connection still reads back and still
+    // reports its tags after every row above.
+    for (operation, member) in [
+        ("GetConnection", "ConnectionArn"),
+        ("ListTagsForResource", "ResourceArn"),
+    ] {
+        let (status, body) = call(&router, operation, serde_json::json!({ member: live })).await;
+        assert_eq!(
+            status, 200,
+            "case {operation:?} on the live connection: expected 200, got {status} {body}"
+        );
+    }
+}

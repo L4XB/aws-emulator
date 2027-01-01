@@ -37,13 +37,18 @@
 //! * whether `GroupBy.Group` names a dimension group the engine publishes —
 //!   that catalogue is what `ListAvailableResourceDimensions` enumerates, so a
 //!   well-formed group name whose dimensions nothing here records is answered
-//!   with the empty key list rather than refused on a guess at the catalogue;
+//!   with the empty key list rather than refused on a guess at the catalogue
+//!   (the `Dimensions` of a group the catalogue DOES publish are judged against
+//!   it, because the group is resolved then);
 //! * the `Filter` restrictions the member documents (one filter per dimension
 //!   outside the `GroupBy`/`PartitionBy` group, and `db.sql.db_id` being
 //!   unavailable on RDS for SQL Server) — a filter here selects among the
 //!   sampled sessions by the dimension values they had, so a combination the
 //!   real service refuses selects what it names rather than being rejected on a
-//!   rule the model does not carry;
+//!   rule the model does not carry. What IS checked of a filter is its keys:
+//!   each must name a dimension the addressed data source publishes, and must
+//!   satisfy the map key shape's own `@length` and `@pattern`, which the boundary
+//!   validation stage does not reach ([`crate::state::metric_filters`]);
 //! * the documented recency bound on `StartTime` ("You must specify a StartTime
 //!   within the past 7 days"), for the reason `GetResourceMetrics` documents for
 //!   the same bound: this emulator monitors no resource that has been retaining
@@ -250,6 +255,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
+        // A request whose `Filter` carries a key outside the map's KEY shape is a
+        // violation of a constraint the MODEL declares, but the boundary
+        // validation stage does not see it: that walk visits map values, never map
+        // keys. So this service states it, in the stage's own words and at the
+        // path the stage spells for this member ([`crate::state::metric_filters`]).
+        // It answers before anything else the handler decides, as the stage itself
+        // does.
+        if crate::state::metric_filters::key_outside_the_key_shape(input.filter.as_ref()).is_some()
+        {
+            return Err(crate::scaffolded::Scaffolded::validation(
+                crate::service::validation_message(&["filter"]),
+            ));
+        }
+
         // IAM evaluates the caller's identity-based policies in FRONT of the
         // service, so this is the first question and its answer depends on
         // nothing the request names existing.
@@ -310,6 +329,51 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(not_authorized());
         }
 
+        // Every key of a `Filter` must name a dimension the addressed data source
+        // publishes — the catalog `ListAvailableResourceDimensions` enumerates,
+        // scoped by the resolved `ServiceType`. A key that names no dimension
+        // names no attribute of a session to select on, so it is refused with the
+        // modelled 400 rather than answered with keys nothing was selected for.
+        if crate::state::metric_filters::unknown_dimension(
+            &input.service_type,
+            input.filter.as_ref(),
+        )
+        .is_some()
+        {
+            return Err(invalid_argument(
+                crate::state::metric_filters::UNKNOWN_DIMENSION_MESSAGE,
+            ));
+        }
+
+        // The same judgement on the dimension names the two groups of this request
+        // name: `Dimensions` is "a list of specific dimensions from a dimension
+        // group", so an entry the named group does not hold names no dimension of
+        // the data source and is refused with the same sentence. It is judged only
+        // for a group the catalog publishes, because a group name outside the
+        // catalog is deliberately not refused here (see the module docs): with no
+        // group resolved there is no dimension set to judge its entries against.
+        for group in [Some(&input.group_by), input.partition_by.as_ref()]
+            .into_iter()
+            .flatten()
+        {
+            let Some(published) = crate::state::dimension_groups::published_group(
+                &input.service_type,
+                &group.group,
+            ) else {
+                continue;
+            };
+            if group
+                .dimensions
+                .iter()
+                .flatten()
+                .any(|name| !published.holds_dimension(name))
+            {
+                return Err(invalid_argument(
+                    crate::state::dimension_groups::UNKNOWN_DIMENSION_MESSAGE,
+                ));
+            }
+        }
+
         let window = crate::state::aligned_window(
             input.start_time,
             input.end_time,
@@ -342,13 +406,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // A `Filter` selects among DB SESSIONS: "one or more filters to apply in the
         // request", each naming a dimension and the value a session must have for it. A
         // dimension a sample holds no value for selects that sample out, because the sample
-        // does not have that value.
-        let filter: std::collections::BTreeMap<String, String> = input
-            .filter
-            .iter()
-            .flatten()
-            .map(|(name, value)| (name.clone(), value.clone()))
-            .collect();
+        // does not have that value. The selection is the one
+        // [`crate::state::metric_filters`] reads, shared with the other operation whose
+        // request carries a filter of this shape.
+        let filter = crate::state::metric_filters::selection(input.filter.as_ref());
         let selected: Vec<_> = samples
             .iter()
             .filter(|sample| crate::state::activity::matches_dimensions(sample, &filter))

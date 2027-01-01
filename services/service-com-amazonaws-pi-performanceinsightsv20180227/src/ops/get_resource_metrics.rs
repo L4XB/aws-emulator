@@ -40,10 +40,22 @@
 //! itself must be one the addressed data source publishes
 //! ([`crate::state::dimension_groups`], the catalog
 //! `ListAvailableResourceDimensions` enumerates); a name outside it is refused
-//! with the modelled `InvalidArgumentException`. A FILTERED query
-//! (`MetricQuery.Filter`) is still answered with the scaffold's 501: a filter
-//! selects among sampled sessions, and the series under a filtered key would be a
-//! different claim. `DescribeDimensionKeys` is the operation that applies one.
+//! with the modelled `InvalidArgumentException`, and so is a `GroupBy.Dimensions`
+//! entry that group does not hold — the member is "a list of specific dimensions
+//! from a dimension group", so a name of another group, or of no group at all,
+//! names nothing a series could be keyed by. A FILTERED query
+//! (`MetricQuery.Filter`) is SELECTED: the query is answered from the sampled
+//! sessions whose recorded dimension values the filter names and from no others —
+//! "return only those data points that match your criteria (Filter)" — so its
+//! ungrouped total and each grouped series under it report the load of the
+//! selected sessions alone, through the same selection `DescribeDimensionKeys`
+//! performs for its own `Filter` ([`crate::state::metric_filters`]). A filter key
+//! must name a dimension the addressed data source publishes, or the query asks to
+//! select on an attribute no session has and is refused with the modelled
+//! `InvalidArgumentException`; a key outside the map key shape's own `@length` and
+//! `@pattern` violates a modelled constraint the boundary validation stage cannot
+//! see (it walks map values, never map keys), so it is answered as that stage
+//! words its refusals, at that member's own path.
 //!
 //! A metric a query names must carry its aggregate function (`.avg`, `.min`,
 //! `.max` or `.sum`), as `MetricQueries` documents; one that does not is
@@ -269,6 +281,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
+        // A request whose `MetricQuery.Filter` carries a key outside the map's
+        // KEY shape is a violation of a constraint the MODEL declares, but the
+        // boundary validation stage does not see it: that walk visits map values,
+        // never map keys. So this service states it, in the stage's own words, at
+        // the path the stage spells for the member — the offending query's 1-based
+        // position inside `MetricQueries`, then the member that failed
+        // ([`crate::state::metric_filters`]). It answers before anything else the
+        // handler decides, as the stage itself does.
+        for (position, query) in input.metric_queries.iter().enumerate() {
+            if crate::state::metric_filters::key_outside_the_key_shape(query.filter.as_ref())
+                .is_some()
+            {
+                let member = format!("metricQueries.{}.member.filter", position + 1);
+                return Err(crate::scaffolded::Scaffolded::validation(
+                    crate::service::validation_message(&[&member]),
+                ));
+            }
+        }
+
         // IAM evaluates the caller's identity-based policies in FRONT of the
         // service, so this is the first question and its answer depends on
         // nothing the request names existing.
@@ -333,29 +364,51 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // service type, or a dimension name presented as a group — is refused
         // with the modelled 400 rather than answered with an empty series under
         // a key the real service would never return.
+        //
+        // `GroupBy.Dimensions` is judged against that same group: the member is "a
+        // list of specific dimensions from a dimension group", so an entry the
+        // group does not hold — a dimension of another group, or no dimension at
+        // all — names nothing the series could be keyed by, and is refused with the
+        // modelled 400 under the service's one unknown-dimension sentence.
         for query in &input.metric_queries {
             if let Some(group_by) = &query.group_by {
-                if crate::state::dimension_groups::published_group(
+                let Some(group) = crate::state::dimension_groups::published_group(
                     &input.service_type,
                     &group_by.group,
-                )
-                .is_none()
-                {
+                ) else {
                     return Err(invalid_argument(
                         crate::state::dimension_groups::UNKNOWN_GROUP_MESSAGE,
+                    ));
+                };
+                if group_by
+                    .dimensions
+                    .iter()
+                    .flatten()
+                    .any(|name| !group.holds_dimension(name))
+                {
+                    return Err(invalid_argument(
+                        crate::state::dimension_groups::UNKNOWN_DIMENSION_MESSAGE,
                     ));
                 }
             }
         }
 
-        // A FILTERED query is still answered with the scaffold's 501: a filter
-        // selects among the sampled sessions by the dimension values they had,
-        // and the series under a filtered key would be a different claim.
-        // `DescribeDimensionKeys` is the operation that applies a filter here.
+        // A FILTERED query selects among the sampled sessions by the dimension
+        // values they had, so every key of its filter must name a dimension the
+        // addressed data source publishes — the catalog
+        // `ListAvailableResourceDimensions` enumerates, scoped by the resolved
+        // `ServiceType`. A key that names no dimension names no attribute of a
+        // session to select on, so it is refused with the modelled 400 rather than
+        // answered with a series nothing was selected for.
         for query in &input.metric_queries {
-            if query.filter.as_ref().is_some_and(|f| !f.is_empty()) {
-                return Err(crate::scaffolded::Scaffolded::not_implemented(
-                    "GetResourceMetrics with MetricQuery.Filter",
+            if crate::state::metric_filters::unknown_dimension(
+                &input.service_type,
+                query.filter.as_ref(),
+            )
+            .is_some()
+            {
+                return Err(invalid_argument(
+                    crate::state::metric_filters::UNKNOWN_DIMENSION_MESSAGE,
                 ));
             }
         }
@@ -411,6 +464,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // accounted for the load — "the top N dimension keys for a metric" — cut to
         // `GroupBy.Limit`. Each grouped series is the load of the sessions that share
         // that key, so the keys of one window add up to its total.
+        //
+        // A query that names a FILTER is answered from the sessions that filter selects
+        // and from no others — "return only those data points that match your criteria
+        // (Filter)" — so its ungrouped total, and every grouped series drawn under it,
+        // report the load of the selected sessions alone. The filter is a property of the
+        // QUERY, not of the request, so the selection is taken per query.
         let periods_end = window.start + window.period_count() * window.period;
         let samples = crate::state::activity::sampled_activity(
             &*self.engine,
@@ -422,13 +481,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut metric_list: Vec<MetricKeyDataPoints> = Vec::with_capacity(series);
         for query in &input.metric_queries {
             let measured = crate::state::activity::names_the_load_series(&query.metric);
+            let selection = crate::state::metric_filters::selection(query.filter.as_ref());
+            let selected: Vec<_> = samples
+                .iter()
+                .filter(|sample| {
+                    crate::state::activity::matches_dimensions(sample, &selection)
+                })
+                .cloned()
+                .collect();
             metric_list.push(MetricKeyDataPoints {
                 key: Some(ResponseResourceMetricKey {
                     metric: query.metric.clone(),
                     dimensions: None,
                 }),
                 data_points: Some(match measured {
-                    true => load_grid(window, input.period_alignment.as_deref(), &samples),
+                    true => load_grid(window, input.period_alignment.as_deref(), &selected),
                     false => unmonitored.clone(),
                 }),
             });
@@ -443,14 +510,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             };
             let span = (periods_end - window.start) as f64;
             let keys = crate::state::activity::dimension_keys(
-                &samples,
+                &selected,
                 &group_by.group,
                 group_by.dimensions.as_deref(),
                 &[],
                 span,
             );
             for key in keys.into_iter().take(grouped_series_ceiling(query)) {
-                let inside: Vec<_> = samples
+                let inside: Vec<_> = selected
                     .iter()
                     .filter(|sample| {
                         crate::state::activity::matches_dimensions(sample, &key.dimensions)

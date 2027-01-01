@@ -2186,6 +2186,198 @@ async fn a_group_identifier_naming_no_key_of_the_data_source_is_refused() {
     }
 }
 
+/// RULE: every key of a `Filter` must name a dimension this service publishes for
+/// the addressed data source — the catalog `ListAvailableResourceDimensions`
+/// enumerates — so a key that names no dimension of it is refused with the
+/// modelled `InvalidArgumentException` (HTTP 400) and one fixed sentence, the same
+/// judgement `GetResourceMetrics` applies to the filter of a metric query.
+///
+/// The rows span the classes such a key falls in: a name the service publishes no
+/// dimension under, a group name presented as a dimension, a dimension it
+/// publishes only for the other `ServiceType`, a miscased published dimension, and
+/// a pattern-legal key at the key shape's own length bound.
+#[tokio::test]
+async fn a_filter_key_that_names_no_published_dimension_is_refused() {
+    let t0 = past_start(WINDOW_SPAN);
+    let samples = [activity(t0 + 10, 30.0, CPU, "appuser", "SELECT 1")];
+    let emulator = emulator_with_activity(&samples, None);
+
+    let mut keys: Vec<String> = vec![
+        "db.not_a_dimension".to_string(),
+        "db.wait_event".to_string(),
+        "db.wait_state.name".to_string(),
+        "db.query.statement".to_string(),
+        "DB.USER.NAME".to_string(),
+        "user.name".to_string(),
+    ];
+    keys.push(format!("db.{}", "w".repeat(253)));
+
+    for key in keys {
+        let mut input = dimension_keys_input(
+            IDENTIFIER,
+            "db.wait_event",
+            "db.load.avg",
+            t0,
+            t0 + WINDOW_SPAN,
+            Some(60),
+        );
+        let mut filter = serde_json::Map::new();
+        filter.insert(key.clone(), json!("CPU"));
+        input["Filter"] = Value::Object(filter);
+        let answer = call(&emulator, "DescribeDimensionKeys", input).await;
+        assert_eq!(
+            answer.status, 400,
+            "case the filter key {key:?}: expected 400, got {} {:?}",
+            answer.status, answer.body
+        );
+        assert_eq!(
+            answer.error_code(),
+            "InvalidArgumentException",
+            "case the filter key {key:?}: expected InvalidArgumentException, got {:?}",
+            answer.body
+        );
+        assert_eq!(
+            answer.error_message(),
+            "The specified dimension is not a known dimension",
+            "case the filter key {key:?}: expected the service's own sentence, got {:?}",
+            answer.body
+        );
+    }
+}
+
+/// RULE: a `Filter` key outside the map key shape's own `@length` (0..256) or
+/// `@pattern` violates a constraint the MODEL declares, so it is answered as the
+/// request-validation stage answers one — HTTP 400 `ValidationException` with the
+/// stage's template, naming the member that holds the map.
+///
+/// The rows span the key forms outside that shape: one character past the length
+/// bound, far past it, the empty key, and characters the pattern forbids.
+#[tokio::test]
+async fn a_filter_key_outside_the_key_shape_is_a_validation_exception() {
+    let t0 = past_start(WINDOW_SPAN);
+    let samples = [activity(t0 + 10, 30.0, CPU, "appuser", "SELECT 1")];
+    let emulator = emulator_with_activity(&samples, None);
+
+    let rows: Vec<(&str, String)> = vec![
+        ("one character past the length bound", format!("db.{}", "w".repeat(254))),
+        ("far past the length bound", "w".repeat(1_024)),
+        ("the empty key", String::new()),
+        ("a character outside the pattern", "db.wait_event.type!".to_string()),
+        ("a semicolon inside the key", "db.user.name;".to_string()),
+    ];
+
+    for (case, key) in rows {
+        let mut input = dimension_keys_input(
+            IDENTIFIER,
+            "db.wait_event",
+            "db.load.avg",
+            t0,
+            t0 + WINDOW_SPAN,
+            Some(60),
+        );
+        let mut filter = serde_json::Map::new();
+        filter.insert(key.clone(), json!("CPU"));
+        input["Filter"] = Value::Object(filter);
+        let answer = call(&emulator, "DescribeDimensionKeys", input).await;
+        assert_eq!(
+            answer.status, 400,
+            "case {case}: expected 400, got {} {:?}",
+            answer.status, answer.body
+        );
+        assert_eq!(
+            answer.error_code(),
+            "ValidationException",
+            "case {case}: expected ValidationException, got {:?}",
+            answer.body
+        );
+        assert_eq!(
+            answer.error_message(),
+            "Validation error(s) detected: Value at 'filter' failed to satisfy constraints.",
+            "case {case}: expected the stage's template naming the member, got {:?}",
+            answer.body
+        );
+        assert!(
+            key.is_empty() || !answer.error_message().contains(key.as_str()),
+            "case {case}: expected the key suppressed, got {:?}",
+            answer.body
+        );
+    }
+}
+
+/// RULE: the same judgement on the dimension names the two groups of a key
+/// listing name — `Dimensions` is "a list of specific dimensions from a dimension
+/// group", so an entry the named group does not hold is refused with the modelled
+/// `InvalidArgumentException` (HTTP 400) and the service's one unknown-dimension
+/// sentence, through `GroupBy` and through `PartitionBy` alike.
+#[tokio::test]
+async fn a_dimension_the_named_group_does_not_hold_is_refused() {
+    let t0 = past_start(WINDOW_SPAN);
+    let samples = [activity(t0 + 10, 30.0, CPU, "appuser", "SELECT 1")];
+    let emulator = emulator_with_activity(&samples, None);
+
+    // (case, the group, its Dimensions list, whether the group holds every entry)
+    let rows: &[(&str, &str, &[&str], bool)] = &[
+        ("one dimension of the group", "db.wait_event", &["db.wait_event.name"], true),
+        (
+            "every dimension of the group",
+            "db.wait_event",
+            &["db.wait_event.name", "db.wait_event.type"],
+            true,
+        ),
+        ("one dimension of another group", "db.wait_event", &["db.user.name"], false),
+        ("a misspelled dimension", "db.sql", &["db.sql.statements"], false),
+        ("the group's own name", "db.user", &["db.user"], false),
+        (
+            "a held dimension beside one the group does not hold",
+            "db.sql",
+            &["db.sql.id", "db.not_a_dimension"],
+            false,
+        ),
+    ];
+
+    for (case, group, dimensions, held) in rows {
+        for member in ["GroupBy", "PartitionBy"] {
+            let mut input = dimension_keys_input(
+                IDENTIFIER,
+                "db.wait_event",
+                "db.load.avg",
+                t0,
+                t0 + WINDOW_SPAN,
+                Some(60),
+            );
+            input[member] = json!({"Group": group, "Dimensions": dimensions});
+            let answer = call(&emulator, "DescribeDimensionKeys", input).await;
+            let label = format!("{case} through {member} ({dimensions:?})");
+            match held {
+                true => assert_eq!(
+                    answer.status, 200,
+                    "case {label}: expected 200, got {} {:?}",
+                    answer.status, answer.body
+                ),
+                false => {
+                    assert_eq!(
+                        answer.status, 400,
+                        "case {label}: expected 400, got {} {:?}",
+                        answer.status, answer.body
+                    );
+                    assert_eq!(
+                        answer.error_code(),
+                        "InvalidArgumentException",
+                        "case {label}: expected InvalidArgumentException, got {:?}",
+                        answer.body
+                    );
+                    assert_eq!(
+                        answer.error_message(),
+                        "The specified dimension is not a known dimension",
+                        "case {label}: expected the service's own sentence, got {:?}",
+                        answer.body
+                    );
+                }
+            }
+        }
+    }
+}
+
 /// RULE: retrieving a dimension's details is a READ — repeating it answers
 /// identically, and it changes nothing a later caller sees, neither the key
 /// listing nor the next detail read.

@@ -254,6 +254,147 @@ fn constraint_cases() -> Vec<ConstraintCase> {
     cases
 }
 
+/// RULE: a constraint violation is stated at the member a caller has to correct —
+/// a member of a structure — so a violation of a LIST ELEMENT's own shape is
+/// stated at the list member that holds it, the same path the list's own size
+/// violations are stated at, rather than at a path extended with the element's
+/// position.
+///
+/// The rows span what the rule generalises over: which constraint is violated
+/// (the list's own `@length`, an element's `@pattern`, an element's `@length`, and
+/// both at once), where in the list the offending element sits, and which list of
+/// which operation it is — a `Dimensions` list nested two structures deep inside
+/// another list, the same member reached through `PartitionBy`, and two top-level
+/// list members of other operations.
+#[tokio::test]
+async fn a_list_element_violation_is_stated_at_the_list_member() {
+    let emulator = emulator();
+
+    /// An entry one character past the element shape's `@length` bound of 256.
+    fn too_long() -> String {
+        "w".repeat(257)
+    }
+
+    /// A `GetResourceMetrics` request whose one query groups by `dimensions`.
+    fn grouped_by(dimensions: Value) -> Value {
+        let mut input = resource_metrics_input();
+        input["MetricQueries"] = json!([{
+            "Metric": "db.load.avg",
+            "GroupBy": {"Group": "db.wait_event", "Dimensions": dimensions},
+        }]);
+        input
+    }
+
+    /// A `DescribeDimensionKeys` request whose `member` group names `dimensions`.
+    fn keys_grouped_by(member: &str, dimensions: Value) -> Value {
+        let mut input = describe_dimension_keys_input();
+        input[member] = json!({"Group": "db.wait_event", "Dimensions": dimensions});
+        input
+    }
+
+    // (case, operation, input, the member path the template must name)
+    let cases: Vec<(String, &str, Value, &str)> = vec![
+        (
+            "the list's own size, below the bottom".to_string(),
+            "GetResourceMetrics",
+            grouped_by(json!([])),
+            "metricQueries.1.member.groupBy.dimensions",
+        ),
+        (
+            "the list's own size, one past the top".to_string(),
+            "GetResourceMetrics",
+            grouped_by(Value::Array(
+                (0..11).map(|index| json!(format!("db.wait_event.d{index}"))).collect(),
+            )),
+            "metricQueries.1.member.groupBy.dimensions",
+        ),
+        (
+            "one entry outside the element pattern".to_string(),
+            "GetResourceMetrics",
+            grouped_by(json!(["db.wait_event.type!"])),
+            "metricQueries.1.member.groupBy.dimensions",
+        ),
+        (
+            "the second entry outside the element pattern".to_string(),
+            "GetResourceMetrics",
+            grouped_by(json!(["db.wait_event.name", "db.wait_event.type!"])),
+            "metricQueries.1.member.groupBy.dimensions",
+        ),
+        (
+            "an entry past the element length bound".to_string(),
+            "GetResourceMetrics",
+            grouped_by(json!([too_long()])),
+            "metricQueries.1.member.groupBy.dimensions",
+        ),
+        (
+            "an oversized list whose entries also break the pattern".to_string(),
+            "GetResourceMetrics",
+            grouped_by(Value::Array((0..11).map(|_| json!("db.wait_event.type!")).collect())),
+            "metricQueries.1.member.groupBy.dimensions",
+        ),
+        (
+            "the same list reached through GroupBy".to_string(),
+            "DescribeDimensionKeys",
+            keys_grouped_by("GroupBy", json!(["db.wait_event.type!"])),
+            "groupBy.dimensions",
+        ),
+        (
+            "the same list reached through PartitionBy".to_string(),
+            "DescribeDimensionKeys",
+            keys_grouped_by("PartitionBy", json!(["db.wait_event.type!"])),
+            "partitionBy.dimensions",
+        ),
+        (
+            "a top-level list of another operation".to_string(),
+            "ListAvailableResourceDimensions",
+            {
+                let mut input = available_dimensions_input();
+                input["Metrics"] = json!(["db.load.avg", "db.load.avg!"]);
+                input
+            },
+            "metrics",
+        ),
+        (
+            "an AdditionalMetrics entry outside the element pattern".to_string(),
+            "DescribeDimensionKeys",
+            {
+                let mut input = describe_dimension_keys_input();
+                input["AdditionalMetrics"] = json!(["db.sql.stats!"]);
+                input
+            },
+            "additionalMetrics",
+        ),
+    ];
+
+    for (case, operation, input, member_path) in cases {
+        let answer = call(&emulator, operation, input).await;
+        assert_eq!(
+            answer.status, 400,
+            "case {case} / {operation}: expected 400, got {} {:?}",
+            answer.status, answer.body
+        );
+        assert_eq!(
+            answer.error_code(),
+            "ValidationException",
+            "case {case} / {operation}: expected ValidationException, got {:?}",
+            answer.body
+        );
+        let message = answer.error_message();
+        assert_eq!(
+            message,
+            expected_validation_message(member_path),
+            "case {case} / {operation}: expected the template naming '{member_path}' and one \
+             clause for it, got {message:?}"
+        );
+        // The element's position is never appended to the path a caller reads.
+        assert!(
+            !message.contains(".member'") || member_path.ends_with(".member"),
+            "case {case} / {operation}: expected no element step at the end of the path, got \
+             {message:?}"
+        );
+    }
+}
+
 /// RULE 1: every modelled-constraint violation is answered with HTTP 400,
 /// `ValidationException`, and the member-named template — whatever the
 /// constraint kind, the member type or the operation.

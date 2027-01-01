@@ -284,7 +284,10 @@ pub struct DimensionKey {
 /// * `dimensions` restricts which of the group's dimensions are reported, which is what
 ///   `DimensionGroup$Dimensions` does ("Performance Insights returns all dimensions within
 ///   this group, unless you provide the names of specific dimensions within this group"); a
-///   list naming none of the group's own dimensions restricts nothing.
+///   list naming none of the group's own dimensions restricts nothing — the operations that
+///   take such a list refuse an entry the named group does not hold before they reach here
+///   ([`super::dimension_groups`]), so what this fallback covers is a dimension the catalog
+///   publishes for the group that the projection below reads nothing for.
 /// * `partition_keys` are the partition dimensions each key's load is also broken down by,
 ///   already ordered, which is what `PartitionBy` asks for.
 /// * `span_seconds` is the window's own length, which the load is averaged over.

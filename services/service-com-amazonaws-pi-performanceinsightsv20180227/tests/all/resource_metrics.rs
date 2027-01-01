@@ -1025,9 +1025,7 @@ async fn extreme_timestamps_are_refused_rather_than_overflowing() {
 /// total and one series per dimension key of that group, keyed by the group's own
 /// dimensions and valued from the recorded activity of the sessions that share
 /// the key; a query that names a group the addressed data source does not publish
-/// is refused with the modelled 400. What this emulator still cannot compute — a
-/// filtered series — it refuses honestly with 501 rather than returning the
-/// ungrouped series under a filtered key.
+/// is refused with the modelled 400.
 #[tokio::test]
 async fn a_grouped_query_reports_a_series_per_dimension_key_of_its_group() {
     let (emulator, engine) = emulator_with_engine();
@@ -1235,25 +1233,6 @@ async fn a_grouped_query_reports_a_series_per_dimension_key_of_its_group() {
             answer.body
         );
     }
-
-    // And a FILTERED query is still refused honestly rather than answered with the
-    // ungrouped series under a filtered key.
-    let mut filtered = metrics_input(
-        GROUPED_IDENTIFIER,
-        &["db.load.avg"],
-        t0,
-        t0 + 20 * period,
-        Some(period),
-        None,
-    );
-    filtered["MetricQueries"] =
-        json!([{"Metric": "db.load.avg", "Filter": {"db.user.name": "db_user"}}]);
-    let answer = call(&emulator, "GetResourceMetrics", filtered).await;
-    assert_eq!(
-        answer.status, 501,
-        "case a filtered query: expected 501 NotImplemented, got {} {:?}",
-        answer.status, answer.body
-    );
 
     // An empty filter map asks for nothing to be filtered, so it is served.
     let unfiltered = call(
@@ -1473,3 +1452,429 @@ async fn reading_metrics_does_not_touch_the_report_store() {
         after.body
     );
 }
+
+/// The data source the filtered series below are read for: its own id, so the
+/// activity this suite records for them reaches no other test's resource.
+const FILTERED_IDENTIFIER: &str = "db-FILTEREDSERIES1";
+
+/// The window the filtered series below are read over, in periods of
+/// [`FILTER_PERIOD`] seconds.
+const FILTER_PERIOD: i64 = 60;
+const FILTER_PERIODS: i64 = 10;
+
+/// One unit of recorded activity, as a database data plane records what a
+/// statement cost its engine.
+fn activity_sample(
+    at: i64,
+    active_seconds: f64,
+    user: &str,
+    wait_event: (&str, &str),
+) -> ActivitySample {
+    ActivitySample {
+        at_epoch_seconds: at as f64,
+        active_seconds,
+        wait_event: WaitEvent {
+            name: wait_event.0.to_string(),
+            event_type: wait_event.1.to_string(),
+        },
+        session_id: 11,
+        user: user.to_string(),
+        host: "10.0.0.11".to_string(),
+        database: "postgres".to_string(),
+        application: String::new(),
+        statement: format!("SELECT {user}"),
+        statement_digest: "SELECT ?".to_string(),
+    }
+}
+
+/// An emulator monitoring [`FILTERED_IDENTIFIER`], with three sessions recorded
+/// inside the window `t0` starts: 4 active seconds for `db_user` on CPU, 2 for
+/// `db_user` on a timed wait, and 1 for `reporting` on CPU.
+fn emulator_with_filtered_activity(t0: i64) -> smithy_server_runtime::MultiServiceRouter {
+    let (emulator, engine) = emulator_with_engine();
+    register_data_source(&engine, FILTERED_IDENTIFIER, "RDS", "postgres", None);
+    let inside = t0 + 2 * FILTER_PERIOD;
+    for (user, wait_event, active) in [
+        ("db_user", ("CPU", "CPU"), 4.0),
+        ("db_user", ("Timeout:PgSleep", "Timeout"), 2.0),
+        ("reporting", ("CPU", "CPU"), 1.0),
+    ] {
+        record_activity(
+            &engine,
+            FILTERED_IDENTIFIER,
+            activity_sample(inside, active, user, wait_event),
+        );
+    }
+    emulator
+}
+
+/// A `GetResourceMetrics` request for one metric query over the filtered window.
+fn filtered_input(t0: i64, query: Value) -> Value {
+    json!({
+        "ServiceType": "RDS",
+        "Identifier": FILTERED_IDENTIFIER,
+        "MetricQueries": [query],
+        "StartTime": t0,
+        "EndTime": t0 + FILTER_PERIODS * FILTER_PERIOD,
+        "PeriodInSeconds": FILTER_PERIOD,
+    })
+}
+
+/// A `db.load.avg` query whose `Filter` holds the single key `key`.
+///
+/// Built as a map rather than through a literal, because the key is the value
+/// under test and may be any string — including the empty one.
+fn load_query_filtered_by(key: &str) -> Value {
+    let mut filter = serde_json::Map::new();
+    filter.insert(key.to_string(), json!("CPU"));
+    json!({"Metric": "db.load.avg", "Filter": Value::Object(filter)})
+}
+
+/// The ACTIVE SECONDS a series accounts for: each point values the average active
+/// sessions of its period (active seconds ÷ period), so the series' points
+/// multiplied by the period add back up to the activity it was computed from.
+fn active_seconds(entry: &Value) -> f64 {
+    entry
+        .get("DataPoints")
+        .and_then(Value::as_array)
+        .map(|points| {
+            points
+                .iter()
+                .filter_map(|point| point.get("Value").and_then(Value::as_f64))
+                .sum::<f64>()
+                * FILTER_PERIOD as f64
+        })
+        .unwrap_or(f64::NAN)
+}
+
+/// RULE: a query's `Filter` SELECTS the sampled sessions whose recorded dimension
+/// values it names — "return only those data points that match your criteria
+/// (Filter)" — so the series it is answered with is the load of those sessions and
+/// of no others, and the key it is reported under is the query's metric alone.
+///
+/// The rows span what the rule generalises over: no filter, a filter on each of
+/// three different dimensions, two dimensions together, a dimension value no
+/// session had, a published dimension this emulator's engines record nothing for,
+/// and the empty map.
+#[tokio::test]
+async fn a_filter_selects_the_sessions_whose_dimension_values_it_names() {
+    let t0 = past_start(FILTER_PERIODS * FILTER_PERIOD);
+    let emulator = emulator_with_filtered_activity(t0);
+
+    // (case, the filter, the active seconds the selected sessions account for)
+    let rows: &[(&str, Value, f64)] = &[
+        ("no filter at all", Value::Null, 7.0),
+        ("the empty map", json!({}), 7.0),
+        ("one user", json!({"db.user.name": "db_user"}), 6.0),
+        ("one wait-event type", json!({"db.wait_event.type": "CPU"}), 5.0),
+        (
+            "one wait event by name",
+            json!({"db.wait_event.name": "Timeout:PgSleep"}),
+            2.0,
+        ),
+        (
+            "a user and a wait-event type together",
+            json!({"db.user.name": "db_user", "db.wait_event.type": "CPU"}),
+            4.0,
+        ),
+        ("the database the sessions ran in", json!({"db.name": "postgres"}), 7.0),
+        ("a value no session had", json!({"db.user.name": "nobody"}), 0.0),
+        (
+            "a published dimension nothing records",
+            json!({"db.blocking_session.id": "7"}),
+            0.0,
+        ),
+    ];
+
+    for (case, filter, expected) in rows {
+        let mut query = json!({"Metric": "db.load.avg"});
+        if !filter.is_null() {
+            query["Filter"] = filter.clone();
+        }
+        let answer = call(&emulator, "GetResourceMetrics", filtered_input(t0, query)).await;
+        assert_eq!(
+            answer.status, 200,
+            "case {case}: expected 200, got {} {:?}",
+            answer.status, answer.body
+        );
+        let list = answer
+            .member("MetricList")
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        assert_eq!(
+            list.len(),
+            1,
+            "case {case}: expected the one queried series, got {list:?}"
+        );
+        assert_eq!(
+            list[0].get("Key"),
+            Some(&json!({"Metric": "db.load.avg"})),
+            "case {case}: expected the series keyed by the metric alone, got {:?}",
+            list[0]
+        );
+        let selected = active_seconds(&list[0]);
+        assert!(
+            (selected - expected).abs() < 1e-9,
+            "case {case}: expected the selected load {expected}, got {selected} in {:?}",
+            answer.body
+        );
+    }
+}
+
+/// RULE (the same filter, under a `GroupBy`): a filtered query's grouped series
+/// are drawn from the selected sessions too, so the keys it reports are the keys
+/// those sessions hold and they add up to the filtered total.
+#[tokio::test]
+async fn a_filtered_grouped_query_reports_only_the_selected_keys() {
+    let t0 = past_start(FILTER_PERIODS * FILTER_PERIOD);
+    let emulator = emulator_with_filtered_activity(t0);
+
+    // (case, the filter, the keys expected beside the total, the total's own load)
+    let rows: &[(&str, Value, usize, f64)] = &[
+        ("no filter at all", Value::Null, 2, 7.0),
+        ("one wait-event type", json!({"db.wait_event.type": "CPU"}), 1, 5.0),
+        (
+            "one user",
+            json!({"db.user.name": "reporting"}),
+            1,
+            1.0,
+        ),
+        ("a value no session had", json!({"db.user.name": "nobody"}), 0, 0.0),
+    ];
+
+    for (case, filter, keys, total) in rows {
+        let mut query = json!({"Metric": "db.load.avg", "GroupBy": {"Group": "db.wait_event"}});
+        if !filter.is_null() {
+            query["Filter"] = filter.clone();
+        }
+        let answer = call(&emulator, "GetResourceMetrics", filtered_input(t0, query)).await;
+        assert_eq!(
+            answer.status, 200,
+            "case {case}: expected 200, got {} {:?}",
+            answer.status, answer.body
+        );
+        let list = answer
+            .member("MetricList")
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        assert_eq!(
+            list.len(),
+            1 + keys,
+            "case {case}: expected the total plus {keys} selected key(s), got {list:?}"
+        );
+        let reported = active_seconds(&list[0]);
+        assert!(
+            (reported - total).abs() < 1e-9,
+            "case {case}: expected the filtered total {total}, got {reported} in {:?}",
+            answer.body
+        );
+        let keyed: f64 = list.iter().skip(1).map(active_seconds).sum();
+        assert!(
+            (keyed - total).abs() < 1e-9,
+            "case {case}: expected the selected keys to add up to {total}, got {keyed} in \
+             {:?}",
+            answer.body
+        );
+    }
+}
+
+/// RULE: `GroupBy.Dimensions` is "a list of specific dimensions from a dimension
+/// group", so every entry must be a dimension the NAMED group holds; an entry it
+/// does not hold — a dimension of another group, or no dimension at all — is
+/// refused with the modelled `InvalidArgumentException` (HTTP 400) and the
+/// service's one unknown-dimension sentence, while a list naming the group's own
+/// dimensions is served.
+///
+/// The rows span what the rule generalises over: one dimension of the group, all
+/// of them, a dimension of a neighbouring group, a misspelling, a miscased
+/// published name, the group's own name presented as a dimension, and a list that
+/// mixes a held dimension with one the group does not hold.
+#[tokio::test]
+async fn a_group_by_dimension_the_group_does_not_hold_is_refused() {
+    let t0 = past_start(FILTER_PERIODS * FILTER_PERIOD);
+    let emulator = emulator_with_filtered_activity(t0);
+
+    // (case, the group, its Dimensions list, whether the group holds every entry)
+    let rows: &[(&str, &str, &[&str], bool)] = &[
+        ("one dimension of the group", "db.wait_event", &["db.wait_event.name"], true),
+        (
+            "every dimension of the group",
+            "db.wait_event",
+            &["db.wait_event.name", "db.wait_event.type"],
+            true,
+        ),
+        ("one dimension of another group", "db.wait_event", &["db.user.name"], false),
+        ("a misspelled dimension", "db.wait_event", &["db.wait_event.names"], false),
+        ("a miscased dimension", "db.wait_event", &["DB.WAIT_EVENT.NAME"], false),
+        ("the group's own name", "db.wait_event", &["db.wait_event"], false),
+        (
+            "a held dimension beside one the group does not hold",
+            "db.wait_event",
+            &["db.wait_event.name", "db.not_a_dimension"],
+            false,
+        ),
+        ("one dimension of a single-dimension group", "db.user", &["db.user.id"], true),
+        ("another group's dimension under it", "db.user", &["db.host.name"], false),
+    ];
+
+    for (case, group, dimensions, held) in rows {
+        let query = json!({
+            "Metric": "db.load.avg",
+            "GroupBy": {"Group": group, "Dimensions": dimensions},
+        });
+        let answer = call(&emulator, "GetResourceMetrics", filtered_input(t0, query)).await;
+        match held {
+            true => assert_eq!(
+                answer.status, 200,
+                "case {case} ({dimensions:?}): expected 200, got {} {:?}",
+                answer.status, answer.body
+            ),
+            false => {
+                assert_eq!(
+                    answer.status, 400,
+                    "case {case} ({dimensions:?}): expected 400, got {} {:?}",
+                    answer.status, answer.body
+                );
+                assert_eq!(
+                    answer.error_code(),
+                    "InvalidArgumentException",
+                    "case {case} ({dimensions:?}): expected InvalidArgumentException, got {:?}",
+                    answer.body
+                );
+                assert_eq!(
+                    answer.error_message(),
+                    "The specified dimension is not a known dimension",
+                    "case {case} ({dimensions:?}): expected the service's own sentence, got {:?}",
+                    answer.body
+                );
+            }
+        }
+    }
+}
+
+///
+/// RULE: a `Filter` key must name a dimension this service publishes for the
+/// addressed data source — the catalog `ListAvailableResourceDimensions`
+/// enumerates — so a key that names no dimension of it is refused with the
+/// modelled `InvalidArgumentException` (HTTP 400) and one fixed sentence.
+///
+/// The rows span the classes such a key falls in: a name the service publishes no
+/// dimension under, a group name presented as a dimension, a dimension the service
+/// publishes only for the OTHER service type, a published dimension miscased, a
+/// dimension name with its prefix left off, and a pattern-legal key at the key
+/// shape's own length bound.
+#[tokio::test]
+async fn a_filter_key_that_names_no_published_dimension_is_refused() {
+    let t0 = past_start(FILTER_PERIODS * FILTER_PERIOD);
+    let emulator = emulator_with_filtered_activity(t0);
+
+    let mut keys: Vec<String> = vec![
+        "db.not_a_dimension".to_string(),
+        "db.wait_event".to_string(),
+        "db.wait_state.name".to_string(),
+        "db.query.statement".to_string(),
+        "DB.USER.NAME".to_string(),
+        "user.name".to_string(),
+        "db.user.names".to_string(),
+    ];
+    // A key of exactly the 256 characters the key shape admits, every character
+    // inside its pattern: legal as a value, still no dimension of the resource.
+    keys.push(format!("db.{}", "w".repeat(253)));
+
+    for key in keys {
+        let answer = call(
+            &emulator,
+            "GetResourceMetrics",
+            filtered_input(t0, load_query_filtered_by(&key)),
+        )
+        .await;
+        assert_eq!(
+            answer.status, 400,
+            "case the filter key {key:?}: expected 400, got {} {:?}",
+            answer.status, answer.body
+        );
+        assert_eq!(
+            answer.error_code(),
+            "InvalidArgumentException",
+            "case the filter key {key:?}: expected InvalidArgumentException, got {:?}",
+            answer.body
+        );
+        assert_eq!(
+            answer.error_message(),
+            "The specified dimension is not a known dimension",
+            "case the filter key {key:?}: expected the service's own sentence, got {:?}",
+            answer.body
+        );
+    }
+}
+
+/// RULE: a `Filter` key outside the map key shape's own `@length` (0..256) or
+/// `@pattern` violates a constraint the MODEL declares, so it is answered as the
+/// request-validation stage answers one — HTTP 400 `ValidationException` with the
+/// stage's template — naming the member the key belongs to: the offending query's
+/// 1-based position inside `MetricQueries`, then `filter`.
+///
+/// The rows span the key forms outside that shape: one character past the length
+/// bound, far past it, the empty key, and characters the pattern forbids; the
+/// position rows span which query of the list carries it.
+#[tokio::test]
+async fn a_filter_key_outside_the_key_shape_is_a_validation_exception() {
+    let t0 = past_start(FILTER_PERIODS * FILTER_PERIOD);
+    let emulator = emulator_with_filtered_activity(t0);
+
+    let offending: Vec<(String, String)> = vec![
+        ("one character past the length bound".to_string(), format!("db.{}", "w".repeat(254))),
+        ("far past the length bound".to_string(), "w".repeat(1_024)),
+        ("the empty key".to_string(), String::new()),
+        ("a character outside the pattern".to_string(), "db.wait_event.type!".to_string()),
+        ("a quote inside the key".to_string(), "db.user.name'".to_string()),
+        ("a newline inside the key".to_string(), "db.user\n.name".to_string()),
+    ];
+
+    for (case, key) in &offending {
+        // The position of the query carrying the key is what the path names, so
+        // each key is sent as the first, the second and the last of three queries.
+        for position in 1..=3_usize {
+            let queries: Vec<Value> = (1..=3_usize)
+                .map(|index| match index == position {
+                    true => load_query_filtered_by(key),
+                    false => json!({"Metric": "db.load.avg"}),
+                })
+                .collect();
+            let mut input = filtered_input(t0, json!({"Metric": "db.load.avg"}));
+            input["MetricQueries"] = Value::Array(queries);
+            let answer = call(&emulator, "GetResourceMetrics", input).await;
+            let label = format!("{case} as query {position}");
+            assert_eq!(
+                answer.status, 400,
+                "case {label}: expected 400, got {} {:?}",
+                answer.status, answer.body
+            );
+            assert_eq!(
+                answer.error_code(),
+                "ValidationException",
+                "case {label}: expected ValidationException, got {:?}",
+                answer.body
+            );
+            assert_eq!(
+                answer.error_message(),
+                format!(
+                    "Validation error(s) detected: Value at 'metricQueries.{position}.member.\
+                     filter' failed to satisfy constraints."
+                ),
+                "case {label}: expected the stage's template naming the member, got {:?}",
+                answer.body
+            );
+            // The offending key is a caller's own value: it never comes back out
+            // of the service.
+            assert!(
+                key.is_empty() || !answer.error_message().contains(key.as_str()),
+                "case {label}: expected the key suppressed, got {:?}",
+                answer.body
+            );
+        }
+    }
+}
+

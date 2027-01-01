@@ -613,10 +613,9 @@ async fn argument_validity_is_decided_before_the_authorization_gate() {
 }
 
 /// RULE: the gate answers before the emulator considers what it could compute
-/// for the request at all — a dimension-grouped query, which this emulator
-/// answers from the recorded activity for a data source it serves, and a filtered
-/// one, which it refuses with 501, are both an authorization refusal for a data
-/// source it does not serve.
+/// for the request at all — a dimension-grouped query and a filtered one, both of
+/// which this emulator answers from the recorded activity for a data source it
+/// serves, are an authorization refusal for a data source it does not serve.
 #[tokio::test]
 async fn the_gate_precedes_what_the_emulator_cannot_compute() {
     let emulator = emulator();
@@ -631,7 +630,7 @@ async fn the_gate_precedes_what_the_emulator_cannot_compute() {
         (
             "Filter",
             json!({"Metric": "db.load.avg", "Filter": {"db.user.name": "postgres"}}),
-            501,
+            200,
         ),
     ];
 

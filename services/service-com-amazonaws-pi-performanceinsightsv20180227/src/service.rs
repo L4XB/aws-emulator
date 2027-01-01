@@ -85,13 +85,69 @@ pub const TIME_RANGE_ORDERING_MESSAGE: &str =
 /// the validating walk found them; only the SINGLE-violation form is recorded, so
 /// the per-member clause is AWS's and both the join and the clause order are this
 /// emulator's choice — a future recording of a multi-violation refusal is what
-/// would settle them, and this is the one place to adjust.
+/// would settle them, and this is the one place to adjust. Two violations the walk
+/// attributes to the SAME member (a list refused both for its own size and for an
+/// element) state one clause, because the member a caller has to correct is one.
 fn validation_stage_message(violations: &[Violation]) -> String {
-    let clauses: Vec<String> = violations
+    let mut members: Vec<&str> = Vec::with_capacity(violations.len());
+    for violation in violations {
+        let member = reported_member_path(&violation.path);
+        if !members.contains(&member) {
+            members.push(member);
+        }
+    }
+    validation_message(&members)
+}
+
+/// The message the validation stage states for the members at `member_paths`.
+///
+/// Shared with the HANDLERS, because a constraint the validating walk cannot see —
+/// a `@length` or `@pattern` on a map's KEY shape, which the walk does not visit —
+/// is still a violation of a modelled constraint and is answered in the stage's
+/// own words, with the same code, the same status and the same template. One
+/// template in one place is what keeps the two from drifting apart.
+pub fn validation_message(member_paths: &[&str]) -> String {
+    let clauses: Vec<String> = member_paths
         .iter()
-        .map(|violation| format!("Value at '{}' failed to satisfy constraints", violation.path))
+        .map(|path| format!("Value at '{path}' failed to satisfy constraints"))
         .collect();
     format!("Validation error(s) detected: {}.", clauses.join("; "))
+}
+
+/// The segment the validating walk contributes when it steps from a COLLECTION
+/// into one of its elements, after that element's position.
+const COLLECTION_ELEMENT_STEP: &str = ".member";
+
+/// The member a violation found at `path` is REPORTED at.
+///
+/// A constraint-violation path ends at a member of a STRUCTURE: the walk names the
+/// position of a collection's element only while the path continues INTO that
+/// element's own members (`metricQueries.1.member.groupBy`), so a violation of the
+/// element shape itself belongs to the collection member that holds it — which is
+/// the member a caller has to correct, and the same path that member's own
+/// `@length` violations are stated at. A path whose last segment is the collection
+/// step therefore gives that step and the position before it back.
+///
+/// Recorded behaviour, on the list member whose element carries a `@pattern`: an
+/// entry outside the element pattern and a list outside its own size bound are
+/// stated at one path, the list's.
+fn reported_member_path(path: &str) -> &str {
+    let mut reported = path;
+    while let Some(through_collection) = reported.strip_suffix(COLLECTION_ELEMENT_STEP) {
+        match through_collection.rsplit_once('.') {
+            // `<collection>.<1-based position>`: the element's position, so the
+            // collection member itself is what the violation is reported at.
+            Some((collection, position))
+                if !position.is_empty() && position.bytes().all(|byte| byte.is_ascii_digit()) =>
+            {
+                reported = collection;
+            }
+            // Not a position the walk wrote: a member of the request that is
+            // itself named `member`, which names itself.
+            _ => break,
+        }
+    }
+    reported
 }
 
 /// The `com-amazonaws-pi-performanceinsightsv20180227` emulated service: the generated [`ServiceDefinition`] plus
@@ -192,5 +248,87 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // consume it on `None`.
         let _ = error;
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use aws_smithy_schema_server::constraints::ViolationKind;
+
+    use super::*;
+
+    /// One violation at `path`, of the kind a `@pattern` violation has.
+    fn violation(path: &str) -> Violation {
+        Violation {
+            path: path.to_string(),
+            kind: ViolationKind::Pattern("^[a-z]+$".to_string()),
+            value: None,
+            sensitive: false,
+        }
+    }
+
+    /// RULE: a violation is reported at the member a caller has to correct — a
+    /// member of a structure — so a violation of a collection ELEMENT's own shape
+    /// is reported at the collection member, while a violation inside a structure
+    /// held by a collection keeps the element's position.
+    #[test]
+    fn a_collection_elements_violation_is_reported_at_the_collection_member() {
+        // The rows span what the rule generalises over: a top-level member, a
+        // list of scalars at the top level and nested under a structure inside
+        // another list, a member of a structure inside a list, both positions of
+        // a two-level nesting, a position past the first, and a member whose own
+        // name ends in the collection step's word.
+        let rows: &[(&str, &str)] = &[
+            ("identifier", "identifier"),
+            ("metricQueries", "metricQueries"),
+            ("metrics.1.member", "metrics"),
+            ("metrics.5.member", "metrics"),
+            ("metricQueries.1.member.metric", "metricQueries.1.member.metric"),
+            (
+                "metricQueries.1.member.groupBy.dimensions.1.member",
+                "metricQueries.1.member.groupBy.dimensions",
+            ),
+            (
+                "metricQueries.3.member.groupBy.dimensions.10.member",
+                "metricQueries.3.member.groupBy.dimensions",
+            ),
+            ("edges.1.member.2.member", "edges"),
+            ("member", "member"),
+            ("groupBy.member", "groupBy.member"),
+        ];
+        for (path, reported) in rows {
+            assert_eq!(
+                reported_member_path(path),
+                *reported,
+                "case the violation path {path}: expected it reported at {reported}"
+            );
+        }
+    }
+
+    /// RULE: the envelope states one clause per MEMBER, so a list refused both
+    /// for its own size and for an element states the member once.
+    #[test]
+    fn violations_of_one_member_state_one_clause() {
+        let message = validation_stage_message(&[
+            violation("metricQueries.1.member.groupBy.dimensions"),
+            violation("metricQueries.1.member.groupBy.dimensions.1.member"),
+            violation("metricQueries.1.member.groupBy.dimensions.2.member"),
+        ]);
+        assert_eq!(
+            message,
+            "Validation error(s) detected: Value at \
+             'metricQueries.1.member.groupBy.dimensions' failed to satisfy constraints.",
+            "case a list refused for its size and its elements: got {message:?}"
+        );
+
+        // Two different members still state two clauses, in the order the walk
+        // found them.
+        let two = validation_stage_message(&[violation("maxResults"), violation("identifier")]);
+        assert_eq!(
+            two,
+            "Validation error(s) detected: Value at 'maxResults' failed to satisfy \
+             constraints; Value at 'identifier' failed to satisfy constraints.",
+            "case two members: got {two:?}"
+        );
     }
 }

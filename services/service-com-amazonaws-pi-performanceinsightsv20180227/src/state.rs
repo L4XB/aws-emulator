@@ -56,6 +56,10 @@ pub mod dimension_groups;
 /// holds, and the recommendations each insight carries.
 pub mod insights;
 
+/// The `Filter` a request narrows activity by: which keys name a dimension this service
+/// publishes, which are outside the map's key shape, and how a filter selects sessions.
+pub mod metric_filters;
+
 /// `AnalysisStatus` while Performance Insights is still analysing the window.
 pub const STATUS_RUNNING: &str = "RUNNING";
 

@@ -62,6 +62,16 @@ impl DimensionGroupSpec {
             Availability::DocDbOnly => service_type == "DOCDB",
         }
     }
+
+    /// Whether `name` is one of this group's own dimensions.
+    ///
+    /// What `DimensionGroup.Dimensions` is judged by: the member is "a list of specific
+    /// dimensions from a dimension group", so a name this group does not hold — one of
+    /// another group, or no dimension at all — names no dimension the request could be
+    /// answered for, whatever else the catalog publishes.
+    pub fn holds_dimension(&self, name: &str) -> bool {
+        self.dimensions.contains(&name)
+    }
 }
 
 /// The group `group` names on a data source of `service_type`, or `None` for a name that
@@ -75,6 +85,33 @@ pub fn published_group(
         .iter()
         .find(|spec| spec.group == group && spec.is_available_for(service_type))
 }
+
+/// Whether `name` is a DIMENSION of some group this service publishes for `service_type`.
+///
+/// The catalog's groups hold every dimension the model documents, so their union is the
+/// dimension vocabulary of a data source of that service type — the names
+/// `ListAvailableResourceDimensions` enumerates for it, and the only names a request may
+/// select activity by ([`super::metric_filters`]). A name the catalog holds only for the
+/// OTHER service type is not one of them, the same scoping [`published_group`] applies to a
+/// group name.
+#[must_use]
+pub fn published_dimension(service_type: &str, name: &str) -> bool {
+    DIMENSION_GROUP_CATALOG
+        .iter()
+        .filter(|spec| spec.is_available_for(service_type))
+        .any(|spec| spec.dimensions.contains(&name))
+}
+
+/// The sentence a request naming a DIMENSION the addressed data source does not publish is
+/// refused with, under the modelled `InvalidArgumentException` (HTTP 400).
+///
+/// Entirely FIXED text, as the service words it: it states that the dimension is not a known
+/// one and takes nothing from the request — not the name it did not recognise, not the group
+/// it was named under, not the data source — so one sentence answers every name that is no
+/// dimension, whatever its form and whichever member carried it: an entry of a
+/// `DimensionGroup.Dimensions` list, or a key of a `Filter`
+/// ([`super::metric_filters`]). The same shape as [`UNKNOWN_GROUP_MESSAGE`] beside it.
+pub const UNKNOWN_DIMENSION_MESSAGE: &str = "The specified dimension is not a known dimension";
 
 /// The sentence a `GroupBy.Group` naming no group of the addressed data source is refused
 /// with, under the modelled `InvalidArgumentException` (HTTP 400).

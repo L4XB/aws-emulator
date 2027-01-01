@@ -28,6 +28,10 @@ sha2 = { workspace = true }
 # Hex for the report-id suffix and for the opaque, self-describing `NextToken`
 # (hex stays inside the modelled `^[a-zA-Z0-9_=-]+$` pattern).
 hex = { workspace = true }
+# The modelled `@pattern` of the `MetricQueryFilterMap` key shape, applied as the
+# model writes it: a filter key the boundary validation stage never reaches (that
+# walk visits map values, not map keys) is judged here against the same expression.
+regex = "1.13"
 # The IAM store, for the identity-based policies of the identity a request's
 # signing key belongs to: authorization is decided from the account's own IAM
 # records, never from a second copy of them kept here.

@@ -177,7 +177,7 @@ impl ComAmazonawsEbsEbsState {
             sse_type: encryption.sse_type,
             timeout_minutes: DEFAULT_SNAPSHOT_TIMEOUT_MINUTES,
             // No `CompleteSnapshot` has been accepted for it, and none ever is.
-            declared_changed_blocks_count: None,
+            accepted_completion: None,
             blocks,
             control_plane_completion: Some(whole_seconds(completes_at)),
         };

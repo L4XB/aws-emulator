@@ -118,13 +118,15 @@ async fn completing_a_snapshot_applies_the_seal_every_later_reader_then_sees() {
             sealed.json()
         );
 
-        // A second call is taken against the record the first one sealed, so it reports that
-        // record's own status.
+        // A second call acknowledges the completion the snapshot already took, so it is
+        // answered with what that completion was answered; the operations below report the
+        // record the seal produced.
         let again = complete_snapshot(&router, &snapshot_id, count).await;
         assert_eq!(
             member(&again, "Status"),
-            "completed",
-            "case {case:?}: a repeat must report the record the first seal finalised, got {}",
+            "pending",
+            "case {case:?}: a repeat must replay the answer the accepted completion was given, \
+             got {}",
             again.json()
         );
 

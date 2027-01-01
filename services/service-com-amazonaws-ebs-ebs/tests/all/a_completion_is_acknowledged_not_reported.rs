@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! What `CompleteSnapshot`'s `Accepted` answer reports: the status the record it was taken
-//! against was in.
+//! What `CompleteSnapshot`'s `Accepted` answer reports: the status the snapshot was in when
+//! the seal that answer acknowledges was taken.
 //!
 //! Every test drives real HTTP through the same `MultiServiceRouter` the production router
 //! uses, over the harness `snapshot_block_loop` owns.
@@ -10,17 +10,18 @@
 //! "/snapshots/completion/{SnapshotId}", code: 202)` with a single output member, `Status`
 //! targeting the modelled `Status` enum — "The status of the snapshot"
 //! (`smithy_query(query="operation",operation="CompleteSnapshot")`,
-//! `smithy_query(query="shape",shape="com.amazonaws.ebs#Status")`) — so the answer carries a
-//! status the SNAPSHOT holds, and which one is decided by the record the request was taken
-//! against: the seal is taken for processing behind the `Accepted` answer, so a snapshot that
-//! was still open for writes is reported `pending`, and one whose completion had already been
-//! applied is reported in the status that completion finalised it to — `completed`, or `error`
-//! for a record whose declared account did not describe the blocks written into it.
+//! `smithy_query(query="shape",shape="com.amazonaws.ebs#Status")`) — and `Accepted` is the
+//! point: the seal is TAKEN for processing and the status move it makes follows the answer,
+//! so the answer reports the status the snapshot was in when that seal was taken. A snapshot
+//! is asked to complete more than once — a producer retries the call — and every such call
+//! acknowledges the ONE completion the snapshot took, so they all report what that completion
+//! was answered and none of them reports the terminal status the seal produced. That status is
+//! what the operations that READ the snapshot report.
 //!
-//! Why it matters: `Status` is the whole body, so a producer driving a write-then-seal loop
-//! reads the outcome of an earlier completion off a later call to this very operation; a
-//! constant tells it nothing, and a record that finalised to `error` must be
-//! distinguishable from one that completed cleanly.
+//! Why it matters: a producer driving a write-then-seal loop reads `Status` off the 202 to
+//! decide whether the seal is still in flight; an answer carrying the terminal status tells it
+//! the seal has landed at the instant the request was only accepted, so its completion-polling
+//! and retry paths never run.
 //!
 //! Rows differ along what the rule generalises over: how many blocks were written, what the
 //! completion declares about them (a count that matches, one that does not, the aggregate the
@@ -67,7 +68,8 @@ async fn complete(
 }
 
 /// Assert `reply` is the answer of an accepted completion: the modelled 202, no error of any
-/// kind, and the `expected_status` the record it was taken against was in.
+/// kind, and the `expected_status` the snapshot was in when the seal it acknowledges was
+/// taken.
 fn assert_reports_status(case: &str, reply: &Reply, expected_status: &str) {
     assert_eq!(
         reply.status, 202,
@@ -83,8 +85,8 @@ fn assert_reports_status(case: &str, reply: &Reply, expected_status: &str) {
     assert_eq!(
         member(reply, "Status"),
         expected_status,
-        "case {case:?}: the answer must report the status the record this completion was taken \
-         against was in, expected {expected_status:?}, got {}",
+        "case {case:?}: the answer must report the status the snapshot was in when the seal it \
+         acknowledges was taken, expected {expected_status:?}, got {}",
         reply.json()
     );
 }
@@ -153,6 +155,12 @@ const ROWS: &[Row] = &[
         declared: Declared::CountAndOwnAggregate(5),
         completes: true,
     },
+    Row {
+        case: "a count far above the blocks written",
+        writes: &[(5, 23)],
+        declared: Declared::Count(9),
+        completes: false,
+    },
 ];
 
 impl Row {
@@ -184,7 +192,8 @@ impl Row {
     }
 
     /// The modelled `Status` value the seal this row asks for finalises the record to, which
-    /// is the status a LATER completion of that record is taken against.
+    /// is the status the operations that READ the record then report it in — never the one an
+    /// acknowledgement of a completion carries.
     fn finalised(&self) -> &'static str {
         if self.completes {
             "completed"
@@ -239,9 +248,9 @@ async fn pending_snapshot(router: &MultiServiceRouter, row: &Row) -> String {
     snapshot_id
 }
 
-/// RULE, applied to the FIRST completion a snapshot takes: the record it is taken against is
-/// still open for writes, so the 202 reports `pending` — and the status the seal finalises
-/// that record to is what the calls that report the record then show.
+/// RULE, applied to the FIRST completion a snapshot takes: the snapshot is still open for
+/// writes when the seal is taken, so the 202 reports `pending` — and the status the seal
+/// finalises that record to is what the calls that report the record then show.
 #[tokio::test]
 async fn the_first_completion_reports_the_open_record_it_was_taken_against() {
     for row in ROWS {
@@ -266,12 +275,13 @@ async fn the_first_completion_reports_the_open_record_it_was_taken_against() {
     }
 }
 
-/// RULE, applied to a completion that arrives once the record is already final: the record it
-/// is taken against is the one the first completion finalised, so the 202 reports THAT status
-/// — `completed` or `error`, whatever account this second request declares — and it applies no
-/// second completion, so the record stays as the accepted one left it.
+/// RULE, applied to a completion that arrives once the record is already final: it
+/// acknowledges the completion the snapshot has already taken, so the 202 reports what THAT
+/// completion was answered — `pending`, whatever account this second request declares and
+/// whatever status the seal finalised the record to — and it applies no second completion, so
+/// the record stays as the accepted one left it.
 #[tokio::test]
-async fn a_completion_of_a_finalised_record_reports_that_record_and_changes_nothing() {
+async fn a_completion_of_a_finalised_record_replays_the_accepted_answer_and_changes_nothing() {
     for row in ROWS {
         let router = router();
         let snapshot_id = pending_snapshot(&router, row).await;
@@ -295,7 +305,7 @@ async fn a_completion_of_a_finalised_record_reports_that_record_and_changes_noth
             Some(&row.other_aggregate()),
         )
         .await;
-        assert_reports_status(&case, &again, row.finalised());
+        assert_reports_status(&case, &again, "pending");
 
         // And the record is still the one the FIRST completion finalised: the second applied
         // nothing.
@@ -308,13 +318,13 @@ async fn a_completion_of_a_finalised_record_reports_that_record_and_changes_noth
 }
 
 /// RULE, as a property of the RECORD rather than of a call's position in a sequence: each of
-/// three completions in a row reports the record it was taken against — the first the snapshot
-/// still open for writes, every later one the record that first completion finalised, so no
-/// call after the record is final reports the `pending` of a snapshot still open for writes —
-/// and the token reported is the one every later observation of the record agrees with (the
-/// read path resolving a snapshot that completed and refusing one that finalised to `error`).
+/// three completions in a row acknowledges the one completion the snapshot took, so all three
+/// report the status the snapshot was in when that seal was taken and no call reports the
+/// terminal status the seal produced — while the record itself, read through the operations
+/// that report it, really did finalise (the read path resolving a snapshot that completed and
+/// refusing one that finalised to `error`).
 #[tokio::test]
-async fn every_reported_status_is_the_record_the_completion_was_taken_against() {
+async fn every_completion_of_one_snapshot_reports_the_status_its_seal_was_taken_against() {
     for row in ROWS {
         let router = router();
         let snapshot_id = pending_snapshot(&router, row).await;
@@ -331,26 +341,85 @@ async fn every_reported_status_is_the_record_the_completion_was_taken_against() 
             reported.push(member(&reply, "Status"));
         }
 
-        // Each expected token is one of `com.amazonaws.ebs#Status`'s values
+        // `pending` is one of `com.amazonaws.ebs#Status`'s values
         // (`smithy_query(query="shape",shape="com.amazonaws.ebs#Status")`: completed | pending
-        // | error).
-        let expected: Vec<String> = ["pending", row.finalised(), row.finalised()]
-            .iter()
-            .map(|status| (*status).to_string())
-            .collect();
+        // | error) — the one a snapshot still open for writes is in, which is the state every
+        // accepted seal was taken against.
+        let expected: Vec<String> = std::iter::repeat_n("pending".to_string(), 3).collect();
         assert_eq!(
             reported, expected,
-            "case {:?}: three completions in a row must report the record each was taken \
-             against, got {reported:?}",
+            "case {:?}: three completions in a row must each report the status their snapshot \
+             was in when its seal was taken, got {reported:?}",
             row.case
         );
 
         // And the record itself, read through the calls that report it, holds the status the
-        // later completions named.
+        // accepted seal finalised it to — which no acknowledgement above reported.
         if row.finalised() == "completed" {
             assert_finalised_completed(&router, row.case, &snapshot_id).await;
         } else {
             assert_finalised_error(&router, row.case, &snapshot_id).await;
         }
     }
+}
+
+/// RULE, over what the REPEAT itself declares: the answer acknowledges the completion the
+/// snapshot took, so it does not depend on the account the repeat carries — a count below,
+/// at or above the blocks written, with the aggregate the content produces, one it does not,
+/// or none at all, are all answered with the status the snapshot was in when its accepted
+/// seal was taken.
+///
+/// This is the dimension the rule generalises over that the sequence tests above hold fixed:
+/// there, every call declares the same thing; here, each repeat declares something else and
+/// the answer is unmoved.
+#[tokio::test]
+async fn a_repeat_is_answered_the_same_whatever_account_it_declares() {
+    // One row with blocks in it, so a repeat can declare a count and an aggregate on either
+    // side of what was really written.
+    let row = &Row {
+        case: "two blocks written, repeated with other accounts",
+        writes: &[(0, 61), (6, 62)],
+        declared: Declared::CountAndOwnAggregate(2),
+        completes: true,
+    };
+    let router = router();
+    let snapshot_id = pending_snapshot(&router, row).await;
+
+    let accepted = complete(
+        &router,
+        &snapshot_id,
+        row.count(),
+        row.aggregate().as_deref(),
+    )
+    .await;
+    assert_reports_status(row.case, &accepted, "pending");
+
+    let own = row.own_aggregate();
+    let other = row.other_aggregate();
+    // `(what this repeat declares, the count, the aggregate)`: `ChangedBlocksCount` is bounded
+    // only by `range` min 0 and `Checksum` is optional
+    // (`smithy_query(query="operation",operation="CompleteSnapshot")`), so every row here is a
+    // request this operation accepts.
+    let repeats: &[(&str, i32, Option<&str>)] = &[
+        ("no aggregate and a count of zero", 0, None),
+        ("no aggregate and the count written", 2, None),
+        ("the aggregate the content produces", 2, Some(own.as_str())),
+        (
+            "an aggregate the content does not produce",
+            2,
+            Some(other.as_str()),
+        ),
+        ("a count one short", 1, Some(own.as_str())),
+        ("a count far above the blocks written", 4_096, None),
+    ];
+
+    for (declared, count, aggregate) in repeats {
+        let case = format!("{}: a repeat declaring {declared}", row.case);
+        let again = complete(&router, &snapshot_id, *count, *aggregate).await;
+        assert_reports_status(&case, &again, "pending");
+    }
+
+    // None of those repeats applied a second completion: the record is still the one the
+    // accepted completion finalised, and its blocks are still served.
+    assert_finalised_completed(&router, row.case, &snapshot_id).await;
 }

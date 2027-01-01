@@ -5,7 +5,8 @@
 //! Implemented: checks the account a request declares of the content it wrote — its
 //! `ChangedBlocksCount` and, where it carries one, its aggregate `Checksum` — against the
 //! blocks written into the stored snapshot, finalises that record accordingly, and answers
-//! the modelled 202 reporting the status the record this call found was in.
+//! the modelled 202 reporting the status the snapshot was in when the seal it acknowledges
+//! was taken.
 //!
 //! ## Shape of an operation
 //!
@@ -248,12 +249,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // request that reaches here asked for, or left to the one method there is, is this
         // one.
         //
-        // The status the record is in AS THIS CALL FINDS IT, which is what the answer below
-        // reports: the seal a completion asks for is taken for processing behind the
-        // `Accepted` answer, so a snapshot still open for writes is reported in the status it
-        // was open in, and one whose completion has already been applied is reported in the
-        // status that completion finalised it to.
-        let reported = snapshot.status;
+        // The seal a completion asks for is taken for processing behind the `Accepted`
+        // answer, so the status that answer reports is the status the snapshot was in when
+        // the seal was taken — remembered on the record, because a snapshot is asked to
+        // complete more than once and every such call acknowledges the ONE completion it
+        // took ([`crate::state::Snapshot::completion_answer`]). The record itself is
+        // finalised behind that answer.
         match snapshot.status {
             SnapshotStatus::Pending => {
                 snapshot.apply_completion(
@@ -281,6 +282,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
+        // What the accepted completion was answered, read off the record that accepted it:
+        // for the call that just accepted one, the status the snapshot was in as the seal was
+        // taken; for a later call against the same snapshot, the answer that completion was
+        // given, which a repeat replays rather than reporting the record the seal produced.
+        let reported = snapshot.completion_answer();
+
         // A completed snapshot no longer owes its `Timeout` — there is nothing left to
         // cancel — so the store's schedule is recomputed: `next_transition_due` keeps
         // naming the earliest change the clock really does owe.
@@ -289,12 +296,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // What the 202 REPORTS. `CompleteSnapshotResponse` carries a single member, `Status`
         // targeting the modelled `Status` enum — "The status of the snapshot" — so the answer
         // carries a status the SNAPSHOT holds, never a constant. Which one is decided by the
-        // record this call found: `CompleteSnapshot` is modelled `@http(code: 202)`, so the
-        // seal it "[s]eals and completes the snapshot" with is taken for processing and the
-        // body reports the snapshot as the request was taken against it — `pending` while it
-        // was still open for writes, and the status an earlier accepted completion finalised
-        // it to (`completed`, or `error` for one whose declared account did not describe the
-        // blocks written) once there is such a status to report.
+        // record: `CompleteSnapshot` is modelled `@http(code: 202)`, so the seal it "[s]eals
+        // and completes the snapshot" with is taken for processing and the body reports the
+        // snapshot as it was when that seal was taken — and a repeat of a completion the
+        // snapshot already took is answered with what that completion was answered, never
+        // with the terminal status it finalised the record to. That status is what the
+        // operations that READ the snapshot report: the read path resolving a snapshot that
+        // completed, and `ec2:DescribeSnapshots`'s own status and completion time.
         Ok(CompleteSnapshotOutput {
             status: Some(reported.as_wire().to_string()),
         })

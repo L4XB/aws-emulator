@@ -19,9 +19,10 @@
 //!
 //! The finalised status is observed through the calls that REPORT the record — the read path
 //! resolving a snapshot whose content is final, and the write path refusing a snapshot whose
-//! completion has been taken — and through a LATER `CompleteSnapshot`, which is taken against
-//! the record the first one finalised and reports that record's status (the first is taken
-//! against a snapshot still open for writes and reports `pending`).
+//! completion has been taken. It is NOT observed through a later `CompleteSnapshot`: that
+//! call acknowledges the completion the snapshot already took and reports what that
+//! completion was answered, `pending`, the status the snapshot was in when its seal was taken
+//! (`a_completion_is_acknowledged_not_reported.rs` owns that rule).
 //!
 //! RULE 2: once a completion has been accepted, no further block is written ("You cannot
 //! write new blocks to a snapshot after it has been completed", `CompleteSnapshot`), and the
@@ -318,8 +319,8 @@ async fn pending_snapshot(router: &smithy_server_runtime::MultiServiceRouter, ro
 }
 
 /// Assert `reply` is the 202 that accepts a completion: the operation's modelled success
-/// status, reporting the `expected_status` the record this completion was taken against was
-/// in, and no refusal.
+/// status, reporting the `expected_status` the snapshot was in when the seal it acknowledges
+/// was taken, and no refusal.
 fn assert_accepted(case: &str, reply: &Reply, expected_status: &str) {
     assert_eq!(
         reply.status, 202,
@@ -336,8 +337,8 @@ fn assert_accepted(case: &str, reply: &Reply, expected_status: &str) {
     assert_eq!(
         member(reply, "Status"),
         expected_status,
-        "case {case:?}: the 202 must report the status the record this completion was taken \
-         against was in, expected {expected_status:?}, got {}",
+        "case {case:?}: the 202 must report the status the snapshot was in when the seal it \
+         acknowledges was taken, expected {expected_status:?}, got {}",
         reply.json()
     );
 }
@@ -355,13 +356,14 @@ async fn the_declared_count_decides_the_status_the_completion_finalises_to() {
         let accepted = complete_snapshot(&router, &snapshot_id, row.declared_count).await;
         assert_accepted(row.case, &accepted, "pending");
 
-        // A repeat is taken against the record the first call finalised, so it reports THAT
-        // status — which is how a producer reads the outcome of its own earlier seal.
+        // A repeat acknowledges the completion the snapshot already took, so it reports what
+        // THAT completion was answered rather than the status its seal landed on; the
+        // finalised status is read below, through the calls that report the record.
         let repeated = complete_snapshot(&router, &snapshot_id, row.declared_count).await;
         assert_accepted(
             &format!("{}, completed again", row.case),
             &repeated,
-            row.finalised,
+            "pending",
         );
 
         // The finalised status, through the calls that report the record: a snapshot that

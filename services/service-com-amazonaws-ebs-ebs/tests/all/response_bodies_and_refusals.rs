@@ -173,11 +173,11 @@ async fn optional_response_members_are_absent_when_the_snapshot_has_none() {
     }
 }
 
-/// RULE 2: `CompleteSnapshot` APPLIES the seal and reports the record the request was taken
-/// against. Its 202 reports the status the record was in when the request arrived, the
+/// RULE 2: `CompleteSnapshot` APPLIES the seal behind an acknowledgement of the sealing
+/// request. Its 202 reports the status the snapshot was in when that seal was taken, the
 /// snapshot accepts no further block from that instant, everything written into it is still
-/// served, and every later call — a repeat of the completion included — reads the sealed
-/// `completed` back.
+/// served, and a repeat of the completion is answered with what the accepted one was
+/// answered while the read path reports the sealed record.
 #[tokio::test]
 async fn completing_a_snapshot_seals_it_and_reports_the_record_it_was_taken_against() {
     let router = router();
@@ -249,14 +249,15 @@ async fn completing_a_snapshot_seals_it_and_reports_the_record_it_was_taken_agai
             refused.error_code()
         );
 
-        // A repeat is taken against the record the first call sealed, so it reports that
-        // record's status; the listing below reads the same record another way.
+        // A repeat acknowledges the completion the snapshot already took, so it reports what
+        // that completion was answered; the listing below reads the record the seal produced
+        // another way.
         let read_back = complete_snapshot(&router, &snapshot_id, count).await;
         let observed = member(&read_back, "Status");
         assert_eq!(
-            observed, "completed",
-            "case {case:?}: a repeat reports the record the first seal finalised, observed \
-             {observed:?}"
+            observed, "pending",
+            "case {case:?}: a repeat replays the answer the accepted completion was given, \
+             observed {observed:?}"
         );
 
         // A completed snapshot still serves everything that was written into it.

@@ -278,6 +278,33 @@ pub struct BlockEntry {
     pub written: bool,
 }
 
+/// The `CompleteSnapshot` a snapshot ACCEPTED: what that request declared about the content
+/// written into it, and the answer the request was given.
+///
+/// `CompleteSnapshot` is modelled `@http(method: POST, uri:
+/// "/snapshots/completion/{SnapshotId}", code: 202)` — Accepted, not OK — and "[s]eals and
+/// completes the snapshot after all of the required blocks of data have been written to it.
+/// Completing the snapshot changes the status to completed": the seal is TAKEN for
+/// processing and the status move follows the answer, so the `Status` that answer carries is
+/// the status the snapshot was in when the seal was taken, and it is remembered HERE because
+/// a snapshot keeps being asked to complete after that — a producer retries the call, and
+/// every such call is answered for the one completion the snapshot took, not for the record
+/// the seal has since produced ([`Snapshot::completion_answer`]).
+///
+/// The same reason `StartSnapshot`'s answer is remembered beside its `ClientToken`
+/// ([`StartSnapshotIdempotencyRecord`]): what a repeat owes its caller is the answer the
+/// accepted request was given, not a rendering of the record as it stands now.
+#[derive(Debug, Clone)]
+pub struct AcceptedCompletion {
+    /// "The number of blocks that were written to the snapshot"
+    /// (`CompleteSnapshotRequest$ChangedBlocksCount`), as the accepted request declared it.
+    pub declared_changed_blocks_count: i32,
+    /// The `Status` the modelled 202 that acknowledged this completion reported: the status
+    /// the snapshot held when the seal was taken for processing, read off the record rather
+    /// than chosen.
+    pub answered_status: SnapshotStatus,
+}
+
 /// A snapshot and everything written into it.
 #[derive(Debug, Clone)]
 pub struct Snapshot {
@@ -326,14 +353,15 @@ pub struct Snapshot {
     /// none of the three.
     pub sse_type: Option<SseType>,
     pub timeout_minutes: i32,
-    /// The `ChangedBlocksCount` of the `CompleteSnapshot` this snapshot accepted, or `None`
-    /// while no completion has been accepted for it.
+    /// The `CompleteSnapshot` this snapshot ACCEPTED, or `None` while it has accepted none.
     ///
     /// Its presence is what says a completion WAS accepted, which outlives the status that
     /// completion finalised the snapshot to: a snapshot that takes no further block because
     /// its producer completed it is a different condition from one that takes none because
-    /// its `Timeout` cancelled it, and the two are refused differently.
-    pub declared_changed_blocks_count: Option<i32>,
+    /// its `Timeout` cancelled it, and the two are refused differently. It also carries the
+    /// answer that completion was given ([`AcceptedCompletion::answered_status`]), which is
+    /// the answer a repeat of it replays.
+    pub accepted_completion: Option<AcceptedCompletion>,
     /// The blocks written, keyed by `BlockIndex`. A `BTreeMap` because
     /// `ListSnapshotBlocks` enumerates ascending by index and pages from an index.
     pub blocks: BTreeMap<i32, BlockEntry>,
@@ -407,7 +435,31 @@ impl Snapshot {
     /// snapshot after it has been completed" (`CompleteSnapshot`) names — rather than "did
     /// the completion succeed".
     pub fn completion_accepted(&self) -> bool {
-        self.declared_changed_blocks_count.is_some()
+        self.accepted_completion.is_some()
+    }
+
+    /// The `Status` a `CompleteSnapshot` answered for this snapshot reports.
+    ///
+    /// `CompleteSnapshotResponse` carries a single member, `Status` — "The status of the
+    /// snapshot" — and the operation is answered `@http(code: 202)`: the call ACKNOWLEDGES
+    /// that the seal has been taken for processing, so what it reports is the status the
+    /// snapshot was in when that happened, never the terminal status the seal then produced.
+    /// A snapshot is asked to complete more than once — a producer retries the call — and
+    /// every such call is an acknowledgement of the ONE completion the snapshot took
+    /// ([`AcceptedCompletion`]), so they all report the status that completion was taken
+    /// against rather than the record a later call happens to find.
+    ///
+    /// The terminal status is what the operations that READ the snapshot report: the direct
+    /// read path resolves a snapshot that completed and nothing else
+    /// ([`Self::is_readable`]), and `ec2:DescribeSnapshots` carries its status and its
+    /// completion time.
+    ///
+    /// A snapshot that has accepted no completion is reported in the status it is in: there
+    /// is no acknowledgement yet to report.
+    pub fn completion_answer(&self) -> SnapshotStatus {
+        self.accepted_completion
+            .as_ref()
+            .map_or(self.status, |completion| completion.answered_status)
     }
 
     /// How many DISTINCT block indexes `PutSnapshotBlock` wrote into this snapshot.
@@ -472,14 +524,19 @@ impl Snapshot {
     /// the content to disagree with and is decided by the count alone.
     ///
     /// The declared count is recorded either way, because accepting the completion is what
-    /// ends the writes whichever status it finalises to.
+    /// ends the writes whichever status it finalises to — and so is the answer this
+    /// acceptance is given ([`AcceptedCompletion::answered_status`]): the status the snapshot
+    /// is in AS THE SEAL IS TAKEN, read off the record here, before the seal moves it.
     pub fn apply_completion(
         &mut self,
         declared_changed_blocks_count: i32,
         declared_checksum: Option<&str>,
         now: SystemTime,
     ) -> SnapshotStatus {
-        self.declared_changed_blocks_count = Some(declared_changed_blocks_count);
+        self.accepted_completion = Some(AcceptedCompletion {
+            declared_changed_blocks_count,
+            answered_status: self.status,
+        });
         // Read off the blocks BEFORE any of them is released, so the aggregate is compared
         // against the content the completion was applied to.
         let content_is_as_declared = i64::from(declared_changed_blocks_count)

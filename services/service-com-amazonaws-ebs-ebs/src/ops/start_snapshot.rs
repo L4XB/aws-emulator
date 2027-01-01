@@ -570,7 +570,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             timeout_minutes,
             // "The new snapshot enters the pending state after the request completes": no
             // completion has been accepted for it yet.
-            declared_changed_blocks_count: None,
+            accepted_completion: None,
             blocks,
             // `StartSnapshot` assembles its snapshot block by block, so no clock-owed
             // completion is due it: `CompleteSnapshot` is what seals it

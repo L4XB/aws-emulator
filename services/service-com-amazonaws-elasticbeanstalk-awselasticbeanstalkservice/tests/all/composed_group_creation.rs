@@ -1,20 +1,20 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! A `ComposeEnvironments` call CREATES the group, and TAKES every name its
-//! manifests declare.
+//! A `ComposeEnvironments` call CREATES the environments its manifests name, and
+//! TAKES every one of those names.
 //!
 //! The rule under test: the composition launches one environment per version
-//! label it resolves, so the name that label's manifest asks for — a name the
-//! manifest declares as written, and one ending in the `+` the request's
-//! `GroupName` completes — is HELD after the call. A `CreateEnvironment` asking
+//! label it TARGETS, so the name that label's manifest declares is HELD after the
+//! call. A `CreateEnvironment` asking
 //! for one of them is refused for a name another environment already holds
 //! (`Environment <name> already exists.`), which is what says the composition
 //! took it: "this name must be unique within a region in your account. If the
 //! specified name already exists in the region, Elastic Beanstalk returns an
 //! InvalidParameterValue error" (`CreateEnvironmentMessage$EnvironmentName`).
 //!
-//! The rows span what the manifests can ask for: a plain environment name and one
-//! a group completes.
+//! The rows span the components of one application, each naming the environment
+//! it describes in full. The environments of a GROUP are composed by nothing —
+//! the `composed_group_withdrawal` suite's rule — so no row here names one.
 //!
 //! The manifest writer, the version upload and the composition call are the ones
 //! the `composed_environments` suite owns; the harness (the router, the form
@@ -25,14 +25,9 @@ use crate::composed_environments::{
 };
 use crate::harness::{Answer, Emulator, SOLUTION_STACK};
 
-/// The group the composition names, which completes every manifest name that
-/// ends in the placeholder.
-const GROUP_NAME: &str = "ops";
-
-/// One manifest of the group: the version label whose source bundle carries it,
-/// the `EnvironmentName` it declares as the manifest writes it, and the name that
-/// declaration asks for once the group has completed it — written out rather than
-/// recomputed.
+/// One manifest of the application: the version label whose source bundle
+/// carries it, the `EnvironmentName` it declares, and the name that declaration
+/// asks for — written out rather than recomputed.
 struct Manifest {
     case: &'static str,
     version_label: &'static str,
@@ -43,16 +38,16 @@ struct Manifest {
 fn manifests() -> Vec<Manifest> {
     vec![
         Manifest {
-            case: "a plain name as written",
+            case: "the web-server component",
             version_label: "cgc-v-front",
             manifest_name: "cgc-front",
             requested_name: "cgc-front",
         },
         Manifest {
-            case: "a name the group completes",
+            case: "the worker component",
             version_label: "cgc-v-worker",
-            manifest_name: "cgc-worker+",
-            requested_name: "cgc-worker-ops",
+            manifest_name: "cgc-worker",
+            requested_name: "cgc-worker",
         },
     ]
 }
@@ -100,10 +95,10 @@ async fn a_composition_creates_the_group_and_takes_its_names() {
     }
 
     let labels: Vec<&str> = manifests.iter().map(|row| row.version_label).collect();
-    let composed = compose(&emulator, Some(GROUP_NAME), &labels).await;
+    let composed = compose(&emulator, None, &labels).await;
     assert_eq!(
         composed.status, 200,
-        "case \"the group\": expected HTTP 200 from ComposeEnvironments, got {} and body {}",
+        "case \"the composition\": expected HTTP 200 from ComposeEnvironments, got {} and body {}",
         composed.status, composed.body
     );
     let expected: Vec<String> = manifests
@@ -113,7 +108,7 @@ async fn a_composition_creates_the_group_and_takes_its_names() {
     assert_eq!(
         composed_environment_names(&composed),
         expected,
-        "case \"the group\": expected the composed environments to be reported, got {:?} and \
+        "case \"the composition\": expected the composed environments to be reported, got {:?} and \
          body {}",
         composed_environment_names(&composed),
         composed.body

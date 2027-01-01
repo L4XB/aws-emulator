@@ -173,23 +173,21 @@ async fn summary_of(
 }
 
 /// Every version a LISTING names, as `(the branch's catalog row, that version)`:
-/// the one release each branch RECOMMENDS, since "each platform branch has a
-/// single recommended platform version, typically the most recent one"
-/// (`PlatformDescription$PlatformLifecycleState`) and a listing names that one.
-/// The release it superseded is still published — describable and launchable by
-/// its own ARN ([`published_catalog`]) — but no listing recommends it.
+/// every version the catalog publishes for each branch, since
+/// `PlatformSummary$PlatformLifecycleState` is documented "`recommended` | empty
+/// — if an empty value is returned, the platform version is supported but isn't
+/// the recommended one for its branch", so a listing of a branch holds the
+/// release it recommends beside the ones that release superseded. The same rows
+/// as [`published_catalog`], since a published version is a listed one.
 fn listed_catalog() -> Vec<(&'static eb::state::SolutionStack, String)> {
-    eb::state::SOLUTION_STACKS
-        .iter()
-        .map(|stack| (stack, stack.platform_version.to_string()))
-        .collect()
+    published_catalog()
 }
 
 /// Every version the catalog PUBLISHES, as `(the branch's catalog row, that version)`:
 /// each branch's current release and the one it superseded
 /// (`SolutionStack::published_versions`), flattened so every published version is one row
-/// of the tables below. Both are addressed by ARN and described in full; only the
-/// current one is named by a listing ([`listed_catalog`]).
+/// of the tables below. Both are addressed by ARN, described in full and named by a
+/// listing ([`listed_catalog`]); only the current one is the recommended one.
 fn published_catalog() -> Vec<(&'static eb::state::SolutionStack, String)> {
     eb::state::SOLUTION_STACKS
         .iter()

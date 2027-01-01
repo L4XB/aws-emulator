@@ -14,8 +14,8 @@
 //! composed `VersionLabel`, and the account goes on holding one environment per
 //! manifest name rather than two.
 //!
-//! The rows span what the manifest can ask for: a plain environment name and one
-//! the request's `GroupName` completes.
+//! The rows span what the manifest can ask for: two environment names a
+//! composition deploys to, each declared in full.
 //!
 //! The manifest writer, the version upload and the composition call are the ones
 //! the `composed_environments` suite owns; the harness (the router, the form
@@ -29,38 +29,32 @@ use crate::harness::{wait_for_described_environment, wait_for_status, Emulator, 
 
 use service_com_amazonaws_elasticbeanstalk_awselasticbeanstalkservice as eb;
 
-/// The group the compositions name.
-const GROUP_NAME: &str = "stage";
-
 /// One row: the version label the client's own launch runs, a second label whose
-/// manifest declares the SAME environment name, the name that manifest asks for
-/// once the group has completed it, and whether the request names a group at all.
+/// manifest declares the SAME environment name, and the name that manifest asks
+/// for.
 struct Row {
     case: &'static str,
     launched_label: &'static str,
     composed_label: &'static str,
     manifest_name: &'static str,
     composed_name: &'static str,
-    group_name: Option<&'static str>,
 }
 
 fn rows() -> Vec<Row> {
     vec![
         Row {
-            case: "a plain manifest name",
+            case: "a manifest naming the standing environment",
             launched_label: "cgu-v-plain-1",
             composed_label: "cgu-v-plain-2",
             manifest_name: "cgu-plain",
             composed_name: "cgu-plain",
-            group_name: None,
         },
         Row {
-            case: "a manifest name the group completes",
+            case: "a second manifest naming its own standing environment",
             launched_label: "cgu-v-group-1",
             composed_label: "cgu-v-group-2",
-            manifest_name: "cgu-group+",
-            composed_name: "cgu-group-stage",
-            group_name: Some(GROUP_NAME),
+            manifest_name: "cgu-second",
+            composed_name: "cgu-second",
         },
     ]
 }
@@ -118,7 +112,7 @@ async fn a_composition_updates_the_standing_environment() {
 
         // A composition naming ANOTHER version whose manifest declares that very
         // environment name deploys that version to it.
-        let composed = compose(&emulator, row.group_name, &[row.composed_label]).await;
+        let composed = compose(&emulator, None, &[row.composed_label]).await;
         assert_eq!(
             composed.status, 200,
             "case {case:?}: expected HTTP 200 from ComposeEnvironments, got {} and body {}",

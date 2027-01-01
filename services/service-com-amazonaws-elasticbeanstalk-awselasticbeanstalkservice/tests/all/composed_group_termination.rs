@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! After a `ComposeEnvironments` call the GROUP IS THERE to tear down.
+//! After a `ComposeEnvironments` call the COMPOSED ENVIRONMENTS ARE THERE to
+//! tear down.
 //!
 //! The rule under test: the composition creates one environment per version
 //! label it resolves, so the teardown a client runs after it FINDS each of them
@@ -9,9 +10,8 @@
 //! ("Environment is not running"), where before the composition that same call
 //! was refused with the service's shared not-found statement.
 //!
-//! The rows span how such a teardown addresses what the compose created: a plain
-//! environment name a manifest declared, and a name the request's `GroupName`
-//! completed.
+//! The rows span how such a teardown addresses what the compose created: the
+//! environment names the manifests declared, one per component.
 //!
 //! The manifest writer, the version upload and the composition call are the ones
 //! the `composed_environments` suite owns; the harness (the router, the form
@@ -24,14 +24,11 @@ use crate::harness::{wait_for_status, Emulator, SOLUTION_STACK};
 
 use service_com_amazonaws_elasticbeanstalk_awselasticbeanstalkservice as eb;
 
-/// The group the composition names.
-const GROUP_NAME: &str = "ops";
-
-/// The manifests the composition names, and the environment each one asks for
-/// once the group has completed its name — written out rather than recomputed.
+/// The manifests the composition names, and the environment each one asks for —
+/// written out rather than recomputed.
 const MANIFESTS: [(&str, &str, &str); 2] = [
     ("cgx-v-front", "cgx-front", "cgx-front"),
-    ("cgx-v-worker", "cgx-worker+", "cgx-worker-ops"),
+    ("cgx-v-worker", "cgx-worker", "cgx-worker"),
 ];
 
 /// RULE: the group the manifests describe EXISTS after the composition, so every
@@ -80,7 +77,7 @@ async fn the_composed_group_is_there_to_tear_down() {
     }
 
     let labels: Vec<&str> = MANIFESTS.iter().map(|(label, _, _)| *label).collect();
-    let composed = compose(&emulator, Some(GROUP_NAME), &labels).await;
+    let composed = compose(&emulator, None, &labels).await;
     assert_eq!(
         composed.status, 200,
         "case {case:?}: expected HTTP 200 from ComposeEnvironments, got {} and body {}",

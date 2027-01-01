@@ -14,9 +14,8 @@
 //!
 //! `published_address_hosts.rs` holds the published-address rule over
 //! `CreateEnvironment`, the launch this service performs; what this suite adds is
-//! that a composition takes the prefix its manifest declared, completed by the
-//! group exactly as the environment's own name is. The rows span what a manifest
-//! can declare: a prefix as written and one a `GroupName` completes.
+//! that a composition takes the prefix its manifest declared. The rows span what a
+//! manifest can declare: a prefix of its own and a second one beside it.
 //!
 //! The manifest writer, the version upload and the composition call are the ones
 //! the `composed_environments` suite owns; the harness is `lifecycle`'s.
@@ -28,14 +27,10 @@ use crate::harness::{wait_for_status, Emulator, SOLUTION_STACK};
 
 use service_com_amazonaws_elasticbeanstalk_awselasticbeanstalkservice as eb;
 
-/// The group the composition names, which completes every declared prefix that
-/// ends in the placeholder.
-const GROUP_NAME: &str = "ops";
-
-/// One component of the group: the version label whose bundle carries its
-/// manifest, the `EnvironmentName` and the `CName` that manifest declares as it
-/// writes them, the environment name and the prefix those declarations ask for
-/// once the group has completed them — written out rather than recomputed.
+/// One component of the call: the version label whose bundle carries its
+/// manifest, the `EnvironmentName` and the `CName` that manifest declares, the
+/// environment name and the prefix those declarations ask for — written out
+/// rather than recomputed.
 struct Row {
     case: &'static str,
     version_label: &'static str,
@@ -60,12 +55,12 @@ fn rows() -> Vec<Row> {
             launched_name: "cpa-taker-one",
         },
         Row {
-            case: "a prefix the group completes",
+            case: "a second manifest's own prefix",
             version_label: "cpa-v-group",
-            manifest_name: "cpa-group+",
-            declared_cname: "cpa-group-live+",
-            composed_name: "cpa-group-ops",
-            requested_prefix: "cpa-group-live-ops",
+            manifest_name: "cpa-second",
+            declared_cname: "cpa-second-live",
+            composed_name: "cpa-second",
+            requested_prefix: "cpa-second-live",
             launched_name: "cpa-taker-two",
         },
     ]
@@ -114,10 +109,10 @@ async fn a_composition_takes_the_prefix_its_manifest_declares() {
     }
 
     let labels: Vec<&str> = rows.iter().map(|row| row.version_label).collect();
-    let composed = compose(&emulator, Some(GROUP_NAME), &labels).await;
+    let composed = compose(&emulator, None, &labels).await;
     assert_eq!(
         composed.status, 200,
-        "case \"the group\": expected HTTP 200 from ComposeEnvironments, got {} and body {}",
+        "case \"the composition\": expected HTTP 200 from ComposeEnvironments, got {} and body {}",
         composed.status, composed.body
     );
     let expected: Vec<String> = rows
@@ -127,7 +122,7 @@ async fn a_composition_takes_the_prefix_its_manifest_declares() {
     assert_eq!(
         composed_environment_names(&composed),
         expected,
-        "case \"the group\": expected one environment per manifest, got {:?} and body {}",
+        "case \"the composition\": expected one environment per manifest, got {:?} and body {}",
         composed_environment_names(&composed),
         composed.body
     );

@@ -301,8 +301,8 @@ async fn the_catalogue_spans_branches_versions_and_lifecycle_states() {
     );
 
     // A branch has a single recommended platform version, and a listing names
-    // exactly that one — so each branch reports one summary, and it is the
-    // recommended one.
+    // every version the branch publishes — so each branch reports a summary per
+    // published version and exactly its newest one is the recommended one.
     let mut branches: Vec<&str> = all
         .iter()
         .map(|summary| summary.branch_name.as_str())
@@ -503,8 +503,9 @@ async fn a_filter_term_selects_by_the_attribute_its_type_names() {
         // model documents the filter VALUE for this attribute in lower case
         // (`PlatformFilter$Values`: "PlatformLifecycleState: recommended") while
         // the state is REPORTED capitalized, so both spellings name the one
-        // state. A listing names the version each branch RECOMMENDS, so the term
-        // holds for every row it serves and its complement selects none.
+        // state. A listing names every version a branch publishes and only its
+        // newest one is recommended, so the term narrows and its complement
+        // selects the rest.
         FilterCase {
             case: "PlatformLifecycleState Recommended, operator defaulted",
             params: &[
@@ -512,7 +513,7 @@ async fn a_filter_term_selects_by_the_attribute_its_type_names() {
                 ("Filters.member.1.Values.member.1", "Recommended"),
             ],
             holds: |summary| summary.lifecycle_state == "Recommended",
-            narrows: false,
+            narrows: true,
         },
         FilterCase {
             case: "PlatformLifecycleState recommended, the documented filter spelling",
@@ -522,7 +523,7 @@ async fn a_filter_term_selects_by_the_attribute_its_type_names() {
                 ("Filters.member.1.Values.member.1", "recommended"),
             ],
             holds: |summary| summary.lifecycle_state == "Recommended",
-            narrows: false,
+            narrows: true,
         },
         FilterCase {
             case: "PlatformLifecycleState != recommended",

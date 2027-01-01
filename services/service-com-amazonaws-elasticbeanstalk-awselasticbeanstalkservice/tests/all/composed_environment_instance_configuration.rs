@@ -20,13 +20,12 @@
 //! composed in and `composed_launch_failure` pins the launch a manifest with no
 //! instance profile cannot have. None of them reads INSTANCES, so none of them
 //! says what capacity a composition leaves behind — which is what a client
-//! waiting on a composed group acts on. The resolved option value every row is
+//! waiting on a composed set of environments acts on. The resolved option value every row is
 //! measured against is read over the WIRE from the environment's own
 //! configuration set, so nothing here restates a published default.
 //!
 //! The rows span what a manifest can say about its instances: a declared type, a
-//! second declared type under a name the group does not complete, and no
-//! declaration at all.
+//! second declared type, and no declaration at all.
 //!
 //! The manifest this suite writes states both of the launch-configuration options
 //! it varies in ONE block of that namespace, which is why it is written here rather
@@ -78,13 +77,9 @@ fn manifest(environment_name: &str, stack: &str, instance_type: Option<&str>) ->
     text.into_bytes()
 }
 
-/// The group the composition names, which completes every manifest name ending in
-/// the group placeholder.
-const GROUP_NAME: &str = "ops";
-
-/// One component of the group: the version label whose source bundle carries its
+/// One component of the call: the version label whose source bundle carries its
 /// manifest, the `EnvironmentName` that manifest declares, the name that
-/// declaration asks for once the group has completed it — written out rather than
+/// declaration asks for — written out rather than
 /// recomputed — and the instance type the manifest's `OptionSettings` declare,
 /// where it declares one at all.
 struct Row {
@@ -98,14 +93,14 @@ struct Row {
 fn rows() -> Vec<Row> {
     vec![
         Row {
-            case: "a manifest declaring an instance type, under a name the group completes",
+            case: "a manifest declaring an instance type",
             version_label: "ceic-v-front",
-            manifest_name: "ceic-front+",
-            requested_name: "ceic-front-ops",
+            manifest_name: "ceic-front",
+            requested_name: "ceic-front",
             declared_instance_type: Some("c5.xlarge"),
         },
         Row {
-            case: "a manifest declaring another instance type, under a name as written",
+            case: "a manifest declaring another instance type",
             version_label: "ceic-v-batch",
             manifest_name: "ceic-batch",
             requested_name: "ceic-batch",
@@ -118,8 +113,8 @@ fn rows() -> Vec<Row> {
             // written out here.
             case: "a manifest declaring no instance type",
             version_label: "ceic-v-plain",
-            manifest_name: "ceic-plain+",
-            requested_name: "ceic-plain-ops",
+            manifest_name: "ceic-plain",
+            requested_name: "ceic-plain",
             declared_instance_type: None,
         },
     ]
@@ -172,7 +167,7 @@ async fn resolved_instance_type(emulator: &Emulator, case: &str, environment_nam
 /// environment behind whose instances run what that manifest configured.
 #[tokio::test]
 async fn a_composition_leaves_the_instances_its_manifest_configured() {
-    let case = "the composed group";
+    let case = "the composed environments";
     let emulator = Emulator::with_object_storage();
     given_application(&emulator, case).await;
     let stack = SOLUTION_STACK.as_str().to_string();
@@ -191,9 +186,10 @@ async fn a_composition_leaves_the_instances_its_manifest_configured() {
         .await;
     }
 
-    // ONE call over every label, so the group is composed as a client composes it.
+    // ONE call over every label, so the components are composed as a client
+    // composes them.
     let labels: Vec<&str> = rows.iter().map(|row| row.version_label).collect();
-    let composed = compose(&emulator, Some(GROUP_NAME), &labels).await;
+    let composed = compose(&emulator, None, &labels).await;
     assert_eq!(
         composed.status, 200,
         "case {case:?}: expected HTTP 200 from ComposeEnvironments, got {} and body {}",

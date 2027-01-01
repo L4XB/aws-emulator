@@ -22,11 +22,11 @@
 //! nothing at all.
 //!
 //! The table spans what a composition is decided by: how many version labels
-//! one call names, whether a label is repeated, whether the request names a
-//! group and whether the manifest's own name is a group template the group
-//! completes, which tier the manifests of one call declare (one tier, or a
-//! web-server component beside a worker one), and whether a manifest declares
-//! links to the other environments of its group.
+//! one call names, whether a label is repeated, which tier the manifests of one
+//! call declare (one tier, or a web-server component beside a worker one), and
+//! whether a manifest declares links to the other environments it runs beside.
+//! What a composition does NOT compose — the environments of a GROUP — is the
+//! `composed_group_withdrawal` suite's rule.
 //!
 //! This file owns the manifest writer, the version upload and the composition call
 //! the other `composed_*` suites share. The harness (the router, the form encoder,
@@ -315,15 +315,17 @@ type ManifestRow = (
 );
 
 /// One row of the table: the manifests it uploads, the labels the request
-/// carries, the group it names, and the environment names those manifests ask
-/// for — written out rather than recomputed, since what the row asserts is that
-/// exactly those environments were composed.
+/// carries, the group it names, the environment names those manifests ask for,
+/// and which of those names the call composes — written out rather than
+/// recomputed, since what the row asserts is that exactly those environments
+/// were composed.
 struct Row {
     case: &'static str,
     manifests: &'static [ManifestRow],
     group_name: Option<&'static str>,
     labels: &'static [&'static str],
     requested: &'static [&'static str],
+    composed: &'static [&'static str],
 }
 
 fn rows() -> Vec<Row> {
@@ -334,41 +336,49 @@ fn rows() -> Vec<Row> {
             group_name: None,
             labels: &["ce-v-solo"],
             requested: &["ce-solo"],
+            composed: &["ce-solo"],
         },
         Row {
-            case: "a two-tier manifest set whose names a group completes, linked to each other",
+            case: "a two-tier manifest set, linked to each other",
             manifests: &[
                 (
                     "ce-v-front",
-                    "ce-front+",
+                    "ce-front",
                     WEB_SERVER_TIER,
-                    &[("WORKERQUEUE", "ce-worker+")],
+                    &[("WORKERQUEUE", "ce-worker")],
                 ),
-                ("ce-v-worker", "ce-worker+", WORKER_TIER, &[]),
+                ("ce-v-worker", "ce-worker", WORKER_TIER, &[]),
             ],
-            group_name: Some("dev"),
+            group_name: None,
             labels: &["ce-v-front", "ce-v-worker"],
-            requested: &["ce-front-dev", "ce-worker-dev"],
-        },
-        Row {
-            // The same two manifests under ANOTHER group ask for another two
-            // environment names, since the group completes the name — so the
-            // call composes two more environments rather than finding the
-            // first group's.
-            case: "the same two manifests under another group",
-            manifests: &[],
-            group_name: Some("prod"),
-            labels: &["ce-v-front", "ce-v-worker"],
-            requested: &["ce-front-prod", "ce-worker-prod"],
+            requested: &["ce-front", "ce-worker"],
+            composed: &["ce-front", "ce-worker"],
         },
         Row {
             // Two mentions of one label name one source bundle, so they name one
             // environment — which this call composes once rather than twice.
-            case: "one label repeated, beside a group name the manifest needs none of",
+            case: "one label repeated",
             manifests: &[("ce-v-twice", "ce-twice", None, &[])],
-            group_name: Some("dev"),
+            group_name: None,
             labels: &["ce-v-twice", "ce-v-twice"],
             requested: &["ce-twice"],
+            composed: &["ce-twice"],
+        },
+        Row {
+            // The environments of a GROUP are not composed: the request names a
+            // group, so neither manifest's environment is one this service
+            // creates or updates and the call composes nothing — the rule the
+            // `composed_group_withdrawal` suite holds over the whole set of
+            // grouped requests.
+            case: "a group name beside manifests naming complete environments",
+            manifests: &[
+                ("ce-v-ungrouped", "ce-ungrouped", WEB_SERVER_TIER, &[]),
+                ("ce-v-unjoined", "ce-unjoined", WORKER_TIER, &[]),
+            ],
+            group_name: Some("dev"),
+            labels: &["ce-v-ungrouped", "ce-v-unjoined"],
+            requested: &["ce-ungrouped", "ce-unjoined"],
+            composed: &[],
         },
     ]
 }
@@ -460,12 +470,12 @@ async fn a_composition_composes_one_environment_per_manifest() {
             "case {case:?}: expected HTTP 200 from ComposeEnvironments, got {} and body {}",
             composed.status, composed.body
         );
-        // The call REPORTS the group it composed: one description per manifest,
-        // in the order the request listed its labels.
+        // The call REPORTS the group it composed: one description per manifest
+        // it targeted, in the order the request listed its labels.
         let answered = composed_environment_names(&composed);
         assert_eq!(
             answered,
-            row.requested.to_vec(),
+            row.composed.to_vec(),
             "case {case:?}: expected the composed environments to be reported, got {answered:?} \
              and body {}",
             composed.body
@@ -478,12 +488,13 @@ async fn a_composition_composes_one_environment_per_manifest() {
         );
 
         // … and each of them stands under that name afterwards: the composition
-        // created it, so `DescribeEnvironments` reports it.
+        // created it, so `DescribeEnvironments` reports it — and a name the call
+        // composed nothing for answers to nothing.
         let after = described_by_names(&emulator, case, row.requested).await;
         let mut held = composed_environment_names(&after);
         held.sort();
         let mut expected: Vec<String> =
-            row.requested.iter().map(|name| (*name).to_string()).collect();
+            row.composed.iter().map(|name| (*name).to_string()).collect();
         expected.sort();
         assert_eq!(
             held, expected,
@@ -495,8 +506,8 @@ async fn a_composition_composes_one_environment_per_manifest() {
     }
 
     // And the application holds exactly the environments the rows composed: a
-    // repeated label composed one environment and the second group composed its
-    // own two.
+    // repeated label composed one environment, and the grouped request composed
+    // none.
     let (_environments, described) =
         described_environments(&emulator, "the application's environments").await;
     let mut held = composed_environment_names(&described);
@@ -549,11 +560,11 @@ async fn a_composition_records_the_launch_of_each_component() {
         &[(
             "env.yaml",
             &manifest(
-                "ce-ev-front+",
+                "ce-ev-front",
                 Some(&stack),
                 WEB_SERVER_TIER,
                 &[],
-                &[("WORKERQUEUE", "ce-ev-worker+")],
+                &[("WORKERQUEUE", "ce-ev-worker")],
             ),
         )],
     )
@@ -564,13 +575,13 @@ async fn a_composition_records_the_launch_of_each_component() {
         "ce-ev-worker",
         &[(
             "env.yaml",
-            &manifest("ce-ev-worker+", Some(&stack), WORKER_TIER, &[], &[]),
+            &manifest("ce-ev-worker", Some(&stack), WORKER_TIER, &[], &[]),
         )],
     )
     .await;
 
     let before = application_events(&emulator, case).await;
-    let composed = compose(&emulator, Some("dev"), &["ce-ev-front", "ce-ev-worker"]).await;
+    let composed = compose(&emulator, None, &["ce-ev-front", "ce-ev-worker"]).await;
     assert_eq!(
         composed.status, 200,
         "case {case:?}: expected HTTP 200 from ComposeEnvironments, got {} and body {}",
@@ -589,7 +600,7 @@ async fn a_composition_records_the_launch_of_each_component() {
     // Each component's own launch is in the log of the environment it launched,
     // so the events belong to the composed environments rather than to the
     // application alone.
-    for environment_name in ["ce-ev-front-dev", "ce-ev-worker-dev"] {
+    for environment_name in ["ce-ev-front", "ce-ev-worker"] {
         let events = environment_events(&emulator, case, environment_name).await;
         assert!(
             !events.is_empty(),
@@ -598,20 +609,12 @@ async fn a_composition_records_the_launch_of_each_component() {
         );
     }
     // And both stand under the names the two manifests asked for.
-    let described = described_by_names(
-        &emulator,
-        case,
-        &["ce-ev-front-dev", "ce-ev-worker-dev"],
-    )
-    .await;
+    let described = described_by_names(&emulator, case, &["ce-ev-front", "ce-ev-worker"]).await;
     let mut held = composed_environment_names(&described);
     held.sort();
     assert_eq!(
         held,
-        vec![
-            "ce-ev-front-dev".to_string(),
-            "ce-ev-worker-dev".to_string()
-        ],
+        vec!["ce-ev-front".to_string(), "ce-ev-worker".to_string()],
         "case {case:?}: expected an environment under each manifest name, got body {}",
         described.body
     );
@@ -773,8 +776,10 @@ async fn a_label_that_describes_no_environment_is_refused() {
 
     // The CONTROL: the resolvable label on its own is SERVED — so the rows above
     // are refused for the label that names no source bundle, and not for the
-    // call — and it composes the environment its manifest names.
-    let composed = compose(&emulator, Some("dev"), &["ce-v-good"]).await;
+    // call — and it composes the environment its manifest names. It is composed
+    // without a group, since the name its manifest declares is a complete one
+    // that no group completes.
+    let composed = compose(&emulator, None, &["ce-v-good"]).await;
     assert_eq!(
         composed.status, 200,
         "case \"the control\": expected HTTP 200, got {} and body {}",

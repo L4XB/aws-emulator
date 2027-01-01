@@ -8,13 +8,12 @@
 //! describes — and a `ComposeEnvironments` call launches one environment per
 //! manifest, so each of them reports the links its own manifest declared, with
 //! `EnvironmentLink$EnvironmentName` ("the name of the linked environment (the
-//! dependency)") completed by the request's `GroupName` exactly as the
-//! environment's own name is. A manifest that declares no link leaves its
-//! environment reporting an empty list.
+//! dependency)") as the manifest wrote it. A manifest that declares no link
+//! leaves its environment reporting an empty list.
 //!
-//! The rows span how the manifests can name each other: a link to a name a
-//! `GroupName` completes, a link to a plain name, a manifest that declares
-//! several links, and one that declares none.
+//! The rows span how the manifests can name each other: a link to one
+//! environment, a manifest that declares several links, and one that declares
+//! none.
 //!
 //! The manifest writer, the version upload and the composition call are the ones
 //! the `composed_environments` suite owns; the harness is `lifecycle`'s.
@@ -25,14 +24,10 @@ use crate::composed_environments::{
 };
 use crate::harness::{Emulator, SOLUTION_STACK};
 
-/// The group the composition names, which completes every link target that ends
-/// in the placeholder.
-const GROUP_NAME: &str = "dev";
-
-/// One manifest of the group: the version label whose bundle carries it, the
-/// `EnvironmentName` it declares, the links it declares as it writes them, the
-/// environment name the group completes its own name to, and the links the
-/// composed environment then REPORTS — written out rather than recomputed.
+/// One manifest of the application: the version label whose bundle carries it,
+/// the `EnvironmentName` it declares, the links it declares as it writes them,
+/// the environment name it is composed under, and the links the composed
+/// environment then REPORTS — written out rather than recomputed.
 struct Row {
     case: &'static str,
     version_label: &'static str,
@@ -45,20 +40,20 @@ struct Row {
 fn rows() -> Vec<Row> {
     vec![
         Row {
-            case: "a manifest linking to a name the group completes",
+            case: "a manifest linking to one environment",
             version_label: "cel-v-front",
-            manifest_name: "cel-front+",
-            links: &[("WORKERQUEUE", "cel-worker+")],
-            composed_name: "cel-front-dev",
-            reported_links: &[("WORKERQUEUE", "cel-worker-dev")],
+            manifest_name: "cel-front",
+            links: &[("WORKERQUEUE", "cel-worker")],
+            composed_name: "cel-front",
+            reported_links: &[("WORKERQUEUE", "cel-worker")],
         },
         Row {
-            case: "a manifest linking to a plain name, and to two environments",
+            case: "a manifest linking to two environments",
             version_label: "cel-v-worker",
-            manifest_name: "cel-worker+",
-            links: &[("CACHE", "cel-cache"), ("FRONT", "cel-front+")],
-            composed_name: "cel-worker-dev",
-            reported_links: &[("CACHE", "cel-cache"), ("FRONT", "cel-front-dev")],
+            manifest_name: "cel-worker",
+            links: &[("CACHE", "cel-cache"), ("FRONT", "cel-front")],
+            composed_name: "cel-worker",
+            reported_links: &[("CACHE", "cel-cache"), ("FRONT", "cel-front")],
         },
         Row {
             case: "a manifest declaring no link at all",
@@ -102,7 +97,7 @@ async fn a_linked_manifest_set_wires_the_group_together() {
     }
 
     let labels: Vec<&str> = rows.iter().map(|row| row.version_label).collect();
-    let composed = compose(&emulator, Some(GROUP_NAME), &labels).await;
+    let composed = compose(&emulator, None, &labels).await;
     assert_eq!(
         composed.status, 200,
         "case {case:?}: expected HTTP 200 from ComposeEnvironments, got {} and body {}",

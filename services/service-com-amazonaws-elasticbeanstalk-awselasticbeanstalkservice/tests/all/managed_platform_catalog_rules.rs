@@ -13,8 +13,8 @@
 //! 2. A platform version number belongs to a platform-family RELEASE, not to a
 //!    branch: Elastic Beanstalk re-publishes one platform category on one
 //!    operating system generation at a time, so every branch of that family
-//!    reports the same `PlatformVersion`, and a listing names the release each
-//!    branch recommends, marking it
+//!    reports the same `PlatformVersion`, and a listing names every release each
+//!    branch publishes, marking exactly the newest one
 //!    `PlatformLifecycleState` `Recommended`
 //!    (`PlatformDescription$PlatformLifecycleState`: "Possible
 //!    values: `Recommended` | `null` … Each platform branch has a single
@@ -377,13 +377,14 @@ async fn one_release_number_is_published_across_a_platform_familys_branches() {
 }
 
 #[tokio::test]
-async fn each_branch_is_listed_at_the_release_it_recommends() {
+async fn each_branch_is_listed_at_every_release_it_publishes() {
     let emulator = Emulator::new();
     let catalog = listed(&emulator).await;
 
-    // Every branch the catalog publishes a version of is one row: the listing
-    // names the release that branch recommends — a branch has a single
-    // recommended platform version — and marks it recommended.
+    // Every branch the catalog publishes a version of is one row per version: the
+    // listing names every release that branch publishes and marks exactly the
+    // newest one recommended — a branch has a single recommended platform
+    // version.
     for stack in eb::state::SOLUTION_STACKS {
         let case = stack.branch_name;
         let mine: Vec<&Summary> = catalog
@@ -394,15 +395,19 @@ async fn each_branch_is_listed_at_the_release_it_recommends() {
             mine.iter()
                 .map(|summary| summary.platform_version.clone())
                 .collect::<BTreeSet<String>>(),
-            BTreeSet::from([stack.platform_version.to_string()]),
-            "case {case:?}: expected the release the branch recommends, got {mine:?}"
+            stack.published_versions().into_iter().collect::<BTreeSet<String>>(),
+            "case {case:?}: expected every release the branch publishes, got {mine:?}"
         );
         for summary in &mine {
+            let expected = match summary.platform_version == stack.platform_version {
+                true => Some(RECOMMENDED),
+                false => None,
+            };
             assert_eq!(
                 summary.lifecycle_state.as_deref(),
-                Some(RECOMMENDED),
-                "case {case:?} v{}: the release a listing names for a branch is its recommended \
-                 one, got {:?}",
+                expected,
+                "case {case:?} v{}: only the newest release a listing names for a branch is its \
+                 recommended one, got {:?}",
                 summary.platform_version,
                 summary.lifecycle_state
             );

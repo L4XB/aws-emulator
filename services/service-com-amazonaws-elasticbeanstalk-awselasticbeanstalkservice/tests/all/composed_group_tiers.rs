@@ -8,8 +8,9 @@
 //! information must be included in the source bundles in an environment
 //! manifest named `env.yaml`" — so the tier a manifest's `EnvironmentTier`
 //! declares is the tier the environment composed from it runs in, and the
-//! components of one group each run in their own: a web-server component beside
-//! a worker one. A manifest that declares no tier takes the tier every launch
+//! components of one application each run in their own: a web-server component
+//! beside a worker one. A manifest that declares no tier takes the tier every
+//! launch
 //! stating none takes, which is the model's own default
 //! (`EnvironmentTier$Name` "if the tier is not specified, the default is
 //! `WebServer`").
@@ -30,8 +31,8 @@ use crate::harness::{Emulator, SOLUTION_STACK};
 use service_com_amazonaws_elasticbeanstalk_awselasticbeanstalkservice as eb;
 
 /// One component of the call: the version label whose bundle carries its
-/// manifest, the tier that manifest declares, the environment name it asks for
-/// once the group has completed it, and the tier the composed environment then
+/// manifest, the tier that manifest declares, the environment name it asks for,
+/// and the tier the composed environment then
 /// REPORTS — written out rather than recomputed.
 struct Row {
     case: &'static str,
@@ -48,17 +49,17 @@ fn rows() -> Vec<Row> {
         Row {
             case: "a web server component",
             version_label: "cgt-v-front",
-            manifest_name: "cgt-front+",
+            manifest_name: "cgt-front",
             tier: Some((eb::state::TIER_NAME_WEB_SERVER, eb::state::TIER_TYPE_STANDARD)),
-            requested_name: "cgt-front-dev",
+            requested_name: "cgt-front",
             reported_tier: (eb::state::TIER_NAME_WEB_SERVER, eb::state::TIER_TYPE_STANDARD),
         },
         Row {
             case: "a worker component",
             version_label: "cgt-v-worker",
-            manifest_name: "cgt-worker+",
+            manifest_name: "cgt-worker",
             tier: Some((eb::state::TIER_NAME_WORKER, WORKER_TIER_TYPE)),
-            requested_name: "cgt-worker-dev",
+            requested_name: "cgt-worker",
             reported_tier: (eb::state::TIER_NAME_WORKER, WORKER_TIER_TYPE),
         },
         Row {
@@ -66,9 +67,9 @@ fn rows() -> Vec<Row> {
             // stating none takes: the model's own default.
             case: "a component whose manifest declares no tier",
             version_label: "cgt-v-plain",
-            manifest_name: "cgt-plain+",
+            manifest_name: "cgt-plain",
             tier: None,
-            requested_name: "cgt-plain-dev",
+            requested_name: "cgt-plain",
             reported_tier: (eb::state::TIER_NAME_WEB_SERVER, eb::state::TIER_TYPE_STANDARD),
         },
     ]
@@ -78,7 +79,7 @@ fn rows() -> Vec<Row> {
 /// manifest, each in the tier that manifest declared.
 #[tokio::test]
 async fn a_multi_tier_manifest_set_composes_one_environment_per_tier() {
-    let case = "a group spanning two tiers";
+    let case = "a manifest set spanning two tiers";
     let emulator = Emulator::with_object_storage();
     given_application(&emulator, case).await;
     let stack = SOLUTION_STACK.as_str().to_string();
@@ -97,7 +98,7 @@ async fn a_multi_tier_manifest_set_composes_one_environment_per_tier() {
     }
 
     let labels: Vec<&str> = rows.iter().map(|row| row.version_label).collect();
-    let composed = compose(&emulator, Some("dev"), &labels).await;
+    let composed = compose(&emulator, None, &labels).await;
     assert_eq!(
         composed.status, 200,
         "case {case:?}: expected HTTP 200 from ComposeEnvironments, got {} and body {}",

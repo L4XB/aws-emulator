@@ -128,9 +128,9 @@ impl SolutionStack {
     /// Every version of this branch the catalog PUBLISHES, NEWEST FIRST: the
     /// branch's current version and the one it superseded
     /// ([`Self::superseded_version`]). Both resolve by ARN
-    /// ([`managed_platform_version`]) and both are describable and launchable;
-    /// only the first is the branch's recommended one, and only the recommended
-    /// one is named by a listing ([`managed_platform_listings`]).
+    /// ([`managed_platform_version`]), both are describable and launchable and a
+    /// listing names both ([`managed_platform_listings`]); only the first is the
+    /// branch's recommended one.
     pub fn published_versions(&self) -> Vec<String> {
         let mut versions = vec![self.platform_version.to_string()];
         versions.extend(self.superseded_version());
@@ -522,10 +522,8 @@ impl ManagedPlatformVersion {
 /// no platform version this service can launch. Every version the catalog
 /// publishes resolves here, not only each branch's newest one, so an environment
 /// can be launched on the release a branch's current version superseded — which
-/// is what having a platform update available means. A listing names the version
-/// each branch RECOMMENDS ([`managed_platform_listings`]); the release that one
-/// superseded is reached by its own ARN, which an environment already running it
-/// reports and a managed update names.
+/// is what having a platform update available means, and which is why a listing
+/// names that release too ([`managed_platform_listings`]).
 pub fn managed_platform_version(region: &str, platform_arn: &str) -> Option<ManagedPlatformVersion> {
     SOLUTION_STACKS.iter().find_map(|stack| {
         stack
@@ -2497,22 +2495,22 @@ pub fn platform_branch_named<'a>(
 /// rather than copied into the store, where it would go stale against the
 /// region the caller signed for.
 ///
-/// A listing names ONE version per published branch: the version Elastic
-/// Beanstalk RECOMMENDS for it — "each platform branch has a single recommended
-/// platform version, typically the most recent one"
-/// (`PlatformDescription$PlatformLifecycleState`) — so every summary a listing
-/// serves carries [`PLATFORM_LIFECYCLE_RECOMMENDED`], which is what the recorded
-/// listings of the real service carry on every row they serve, including the
-/// rows whose `PlatformArn` sorts first. The release a branch's current version
-/// superseded is still a platform version the service serves in full: it keeps
+/// A listing names EVERY version a branch publishes
+/// ([`SolutionStack::published_versions`]), not only the one Elastic Beanstalk
+/// recommends: `PlatformSummary$PlatformLifecycleState` is documented as
+/// "Possible values: `recommended` | empty — if an empty value is returned, the
+/// platform version is supported but isn't the recommended one for its branch",
+/// and a state a SUMMARY can carry is a state a summary is SERVED with, so a
+/// branch's listing holds its recommended release
+/// ([`PLATFORM_LIFECYCLE_RECOMMENDED`], "each platform branch has a single
+/// recommended platform version, typically the most recent one") beside the
+/// still-supported releases it superseded, which carry no state at all. Those
+/// earlier releases are platform versions the service serves in full — each keeps
 /// its own `PlatformArn`, stays `Ready`, resolves
-/// ([`managed_platform_version`]), is describable and stays launchable, so an
-/// environment can run it and a managed platform update has somewhere to start
-/// from — a listing simply does not recommend it. `DescribePlatformVersion`
-/// reports no life-cycle state at all for it, which
-/// `PlatformSummary$PlatformLifecycleState` documents as "Possible values:
-/// `recommended` | empty — if an empty value is returned, the platform version
-/// is supported but isn't the recommended one for its branch".
+/// ([`managed_platform_version`]), is describable and stays launchable — so a
+/// listing of a branch is the upgrade path of an environment running one of them,
+/// and an environment launched on one has a managed platform update to the
+/// branch's newest release.
 ///
 /// Every member the catalog states is projected — the platform's category, the
 /// operating system it runs on, the add-ons it supports, its branch and the
@@ -2531,34 +2529,47 @@ pub fn managed_platform_listings(
             let branch = platform_branch_named(branches, stack.branch_name)?;
             Some((stack, branch))
         })
-        .map(|(stack, branch)| {
-            let operating_system = stack.operating_system();
-            let platform_version = stack.platform_version.to_string();
-            ListedPlatformVersion {
-                summary: PlatformSummary {
-                    platform_arn: Some(platform_arn_of(
-                        region,
-                        stack.branch_name,
-                        &platform_version,
-                    )),
-                    platform_owner: Some(MANAGED_PLATFORM_OWNER.to_string()),
-                    platform_status: Some(PLATFORM_STATUS_READY.to_string()),
-                    platform_branch_name: Some(branch.branch_name.clone()),
-                    platform_branch_lifecycle_state: Some(reported_branch_lifecycle_state(
-                        &branch.lifecycle_state,
-                    )),
-                    supported_tier_list: Some(branch.supported_tiers.clone()),
-                    platform_lifecycle_state: platform_lifecycle_state_of(stack, &platform_version),
-                    platform_category: Some(stack.platform_category.to_string()),
-                    operating_system_name: operating_system.map(|(name, _)| name.to_string()),
-                    operating_system_version: operating_system
-                        .and_then(|(_, version)| version)
-                        .map(str::to_string),
-                    supported_addon_list: Some(managed_supported_addons(&branch.supported_tiers)),
-                    platform_version: Some(platform_version),
-                },
-                programming_language_names: stack.programming_language_names(),
-            }
+        .flat_map(|(stack, branch)| {
+            stack
+                .published_versions()
+                .into_iter()
+                .map(move |platform_version| listed_platform_version(region, stack, branch, platform_version))
+                .collect::<Vec<ListedPlatformVersion>>()
         })
         .collect()
+}
+
+/// The listing row for the version `platform_version` of the catalog entry
+/// `stack`, whose branch the store holds as `branch` — one of the rows
+/// [`managed_platform_listings`] serves, and the one place a published version is
+/// projected into a `PlatformSummary`, so every version of a branch is reported
+/// with the same members decided the same way.
+fn listed_platform_version(
+    region: &str,
+    stack: &'static SolutionStack,
+    branch: &PlatformBranch,
+    platform_version: String,
+) -> ListedPlatformVersion {
+    let operating_system = stack.operating_system();
+    ListedPlatformVersion {
+        summary: PlatformSummary {
+            platform_arn: Some(platform_arn_of(region, stack.branch_name, &platform_version)),
+            platform_owner: Some(MANAGED_PLATFORM_OWNER.to_string()),
+            platform_status: Some(PLATFORM_STATUS_READY.to_string()),
+            platform_branch_name: Some(branch.branch_name.clone()),
+            platform_branch_lifecycle_state: Some(reported_branch_lifecycle_state(
+                &branch.lifecycle_state,
+            )),
+            supported_tier_list: Some(branch.supported_tiers.clone()),
+            platform_lifecycle_state: platform_lifecycle_state_of(stack, &platform_version),
+            platform_category: Some(stack.platform_category.to_string()),
+            operating_system_name: operating_system.map(|(name, _)| name.to_string()),
+            operating_system_version: operating_system
+                .and_then(|(_, version)| version)
+                .map(str::to_string),
+            supported_addon_list: Some(managed_supported_addons(&branch.supported_tiers)),
+            platform_version: Some(platform_version),
+        },
+        programming_language_names: stack.programming_language_names(),
+    }
 }

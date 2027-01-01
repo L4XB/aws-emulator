@@ -11,15 +11,14 @@
 //!    platform whose whole branch history has retired, which is published under
 //!    its own platform name — so a `PlatformName` filter reports that platform's
 //!    branches instead of an empty list.
-//! 2. The managed catalog lists the version each branch RECOMMENDS — one `Ready`
-//!    summary per published branch, every one of them carrying
-//!    `PlatformLifecycleState` `Recommended`
-//!    (`PlatformDescription$PlatformLifecycleState`: "Each platform
+//! 2. The managed catalog lists EVERY version a branch publishes — each a `Ready`
+//!    summary — and exactly the newest of them carries `PlatformLifecycleState`
+//!    `Recommended` (`PlatformDescription$PlatformLifecycleState`: "Each platform
 //!    branch has a single recommended platform version, typically the most recent
-//!    one") — while a release that version superseded stays `Ready`, describable
-//!    and launchable under its own ARN and carries no state at all, the
-//!    documented "supported but isn't the recommended one for its branch" value;
-//!    `DescribePlatformVersion` reports the same state for the same ARN.
+//!    one") — while a release that version superseded is listed and stays `Ready`,
+//!    describable and launchable under its own ARN and carries no state at all,
+//!    the documented "supported but isn't the recommended one for its branch"
+//!    value; `DescribePlatformVersion` reports the same state for the same ARN.
 //! 3. Every `CustomAmiList` entry of a published platform version names its
 //!    virtualization type AND the machine image the version runs for that type:
 //!    the entry for the virtualization type the version ships an image for
@@ -224,6 +223,7 @@ struct Listed {
     branch_name: String,
     version: String,
     arn: String,
+    status: String,
     lifecycle_states: Vec<String>,
 }
 
@@ -241,6 +241,10 @@ fn summaries(answer: &Answer) -> Vec<Listed> {
                 .unwrap_or_default()
                 .to_string(),
             arn: member.value("PlatformArn").unwrap_or_default().to_string(),
+            status: member
+                .value("PlatformStatus")
+                .unwrap_or_default()
+                .to_string(),
             lifecycle_states: member
                 .values_at_including_empty("PlatformLifecycleState")
                 .into_iter()
@@ -256,23 +260,26 @@ fn summaries(answer: &Answer) -> Vec<Listed> {
 const READY: &str = "Ready";
 
 /// One listing the rule below is asserted over: the parameters of a
-/// `ListPlatformVersions` request.
+/// `ListPlatformVersions` request, and whether the request's own filter narrows
+/// the listing to the version each branch recommends.
 struct ListingCase {
     case: &'static str,
     params: &'static [(&'static str, &'static str)],
+    recommended_only: bool,
 }
 
 /// The listings the rule spans: the unfiltered catalog, the AWS-owned subset a
 /// client picking a platform reads, and the documented
 /// `PlatformLifecycleState = recommended` filter — whose value
 /// `PlatformFilter$Values` spells in lower case while a response reports it
-/// capitalized, so the filter is driven in the documented spelling. Each of them
-/// reports the version its branch recommends, so the `recommended` term selects
-/// the whole catalog rather than a part of it.
+/// capitalized, so the filter is driven in the documented spelling. The first two
+/// report every version each branch publishes; the third is the documented way to
+/// narrow that to the one version each branch recommends.
 const LISTINGS: &[ListingCase] = &[
     ListingCase {
         case: "unfiltered",
         params: &[],
+        recommended_only: false,
     },
     ListingCase {
         case: "PlatformOwner = AWSElasticBeanstalk",
@@ -281,6 +288,7 @@ const LISTINGS: &[ListingCase] = &[
             ("Filters.member.1.Operator", "="),
             ("Filters.member.1.Values.member.1", "AWSElasticBeanstalk"),
         ],
+        recommended_only: false,
     },
     ListingCase {
         case: "PlatformLifecycleState = recommended",
@@ -289,6 +297,7 @@ const LISTINGS: &[ListingCase] = &[
             ("Filters.member.1.Operator", "="),
             ("Filters.member.1.Values.member.1", "recommended"),
         ],
+        recommended_only: true,
     },
 ];
 
@@ -308,19 +317,28 @@ fn expected_lifecycle_states(
 }
 
 #[tokio::test]
-async fn a_listing_names_the_version_each_branch_recommends() {
+async fn a_listing_names_every_version_each_branch_publishes() {
     let emulator = Emulator::new();
 
-    for ListingCase { case, params } in LISTINGS {
+    for ListingCase {
+        case,
+        params,
+        recommended_only,
+    } in LISTINGS
+    {
         // What the rule says the listing holds, computed from the service's own
-        // catalog: the one release each branch recommends.
+        // catalog: every release each branch publishes — or only the one it
+        // recommends where the request's own filter asks for that — sorted as the
+        // assertion below sorts what was reported.
         let expected: BTreeMap<String, Vec<String>> = eb::state::SOLUTION_STACKS
             .iter()
             .map(|stack| {
-                (
-                    stack.branch_name.to_string(),
-                    vec![stack.platform_version.to_string()],
-                )
+                let mut published = match recommended_only {
+                    true => vec![stack.platform_version.to_string()],
+                    false => stack.published_versions(),
+                };
+                published.sort();
+                (stack.branch_name.to_string(), published)
             })
             .collect();
         assert!(
@@ -411,7 +429,7 @@ async fn a_listing_names_the_version_each_branch_recommends() {
 }
 
 #[tokio::test]
-async fn a_superseded_release_stays_ready_and_launchable_though_no_listing_recommends_it() {
+async fn a_superseded_release_is_listed_ready_and_launchable_though_nothing_recommends_it() {
     let emulator = Emulator::new();
 
     let answer = emulator.call("ListPlatformVersions", &[]).await;
@@ -433,13 +451,25 @@ async fn a_superseded_release_stays_ready_and_launchable_though_no_listing_recom
         superseded_releases += 1;
         let case = &format!("{} v{superseded}", stack.branch_name);
         let arn = eb::state::platform_arn_of(TEST_REGION, stack.branch_name, &superseded);
-        // A listing names the version its branch RECOMMENDS, and a superseded
-        // release is not that version, so no summary names it.
-        assert!(
-            !listed.contains_key(&arn),
-            "case {case:?}: a listing names the version each branch recommends, so it must not \
-             name a release that version superseded, got {:?}",
-            listed.get(&arn).map(|summary| &summary.version)
+        // A listing names every version its branch publishes, so the release the
+        // recommended one superseded is a row of it — carrying no life-cycle
+        // state, since only the newest release is recommended.
+        let summary = listed.get(&arn).unwrap_or_else(|| {
+            panic!(
+                "case {case:?}: a listing names every version a branch publishes, so it must name \
+                 the release its recommended version superseded"
+            )
+        });
+        assert_eq!(
+            summary.lifecycle_states,
+            Vec::<String>::new(),
+            "case {case:?}: only a branch's newest release is its recommended one, got {:?}",
+            summary.lifecycle_states
+        );
+        assert_eq!(
+            summary.status, READY,
+            "case {case:?}: a superseded release stays launchable, got {:?}",
+            summary.status
         );
 
         // It is still a platform version the service serves in full: that is

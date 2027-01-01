@@ -371,9 +371,9 @@ impl User {
             website: self.website.clone(),
             birthdate: self.birthdate.clone(),
             roles: modeled_list(&self.roles),
-            created_at: Some(::aws_smithy_types::DateTime::from(self.created_at)),
+            created_at: Some(as_date_time(self.created_at)),
             created_by: self.created_by.clone(),
-            updated_at: Some(::aws_smithy_types::DateTime::from(self.updated_at)),
+            updated_at: Some(as_date_time(self.updated_at)),
             updated_by: self.updated_by.clone(),
             extensions: self.requested_extensions(requested_extensions),
         }
@@ -527,8 +527,8 @@ impl Group {
             display_name: self.display_name.clone(),
             external_ids: modeled_list(&self.external_ids),
             description: self.description.clone(),
-            created_at: Some(::aws_smithy_types::DateTime::from(self.created_at)),
-            updated_at: Some(::aws_smithy_types::DateTime::from(self.updated_at)),
+            created_at: Some(as_date_time(self.created_at)),
+            updated_at: Some(as_date_time(self.updated_at)),
             created_by: self.created_by.clone(),
             updated_by: self.updated_by.clone(),
         }
@@ -658,8 +658,8 @@ impl GroupMembershipRecord {
             membership_arn: self.membership_arn.clone(),
             group_id: Some(self.group_id.clone()),
             member_id: Some(self.modeled_member_id()),
-            created_at: Some(::aws_smithy_types::DateTime::from(self.created_at)),
-            updated_at: Some(::aws_smithy_types::DateTime::from(self.updated_at)),
+            created_at: Some(as_date_time(self.created_at)),
+            updated_at: Some(as_date_time(self.updated_at)),
             created_by: self.created_by.clone(),
             updated_by: self.updated_by.clone(),
         }
@@ -1895,6 +1895,12 @@ pub use attribute_text::*;
 /// rather than owned by any one operation.
 mod audit;
 pub use audit::*;
+
+/// The wire form every instant this service reports takes: a submodule because the
+/// resolution a published instant carries is a concern of its own, shared by every record
+/// a read path renders.
+mod reported_instant;
+pub use reported_instant::as_date_time;
 
 /// The cursor for a page that starts at the resource `resource_id` names.
 ///

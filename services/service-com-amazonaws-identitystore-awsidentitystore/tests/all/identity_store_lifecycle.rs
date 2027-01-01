@@ -3264,3 +3264,266 @@ async fn a_single_resource_read_and_a_listing_render_one_record_the_same_way() {
         );
     }
 }
+
+// ---------------------------------------------------------------------------
+// The WIRE FORM of the instants every read path reports.
+//
+// `CreatedAt` and `UpdatedAt` target `DateType`, a plain timestamp carrying no
+// `@timestampFormat` (`smithy_query(query="shape",shape="DateType")`), so under this
+// service's `awsJson1_1` protocol each one goes on the wire as an epoch-seconds NUMBER —
+// and IAM Identity Center publishes such an instant at millisecond resolution, whatever
+// resolution the clock that minted it read at.
+// ---------------------------------------------------------------------------
+
+/// The most fractional-second digits a reported instant may carry: an epoch-seconds number
+/// at millisecond resolution.
+const MAX_INSTANT_FRACTIONAL_DIGITS: usize = 3;
+
+/// How many digits the fractional part of a reported instant was rendered with.
+///
+/// A JSON number is rendered either plainly (`1798716936.246`) or in exponential form
+/// (`1.798716936246e9`), and the two say the same thing about the value's resolution — so
+/// the exponent is folded into the digit count rather than the form being assumed.
+fn fractional_digits(number: &Value) -> usize {
+    let rendered = number.to_string();
+    let (mantissa, exponent) = match rendered.split_once(['e', 'E']) {
+        Some((mantissa, exponent)) => (mantissa, exponent.parse::<i32>().unwrap_or(0)),
+        None => (rendered.as_str(), 0),
+    };
+    let digits = i32::try_from(
+        mantissa
+            .split_once('.')
+            .map_or(0, |(_, fraction)| fraction.len()),
+    )
+    .unwrap_or(i32::MAX);
+    usize::try_from(digits.saturating_sub(exponent).max(0)).unwrap_or_default()
+}
+
+/// Every instant in `value`, as `(member path, the number)`.
+///
+/// The walk collects every `CreatedAt` / `UpdatedAt` wherever a response nests it — a
+/// listing's items included — rather than naming one response's members, so a read path
+/// that renders a record through another conversion cannot escape the rule.
+fn reported_instants(value: &Value, path: &str, found: &mut Vec<(String, Value)>) {
+    match value {
+        Value::Object(members) => {
+            for (name, member) in members {
+                let child = if path.is_empty() {
+                    name.clone()
+                } else {
+                    format!("{path}.{name}")
+                };
+                if matches!(name.as_str(), "CreatedAt" | "UpdatedAt") {
+                    assert!(
+                        member.is_number(),
+                        "expected {child} to be an epoch-seconds number, got {member}"
+                    );
+                    found.push((child.clone(), member.clone()));
+                }
+                reported_instants(member, &child, found);
+            }
+        }
+        Value::Array(items) => {
+            for (index, item) in items.iter().enumerate() {
+                reported_instants(item, &format!("{path}[{index}]"), found);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// The epoch milliseconds a reported instant names, recovered from the number on the wire.
+fn reported_millis(number: &Value, member: &str, case: &str) -> i64 {
+    let seconds = number
+        .as_f64()
+        .unwrap_or_else(|| panic!("case {case:?}: expected a number for {member}, got {number}"));
+    (seconds * 1_000.0).round() as i64
+}
+
+/// The sub-second part written onto a stored record, and the whole milliseconds a read of
+/// it must report.
+struct InstantRow {
+    case: &'static str,
+    /// The sub-second part of the stored instant, in nanoseconds — what a host clock reads
+    /// at and what the published value does not carry.
+    nanos: u32,
+    /// The milliseconds that sub-second part truncates to.
+    millis: i64,
+}
+
+/// The rows span the dimension the rule generalises over: the RESOLUTION of the stored
+/// instant — none at all, whole milliseconds, the microseconds and nanoseconds a host clock
+/// reads at (the recorded reproduction's seven fractional digits is one of them), and the
+/// last nanosecond before the next second, where truncation and rounding disagree.
+const INSTANT_ROWS: &[InstantRow] = &[
+    InstantRow {
+        case: "an instant on a whole second",
+        nanos: 0,
+        millis: 0,
+    },
+    InstantRow {
+        case: "an instant on a whole millisecond",
+        nanos: 250_000_000,
+        millis: 250,
+    },
+    InstantRow {
+        case: "an instant at microsecond resolution",
+        nanos: 123_456_000,
+        millis: 123,
+    },
+    InstantRow {
+        case: "an instant at nanosecond resolution",
+        nanos: 246_547_500,
+        millis: 246,
+    },
+    InstantRow {
+        case: "the last nanosecond of a second",
+        nanos: 999_999_999,
+        millis: 999,
+    },
+];
+
+/// The whole second every seeded `CreatedAt` sits on, and the later one every seeded
+/// `UpdatedAt` sits on, so a row's two instants are distinct and neither depends on the
+/// host clock.
+const CREATED_SECOND: u64 = 1_700_000_000;
+const UPDATED_SECOND: u64 = 1_700_000_061;
+
+/// Write `row`'s instants onto every record of the store — the user, the group and the
+/// membership the test created — as a clock reading at nanosecond resolution would have.
+///
+/// The seam stands in for a host clock of a given resolution: what the rule is about is the
+/// conversion from a stored instant to the reported one, so the stored instant is written
+/// rather than taken from whatever the test host reads at.
+fn seed_instants(engine: &engine::InMemoryEngine, row: &InstantRow) {
+    use std::time::{Duration, UNIX_EPOCH};
+
+    let created = UNIX_EPOCH + Duration::new(CREATED_SECOND, row.nanos);
+    let updated = UNIX_EPOCH + Duration::new(UPDATED_SECOND, row.nanos);
+    crate::harness::with_store_mut(engine, STORE, |record| {
+        for user in record.users.values_mut() {
+            user.created_at = created;
+            user.updated_at = updated;
+        }
+        for group in record.groups.values_mut() {
+            group.created_at = created;
+            group.updated_at = updated;
+        }
+        for membership in record.memberships.values_mut() {
+            membership.created_at = created;
+            membership.updated_at = updated;
+        }
+    });
+}
+
+/// Every read path of this service reports a stored instant as epoch seconds at MILLISECOND
+/// resolution: the stored instant truncated to whole milliseconds, never the host clock's
+/// sub-millisecond reading.
+///
+/// Driven over every operation that renders a record — the three single-resource describes
+/// and the four listings — so a fix applied to one conversion cannot leave another
+/// diverging.
+#[tokio::test]
+async fn every_read_path_reports_its_instants_at_millisecond_resolution() {
+    use crate::harness::emulator_with_engine;
+
+    let (router, engine) = emulator_with_engine();
+    let case = "the records every read path below reports";
+    let created_user = ok(
+        &router,
+        "CreateUser",
+        json!({ "IdentityStoreId": STORE, "UserName": "instant.user" }),
+        case,
+    )
+    .await;
+    let user_id = string(&created_user, "UserId", case);
+    let created_group = ok(
+        &router,
+        "CreateGroup",
+        json!({ "IdentityStoreId": STORE, "DisplayName": "instant-group" }),
+        case,
+    )
+    .await;
+    let group_id = string(&created_group, "GroupId", case);
+    let created_membership = create_membership(&router, STORE, &group_id, &user_id, case).await;
+    let membership_id = string(&created_membership, "MembershipId", case);
+
+    // Every operation that renders a stored record, with the request that reaches it.
+    let reads: Vec<(&str, Value)> = vec![
+        (
+            "DescribeUser",
+            json!({ "IdentityStoreId": STORE, "UserId": user_id }),
+        ),
+        (
+            "DescribeGroup",
+            json!({ "IdentityStoreId": STORE, "GroupId": group_id }),
+        ),
+        (
+            "DescribeGroupMembership",
+            json!({ "IdentityStoreId": STORE, "MembershipId": membership_id }),
+        ),
+        ("ListUsers", json!({ "IdentityStoreId": STORE })),
+        ("ListGroups", json!({ "IdentityStoreId": STORE })),
+        (
+            "ListGroupMemberships",
+            json!({ "IdentityStoreId": STORE, "GroupId": group_id }),
+        ),
+        (
+            "ListGroupMembershipsForMember",
+            json!({ "IdentityStoreId": STORE, "MemberId": { "UserId": user_id } }),
+        ),
+    ];
+
+    // The member paths actually inspected, so a response that reported no instant at all
+    // cannot pass the rule by carrying nothing to judge.
+    let mut inspected: BTreeSet<String> = BTreeSet::new();
+
+    for row in INSTANT_ROWS {
+        seed_instants(&engine, row);
+        let want_created = i64::try_from(CREATED_SECOND).expect("a second inside the range")
+            * 1_000
+            + row.millis;
+        let want_updated = i64::try_from(UPDATED_SECOND).expect("a second inside the range")
+            * 1_000
+            + row.millis;
+
+        for (operation, request) in &reads {
+            let case = format!("{}, read through {operation}", row.case);
+            let body = ok(&router, operation, request.clone(), &case).await;
+            let mut instants = Vec::new();
+            reported_instants(&body, "", &mut instants);
+            assert!(
+                !instants.is_empty(),
+                "case {case:?}: expected {operation} to report the record's instants, got {body}"
+            );
+            for (member, number) in &instants {
+                let digits = fractional_digits(number);
+                assert!(
+                    digits <= MAX_INSTANT_FRACTIONAL_DIGITS,
+                    "case {case:?}: expected {member} to report epoch seconds at millisecond \
+                     resolution ({MAX_INSTANT_FRACTIONAL_DIGITS} fractional digits at most), \
+                     got {digits} digits in {number}"
+                );
+                let want = if member.ends_with("CreatedAt") {
+                    want_created
+                } else {
+                    want_updated
+                };
+                assert_eq!(
+                    reported_millis(number, member, &case),
+                    want,
+                    "case {case:?}: expected {member} to be the stored instant truncated to \
+                     {want} epoch milliseconds, got {number}"
+                );
+                inspected.insert(format!("{operation}.{member}"));
+            }
+        }
+    }
+
+    // Both instants of every record, through every one of the seven read paths.
+    assert_eq!(
+        inspected.len(),
+        reads.len() * 2,
+        "expected both instants of each read path's record to be inspected, got {inspected:?}"
+    );
+}

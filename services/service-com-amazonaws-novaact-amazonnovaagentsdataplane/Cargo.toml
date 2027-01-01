@@ -55,6 +55,14 @@ automod = { workspace = true }
 # because CreateWorkflowDefinition resolves an `exportConfig`'s bucket by calling S3 in
 # process.
 service-com-amazonaws-s3-amazons3 = { workspace = true }
+# Inflates a trail's delivered log file, which CloudTrail writes gzipped, so the
+# data-event suite reads the records a consumer of that trail would.
+flate2 = "1"
+# Serves CloudTrail beside this one on a single engine, so the suite that reads this
+# service's audit records back through `LookupEvents` — the reader a client uses — drives
+# both services without the router's own test target having to link every service crate
+# (`tests/all/cloudtrail_event_history.rs`).
+service-com-amazonaws-cloudtrail-cloudtrail-20131101 = { workspace = true }
 
 [lints]
 workspace = true

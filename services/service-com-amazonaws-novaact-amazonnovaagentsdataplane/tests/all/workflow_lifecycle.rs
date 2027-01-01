@@ -58,6 +58,12 @@ impl Emulator {
         service_state(&*self.engine).expect("the nova-act store is reachable from the engine")
     }
 
+    /// The shared engine this service was built on, for a case about a store this service
+    /// WRITES but does not own — the account's shared audit log, say.
+    pub(crate) fn engine(&self) -> &Arc<engine::InMemoryEngine> {
+        &self.engine
+    }
+
     /// Dispatch one request and return its status and parsed body (`Value::Null` when the
     /// response has no body).
     pub(crate) async fn call(&self, method: &str, path: &str, body: Option<Value>) -> (u16, Value) {

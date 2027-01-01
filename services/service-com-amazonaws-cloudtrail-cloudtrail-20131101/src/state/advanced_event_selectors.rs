@@ -160,6 +160,14 @@ const EVENT_DATA_STORE_FIELDS: &[&str] = &[
 /// publish data events for SEVERAL of its resource types — Step Functions does so for a
 /// state machine and for an activity — so a service already named here says nothing about
 /// its other types.
+///
+/// A type a service of this emulator publishes its own data events under is here too, stated
+/// once in that service and carried here as the value a trail selects those events by: a type
+/// no selector could name would leave the records of that data plane deliverable to no trail
+/// at all. Such a type is spelled in CloudTrail's own `AWS::<service>::<resource>` form over
+/// that service's ARN namespace and the resource its data-plane calls act on, which is what
+/// this emulator publishes it as; the CloudTrail API Reference page is the authority for the
+/// types AWS itself publishes.
 pub const ADVANCED_DATA_RESOURCE_TYPES: &[&str] = &[
     "AWS::AppConfig::Configuration",
     "AWS::AppSync::GraphQLApi",
@@ -216,6 +224,8 @@ pub const ADVANCED_DATA_RESOURCE_TYPES: &[&str] = &[
     "AWS::MediaTailor::Channel",
     "AWS::MediaTailor::PlaybackConfiguration",
     "AWS::NeptuneGraph::Graph",
+    "AWS::NovaAct::WorkflowDefinition",
+    "AWS::NovaAct::WorkflowRun",
     "AWS::PaymentCryptography::Alias",
     "AWS::PaymentCryptography::Key",
     "AWS::PCAConnectorAD::Connector",

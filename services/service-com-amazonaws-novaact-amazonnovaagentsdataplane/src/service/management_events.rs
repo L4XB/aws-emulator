@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! This service's AUDIT leg: every call it serves — answered and REFUSED alike — is a
-//! management event of `nova-act.amazonaws.com`, recorded in the account's shared
+//! This service's AUDIT leg: every control-plane call it serves — answered and REFUSED alike
+//! — is a management event of `nova-act.amazonaws.com`, recorded in the account's shared
 //! management-event log, which is the one store CloudTrail's `LookupEvents` reports and the
-//! one each LOGGING trail of the call's Region is delivered a log file from.
+//! one each LOGGING trail of the call's Region is delivered a log file from. The calls of its
+//! DATA plane are recorded from the same typed call by the same code and delivered to a
+//! different reader ([`super::data_events`]).
 //!
 //! Every control-plane API call of an account is a management event — event history holds
 //! the management calls of every service whether or not a trail exists, read-only calls
@@ -23,8 +25,11 @@
 //!   marks `@sensitive` ([`SENSITIVE_MEMBERS`]);
 //! * the session a call's temporary credential belongs to, so a call made with a role
 //!   session is attributed to that session and to the role that issued it; and
-//! * which operations REPORT state and which CHANGE it — the one fact a record cannot read
-//!   off a request, so it is stated per operation in [`audited_table`].
+//! * which operations REPORT state and which CHANGE it, and which CLASS of event CloudTrail
+//!   records each one's calls as — the two facts a record cannot read off a request, so both
+//!   are stated per operation in [`audited_table`]; and
+//! * the resource a DATA event acted on, which is what a trail's selectors admit such a
+//!   record by ([`super::data_events`]).
 //!
 //! Every request this service claims for a modelled operation reaches that table: it is the
 //! routing table the service's entry resolves every modelled operation from
@@ -48,7 +53,7 @@
 
 use std::sync::Arc;
 
-use service_common::audited_operation::{AuditedService, AuditedTable};
+use service_common::audited_operation::{AuditedService, AuditedTable, CallKind};
 use service_common::management_events::{ManagementEventLog, RecordedSession, ServedApiCall};
 use smithy_server_runtime::{OperationContext, OperationRoutingTable, PreDispatchProtocol};
 
@@ -145,6 +150,27 @@ impl<Eng: Send + Sync + 'static> AuditedService for NovaActAudit<Eng> {
         SENSITIVE_MEMBERS
     }
 
+    fn resources(
+        &self,
+        operation: &str,
+        request_parameters: &serde_json::Value,
+        region: &str,
+    ) -> Vec<::service_common::management_events::AuditedResource> {
+        // A MANAGEMENT call of this service names NO resource: the pairs CloudTrail reports
+        // in an event's `Resources` name a resource by ARN, and a record naming a resource
+        // nothing resolved would be reported to a lookup by `ResourceName` as fact — so such
+        // a record carries the call, its parameters and its outcome, and no resource list. A
+        // DATA event names the workflow run whose contents it acted on, because that is what
+        // a trail's selector admits the record by ([`super::data_events`], which answers both
+        // halves).
+        super::data_events::data_event_resources(
+            &*self.engine,
+            operation,
+            request_parameters,
+            region,
+        )
+    }
+
     fn recorded_session(&self, access_key_id: &str) -> Option<RecordedSession> {
         // The account's own session directory, so a call made with a role session is
         // recorded as that session — and as the role that issued it: the shared store the
@@ -152,12 +178,6 @@ impl<Eng: Send + Sync + 'static> AuditedService for NovaActAudit<Eng> {
         ::service_common::on_behalf_of_calls::session_audit_directory(&*self.engine)
             .and_then(|directory| directory.lock().session(access_key_id).cloned())
     }
-
-    // `resources` is the shared recorder's default: none. The pairs CloudTrail reports in an
-    // event's `Resources` name a resource by ARN, and a record naming a resource nothing
-    // resolved would be reported to a lookup by `ResourceName` as fact — so a record of a
-    // call to this service carries the call, its parameters and its outcome, and no resource
-    // list.
 }
 
 /// The envelope a pre-dispatch failure of one of this service's operations renders in: this
@@ -185,12 +205,13 @@ const RESTJSON_ENVELOPE: PreDispatchProtocol<'static> = PreDispatchProtocol::Jso
 /// creates, deletes or advances something the account then holds — `InvokeActStep` included,
 /// because it records the step it was handed and answers the calls that follow it.
 ///
-/// Every row is a MANAGEMENT event. CloudTrail logs data events for a closed, documented set
-/// of resource types (its own `AdvancedFieldSelector` catalog, held in
-/// `service-com-amazonaws-cloudtrail-cloudtrail-20131101`) and that set declares no type for
-/// this service, so no event selector could ever admit a data event of it and no trail could
-/// deliver one: a call classed that way would be recorded nowhere at all. Every call this
-/// service serves is therefore recorded in event history, where `LookupEvents` reports it.
+/// The CLASS per row is CloudTrail's own: administering the account's resources — the
+/// lifecycle of a workflow definition and of a workflow run — and enumerating what they hold
+/// are MANAGEMENT events, recorded in event history where `LookupEvents` reports them, while
+/// the calls that write into the CONTENTS of one workflow run (its sessions and the acts they
+/// drive) are DATA events: recorded in no event history and delivered only into the bucket of
+/// a trail whose selectors admit them ([`super::data_events`], which states that set once and
+/// is what this table reads it from).
 pub fn audited_table<Eng: Send + Sync + 'static>(engine: &Arc<Eng>) -> OperationRoutingTable {
     let recorder = Arc::new(NovaActAudit::new(Arc::clone(engine)));
     let mut table = AuditedTable::new(recorder, RESTJSON_ENVELOPE);
@@ -209,10 +230,6 @@ pub fn audited_table<Eng: Send + Sync + 'static>(engine: &Arc<Eng>) -> Operation
         mutates: create_workflow_run::CreateWorkflowRun,
         mutates: update_workflow_run::UpdateWorkflowRun,
         mutates: delete_workflow_run::DeleteWorkflowRun,
-        mutates: create_session::CreateSession,
-        mutates: create_act::CreateAct,
-        mutates: update_act::UpdateAct,
-        mutates: invoke_act_step::InvokeActStep,
         reports: get_workflow_definition::GetWorkflowDefinition,
         reports: get_workflow_run::GetWorkflowRun,
         reports: list_acts::ListActs,
@@ -220,6 +237,31 @@ pub fn audited_table<Eng: Send + Sync + 'static>(engine: &Arc<Eng>) -> Operation
         reports: list_sessions::ListSessions,
         reports: list_workflow_definitions::ListWorkflowDefinitions,
         reports: list_workflow_runs::ListWorkflowRuns,
+    );
+    // This service's DATA plane: the calls that write into the contents of one workflow run —
+    // the sessions it holds and the acts those sessions drive — which CloudTrail records as
+    // data events of that run rather than as management events of the account. The read/write
+    // kind is the call's own, exactly as above; what differs is where the record goes (see
+    // [`super::data_events`]).
+    let data_events = Arc::new(super::data_events::WorkflowRunDataEvents::new(Arc::clone(
+        engine,
+    )));
+    macro_rules! data_plane {
+        ($($kind:ident : $module:ident :: $operation:ident),* $(,)?) => {
+            $(
+                table.serves_data_event(
+                    crate::ops::$module::$operation::<Eng>::new(::std::sync::Arc::clone(engine)),
+                    CallKind::$kind,
+                    &data_events,
+                );
+            )*
+        };
+    }
+    data_plane!(
+        Mutating: create_session::CreateSession,
+        Mutating: create_act::CreateAct,
+        Mutating: update_act::UpdateAct,
+        Mutating: invoke_act_step::InvokeActStep,
     );
     table.finish()
 }

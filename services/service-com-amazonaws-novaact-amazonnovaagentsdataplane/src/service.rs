@@ -74,10 +74,13 @@
 //!
 //! # The audit record of every call
 //!
-//! Every call this service serves is a management event of the account, which CloudTrail's
-//! `LookupEvents` reports and which carries the very request id the caller was answered
-//! under — that id is how a client joins a call to its audit record. The recording is the
-//! shared one ([`service_common::audited_operation`]) and what this service contributes to
+//! Every call this service serves is recorded for the reader its event CLASS belongs to: a
+//! control-plane call is a management event of the account, which CloudTrail's `LookupEvents`
+//! reports, while a call on the contents of one workflow run is a data event, delivered only
+//! to the trails whose selectors admit it ([`data_events`]). Either record carries the very
+//! request id the caller was answered under — that id is how a client joins a call to its
+//! audit record. The recording is the shared one
+//! ([`service_common::audited_operation`]) and what this service contributes to
 //! each record lives in [`management_events`]; the wiring is one layer, the AUDITED routing
 //! table nested inside the entry, so every modelled operation — the authorization gate
 //! below delegates through that same table — is served by a path that records its call.
@@ -94,8 +97,8 @@ use std::collections::HashMap;
 use std::marker::PhantomData;
 use std::sync::Arc;
 
-/// Why this service publishes no CloudTrail DATA events: the classification half of its
-/// audit leg, recorded once rather than re-derived.
+/// Which of this service's calls CloudTrail records as DATA events, the resource each one
+/// acts on, and their delivery into the account's trails.
 pub mod data_events;
 
 /// What this service contributes to the management-event record of each call it serves.

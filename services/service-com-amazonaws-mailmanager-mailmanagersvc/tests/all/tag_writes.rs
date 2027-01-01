@@ -183,7 +183,7 @@ fn taggable_kinds() -> Vec<Taggable> {
                 "Authentication": { "NoAuthentication": {} },
             }),
             id_member: "RelayId",
-            arn_path: "mailmanager-relay",
+            arn_path: "mailmanager-smtp-relay",
         },
         Taggable {
             case: "a rule set",

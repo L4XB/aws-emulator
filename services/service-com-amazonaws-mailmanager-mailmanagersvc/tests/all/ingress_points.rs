@@ -240,18 +240,36 @@ fn trust_store_configuration(with_crl: bool) -> Value {
 }
 
 /// The `IngressPointAuthConfiguration` a read must report for an endpoint created with
-/// `configuration`, with the trust store contents included or not.
+/// `configuration`, with the trust store contents included or not, given what the read
+/// `reported` for it.
 ///
 /// The password itself is never part of it: `SmtpPassword` is `@sensitive` and the only thing
 /// the model reports about it is the VERSION it is recorded under
-/// (`IngressPointPasswordConfiguration$SmtpPasswordVersion`), which is `v1` for a password
-/// nothing has rotated.
-fn expected_auth_configuration(configuration: &Value, include_trust_store: bool) -> Value {
+/// (`IngressPointPasswordConfiguration$SmtpPasswordVersion`), which is GENERATED per password
+/// generation rather than fixed text, so this row requires the password configuration to carry
+/// one and nothing besides; the form of that value and what it is generated from are pinned by
+/// the `smtp_password_version` suite.
+fn expected_auth_configuration(
+    case: &str,
+    configuration: &Value,
+    include_trust_store: bool,
+    reported: &Value,
+) -> Value {
     if configuration.is_null() {
         return Value::Null;
     }
     if configuration.get("SmtpPassword").is_some() {
-        return json!({ "IngressPointPasswordConfiguration": { "SmtpPasswordVersion": "v1" } });
+        let version = reported
+            .get("IngressPointPasswordConfiguration")
+            .and_then(|password| password.get("SmtpPasswordVersion"))
+            .cloned()
+            .unwrap_or(Value::Null);
+        assert!(
+            version.as_str().is_some_and(|value| !value.is_empty()),
+            "case {case:?}: a password-authenticated endpoint must report an \
+             SmtpPasswordVersion, got {reported:?}"
+        );
+        return json!({ "IngressPointPasswordConfiguration": { "SmtpPasswordVersion": version } });
     }
     if let Some(secret_arn) = configuration.get("SecretArn") {
         return json!({ "SecretArn": secret_arn });
@@ -462,7 +480,12 @@ async fn create_then_get_round_trips_every_member_of_an_ingress_point() {
             "case {case:?}: expected NetworkConfiguration {expected_network:?}, got {out:?}"
         );
 
-        let expected_auth = expected_auth_configuration(&row.configuration, false);
+        let expected_auth = expected_auth_configuration(
+            case,
+            &row.configuration,
+            false,
+            out.get("IngressPointAuthConfiguration").unwrap_or(&Value::Null),
+        );
         if expected_auth.is_null() {
             assert!(
                 out.get("IngressPointAuthConfiguration").is_none(),
@@ -572,8 +595,12 @@ async fn the_trust_store_contents_are_reported_only_when_the_read_asks_for_them(
                 body["IncludeTrustStoreContents"] = option.clone();
             }
             let out = harness.get(&case, body).await;
-            let expected =
-                expected_auth_configuration(&configuration, option.as_str() == Some("INCLUDE"));
+            let expected = expected_auth_configuration(
+                &case,
+                &configuration,
+                option.as_str() == Some("INCLUDE"),
+                out.get("IngressPointAuthConfiguration").unwrap_or(&Value::Null),
+            );
             assert_eq!(
                 out["IngressPointAuthConfiguration"], expected,
                 "case {case:?}: expected IngressPointAuthConfiguration {expected:?}, got {out:?}"

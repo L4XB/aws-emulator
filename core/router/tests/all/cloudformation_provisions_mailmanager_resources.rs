@@ -378,7 +378,7 @@ fn rows() -> Vec<Row> {
                     arn_member: "RelayArn",
                     name_member: "RelayName",
                     declared_name: "xsvc-relay",
-                    arn_path: "mailmanager-relay",
+                    arn_path: "mailmanager-smtp-relay",
                 },
             ],
         },

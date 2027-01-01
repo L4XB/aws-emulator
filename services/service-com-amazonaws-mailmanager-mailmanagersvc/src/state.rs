@@ -1242,9 +1242,9 @@ pub fn refuses_public_auth_tls_policy(
 /// keeps and the secret itself is not retained.
 #[derive(Debug, Clone)]
 pub enum IngressPointAuthRecord {
-    /// An endpoint authenticated by an SMTP password, held as the generation that password is
-    /// the current one of; see [`smtp_password_version`].
-    SmtpPassword { version: u32 },
+    /// An endpoint authenticated by an SMTP password, held as the instant that password was
+    /// recorded — the generation marker a read reports for it; see [`smtp_password_version`].
+    SmtpPassword { recorded_at_millis: i64 },
     /// An endpoint whose SMTP credentials live in the Secrets Manager secret this ARN names,
     /// reported back as `IngressPointAuthConfiguration$SecretArn`.
     SecretArn(String),
@@ -1253,19 +1253,27 @@ pub enum IngressPointAuthRecord {
     TlsAuthConfiguration(TlsAuthConfiguration),
 }
 
-/// The generation the first SMTP password of an ingress endpoint is recorded under; a later
-/// password rotation records the next one.
-pub const FIRST_SMTP_PASSWORD_VERSION: u32 = 1;
-
-/// `IngressPointPasswordConfiguration$SmtpPasswordVersion` for the `generation`-th SMTP
-/// password of an ingress endpoint: `v` followed by that generation.
+/// `IngressPointPasswordConfiguration$SmtpPasswordVersion` for the SMTP password an ingress
+/// endpoint recorded at `recorded_at_millis`: that instant, in the RFC 3339 form every
+/// modelled timestamp of this service travels in ([`timestamp`]).
 ///
-/// The model types the member as a plain `String` and states no form for it, so this spelling
-/// is CHOSEN: it is a version marker (not the password, which is `@sensitive` and is reported
-/// by nothing), it orders the way the generations do, and it tells a caller comparing two
-/// reads that the password behind the endpoint has changed.
-pub fn smtp_password_version(generation: u32) -> String {
-    format!("v{generation}")
+/// The model types the member as a plain `String`, names it a VERSION and documents it as "The
+/// current password expiry timestamp of the ingress endpoint resource", so the value a read
+/// reports is a marker of the password GENERATION behind the endpoint, generated when that
+/// generation is recorded: it is not the password, which is `@sensitive` and is reported by
+/// nothing, it orders the way the generations do, and a caller comparing the version it last
+/// saw with the one a read reports sees it change as soon as the password behind the endpoint
+/// is replaced. Deriving it from the recorded instant is what makes it generated PER password
+/// rather than fixed text, which would report one version for every endpoint and every
+/// generation and so let no rotation be observed.
+pub fn smtp_password_version(recorded_at_millis: i64) -> String {
+    timestamp(recorded_at_millis)
+        .fmt(::aws_smithy_types::date_time::Format::DateTime)
+        // Unreachable for an instant this store recorded from its own clock: the rendering
+        // fails only for one outside the representable calendar range. Such an instant is
+        // reported as the epoch-millisecond count itself rather than as no version at all,
+        // which would claim the endpoint has no current password.
+        .unwrap_or_else(|_| recorded_at_millis.to_string())
 }
 
 /// One stored ingress endpoint: the SMTP endpoint Mail Manager receives mail on, with the
@@ -1407,16 +1415,18 @@ impl IngressPointRecord {
         include_trust_store_contents: bool,
     ) -> Option<IngressPointAuthConfiguration> {
         Some(match self.auth.as_ref()? {
-            IngressPointAuthRecord::SmtpPassword { version } => IngressPointAuthConfiguration {
-                ingress_point_password_configuration: Some(IngressPointPasswordConfiguration {
-                    smtp_password_version: Some(smtp_password_version(*version)),
-                    // There is no earlier password until one is rotated, so neither the
-                    // previous version nor its expiry is reported.
-                    previous_smtp_password_version: None,
-                    previous_smtp_password_expiry_timestamp: None,
-                }),
-                ..IngressPointAuthConfiguration::default()
-            },
+            IngressPointAuthRecord::SmtpPassword { recorded_at_millis } => {
+                IngressPointAuthConfiguration {
+                    ingress_point_password_configuration: Some(IngressPointPasswordConfiguration {
+                        smtp_password_version: Some(smtp_password_version(*recorded_at_millis)),
+                        // There is no earlier password until one is rotated, so neither the
+                        // previous version nor its expiry is reported.
+                        previous_smtp_password_version: None,
+                        previous_smtp_password_expiry_timestamp: None,
+                    }),
+                    ..IngressPointAuthConfiguration::default()
+                }
+            }
             IngressPointAuthRecord::SecretArn(secret_arn) => IngressPointAuthConfiguration {
                 secret_arn: Some(secret_arn.clone()),
                 ..IngressPointAuthConfiguration::default()
@@ -2423,9 +2433,15 @@ pub fn archive_arn(region: &str, archive_id: &str) -> String {
 /// The ARN of a relay, in this service's ARN namespace.
 ///
 /// `RelayArn` carries `@arnReference` (`smithy_query(query="shape",shape="RelayArn")`), and
-/// SES names the Mail Manager relay resource type `mailmanager-relay` in an ARN.
+/// SES names the Mail Manager relay resource type `mailmanager-smtp-relay` in an ARN — the
+/// resource type of the SMTP relay a rule set forwards mail through, which is what an IAM
+/// resource condition and a tag write address a relay by.
 pub fn relay_arn(region: &str, relay_id: &str) -> String {
-    ::engine::emulator_arn("ses", region, &format!("mailmanager-relay/{relay_id}"))
+    ::engine::emulator_arn(
+        "ses",
+        region,
+        &format!("mailmanager-smtp-relay/{relay_id}"),
+    )
 }
 
 /// The ARN of an address list, in this service's ARN namespace.

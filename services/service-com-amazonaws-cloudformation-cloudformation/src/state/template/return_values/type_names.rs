@@ -3885,10 +3885,12 @@ pub(super) const SES_ARN_NAMESPACE: &str = "ses";
 /// model_path="services/service-com-amazonaws-mailmanager-mailmanagersvc/smithy-model/\
 /// com-amazonaws-mailmanager-mailmanagersvc.json")`:
 /// `^arn:aws(|-cn|-us-gov|-eusc):ses:[a-z0-9-]{1,20}:[0-9]{12}:(mailmanager-|addon-).+$`),
-/// which fixes the `mailmanager-` prefix, with the resource's own noun after it.
+/// which fixes the `mailmanager-` prefix, with the resource's own noun after it — the noun
+/// being the resource TYPE each service publishes the resource under, which for the SMTP relay
+/// is `mailmanager-smtp-relay` (the form that service's own `RelayArn` carries).
 pub(super) const SES_MAILMANAGER_ADDRESS_LIST_PATH: &str = "mailmanager-address-list";
 pub(super) const SES_MAILMANAGER_ARCHIVE_PATH: &str = "mailmanager-archive";
-pub(super) const SES_MAILMANAGER_RELAY_PATH: &str = "mailmanager-relay";
+pub(super) const SES_MAILMANAGER_RELAY_PATH: &str = "mailmanager-smtp-relay";
 pub(super) const SES_MAILMANAGER_RULE_SET_PATH: &str = "mailmanager-rule-set";
 pub(super) const SES_MAILMANAGER_TRAFFIC_POLICY_PATH: &str = "mailmanager-traffic-policy";
 

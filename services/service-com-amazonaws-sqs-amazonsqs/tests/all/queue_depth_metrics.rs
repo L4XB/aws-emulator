@@ -300,6 +300,47 @@ async fn a_delivery_moves_the_count_from_the_visible_series_to_the_not_visible_o
         .as_str()
         .unwrap_or_else(|| panic!("case the delivery: no ReceiptHandle in {handed}"))
         .to_string();
+    // A RETURNED delivery moves the count back: the message stands visible again, so the
+    // in-flight series falls to zero and the visible one carries it once more.
+    ok(
+        &router,
+        "ChangeMessageVisibility",
+        json!({"QueueUrl": url, "ReceiptHandle": receipt, "VisibilityTimeout": 0}),
+    )
+    .await;
+    sample_again(&router, &engine).await;
+    let returned = peaks(&router, name).await;
+    assert_eq!(
+        returned[0],
+        Some(1.0),
+        "case after the return: expected the visible series to carry the message again, got \
+         {returned:?}"
+    );
+    let fell = troughs(&router, name).await;
+    assert_eq!(
+        fell[1],
+        Some(0.0),
+        "case after the return: expected the in-flight series to have fallen to 0, got {fell:?}"
+    );
+
+    // The returned message is deliverable again, and the handle that delete takes is the one
+    // that delivery hands out.
+    let handed = ok(
+        &router,
+        "ReceiveMessage",
+        json!({"QueueUrl": url, "MaxNumberOfMessages": 1}),
+    )
+    .await;
+    let delivered = messages(&handed);
+    assert_eq!(
+        delivered.len(),
+        1,
+        "case the second delivery: expected the returned message, got {handed}"
+    );
+    let receipt = delivered[0]["ReceiptHandle"]
+        .as_str()
+        .unwrap_or_else(|| panic!("case the second delivery: no ReceiptHandle in {handed}"))
+        .to_string();
     ok(
         &router,
         "DeleteMessage",
@@ -911,6 +952,94 @@ async fn the_series_reads_the_same_over_the_query_wire_a_legacy_client_speaks() 
     );
 }
 
+/// RULE: `AWS/SQS` is the SERVICE's own namespace — a `PutMetricData` into it is refused with
+/// HTTP 400 `InvalidParameterValue`, the same datapoint into a namespace the customer owns is
+/// served, and the genuine series keeps carrying only the traffic the queue really served, so a
+/// client reading a queue's backlog reads what the queue held and not what somebody published.
+#[tokio::test]
+async fn a_publish_into_the_service_owned_namespace_is_refused_and_changes_no_genuine_series() {
+    let (router, engine) = emulator_with_cloudwatch();
+    let case = "a publish into the service-owned namespace";
+    let name = "spoofed";
+    let url = create_ok(&router, name, &json!({})).await;
+    send_batch(&router, &url, &[("one", None), ("two", None)]).await;
+    sample_again(&router, &engine).await;
+    let genuine = peaks(&router, name).await[0];
+    assert_eq!(
+        genuine,
+        Some(2.0),
+        "case {case:?}: the genuine series must report the two messages sent, got {genuine:?}"
+    );
+
+    let spoof = json!([{
+        "MetricName": APPROXIMATE_NUMBER_OF_MESSAGES_VISIBLE,
+        "Dimensions": [{"Name": QUEUE_NAME_DIMENSION, "Value": name}],
+        "Value": 9_999.0,
+        "Unit": COUNT_UNIT,
+    }]);
+    let (status, refused) = cloudwatch_call(
+        &router,
+        "PutMetricData",
+        &json!({"Namespace": NAMESPACE, "MetricData": spoof}),
+    )
+    .await;
+    assert_eq!(
+        status, 400,
+        "case {case:?}: a publish into {NAMESPACE} must be refused with HTTP 400, got {status} \
+         with {refused}"
+    );
+    assert!(
+        refused.to_string().contains("InvalidParameterValue"),
+        "case {case:?}: the refusal must name InvalidParameterValue, got {refused}"
+    );
+
+    // The positive control: the same datapoint into a namespace the CUSTOMER owns is served, so
+    // the refusal above is about the namespace and not about the write path.
+    let own_namespace = "Spoof/Control";
+    cloudwatch(
+        &router,
+        "PutMetricData",
+        &json!({"Namespace": own_namespace, "MetricData": spoof}),
+    )
+    .await;
+    let now = now_secs();
+    let control = cloudwatch(
+        &router,
+        "GetMetricStatistics",
+        &json!({
+            "Namespace": own_namespace,
+            "MetricName": APPROXIMATE_NUMBER_OF_MESSAGES_VISIBLE,
+            "Dimensions": [{"Name": QUEUE_NAME_DIMENSION, "Value": name}],
+            "StartTime": now - WINDOW_SECS,
+            "EndTime": now + WINDOW_SECS,
+            "Period": PERIOD_SECS,
+            "Statistics": ["Maximum"],
+        }),
+    )
+    .await;
+    let control_peak = control["Datapoints"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|point| point.get("Maximum").and_then(Value::as_f64))
+        .fold(f64::NEG_INFINITY, f64::max);
+    assert_eq!(
+        control_peak, 9_999.0,
+        "case {case:?}: the customer's own namespace must carry what was published, got {control}"
+    );
+
+    // And the genuine series still carries only the queue's real depth: the refused value never
+    // landed, which is what a client watching the backlog has to be able to rely on.
+    sample_again(&router, &engine).await;
+    let after = peaks(&router, name).await[0];
+    assert_eq!(
+        after, genuine,
+        "case {case:?}: the refused value must not reach the genuine series, which reported \
+         {genuine:?} and now reports {after:?}"
+    );
+}
+
 /// Take the next minute's reading of every queue this store holds, and answer once it is in
 /// the metric store.
 ///
@@ -1286,6 +1415,21 @@ async fn poll_for(
 /// One `awsJson1_0` CloudWatch call, requiring a 200 — the protocol and target prefix that
 /// service serves.
 async fn cloudwatch(router: &MultiServiceRouter, operation: &str, body: &Value) -> Value {
+    let (status, parsed) = cloudwatch_call(router, operation, body).await;
+    assert_eq!(
+        status, 200,
+        "case {operation} {body}: expected HTTP 200, got {status} with {parsed}"
+    );
+    parsed
+}
+
+/// The same call, answering its status beside the body — what a case asserting a REFUSAL of a
+/// CloudWatch write needs, since such a call is not a 200.
+async fn cloudwatch_call(
+    router: &MultiServiceRouter,
+    operation: &str,
+    body: &Value,
+) -> (u16, Value) {
     let request = http::Request::builder()
         .method("POST")
         .uri("/")
@@ -1310,11 +1454,7 @@ async fn cloudwatch(router: &MultiServiceRouter, operation: &str, body: &Value) 
     let status = response.status().as_u16();
     let payload = response.body().to_vec();
     let parsed: Value = serde_json::from_slice(&payload).unwrap_or(Value::Null);
-    assert_eq!(
-        status, 200,
-        "case {operation} {body}: expected HTTP 200, got {status} with {parsed}"
-    );
-    parsed
+    (status, parsed)
 }
 
 /// Wall-clock now as epoch seconds, the clock a metric window is measured against.

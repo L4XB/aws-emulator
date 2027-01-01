@@ -239,7 +239,10 @@ async fn create_then_get_round_trips_a_relay() {
             );
             assert_eq!(
                 out["RelayArn"].as_str(),
-                Some(format!("arn:aws:ses:{REGION}:{ACCOUNT}:mailmanager-relay/{relay_id}").as_str()),
+                Some(
+                    format!("arn:aws:ses:{REGION}:{ACCOUNT}:mailmanager-smtp-relay/{relay_id}")
+                        .as_str()
+                ),
                 "case {case:?}: unexpected RelayArn, got {out:?}"
             );
             assert!(
@@ -471,7 +474,7 @@ fn taggable_resources(tags: &Value) -> Vec<Taggable> {
                 "Tags": tags.clone(),
             }),
             id_member: "RelayId",
-            arn_path: "mailmanager-relay",
+            arn_path: "mailmanager-smtp-relay",
         },
         Taggable {
             case: "a rule set",
@@ -589,7 +592,7 @@ async fn the_tag_read_refuses_an_arn_this_service_holds_nothing_under() {
             "Tags": [{ "Key": "team", "Value": "mail" }],
         }))
         .await;
-    let deleted_arn = format!("arn:aws:ses:{REGION}:{ACCOUNT}:mailmanager-relay/{relay_id}");
+    let deleted_arn = format!("arn:aws:ses:{REGION}:{ACCOUNT}:mailmanager-smtp-relay/{relay_id}");
     let (status, out) = harness
         .call("ListTagsForResource", json!({ "ResourceArn": deleted_arn.clone() }))
         .await;

@@ -535,6 +535,18 @@ pub(super) fn implicit_denial(principal: &str, action: &str, resource: &str) -> 
     )
 }
 
+/// The refusal an EXPLICIT deny in one of the caller's own documents causes, as IAM words
+/// it: the same sentence as [`implicit_denial`], closing with the document that denied the
+/// action rather than with the absence of a grant.
+pub(super) fn explicit_identity_denial(principal: &str, action: &str, resource: &str) -> String {
+    refusal_message(
+        principal,
+        action,
+        resource,
+        "with an explicit deny in an identity-based policy",
+    )
+}
+
 /// Assert that `reply` is the authorization refusal at HTTP 403 — the Coral framework's
 /// `AccessDeniedException`, which is the class this service's model declares no shape for —
 /// and answer the denial sentence it carries.

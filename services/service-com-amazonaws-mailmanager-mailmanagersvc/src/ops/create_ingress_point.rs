@@ -254,11 +254,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let auth = match &input.ingress_point_configuration {
             // The password itself is not retained: it is `@sensitive` and nothing reports it
-            // back, so the record keeps the version a read reports it under — and, separately,
-            // the DIGEST the endpoint's SMTP socket checks a sender's `AUTH` against.
+            // back, so the record keeps the instant this generation of it was recorded — the
+            // version a read reports it under (`crate::state::smtp_password_version`) — and,
+            // separately, the DIGEST the endpoint's SMTP socket checks a sender's `AUTH`
+            // against.
             Some(IngressPointConfiguration::SmtpPassword(_)) => {
                 Some(crate::state::IngressPointAuthRecord::SmtpPassword {
-                    version: crate::state::FIRST_SMTP_PASSWORD_VERSION,
+                    recorded_at_millis: now,
                 })
             }
             Some(IngressPointConfiguration::SecretArn(secret_arn)) => Some(

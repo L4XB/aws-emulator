@@ -23,15 +23,15 @@
 //!    request in another language or a refused one, reports the same text.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
 
 use serde_json::{json, Value};
 use service_com_amazonaws_freetier_awsfreetierservice::ops::types::LANGUAGE_CODE_VALUES;
 use service_com_amazonaws_freetier_awsfreetierservice::state::{
     primary_subtag, ACTIVITIES_MAX_RESULTS_CEILING,
 };
-use service_com_amazonaws_freetier_awsfreetierservice::EmulatedService;
 use smithy_server_runtime::MultiServiceRouter;
+
+use crate::free_tier::{call, ok, router, text};
 
 /// The language a request that names no `languageCode` is answered in: the
 /// modelled code this service holds its catalog's base text in
@@ -49,64 +49,6 @@ const PAGE_SIZE_CEILING: i32 = ACTIVITIES_MAX_RESULTS_CEILING;
 /// `instructionsUrl`, `reward`, `estimatedTimeToCompleteInMinutes`,
 /// `expiresAt`, `startedAt`, `completedAt`) must not.
 const TRANSLATED_MEMBERS: [&str; 2] = ["title", "description"];
-
-/// This service mounted on one shared engine — the same assembly
-/// `core/router` performs, minus the other services.
-fn router() -> MultiServiceRouter {
-    let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
-    let mut router = MultiServiceRouter::new();
-    // In-process tests sign with a placeholder key; signature verification is a
-    // front-door setting, not part of what these tests are about.
-    router.set_request_authentication(false);
-    router.register_service(EmulatedService::new(Arc::clone(&engine)));
-    router
-}
-
-/// Dispatch one operation and report its HTTP status and JSON body.
-async fn call(router: &MultiServiceRouter, operation: &str, body: &Value) -> (u16, Value) {
-    let request = http::Request::builder()
-        .method("POST")
-        .uri("https://freetier.us-east-1.amazonaws.com/")
-        .header("content-type", "application/x-amz-json-1.0")
-        .header("x-amz-target", format!("AWSFreeTierService.{operation}"))
-        .header(
-            "authorization",
-            "AWS4-HMAC-SHA256 \
-             Credential=AKIDEMULATOR/20260101/us-east-1/freetier/aws4_request, \
-             SignedHeaders=host;x-amz-target, Signature=0000",
-        )
-        .body(bytes::Bytes::from(
-            serde_json::to_vec(body).expect("the request body serializes"),
-        ))
-        .expect("the request builds");
-
-    let response = router.dispatch(request).await;
-    let status = response.status().as_u16();
-    let payload = if response.body().is_empty() {
-        Value::Null
-    } else {
-        serde_json::from_slice(response.body()).unwrap_or(Value::Null)
-    };
-    (status, payload)
-}
-
-/// Dispatch one operation, requiring success.
-async fn ok(router: &MultiServiceRouter, operation: &str, body: &Value) -> Value {
-    let (status, payload) = call(router, operation, body).await;
-    assert_eq!(
-        status, 200,
-        "case {operation} {body}: expected HTTP 200, got {status} with {payload}"
-    );
-    payload
-}
-
-/// The string at `member`, required to be present.
-fn text(payload: &Value, member: &str) -> String {
-    payload[member]
-        .as_str()
-        .unwrap_or_else(|| panic!("expected a string at {member}, got {payload}"))
-        .to_string()
-}
 
 /// The detail view of `activity_id`; `None` names no language at all.
 async fn detail(

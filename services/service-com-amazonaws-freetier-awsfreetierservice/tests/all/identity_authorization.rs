@@ -56,6 +56,8 @@ use service_com_amazonaws_freetier_awsfreetierservice::state::{
 };
 use smithy_server_runtime::MultiServiceRouter;
 
+use crate::free_tier::error_code;
+
 /// The Region every request below is signed for, and the one the resource ARN of a
 /// decision carries: Free Tier is a global API served from this Region.
 const REGION: &str = "us-east-1";
@@ -465,17 +467,6 @@ fn other_gated(operation: &str) -> &'static str {
     } else {
         GATED_OPERATIONS[0]
     }
-}
-
-/// The wire error code (`__type`) of an error body, without its namespace.
-fn error_code(payload: &Value) -> String {
-    payload["__type"]
-        .as_str()
-        .unwrap_or_default()
-        .rsplit(['#', ':'])
-        .next()
-        .unwrap_or_default()
-        .to_string()
 }
 
 /// The refusal's `message`, under either casing the JSON envelopes use.

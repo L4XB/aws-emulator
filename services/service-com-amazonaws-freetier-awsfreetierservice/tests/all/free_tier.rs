@@ -51,7 +51,9 @@ pub(crate) fn harness() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
     (router, engine)
 }
 
-fn router() -> MultiServiceRouter {
+/// The same harness for a suite that does not need the engine handle beside the
+/// router.
+pub(crate) fn router() -> MultiServiceRouter {
     harness().0
 }
 
@@ -1582,4 +1584,171 @@ async fn a_filter_is_checked_before_any_record_is_read() {
         got.is_empty(),
         "case a well-formed filter with no records: expected no records, got {got:?}"
     );
+}
+
+/// One row of the shared-path table: an operation a suite of this crate asks
+/// for, the body to ask it with, and what the shared readings must report.
+struct SharedPathCase {
+    /// What makes this row different from the others.
+    name: &'static str,
+    operation: &'static str,
+    body: Value,
+    /// Whether the account plan is established before the call — the one call
+    /// that brings plan data into being.
+    establish_plan: bool,
+    expected_status: u16,
+    /// The wire error code a refusal must carry; `None` for a success.
+    expected_code: Option<&'static str>,
+    /// Whether the store holds plan data once the row has run.
+    holds_a_plan_after: bool,
+}
+
+/// The helpers above are the crate's ONE statement of how a suite reaches this
+/// service and reads its answer, so every operation a suite asks for is reached
+/// through them.
+///
+/// The rows span the operations the suites drive — the activity readers, the
+/// usage report, the plan reader and the one plan write — and the outcomes the
+/// shared readings have to report for them: a success, a refusal the handler
+/// raises and a refusal the framework takes in front of the handler. Each row
+/// also checks the engine handle `harness` returns is the store the dispatched
+/// call reached.
+#[tokio::test]
+async fn the_shared_harness_reaches_every_operation_the_suites_ask_for() {
+    let account_id = engine::emulator_account_id();
+    let known_activity_id = {
+        let router = router();
+        let listed = ok(
+            &router,
+            "ListAccountActivities",
+            &json!({"maxResults": ACTIVITIES_PAGE_SIZE_CEILING}),
+        )
+        .await;
+        let activities = listed["activities"]
+            .as_array()
+            .unwrap_or_else(|| panic!("case catalog: activities must be a list, got {listed}"))
+            .clone();
+        let first = activities
+            .first()
+            .unwrap_or_else(|| panic!("case catalog: the account holds activities, got {listed}"));
+        text(first, "activityId")
+    };
+
+    let cases: Vec<SharedPathCase> = vec![
+        SharedPathCase {
+            name: "an activity listing",
+            operation: "ListAccountActivities",
+            body: json!({"maxResults": ACTIVITIES_PAGE_SIZE_CEILING}),
+            establish_plan: false,
+            expected_status: 200,
+            expected_code: None,
+            holds_a_plan_after: false,
+        },
+        SharedPathCase {
+            name: "an activity detail read",
+            operation: "GetAccountActivity",
+            body: json!({"activityId": known_activity_id}),
+            establish_plan: false,
+            expected_status: 200,
+            expected_code: None,
+            holds_a_plan_after: false,
+        },
+        SharedPathCase {
+            name: "an activity detail read of an id the catalog does not hold",
+            operation: "GetAccountActivity",
+            body: json!({"activityId": "00000000000000000000000000000000"}),
+            establish_plan: false,
+            expected_status: 400,
+            expected_code: Some("ResourceNotFoundException"),
+            holds_a_plan_after: false,
+        },
+        SharedPathCase {
+            name: "a usage report",
+            operation: "GetFreeTierUsage",
+            body: json!({}),
+            establish_plan: false,
+            expected_status: 200,
+            expected_code: None,
+            holds_a_plan_after: false,
+        },
+        SharedPathCase {
+            name: "a plan read before any plan write",
+            operation: "GetAccountPlanState",
+            body: json!({}),
+            establish_plan: false,
+            expected_status: 400,
+            expected_code: Some("ResourceNotFoundException"),
+            holds_a_plan_after: false,
+        },
+        SharedPathCase {
+            name: "a plan read after the plan write",
+            operation: "GetAccountPlanState",
+            body: json!({}),
+            establish_plan: true,
+            expected_status: 200,
+            expected_code: None,
+            holds_a_plan_after: true,
+        },
+        SharedPathCase {
+            name: "the plan write",
+            operation: "UpgradeAccountPlan",
+            body: json!({"accountPlanType": PLAN_TYPE_FREE}),
+            establish_plan: false,
+            expected_status: 200,
+            expected_code: None,
+            holds_a_plan_after: true,
+        },
+        SharedPathCase {
+            name: "a plan write missing its required member",
+            operation: "UpgradeAccountPlan",
+            body: json!({}),
+            establish_plan: false,
+            expected_status: 400,
+            expected_code: Some("ValidationException"),
+            holds_a_plan_after: false,
+        },
+    ];
+
+    for case in cases {
+        let (router, engine) = harness();
+        if case.establish_plan {
+            ok(
+                &router,
+                "UpgradeAccountPlan",
+                &json!({"accountPlanType": PLAN_TYPE_FREE}),
+            )
+            .await;
+        }
+
+        let (status, payload) = call(&router, case.operation, &case.body).await;
+        assert_eq!(
+            status, case.expected_status,
+            "case {}: expected HTTP {}, got {status} with {payload}",
+            case.name, case.expected_status
+        );
+        match case.expected_code {
+            Some(expected) => assert_eq!(
+                error_code(&payload),
+                expected,
+                "case {}: expected error code {expected}, got {payload}",
+                case.name
+            ),
+            None => assert!(
+                payload.is_object(),
+                "case {}: a success must report a structure, got {payload}",
+                case.name
+            ),
+        }
+
+        let stored = engine
+            .state::<ComAmazonawsFreetierAwsfreetierserviceState>()
+            .lock()
+            .plans
+            .contains_key(account_id);
+        assert_eq!(
+            stored, case.holds_a_plan_after,
+            "case {}: expected the harness's store to hold a plan: {}, got {stored}",
+            case.name, case.holds_a_plan_after
+        );
+    }
 }

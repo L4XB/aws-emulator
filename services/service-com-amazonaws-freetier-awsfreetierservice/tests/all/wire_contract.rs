@@ -25,8 +25,9 @@ use serde_json::{json, Value};
 use service_com_amazonaws_freetier_awsfreetierservice::state::{
     ComAmazonawsFreetierAwsfreetierserviceState, PLAN_STATUS_ACTIVE, PLAN_TYPE_FREE, PLAN_TYPE_PAID,
 };
-use service_com_amazonaws_freetier_awsfreetierservice::EmulatedService;
 use smithy_server_runtime::MultiServiceRouter;
+
+use crate::free_tier::{error_code, harness, text};
 
 /// The media type every response of this service announces, read from the service
 /// itself so the expectation and the implementation share one source.
@@ -50,12 +51,7 @@ struct Emulator {
 
 impl Emulator {
     fn new() -> Self {
-        let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
-        let mut router = MultiServiceRouter::new();
-        // In-process tests sign with a placeholder key; signature verification is
-        // a front-door setting, not part of what these tests are about.
-        router.set_request_authentication(false);
-        router.register_service(EmulatedService::new(Arc::clone(&engine)));
+        let (router, engine) = harness();
         Self { router, engine }
     }
 
@@ -141,25 +137,6 @@ impl Emulator {
             .lock()
             .vet_payment_instrument(engine::emulator_account_id());
     }
-}
-
-/// The wire error code (`__type`) of an error body, without its namespace.
-fn error_code(payload: &Value) -> String {
-    payload["__type"]
-        .as_str()
-        .unwrap_or_default()
-        .rsplit(['#', ':'])
-        .next()
-        .unwrap_or_default()
-        .to_string()
-}
-
-/// The string at `member`, required to be present.
-fn text(payload: &Value, member: &str) -> String {
-    payload[member]
-        .as_str()
-        .unwrap_or_else(|| panic!("expected a string at {member}, got {payload}"))
-        .to_string()
 }
 
 /// One row of the media-type table.

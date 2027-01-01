@@ -613,36 +613,45 @@ async fn a_deleted_resource_is_no_longer_tagged_or_reported() {
     let profile = create_browser_profile(&router, "doomedProfile").await;
     let interpreter = create_code_interpreter(&router, "doomedInterpreter").await;
     let id_of = |arn: &str| arn.rsplit('/').next().unwrap_or_default().to_string();
-    let deletions: Vec<(&str, String, String)> = vec![
+    // (case, the ARN tagged, the resource's own URI, what the delete adds to that URI)
+    let deletions: Vec<(&str, String, String, String)> = vec![
         (
             "an agent runtime",
             runtime.clone(),
             format!("/runtimes/{}/", id_of(&runtime)),
+            String::new(),
         ),
         (
             "a gateway",
             gateway.clone(),
             format!("/gateways/{}/", id_of(&gateway)),
+            String::new(),
         ),
         (
             "a browser",
             browser.clone(),
             format!("/browsers/{}", id_of(&browser)),
+            String::new(),
         ),
         (
             "a browser profile",
             profile.clone(),
             format!("/browser-profiles/{}", id_of(&profile)),
+            // The one family whose deletion REQUIRES the `clientToken` it models
+            // (`browser_profile_delete_client_token.rs`), inside `ClientToken`'s own
+            // `@length` 33..256 and `@pattern`.
+            format!("?clientToken=tagPlaneDelete{}", "0".repeat(20)),
         ),
         (
             "a code interpreter",
             interpreter.clone(),
             format!("/code-interpreters/{}", id_of(&interpreter)),
+            String::new(),
         ),
     ];
 
-    for (case, arn, resource_uri) in deletions {
-        let delete_uri = resource_uri.clone();
+    for (case, arn, resource_uri, delete_query) in deletions {
+        let delete_uri = format!("{resource_uri}{delete_query}");
         // Tagged while it was there, so what the delete takes away is a tag set that
         // really was readable.
         let (status, answer) = tag(&router, &arn, &tags_of(&[("owner", "doomed")])).await;

@@ -38,9 +38,11 @@
 //! own KEYS are data rather than member names ([`Descriptor::keyed_maps`]), whose keys are
 //! carried through untouched while its values are re-cased like any other document.
 //!
-//! No `clientToken` is sent by any arm. That member is an `@idempotencyToken`, so a token
+//! No `clientToken` is sent by any CREATE. That member is an `@idempotencyToken`, so a token
 //! derived from the resource would make the create of a REPLACEMENT resource replay the one
-//! the stack already had instead of making a new one.
+//! the stack already had instead of making a new one. A DELETE whose own service REQUIRES the
+//! token carries one derived from the identifier it addresses ([`estate_client_token`]), the
+//! way every SDK client supplies one.
 
 use super::*;
 
@@ -242,7 +244,7 @@ impl Resource {
                 delete: Call {
                     operation: "DeleteBrowserProfile",
                     method: "DELETE",
-                    uri: "/browser-profiles/{id}",
+                    uri: "/browser-profiles/{id}?clientToken={token}",
                 },
                 identifier_member: None,
                 parent_property: None,
@@ -1248,10 +1250,28 @@ fn with_text_leaves(value: Value, remaining_depth: usize) -> Value {
 
 /// One URI with its labels bound: the parent's identifier and the resource's own, each
 /// escaped as a single path segment ([`percent_encoded`]) so a value carrying URI structure
-/// addresses one resource rather than another path.
+/// addresses one resource rather than another path — and, for a call that REQUIRES an
+/// idempotency token, that token ([`estate_client_token`]).
 fn bound_uri(uri: &str, parent: &str, own: &str) -> String {
     uri.replace("{parent}", &percent_encoded(parent))
         .replace("{id}", &percent_encoded(own))
+        .replace("{token}", &estate_client_token(own))
+}
+
+/// How many characters [`estate_client_token`] carries, inside `ClientToken`'s `@length`
+/// 33..256 (`smithy_query(query="operation", operation="DeleteBrowserProfile")`).
+const ESTATE_CLIENT_TOKEN_CHARS: usize = 40;
+
+/// The `@idempotencyToken` a call of this family that REQUIRES one carries, the way every
+/// SDK client supplies one.
+///
+/// Derived from the identifier the call addresses, so a retried provisioning step asks for
+/// the same thing rather than for a second one, and lowercase-hexadecimal, which is inside
+/// the member's `@pattern ^[a-zA-Z0-9](-*[a-zA-Z0-9]){0,256}$`. A CREATE is given none: a
+/// token derived from the resource would make the create of a REPLACEMENT resource replay
+/// the one the stack already had.
+fn estate_client_token(own: &str) -> String {
+    crate::state::stable_identifier_digits(own, ESTATE_CLIENT_TOKEN_CHARS)
 }
 
 /// The physical resource id of one of these resources: the identifier it was created under,

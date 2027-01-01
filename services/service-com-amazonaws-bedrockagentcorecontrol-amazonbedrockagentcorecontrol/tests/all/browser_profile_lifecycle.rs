@@ -598,8 +598,8 @@ async fn a_browser_profile_and_a_browser_of_one_name_are_separate_resources() {
 /// addressing it is the modelled 404 — and the name it held is free again.
 ///
 /// The rows differ along what the deleted profile carries (nothing beyond its name, a
-/// description, tags), how many times the delete is sent, and whether it carries the
-/// optional `clientToken`: the deletion is `@idempotent` (`smithy_query
+/// description, tags), how many times the delete is sent, and whether a repeat presents the
+/// `clientToken` the accepted delete used: the deletion is `@idempotent` (`smithy_query
 /// operation=DeleteBrowserProfile`), so a repeat while it is under way reports the same
 /// profile at the same instant rather than re-arming the clock. One profile in the
 /// router is never deleted, so the removal is shown to be per-profile.
@@ -615,37 +615,39 @@ async fn a_deleted_browser_profile_reports_deleted_and_is_then_not_found() {
     );
     let untouched_id = text(&untouched, "profileId");
 
-    // (case, name, the members beyond `name`, how many deletes to send, the delete's
-    //  clientToken)
-    let rows: [(&str, &str, Value, usize, Option<String>); 4] = [
-        ("only the required name", "bareProfile", json!({}), 1, None),
+    // (case, name, the members beyond `name`, how many deletes to send, whether the
+    //  repeats carry the token the FIRST delete used). Every delete carries a token: this
+    //  family's deletion requires one (`browser_profile_delete_client_token.rs`), and only
+    //  a repeat presenting the accepted delete's own token is that delete again.
+    let rows: [(&str, &str, Value, usize, bool); 4] = [
+        ("only the required name", "bareProfile", json!({}), 1, false),
         (
             "a described profile",
             "describedProfile",
             json!({"description": "the shared shopping profile"}),
             1,
-            None,
+            false,
         ),
         (
             "a tagged profile deleted twice",
             "taggedProfile",
             json!({"tags": {"owner": "retail", "environment": "test"}}),
             2,
-            None,
+            false,
         ),
         (
             "deleted three times with an idempotency token",
             "tokenProfile",
             json!({"description": "deleted with a token", "clientToken": client_token("createIt")}),
             3,
-            Some(client_token("deleteIt")),
+            true,
         ),
     ];
 
     // Each row is created, deleted and read while its removal is still pending; the
     // clock is then waited out ONCE for all of them.
     let mut deleted: Vec<(&str, &str, String, Value)> = Vec::new();
-    for (case, name, extra, deletes, token) in rows {
+    for (case, name, extra, deletes, repeats_replay) in rows {
         let mut body = json!({"name": name});
         for (member, value) in extra.as_object().expect("the row's members are an object") {
             body[member] = value.clone();
@@ -657,13 +659,19 @@ async fn a_deleted_browser_profile_reports_deleted_and_is_then_not_found() {
         );
         let id = text(&created, "profileId");
 
+        let first_token = client_token(name);
         let mut first_delete = Value::Null;
         for attempt in 1..=deletes {
-            let (status, answered) = delete_profile(&router, &id, token.as_deref()).await;
             // Only a repeat carrying the token the accepted delete used is that delete
-            // again; one carrying no token addresses a profile this service has already
-            // taken away, which is the modelled 404.
-            let replayed = attempt == 1 || token.is_some();
+            // again; one carrying a token of its own addresses a profile this service has
+            // already taken away, which is the modelled 404.
+            let sent = if attempt == 1 || repeats_replay {
+                first_token.clone()
+            } else {
+                client_token(&format!("fresh{attempt}"))
+            };
+            let (status, answered) = delete_profile(&router, &id, Some(&sent)).await;
+            let replayed = attempt == 1 || repeats_replay;
             if !replayed {
                 assert_eq!(
                     (status, error_code(&answered)),
@@ -754,7 +762,9 @@ async fn a_deleted_browser_profile_reports_deleted_and_is_then_not_found() {
             ("GetBrowserProfile", get_profile(&router, &id).await),
             (
                 "DeleteBrowserProfile",
-                delete_profile(&router, &id, None).await,
+                // A token of its own, so the repeat is no replay of the accepted delete:
+                // a refused call records nothing, so one fresh token serves every row.
+                delete_profile(&router, &id, Some(&client_token("afterRemoval"))).await,
             ),
         ];
         for (operation, (status, answered)) in reads {
@@ -877,7 +887,10 @@ async fn delete_browser_profile_refuses_an_unknown_and_an_unmodelled_profile_id(
     ];
 
     for (case, profile_id, expected_status, expected_code) in rows {
-        let (status, answered) = delete_profile(&router, profile_id, None).await;
+        // Carrying the token the deletion requires, so each row is refused for the id it
+        // addressed rather than for the token it left out.
+        let (status, answered) =
+            delete_profile(&router, profile_id, Some(&client_token("refusalProbe"))).await;
         assert_eq!(
             status, expected_status,
             "case {case:?}: expected HTTP {expected_status} from DeleteBrowserProfile, got \

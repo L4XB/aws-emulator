@@ -131,6 +131,11 @@ struct Plane {
     /// The HTTP status the delete answers on success (`smithy_query
     /// operation=DeleteBrowser,DeleteCodeInterpreter,DeleteBrowserProfile`).
     delete_status: u16,
+    /// Whether this plane's delete REQUIRES the `clientToken` the model declares
+    /// optional, so a request carrying none is refused as a validation error before
+    /// the id it addressed is looked up
+    /// (`browser_profile_delete_client_token.rs`).
+    requires_client_token: bool,
 }
 
 /// The planes the rule is asserted over. The rows differ along the delete's own
@@ -147,6 +152,7 @@ fn planes() -> Vec<Plane> {
             id_member: "browserId",
             resource: "Browser",
             delete_status: 202,
+            requires_client_token: false,
         },
         Plane {
             case: "a custom code interpreter, removed inside the delete",
@@ -157,6 +163,7 @@ fn planes() -> Vec<Plane> {
             id_member: "codeInterpreterId",
             resource: "Code interpreter",
             delete_status: 202,
+            requires_client_token: false,
         },
         Plane {
             case: "a browser profile, removed when the clock owes it",
@@ -165,6 +172,7 @@ fn planes() -> Vec<Plane> {
             id_member: "profileId",
             resource: "Browser profile",
             delete_status: 200,
+            requires_client_token: true,
         },
     ]
 }
@@ -327,6 +335,18 @@ async fn a_delete_carrying_no_matching_token_is_the_modelled_not_found() {
 
         for (row, token) in rows {
             let (status, answered) = plane.delete(&router, &deleted, token.as_deref()).await;
+            if token.is_none() && plane.requires_client_token {
+                // A plane whose delete requires the token never reaches the lookup at
+                // all: the request carrying none is the modelled validation refusal.
+                assert_eq!(
+                    (status, error_code(&answered)),
+                    (400, "ValidationException".to_string()),
+                    "case {:?} ({row}): a delete this family requires a token for is refused, \
+                     got {status} ({answered})",
+                    plane.case
+                );
+                continue;
+            }
             assert_eq!(
                 status, 404,
                 "case {:?} ({row}): a delete that is no replay is served fresh, got {status} \

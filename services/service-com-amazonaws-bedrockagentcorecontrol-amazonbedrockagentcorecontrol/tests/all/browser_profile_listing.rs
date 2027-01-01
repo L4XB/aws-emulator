@@ -89,12 +89,23 @@ async fn get_profile(router: &MultiServiceRouter, profile_id: &str) -> (u16, Val
     .await
 }
 
-/// `DeleteBrowserProfile`: `DELETE /browser-profiles/{profileId}`.
+/// A `clientToken` inside the modelled `ClientToken` constraints (len 33..256,
+/// `^[a-zA-Z0-9](-*[a-zA-Z0-9]){0,256}$`, `smithy_query operation=DeleteBrowserProfile`),
+/// which this family's deletion requires.
+fn client_token(seed: &str) -> String {
+    let token = format!("{seed}{}", "0".repeat(40));
+    token[..40].to_string()
+}
+
+/// `DeleteBrowserProfile`: `DELETE /browser-profiles/{profileId}`, carrying the
+/// `clientToken` query parameter the deletion requires (`smithy_query
+/// operation=DeleteBrowserProfile`).
 async fn delete_profile(router: &MultiServiceRouter, profile_id: &str) -> (u16, Value) {
+    let token = client_token("listingDelete");
     send(
         router,
         "DELETE",
-        &format!("/browser-profiles/{profile_id}"),
+        &format!("/browser-profiles/{profile_id}?clientToken={token}"),
         None,
     )
     .await

@@ -119,6 +119,30 @@ impl From<DeleteBrowserProfileErrorModeled> for DeleteBrowserProfileError {
     }
 }
 
+/// What a browser-profile deletion carrying no idempotency token is refused with.
+///
+/// This family's deletion REQUIRES the token the model declares optional: the recorded
+/// refusal of a deletion that carried none is the modelled `ValidationException` (HTTP 400)
+/// with this sentence, which is fixed text for the class — no part of it is taken from the
+/// request or from this service's state, and the profile the request addressed is left
+/// exactly as it was.
+///
+/// A token the request DID carry is checked against `ClientToken`'s own `@length` 33..256
+/// and `@pattern` by the framework's boundary walk ahead of this handler
+/// (`smithy_query(query="operation", operation="DeleteBrowserProfile")`), which refuses a
+/// blank one in the aggregate report it words such a refusal with; the check below reads
+/// "null or blank" whole all the same, so nothing this sentence refuses can be admitted here.
+const CLIENT_TOKEN_REQUIRED: &str =
+    "Client token cannot be null or blank for browser profile deletion";
+
+/// Whether `client_token` is no token at all: absent, or nothing but blank characters.
+///
+/// The one reading of "null or blank" the refusal above is worded for, so the handler
+/// cannot admit a token the sentence says it refuses.
+fn is_blank_token(client_token: Option<&str>) -> bool {
+    client_token.is_none_or(|token| token.trim().is_empty())
+}
+
 /// The `DeleteBrowserProfile` operation.
 ///
 /// Owns the shared engine (the constructor seam) and implements
@@ -155,6 +179,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
+        // The token this family's deletion requires, judged before the store is reached at
+        // all: a request carrying none asks for a deletion this service does not perform, so
+        // it is refused and the profile it addressed survives the refusal untouched
+        // ([`CLIENT_TOKEN_REQUIRED`]). Input is judged before the lookup, so which profile
+        // the id names does not enter into it.
+        if is_blank_token(input.client_token.as_deref()) {
+            return Err(DeleteBrowserProfileErrorModeled::ValidationException(
+                ValidationException {
+                    message: CLIENT_TOKEN_REQUIRED.to_string(),
+                    reason: crate::state::VALIDATION_REASON_FIELD_VALIDATION_FAILED.to_string(),
+                    field_list: None,
+                },
+            )
+            .into());
+        }
+
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             DeleteBrowserProfileErrorModeled::InternalServerException(InternalServerException {
                 message: Some("the browser profile store is unavailable".to_string()),

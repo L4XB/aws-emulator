@@ -9,10 +9,19 @@
 //! * a value outside a modelled constraint is refused in AWS's validation envelope —
 //!   `N validation error(s) detected: ` over one clause per violated constraint — and the
 //!   clause names the offending MEMBER PATH and the CONSTRAINT it broke (the pattern, the
-//!   length bound, the numeric bound, the enum's value set), never the submitted value;
-//! * the error code is chosen per violation class: text past its modelled length maximum
-//!   is `TextSizeLimitExceededException`, every other bad value
+//!   length bound, the numeric bound, the enum's value set), never a value: not the one
+//!   the caller submitted, and not a `null` for a member it left out;
+//! * the error code names the LAYER that decided the refusal: clinical text past the
+//!   length limit the served operation enforces is this service's own
+//!   `TextSizeLimitExceededException`; every other constraint on the input of a
+//!   synchronous text-inference call is weighed by the request pipeline ahead of the
+//!   handler and carries that layer's `ValidationException`; a constraint on an input an
+//!   asynchronous job operation resolves itself is the modelled
 //!   `InvalidRequestException`;
+//! * a body value whose JSON class the modelled type of its member admits no reading of
+//!   never became a value at all, so it is refused before any constraint is weighed, with
+//!   the protocol's `SerializationException` and the sentence naming the class sent and
+//!   the modelled type it could not become;
 //! * the limit a submitted document is measured against is a number of CHARACTERS of that
 //!   document, one per Unicode code point, so a document of as many code points as the
 //!   limit allows is analysed however many bytes or UTF-16 code units encode it, and the
@@ -218,7 +227,7 @@ async fn a_constraint_refusal_names_the_member_path_and_the_constraint() {
             "DescribeEntitiesDetectionV2Job",
             json!({}),
             "InvalidRequestException",
-            "1 validation error detected: Value null at 'jobId' failed to satisfy constraint: \
+            "1 validation error detected: Value at 'jobId' failed to satisfy constraint: \
              Member must not be null"
                 .to_string(),
         ),
@@ -307,7 +316,7 @@ async fn a_constraint_refusal_names_the_member_path_and_the_constraint() {
             "text below its length minimum",
             "DetectEntitiesV2",
             json!({"Text": ""}),
-            "InvalidRequestException",
+            "ValidationException",
             one_error("text", "Member must have length greater than or equal to 1"),
         ),
         (
@@ -412,7 +421,7 @@ async fn every_modelled_error_reports_its_sentence_in_the_message_member() {
             "StopEntitiesDetectionV2Job",
             json!({}),
             "InvalidRequestException",
-            "1 validation error detected: Value null at 'jobId' failed to satisfy constraint: \
+            "1 validation error detected: Value at 'jobId' failed to satisfy constraint: \
              Member must not be null"
                 .to_string(),
         ),
@@ -464,7 +473,7 @@ async fn every_modelled_error_reports_its_sentence_in_the_message_member() {
             "text below its length minimum",
             "InferRxNorm",
             json!({"Text": ""}),
-            "InvalidRequestException",
+            "ValidationException",
             one_error("text", "Member must have length greater than or equal to 1"),
         ),
         (
@@ -979,7 +988,7 @@ async fn a_provided_data_access_role_arn_outside_its_shape_is_tagged() {
     assert_eq!(
         error_message(&answer),
         Some(
-            "1 validation error detected: Value null at 'dataAccessRoleArn' failed to satisfy \
+            "1 validation error detected: Value at 'dataAccessRoleArn' failed to satisfy \
              constraint: Member must not be null"
         ),
         "case an absent role ARN: expected the absent-member clause, got {answer}"
@@ -1228,5 +1237,357 @@ async fn text_escaping_an_unpaired_surrogate_is_refused_as_an_encoding_failure()
         Some("InvalidEncodingException"),
         "case a job submission: an operation that takes no document declares no encoding \
          error, got {answer}"
+    );
+}
+
+/// The wire error class the request pipeline refuses a readable value outside a modelled
+/// constraint with, ahead of the handler.
+const VALIDATION_EXCEPTION: &str = "ValidationException";
+
+/// The wire error class the codec refuses a value it could not read at all with.
+const SERIALIZATION_EXCEPTION: &str = "SerializationException";
+
+/// RULE: the error class of a refusal decided BEFORE the handler names the layer that
+/// decided it — the request pipeline's `ValidationException` for a constraint weighed on
+/// the input of a synchronous text-inference call, this service's own
+/// `TextSizeLimitExceededException` for clinical text past the limit that operation
+/// enforces, and the modelled `InvalidRequestException` for an input an asynchronous job
+/// operation resolves itself.
+///
+/// The rows span both families: every operation of this model that takes clinical text,
+/// against each constraint its document member carries (absent, under the minimum, past the
+/// limit), and the job operations against each constraint class their own inputs carry.
+#[tokio::test]
+async fn a_pre_handler_refusal_carries_the_class_of_the_layer_that_decided_it() {
+    let router = router();
+
+    // Every operation of this model that takes clinical text, with the limit it enforces
+    // (`smithy_query(query="operation",operation="DetectEntities,DetectEntitiesV2,DetectPHI,InferICD10CM,InferRxNorm,InferSNOMEDCT")`
+    // and this service's own published limits).
+    let text_operations: &[(&str, usize)] = &[
+        ("DetectEntities", 20_000),
+        ("DetectEntitiesV2", 20_000),
+        ("DetectPHI", 20_000),
+        ("InferICD10CM", 10_000),
+        ("InferRxNorm", 10_000),
+        ("InferSNOMEDCT", 5_000),
+    ];
+
+    for (operation, limit) in text_operations {
+        // A document the caller left out, and one that is present and under the modelled
+        // length minimum: both are values the pipeline weighed, so both are its class.
+        for (case, body) in [
+            ("the document left out", json!({})),
+            ("a document under the length minimum", json!({"Text": ""})),
+        ] {
+            let case = format!("{operation}: {case}");
+            let (status, answer) = call(&router, operation, &body).await;
+            assert_eq!(
+                status, 400,
+                "case {case:?}: expected 400, got {status} {answer}"
+            );
+            assert_eq!(
+                answer["__type"].as_str(),
+                Some(VALIDATION_EXCEPTION),
+                "case {case:?}: expected {VALIDATION_EXCEPTION}, got {answer}"
+            );
+        }
+
+        // The one condition this service models an error of its own for keeps that error.
+        let over = json!({"Text": "a".repeat(limit + 1)});
+        let case = format!("{operation}: a document one character past the limit");
+        let (status, answer) = call(&router, operation, &over).await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected 400, got {status} {answer}"
+        );
+        assert_eq!(
+            answer["__type"].as_str(),
+            Some("TextSizeLimitExceededException"),
+            "case {case:?}: expected the modelled text-size error, got {answer}"
+        );
+    }
+
+    // The other family: an input a job operation resolves itself stays the modelled client
+    // error, whichever constraint class it broke.
+    let job_cases: Vec<(&str, &str, Value)> = vec![
+        (
+            "a job id left out",
+            "StopRxNormInferenceJob",
+            json!({}),
+        ),
+        (
+            "a job id outside its pattern",
+            "DescribePHIDetectionJob",
+            json!({"JobId": "not#a#valid#job#id!"}),
+        ),
+        (
+            "a job id past its length maximum",
+            "DescribeRxNormInferenceJob",
+            json!({"JobId": "j".repeat(33)}),
+        ),
+        (
+            "a filter name outside its pattern",
+            "ListSNOMEDCTInferenceJobs",
+            json!({"Filter": {"JobName": "bad#name#!"}}),
+        ),
+        (
+            "a page size above its range maximum",
+            "ListICD10CMInferenceJobs",
+            json!({"MaxResults": 501}),
+        ),
+        (
+            "a language code the enum does not carry",
+            "StartEntitiesDetectionV2Job",
+            start_body(vec![("LanguageCode", json!("fr"))]),
+        ),
+        (
+            "a data-access role ARN outside the modelled shape",
+            "StartPHIDetectionJob",
+            start_body(vec![("DataAccessRoleArn", json!("not-a-valid-arn"))]),
+        ),
+    ];
+    for (case, operation, body) in job_cases {
+        let (status, answer) = call(&router, operation, &body).await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected 400, got {status} {answer}"
+        );
+        assert_eq!(
+            answer["__type"].as_str(),
+            Some("InvalidRequestException"),
+            "case {case:?}: expected the modelled client error, got {answer}"
+        );
+    }
+}
+
+/// RULE: a clause of this service's validation envelope states no value — not the one the
+/// caller submitted, and not a `null` for a member the request never carried.
+///
+/// The rows span the members this model requires across both families and each class of
+/// value that could otherwise be echoed back.
+#[tokio::test]
+async fn no_clause_states_a_value() {
+    let router = router();
+
+    // (case, operation, body, the member the clause names, the requirement it states)
+    let cases: Vec<(&str, &str, Value, &str, &str)> = vec![
+        (
+            "a document left out",
+            "InferRxNorm",
+            json!({}),
+            "text",
+            "Member must not be null",
+        ),
+        (
+            "a document left out of another text operation",
+            "DetectPHI",
+            json!({}),
+            "text",
+            "Member must not be null",
+        ),
+        (
+            "a document under the length minimum",
+            "InferICD10CM",
+            json!({"Text": ""}),
+            "text",
+            "Member must have length greater than or equal to 1",
+        ),
+        (
+            "a job id left out",
+            "StopPHIDetectionJob",
+            json!({}),
+            "jobId",
+            "Member must not be null",
+        ),
+        (
+            "a job id past its length maximum",
+            "DescribeSNOMEDCTInferenceJob",
+            json!({"JobId": "j".repeat(33)}),
+            "jobId",
+            "Member must have length less than or equal to 32",
+        ),
+        (
+            "a page size below its range minimum",
+            "ListPHIDetectionJobs",
+            json!({"MaxResults": 0}),
+            "maxResults",
+            "Member must have value greater than or equal to 1",
+        ),
+        (
+            "a filter name past its length maximum, nested one level down",
+            "ListRxNormInferenceJobs",
+            json!({"Filter": {"JobName": "n".repeat(257)}}),
+            "filter.jobName",
+            "Member must have length less than or equal to 256",
+        ),
+    ];
+
+    for (case, operation, body, member, requirement) in cases {
+        let (status, answer) = call(&router, operation, &body).await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected 400, got {status} {answer}"
+        );
+        let expected = one_error(member, requirement);
+        assert_eq!(
+            error_message(&answer),
+            Some(expected.as_str()),
+            "case {case:?}: expected {expected:?}, got {answer}"
+        );
+        assert!(
+            !error_message(&answer).unwrap_or_default().contains("Value null"),
+            "case {case:?}: no clause states a value, got {answer}"
+        );
+    }
+}
+
+/// RULE: a body value whose JSON class the modelled type of its member admits no reading of
+/// never became a value at all, so no constraint was ever weighed: it is refused by the
+/// codec with `SerializationException` and the sentence naming the CLASS of value sent and
+/// the modelled type it could not become, carried in the capitalised `Message` member. A
+/// value that WAS read and then broke a rule is the constraint layer's, and keeps its own
+/// class.
+///
+/// The rows differ along the class of value sent and the modelled type of the member it is
+/// bound to, over several operations and members of this service.
+#[tokio::test]
+async fn a_value_the_codec_cannot_read_is_a_serialization_failure() {
+    let router = router();
+
+    // (case, operation, the body exactly as it travels, the sentence expected)
+    let rows: &[(&str, &str, &str, &str)] = &[
+        (
+            "a number bound to the document member",
+            "InferRxNorm",
+            r#"{"Text":12345}"#,
+            "NUMBER_VALUE can not be converted to a String",
+        ),
+        (
+            "a fraction bound to the document member",
+            "InferRxNorm",
+            r#"{"Text":1.5}"#,
+            "NUMBER_VALUE can not be converted to a String",
+        ),
+        (
+            "a flag bound to the document member",
+            "InferSNOMEDCT",
+            r#"{"Text":true}"#,
+            "BOOLEAN_VALUE can not be converted to a String",
+        ),
+        (
+            "an object bound to the document member",
+            "DetectEntitiesV2",
+            r#"{"Text":{"body":"Patient reports a headache."}}"#,
+            "OBJECT_VALUE can not be converted to a String",
+        ),
+        (
+            "a list bound to the document member",
+            "DetectPHI",
+            r#"{"Text":["Patient Jane Doe."]}"#,
+            "ARRAY_VALUE can not be converted to a String",
+        ),
+        (
+            "a number bound to a job-id member",
+            "DescribePHIDetectionJob",
+            r#"{"JobId":7}"#,
+            "NUMBER_VALUE can not be converted to a String",
+        ),
+        (
+            "a quoted literal bound to a page-size member",
+            "ListPHIDetectionJobs",
+            r#"{"MaxResults":"20"}"#,
+            "STRING_VALUE can not be converted to an Integer",
+        ),
+        (
+            "a fraction bound to a page-size member",
+            "ListRxNormInferenceJobs",
+            r#"{"MaxResults":10.5}"#,
+            "NUMBER_VALUE can not be converted to an Integer",
+        ),
+        (
+            "a quoted literal bound to a filter member",
+            "ListEntitiesDetectionV2Jobs",
+            r#"{"Filter":"JobName=analysis"}"#,
+            "STRING_VALUE can not be converted to a Structure",
+        ),
+        (
+            "a list bound to an input-configuration member",
+            "StartPHIDetectionJob",
+            r#"{"InputDataConfig":[],"OutputDataConfig":{"S3Bucket":"out-bucket"},"DataAccessRoleArn":"arn:aws:iam::123456789012:role/CMRole","LanguageCode":"en"}"#,
+            "ARRAY_VALUE can not be converted to a Structure",
+        ),
+    ];
+
+    for (case, operation, body, sentence) in rows {
+        let (status, answer) = call_raw(&router, operation, body).await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: a body that cannot be read is a client fault, got {status} {answer}"
+        );
+        assert_eq!(
+            answer["__type"].as_str(),
+            Some(SERIALIZATION_EXCEPTION),
+            "case {case:?}: expected {SERIALIZATION_EXCEPTION}, got {answer}"
+        );
+        assert_eq!(
+            answer["Message"].as_str(),
+            Some(*sentence),
+            "case {case:?}: expected the sentence under the capitalised member, got {answer}"
+        );
+        // The refusal names the CLASS of value, never the value: nothing of a patient's
+        // note is echoed back.
+        let message = answer["Message"].as_str().unwrap_or_default();
+        assert!(
+            !message.contains("Patient") && !message.contains("12345"),
+            "case {case:?}: the refusal must echo nothing of the request, got {message:?}"
+        );
+    }
+
+    // The other side of the split, on the same members: a value the codec CAN read, and
+    // then refuses for the rule it broke, is not a deserialization failure.
+    for (case, operation, body) in [
+        ("a document under the length minimum", "InferRxNorm", r#"{"Text":""}"#),
+        ("a document left out", "InferRxNorm", "{}"),
+        (
+            "a page size outside its modelled range",
+            "ListPHIDetectionJobs",
+            r#"{"MaxResults":501}"#,
+        ),
+        (
+            "a job id outside its modelled pattern",
+            "DescribePHIDetectionJob",
+            r#"{"JobId":"not#a#valid#job#id!"}"#,
+        ),
+    ] {
+        let (status, answer) = call_raw(&router, operation, body).await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected 400, got {status} {answer}"
+        );
+        assert_ne!(
+            answer["__type"].as_str(),
+            Some(SERIALIZATION_EXCEPTION),
+            "case {case:?}: a value that was READ is no deserialization failure, got {answer}"
+        );
+        assert!(
+            !error_message(&answer)
+                .unwrap_or_default()
+                .contains("can not be converted"),
+            "case {case:?}: expected a constraint refusal, got {answer}"
+        );
+    }
+
+    // And a readable document reaches the operation: the layer claims nothing it should not.
+    let (status, answer) = call_raw(
+        &router,
+        "InferRxNorm",
+        r#"{"Text":"Patient takes metformin 500 mg twice daily."}"#,
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case \"a readable document\": expected the request to reach the operation, got \
+         {status} {answer}"
     );
 }

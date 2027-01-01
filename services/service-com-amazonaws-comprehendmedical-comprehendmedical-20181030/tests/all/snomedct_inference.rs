@@ -818,7 +818,7 @@ async fn a_text_outside_the_accepted_length_is_refused() {
             "empty text, one under the length minimum",
             String::new(),
             400,
-            "InvalidRequestException",
+            "ValidationException",
             "1 validation error detected: Value at 'text' failed to satisfy constraint: Member \
              must have length greater than or equal to 1"
                 .to_string(),

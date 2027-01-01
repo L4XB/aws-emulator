@@ -7,8 +7,10 @@
 //! it sits at, what it failed and what it held — and leaves the words to the service,
 //! because no model records them. This module is that wording for every constrained
 //! member of every operation of this service: ONE formatter, so no operation can state a
-//! refusal its own way, and nothing here is keyed to an operation or to a submitted
-//! value.
+//! refusal its own way, and nothing here is keyed to a submitted value. What it does read
+//! about the served operation is the FAMILY it belongs to and the text limit it publishes
+//! ([`crate::service::text_limit`]), because both decide the refusal the recorded wire
+//! carries.
 //!
 //! The dialect it implements:
 //!
@@ -17,18 +19,25 @@
 //!   CONSTRAINT it broke (the pattern, the length bound, the numeric bound, the enum's
 //!   value set), both taken from the framework's own structural description of the
 //!   violation, so the message always reports WHICH constraint failed;
-//! * the submitted value is NEVER echoed back: the clause reads
-//!   `Value at '<path>' …`. Every input of this service may carry a patient's clinical
-//!   text or an identifier derived from it, and the member plus the constraint are what
-//!   a caller acts on. An ABSENT member is still reported as the `null` it was — a fact
-//!   of the request's shape rather than a value the caller sent;
+//! * NO clause states a value: it reads `Value at '<path>' …` whether the caller sent a
+//!   value the constraint refused or left the member out altogether. Every input of this
+//!   service may carry a patient's clinical text or an identifier derived from it, and the
+//!   member plus the constraint are what a caller acts on; the recorded wire shows the
+//!   absent-member clause carrying no value token either, so the `null` that stands for an
+//!   absent value is not stated any more than a submitted one is;
 //! * a `@pattern` requirement quotes the model's expression verbatim, anchors included:
 //!   a caller that lifts the expression out of the message gets the one the model
 //!   declares;
-//! * the error CODE is chosen per violation class, not per operation: text past its
-//!   modelled length maximum is this service's own `TextSizeLimitExceededException`,
-//!   which every text-inference operation declares for exactly that, and everything else
-//!   is the `InvalidRequestException` every operation declares for a bad value;
+//! * the error CODE names the layer that DECIDED the refusal rather than the operation
+//!   that was called. Clinical text past the length maximum the served operation enforces
+//!   is the one condition this service models an error of its own for
+//!   (`TextSizeLimitExceededException`, declared by every text-inference operation for
+//!   exactly that), so it keeps that code. Every other constraint on the input of a
+//!   SYNCHRONOUS text-inference call is weighed by the request pipeline ahead of the
+//!   handler, and carries that pipeline's own `ValidationException`. A constraint on an
+//!   input an ASYNCHRONOUS job operation resolves itself — a job id, a filter, a page
+//!   size, the data-access role — is the operation's to refuse, under the modelled
+//!   `InvalidRequestException` every operation of this model declares for a bad value;
 //! * one clause is stated per OPERATION rather than per shape: the length maximum a
 //!   text clause names is the limit the served operation enforces
 //!   ([`crate::service::text_limit`]), which for one of them is narrower than the
@@ -53,6 +62,13 @@ const INVALID_REQUEST_EXCEPTION: &str = "InvalidRequestException";
 /// operations that take clinical text.
 const TEXT_SIZE_LIMIT_EXCEEDED_EXCEPTION: &str = "TextSizeLimitExceededException";
 
+/// The error code a constraint the REQUEST PIPELINE weighed is answered with:
+/// `ValidationException`, the class that layer refuses a readable value with. This model
+/// declares a shape of that name as well (`@httpError 400`, a `Message` member), so the
+/// status and the body member are the same ones every other refusal of this service
+/// carries; what the code says is that nothing of the request reached the operation.
+const VALIDATION_EXCEPTION: &str = "ValidationException";
+
 /// The member carrying the clinical text of a synchronous inference call, as a validation
 /// path spells it: `smithy_query(query="operation",operation="DetectEntitiesV2,InferRxNorm")`
 /// shows `Text` targeting `BoundedLengthString` (`@length 1..20000`) and
@@ -74,9 +90,9 @@ const DATA_ACCESS_ROLE_ARN_MEMBER: &str = "dataAccessRoleArn";
 const DATA_ACCESS_ROLE_ARN_INVALID: &str =
     "DATA_ACCESS_ROLE_ARN_INVALID: The provided dataAccessRoleArn is invalid.";
 
-/// The subject the framework renders for a violation carrying no value, and the subject a
-/// clause whose value is WITHHELD carries instead: a value this service declines to echo
-/// is not an absent one, so it is not reported as `null`.
+/// The subject the framework renders for a violation carrying no value, and the subject
+/// every clause of this dialect carries instead: the slot a value would be stated in is
+/// empty, so the `null` that stands for an absent one is not stated there either.
 const NULL_SUBJECT: &str = "Value null at '";
 const WITHHELD_SUBJECT: &str = "Value at '";
 
@@ -97,8 +113,27 @@ fn submitted_value_of(violation: &Violation, member: &str) -> bool {
         && member_of(&violation.path).eq_ignore_ascii_case(member)
 }
 
-/// The code the whole refusal travels with: text past its modelled length maximum is the
-/// text-size error, every other bad value the generic client error.
+/// Whether the request being refused addressed a SYNCHRONOUS text-inference operation —
+/// the family whose whole input is the submitted document, which the request pipeline
+/// weighs before the operation is reached.
+///
+/// Asked of the operation this request was routed to, read from the scope the
+/// served-operation layer opens because the refusal seam is handed no request, and
+/// answered by the one table that knows the family ([`crate::service::text_limit`]): an
+/// operation that publishes a text limit is one of them, and a job operation is not.
+/// Outside a served request (this module's own tests) no operation is in scope, so nothing
+/// is claimed for the pipeline.
+fn weighed_by_the_request_pipeline() -> bool {
+    ::service_common::restated_refusal::served_operation()
+        .as_deref()
+        .and_then(super::text_limit::text_limit)
+        .is_some()
+}
+
+/// The code the whole refusal travels with: text past its modelled length maximum is this
+/// service's own text-size error, every other constraint the request pipeline weighed is
+/// that layer's `ValidationException`, and a constraint an operation resolves itself is the
+/// modelled client error.
 fn code_for(violations: &[Violation]) -> &'static str {
     let text_too_long = violations.iter().any(|violation| {
         member_of(&violation.path).eq_ignore_ascii_case(TEXT_MEMBER)
@@ -106,6 +141,8 @@ fn code_for(violations: &[Violation]) -> &'static str {
     });
     if text_too_long {
         TEXT_SIZE_LIMIT_EXCEEDED_EXCEPTION
+    } else if weighed_by_the_request_pipeline() {
+        VALIDATION_EXCEPTION
     } else {
         INVALID_REQUEST_EXCEPTION
     }
@@ -156,23 +193,20 @@ pub(crate) fn text_over_limit(limit: i32) -> String {
 ///
 /// The requirement sentence and the member path are the framework's own
 /// ([`Violation::message`]), so this service cannot drift from them; what this chooses is
-/// that the submitted value is withheld, and which limit a text-length clause names
+/// that no value is stated, and which limit a text-length clause names
 /// ([`constraint_of`]).
 fn clause(violation: &Violation) -> String {
-    let withhold = violation.value.is_some() || violation.sensitive;
     let restated = Violation {
         path: violation.path.clone(),
         kind: constraint_of(violation),
         value: None,
         sensitive: violation.sensitive,
     };
-    let stated = restated.message();
-    if withhold {
-        // Rendered as the framework renders a violation with no value, then stripped of
-        // the `null` that stands for one: the value exists and is withheld.
-        return stated.replacen(NULL_SUBJECT, WITHHELD_SUBJECT, 1);
-    }
-    stated
+    // Rendered as the framework renders a violation with no value, then stripped of the
+    // `null` that stands for one: this service states the member and the requirement, and
+    // no token where a value would go — for a value it declines to echo and for a member
+    // the request never carried alike.
+    restated.message().replacen(NULL_SUBJECT, WITHHELD_SUBJECT, 1)
 }
 
 /// AWS's envelope over one clause per violation, in the order the walk found them.
@@ -245,12 +279,12 @@ mod tests {
         }
     }
 
-    /// RULE: a clause names the member path and the constraint that failed, and withholds
-    /// the submitted value; an absent member is reported as the `null` it was.
+    /// RULE: a clause names the member path and the constraint that failed, and states no
+    /// value — a member the request left out reads the same as one whose value was refused.
     #[test]
-    fn a_clause_states_the_constraint_and_withholds_the_value() {
+    fn a_clause_states_the_constraint_and_no_value() {
         // (case, path, kind, submitted value, the clause expected)
-        let rows: [(&str, &str, ViolationKind, Option<&str>, &str); 7] = [
+        let rows: [(&str, &str, ViolationKind, Option<&str>, &str); 8] = [
             (
                 "a value outside its pattern",
                 "jobId",
@@ -302,7 +336,14 @@ mod tests {
                 "jobId",
                 ViolationKind::MissingRequiredMember,
                 None,
-                "Value null at 'jobId' failed to satisfy constraint: Member must not be null",
+                "Value at 'jobId' failed to satisfy constraint: Member must not be null",
+            ),
+            (
+                "the document itself, absent",
+                "text",
+                ViolationKind::MissingRequiredMember,
+                None,
+                "Value at 'text' failed to satisfy constraint: Member must not be null",
             ),
         ];
 
@@ -353,8 +394,8 @@ mod tests {
         );
     }
 
-    /// RULE: text past its length MAXIMUM is the text-size error; every other bad value,
-    /// including text under its minimum, is the generic client error.
+    /// RULE: text past its length MAXIMUM is the text-size error; outside a served request
+    /// every other bad value is the modelled client error the job operations refuse with.
     #[test]
     fn only_text_past_its_length_maximum_is_the_text_size_error() {
         // (case, path, kind, the code expected)
@@ -395,6 +436,144 @@ mod tests {
         }
     }
 
+    /// One refusal of a served request: what broke, and the error class the answer carries.
+    struct ClassRow {
+        /// What the row is about, named in every assertion.
+        case: &'static str,
+        /// The operation the request addressed.
+        operation: &'static str,
+        /// The member path the violation sits at.
+        path: &'static str,
+        /// The constraint it broke.
+        kind: ViolationKind,
+        /// The error code the refusal must carry.
+        code: &'static str,
+    }
+
+    /// RULE: the error code names the LAYER that decided the refusal of the request being
+    /// served — the request pipeline's `ValidationException` for a constraint weighed on
+    /// the input of a synchronous text-inference call, this service's own
+    /// `TextSizeLimitExceededException` for clinical text past the limit that operation
+    /// enforces, and the modelled `InvalidRequestException` for an input an asynchronous
+    /// job operation resolves itself.
+    ///
+    /// The rows span both families over several operations of each and every constraint
+    /// class this service's inputs carry, rather than the one operation and one bound a
+    /// recording reaches.
+    #[tokio::test]
+    async fn the_code_names_the_layer_that_refused_the_request() {
+        let rows: &[ClassRow] = &[
+            ClassRow {
+                case: "text under its length minimum, ontology linking against RxNorm",
+                operation: "InferRxNorm",
+                path: "text",
+                kind: ViolationKind::MinLength(1),
+                code: VALIDATION_EXCEPTION,
+            },
+            ClassRow {
+                case: "the document left out of an ontology-linking call",
+                operation: "InferRxNorm",
+                path: "text",
+                kind: ViolationKind::MissingRequiredMember,
+                code: VALIDATION_EXCEPTION,
+            },
+            ClassRow {
+                case: "text under its length minimum, entity detection",
+                operation: "DetectEntitiesV2",
+                path: "text",
+                kind: ViolationKind::MinLength(1),
+                code: VALIDATION_EXCEPTION,
+            },
+            ClassRow {
+                case: "the document left out of an identifier-detection call",
+                operation: "DetectPHI",
+                path: "text",
+                kind: ViolationKind::MissingRequiredMember,
+                code: VALIDATION_EXCEPTION,
+            },
+            ClassRow {
+                case: "text under its length minimum, the deprecated entity detection",
+                operation: "DetectEntities",
+                path: "text",
+                kind: ViolationKind::MinLength(1),
+                code: VALIDATION_EXCEPTION,
+            },
+            ClassRow {
+                case: "the document left out of a SNOMED CT call",
+                operation: "InferSNOMEDCT",
+                path: "text",
+                kind: ViolationKind::MissingRequiredMember,
+                code: VALIDATION_EXCEPTION,
+            },
+            ClassRow {
+                case: "text past the limit ontology linking against ICD-10-CM enforces",
+                operation: "InferICD10CM",
+                path: "text",
+                kind: ViolationKind::MaxLength(10_000),
+                code: TEXT_SIZE_LIMIT_EXCEEDED_EXCEPTION,
+            },
+            ClassRow {
+                case: "text past the narrower limit of the operation that was called",
+                operation: "InferSNOMEDCT",
+                path: "text",
+                kind: ViolationKind::MaxLength(10_000),
+                code: TEXT_SIZE_LIMIT_EXCEEDED_EXCEPTION,
+            },
+            ClassRow {
+                case: "a job id outside its pattern",
+                operation: "DescribePHIDetectionJob",
+                path: "jobId",
+                kind: ViolationKind::Pattern(r"^([\p{L}\p{Z}\p{N}_.:/=+\-%@]*)$".to_string()),
+                code: INVALID_REQUEST_EXCEPTION,
+            },
+            ClassRow {
+                case: "a job id left out of a stop",
+                operation: "StopRxNormInferenceJob",
+                path: "jobId",
+                kind: ViolationKind::MissingRequiredMember,
+                code: INVALID_REQUEST_EXCEPTION,
+            },
+            ClassRow {
+                case: "a page size above its range maximum",
+                operation: "ListRxNormInferenceJobs",
+                path: "maxResults",
+                kind: ViolationKind::MaxValue("500".to_string()),
+                code: INVALID_REQUEST_EXCEPTION,
+            },
+            ClassRow {
+                case: "a filter name past its length maximum",
+                operation: "ListPHIDetectionJobs",
+                path: "filter.jobName",
+                kind: ViolationKind::MaxLength(256),
+                code: INVALID_REQUEST_EXCEPTION,
+            },
+            ClassRow {
+                case: "a data-access role ARN under its length minimum",
+                operation: "StartPHIDetectionJob",
+                path: "dataAccessRoleArn",
+                kind: ViolationKind::MinLength(20),
+                code: INVALID_REQUEST_EXCEPTION,
+            },
+        ];
+        for row in rows {
+            let case = row.case;
+            // A member the request did not carry holds no value; every other row is a value
+            // the caller sent.
+            let sent = (!matches!(row.kind, ViolationKind::MissingRequiredMember)).then_some("x");
+            let refusal = Refusal::Invalid(vec![violation(row.path, row.kind.clone(), sent)]);
+            let stated = ::service_common::restated_refusal::serving(row.operation, async {
+                refused(&refusal)
+            })
+            .await
+            .expect("a constraint refusal is stated");
+            assert_eq!(
+                stated.code, row.code,
+                "case {case:?}: expected {:?}, got {:?}",
+                row.code, stated.code
+            );
+        }
+    }
+
     /// RULE: a data-access role ARN the caller PROVIDED outside its modelled shape is the
     /// tagged sentence, whichever of the member's constraints it broke and wherever the
     /// member sits; an absent one is the boundary clause for an absent member.
@@ -428,7 +607,7 @@ mod tests {
                 "dataAccessRoleArn",
                 ViolationKind::MissingRequiredMember,
                 None,
-                "1 validation error detected: Value null at 'dataAccessRoleArn' failed to satisfy \
+                "1 validation error detected: Value at 'dataAccessRoleArn' failed to satisfy \
                  constraint: Member must not be null",
             ),
         ];

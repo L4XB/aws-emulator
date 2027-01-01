@@ -662,7 +662,7 @@ async fn the_same_text_always_gets_the_same_answer() {
 async fn a_text_outside_the_modelled_length_is_refused() {
     let router = router();
     let cases: Vec<(&str, String, u16, &str)> = vec![
-        ("empty text", String::new(), 400, "InvalidRequestException"),
+        ("empty text", String::new(), 400, "ValidationException"),
         (
             "one character, the shortest accepted text",
             "a".to_string(),

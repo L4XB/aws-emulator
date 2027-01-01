@@ -182,10 +182,12 @@ async fn the_text_inference_operations_answer_not_implemented() {
     }
 }
 
-/// A value outside a modelled constraint is refused with this service's own client
-/// error — before any handler runs, so a stubbed operation still refuses a bad request
+/// A value outside a modelled constraint is refused with the error class of the layer that
+/// decided it — before any handler runs, so a stubbed operation still refuses a bad request
 /// with a 400 rather than its 501. Text past the length limit is a
-/// `TextSizeLimitExceededException`, every other bad value an `InvalidRequestException`.
+/// `TextSizeLimitExceededException`; every other constraint on a synchronous text call is
+/// the request pipeline's `ValidationException`; an input a job operation resolves itself is
+/// the modelled `InvalidRequestException`.
 #[tokio::test]
 async fn a_bad_value_is_refused_with_the_services_own_error() {
     let oversize = "a".repeat(20_001);
@@ -195,7 +197,7 @@ async fn a_bad_value_is_refused_with_the_services_own_error() {
             "empty text",
             "DetectEntitiesV2",
             json!({"Text": ""}),
-            "InvalidRequestException",
+            "ValidationException",
         ),
         (
             "text past the 20000 character limit",
@@ -213,7 +215,7 @@ async fn a_bad_value_is_refused_with_the_services_own_error() {
             "absent required text",
             "DetectEntitiesV2",
             json!({}),
-            "InvalidRequestException",
+            "ValidationException",
         ),
         (
             "job id past the 32 character limit",

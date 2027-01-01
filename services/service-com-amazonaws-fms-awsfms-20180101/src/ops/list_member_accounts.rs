@@ -2,10 +2,8 @@
 
 //! @op ListMemberAccounts
 //!
-//! Reports the accounts of the Firewall Manager administrator's organization that
-//! this service's store records
-//! ([`crate::state::ComAmazonawsFmsAwsfms20180101State::member_accounts`]), one
-//! bounded page at a time. A REPORTING operation: it writes nothing.
+//! Page through the union of the local FMS accounts and the caller's
+//! Organizations roster, as used for membership and compliance decisions.
 //!
 //! Organization-scoped, so it is answered only for a Firewall Manager administrator
 //! or the organization's management account — the gate in
@@ -145,8 +143,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     type Error = ListMemberAccountsError;
 
     const NAME: &'static str = "ListMemberAccounts";
-    const INPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::LIST_MEMBER_ACCOUNTS_INPUT_SCHEMA;
-    const OUTPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::LIST_MEMBER_ACCOUNTS_OUTPUT_SCHEMA;
+    const INPUT_SCHEMA: &'static ::aws_smithy_schema::Schema =
+        super::types::LIST_MEMBER_ACCOUNTS_INPUT_SCHEMA;
+    const OUTPUT_SCHEMA: &'static ::aws_smithy_schema::Schema =
+        super::types::LIST_MEMBER_ACCOUNTS_OUTPUT_SCHEMA;
     const SUCCESS_STATUS: u16 = 200u16;
 
     async fn handle(
@@ -163,6 +163,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
+        // Read Organizations before taking the FMS lock, following the order
+        // in ListComplianceStatus. A missing organization leaves the local set intact.
+        let roster = crate::state::caller_organization_accounts(&*self.engine);
         let store = state.lock();
         // ONE reading of the clock for the whole request: the gate and the
         // organisation's roster this page serves are both clock-derived, so they
@@ -207,7 +210,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The member accounts are ordered by account id, so a page boundary is a
         // key: resume at the first id at or after the token's. With no token the
         // lower bound is the empty id, which sorts before every account id.
-        let accounts = store.member_accounts(now);
+        let accounts =
+            crate::state::organization_member_accounts(roster, store.member_accounts(now));
         let lower = start.unwrap_or_default();
         let mut remaining = accounts.range(lower..);
 
@@ -219,10 +223,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // A token only when an account is left AFTER this page, so the last page
         // carries none.
         let next_token = remaining.next().map(|account_id| {
-            crate::state::encode_account_page_token(
-                crate::state::MEMBER_ACCOUNTS_PAGE,
-                account_id,
-            )
+            crate::state::encode_account_page_token(crate::state::MEMBER_ACCOUNTS_PAGE, account_id)
         });
 
         Ok(ListMemberAccountsOutput {

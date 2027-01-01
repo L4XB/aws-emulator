@@ -8,8 +8,8 @@
 //! required of these members is that the caller holding them can OPEN them.
 //!
 //! The RULE this suite asserts: a URL an operation hands a caller to fetch later is rooted on
-//! the address THAT CALLER reached this emulator at — the address it dialled, port included —
-//! identifies the domain it belongs to on that address, and a fetch of that URL, byte for byte
+//! the suffix the address THAT CALLER reached this emulator at names — port included — carries
+//! the domain it belongs to as that host's leftmost label, and a fetch of that URL, byte for byte
 //! as it was handed out, reaches the resource it names. The sibling suites assert the
 //! composition of the members; this one closes the loop the read opens: whatever `GetDomain`
 //! reports is dialled back, whichever address the reader itself was reached at, through the
@@ -23,14 +23,13 @@
 //! the reported envelope. Every assertion names its case and the actual value.
 
 use crate::domain_endpoint_addressing::{
-    announced_authority_of, announced_local_authority, announced_suffix,
-    authority_admits_an_identity_label, expected_id_endpoint, expected_name_endpoint,
+    announced_authority_of, announced_suffix, expected_id_endpoint, expected_name_endpoint,
     reached_addresses, signed_parts, Omni, MODELLED_TARGET, REGION,
 };
 
 use service_com_amazonaws_cloudwatchomni_cloudwatchomnifrontend as omni;
 
-use omni::state::{DomainEndpointRoute, domain_endpoint_route};
+use omni::state::DomainEndpointRoute;
 
 /// The address the CREATE of each row is reached at — deliberately not any row's own reading
 /// address, so a member the read reports on the reader's address cannot have been frozen by
@@ -81,8 +80,6 @@ async fn every_endpoint_the_read_hands_out_is_fetchable_as_it_was_handed_out() {
             "case {case:?}: a domain carrying a name publishes exactly one custom endpoint, got \
              {custom:?}"
         );
-        let reached = base.split_once("://").map_or(base.as_str(), |(_s, rest)| rest);
-        let admits_a_label = authority_admits_an_identity_label(reached);
 
         for (member, url, identity, expected) in [
             (
@@ -106,37 +103,20 @@ async fn every_endpoint_the_read_hands_out_is_fetchable_as_it_was_handed_out() {
             );
             let (authority, path) = authority_and_path(case, &url);
 
-            // What is advertised is what is answered: the address reads back to the identity it
-            // names — as the host's leftmost label, or in this service's plane path — and a
-            // fetch of the URL as handed out renders that domain's page.
-            match admits_a_label {
-                true => {
-                    assert!(
-                        matches!(path.as_str(), "" | "/"),
-                        "case {case:?}: {member} addresses the root of its own host, got {path:?}"
-                    );
-                    let route = omni::state::domain_endpoint_host_route(&authority);
-                    assert_eq!(
-                        route,
-                        Some(DomainEndpointRoute::ByIdentityLabel(identity.as_str())),
-                        "case {case:?}: {member} must read back to the identity {identity:?}, \
-                         got {route:?} for {url:?}"
-                    );
-                }
-                false => {
-                    let route = domain_endpoint_route(&url);
-                    assert!(
-                        matches!(
-                            route,
-                            Some(DomainEndpointRoute::ById(read))
-                                | Some(DomainEndpointRoute::ByName(read))
-                                if read == identity
-                        ),
-                        "case {case:?}: {member} must read back to the identity {identity:?}, \
-                         got {route:?} for {url:?}"
-                    );
-                }
-            }
+            // What is advertised is what is answered: the host reads back to the identity its
+            // leftmost label names, and a fetch of the URL as handed out renders that domain's
+            // page.
+            assert!(
+                matches!(path.as_str(), "" | "/"),
+                "case {case:?}: {member} addresses the root of its own host, got {path:?}"
+            );
+            let route = omni::state::domain_endpoint_host_route(&authority);
+            assert_eq!(
+                route,
+                Some(DomainEndpointRoute::ByIdentityLabel(identity.as_str())),
+                "case {case:?}: {member} must read back to the identity {identity:?}, got \
+                 {route:?} for {url:?}"
+            );
             let (status, media_type, body) = omni.fetch("GET", &url).await;
             assert_eq!(
                 status, 200,
@@ -157,10 +137,7 @@ async fn every_endpoint_the_read_hands_out_is_fetchable_as_it_was_handed_out() {
 
         // Both members are one domain's two addresses, so both sit on the one address the
         // reader itself reached.
-        let announced_on = match admits_a_label {
-            true => announced_suffix(case, &base),
-            false => announced_local_authority(case, &base),
-        };
+        let announced_on = announced_suffix(case, &base);
         for (member, url) in [
             ("domainEndpointUrl", &read.domain_endpoint_url),
             ("customEndpointUrls[0]", &custom[0]),

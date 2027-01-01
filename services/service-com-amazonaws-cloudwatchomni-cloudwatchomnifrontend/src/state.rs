@@ -1809,9 +1809,10 @@ pub use experiment_run::{
 mod experiment_run_report;
 
 pub use experiment_run_report::{
-    control_run_not_found_message, derived_case_status, gate_needs_control, is_scored,
-    meets_threshold, reported_run_rejection, resolve_control_run, result_item_rejection,
-    results_rejection, same_reported_run, trace_id_required_message, CASES_PER_RUN_QUOTA,
+    case_evaluator_unknown_message, control_run_not_found_message, derived_case_status,
+    gate_needs_control, is_scored, meets_threshold, reported_run_rejection, resolve_control_run,
+    result_item_rejection, results_rejection, same_reported_run, trace_id_required_message,
+    CASES_PER_RUN_QUOTA,
     CASE_STATUS_COMPLETED, CASE_STATUS_FAILED, CASE_STATUS_NOT_RUN, CASE_STATUS_NOT_SCORED,
     CASE_STATUS_PASSED, CASE_STATUS_TARGET_ERROR, CASE_STATUS_TIMED_OUT,
     CONTROL_TARGET_UNSUPPORTED, RUN_CONTROL_REQUIRED, RUN_DEFINITION_MISMATCH,

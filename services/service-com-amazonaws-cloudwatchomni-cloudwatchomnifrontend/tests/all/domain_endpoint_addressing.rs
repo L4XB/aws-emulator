@@ -5,23 +5,24 @@
 //! `Domain.customEndpointUrls` entry ("Additional endpoint URLs derived from the domain
 //! name").
 //!
-//! The RULE this suite asserts: both members are announced on THE ADDRESS THE REQUEST REACHED
-//! THIS EMULATOR AT, carrying the identity they belong to — the domain's id for
-//! `domainEndpointUrl`, the domain's name for each `customEndpointUrls` entry — as the
-//! LEFTMOST HOST LABEL of that address where the address ADMITS a label (a name a client
-//! resolves to this process, labels included), and in this service's own plane path on that
-//! address where it admits none: an address literal names no zone a label could sit in front
-//! of, and a resolver answers the name RFC 6761 reserves for the loopback interface with that
-//! interface while answering nothing for a label prefixed to it. It follows that
+//! The RULE this suite asserts: both members carry the identity they belong to — the domain's
+//! id for `domainEndpointUrl`, the domain's name for each `customEndpointUrls` entry — as the
+//! LEFTMOST HOST LABEL over the ONE suffix the address the request reached this emulator at
+//! names: that address's own name where this emulator was reached at a NAME, and the zone RFC
+//! 6761 reserves for the loopback interface the core binds its listeners on (`localhost` and
+//! every name under it) where it was reached at an ADDRESS LITERAL or at one of AWS's own hosts,
+//! neither of which is a zone of this emulator's to name. Either way the port the request was
+//! dialled on travels with it, and nothing of the identity sits in the path. It follows that
 //!
 //! * the announced address FOLLOWS the request: a caller reached at one address of this
-//!   emulator is handed that address, and never a name this service invented;
+//!   emulator is handed the suffix that address names, and never a zone AWS serves;
 //! * every operation that reports a domain (the create, the read, the patch) announces one
 //!   pair of addresses per address this emulator answers on, and a read leaves the record
 //!   alone;
 //! * the announced address is one this emulator SERVES: a fetch of it renders the stored
 //!   domain, and an address of the same shape naming a domain this emulator does not hold
-//!   renders no domain.
+//!   renders no domain. The same page is answered under this service's own plane path, which is
+//!   how a client that resolves nothing but this emulator's own endpoint reaches it.
 //!
 //! Each row of each table differs along what the rule generalises over — the form the
 //! request carried its host in (a `Host` header, an absolute-form target, neither), the
@@ -429,27 +430,6 @@ fn authority_port(authority: &str) -> Option<&str> {
         .filter(|port| !port.is_empty() && port.bytes().all(|byte| byte.is_ascii_digit()))
 }
 
-/// Whether an emulator reached at `authority` announces an endpoint with the identity as a
-/// LABEL in front of that authority — spelled out by this suite rather than read off the code
-/// under test.
-///
-/// It does where the authority is a NAME a client resolves to this process, labels included.
-/// It does NOT where the authority is an ADDRESS LITERAL (which names no zone a label could sit
-/// in front of), the name RFC 6761 reserves for the loopback interface or any name under it (a
-/// resolver answers the reserved name itself and nothing prefixed to it), or a host AWS
-/// publishes its own service endpoints at (no name of this emulator's): on those the identity
-/// is carried in this service's own plane path instead.
-pub(crate) fn authority_admits_an_identity_label(authority: &str) -> bool {
-    let host = authority_host(authority).to_ascii_lowercase();
-    !host.is_empty()
-        && !authority_is_an_address(authority)
-        && host != LOOPBACK_ZONE
-        && !host.ends_with(&format!(".{LOOPBACK_ZONE}"))
-        && !AWS_ENDPOINT_ZONES
-            .iter()
-            .any(|zone| host == *zone || host.ends_with(&format!(".{zone}")))
-}
-
 /// The name RFC 6761 reserves for the loopback interface the core binds its listeners on.
 pub(crate) const LOOPBACK_ZONE: &str = "localhost";
 
@@ -459,15 +439,20 @@ pub(crate) const LOOPBACK_ZONE: &str = "localhost";
 pub(crate) const AWS_ENDPOINT_ZONES: [&str; 4] =
     ["amazonaws.com", "amazonaws.com.cn", "api.aws", "on.aws"];
 
-/// The SUFFIX an identity label sits over on an emulator reached at `base` that ADMITS such a
-/// label ([`authority_admits_an_identity_label`]), spelled out by this suite rather than read
-/// off the code under test: the reached host's own name, carrying the port the request was
-/// dialled on.
+/// The SUFFIX an identity label sits over on an emulator reached at `base`, spelled out by this
+/// suite rather than read off the code under test: the reached host's own name where that host
+/// is a NAME, and the name RFC 6761 reserves for the loopback interface where it is an ADDRESS
+/// LITERAL or a host AWS publishes its own endpoints at — carrying, either way, the port the
+/// request was dialled on.
 pub(crate) fn announced_suffix(case: &str, base: &str) -> String {
     let (_scheme, authority) = scheme_and_authority(case, base);
-    let zone = match authority_is_an_address(&authority) {
+    let host = authority_host(&authority).to_ascii_lowercase();
+    let names_an_aws_endpoint = AWS_ENDPOINT_ZONES
+        .iter()
+        .any(|zone| host == *zone || host.ends_with(&format!(".{zone}")));
+    let zone = match authority_is_an_address(&authority) || names_an_aws_endpoint {
         true => LOOPBACK_ZONE.to_string(),
-        false => authority_host(&authority).to_ascii_lowercase(),
+        false => host,
     };
     match authority_port(&authority) {
         Some(port) => format!("{zone}:{port}"),
@@ -475,64 +460,29 @@ pub(crate) fn announced_suffix(case: &str, base: &str) -> String {
     }
 }
 
-/// The `host[:port]` an endpoint is announced ON where the reached address admits no identity
-/// label: the address the request arrived on, exactly as it was addressed, where this emulator
-/// ANSWERS on it — which for this suite's harness, bound on the loopback interface, is a
-/// loopback address or the reserved loopback name — and the reserved loopback name with the
-/// port it was dialled on for an address it does not answer on (a host AWS publishes its own
-/// endpoints at, an address of another interface).
-pub(crate) fn announced_local_authority(case: &str, base: &str) -> String {
-    let (_scheme, authority) = scheme_and_authority(case, base);
-    let host = authority_host(&authority).to_ascii_lowercase();
-    let answers_here = host == LOOPBACK_ZONE
-        || host.ends_with(&format!(".{LOOPBACK_ZONE}"))
-        || host
-            .parse::<std::net::IpAddr>()
-            .is_ok_and(|address| address.is_loopback());
-    match answers_here {
-        true => authority,
-        false => announced_suffix(case, base),
-    }
-}
-
 /// The address a domain's `domainEndpointUrl` must be announced at, on an emulator reached at
-/// `base`: the domain's ID as the leftmost host label where that address admits a label, and
-/// this service's own id-addressed plane path on the address this emulator answers on where it
-/// does not.
+/// `base`: the domain's ID as the leftmost host label over the suffix that base names.
 pub(crate) fn expected_id_endpoint(case: &str, base: &str, domain_id: &str) -> String {
-    expected_endpoint(case, base, domain_id, DOMAIN_BY_ID_PATH)
+    expected_endpoint(case, base, domain_id)
 }
 
 /// The same for a `customEndpointUrls` entry, which carries the domain's NAME.
 pub(crate) fn expected_name_endpoint(case: &str, base: &str, name: &str) -> String {
-    expected_endpoint(case, base, name, DOMAIN_BY_NAME_PATH)
+    expected_endpoint(case, base, name)
 }
 
 /// The address `identity` must be announced at, on an emulator reached at `base`, spelled out
 /// by this suite rather than read off the code under test: the identity as the LEFTMOST host
-/// label over the suffix that base names ([`announced_suffix`]) and no path at all where the
-/// address admits a label, and `local_path` on the address this emulator answers on
-/// ([`announced_local_authority`]) where it does not.
-pub(crate) fn expected_endpoint(
-    case: &str,
-    base: &str,
-    identity: &str,
-    local_path: &str,
-) -> String {
-    let (scheme, authority) = scheme_and_authority(case, base);
-    match authority_admits_an_identity_label(&authority) {
-        true => format!("{scheme}://{identity}.{}", announced_suffix(case, base)),
-        false => format!(
-            "{scheme}://{}{local_path}/{identity}",
-            announced_local_authority(case, base)
-        ),
-    }
+/// label over the suffix that base names ([`announced_suffix`]), addressing the root of that
+/// host with no path at all.
+pub(crate) fn expected_endpoint(case: &str, base: &str, identity: &str) -> String {
+    let (scheme, _authority) = scheme_and_authority(case, base);
+    format!("{scheme}://{identity}.{}", announced_suffix(case, base))
 }
 
-/// Assert that `domain` announces both endpoint members on the address the request reached this
-/// emulator at, each carrying the identity it belongs to — as that address's leftmost host label
-/// where it admits one and in this service's own plane path where it does not — and that both
-/// sit on that ONE address.
+/// Assert that `domain` announces both endpoint members with the identity each belongs to as the
+/// LEFTMOST HOST LABEL over the ONE suffix the address the request reached this emulator at
+/// names, and nothing of either identity in a path.
 pub(crate) fn assert_announced_on(case: &str, domain: &Domain, base: &str) {
     let expected_id_endpoint = expected_id_endpoint(case, base, &domain.domain_id);
     assert_eq!(
@@ -550,16 +500,12 @@ pub(crate) fn assert_announced_on(case: &str, domain: &Domain, base: &str) {
         custom, expected_custom,
         "case {case:?}: expected customEndpointUrls {expected_custom:?}, got {custom:?}"
     );
-    let (_scheme, authority) = scheme_and_authority(case, base);
+    let expected = announced_suffix(case, base);
     for (member, url) in [
         ("domainEndpointUrl", &domain.domain_endpoint_url),
         ("customEndpointUrls[0]", &custom[0]),
     ] {
         let announced = announced_authority_of(case, url);
-        let expected = match authority_admits_an_identity_label(&authority) {
-            true => announced_suffix(case, base),
-            false => announced_local_authority(case, base),
-        };
         assert!(
             announced.ends_with(&expected),
             "case {case:?}: {member} sits on the one address this emulator was reached at \

@@ -7,13 +7,11 @@
 //! fixes no hostname, so what is required of these members is that a caller can OPEN them.
 //!
 //! The RULE this suite asserts: the authority a URL this service hands a caller to fetch later
-//! is the authority THAT CALLER REACHED THIS EMULATOR AT — the address it dialled, port
-//! included — with the domain the URL belongs to identified ON that authority: as its LEFTMOST
-//! HOST LABEL where the authority admits a label in front of it, and in this service's own plane
-//! path where it admits none (an address literal, or the name RFC 6761 reserves for the loopback
-//! interface, under which a resolver answers no prefixed label). The announced authority is
-//! therefore one this emulator ANSWERS the domain at: the address reads back to the domain it
-//! names and a fetch of it is served that domain's page.
+//! is rooted on the authority THAT CALLER REACHED THIS EMULATOR AT — the suffix that address
+//! names, port included — with the domain the URL belongs to as its LEFTMOST HOST LABEL and
+//! nothing of it in the path. The announced authority is therefore one this emulator ANSWERS the
+//! domain at: the address reads back to the domain it names and a fetch of it is served that
+//! domain's page.
 //!
 //! The rows span what the rule generalises over: the address shapes a client reaches this
 //! emulator at (an IPv4 literal with a port, the loopback name on another port, a bracketed
@@ -23,9 +21,8 @@
 //! assertion names its case and the actual value.
 
 use crate::domain_endpoint_addressing::{
-    announced_local_authority, announced_suffix, authority_admits_an_identity_label,
-    expected_id_endpoint, expected_name_endpoint, reached_addresses, signed_parts, Omni,
-    MODELLED_TARGET, REGION, UNSERVED_BASE,
+    announced_suffix, expected_id_endpoint, expected_name_endpoint, reached_addresses,
+    signed_parts, Omni, MODELLED_TARGET, REGION, UNSERVED_BASE,
 };
 
 use service_com_amazonaws_cloudwatchomni_cloudwatchomnifrontend as omni;
@@ -47,10 +44,9 @@ fn authority_and_path(case: &str, url: &str) -> (String, String) {
     (authority.to_string(), path.to_string())
 }
 
-/// Assert the rule over one reported `domain`: each member is announced on the authority the
-/// request reached this emulator at, identifying its own domain there — as the leftmost label of
-/// that host where a label may be prefixed to it, and in this service's plane path where none
-/// may.
+/// Assert the rule over one reported `domain`: each member is announced with its own identity
+/// as the leftmost label of the host over the suffix the authority the request reached names,
+/// addressing the root of that host.
 fn assert_rooted_on_the_reached_authority(case: &str, domain: &Domain, base: &str) {
     let name = domain
         .name
@@ -63,8 +59,6 @@ fn assert_rooted_on_the_reached_authority(case: &str, domain: &Domain, base: &st
         "case {case:?}: a domain carrying a name announces exactly one custom endpoint, got \
          {custom:?}"
     );
-    let reached = base.split_once("://").map_or(base, |(_scheme, rest)| rest);
-    let admits_a_label = authority_admits_an_identity_label(reached);
     for (member, url, identity, expected) in [
         (
             "domainEndpointUrl",
@@ -85,34 +79,16 @@ fn assert_rooted_on_the_reached_authority(case: &str, domain: &Domain, base: &st
              the authority the request reached — got {url:?}"
         );
         let (authority, path) = authority_and_path(case, &url);
-        match admits_a_label {
-            true => {
-                assert_eq!(
-                    authority,
-                    format!("{identity}.{}", announced_suffix(case, base)),
-                    "case {case:?}: {member} must be dialled at the identity in front of the \
-                     name the request reached, got {authority:?} in {url:?}"
-                );
-                assert!(
-                    matches!(path.as_str(), "" | "/"),
-                    "case {case:?}: {member} addresses the root of its own host, got {path:?} in \
-                     {url:?}"
-                );
-            }
-            false => {
-                assert_eq!(
-                    authority,
-                    announced_local_authority(case, base),
-                    "case {case:?}: {member} must be dialled at the address the request reached, \
-                     got {authority:?} in {url:?}"
-                );
-                assert!(
-                    path.ends_with(&format!("/{identity}")),
-                    "case {case:?}: {member} identifies its own domain in the path where the \
-                     address admits no label, got {path:?} in {url:?}"
-                );
-            }
-        }
+        assert_eq!(
+            authority,
+            format!("{identity}.{}", announced_suffix(case, base)),
+            "case {case:?}: {member} must be dialled at the identity in front of the suffix the \
+             address the request reached names, got {authority:?} in {url:?}"
+        );
+        assert!(
+            matches!(path.as_str(), "" | "/"),
+            "case {case:?}: {member} addresses the root of its own host, got {path:?} in {url:?}"
+        );
         assert!(
             !authority.contains(REGION),
             "case {case:?}: {member} carries no Region of its own, got {url:?}"
@@ -251,10 +227,7 @@ async fn a_fetch_of_the_announced_url_as_handed_out_reaches_the_stored_domain() 
             ("customEndpointUrls[0]", custom),
         ] {
             let base = format!("https://{host}");
-            let announced_on = match authority_admits_an_identity_label(host) {
-                true => announced_suffix(case, &base),
-                false => announced_local_authority(case, &base),
-            };
+            let announced_on = announced_suffix(case, &base);
             assert!(
                 url.contains(&announced_on),
                 "case {case:?}: {member} must be announced on the address the request reached \

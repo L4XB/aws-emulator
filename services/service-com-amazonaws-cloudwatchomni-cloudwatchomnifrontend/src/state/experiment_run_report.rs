@@ -196,6 +196,27 @@ fn turn_trace_rejection(index: usize, result: &ExperimentCaseResult) -> Option<S
         .map(|(position, _)| trace_id_required_message(index, position))
 }
 
+/// The message a reported CASE naming an evaluator the run does not declare carries: the error
+/// code of this refusal class, the item and the entry of it that named the evaluator, and the
+/// evaluator id it named.
+///
+/// One error CLASS, one wording: "The rule and every reported case can name only these
+/// evaluators" (`ReportedRunInfo$evaluators`) is the requirement, and `CaseEvaluatorResult$
+/// evaluatorId` repeats it for an entry of a case ("Must be one of the run's evaluators"). The
+/// recorded refusal of that class is a fixed code prefix, the member path and the trailing
+/// clause, with the position and the evaluator id taken from the request — the shape
+/// [`rule_evaluator_unknown_message`] carries for the half of the class the RULE breaks, so this
+/// one carries it for the half a reported CASE breaks, under the code of its own subject and
+/// with the member path the operation's doc words for an item of the batch ("a
+/// ValidationException that names the item and field, for example, results[3].caseId"). Nothing
+/// in it is copied from a recording: the index, the entry and the id are the request's.
+pub fn case_evaluator_unknown_message(index: usize, scored: usize, evaluator_id: &str) -> String {
+    format!(
+        "CASE_EVALUATOR_UNKNOWN: results[{index}].evaluators[{scored}].evaluatorId names \
+         evaluator '{evaluator_id}', which is not one of the run's evaluators"
+    )
+}
+
 /// Why the results a request carries may not be written, or `None` when they may.
 ///
 /// "The batch is atomic: an invalid item fails the whole request with a ValidationException
@@ -255,10 +276,10 @@ pub fn results_rejection(
                 .iter()
                 .any(|declared| declared.evaluator_id == scoring.evaluator_id)
             {
-                return Some(result_item_rejection(
+                return Some(case_evaluator_unknown_message(
                     index,
-                    &format!("evaluators[{scored}].evaluatorId"),
-                    "each entry names one of the evaluators the run is scored with",
+                    scored,
+                    &scoring.evaluator_id,
                 ));
             }
         }
@@ -824,7 +845,8 @@ mod tests {
                     CASE_EXECUTION_COMPLETED,
                     vec![("tone", Some(4.0), None, None)],
                 )],
-                Some("results[0].evaluators[0].evaluatorId"),
+                Some("CASE_EVALUATOR_UNKNOWN: results[0].evaluators[0].evaluatorId names \
+                      evaluator 'tone', which is not one of the run's evaluators"),
             ),
             (
                 "a case that ran with no turns",

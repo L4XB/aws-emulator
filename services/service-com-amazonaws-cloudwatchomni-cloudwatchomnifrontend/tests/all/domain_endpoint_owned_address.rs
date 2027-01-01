@@ -10,14 +10,13 @@
 //! belong to.
 //!
 //! The RULE this suite asserts, over every operation that reports a `Domain`: both members are
-//! rooted on the address the request reached this emulator at — that address and the port it was
-//! dialled on — with the domain each belongs to identified ON it: the domain's id for
-//! `domainEndpointUrl` and the domain's name for each `customEndpointUrls` entry, as the
-//! LEFTMOST HOST LABEL of that address where a label may be prefixed to it and in this service's
-//! own plane path where none may (an address literal admits none, and a resolver answers no
-//! label prefixed to the name RFC 6761 reserves for the loopback interface). No announced host
-//! is a name this service invented, and a fetch of either member, exactly as it was handed out,
-//! is served that domain's page.
+//! rooted on the suffix the address the request reached this emulator at names — that address's
+//! own name, or the zone RFC 6761 reserves for the loopback interface where it names no zone of
+//! this emulator's own, with the port it was dialled on — and carry the domain each belongs to as
+//! the LEFTMOST HOST LABEL of that host: the domain's id for `domainEndpointUrl` and the domain's
+//! name for each `customEndpointUrls` entry, with nothing of either identity in the path. No
+//! announced host is a name this service invented, and a fetch of either member, exactly as it
+//! was handed out, is served that domain's page.
 //!
 //! The rows span what the rule generalises over: the shape of the address the request reached
 //! (an address, a name, with and without a port, a bracketed IPv6 literal, an absolute-form
@@ -27,9 +26,9 @@
 //! its case and the actual value.
 
 use crate::domain_endpoint_addressing::{
-    announced_authority_of, announced_local_authority, announced_suffix, assert_announced_on,
-    authority_admits_an_identity_label, authority_is_an_address, expected_id_endpoint,
-    reached_addresses, scheme_and_authority, signed_parts, Omni, MODELLED_TARGET, REGION,
+    announced_authority_of, announced_suffix, assert_announced_on, authority_is_an_address,
+    expected_id_endpoint, reached_addresses, scheme_and_authority, signed_parts, Omni,
+    MODELLED_TARGET, REGION,
 };
 
 use service_com_amazonaws_cloudwatchomni_cloudwatchomnifrontend as omni;
@@ -112,10 +111,7 @@ async fn both_members_are_announced_on_an_address_this_emulator_answers_on() {
 /// and no zone an answer never comes from.
 fn assert_no_invented_name(case: &str, domain: &omni::ops::types::Domain, base: &str) {
     let (_scheme, reached) = scheme_and_authority(case, base);
-    let announced_on = match authority_admits_an_identity_label(&reached) {
-        true => announced_suffix(case, base),
-        false => announced_local_authority(case, base),
-    };
+    let announced_on = announced_suffix(case, base);
     let custom = domain.custom_endpoint_urls.clone().unwrap_or_default();
     for url in std::iter::once(&domain.domain_endpoint_url).chain(custom.iter()) {
         for zone in ZONES_NO_ANSWER_COMES_FROM {
@@ -143,11 +139,11 @@ fn assert_no_invented_name(case: &str, domain: &omni::ops::types::Domain, base: 
 #[tokio::test]
 async fn a_fetch_of_either_announced_member_is_served_the_domain() {
     // Rows differ along the shape of the address the create was reached at: an address literal
-    // and the reserved loopback name, both of which admit no label and so carry the identity in
-    // the plane path, and a request that reached no address of this emulator's own, which is
-    // announced the NAME it is served under with the identity as its leading label.
+    // and the reserved loopback name, both of which name the reserved loopback zone as the suffix
+    // the identity label sits over, and a request that reached no address of this emulator's own,
+    // which is announced the NAME it is served under with the identity as its leading label.
     for (case, host) in [
-        ("an address literal, which admits no label", Some("127.0.0.1:9297")),
+        ("an address literal", Some("127.0.0.1:9297")),
         ("the reserved loopback name", Some("localhost:19297")),
         ("the name this emulator is served under", None),
     ] {
@@ -222,12 +218,13 @@ async fn a_fetch_of_either_announced_member_is_served_the_domain() {
     }
 }
 
-/// RULE: a label is prefixed to an announced address only where a resolver answers one there —
-/// never in front of an address literal and never under the reserved loopback name, where the
-/// identity is carried in this service's own plane path instead — so a client is handed an
-/// address it can both open and read the domain off.
+/// RULE: the identity is the LEFTMOST HOST LABEL of every announced address, over the suffix the
+/// address the request reached names — the reached name itself, or the zone RFC 6761 reserves for
+/// the loopback interface where that address names no zone of this emulator's own (an address
+/// literal, one of AWS's own hosts) — so a client is handed an address it can both open and read
+/// the domain off, and never an address literal with a label in front of it.
 #[tokio::test]
-async fn the_identity_is_never_a_label_on_an_address_no_resolver_answers_one_under() {
+async fn the_identity_is_the_leftmost_label_over_the_zone_the_reached_address_names() {
     for (case, host, uri, base) in reached_addresses() {
         let omni = Omni::new();
         let parts = signed_parts(host, uri);
@@ -237,27 +234,20 @@ async fn the_identity_is_never_a_label_on_an_address_no_resolver_answers_one_und
         let expected = expected_id_endpoint(case, &base, &created.domain_id);
         assert_eq!(
             url, expected,
-            "case {case:?}: expected the domain identified on the address the request reached \
-             ({expected:?}), got {url:?}"
+            "case {case:?}: expected the domain as the leftmost label over the suffix the \
+             request's address names ({expected:?}), got {url:?}"
         );
-        match authority_admits_an_identity_label(&reached) {
-            true => assert!(
-                !url
-                    .strip_prefix("https://")
-                    .is_some_and(|rest| rest.contains('/')),
-                "case {case:?}: where the address admits a label the identity belongs in the \
-                 host and never in the path, got {url:?}"
-            ),
-            false => assert!(
-                !url.contains(&format!("{}.", created.domain_id)),
-                "case {case:?}: no label is prefixed to an address a resolver answers none \
-                 under, got {url:?}"
-            ),
-        }
+        assert!(
+            !url
+                .strip_prefix("https://")
+                .is_some_and(|rest| rest.contains('/')),
+            "case {case:?}: the identity belongs in the host and never in the path, got {url:?}"
+        );
         if authority_is_an_address(&reached) {
             assert!(
                 !url.contains(&format!("{}.{reached}", created.domain_id)),
-                "case {case:?}: an address admits no label in front of it, got {url:?}"
+                "case {case:?}: an address literal is no zone a label is announced under, got \
+                 {url:?}"
             );
         }
     }

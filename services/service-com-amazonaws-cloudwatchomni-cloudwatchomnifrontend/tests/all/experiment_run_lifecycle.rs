@@ -1972,3 +1972,165 @@ async fn an_evaluators_average_is_the_mean_of_the_scores_it_reported() {
         );
     }
 }
+
+/// One reported case scored by exactly `evaluator_ids`, each having answered the same score —
+/// otherwise the case every row of this suite reports.
+fn case_scored_by(case_id: &str, evaluator_ids: &[&str]) -> ExperimentCaseResult {
+    ExperimentCaseResult {
+        evaluators: Some(
+            evaluator_ids
+                .iter()
+                .map(|evaluator_id| CaseEvaluatorResult {
+                    evaluator_id: (*evaluator_id).to_string(),
+                    score: Some(0.9),
+                    label: None,
+                    explanation: None,
+                    explanation_truncated: None,
+                    error: None,
+                })
+                .collect(),
+        ),
+        ..case(case_id, "COMPLETED", Some(0.9), None)
+    }
+}
+
+/// A reported CASE may name only the evaluators the run is scored with — "The rule and every
+/// reported case can name only these evaluators" (`ReportedRunInfo$evaluators`), "Each entry
+/// refers to one of the run's evaluators" (`ExperimentCaseResult$evaluators`) — so a batch
+/// naming any other is refused WHOLE with the modelled `ValidationException`, stating the entry
+/// that named it and the id it named, and nothing of the batch is written.
+///
+/// The rows differ along WHICH item of the batch names the undeclared evaluator (the only one,
+/// a later one after an item naming the declared evaluator), WHICH entry of that item names it
+/// (the first, a later one after a declared entry), the spelling of the id the entry named, and
+/// whether the batch is the one that would CREATE the run or a later report into a run that
+/// already holds cases — because the requirement is the same wherever an entry names one.
+#[tokio::test]
+async fn a_reported_case_may_name_only_the_evaluators_the_run_declares() {
+    let omni = Omni::new();
+    let experiment_id = omni.experiment(&log_group("case-evaluators")).await;
+
+    // The run the "later report" row reports into: created by a well-formed batch, so its
+    // refusal is read against the cases it already holds.
+    const HELD: &str = "case-evaluators-held";
+    omni.put(&put_input(
+        &experiment_id,
+        HELD,
+        Some(run_info(4, true)),
+        vec![case("met", "COMPLETED", Some(0.9), None)],
+    ))
+    .await
+    .expect("a well-formed creating report is accepted");
+    let before = omni
+        .get(&experiment_id, HELD)
+        .await
+        .expect("the run reads back");
+
+    for (label, run_id, creating, results, expected) in [
+        (
+            "the only case of the creating batch",
+            "case-ghost-first",
+            true,
+            vec![case_scored_by("a", &["tone"])],
+            "CASE_EVALUATOR_UNKNOWN: results[0].evaluators[0].evaluatorId names evaluator \
+             'tone', which is not one of the run's evaluators",
+        ),
+        (
+            "a later case of the creating batch, after one naming the declared evaluator",
+            "case-ghost-second",
+            true,
+            vec![
+                case("met", "COMPLETED", Some(0.9), None),
+                case_scored_by("b", &["brevity.v2"]),
+            ],
+            "CASE_EVALUATOR_UNKNOWN: results[1].evaluators[0].evaluatorId names evaluator \
+             'brevity.v2', which is not one of the run's evaluators",
+        ),
+        (
+            "a later entry of one case, after a declared entry",
+            "case-ghost-entry",
+            true,
+            vec![case_scored_by("c", &[EVALUATOR, "helpfulness.v9"])],
+            "CASE_EVALUATOR_UNKNOWN: results[0].evaluators[1].evaluatorId names evaluator \
+             'helpfulness.v9', which is not one of the run's evaluators",
+        ),
+        (
+            "a later report into a run that already holds cases",
+            HELD,
+            false,
+            vec![case_scored_by("ghost", &["tone"])],
+            "CASE_EVALUATOR_UNKNOWN: results[0].evaluators[0].evaluatorId names evaluator \
+             'tone', which is not one of the run's evaluators",
+        ),
+    ] {
+        let run = creating.then(|| run_info(4, true));
+        let result = omni
+            .put(&put_input(&experiment_id, run_id, run, results))
+            .await;
+        let error = expect_modelled_error(label, result, 400, "ValidationException");
+        let message = put_message(label, &error);
+        assert_eq!(
+            message, expected,
+            "case {label:?}: expected {expected:?}, got {message:?}"
+        );
+
+        // "nothing is written": the run a refused creating batch would have created does not
+        // exist, and a run that already held cases holds exactly the ones it held.
+        match creating {
+            true => {
+                let missing = omni.get(&experiment_id, run_id).await;
+                let miss = expect_modelled_error(label, missing, 404, "ResourceNotFoundException");
+                let message = get_message(label, &miss);
+                let expected_miss = format!("Experiment run not found: {run_id}");
+                assert_eq!(
+                    message, expected_miss,
+                    "case {label:?}: expected {expected_miss:?}, got {message:?}"
+                );
+            }
+            false => {
+                let after = omni
+                    .get(&experiment_id, run_id)
+                    .await
+                    .unwrap_or_else(|error| {
+                        panic!("case {label:?}: the run reads back, got {error:?}")
+                    });
+                let reported = |run: &ExperimentRunDetails| {
+                    (
+                        run.case_records_written,
+                        run.summary
+                            .as_ref()
+                            .and_then(|summary| summary.cases_reported),
+                        run.status.clone(),
+                        run.updated_at.secs(),
+                    )
+                };
+                assert_eq!(
+                    reported(&after),
+                    reported(&before),
+                    "case {label:?}: a refused batch writes nothing, got {after:?}"
+                );
+            }
+        }
+    }
+
+    // A batch naming only the run's own evaluators is accepted, so the refusal is about the
+    // entry and not about reporting a scored case at all.
+    let accepted = omni
+        .put(&put_input(
+            &experiment_id,
+            HELD,
+            None,
+            vec![case_scored_by("declared", &[EVALUATOR])],
+        ))
+        .await
+        .expect("a case naming only the run's evaluators is accepted");
+    assert_eq!(
+        accepted
+            .case_writes
+            .iter()
+            .map(|write| write.case_id.as_str())
+            .collect::<Vec<&str>>(),
+        vec!["declared"],
+        "the accepted batch answers one write per submitted result, got {accepted:?}"
+    );
+}

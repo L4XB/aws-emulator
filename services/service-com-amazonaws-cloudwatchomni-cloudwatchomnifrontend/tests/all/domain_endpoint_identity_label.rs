@@ -8,26 +8,26 @@
 //! (`smithy_query(query="shape",shape="Domain")`) — i.e. each identity is one DNS label
 //! already.
 //!
-//! The RULE this suite asserts: where this emulator is reached at a NAME a label may be
-//! prefixed to — the name it is SERVED under, for a request that reached no address of its own —
-//! each of those members is an `https` URL whose LEFTMOST HOST LABEL is the identity it belongs
-//! to (the domain's id for `domainEndpointUrl`, the domain's name for each `customEndpointUrls`
-//! entry) over ONE host suffix shared by both members, with no identity in the path; and where
-//! it is reached at an address a label CANNOT be prefixed to — an address literal, or the name
-//! RFC 6761 reserves for the loopback interface, under which a resolver answers nothing
-//! prefixed — the identity is carried in this service's own plane path on that very address and
-//! never as a label on it. A domain carrying a name publishes exactly one custom endpoint. It
-//! follows that a rename moves only the name-derived address: the id-addressed
-//! `domainEndpointUrl`, `domainArn` and `createdAt` are unchanged, and the renamed domain's
-//! custom endpoint carries the new name on the address the id endpoint uses.
+//! The RULE this suite asserts: each of those members is an `https` URL whose LEFTMOST HOST
+//! LABEL is the identity it belongs to (the domain's id for `domainEndpointUrl`, the domain's
+//! name for each `customEndpointUrls` entry) over ONE host suffix shared by both members, with
+//! no identity in the path — whatever address the request reached this emulator at. That suffix
+//! is the zone the reached address names: its own name where this emulator is reached at a NAME,
+//! and the zone RFC 6761 reserves for the loopback interface the core binds its listeners on
+//! (`localhost` and every name falling within it) where it is reached at an address literal or
+//! at one of AWS's own hosts, neither of which is a zone of this emulator's to name. A domain
+//! carrying a name publishes exactly one custom endpoint. It follows that a rename moves only
+//! the name-derived address: the id-addressed `domainEndpointUrl`, `domainArn` and `createdAt`
+//! are unchanged, and the renamed domain's custom endpoint carries the new name on the address
+//! the id endpoint uses.
 //!
 //! The rows of each table differ along what the rule generalises over: the way a request reaches
 //! no address of this emulator's own (no host at all, one of AWS's own hosts, any other named
-//! host, an absolute-form target), the addresses that admit no label (an IPv4 literal, a
-//! bracketed IPv6 literal, the loopback name, each with and without a port), the name shapes a
-//! domain carries (the shortest the model admits, a multi-segment hyphenated name, one of the
-//! longest it admits) and which of the two members is read. Every assertion names its case and
-//! the actual value.
+//! host, an absolute-form target), the addresses that name no zone of their own (an IPv4
+//! literal, a bracketed IPv6 literal, the loopback name, each with and without a port), the name
+//! shapes a domain carries (the shortest the model admits, a multi-segment hyphenated name, one
+//! of the longest it admits) and which of the two members is read. Every assertion names its case
+//! and the actual value.
 
 use crate::domain_endpoint_addressing::{
     scheme_and_authority, signed_parts, Omni, DOMAIN_BY_ID_PATH, DOMAIN_BY_NAME_PATH,
@@ -424,22 +424,32 @@ async fn an_announced_endpoint_is_served_from_the_stored_domain() {
     );
 }
 
-/// RULE: the other half of where the identity sits — an address a label CANNOT be prefixed to
-/// carries the identity in this service's own plane path on that very address, and never as a
-/// label on it, because a label in front of an address literal or of the reserved loopback name
-/// is a name no resolver answers.
+/// RULE: an address that names no zone of this emulator's own — an address literal, or the name
+/// RFC 6761 reserves for the loopback interface the core binds its listeners on — carries the
+/// identity as the leftmost label over that RESERVED ZONE, with the port the request was dialled
+/// on, because that zone covers the reserved name and every name under it; and the same page is
+/// answered under this service's own plane path on the address the request reached, for a client
+/// that resolves nothing but the endpoint it is configured with.
 #[tokio::test]
-async fn an_address_admitting_no_label_carries_the_identity_in_the_plane_path() {
+async fn an_address_naming_no_zone_carries_the_identity_over_the_reserved_loopback_zone() {
     // Rows differ along the shape of the address the request reached: an IPv4 literal with and
     // without a port, another address of the interface, a bracketed IPv6 literal, and the
     // reserved loopback name with and without a port.
-    for (case, host) in [
-        ("an IPv4 literal with a port", "127.0.0.1:9297"),
-        ("an IPv4 literal with no port", "127.0.0.1"),
-        ("another address of the interface", "127.0.0.2:19297"),
-        ("a bracketed IPv6 literal", "[::1]:443"),
-        ("the reserved loopback name on a port", "localhost:19297"),
-        ("the reserved loopback name with no port", "localhost"),
+    for (case, host, suffix) in [
+        ("an IPv4 literal with a port", "127.0.0.1:9297", "localhost:9297"),
+        ("an IPv4 literal with no port", "127.0.0.1", "localhost"),
+        (
+            "another address of the interface",
+            "127.0.0.2:19297",
+            "localhost:19297",
+        ),
+        ("a bracketed IPv6 literal", "[::1]:443", "localhost:443"),
+        (
+            "the reserved loopback name on a port",
+            "localhost:19297",
+            "localhost:19297",
+        ),
+        ("the reserved loopback name with no port", "localhost", "localhost"),
     ] {
         let omni = Omni::new();
         let parts = signed_parts(Some(host), MODELLED_TARGET);
@@ -449,49 +459,50 @@ async fn an_address_admitting_no_label_carries_the_identity_in_the_plane_path() 
             .clone()
             .unwrap_or_else(|| panic!("case {case:?}: the create reports its name"));
         let custom = the_custom_endpoint(case, &created);
-        for (member, url, expected) in [
+        assert_identity_is_the_leftmost_host_label(case, &created);
+        for (member, url, expected, local_path) in [
             (
                 "domainEndpointUrl",
                 created.domain_endpoint_url.clone(),
-                format!(
-                    "https://{host}{DOMAIN_BY_ID_PATH}/{}",
-                    created.domain_id
-                ),
+                format!("https://{}.{suffix}", created.domain_id),
+                format!("{DOMAIN_BY_ID_PATH}/{}", created.domain_id),
             ),
             (
                 "customEndpointUrls[0]",
                 custom.clone(),
-                format!("https://{host}{DOMAIN_BY_NAME_PATH}/{name}"),
+                format!("https://{name}.{suffix}"),
+                format!("{DOMAIN_BY_NAME_PATH}/{name}"),
             ),
         ] {
             assert_eq!(
                 url, expected,
-                "case {case:?}: {member} must carry its identity in the plane path on the \
-                 address the request reached ({expected:?}), got {url:?}"
+                "case {case:?}: {member} must carry its identity as the leftmost label over the \
+                 zone that address names ({expected:?}), got {url:?}"
             );
-            for identity in [created.domain_id.as_str(), name.as_str()] {
+
+            // The address it announces is one this emulator answers that domain at, and so is
+            // the plane path on the address the request itself reached.
+            for (addressing, opened) in [
+                ("the announced address", url.clone()),
+                ("the local plane path", format!("https://{host}{local_path}")),
+            ] {
+                let (status, media_type, body) = omni.fetch("GET", &opened).await;
+                assert_eq!(
+                    status, 200,
+                    "case {case:?}: fetching {member} at {addressing} {opened:?} answered \
+                     {status}: {body:?}"
+                );
                 assert!(
-                    !url.contains(&format!("{identity}.")),
-                    "case {case:?}: {member} must prefix no identity label to an address \
-                     nothing resolves it under ({identity:?}), got {url:?}"
+                    media_type.starts_with("text/html"),
+                    "case {case:?}: expected a web page at {addressing} for {member}, got \
+                     content-type {media_type:?}"
+                );
+                assert!(
+                    body.contains(&created.domain_id),
+                    "case {case:?}: expected the page at {addressing} for {member} to state the \
+                     stored domain, got {body:?}"
                 );
             }
-
-            // And the address it does announce is one this emulator answers that domain at.
-            let (status, media_type, body) = omni.fetch("GET", &url).await;
-            assert_eq!(
-                status, 200,
-                "case {case:?}: fetching {member} at {url:?} answered {status}: {body:?}"
-            );
-            assert!(
-                media_type.starts_with("text/html"),
-                "case {case:?}: expected a web page at {member}, got content-type {media_type:?}"
-            );
-            assert!(
-                body.contains(&created.domain_id),
-                "case {case:?}: expected the page at {member} to state the stored domain, got \
-                 {body:?}"
-            );
         }
     }
 }

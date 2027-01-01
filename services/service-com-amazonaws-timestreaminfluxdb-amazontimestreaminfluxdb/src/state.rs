@@ -32,6 +32,11 @@ mod clusters;
 /// behind, and the refusal a create gets without one.
 mod marketplace;
 
+/// The continuation tokens the paginated listings hand back, and the refusal a
+/// `nextToken` no listing of this store minted gets — the one reading every paginated
+/// listing shares.
+mod page_tokens;
+
 /// The ports the service does not accept for InfluxDB, and the refusal a request naming
 /// one gets — the one check every operation that takes a `port` shares.
 mod ports;
@@ -56,6 +61,7 @@ pub mod influx_data_plane;
 pub use backups::*;
 pub use clusters::*;
 pub use marketplace::*;
+pub use page_tokens::*;
 pub use ports::*;
 pub use restores::*;
 pub use tag_constraints::*;
@@ -841,6 +847,12 @@ pub struct ComAmazonawsTimestreaminfluxdbAmazontimestreaminfluxdbState {
     pub db_backup_names: BTreeMap<(String, String), String>,
     /// Monotonic sequence mixed into every minted backup `id`.
     pub db_backup_seq: u64,
+    /// The secret this store's continuation tokens are authenticated under, drawn from
+    /// the system's randomness when the store is created and never reported
+    /// ([`page_tokens`]). On the state rather than beside it, because a token names a
+    /// position in THESE records: a value minted over another store's records — another
+    /// emulator process, a restarted one — names no position in this one.
+    pub page_token_key: ::service_common::page_tokens::PageTokenKey,
     /// The AWS Marketplace offerings this account holds an ACTIVE subscription to, by
     /// [`MarketplaceOffering::key`]. EMPTY by default, because nothing in this API
     /// subscribes an account: a buyer subscribes in AWS Marketplace, out of band of

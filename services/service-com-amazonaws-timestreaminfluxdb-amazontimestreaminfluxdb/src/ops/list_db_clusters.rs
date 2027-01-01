@@ -168,6 +168,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .max(1);
 
         let mut state = state.lock();
+
+        // A `nextToken` names a position in THIS walk, and it names it only because this
+        // store minted it ([`crate::state::page_tokens`]): a value nothing minted, or one
+        // minted for another listing, is refused rather than seeked to, so a client paging
+        // with a corrupted or foreign token is told instead of being restarted somewhere
+        // else. A refused request settles, writes and reports nothing.
+        let page_key = state.page_token_key;
+        let scope = st::listing_scope(Self::NAME, &[]);
+        let resume_after = match input.next_token.as_deref() {
+            Some(token) => Some(
+                st::listing_page_cursor(&page_key, &scope, token).ok_or_else(|| {
+                    ListDbClustersErrorModeled::ValidationException(st::invalid_next_token())
+                })?,
+            ),
+            None => None,
+        };
+
         // Reporting only: settling applies the status changes the clock already made due
         // for each cluster and for the nodes it provisioned, every one of which was owed
         // at the same instant whether or not anybody listed.
@@ -176,11 +193,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             state.settle_db_cluster(id, now);
         }
 
-        // The token is the id the previous page ended on, so a page resumes strictly
+        // The cursor is the id the previous page ended on, so a page resumes strictly
         // after it: every live cluster is yielded exactly once even if the cluster the
-        // token names was deleted between pages.
-        let lower = match input.next_token.as_deref() {
-            Some(token) => Bound::Excluded(token.to_string()),
+        // cursor names was deleted between pages.
+        let lower = match resume_after {
+            Some(cursor) => Bound::Excluded(cursor),
             None => Bound::Unbounded,
         };
         let mut remaining = state.db_clusters.range((lower, Bound::Unbounded));
@@ -189,11 +206,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .take(page_size)
             .map(|(_, record)| record.to_summary())
             .collect();
-        // A token comes back only when a further page exists, and it names the last id
-        // on THIS page so the next request resumes after it.
+        // A token comes back only when a further page exists, and it carries the last id
+        // on THIS page so the next request resumes after it — under this store's key and
+        // this walk's scope, so only this listing can read it back.
         let next_token = remaining
             .next()
-            .and_then(|_| items.last().map(|item| item.id.clone()));
+            .and_then(|_| items.last())
+            .map(|item| st::listing_page_token(&page_key, &scope, &item.id));
 
         Ok(ListDbClustersOutput { items, next_token })
     }

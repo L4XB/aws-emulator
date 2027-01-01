@@ -172,14 +172,34 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // nothing, so this handler never writes.
         let state = state.lock();
 
+        // A `nextToken` names a position in THIS walk, and it names it only because this
+        // store minted it ([`crate::state::page_tokens`]): a value nothing minted, or one
+        // minted for another listing, is refused rather than seeked to, so a client paging
+        // with a corrupted or foreign token is told instead of being restarted somewhere
+        // else.
+        let page_key = state.page_token_key;
+        let scope = st::listing_scope(Self::NAME, &[]);
+        let resume_after = match input.next_token.as_deref() {
+            Some(token) => Some(
+                st::listing_page_cursor(&page_key, &scope, token).ok_or_else(|| {
+                    ListDbParameterGroupsErrorModeled::ValidationException(
+                        st::invalid_next_token(),
+                    )
+                })?,
+            ),
+            None => None,
+        };
+
         // Every group this account and Region has: the service-managed catalog, which
         // exists without anyone creating it, then the customer-created groups.
         let groups = state.db_parameter_groups_in_list_order();
 
-        // The token is the id the previous page ended on, resolved to that id's list
+        // The cursor is the id the previous page ended on, resolved to that id's list
         // position, so a page resumes strictly after it: every group is yielded exactly
-        // once even if the group the token names stopped existing between pages.
-        let resume_after = input.next_token.as_deref().map(st::db_parameter_group_list_key);
+        // once even if the group the cursor names stopped existing between pages.
+        let resume_after = resume_after
+            .as_deref()
+            .map(st::db_parameter_group_list_key);
         let mut remaining = groups
             .into_iter()
             .filter(|(key, _)| resume_after.as_ref().is_none_or(|after| key > after));
@@ -188,11 +208,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .take(page_size)
             .map(|(_, summary)| summary)
             .collect();
-        // A token comes back only when a further page exists, and it names the last id
-        // on THIS page so the next request resumes after it.
+        // A token comes back only when a further page exists, and it carries the last id
+        // on THIS page so the next request resumes after it — under this store's key and
+        // this walk's scope, so only this listing can read it back.
         let next_token = remaining
             .next()
-            .and_then(|_| items.last().map(|item| item.id.clone()));
+            .and_then(|_| items.last())
+            .map(|item| st::listing_page_token(&page_key, &scope, &item.id));
 
         Ok(ListDbParameterGroupsOutput { items, next_token })
     }

@@ -6,7 +6,7 @@
 //! RULE: a request a modelled constraint refuses is answered HTTP 400 with `Error.Code`
 //! `ValidationException` and an `Error.Message` of the form
 //! `<N> validation error(s) detected: ` followed by one clause per violated member,
-//! separated by `; `, where
+//! separated by a bare comma with no space after it, where
 //!
 //! * the envelope's only variable part is `N`, the number of violated members — the
 //!   parenthesised `(s)` is fixed text and is emitted for one violation as well as for
@@ -18,6 +18,12 @@
 //! * the requirement for a `@pattern` quotes the expression WITHOUT the `^`/`$` anchors the
 //!   model writes it with, while the check itself still uses the model's pattern as written
 //!   (a value the unanchored body would admit mid-string is still refused).
+//!
+//! One class of finding is NOT stated in that envelope, because the layer that reports it is
+//! not the member walk: a constraint broken by one of a LIST member's ELEMENTS, which is
+//! stated at the collection member over the element shape's whole declared set and counted
+//! in the inflected envelope (`1 validation error detected`) — see
+//! [`a_refused_list_element_is_stated_at_the_collection_member_over_its_whole_set`].
 //!
 //! The rows span what the rule generalises over: the constraint CLASS (`@pattern`, `@range`
 //! at each bound, `@length` at each bound on a string and on a list, and an absent
@@ -31,7 +37,7 @@
 
 use serde_json::{json, Value};
 
-use crate::db_instance_lifecycle::{call, ok, router};
+use crate::db_instance_lifecycle::{call, ok, router, ACCOUNT, REGION};
 
 /// The envelope's fixed text, after the count.
 const ENVELOPE_SUFFIX: &str = " validation error(s) detected: ";
@@ -355,4 +361,117 @@ async fn the_anchors_are_dropped_from_the_message_but_not_from_the_check() {
         "a password the model's pattern admits",
         call(&router, "CreateDbInstance", body).await,
     );
+}
+
+/// RULE: a constraint broken by one of a LIST member's ELEMENTS is reported at the
+/// COLLECTION member — no element position and no `member` step in the path — with the
+/// element shape's WHOLE declared constraint set aggregated inside one bracketed
+/// requirement (the `@length` maximum, then its minimum, then the `@pattern`), no submitted
+/// value, and the count word inflected rather than parenthesised, because the layer that
+/// reports it is not the member walk above.
+///
+/// The rows span what the rule generalises over: WHICH collection member the elements
+/// belong to, across three operations, which of the element shape's constraints the request
+/// actually breaks (each clause states the whole set either way), and how many offending
+/// elements one request carries. Every set is the model's own
+/// (`smithy_query(query="shape", shape="DbInstanceIdList,VpcSubnetIdList,
+/// VpcSecurityGroupIdList,TagKeys")`).
+#[tokio::test]
+async fn a_refused_list_element_is_stated_at_the_collection_member_over_its_whole_set() {
+    let router = router();
+    let over_long_key = "k".repeat(129); // TagKey length 1..128 — one past the maximum.
+    let rows: Vec<(&str, &str, Value, String)> = vec![
+        (
+            "an instanceIds element outside the element @pattern",
+            "RebootDbCluster",
+            json!({ "dbClusterId": "abc123", "instanceIds": ["not-an-id"] }),
+            "1 validation error detected: Value at 'instanceIds' failed to satisfy \
+             constraint: Member must satisfy constraint: [Member must have length less than \
+             or equal to 64, Member must have length greater than or equal to 3, Member \
+             must satisfy regular expression pattern: [a-zA-Z0-9]+]"
+                .to_string(),
+        ),
+        (
+            "an instanceIds element under the element @length minimum",
+            "RebootDbCluster",
+            json!({ "dbClusterId": "abc123", "instanceIds": ["ab"] }),
+            "1 validation error detected: Value at 'instanceIds' failed to satisfy \
+             constraint: Member must satisfy constraint: [Member must have length less than \
+             or equal to 64, Member must have length greater than or equal to 3, Member \
+             must satisfy regular expression pattern: [a-zA-Z0-9]+]"
+                .to_string(),
+        ),
+        (
+            "two offending instanceIds elements, which are ONE validation error",
+            "RebootDbCluster",
+            json!({ "dbClusterId": "abc123", "instanceIds": ["ab", "not-an-id"] }),
+            "1 validation error detected: Value at 'instanceIds' failed to satisfy \
+             constraint: Member must satisfy constraint: [Member must have length less than \
+             or equal to 64, Member must have length greater than or equal to 3, Member \
+             must satisfy regular expression pattern: [a-zA-Z0-9]+]"
+                .to_string(),
+        ),
+        (
+            "a vpcSubnetIds element outside the element @pattern, whose @length declares \
+             no minimum",
+            "CreateDbInstance",
+            {
+                let mut body = minimal_create("bad-subnet-element");
+                body["vpcSubnetIds"] = json!(["not-a-subnet"]);
+                body
+            },
+            "1 validation error detected: Value at 'vpcSubnetIds' failed to satisfy \
+             constraint: Member must satisfy constraint: [Member must have length less than \
+             or equal to 64, Member must have length greater than or equal to 0, Member \
+             must satisfy regular expression pattern: subnet-[a-z0-9]+]"
+                .to_string(),
+        ),
+        (
+            "a vpcSecurityGroupIds element outside the element @pattern",
+            "CreateDbInstance",
+            {
+                let mut body = minimal_create("bad-group-element");
+                body["vpcSecurityGroupIds"] = json!(["not-a-group"]);
+                body
+            },
+            "1 validation error detected: Value at 'vpcSecurityGroupIds' failed to satisfy \
+             constraint: Member must satisfy constraint: [Member must have length less than \
+             or equal to 64, Member must have length greater than or equal to 0, Member \
+             must satisfy regular expression pattern: sg-[a-z0-9]+]"
+                .to_string(),
+        ),
+        (
+            "a tagKeys element past the element @length maximum, whose shape declares no \
+             @pattern",
+            "UntagResource",
+            json!({
+                "resourceArn": format!(
+                    "arn:aws:timestream-influxdb:{REGION}:{ACCOUNT}:db-instance/abc123"
+                ),
+                "tagKeys": [over_long_key],
+            }),
+            "1 validation error detected: Value at 'tagKeys' failed to satisfy constraint: \
+             Member must satisfy constraint: [Member must have length less than or equal to \
+             128, Member must have length greater than or equal to 1]"
+                .to_string(),
+        ),
+    ];
+
+    for (case, operation, body, expected) in rows {
+        let (status, answer) = call(&router, operation, body).await;
+        let (code, message) = refusal(case, status, &answer);
+        assert_eq!(
+            code, "ValidationException",
+            "case {case:?}: expected the modelled error code, got {code:?}"
+        );
+        assert_eq!(
+            message, expected,
+            "case {case:?}: expected {expected:?}, got {message:?}"
+        );
+        assert!(
+            !message.contains(".member") && !message.contains("validation error(s)"),
+            "case {case:?}: a grouped clause states neither an element path nor the \
+             parenthesised plural, got {message:?}"
+        );
+    }
 }

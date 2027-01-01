@@ -377,8 +377,10 @@ async fn a_page_size_outside_the_modelled_range_is_refused() {
         );
     }
 
-    // A token naming an id nothing minted is not an error: paging resumes strictly
-    // after it, so the page is simply the groups ordered after that id.
+    // A token this listing did not mint names no position in its walk: it is refused
+    // rather than seeked to, so a client paging with a corrupted or foreign token is told
+    // instead of being quietly restarted somewhere else (`crate::listing_page_tokens` is
+    // the rule for that, over every paginated listing of this service).
     let (status, body) = call(
         &router,
         "ListDbParameterGroups",
@@ -386,15 +388,12 @@ async fn a_page_size_outside_the_modelled_range_is_refused() {
     )
     .await;
     assert_eq!(
-        status, 200,
-        "case \"a token past the last group\": expected HTTP 200, got {status} with {body}"
+        status, 400,
+        "case \"a token nothing minted\": expected HTTP 400, got {status} with {body}"
     );
-    assert!(
-        body["items"].as_array().is_some_and(Vec::is_empty),
-        "case \"a token past the last group\": expected no items, got {body}"
-    );
-    assert!(
-        body["nextToken"].is_null(),
-        "case \"a token past the last group\": expected no nextToken, got {body}"
+    assert_eq!(
+        body["message"].as_str(),
+        Some("Invalid input for nextToken. Provide a valid nextToken value."),
+        "case \"a token nothing minted\": unexpected message in {body}"
     );
 }

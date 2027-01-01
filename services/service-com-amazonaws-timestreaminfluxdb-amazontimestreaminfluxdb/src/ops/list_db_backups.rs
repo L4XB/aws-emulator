@@ -170,11 +170,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .max(1);
 
         let mut state = state.lock();
-        // Reporting only: settling applies the status change the clock already made due,
-        // which was owed at the same instant whether or not anybody listed.
-        for record in state.db_backups.values_mut() {
-            record.settle(now);
-        }
 
         // `dbResourceId` NARROWS the listing to the backups taken from the DB instance or
         // DB cluster it names, and an omitted one "returns all backups in the account and
@@ -183,11 +178,34 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // rather than lookups of the resource they name: an id no stored backup was taken
         // from matches none of them, which is an empty page rather than a miss.
         let of_resource = input.db_resource_id.as_deref();
-        // The token is the id the previous page ended on, so a page resumes strictly
+        // A `nextToken` names a position in THIS walk under THESE filters, and it names it
+        // only because this store minted it ([`crate::state::page_tokens`]): a value
+        // nothing minted, or one minted for another listing or another filter, is refused
+        // rather than seeked to, so a client paging with a corrupted or foreign token is
+        // told instead of being restarted somewhere else. A refused request settles,
+        // writes and reports nothing.
+        let page_key = state.page_token_key;
+        let scope = st::listing_scope(Self::NAME, &[&region, of_resource.unwrap_or_default()]);
+        let resume_after = match input.next_token.as_deref() {
+            Some(token) => Some(
+                st::listing_page_cursor(&page_key, &scope, token).ok_or_else(|| {
+                    ListDbBackupsErrorModeled::ValidationException(st::invalid_next_token())
+                })?,
+            ),
+            None => None,
+        };
+
+        // Reporting only: settling applies the status change the clock already made due,
+        // which was owed at the same instant whether or not anybody listed.
+        for record in state.db_backups.values_mut() {
+            record.settle(now);
+        }
+
+        // The cursor is the id the previous page ended on, so a page resumes strictly
         // after it: every stored backup the filters keep is yielded exactly once even if
-        // the backup the token names was deleted between pages.
-        let lower = match input.next_token.as_deref() {
-            Some(token) => Bound::Excluded(token.to_string()),
+        // the backup the cursor names was deleted between pages.
+        let lower = match resume_after {
+            Some(cursor) => Bound::Excluded(cursor),
             None => Bound::Unbounded,
         };
         let mut remaining = state
@@ -202,11 +220,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .take(page_size)
             .map(|(_, record)| record.to_summary())
             .collect();
-        // A token comes back only when a further page exists, and it names the last id
-        // on THIS page so the next request resumes after it.
+        // A token comes back only when a further page exists, and it carries the last id
+        // on THIS page so the next request resumes after it — under this store's key and
+        // this walk's scope, so only this listing can read it back.
         let next_token = remaining
             .next()
-            .and_then(|_| items.last().map(|item| item.id.clone()));
+            .and_then(|_| items.last())
+            .map(|item| st::listing_page_token(&page_key, &scope, &item.id));
 
         Ok(ListDbBackupsOutput { items, next_token })
     }

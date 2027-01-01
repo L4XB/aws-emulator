@@ -11,10 +11,11 @@
 //! `RUNNING` with `launchType` `EC2` on it, whether the run names the provider itself or leaves it
 //! to the cluster's default strategy, and the stack comes down again.
 //!
-//! Who holds that rule now: [`crate::ecs_capacity_provider_stack_is_usable_for_run_task`] and
-//! [`crate::cfn_deployed_managed_scaling_provider_acquires_its_capacity`], on routers assembled
-//! inside the test process, where the same declared estate is read back through Amazon ECS and
-//! placed on.
+//! Who holds that rule now: the CloudFormation crate's own table
+//! `ecs_capacity_provider_stack_registers_its_container_instance.rs` and
+//! [`crate::cfn_deployed_managed_scaling_provider_acquires_its_capacity`], where the same declared
+//! estate is read back through Amazon ECS and placed on, with every owning service mounted on one
+//! engine.
 //!
 //! What is knowingly given up, stated plainly: that estate driven over a real socket with the
 //! front door's request authentication and TLS in front of it. The emulator is still built, booted

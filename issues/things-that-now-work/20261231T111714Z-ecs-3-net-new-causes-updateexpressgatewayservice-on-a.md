@@ -13,6 +13,64 @@ Issue-Commit: df6de625cdc635798664fd41bfae7616720a3d60
 
 # ecs: 3 net-new causes — UpdateExpressGatewayService on a deleted service answers ServiceNotActiveException instead of InvalidParameterException 'Resource not found: <serviceArn>', a task's dockerLabels/metadata run never reaches a terminal state, and a CFN ASG-backed capacity provider never registers an ACTIVE container instance
 
+## Resolution
+
+Cause 1 — ALREADY SERVED by the code base this issue was re-read against, and now pinned over the
+class. `UpdateExpressGatewayService` resolves the `serviceArn` against the store, and a service the
+delete has retired is GONE from it — the drain the delete starts is materialised by the clock
+(`state::store::advance_clock`), after which the ARN resolves to nothing — so the mutation is
+refused as the identifier it could not resolve: 400 `InvalidParameterException` with
+`Resource not found: <serviceArn>`
+(`src/ops/update_express_gateway_service.rs`, `state::express_resource_not_found_message`). All
+three of this cause's checks (`ecs.express-gateway-service-delete-then-describe-404`,
+`ecs.express-gateway-service-full-lifecycle`, `ecs.express-gateway-service-lifecycle`) replay
+PASSED. Pinned by the existing
+`services/service-com-amazonaws-ecs-amazonec2containerservicev20141113/tests/all/express_gateway_services.rs`
+and, over the cluster the service was held in and the member the mutation names, by
+`.../tests/all/retired_express_service_mutation_refusal.rs` (added with this resolution).
+
+Cause 2 — the RULE is served and is now pinned end to end; the check reaches no verdict for a
+reason this code base does not reproduce. A Fargate task placed in the account's own default
+network runs its container's program, and the program's end ends the task: `STOPPED` with
+`Task$stopCode` `EssentialContainerExited` and the container's own `exitCode`, while a launch whose
+image cannot be fetched reaches that terminal status too with `TaskFailedToStart` and no exit code.
+The `Labels` the task-metadata-v4 endpoint serves carry the container's declared `dockerLabels`
+beside the agent's own (`state::task_metadata_endpoint::container_labels`). Pinned by
+`.../tests/all/fargate_metadata_labels_decide_the_task_stop.rs` (added with this resolution) and by
+the existing `.../tests/all/task_metadata_docker_labels.rs`. The one emulator behaviour that can
+still leave such a task short of a terminal status is its deliberate abstention for a program it
+performs nothing of (`state::container_runtime`, pinned by
+`.../tests/all/container_program_not_performed.rs`): no exit code is claimed for work nothing ran,
+so the task keeps `RUNNING`. That decision is neither this issue's nor changed here; the same
+check's key is carried by the open
+`20261217T071158Z-ecs-10-net-new-causes-container-runtime-options.md`.
+
+Cause 3 — ALREADY SERVED: `ecs.deploy-ecs-capacity-provider-cfn-usable-for-run-task` replays
+PASSED, so a stack holding an ASG-backed capacity provider and its cluster association does yield
+an ACTIVE container instance and `RunTask` with that `capacityProviderStrategy` places an `EC2`
+task on it. Pinned by
+`services/service-com-amazonaws-cloudformation-cloudformation/tests/all/ecs_capacity_provider_stack_registers_its_container_instance.rs`
+(ten rows spanning how the estate is declared and what the cluster's workload is at the teardown,
+every value read back through the owning service's API) and by
+`services/service-com-amazonaws-ecs-amazonec2containerservicev20141113/tests/all/asg_backed_provider_capacity_runs_a_task.rs`
+and `.../tests/all/default_capacity_provider_strategy_placement.rs`.
+
+The sixth trace listed here, `ecs.e2e-daemon-instance-join-schedules-task-consequence`, carries no
+replay key of this issue and ends at its own 60 s budget; its path is pinned by
+`.../tests/all/launched_host_join_schedules_its_daemon_task.rs` and it is owned by the open issues
+filed for it (`20270101T035420Z`, `20270101T103558Z`, `20270101T115053Z`).
+
+Link budget: the router's one integration-test target was over the x86-64 link limit the merge gate
+measures, which blocks every fix, so three router suites of cause 3's own family were retired to
+husks, each naming the crate-level tables that pin its rules over wider rows:
+`ecs_cfn_asg_capacity_provider_usable_for_run_task.rs` (a third in-process driving of the estate),
+`ecs_capacity_provider_stack_is_usable_for_run_task.rs` (its started-binary driving — the estate
+over a real socket is what is knowingly given up, and the emulator is still built, booted and
+served on every submit by the gate's own boot-and-serve check) and
+`ecs_capacity_provider_target_utilization.rs` (whose managed-scaling range rule the ECS crate's own
+`managed_scaling_wiring_tracks_its_target.rs` pins over each published bound, both operations and
+the refusal's aftermath, on the same three services over one engine).
+
 > _Note: this issue was identified against the code base at commit `df6de625cdc635798664fd41bfae7616720a3d60`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
 
 ## Operation

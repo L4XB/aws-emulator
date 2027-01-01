@@ -7,14 +7,14 @@
 //! that cluster's capacity: the group's machine registers as an `ACTIVE`, agent-connected
 //! container instance reporting that provider, a placement routed through the provider lands an
 //! `EC2` task on that instance and reaches `RUNNING`, and the stack that declared the estate
-//! comes down again afterwards — is driven against the STARTED BINARY, over its own front door,
-//! by [`crate::ecs_capacity_provider_stack_is_usable_for_run_task`], and the way the
-//! estate is DECLARED is spanned by the CloudFormation crate's own table
-//! `ecs_capacity_provider_stack_registers_its_container_instance.rs`, and the placement a run
-//! naming neither a strategy nor a launch type takes through the cluster's own
-//! `defaultCapacityProviderStrategy` by the ECS crate's
-//! `default_capacity_provider_strategy_placement.rs`. Nothing of the rule is dropped: the sibling
-//! named above reads it on the started binary's signed front door, teardown included.
+//! comes down again afterwards — is driven, in full and over wider rows, by the CloudFormation
+//! crate's own table `ecs_capacity_provider_stack_registers_its_container_instance.rs`, which
+//! deploys each declared shape through CloudFormation's own calls with every owning service
+//! mounted on one engine and reads the container instance, the placed task and the teardown back
+//! through those services' APIs; what the group's LAUNCH says about the cluster by the ECS crate's
+//! `asg_backed_provider_capacity_runs_a_task.rs`, and the placement a run naming neither a strategy
+//! nor a launch type takes through the cluster's own `defaultCapacityProviderStrategy` by that
+//! crate's `default_capacity_provider_strategy_placement.rs`.
 //!
 //! It is retired rather than kept because this crate's one integration-test target links every
 //! service crate of the workspace, and its compiled code has to stay inside the link budget the

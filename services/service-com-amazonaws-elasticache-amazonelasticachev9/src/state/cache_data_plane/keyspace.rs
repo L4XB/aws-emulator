@@ -384,6 +384,14 @@ impl Keyspace {
         }
     }
 
+    /// Replace the data and its absolute deadlines while retaining this Region's
+    /// command counters, cache hits, misses and local eviction statistics.
+    pub(super) fn replicate_from(&mut self, source: &Self) {
+        self.entries.clone_from(&source.entries);
+        self.bytes = source.bytes;
+        self.clock = source.clock;
+    }
+
     /// A keyspace holding only the keys of `other` that `keep` admits.
     ///
     /// What a PARTITIONED cache's shard is served of a data set restored into the group: a

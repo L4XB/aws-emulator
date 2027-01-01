@@ -87,6 +87,7 @@
 pub mod access_control;
 pub mod admitted_plane;
 pub mod commands;
+pub(crate) mod global_replication;
 pub mod iam_authentication;
 pub mod keyspace;
 pub mod memcached_items;
@@ -309,6 +310,8 @@ impl CacheDataPlane {
 /// identity the record is held under, so there is exactly one entry per served cache.
 #[derive(Debug, Default)]
 pub struct CacheDataPlanes {
+    /// Lowercase datastore names with a delayed cross-region copy pending.
+    pending_sync: std::collections::BTreeSet<String>,
     open: BTreeMap<String, CacheDataPlane>,
     /// The records that make the two ROLE names of a replication group addresses this emulator
     /// answers at, keyed by the group's own id ([`role_routing`]). Held here rather than on a
@@ -608,9 +611,10 @@ pub fn cache_facts(
                 // reports that same release for each of them.
                 engine_version: super::patch_release(&group.engine, &group.engine_version)
                     .to_string(),
-                // "You can't write against a read only replica": only the member holding
-                // the primary role of its shard takes writes.
-                writable: group.is_shard_primary(cache_cluster_id),
+                // The regional primary of a global secondary also serves reads only.
+                // Recheck the role per command so disassociation takes effect on open sessions.
+                writable: group.is_shard_primary(cache_cluster_id)
+                    && group.global_member_role.as_deref() != Some(super::GLOBAL_ROLE_SECONDARY),
                 cluster_enabled: group.cluster_enabled,
                 // The partition a cluster mode enabled group's keyspace is divided into,
                 // and the slots THIS node's own shard serves — read off the group's shards

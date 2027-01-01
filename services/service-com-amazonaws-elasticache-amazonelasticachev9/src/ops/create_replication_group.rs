@@ -1685,6 +1685,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             restored,
         )
         .await;
+        // Joining a datastore also brings over keys written before the join.
+        // Schedule only after the new member has a keyspace to receive the copy.
+        if input.global_replication_group_id.is_some() {
+            crate::state::global_replication::schedule(&state, &replication_group_id);
+        }
         // Read back once the sockets are open, so this answer publishes the
         // addresses the group really answers on rather than the ones its record
         // carried before its members were served.

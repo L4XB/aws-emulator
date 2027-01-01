@@ -613,6 +613,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
         drop(launch_groups);
 
+        // A custom AMI is named for the cluster, for an instance group or for one instance
+        // type of a fleet, and every value a launch names is judged at the position it was
+        // carried on: inside the bound its member's target declares, and then as the AMI id
+        // it has to be — and the repo-upgrade option is an option OF a custom AMI, so a
+        // launch naming it while naming no image is refused too
+        // ([`crate::state::launch_custom_ami_refusal`]). All three are read off the REQUEST,
+        // so they are answered before the launch-wide numbers below and before any cluster is
+        // minted: no cluster is launched on an image nothing resolves.
+        if let Some(message) = crate::state::launch_custom_ami_refusal(
+            input.custom_ami_id.as_deref(),
+            input.repo_upgrade_on_boot.as_deref(),
+            &input.instances,
+            &requested_group_configs,
+        ) {
+            return Err(refuse(message));
+        }
+
         // "A maximum of 256 steps are allowed in each job flow." (RunJobFlow doc.)
         let step_configs = input.steps.take().unwrap_or_default();
         if step_configs.len() > MAX_STEPS_PER_JOB_FLOW {
@@ -720,6 +737,32 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
             return Err(RunJobFlowErrorModeled::InternalServerError(InternalServerError {}).into());
         };
+
+        // Kerberos attributes are "attributes for Kerberos configuration when Kerberos
+        // authentication is enabled using a security configuration"
+        // (`RunJobFlow$KerberosAttributes` doc): the attributes and a security configuration
+        // carrying a Kerberos configuration are a PAIR, so a launch that brings one without
+        // the other is refused ([`crate::state::launch_kerberos_refusal`]) before any cluster
+        // is minted — the caller is told which half is missing rather than handed a cluster
+        // whose KDC was never configured. Whether the configuration the launch NAMED carries
+        // Kerberos is read off the account's stored documents, and the guard is released
+        // again before the refusal is built, because building it emits this call's audit
+        // record.
+        let kerberos_refusal = {
+            let store = state.lock();
+            let configures_kerberos = input
+                .security_configuration
+                .as_deref()
+                .is_some_and(|name| store.configures_kerberos(name));
+            crate::state::launch_kerberos_refusal(
+                input.kerberos_attributes.as_ref(),
+                input.security_configuration.as_deref(),
+                configures_kerberos,
+            )
+        };
+        if let Some(message) = kerberos_refusal {
+            return Err(refuse(message.to_string()));
+        }
 
         // Where this cluster will run, resolved before any store guard is taken because it
         // is read in the service that owns the subnet.

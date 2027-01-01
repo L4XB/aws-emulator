@@ -740,7 +740,26 @@ pub(crate) async fn await_cluster_where(
 #[tokio::test]
 async fn submitted_steps_are_read_back_as_submitted_newest_first() {
     let emr = Emr::new();
-    let cluster_id = emr.run_job_flow(kept_alive_request("stepped")).await;
+    // The submission below NAMES a runtime role, which a cluster serves only when its security
+    // configuration enables runtime roles (its `AuthorizationConfiguration` carrying an
+    // `IAMConfiguration` whose `EnableApplicationScopedIAMRole` is true — Amazon EMR Management
+    // Guide, "Runtime roles for Amazon EMR steps"), so this cluster is launched with one.
+    emr.ok(
+        "CreateSecurityConfiguration",
+        json!({
+            "Name": "runtime-roles",
+            "SecurityConfiguration": json!({
+                "AuthorizationConfiguration": {
+                    "IAMConfiguration": { "EnableApplicationScopedIAMRole": true },
+                },
+            })
+            .to_string(),
+        }),
+    )
+    .await;
+    let mut launch = kept_alive_request("stepped");
+    launch["SecurityConfiguration"] = json!("runtime-roles");
+    let cluster_id = emr.run_job_flow(launch).await;
 
     // Rows differ along: args (none / one / many), MainClass, Properties, and which
     // ActionOnFailure the step carries.

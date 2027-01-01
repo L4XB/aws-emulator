@@ -214,6 +214,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 ));
             }
 
+            // "The Amazon Resource Name (ARN) of the runtime role for a step on the cluster"
+            // (`AddJobFlowSteps$ExecutionRoleArn` doc) is the identity a step runs under on a
+            // cluster whose security configuration ENABLES runtime roles
+            // (`crate::state::ComAmazonawsEmrElasticmapreduceState::
+            // is_runtime_role_enabled_cluster`). A cluster that enables none cannot assume
+            // it, so the submission is refused rather than queued to run under the instance
+            // profile instead — before any step is appended, so the queue a refused call
+            // names is left exactly as it was.
+            if let Some(message) = crate::state::step_runtime_role_refusal(
+                input.execution_role_arn.as_deref(),
+                store.is_runtime_role_enabled_cluster(&input.job_flow_id),
+            ) {
+                return Err(crate::scaffolded::Scaffolded::validation(message.to_string()));
+            }
+
             // "A maximum of 256 steps are allowed in each job flow." (AddJobFlowSteps doc.)
             if already_held + submitted > MAX_STEPS_PER_JOB_FLOW {
                 return Err(crate::scaffolded::Scaffolded::validation(format!(

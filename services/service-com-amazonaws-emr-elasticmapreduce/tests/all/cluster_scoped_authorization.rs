@@ -326,35 +326,62 @@ pub(crate) async fn given_launch_roles(aws: &Emulator) {
 /// A cluster carrying the guard tag and a TASK group of [`TASK_COUNT`] nodes, answering its id
 /// and the id of that group.
 pub(crate) async fn given_cluster(aws: &Emulator, name: &str) -> (String, String) {
-    let launched = aws
-        .emr_ok(
-            "RunJobFlow",
-            json!({
-                "Name": name,
-                "ReleaseLabel": RELEASE_LABEL,
-                "JobFlowRole": INSTANCE_PROFILE,
-                "ServiceRole": SERVICE_ROLE,
-                "Tags": [{ "Key": GUARD_KEY, "Value": GUARD_VALUE }],
-                "Instances": {
-                    "KeepJobFlowAliveWhenNoSteps": true,
-                    "InstanceGroups": [
-                        {
-                            "Name": "primary",
-                            "InstanceRole": "MASTER",
-                            "InstanceType": "m5.xlarge",
-                            "InstanceCount": 1,
-                        },
-                        {
-                            "Name": "workers",
-                            "InstanceRole": "TASK",
-                            "InstanceType": "c5.xlarge",
-                            "InstanceCount": TASK_COUNT,
-                        },
-                    ],
+    given_cluster_with_security_configuration(aws, name, None).await
+}
+
+/// The security-configuration document that enables RUNTIME ROLES for a cluster's steps: its
+/// `AuthorizationConfiguration` carries an `IAMConfiguration` whose
+/// `EnableApplicationScopedIAMRole` is true (Amazon EMR Management Guide, "Runtime roles for
+/// Amazon EMR steps").
+///
+/// `pub(crate)` so a suite whose step submission NAMES a runtime role launches its cluster with
+/// the configuration that lets the cluster assume one, through one document rather than its own
+/// copy.
+pub(crate) fn runtime_roles_document() -> String {
+    json!({
+        "AuthorizationConfiguration": {
+            "IAMConfiguration": { "EnableApplicationScopedIAMRole": true },
+        },
+    })
+    .to_string()
+}
+
+/// [`given_cluster`], launched with the security configuration `security_configuration` names —
+/// which the caller has already stored — so a call the cluster serves only under a configured
+/// feature has the configuration that enables it.
+pub(crate) async fn given_cluster_with_security_configuration(
+    aws: &Emulator,
+    name: &str,
+    security_configuration: Option<&str>,
+) -> (String, String) {
+    let mut request = json!({
+        "Name": name,
+        "ReleaseLabel": RELEASE_LABEL,
+        "JobFlowRole": INSTANCE_PROFILE,
+        "ServiceRole": SERVICE_ROLE,
+        "Tags": [{ "Key": GUARD_KEY, "Value": GUARD_VALUE }],
+        "Instances": {
+            "KeepJobFlowAliveWhenNoSteps": true,
+            "InstanceGroups": [
+                {
+                    "Name": "primary",
+                    "InstanceRole": "MASTER",
+                    "InstanceType": "m5.xlarge",
+                    "InstanceCount": 1,
                 },
-            }),
-        )
-        .await;
+                {
+                    "Name": "workers",
+                    "InstanceRole": "TASK",
+                    "InstanceType": "c5.xlarge",
+                    "InstanceCount": TASK_COUNT,
+                },
+            ],
+        },
+    });
+    if let Some(named) = security_configuration {
+        request["SecurityConfiguration"] = json!(named);
+    }
+    let launched = aws.emr_ok("RunJobFlow", request).await;
     let cluster_id = launched["JobFlowId"]
         .as_str()
         .unwrap_or_else(|| panic!("RunJobFlow answers a JobFlowId, got {launched}"))

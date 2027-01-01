@@ -29,10 +29,14 @@
 use serde_json::{json, Value};
 
 use crate::cluster_scoped_authorization::{
-    assumed_role, cluster_arn, error_code, error_message, given_cluster, given_launch_roles,
-    Emulator, REGION,
+    assumed_role, cluster_arn, error_code, error_message, given_cluster_with_security_configuration,
+    given_launch_roles, runtime_roles_document, Emulator, REGION,
 };
 use crate::step_input_read_authorization::iam_ok;
+
+/// The security configuration the cluster of the resource rows is launched with, which is what
+/// lets a step of that cluster run under the runtime role one row names.
+const RUNTIME_ROLE_CONFIGURATION: &str = "runtime-roles";
 
 /// The error code and status this service refuses an unauthorized request with.
 const ACCESS_DENIED: &str = "AccessDeniedException";
@@ -665,7 +669,23 @@ async fn acting_on_a_resource_this_service_holds_is_decided_against_that_resourc
     for role in [STUDIO_SERVICE_ROLE, STUDIO_USER_ROLE] {
         given_role(&aws, role).await;
     }
-    let (cluster_id, _group_id) = given_cluster(&aws, "addressed-resource").await;
+    // One row's submission NAMES a runtime role, which a cluster serves only when its security
+    // configuration enables runtime roles, so the cluster is launched with one; the rows that
+    // name none are unaffected by it.
+    aws.emr_ok(
+        "CreateSecurityConfiguration",
+        json!({
+            "Name": RUNTIME_ROLE_CONFIGURATION,
+            "SecurityConfiguration": runtime_roles_document(),
+        }),
+    )
+    .await;
+    let (cluster_id, _group_id) = given_cluster_with_security_configuration(
+        &aws,
+        "addressed-resource",
+        Some(RUNTIME_ROLE_CONFIGURATION),
+    )
+    .await;
     for row in resource_rows() {
         // The Studio a delete addresses is created per row with the account's own credential,
         // which no identity-based policy bounds, so each delete starts from a Studio that is

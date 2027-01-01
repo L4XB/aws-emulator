@@ -99,13 +99,13 @@ impl ComAmazonawsEmrElasticmapreduceState {
     /// configuration, one naming a configuration this account does not hold, and one whose
     /// stored document is not JSON.
     ///
-    /// The document is held VERBATIM ([`SecurityConfigurationRecord`]), so this is a read of
-    /// exactly what `CreateSecurityConfiguration` stored.
+    /// The document itself is read through the one reading of a stored document
+    /// ([`ComAmazonawsEmrElasticmapreduceState::security_configuration_document`]), so this is
+    /// a read of exactly what `CreateSecurityConfiguration` stored.
     #[must_use]
     pub fn cluster_security_configuration(&self, cluster_id: &str) -> Option<::serde_json::Value> {
         let name = self.clusters.get(cluster_id)?.security_configuration.clone()?;
-        let record = self.security_configurations.get(&name)?;
-        ::serde_json::from_str::<::serde_json::Value>(&record.security_configuration).ok()
+        self.security_configuration_document(&name)
     }
 
     /// Whether the cluster `cluster_id`'s security configuration activates its IAM Identity

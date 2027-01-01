@@ -532,6 +532,18 @@ pub use held_tags::*;
 /// concern and re-exported the same way.
 mod cluster_up_reason;
 pub use cluster_up_reason::*;
+
+/// The CUSTOM AMI a launch names, wherever it names one — the bound each value keeps, the
+/// identity each has to be, and the option that needs one; split out of this root as its own
+/// concern and re-exported the same way.
+mod custom_ami;
+pub use custom_ami::*;
+
+/// What a request may ask for given the SECURITY CONFIGURATION the cluster carries — the
+/// Kerberos attributes a launch pairs with one, the runtime role a step names — split out of
+/// this root as its own concern and re-exported the same way.
+mod security_configuration_pairing;
+pub use security_configuration_pairing::*;
 pub use reserved_tag_namespace::*;
 pub use persistent_app_ui::*;
 pub use added_instance_groups::*;

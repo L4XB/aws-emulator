@@ -514,6 +514,23 @@ async fn a_cluster_read_reports_its_requested_placement_and_the_members_every_cl
     ];
 
     let emr = Emr::new();
+    // The Kerberos row's attributes arrive with the security configuration that ENABLES
+    // Kerberos authentication — they are "attributes for Kerberos configuration when Kerberos
+    // authentication is enabled using a security configuration"
+    // (`RunJobFlow$KerberosAttributes` doc) — so that configuration is stored first.
+    emr.ok(
+        "CreateSecurityConfiguration",
+        json!({
+            "Name": "kerberized",
+            "SecurityConfiguration": json!({
+                "AuthenticationConfiguration": {
+                    "KerberosConfiguration": { "Provider": "ClusterDedicatedKdc" },
+                },
+            })
+            .to_string(),
+        }),
+    )
+    .await;
     for Case {
         label,
         instances,
@@ -532,6 +549,7 @@ async fn a_cluster_read_reports_its_requested_placement_and_the_members_every_cl
         });
         if let Some(kerberos) = kerberos {
             request["KerberosAttributes"] = kerberos;
+            request["SecurityConfiguration"] = json!("kerberized");
         }
         let cluster_id = emr.run_job_flow(request).await;
         let cluster = emr.describe_cluster(&cluster_id).await;

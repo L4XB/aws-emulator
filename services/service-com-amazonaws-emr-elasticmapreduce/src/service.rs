@@ -134,6 +134,7 @@ pub mod editors_plane;
 pub mod enum_value_sets;
 pub mod identifier_class;
 pub mod narrower_lengths;
+pub mod nested_lengths;
 pub mod request_authorization;
 pub mod request_layer;
 pub mod reserved_pagination;
@@ -618,6 +619,20 @@ impl<Eng: Send + Sync + 'static> OperationScopedRefusal<Eng> {
             // for a bound the model does carry ([`narrower_lengths`]).
             if let Some(message) =
                 narrower_lengths::refusal_of_a_value_past_an_accepted_width(operation, req)
+            {
+                if let Some(response) =
+                    own_or_validation_refusal_response(served, svc, req, message)
+                {
+                    return response;
+                }
+            }
+            // A string member the body NESTS keeps the bound its target declares, stated at
+            // that entry's own request path with the value the caller sent quoted in FULL:
+            // the walk reaches those positions but renders the value through an elision of
+            // its own, which is wire text AWS never emits, and by then the value is gone
+            // ([`nested_lengths`]).
+            if let Some(message) =
+                nested_lengths::refusal_of_a_nested_value_past_its_bound(operation, req)
             {
                 if let Some(response) =
                     own_or_validation_refusal_response(served, svc, req, message)

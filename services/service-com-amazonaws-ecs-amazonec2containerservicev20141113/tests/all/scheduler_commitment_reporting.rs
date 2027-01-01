@@ -18,9 +18,10 @@
 //! 2. `Service$runStatus` reports the stall while EITHER count is unmet, so a caller that
 //!    scales away from a count the scheduler has already taken on still sees it.
 //! 3. `Service$availabilityZoneRebalancing` on a create that names none is the member's
-//!    documented create default, `ENABLED`, wherever the service is placed — and an update
-//!    that names none defaults to the existing service's value, so it keeps whatever the
-//!    service carries.
+//!    documented create default, `ENABLED`, wherever the service is placed — which is what the
+//!    create ANSWERS rather than a value SET on the service, so an update that names none
+//!    defaults to what a REQUEST set and reaches the documented never-set value for a service
+//!    no request ever set one on.
 //! 4. An Auto Scaling group capacity provider is stored with the managed-scaling members
 //!    and the managed-draining option Amazon ECS applies to a create that names none.
 //! 5. Moving a service onto a capacity provider strategy replaces the tasks it placed
@@ -316,11 +317,12 @@ struct RebalancingRow {
 /// existing service's AvailabilityZoneRebalancing value. If the service never had an
 /// AvailabilityZoneRebalancing value set, Amazon ECS treats this as DISABLED." The create
 /// default carries no condition on it, so a create that names no value is answered ENABLED
-/// wherever its tasks are placed; the value the create resolved is the record's own from then
-/// on, so an update that names none defaults to it and moves the member nowhere. The rows
+/// wherever its tasks are placed — and that is what the create ANSWERS rather than a value SET
+/// on the service, so an update that names none resolves against what a REQUEST set and reaches
+/// the never-set clause for a service no request ever set one on. The rows
 /// span which of the two calls names a value, each value of the enum
 /// (`smithy_query(query="shape", shape="AvailabilityZoneRebalancing")` = [ENABLED,
-/// DISABLED]), and where the service is placed — which neither default depends
+/// DISABLED]), and where the service is placed — which neither reading depends
 /// on.
 #[tokio::test]
 async fn availability_zone_rebalancing_defaults_on_a_create_and_resolves_on_an_update() {
@@ -331,7 +333,7 @@ async fn availability_zone_rebalancing_defaults_on_a_create_and_resolves_on_an_u
             created_with: None,
             updated_with: None,
             expect_created: "ENABLED",
-            expect_updated: "ENABLED",
+            expect_updated: "DISABLED",
         },
         RebalancingRow {
             case: "neither call names a value, on Fargate",
@@ -339,7 +341,7 @@ async fn availability_zone_rebalancing_defaults_on_a_create_and_resolves_on_an_u
             created_with: None,
             updated_with: None,
             expect_created: "ENABLED",
-            expect_updated: "ENABLED",
+            expect_updated: "DISABLED",
         },
         RebalancingRow {
             case: "the create sets it and the update names none",

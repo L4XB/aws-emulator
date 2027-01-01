@@ -1496,8 +1496,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // default of its own.
         let availability_zone_rebalancing = crate::state::created_az_rebalancing(
             input.availability_zone_rebalancing.as_deref(),
-            &placement_constraints,
-            &placement_strategy,
         );
         let deployment_id = guard.next_deployment_id();
         // The service revision this deployment rolls out is minted with the deployment.
@@ -1585,10 +1583,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .unwrap_or_else(|| crate::state::PROPAGATE_TAGS_NONE.to_string()),
             enable_ecs_managed_tags: input.enable_ecs_managed_tags,
             enable_execute_command: input.enable_execute_command,
-            // The value this create leaves the service reporting, as stored: from here on it
-            // IS the existing service's value, so an update that names none keeps it
-            // ([`crate::state::az_rebalancing_after_update`]).
+            // The value this create leaves the service REPORTING, as stored, beside whether the
+            // request SET it: a create that names none reports the member's own default without
+            // the service ever having had a value set, which is what the next update naming
+            // none resolves against ([`crate::state::az_rebalancing_after_update`]).
             availability_zone_rebalancing,
+            availability_zone_rebalancing_set: input.availability_zone_rebalancing.is_some(),
             // "Identifies whether an ECS Service is an Express Service managed by ECS, or
             // managed by the customer": a service this operation created is the customer's.
             resource_management_type: crate::state::RESOURCE_MANAGEMENT_CUSTOMER.to_string(),

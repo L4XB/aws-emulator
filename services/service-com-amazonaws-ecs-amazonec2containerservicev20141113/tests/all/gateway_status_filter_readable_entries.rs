@@ -36,7 +36,8 @@ use crate::list_status_filter_sets::{
     GATEWAY_STATUSES,
 };
 
-/// The modelled error this surface answers a `status` filter it can read no status of with
+/// The modelled error this surface answers a `status` filter carrying an entry it cannot read as
+/// one of its statuses with
 /// (`smithy_query(query="operation",operation="ListGatewayClusterAssociations")`:
 /// `ClientException`, `errorKind` client, `httpError` 400).
 const CLIENT_EXCEPTION: &str = "ClientException";

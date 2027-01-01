@@ -322,11 +322,11 @@ async fn a_cursor_that_states_a_mismatched_key_element_is_told_which_rule_turned
 /// gives a value of `WriteRequests`, itself `@length{min:1,max:25}`).
 const MAX_WRITE_REQUESTS: usize = 25;
 
-/// RULE 2: a per-table list OUTSIDE that bound breaks the MAP's own value constraint, so it is
-/// refused at the map member, with the submitted map quoted and the value shape's whole
-/// declared set stated.
+/// RULE 2: a per-table list OUTSIDE that bound breaks the constraint its own shape declares, so
+/// it is refused at the path down to THAT entry's collection, echoing nothing of the request and
+/// naming the one end the list left.
 #[tokio::test]
-async fn a_batch_write_list_past_its_bound_states_the_map_value_constraint() {
+async fn a_batch_write_list_past_its_bound_states_the_bound_at_its_own_entry() {
     let router = seeded().await;
 
     // Each row: how many write requests the list carries, whether they are puts or deletes, and
@@ -356,14 +356,12 @@ async fn a_batch_write_list_past_its_bound_states_the_map_value_constraint() {
             json!({"RequestItems": request_items.clone()}),
         )
         .await;
-        // The whole message: the counting envelope, the submitted map quoted in the object
-        // rendering, the member path the validator builds for the map, and the value shape's
-        // whole set — both ends of the bound, whichever end this list left.
+        // The whole message: the counting envelope, the path the validator builds down to the
+        // entry whose list left the bound, nothing of the request echoed, and the one end that
+        // list left.
         let expected = format!(
-            "{ONE_CLAUSE}Value '{}' at 'requestItems' failed to satisfy constraint: Map value \
-             must satisfy constraint: [Member must have length less than or equal to \
-             {MAX_WRITE_REQUESTS}, Member must have length greater than or equal to 1]",
-            crate::coral_value_rendering::write_request_items(&request_items)
+            "{ONE_CLAUSE}Value at 'RequestItems.{PAIR}.member' failed to satisfy constraint: \
+             Member must have length less than or equal to {MAX_WRITE_REQUESTS}"
         );
         assert_eq!(
             stated, expected,

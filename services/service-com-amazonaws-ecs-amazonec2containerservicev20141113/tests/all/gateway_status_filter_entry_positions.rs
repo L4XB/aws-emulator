@@ -99,9 +99,9 @@ async fn a_filter_naming_no_status_of_its_own_enum_is_refused_for_its_first_such
 
     for listing in &LISTINGS {
         // The forms an entry outside the enum takes, each tried in the positions a filter can
-        // carry it in — with NO entry of the listing's own enum beside it, which is what leaves
-        // the listing nothing to filter by. The refusal names the FIRST entry the listing could
-        // not read as one of its statuses, whichever form that entry took.
+        // carry it in, with no entry of the listing's own enum beside it. The refusal names the
+        // FIRST entry the listing could not read as one of its statuses, whichever form that
+        // entry took.
         let lower_cased = listing.held.to_lowercase();
         let truncated = &listing.held[..listing.held.len() - 1];
         let rows: [(&str, Vec<&str>, &str); 7] = [

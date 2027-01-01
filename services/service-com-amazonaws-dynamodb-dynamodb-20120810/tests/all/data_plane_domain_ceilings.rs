@@ -1386,23 +1386,21 @@ async fn a_batched_write_states_its_modelled_bounds_and_absorbs_a_full_batch() {
     // map with no entry at all is not among them: this operation requires the parameter of
     // its own accord and words that absence itself
     // (`tests/all/batch_write_table_key_forms.rs` pins the sentence).
-    for (case, body, rendered) in [
+    for (case, body, requirement) in [
         (
             "a batched write whose only table was given no request",
             json!({"RequestItems": {BATCH: []}}),
-            format!("{{{BATCH}=[]}}"),
+            "Member must have length greater than or equal to 1",
         ),
         (
             "a batched write one request past the 25-request bound",
             json!({"RequestItems": {BATCH: write_requests(26)}}),
-            crate::coral_value_rendering::write_request_items(&json!({BATCH: write_requests(26)})),
+            "Member must have length less than or equal to 25",
         ),
     ] {
         let stated = refused(&router, case, "BatchWriteItem", body).await;
         let clause = format!(
-            "Value '{rendered}' at 'requestItems' failed to satisfy constraint: Map value must \
-             satisfy constraint: [Member must have length less than or equal to 25, Member must \
-             have length greater than or equal to 1]"
+            "Value at 'RequestItems.{BATCH}.member' failed to satisfy constraint: {requirement}"
         );
         assert!(
             stated.starts_with(ENVELOPE) && stated.ends_with(&clause),

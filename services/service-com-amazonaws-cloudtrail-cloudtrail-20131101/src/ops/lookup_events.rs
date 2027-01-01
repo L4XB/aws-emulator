@@ -272,6 +272,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 ),
             })
         })?;
+        // Every reading of an attribute's VALUE that is not a length-short-circuited
+        // comparison is done ONCE, here, rather than once per event
+        // ([`PreparedAttribute`]).
+        let prepared: Vec<PreparedAttribute<'_>> =
+            attributes.iter().map(PreparedAttribute::new).collect();
         let log = state.lock();
 
         let mut selected: Vec<&ManagementEvent> = log
@@ -282,11 +287,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // "Specifies an attribute and value that filter the events returned": every
             // attribute the request states filters, so an event is selected when it
             // satisfies all of them, and a request stating none filters on nothing.
-            .filter(|event| {
-                attributes
-                    .iter()
-                    .all(|lookup| matches_attribute(event, lookup))
-            })
+            .filter(|event| prepared.iter().all(|lookup| lookup.matches(event)))
             .collect();
         // "The events list is sorted by time. The most recent event is listed first."
         // The log's ordinal breaks a tie, so two events recorded in the same
@@ -583,80 +584,23 @@ fn invalid_lookup_attributes(message: String) -> LookupEventsError {
     .into()
 }
 
-/// The maximum an `AttributeValue` MEASURES, as the member publishes it
-/// (`smithy_query(query="shape",shape="LookupAttribute")` -> `AttributeValue` `@length`
-/// 1..2000, which the member's own doc repeats: "The maximum length for the AttributeValue
-/// is 2000 characters").
-pub(crate) const ATTRIBUTE_VALUE_MAXIMUM: usize = 2_000;
-
-/// The characters that measure TWO against [`ATTRIBUTE_VALUE_MAXIMUM`], as the member's own
-/// doc qualifies it: "The following characters ('_', ' ', ',', '\n') count as two characters
-/// towards the 2000 character limit"
-/// (`smithy_query(query="doc",shape="LookupAttribute",member="AttributeValue")`).
-const DOUBLE_WEIGHED_CHARACTERS: [char; 4] = ['_', ' ', ',', '\n'];
-
-/// What an attribute value MEASURES against the member's published maximum: every character
-/// the member's doc weighs twice counts two, and every other character one.
-fn weighed_length(value: &str) -> usize {
-    value
-        .chars()
-        .map(|character| {
-            if DOUBLE_WEIGHED_CHARACTERS.contains(&character) {
-                2
-            } else {
-                1
-            }
-        })
-        .sum()
-}
-
-/// How CloudTrail words a value that measures past the maximum its member publishes: the
-/// fixed sentence for that error class, whose one variable part is the published maximum.
-///
-/// A value only the WEIGHING puts past the maximum carries the clause that states the
-/// weighing, so a caller whose value is inside the maximum in plain characters is told why
-/// it was refused anyway; a value past the maximum in plain characters is refused with the
-/// sentence alone.
-pub(crate) fn attribute_value_too_long_message(value: &str) -> String {
-    let sentence = format!(
-        "The maximum attribute value length is {ATTRIBUTE_VALUE_MAXIMUM} characters."
-    );
-    if value.chars().count() > ATTRIBUTE_VALUE_MAXIMUM {
-        return sentence;
-    }
-    format!(
-        "{sentence} The following characters ('_', ' ', ',', '\\n') count as two \
-         characters towards this limit."
-    )
-}
-
 /// Whether one lookup attribute is one this service can filter on: a key lookup supports,
 /// carrying a value it can read that is inside the domain that key filters on.
 ///
 /// Every refusal is an `InvalidLookupAttributesException` one, each worded with the
 /// fixed sentence CloudTrail states that class with — the absent-key sentence for a key it
-/// cannot read, the absent-value sentence for a value it cannot read, the maximum-length
-/// sentence for a value that measures past the member's published maximum, the
+/// cannot read, the absent-value sentence for a value it cannot read, the
 /// attribute-not-valid sentence for a value outside its key's domain.
 ///
-/// A value's LENGTH decides a call at BOTH bounds the member publishes, and this service
-/// words either in this error class rather than in the boundary's `ValidationException` —
-/// which is why the member carries `skip_validation`
-/// (`crate::ops::types::lookup_events_types`) and why both bounds are read HERE. The CEILING
-/// is read against what the value MEASURES ([`weighed_length`]) rather than against how many
-/// characters it holds, because the member publishes the maximum together with the
-/// characters that count twice towards it.
-///
-/// Two recordings of this member disagree, and this is the one implemented: the behavioural
-/// recording of an over-measuring value is the refusal above, in the two fixed sentences
-/// [`attribute_value_too_long_message`] states, while an older wire recording of the same
-/// member answers a served, empty page for one. The refusal is what the member's own doc
-/// describes — it publishes the maximum and the characters that weigh twice towards it, which
-/// is a bound stated to be enforced rather than reported — so the bound is read and the
-/// served-page recording is left as the divergence it then is; reverse this only against a
-/// newer recording of the SERVED path, and move the whole class (both sentences) with it,
-/// because a bound enforced for one way of passing it and not the other is a rule neither
-/// recording shows.
+/// The member's published CEILING (`AttributeValue` `@length` 1..2000, which the member's doc
+/// repeats together with the characters that count twice towards it) is a figure CloudTrail
+/// PUBLISHES rather than one it enforces: a lookup whose attribute value runs past it is
+/// SERVED, and answers the page that value selects — which, for a value no event carries, is
+/// an empty one. That is what the wire recording of this member shows, so the value's length
+/// decides nothing here and the member keeps `skip_validation`
+/// (`crate::ops::types::lookup_events_types`) so the modelled bound refuses no call either.
+/// Only the FLOOR is read, as the absent-value refusal below: a value of no characters names
+/// nothing to filter on.
 fn readable_attribute(attribute: &LookupAttribute) -> Result<(), LookupEventsError> {
     if !LOOKUP_ATTRIBUTE_KEY_VALUES.contains(&attribute.attribute_key.as_str()) {
         return Err(invalid_lookup_attributes(
@@ -668,11 +612,6 @@ fn readable_attribute(attribute: &LookupAttribute) -> Result<(), LookupEventsErr
             ABSENT_LOOKUP_ATTRIBUTE_VALUE_MESSAGE.to_string(),
         ));
     }
-    if weighed_length(&attribute.attribute_value) > ATTRIBUTE_VALUE_MAXIMUM {
-        return Err(invalid_lookup_attributes(attribute_value_too_long_message(
-            &attribute.attribute_value,
-        )));
-    }
     if attribute.attribute_key == READ_ONLY_ATTRIBUTE_KEY
         && !READ_ONLY_VALUES.contains(&attribute.attribute_value.as_str())
     {
@@ -683,10 +622,50 @@ fn readable_attribute(attribute: &LookupAttribute) -> Result<(), LookupEventsErr
     Ok(())
 }
 
+/// One lookup attribute with whatever reading of its VALUE the filter needs, taken once per
+/// request rather than once per event.
+///
+/// A `ResourceName` is matched by the FOLDED form of the identifier
+/// ([`crate::state::folded_resource_name`]), and folding walks the value, so the value the
+/// request carried is folded here — once — and the scan compares the result.
+///
+/// WHAT ONE REQUEST CAN COST. The length the member publishes is a figure this service does not
+/// enforce ([`readable_attribute`]), so how long an attribute's value is, is the caller's
+/// choice. The scan reads that value only through comparisons a differing length settles
+/// without looking at the bytes, so with this reading hoisted out of the scan the work a lookup
+/// costs is the number of events it walks — bounded, with the attributes per request
+/// ([`MAX_LOOKUP_ATTRIBUTES`]) and the page ([`MAX_RESULTS_MAX`]), by what the store holds —
+/// rather than that number multiplied by the size of the value it was given.
+struct PreparedAttribute<'a> {
+    attribute: &'a LookupAttribute,
+    /// The folded form of a `ResourceName` value, and `None` for every other key: no other
+    /// arm reads the value as anything but the bytes it is.
+    folded_resource_name: Option<&'a str>,
+}
+
+impl<'a> PreparedAttribute<'a> {
+    /// Read `attribute`'s value as the filter it spells, once.
+    fn new(attribute: &'a LookupAttribute) -> Self {
+        Self {
+            attribute,
+            folded_resource_name: (attribute.attribute_key == RESOURCE_NAME_ATTRIBUTE_KEY)
+                .then(|| crate::state::folded_resource_name(&attribute.attribute_value)),        }
+    }
+
+    /// Whether `event` satisfies this attribute ([`matches_attribute`]).
+    fn matches(&self, event: &ManagementEvent) -> bool {
+        matches_attribute(event, self.attribute, self.folded_resource_name)
+    }
+}
+
+/// The `LookupAttributeKey` whose value names a resource by either form of its identifier.
+const RESOURCE_NAME_ATTRIBUTE_KEY: &str = "ResourceName";
+
 /// The `LookupAttributeKey` whose value is a boolean rather than free text.
 const READ_ONLY_ATTRIBUTE_KEY: &str = "ReadOnly";
 
-/// Whether `event` satisfies the one attribute the request filters on.
+/// Whether `event` satisfies the one attribute the request filters on, given the readings of
+/// that attribute's value the filter needs ([`PreparedAttribute`]).
 ///
 /// Each arm reads the SAME field of the record that the event reports under that name,
 /// so a lookup by an attribute selects exactly the events whose reported value matches.
@@ -696,8 +675,12 @@ const READ_ONLY_ATTRIBUTE_KEY: &str = "ReadOnly";
 /// ([`crate::state::folded_resource_name`]), because a record names a resource by the
 /// identifier its call carried: the two forms of one identifier name one resource, so a
 /// lookup in either form selects every call that touched it whichever form that call was
-/// made in.
-fn matches_attribute(event: &ManagementEvent, attribute: &LookupAttribute) -> bool {
+/// made in. `folded` is the lookup value's own fold, taken once for the request.
+fn matches_attribute(
+    event: &ManagementEvent,
+    attribute: &LookupAttribute,
+    folded: Option<&str>,
+) -> bool {
     let value = attribute.attribute_value.as_str();
     match attribute.attribute_key.as_str() {
         "EventId" => event.event_id == value,
@@ -709,13 +692,17 @@ fn matches_attribute(event: &ManagementEvent, attribute: &LookupAttribute) -> bo
             .resources
             .iter()
             .any(|resource| resource.resource_type == value),
-        "ResourceName" => {
-            let named = crate::state::folded_resource_name(value);
+        RESOURCE_NAME_ATTRIBUTE_KEY => {
+            // The lookup value's own fold, taken once for the request; a caller reaching here
+            // through another path folds it now.
+            let named = folded.unwrap_or_else(|| crate::state::folded_resource_name(value));
             event
                 .call
                 .resources
                 .iter()
-                .any(|resource| crate::state::folded_resource_name(&resource.resource_name) == named)
+                .any(|resource| {
+                    crate::state::folded_resource_name(&resource.resource_name) == named
+                })
         }
         "EventSource" => event.call.event_source == value,
         "AccessKeyId" => event.call.access_key_id.as_deref() == Some(value),
@@ -1210,34 +1197,20 @@ mod tests {
         ::std::iter::repeat_n(character, count).collect()
     }
 
-    /// RULE: a lookup attribute's VALUE is read as the filter it spells while it MEASURES
-    /// inside the bounds its member publishes, and refused outside either of them: a value of
-    /// no characters names nothing to filter on and is refused in the absent-value words,
-    /// while a value measuring past the published maximum — each of the four characters the
-    /// member's doc weighs twice counted that way, every other character once — is refused in
-    /// the maximum-length words, which state the weighing when only the weighing puts the
-    /// value past the maximum.
+    /// RULE: only the FLOOR of the member's published length decides a lookup attribute — a
+    /// value of no characters names nothing to filter on and is refused in the absent-value
+    /// words — while the published CEILING is a figure CloudTrail states rather than enforces,
+    /// so a value of any length past it is read as the filter it spells and the lookup is
+    /// served.
     ///
     /// The rows differ along what the rule generalises over: where the value's length stands
     /// against the published maximum (under it, at it, one past it, far past it, and the same
-    /// four places once the four characters the member's doc weighs twice are counted that
-    /// way), which characters it is built from (each of those four), where those characters
-    /// stand in it, how wide a character is in bytes, and which key carries the value.
+    /// places once the four characters the member's doc weighs twice towards that maximum are
+    /// counted that way), which characters it is built from (each of those four), where those
+    /// characters stand in it, how wide a character is in bytes, and which key carries the
+    /// value.
     #[test]
-    fn both_bounds_of_the_published_length_decide_a_lookup_attribute() {
-        /// The sentence a value past the maximum in PLAIN characters is refused with.
-        fn over_in_plain_characters() -> String {
-            format!("The maximum attribute value length is {PUBLISHED_MAXIMUM} characters.")
-        }
-        /// The sentence a value only the WEIGHING puts past the maximum is refused with.
-        fn over_once_weighed() -> String {
-            format!(
-                "{} The following characters ('_', ' ', ',', '\\n') count as two characters \
-                 towards this limit.",
-                over_in_plain_characters()
-            )
-        }
-
+    fn only_the_floor_of_the_published_length_decides_a_lookup_attribute() {
         // (case, the key, the value, the sentence it is refused with)
         let mut rows: Vec<(String, &str, String, Option<String>)> = vec![
             (
@@ -1256,13 +1229,13 @@ mod tests {
                 "one plain character past the published maximum".to_string(),
                 "EventName",
                 repeated('q', PUBLISHED_MAXIMUM + 1),
-                Some(over_in_plain_characters()),
+                None,
             ),
             (
                 "far past the published maximum in plain characters".to_string(),
                 "ResourceName",
                 repeated('q', PUBLISHED_MAXIMUM * 2),
-                Some(over_in_plain_characters()),
+                None,
             ),
             (
                 // One character, three bytes: a value is no shorter and no longer for the
@@ -1270,7 +1243,7 @@ mod tests {
                 "one three-byte character past the published maximum".to_string(),
                 "Username",
                 repeated('\u{4e2d}', PUBLISHED_MAXIMUM + 1),
-                Some(over_in_plain_characters()),
+                None,
             ),
             (
                 "the published maximum in three-byte characters".to_string(),
@@ -1279,13 +1252,13 @@ mod tests {
                 None,
             ),
             (
-                // What the value MEASURES is read before its key's own domain is: the length
-                // is a rule about the member, the domain a rule about the key.
+                // The length decides nothing, so what is left to read under a boolean key is
+                // that key's own domain.
                 "one plain character past the published maximum under a boolean key"
                     .to_string(),
                 READ_ONLY_ATTRIBUTE_KEY,
                 repeated('q', PUBLISHED_MAXIMUM + 1),
-                Some(over_in_plain_characters()),
+                Some(INVALID_LOOKUP_ATTRIBUTE_MESSAGE.to_string()),
             ),
             (
                 "a value inside the maximum outside a boolean key's domain".to_string(),
@@ -1301,42 +1274,34 @@ mod tests {
             ),
         ];
         for weighed in DOUBLE_WEIGHED {
-            rows.push((
-                format!("half the published maximum in {weighed:?}"),
-                "EventId",
-                repeated(weighed, PUBLISHED_MAXIMUM / 2),
-                None,
-            ));
-            rows.push((
-                format!("one {weighed:?} past half the published maximum"),
-                "EventId",
-                repeated(weighed, PUBLISHED_MAXIMUM / 2 + 1),
-                Some(over_once_weighed()),
-            ));
-            rows.push((
-                format!("the published maximum in {weighed:?}"),
-                "EventId",
-                repeated(weighed, PUBLISHED_MAXIMUM),
-                Some(over_once_weighed()),
-            ));
-            rows.push((
-                format!("two short of the published count, ending in {weighed:?}"),
-                "AccessKeyId",
-                format!("{}{weighed}", repeated('q', PUBLISHED_MAXIMUM - 2)),
-                None,
-            ));
-            rows.push((
-                format!("one short of the published count, ending in {weighed:?}"),
-                "AccessKeyId",
-                format!("{}{weighed}", repeated('q', PUBLISHED_MAXIMUM - 1)),
-                Some(over_once_weighed()),
-            ));
-            rows.push((
-                format!("the published count in plain characters led by {weighed:?}"),
-                "AccessKeyId",
-                format!("{weighed}{}", repeated('q', PUBLISHED_MAXIMUM)),
-                Some(over_in_plain_characters()),
-            ));
+            for (shape, value) in [
+                (
+                    "half the published maximum".to_string(),
+                    repeated(weighed, PUBLISHED_MAXIMUM / 2),
+                ),
+                (
+                    "one past half the published maximum".to_string(),
+                    repeated(weighed, PUBLISHED_MAXIMUM / 2 + 1),
+                ),
+                (
+                    "the published maximum".to_string(),
+                    repeated(weighed, PUBLISHED_MAXIMUM),
+                ),
+                (
+                    "two short of the published count, trailing".to_string(),
+                    format!("{}{weighed}", repeated('q', PUBLISHED_MAXIMUM - 2)),
+                ),
+                (
+                    "one short of the published count, trailing".to_string(),
+                    format!("{}{weighed}", repeated('q', PUBLISHED_MAXIMUM - 1)),
+                ),
+                (
+                    "the published count in plain characters, leading".to_string(),
+                    format!("{weighed}{}", repeated('q', PUBLISHED_MAXIMUM)),
+                ),
+            ] {
+                rows.push((format!("{shape} in {weighed:?}"), "EventId", value, None));
+            }
         }
 
         for (case, key, value, expected) in &rows {

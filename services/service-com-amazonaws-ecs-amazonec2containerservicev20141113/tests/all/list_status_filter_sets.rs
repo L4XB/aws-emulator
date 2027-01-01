@@ -199,11 +199,9 @@ async fn a_gateway_listings_status_filter_refuses_every_entry_outside_its_own_en
     let router = gateway_environment(case).await;
 
     // The rows cross the three listings that read their filter against their own enum with the
-    // forms a value outside it takes, each sent ALONE — so the filter names no status the
-    // resource is ever in and the listing is left nothing to filter by: a published status in the
-    // wrong case, a truncation, a value that is no status of this API at all, a value that spells
-    // nothing, and a status of a SIBLING listing's enum. The refusal names the value the request
-    // carried and nothing else.
+    // forms a value outside it takes: a published status in the wrong case, a truncation, a value
+    // that is no status of this API at all, a value that spells nothing, and a status of a
+    // SIBLING listing's enum. The refusal names the value the request carried and nothing else.
     let rows: [(&str, &str, &str, usize); 3] = [
         ("ListGateways", "gateways", "INACTIVE", 1),
         ("ListGatewayRoutes", "gatewayRoutes", "INACTIVE", 0),

@@ -10,13 +10,11 @@
 //! > A data-source call Amazon DynamoDB refused because the write-request list one table was
 //! > given lies outside the bound that service's request map declares for its VALUES is reported
 //! > to the client as EXACTLY ONE error of the field's own path, carrying the service-qualified
-//! > class of the refusal and that service's sentence WORD FOR WORD: the value-echo frame
-//! > `Value '<the submitted map>' at '<member path>'`, the member path the map is validated
-//! > under — one fixed path, naming no table of the request — and the whole set a map value must
-//! > satisfy. So a resolver or handler that splits that sentence on the `' at '` frame — the
-//! > documented way to strip the per-run echo of the submitted value — recovers the constraint
-//! > clause and both bounds it names; the field resolves to nothing, and the refused batch
-//! > applies none of its writes.
+//! > class of the refusal and that service's sentence WORD FOR WORD: the counting envelope, the
+//! > path that service's request validator builds down to the ENTRY whose list left the bound,
+//! > no value of the request echoed beside it, and the one end of the bound that list left. So a
+//! > resolver or handler reading that sentence reads the constraint clause whole; the field
+//! > resolves to nothing, and the refused batch applies none of its writes.
 //!
 //! The bound comes from the Smithy model of the service that answers the call:
 //! `smithy_query(query="shape", shape="com.amazonaws.dynamodb#BatchWriteItemRequestMap",
@@ -48,18 +46,16 @@ const DATA_SOURCE: &str = "Notes";
 /// values (`smithy_query(query="shape",shape="AppSyncRuntime,RuntimeName")`).
 const RUNTIME: (&str, &str) = ("APPSYNC_JS", "1.0.0");
 
-/// The most write requests one table may be given, read off the shape named in the module doc,
-/// and the fewest — the two bounds the clause about that shape names, in that order.
+/// The most write requests one table may be given, read off the shape named in the module doc —
+/// the bound the clause about a list past it names.
 const MOST_REQUESTS: usize = 25;
-const LEAST_REQUESTS: usize = 1;
 
 /// The service-qualified class a refusal Amazon DynamoDB does not model for the operation is
 /// reported under. Source: the service's own `service::graphql_api::dynamodb`.
 const BASE_TYPE: &str = "DynamoDB:DynamoDbException";
 
-/// The frame the refusing service's clause states its member path in, which is what a handler
-/// splits the sentence on to strip the echo of the submitted value.
-const VALUE_FRAME: &str = "' at '";
+/// The frame the refusing service's clause states its member path in.
+const VALUE_FRAME: &str = " at '";
 
 /// The envelope the SDK layer that relayed the call states around a refused one: the service
 /// that answered, its status, and the attempt count. The request id inside it is that call's
@@ -394,17 +390,13 @@ async fn a_batch_past_the_request_maps_value_bound_is_reported_as_that_service_w
         ),
     ];
 
-    // The clause the refusing service states for a value outside that bound: the member path the
-    // map is validated under and the WHOLE set a value of it must satisfy, both ends named,
-    // maximum first.
+    // The clause the refusing service states for a value outside that bound: the path down to
+    // the entry whose list left it, with nothing of the request echoed ahead of it, and the one
+    // end that list left.
     let clause = format!(
-        "requestItems' failed to satisfy constraint: Map value must satisfy constraint: \
-         [Member must have length less than or equal to {MOST_REQUESTS}, Member must have length \
-         greater than or equal to {LEAST_REQUESTS}]"
+        "1 validation error detected: Value at 'RequestItems.{TABLE}.member' failed to satisfy \
+         constraint: Member must have length less than or equal to {MOST_REQUESTS}"
     );
-    // The frame the submitted value is echoed in, up to the map's own opening: every refusal
-    // quotes the map the request carried, so the sentence opens over the table the call named.
-    let echoes = format!("1 validation error detected: Value '{{{TABLE}=[WriteRequest(");
 
     for (case, field, count) in rows {
         let ids = addressed(count);
@@ -415,39 +407,23 @@ async fn a_batch_past_the_request_maps_value_bound_is_reported_as_that_service_w
              {class:?} with {stated:?}"
         );
         assert!(
-            stated.starts_with(&echoes),
-            "case {case:?}: expected the sentence to open with the echoed map {echoes:?}, got \
+            stated.starts_with(&clause),
+            "case {case:?}: expected the sentence to open with the clause {clause:?}, got \
              {stated:?}"
         );
-        // The echo is the value THIS request submitted: the last entry it asked for is in it.
+        // Nothing of the request is echoed in it: neither the entries the call asked for nor the
+        // attribute their items carry.
         let last = ids.last().cloned().unwrap_or_default();
         assert!(
-            stated.contains(&last),
-            "case {case:?}: expected the echoed value to carry the entry {last:?} the request \
-             submitted, got {stated:?}"
+            !stated.contains(&last) && !stated.contains(BATCHED_NOTE),
+            "case {case:?}: expected the sentence to echo no part of the submitted map, got \
+             {stated:?}"
         );
-        // One `' at '` frame, so a handler splitting the sentence on it recovers the constraint
-        // clause whole — and the path it names is the map's own, naming no table of the request.
+        // One `at '` frame, so the path a reader recovers from it is the one the clause names.
         assert_eq!(
             stated.matches(VALUE_FRAME).count(),
             1,
-            "case {case:?}: expected exactly one {VALUE_FRAME:?} frame to split on, got \
-             {stated:?}"
-        );
-        let recovered = stated
-            .rsplit(VALUE_FRAME)
-            .next()
-            .unwrap_or_default()
-            .to_string();
-        assert!(
-            recovered.starts_with(&clause),
-            "case {case:?}: expected a handler splitting on {VALUE_FRAME:?} to recover \
-             {clause:?}, got {recovered:?}"
-        );
-        assert!(
-            !recovered.contains(TABLE),
-            "case {case:?}: expected the member path and the clause to name no table of the \
-             request, got {recovered:?}"
+            "case {case:?}: expected exactly one {VALUE_FRAME:?} frame, got {stated:?}"
         );
         // And the envelope of the relayed call, which is what a client reads the answering
         // service and its status from.

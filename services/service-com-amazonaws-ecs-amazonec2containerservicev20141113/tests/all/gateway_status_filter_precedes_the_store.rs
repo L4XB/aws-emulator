@@ -191,9 +191,8 @@ async fn a_status_entry_outside_the_enum_is_refused_before_the_store_is_read() {
             );
 
             for (shape, token) in unreadable_statuses(listing.published) {
-                // The same fault, now beside a status entry this listing cannot read. ALONE in
-                // the filter it leaves the listing nothing to filter by, so the request carries
-                // two faults and the one decided without the store is answered.
+                // The same fault, now beside a status entry this listing cannot read: the request
+                // carries two faults and the one decided without the store is answered.
                 let row = format!("{operation}: {fault}, with {shape} alone in the filter");
                 let mut body = request.clone();
                 body["status"] = json!([token.clone()]);
@@ -230,6 +229,20 @@ async fn a_status_entry_outside_the_enum_is_refused_before_the_store_is_read() {
                      got {code} with {message:?}"
                 );
             }
+
+            // A filter whose every entry IS a status the resource can be in names a status to
+            // report, so the request's only fault is the one the store finds and that is the
+            // refusal it earns.
+            let row = format!("{operation}: {fault}, with every entry published");
+            let mut body = request.clone();
+            body["status"] = json!(listing.published);
+            let (code, message) = refusal(&router, operation, body, &row).await;
+            assert_eq!(
+                (code.as_str(), message.as_str()),
+                (fault_code, fault_message),
+                "case {row:?}: expected the readable filter to leave the store's own refusal, \
+                 got {code} with {message:?}"
+            );
         }
     }
 

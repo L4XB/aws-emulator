@@ -38,7 +38,6 @@
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::coral_value_rendering::write_request_items;
 use crate::emulator::{
     call, describe_when_active, emulator, error_code, message, ok, validation_envelope,
 };
@@ -74,7 +73,6 @@ const INVALID_PARAMETER: &str = "One or more parameter values were invalid";
 /// The bound the model declares on a `RequestItems` VALUE (`smithy_query(query="shape",
 /// shape="com.amazonaws.dynamodb#BatchWriteItemRequestMap")` gives a value of `WriteRequests`,
 /// `@length{min:1,max:25}`).
-const LEAST_REQUESTS: usize = 1;
 const MOST_REQUESTS: usize = 25;
 
 /// The ends of the form a bare table NAME takes (`smithy_query(query="shape",
@@ -247,7 +245,7 @@ fn write_requests(count: usize, puts: bool) -> Vec<Value> {
 }
 
 #[tokio::test]
-async fn a_write_list_past_its_maximum_states_the_maps_value_constraint() {
+async fn a_write_list_past_its_maximum_states_the_bound_at_its_own_entry() {
     let router = emulator();
     create_active_table(&router, BATCHED, &[("pk", "HASH", "S")]).await;
 
@@ -266,10 +264,8 @@ async fn a_write_list_past_its_maximum_states_the_maps_value_constraint() {
         .await;
         let stated = message(&body);
         let expected = validation_envelope(&[format!(
-            "Value '{}' at 'requestItems' failed to satisfy constraint: Map value must satisfy \
-             constraint: [Member must have length less than or equal to {MOST_REQUESTS}, Member \
-             must have length greater than or equal to {LEAST_REQUESTS}]",
-            write_request_items(&request_items)
+            "Value at 'RequestItems.{BATCHED}.member' failed to satisfy constraint: Member must \
+             have length less than or equal to {MOST_REQUESTS}"
         )]);
         assert_eq!(
             (status, error_code(&body).as_str(), stated.as_str()),

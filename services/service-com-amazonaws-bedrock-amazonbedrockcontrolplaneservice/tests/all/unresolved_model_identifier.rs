@@ -19,20 +19,17 @@
 //!   that operation does not resolve the member against — is a value this service cannot
 //!   read as the model the operation addresses, which is an INPUT fault: 400
 //!   `ValidationException` carrying the sentence Amazon Bedrock states for that class,
-//!   [`INVALID_MODEL_IDENTIFIER`] on every API that ADDRESSES one model
+//!   [`INVALID_MODEL_IDENTIFIER`] on every API that reads one model
 //!   (`crate::state::INVALID_MODEL_IDENTIFIER_MESSAGE`) — except on the operations recorded
 //!   wording an ARN apart from an identifier of another spelling, where a value SPELLED as an
 //!   ARN reports the ARN this service cannot use ([`PROVIDED_ARN_INVALID`]) and every other
-//!   spelling keeps the model sentence, and except on the API that reads its models out of a
-//!   CONFIGURATION it carries, which states that same model sentence NAMING the value
-//!   ([`invalid_model_identifier`], `crate::state::invalid_model_identifier`) — an evaluation
-//!   names up to two models at once, so its refusal says which one was not read. WHICH
-//!   operations each of those is, is recorded, one of several layers that read a submitted
+//!   spelling keeps the model sentence. WHICH
+//!   operations those are, is recorded, one of several layers that read a submitted
 //!   identifier being in front of each (`crate::state`'s catalogs): the custom model's DELETE
 //!   words an ARN apart and its READ does not, over one member and one spelling.
 //!
 //! Neither sentence quotes the caller's value except where the resource it reports absent
-//! IS that ARN, or where the surface read the value out of a configuration; and none of them
+//! IS that ARN; and none of them
 //! is emulator prose about the account or the region.
 //!
 //! `CreateModelCustomizationJob` adds one reading in front of its own resolution: a
@@ -66,15 +63,9 @@ use service_com_amazonaws_bedrock_amazonbedrockcontrolplaneservice as bedrock;
 use crate::support::{emulator, foundation_model_arn, label, Reply, ACCOUNT, REGION};
 
 /// The one sentence Amazon Bedrock states for a value it cannot read as the model an
-/// operation ADDRESSES — written out here rather than read off the crate, so this suite pins
+/// operation reads — written out here rather than read off the crate, so this suite pins
 /// the wording a client branches on.
 const INVALID_MODEL_IDENTIFIER: &str = "The provided model identifier is invalid.";
-
-/// The same sentence as the surface that reads its model identifiers out of a CONFIGURATION
-/// states it: over the value it could not read. Written out here for the same reason.
-fn invalid_model_identifier(identifier: &str) -> String {
-    format!("The provided model identifier {identifier} is invalid.")
-}
 
 /// The sentence Amazon Bedrock states for an ARN it cannot use
 /// (`crate::state::PROVIDED_ARN_INVALID`), pinned here for the same reason — the trailing full
@@ -399,7 +390,7 @@ fn cases() -> Vec<Case> {
             identifier: "acme.not-a-model-v1".to_string(),
             status: 400,
             code: "ValidationException",
-            message: invalid_model_identifier("acme.not-a-model-v1"),
+            message: INVALID_MODEL_IDENTIFIER.to_string(),
         },
         Case {
             case: "CreateEvaluationJob by a foundation-model ARN no row carries",
@@ -424,7 +415,7 @@ fn cases() -> Vec<Case> {
             identifier: retired.to_string(),
             status: 400,
             code: "ValidationException",
-            message: invalid_model_identifier(retired),
+            message: INVALID_MODEL_IDENTIFIER.to_string(),
         },
         Case {
             case: "CreateModelInvocationJob by a base model offered no longer",
@@ -517,10 +508,8 @@ async fn an_identifier_that_resolves_to_no_model_is_refused_as_the_spelling_it_i
 /// sentence belongs to the class of failure and not to one request.
 ///
 /// Both sentences of the class are fixed: the model identifier this service could not read, and
-/// — on the operations recorded wording an ARN apart from it — the ARN it cannot use. The one
-/// surface that reads its models out of a CONFIGURATION states the model sentence over the
-/// identifier it read, which is its only variable part: no row carries any other part of the
-/// request.
+/// — on the operations recorded wording an ARN apart from it — the ARN it cannot use. No row
+/// carries any part of the request beyond the ARN a missing-resource reading reports absent.
 #[tokio::test]
 async fn an_unreadable_identifier_is_refused_by_one_fixed_sentence_on_every_surface() {
     let emu = emulator();
@@ -541,22 +530,17 @@ async fn an_unreadable_identifier_is_refused_by_one_fixed_sentence_on_every_surf
             "case {:?} ({}): expected the sentence {expected:?}, got {stated:?}",
             case.case, case.identifier
         );
-        let names_the_identifier = stated == invalid_model_identifier(&case.identifier);
         assert!(
-            stated == INVALID_MODEL_IDENTIFIER
-                || stated == PROVIDED_ARN_INVALID
-                || names_the_identifier,
+            stated == INVALID_MODEL_IDENTIFIER || stated == PROVIDED_ARN_INVALID,
             "case {:?}: expected one of the sentences for the class, got {stated:?}",
             case.case
         );
-        // The identifier is the one variable part any of them has, so what the sentence may
-        // not carry is read with that value taken out of it.
-        let without_the_identifier = stated.replace(case.identifier.as_str(), "");
+        // Neither sentence has a variable part, so neither carries the value it was stated
+        // for nor anything else of the request.
         assert!(
-            !without_the_identifier.contains(&case.identifier)
-                && !without_the_identifier.contains(ACCOUNT),
-            "case {:?}: the sentence for the class carries no part of the request beyond the \
-             identifier a configuration-read surface names, got {stated:?}",
+            !stated.contains(case.identifier.as_str()) && !stated.contains(ACCOUNT),
+            "case {:?}: the sentence for the class carries no part of the request, got \
+             {stated:?}",
             case.case
         );
     }
@@ -567,9 +551,9 @@ async fn an_unreadable_identifier_is_refused_by_one_fixed_sentence_on_every_surf
 }
 
 /// RULE: the sentence an EVALUATION states for a `modelIdentifier` it cannot read as a model is
-/// the one every model-identifying member of this service states for that class, stated over
-/// the identifier the configuration carried — every spelling the member admits that resolves to
-/// no model earns the same sentence, naming the value this service could not read.
+/// the one every model-identifying member of this service states for that class — every
+/// spelling the member admits that resolves to no model earns that same fixed sentence, which
+/// carries no part of the request.
 ///
 /// The rows differ along the spelling the inference configuration carried: a bare id of a
 /// provider namespace nothing publishes, a bare id of a model the catalogue once offered and
@@ -600,10 +584,9 @@ async fn an_evaluation_words_an_unreadable_identifier_the_same_way_whatever_it_s
             reply.status, reply.body
         );
         let message = message(&reply);
-        let expected = invalid_model_identifier(identifier);
         assert_eq!(
-            message, expected,
-            "case {identifier:?}: expected {expected:?}, got {message:?}"
+            message, INVALID_MODEL_IDENTIFIER,
+            "case {identifier:?}: expected {INVALID_MODEL_IDENTIFIER:?}, got {message:?}"
         );
     }
 }

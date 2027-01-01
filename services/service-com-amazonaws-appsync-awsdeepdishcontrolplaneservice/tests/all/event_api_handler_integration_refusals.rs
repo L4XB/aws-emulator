@@ -284,14 +284,12 @@ async fn a_refused_data_source_call_reaches_the_handlers_response_half() {
             // declared on the write-request LIST one table was given
             // (`smithy_query(query="shape",
             // shape="com.amazonaws.dynamodb#BatchWriteItemRequestMap")` gives its value
-            // `WriteRequests`, `@length` 1..25), so a list PAST that maximum breaks the MAP's
-            // own value constraint: that service states the clause at the map member — the
-            // lowerCamel path its request validator builds for it — over the value shape's
-            // whole declared set, with the submitted map quoted beside it.
+            // `WriteRequests`, `@length` 1..25), so that service states the clause at the path
+            // its request validator builds down to the ENTRY whose list left the bound, with
+            // nothing of the request echoed beside it and naming the one end that list left.
             carries: &[
-                "' at 'requestItems' failed to satisfy constraint: Map value must satisfy \
-                 constraint: [Member must have length less than or equal to 25, Member must \
-                 have length greater than or equal to 1]",
+                "Value at 'RequestItems.handler-refusal-orders.member' failed to satisfy \
+                 constraint: Member must have length less than or equal to 25",
             ],
             unchanged: (0..BATCH_SIZE)
                 .map(|at| (format!("{BATCH_PREFIX}{at}"), Value::Null))

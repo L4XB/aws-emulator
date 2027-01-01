@@ -35,7 +35,6 @@
 
 use serde_json::{json, Value};
 
-use crate::coral_value_rendering::write_request_items;
 use crate::emulator::{call, emulator, error_code, message, ok, validation_envelope};
 use crate::table_items::create_active_table;
 
@@ -381,15 +380,30 @@ async fn the_capacity_report_member_follows_the_selector_on_the_operations_that_
 const LEAST_REQUESTS: usize = 1;
 const MOST_REQUESTS: usize = 25;
 
-/// The whole message a map holding a list outside that bound earns: one clause at the map
-/// member, quoting the submitted map and stating the whole set a value must satisfy.
+/// The whole message a map holding a list outside that bound earns: one clause per entry whose
+/// list left it, at the path down to that entry's collection, echoing nothing.
 fn map_value_refusal(request_items: &Value) -> String {
-    let rendered = write_request_items(request_items);
-    validation_envelope(&[format!(
-        "Value '{rendered}' at 'requestItems' failed to satisfy constraint: Map value must \
-         satisfy constraint: [Member must have length less than or equal to {MOST_REQUESTS}, \
-         Member must have length greater than or equal to {LEAST_REQUESTS}]"
-    )])
+    let held: std::collections::BTreeMap<String, usize> = request_items
+        .as_object()
+        .into_iter()
+        .flat_map(serde_json::Map::iter)
+        .map(|(key, requests)| (key.clone(), requests.as_array().map_or(0, Vec::len)))
+        .collect();
+    let clauses: Vec<String> = held
+        .into_iter()
+        .filter(|(_, count)| !(LEAST_REQUESTS..=MOST_REQUESTS).contains(count))
+        .map(|(key, count)| {
+            let requirement = if count > MOST_REQUESTS {
+                format!("Member must have length less than or equal to {MOST_REQUESTS}")
+            } else {
+                format!("Member must have length greater than or equal to {LEAST_REQUESTS}")
+            };
+            format!(
+                "Value at 'RequestItems.{key}.member' failed to satisfy constraint: {requirement}"
+            )
+        })
+        .collect();
+    validation_envelope(&clauses)
 }
 
 /// `count` puts of distinct items for `table`.
@@ -406,18 +420,17 @@ fn deletes(count: usize) -> Vec<Value> {
         .collect()
 }
 
-/// RULE 3: one clause about the MAP, quoting it and naming both bounds.
+/// RULE 3: a clause at the entry whose own list left the bound, naming the end it left.
 #[tokio::test]
-async fn a_request_items_value_outside_its_bound_is_stated_at_the_map_with_both_bounds() {
+async fn a_request_items_value_outside_its_bound_is_stated_at_its_own_entry() {
     let router = emulator();
     create_active_table(&router, TABLE, &[("pk", "HASH", "S")]).await;
     create_active_table(&router, "ClauseSetsByLayer2", &[("pk", "HASH", "S")]).await;
 
     // Each row: the case and the map the request sends. The rows span which END of the bound the
     // entry left, how far past the maximum it went, whether the writes are puts or deletes, how
-    // many entries the map carries and how many of them left the bound — all of which earn ONE
-    // clause about the map, because it is the map's own value constraint that was broken and the
-    // clause names no entry.
+    // many entries the map carries and how many of them left the bound — each earning a clause at
+    // its own entry, naming the end that entry left.
     let rows: Vec<(&str, Value)> = vec![
         (
             "one entry one request past the maximum",
@@ -455,16 +468,26 @@ async fn a_request_items_value_outside_its_bound_is_stated_at_the_map_with_both_
             (400, "ValidationException", expected.as_str()),
             "case {case:?}: expected {expected:?}, got {status} with {stated:?}"
         );
-        // The frame a handler strips the per-run echo on: the value the member held, quoted
-        // between `Value '` and `' at '`, which is what a caller splits the message on.
+        // The frame a clause about this bound takes: the path down to the entry, with no value
+        // of the request quoted ahead of it.
         assert!(
-            stated.contains("' at 'requestItems' failed to satisfy constraint: "),
-            "case {case:?}: expected the echoed-value frame around the member path, got {stated:?}"
+            stated.contains(".member' failed to satisfy constraint: ")
+                && !stated.contains("Value '"),
+            "case {case:?}: expected the entry path with nothing of the request echoed, got \
+             {stated:?}"
         );
         assert_eq!(
             counted(&stated),
-            1,
-            "case {case:?}: one violated member is one counted violation, got {stated:?}"
+            request_items
+                .as_object()
+                .into_iter()
+                .flat_map(serde_json::Map::iter)
+                .filter(|(_, requests)| {
+                    !(LEAST_REQUESTS..=MOST_REQUESTS)
+                        .contains(&requests.as_array().map_or(0, Vec::len))
+                })
+                .count(),
+            "case {case:?}: the envelope counts the clauses stated, got {stated:?}"
         );
     }
 

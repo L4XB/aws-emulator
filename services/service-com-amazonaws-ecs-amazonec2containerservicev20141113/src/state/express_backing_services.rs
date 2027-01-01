@@ -232,6 +232,9 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
             enable_ecs_managed_tags: false,
             enable_execute_command: false,
             availability_zone_rebalancing: AZ_REBALANCING_ENABLED.to_string(),
+            // Amazon ECS creates this service itself, naming no value for the member, so no
+            // request ever SET one on it.
+            availability_zone_rebalancing_set: false,
             // "an Express Service managed by ECS": this service is Amazon ECS's own.
             resource_management_type: RESOURCE_MANAGEMENT_ECS.to_string(),
             tags: record.tags.clone(),

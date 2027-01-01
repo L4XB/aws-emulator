@@ -24,8 +24,9 @@
 //!    service requests, when no value is specified for AvailabilityZoneRebalancing, Amazon
 //!    ECS defaults to the existing service's AvailabilityZoneRebalancing value. If the
 //!    service never had an AvailabilityZoneRebalancing value set, Amazon ECS treats this as
-//!    DISABLED."), so an update that names no value reports the value the service already
-//!    carries — every service of this emulator has one, resolved by its create.
+//!    DISABLED."), so an update that names no value reports the value a REQUEST set on the
+//!    service — and `DISABLED` for a service no request ever set one on, the create's own
+//!    default being what the create ANSWERS rather than a value set on the service.
 //!
 //! The rows span what each rule generalises over: for the attributes, the network mode the
 //! revision runs in (every member of `NetworkMode` plus the registration that declares none,
@@ -283,12 +284,12 @@ struct RebalancingRow {
 
 const REBALANCING_ROWS: &[RebalancingRow] = &[
     RebalancingRow {
-        case: "neither call names a value: the update keeps what the create resolved",
+        case: "neither call names a value: the update reaches the never-set clause",
         created_with: None,
         updated_with: None,
         update_carries: Some("desiredCount"),
         expect_created: ENABLED,
-        expect_updated: ENABLED,
+        expect_updated: DISABLED,
     },
     RebalancingRow {
         case: "neither call names a value, the update carrying nothing else either",
@@ -296,7 +297,7 @@ const REBALANCING_ROWS: &[RebalancingRow] = &[
         updated_with: None,
         update_carries: None,
         expect_created: ENABLED,
-        expect_updated: ENABLED,
+        expect_updated: DISABLED,
     },
     RebalancingRow {
         case: "the create names the off position, which the update keeps",
@@ -351,10 +352,10 @@ async fn described_rebalancing(
 }
 
 /// RULE 2: an update that names no `availabilityZoneRebalancing` defaults the member to the
-/// value the service's record already carries, and the value it leaves is what every later read
-/// reports.
+/// value a REQUEST set on the service — and to `DISABLED` for a service no request ever set one
+/// on — and the value it leaves is what every later read reports.
 #[tokio::test]
-async fn an_update_naming_no_rebalancing_keeps_the_value_the_service_carries() {
+async fn an_update_naming_no_rebalancing_resolves_against_what_a_request_set() {
     let router = service();
     create_cluster(&router, CLUSTER, "setup").await;
     register_definition(&router, FAMILY, "setup").await;

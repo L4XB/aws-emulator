@@ -654,38 +654,6 @@ async fn a_keyed_update_states_its_report_members_before_the_key_it_names_none_f
 }
 
 
-/// The attribute-value frame that rendering writes a value in: every field of the service's
-/// own attribute value object, in its order, `field` carrying `value` and every other unset.
-/// Written out here rather than read off the crate under test, so the RENDERING is what these
-/// rows are held to.
-fn attribute_value_frame(field: &str, value: &str) -> String {
-    const FIELDS: [&str; 16] = [
-        "s", "n", "b", "iNT", "dECIMAL", "dOUBLE", "sS", "nS", "bS", "iNTSET", "dECIMALSET",
-        "dOUBLESET", "m", "l", "nULL", "bOOL",
-    ];
-    let rendered: Vec<String> = FIELDS
-        .iter()
-        .map(|declared| {
-            if *declared == field {
-                format!("{declared}={value}")
-            } else {
-                format!("{declared}=null")
-            }
-        })
-        .collect();
-    format!("AttributeValue({})", rendered.join(", "))
-}
-
-/// One put of an item keyed `pk`, as the OBJECT rendering writes the write request — what a
-/// clause about the bound the map's VALUES are held to quotes.
-fn rendered_put(key: &str) -> String {
-    format!(
-        "WriteRequest(putRequest=PutRequest(item={{pk={}}}, workloadProfileName=null), \
-         deleteRequest=null)",
-        attribute_value_frame("s", key)
-    )
-}
-
 #[tokio::test]
 async fn a_batched_write_states_each_request_map_constraint_where_it_belongs() {
     let router = emulator();
@@ -736,12 +704,18 @@ async fn a_batched_write_states_each_request_map_constraint_where_it_belongs() {
 
     // The VALUE half: a list outside the bound the map's value shape declares
     // (`smithy_query(query="shape", shape="com.amazonaws.dynamodb#BatchWriteItemRequestMap")`
-    // gives a value of `WriteRequests`, `@length` 1..25) is the MAP's own constraint, so its
-    // clause quotes the submitted map at the map's member path and states the value shape's
-    // WHOLE set — both ends of the bound — exactly as the KEY half above states the key shape's,
-    // at either end of it: a list carrying no write at all and a list past the most it may carry
-    // alike.
-    for (case, count) in [("an empty list", 0_usize), ("a list past the bound", 26_usize)] {
+    // gives a value of `WriteRequests`, `@length` 1..25) is that LIST's own constraint, so its
+    // clause names the path down to the ENTRY that held it, echoes nothing of the request and
+    // states the one END of the bound the list left — where the KEY half above names the map and
+    // quotes it, the key form being a constraint of the map itself.
+    for (case, count, requirement) in [
+        ("an empty list", 0_usize, "Member must have length greater than or equal to 1"),
+        (
+            "a list past the bound",
+            26_usize,
+            "Member must have length less than or equal to 25",
+        ),
+    ] {
         let requests: Vec<Value> = (0..count)
             .map(|at| json!({"PutRequest": {"Item": {"pk": {"S": format!("k{at}")}}}}))
             .collect();
@@ -752,12 +726,9 @@ async fn a_batched_write_states_each_request_map_constraint_where_it_belongs() {
             json!({"RequestItems": {"RefusalTextBatched": requests}}),
         )
         .await;
-        let rendered: Vec<String> = (0..count).map(|at| rendered_put(&format!("k{at}"))).collect();
-        let quoted = format!("{{RefusalTextBatched=[{}]}}", rendered.join(", "));
         let expected = validation_envelope(&[format!(
-            "Value '{quoted}' at 'requestItems' failed to satisfy constraint: Map value must \
-             satisfy constraint: [Member must have length less than or equal to 25, Member must \
-             have length greater than or equal to 1]"
+            "Value at 'RequestItems.RefusalTextBatched.member' failed to satisfy constraint: \
+             {requirement}"
         )]);
         assert_eq!(
             stated, expected,

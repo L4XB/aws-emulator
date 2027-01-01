@@ -283,24 +283,17 @@ pub fn empty_batch_get_keys_clause(key: &str) -> String {
 /// shape="com.amazonaws.dynamodb#BatchWriteItemRequestMap")`).
 ///
 /// A list OUTSIDE that bound — PAST the maximum and carrying NO WRITE at all alike — is a
-/// violation of the MAP's VALUE constraint, and is reported as one: at the map member, by the
-/// path the request validator builds for it
-/// ([`REQUEST_ITEMS_MEMBER_PATH`]), with the submitted map QUOTED beside it
-/// ([`rendered_batch_write_request_items`]) and the value shape's WHOLE declared set —
-/// both ends of the bound — nested inside the map-value wrapper
-/// ([`write_requests_outside_the_map_value_bound`]). ONE clause however many of the map's
-/// entries carried such a list and whichever end each of them left, because it is the map's own
-/// value constraint that was broken and the clause names no entry.
-///
-/// The layer that reads an EMPTY list off the BODY states a clause of its own for the
-/// precedence it answers for instead — at the path down to that entry's collection, echoing
-/// nothing ([`empty_write_request_list_clause`]): one member, two recorded refusals, and the one
-/// stated follows which layer answered. A request whose only defect is such a list never reaches
-/// that layer.
+/// violation of the constraint that list's own shape declares, and is reported as one: at the
+/// path down to THAT ENTRY's collection ([`request_items_entry_path`]), echoing NOTHING of the
+/// request, and stating the one END of the bound that list left
+/// ([`write_requests_outside_the_entry_bound`]) — exactly as the layer that reads an empty list
+/// off the BODY states its own clause ([`empty_write_request_list_clause`]), so one member's
+/// bound is worded one way whichever layer answered and whichever end was left.
 ///
 /// The map's own KEYS are the other half of that member, and a key naming no table is reported
-/// at the map with the submitted map quoted the same way ([`batch_table_key_clause`]): one
-/// member, one quoted value, and the requirement set the half that was broken declares.
+/// at the map with the submitted map quoted ([`batch_table_key_clause`]): that half is a
+/// constraint of the map itself rather than of one entry's list, which is why it names the map
+/// and this clause names the entry.
 ///
 /// The ceiling on the OPERATIONS, "up to 25 item put or delete operations" counted across
 /// every table the request grouped them under, is the CALL's own quota rather than a bound
@@ -320,28 +313,24 @@ pub fn empty_batch_get_keys_clause(key: &str) -> String {
 ///
 /// WHY THE HANDLER STATES IT. The bound on the write REQUESTS is the handler's to apply — the
 /// validating walk ahead of it length-checks the map's ENTRIES, which is a different count —
-/// and the handler has the request in hand, so it can quote the map a clause about its values
-/// states. A clause the walk
-/// raises about the same member (a map past the entry count the model gives it) reaches
-/// `Service::override_refusal` with the walk's own summary of the collection rather than the
-/// collection, so that clause states the member and the bound alone (see "Which form a
-/// constraint clause takes" in `src/service.rs`).
+/// and the handler has the request in hand, so it can name the entry whose list left the bound.
 pub fn batch_write_requests_outside_bound(
     request_items: &HashMap<String, Vec<WriteRequest>>,
     requested: usize,
 ) -> Option<RequestError> {
-    // ONE clause for the map, whichever of its entries carried a list outside the bound and
-    // whichever end of the bound that list left: the constraint is declared on the map's VALUE
-    // shape, so the MAP is the member that was violated
-    // ([`write_requests_outside_the_map_value_bound`]).
-    if request_items
-        .values()
-        .any(|requests| !write_requests_inside_the_bound(requests.len()))
-    {
-        let clause = write_requests_outside_the_map_value_bound(request_items);
-        return Some(RequestError::Validation(
-            validation_message([clause.clone()]).unwrap_or(clause),
-        ));
+    // One clause per entry whose list is outside the bound, in key order so one submitted map
+    // is refused one way whatever order its JSON arrived in: the constraint is declared on the
+    // LIST, so the entry holding it is the member that was violated
+    // ([`write_requests_outside_the_entry_bound`]).
+    let clauses: Vec<String> = request_items
+        .iter()
+        .collect::<BTreeMap<_, _>>()
+        .into_iter()
+        .filter(|(_, requests)| !write_requests_inside_the_bound(requests.len()))
+        .map(|(key, requests)| write_requests_outside_the_entry_bound(key, requests.len()))
+        .collect();
+    if let Some(message) = validation_message(clauses) {
+        return Some(RequestError::Validation(message));
     }
     // A request that asks for no write at all, which only a map carrying no entry reaches
     // here: the parameter this operation requires itself carries nothing.
@@ -363,31 +352,23 @@ fn write_requests_inside_the_bound(requests: usize) -> bool {
     (MIN_BATCH_WRITE_REQUESTS..=MAX_BATCH_WRITE_REQUESTS).contains(&requests)
 }
 
-/// The clause a `RequestItems` map holding a write-request list OUTSIDE its declared bound
-/// earns: the
-/// map member at the path the request validator builds for it, the submitted map quoted as
-/// that validator quotes a refused structure value, and the value shape's WHOLE declared set
-/// nested inside the map-value wrapper.
+/// The clause the write-request list held under `key` earns for leaving the bound its own shape
+/// declares: the member at the path down to THAT entry's collection, echoing nothing, stating
+/// the one end of the bound the list of `requests` of them left.
 ///
-/// BOTH ends of the bound are stated, whichever end a list left, because the set is the VALUE
-/// SHAPE's — what a map value must satisfy to be one — rather than the one requirement this
-/// request happened to break; the tree's one rendering of that wrapper words it
-/// (`service_common::validation_message::map_value_set_requirement`), so this clause and the
-/// sibling clause about the map's KEYS ([`batch_table_key_clause`]) cannot word one map's
-/// constraint set two ways. The ends are stated maximum first, which is the order that sibling
-/// states its own set in.
-fn write_requests_outside_the_map_value_bound(
-    request_items: &HashMap<String, Vec<WriteRequest>>,
-) -> String {
-    let requirements = [
-        max_length_requirement(MAX_BATCH_WRITE_REQUESTS),
-        min_length_requirement(MIN_BATCH_WRITE_REQUESTS),
-    ];
-    constraint_clause(
-        REQUEST_ITEMS_MEMBER_PATH,
-        Some(&rendered_batch_write_request_items(request_items)),
-        &::service_common::validation_message::map_value_set_requirement(&requirements),
-    )
+/// RECORDED wording: the path the request validator builds down to the entry
+/// (`RequestItems.<table>.member`), no part of the request quoted beside it, and the single
+/// requirement the list broke — the maximum for a list past it, the minimum for one carrying no
+/// write at all, which is the clause the layer reading an empty list off the BODY states
+/// ([`empty_write_request_list_clause`]). So one member's bound reads the same whichever layer
+/// answered and whichever end was left.
+fn write_requests_outside_the_entry_bound(key: &str, requests: usize) -> String {
+    let requirement = if requests > MAX_BATCH_WRITE_REQUESTS {
+        max_length_requirement(MAX_BATCH_WRITE_REQUESTS)
+    } else {
+        min_length_requirement(MIN_BATCH_WRITE_REQUESTS)
+    };
+    constraint_clause(&request_items_entry_path(key), None, &requirement)
 }
 
 /// Which entries of a `BatchWriteItem` `RequestItems` map are APPLIED, given every entry

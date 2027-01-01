@@ -75,18 +75,6 @@ fn report(path: &str, requirement: &str) -> String {
     )
 }
 
-/// The whole message the bound declared on a MAP's VALUES earns: the envelope over one clause
-/// naming the map member, quoting the map as `rendered` renders it, and stating the whole set
-/// its values must satisfy — both ends of the bound, the maximum first.
-fn value_bound_report(rendered: &str) -> String {
-    format!(
-        "1 validation error detected: Value '{rendered}' at 'requestItems' failed to satisfy \
-         constraint: Map value must satisfy constraint: [{}, {}]",
-        at_most(25),
-        at_least(1)
-    )
-}
-
 /// `count` `TransactGetItems` entries, each a `Get` of a distinct primary key.
 fn transact_gets(count: usize) -> Vec<Value> {
     (0..count)
@@ -217,13 +205,13 @@ async fn a_collection_outside_its_modelled_length_bound_is_reported_against_that
             // in a sentence of its own, which names the operation
             // (`tests/all/batch_write_table_key_forms.rs` pins it) rather than a bound.
             // The same member reached by giving the one table it names an empty list: that
-            // is the bound the map's VALUE SHAPE declares rather than the one on its entries, so
-            // the clause names the map, quotes it, and states the whole set a value must satisfy
+            // is the bound the LIST's own shape declares rather than the one on the map's
+            // entries, so the clause names the path down to that entry's collection
             // (`tests/all/map_value_bound_clause.rs` drives both ends).
             "a batched write whose only table was given no request, below the value bound",
             "BatchWriteItem",
             json!({"RequestItems": for_table(json!([]))}),
-            value_bound_report(&format!("{{{TABLE}=[]}}")),
+            report(&format!("RequestItems.{TABLE}.member"), &at_least(1)),
         ),
     ];
 

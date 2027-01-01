@@ -166,9 +166,9 @@ pub fn gateway_status_filter_violation<'a>(
 /// enum does not publish.
 ///
 /// RECORDED wording: the fixed words and the value the request carried, naming neither the
-/// member nor the values it does accept — a FILTER that names no status selects nothing, which
-/// is the client's own doing rather than a parameter this service can act on, so this surface
-/// answers it as a `ClientException`.
+/// member nor the values it does accept — an ENTRY naming a value this surface cannot read as
+/// a status of the listed resource is the client's own doing rather than a parameter this
+/// service can act on, so this surface answers it as a `ClientException`.
 pub fn gateway_status_filter_message(value: &str) -> String {
     format!("Invalid status filter value: {value}")
 }

@@ -509,35 +509,39 @@ const REQUEST_ITEMS_PATH: &str = "requestItems";
 async fn a_refused_request_items_map_states_each_constraint_where_it_belongs() {
     let router = seeded().await;
 
-    // Each row: the case and the map the request sends. Both constraints of the member are facts
-    // of the MAP — the form its KEYS must take and the bound its VALUES are held to — so each
-    // clause quotes the submitted map at the map's member path, in the one rendering every clause
-    // about that member carries: the request model as this service deserialized it.
+    // Each row: the case and the map the request sends. The two constraints of the member are
+    // facts of DIFFERENT things — the form its KEYS must take is the map's own, and the bound its
+    // values are held to is each LIST's own — so the key clause quotes the submitted map at the
+    // map's member path, in the one rendering every clause about that member carries, while a
+    // list outside its bound is stated at the path down to its own entry and echoes nothing.
     let put = |at: usize| json!({"PutRequest": {"Item": {"pk": {"S": format!("k{at}")}}}});
     let delete = |at: usize| json!({"DeleteRequest": {"Key": {"pk": {"S": format!("k{at}")}}}});
-    let rows: Vec<(&str, Value)> = vec![
+    let rows: Vec<(&str, Value, &str)> = vec![
         (
             "one entry one put past the maximum",
             json!({TABLE: (0..=MOST_WRITE_REQUESTS).map(put).collect::<Vec<Value>>()}),
+            "Member must have length less than or equal to 25",
         ),
         (
             "one entry one delete past the maximum",
             json!({TABLE: (0..=MOST_WRITE_REQUESTS).map(delete).collect::<Vec<Value>>()}),
+            "Member must have length less than or equal to 25",
         ),
         (
             "one entry past the maximum mixing puts and deletes",
             json!({TABLE: (0..=MOST_WRITE_REQUESTS)
                 .map(|at| if at % 2 == 0 { put(at) } else { delete(at) })
                 .collect::<Vec<Value>>()}),
+            "Member must have length less than or equal to 25",
         ),
         (
             "one entry carrying no write at all",
             json!({TABLE: Vec::<Value>::new()}),
+            "Member must have length greater than or equal to 1",
         ),
-        ("a key that names no table", json!({"ab": [put(0), delete(1)]})),
     ];
 
-    for (case, request_items) in rows {
+    for (case, request_items, requirement) in rows {
         let (status, body) = call(
             &router,
             "BatchWriteItem",
@@ -550,37 +554,63 @@ async fn a_refused_request_items_map_states_each_constraint_where_it_belongs() {
             (400, "ValidationException"),
             "case {case:?}: expected the constraint refusal, got {status} with {body}"
         );
-        // The template a constraint on the MAP takes: the counting envelope, the quoted value,
-        // the member path and the constraint sentence, in that order.
-        assert!(
-            stated.starts_with("1 validation error detected: Value '{"),
-            "case {case:?}: expected the envelope and the quoted map, got {stated:?}"
+        // The template a constraint on one ENTRY's collection takes: the counting envelope, the
+        // path down to that entry with no value ahead of it, and the one requirement the list
+        // broke.
+        let expected = format!(
+            "1 validation error detected: Value at 'RequestItems.{TABLE}.member' failed to \
+             satisfy constraint: {requirement}"
         );
-        let at_member = format!("' at '{REQUEST_ITEMS_PATH}' failed to satisfy constraint: ");
-        let quoted = stated.find(&at_member).unwrap_or_else(|| {
-            panic!("case {case:?}: expected the member path {REQUEST_ITEMS_PATH:?} behind the \
-                    quoted value, got {stated:?}")
-        });
-        let value = &stated["1 validation error detected: Value '".len()..quoted];
-        // The object rendering: both members of every request, the one it carried rendered and
-        // the other unset — and the entry's own brackets alone where the list it carried is
-        // empty.
-        let parts: [&str; 3] = [
-            "WriteRequest(putRequest=",
-            ", deleteRequest=",
-            "pk=AttributeValue(",
-        ];
-        for part in parts {
-            assert!(
-                value.contains(part) || value.ends_with("=[]}"),
-                "case {case:?}: expected the quoted map to carry {part:?}, got {value:?}"
-            );
-        }
-        assert!(
-            stated.ends_with(']'),
-            "case {case:?}: expected the constraint sentence to close the message, got {stated:?}"
+        assert_eq!(
+            stated, expected,
+            "case {case:?}: expected {expected:?}, got {stated:?}"
         );
     }
+
+    // The KEY half of the same member, which IS a fact of the map: the clause quotes the
+    // submitted map at the map's member path, in the object rendering every clause about that
+    // member carries.
+    let case = "a key that names no table";
+    let (status, body) = call(
+        &router,
+        "BatchWriteItem",
+        json!({"RequestItems": {"ab": [put(0), delete(1)]}}),
+    )
+    .await;
+    let stated = message(&body);
+    assert_eq!(
+        (status, error_code(&body).as_str()),
+        (400, "ValidationException"),
+        "case {case:?}: expected the constraint refusal, got {status} with {body}"
+    );
+    assert!(
+        stated.starts_with("1 validation error detected: Value '{"),
+        "case {case:?}: expected the envelope and the quoted map, got {stated:?}"
+    );
+    let at_member = format!("' at '{REQUEST_ITEMS_PATH}' failed to satisfy constraint: ");
+    let quoted = stated.find(&at_member).unwrap_or_else(|| {
+        panic!(
+            "case {case:?}: expected the member path {REQUEST_ITEMS_PATH:?} behind the quoted \
+             value, got {stated:?}"
+        )
+    });
+    let value = &stated["1 validation error detected: Value '".len()..quoted];
+    // The object rendering: both members of every request, the one it carried rendered and the
+    // other unset.
+    for part in [
+        "WriteRequest(putRequest=",
+        ", deleteRequest=",
+        "pk=AttributeValue(",
+    ] {
+        assert!(
+            value.contains(part),
+            "case {case:?}: expected the quoted map to carry {part:?}, got {value:?}"
+        );
+    }
+    assert!(
+        stated.ends_with(']'),
+        "case {case:?}: expected the constraint sentence to close the message, got {stated:?}"
+    );
 
     // THE CONTROL: a map inside both constraints is served, so the rows above are about the
     // member's bounds and not about the batched write refusing everything.

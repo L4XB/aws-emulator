@@ -141,6 +141,8 @@
 //! [`request_region`], [`epoch_parts`] and [`datetime_parts`] are the other
 //! service-wide helpers that live here rather than in one operation's file.
 
+pub(crate) mod recognizers;
+
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::Write;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -3268,6 +3270,7 @@ pub fn decode_job_page_token(token: &str) -> Option<u64> {
 /// Per-service state for com-amazonaws-comprehend-comprehend-20171127. A handler reaches it through [`service_state`].
 #[derive(Debug, Default)]
 pub struct ComAmazonawsComprehendComprehend20171127State {
+    pub(crate) recognizers: recognizers::Registry,
     /// Every persisted asynchronous analysis job, keyed by its family and `JobId`.
     /// Bounded by [`MAX_ANALYSIS_JOB_RECORDS`]: insert through
     /// [`Self::insert_analysis_job`], never directly.
@@ -3348,7 +3351,7 @@ pub struct ComAmazonawsComprehendComprehend20171127State {
 
 impl ComAmazonawsComprehendComprehend20171127State {
     /// The tag set of the resource `resource_arn` names, for every kind of resource
-    /// this service persists: a custom document classifier, a flywheel and a dataset,
+    /// this service persists: an entity recognizer, a classifier, a flywheel and a dataset,
     /// each keyed by the ARN its creation minted, and an asynchronous analysis job,
     /// found by the `JobArn` its submission minted.
     ///
@@ -3357,13 +3360,13 @@ impl ComAmazonawsComprehendComprehend20171127State {
     /// name a resource, and so a tag associated through one of them is the tag the
     /// others see. The job scan is bounded by [`MAX_ANALYSIS_JOB_RECORDS`].
     ///
-    /// A resource kind whose creating operation is still a scaffold stub (an entity
-    /// recognizer) has no records here, so its ARN resolves to nothing — which is what
-    /// a store holding no such resource means, and what the modelled
-    /// `ResourceNotFoundException` reports.
     /// Callers settle the clock-owed changes first, so an ARN whose record a due
     /// deletion has already removed is not found either.
     pub fn resource_tags_mut(&mut self, resource_arn: &str) -> Option<&mut Vec<Tag>> {
+        self.recognizers.settle(SystemTime::now());
+        if let Some(model) = self.recognizers.models.get_mut(resource_arn) {
+            return Some(&mut model.tags);
+        }
         // `contains_key` and then `get_mut` deliberately: returning the borrow from
         // inside an `if let Some(..) = self.document_classifiers.get_mut(..)` keeps
         // that mutable borrow of `self` alive across the job lookup below, which the

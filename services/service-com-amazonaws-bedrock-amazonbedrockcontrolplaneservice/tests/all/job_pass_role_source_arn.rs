@@ -17,9 +17,7 @@
 //!
 //! * the OPERATION, hence the job family the pass is made for: `CreateModelInvocationJob`
 //!   (`model-invocation-job`), `CreateEvaluationJob` (`evaluation-job`) and
-//!   `CreateModelCustomizationJob`, whose `ModelCustomizationJobArn` spells the resolved base
-//!   model before the job id — a segment the decision stands in front of — so that create
-//!   states no source ARN at all;
+//!   `CreateModelCustomizationJob` (whose ARN includes the canonical base model).
 //! * the OPERATOR the clause is written under (`ArnLike`, `ArnEquals`, `StringLike` and the
 //!   negated `ArnNotLike`), which is what decides whether a scope that matches admits or
 //!   withholds;
@@ -77,7 +75,11 @@ const EVALUATION_NON_TERMINAL: &[&str] = &[bedrock::state::EVALUATION_JOB_STATUS
 fn fine_tuning_model() -> &'static str {
     CATALOG
         .iter()
-        .find(|model| model.customizations_supported.contains(&DEFAULT_CUSTOMIZATION))
+        .find(|model| {
+            model
+                .customizations_supported
+                .contains(&DEFAULT_CUSTOMIZATION)
+        })
         .map(|model| model.model_id)
         .expect("the catalog must publish a base model supporting FINE_TUNING")
 }
@@ -101,8 +103,7 @@ fn job_arn(family: &str, tail: &str) -> String {
     format!("arn:aws:bedrock:{REGION}:{ACCOUNT}:{family}/{tail}")
 }
 
-/// One job-creating operation: the create, the family of the job it mints, whether the pass
-/// it makes states a source ARN at all, and how the minted job is read back.
+/// One create, the family of the job it mints, and its readback operation.
 ///
 /// `pub(crate)` because the OTHER half of the same decision — the account's pass-role
 /// boundary over the calling principal — is asserted over these very operations in
@@ -116,10 +117,6 @@ pub(crate) struct JobCreate {
     pub(crate) success: u16,
     /// The resource type of the job's own ARN.
     pub(crate) family: &'static str,
-    /// Whether the ARN of the job being created is fixed where the pass is decided, hence
-    /// stated as `aws:SourceArn`. A customization job's ARN carries the resolved base model
-    /// before its id, and that resolution happens after the decision.
-    states_source_arn: bool,
     /// The read that reports the minted job, addressed by its ARN.
     pub(crate) read: fn(&str) -> String,
     /// The statuses the read may report for a job this create just minted.
@@ -138,7 +135,6 @@ pub(crate) fn job_creates() -> Vec<JobCreate> {
             body: invocation_job_body,
             success: 200,
             family: "model-invocation-job",
-            states_source_arn: true,
             read: |arn| format!("/model-invocation-job/{}", label(arn)),
             non_terminal: INVOCATION_NON_TERMINAL,
             listing: Some(("/model-invocation-jobs", "invocationJobSummaries")),
@@ -149,7 +145,6 @@ pub(crate) fn job_creates() -> Vec<JobCreate> {
             body: evaluation_job_body,
             success: 202,
             family: "evaluation-job",
-            states_source_arn: true,
             read: |arn| format!("/evaluation-jobs/{}", label(arn)),
             non_terminal: EVALUATION_NON_TERMINAL,
             // `ListEvaluationJobs` is a scaffolded 501 under its own issue, so there is no
@@ -162,7 +157,6 @@ pub(crate) fn job_creates() -> Vec<JobCreate> {
             body: customization_job_body,
             success: 201,
             family: "model-customization-job",
-            states_source_arn: false,
             read: |arn| format!("/model-customization-jobs/{}", label(arn)),
             non_terminal: &[bedrock::state::MODEL_CUSTOMIZATION_JOB_STATUS_IN_PROGRESS],
             listing: Some((
@@ -230,9 +224,7 @@ const CLAUSES: &[Clause] = &[
         // (`[a-z0-9]{12}`) that is not the id this create mints: the clause is decided
         // against the ARN of the job being created, which is some other job.
         case: "one named job of the family under ArnEquals",
-        condition: |family| {
-            json!({ "ArnEquals": { "aws:SourceArn": job_arn(family, "aaaaaaaaaaaa") } })
-        },
+        condition: |family| json!({ "ArnEquals": { "aws:SourceArn": job_arn(family, "aaaaaaaaaaaa") } }),
         on_own_family: false,
         on_other_family: false,
     },
@@ -279,29 +271,28 @@ const CLAUSES: &[Clause] = &[
 const SCOPES: &[&str] = &[
     "model-invocation-job",
     "evaluation-job",
+    "model-customization-job",
     "advanced-prompt-optimization-job",
 ];
 
-/// Whether `arn` is a minted job ARN of `family` in this account and Region, as the job ARN
-/// members publish one (`…:<family>/[a-z0-9]{12}`).
+/// Check the model segment as well as account, region, family and ID.
 fn is_minted_job_arn(arn: &str, family: &str) -> bool {
-    arn.strip_prefix(&format!("arn:aws:bedrock:{REGION}:{ACCOUNT}:{family}/"))
-        .is_some_and(|id| {
-            id.len() == 12
-                && id
-                    .chars()
-                    .all(|glyph| glyph.is_ascii_lowercase() || glyph.is_ascii_digit())
-        })
+    let prefix = if family == "model-customization-job" {
+        job_arn(family, &format!("{}/", fine_tuning_model()))
+    } else {
+        job_arn(family, "")
+    };
+    arn.strip_prefix(&prefix).is_some_and(|id| {
+        id.len() == 12
+            && id
+                .chars()
+                .all(|glyph| glyph.is_ascii_lowercase() || glyph.is_ascii_digit())
+    })
 }
 
 /// Whether this account holds a job of `name` for `create`, read through the operation's own
 /// listing where one is implemented.
-pub(crate) async fn job_listed(
-    emu: &Emulator,
-    create: &JobCreate,
-    case: &str,
-    name: &str,
-) -> bool {
+pub(crate) async fn job_listed(emu: &Emulator, create: &JobCreate, case: &str, name: &str) -> bool {
     let Some((listing, member)) = create.listing else {
         return false;
     };
@@ -361,23 +352,13 @@ async fn a_job_creates_pass_is_decided_against_the_source_arn_of_the_job_it_mint
                 let condition = (clause.condition)(scope);
                 given_role(&emu.engine, JOB_ROLE, Some(&trust(Some(condition.clone()))));
 
-                // A pass that states no source ARN at all cannot satisfy a clause over that
-                // key, however the clause is scoped: the statement stays undecided, which is
-                // no grant.
-                let admitted = if create.states_source_arn {
-                    if *scope == create.family {
-                        clause.on_own_family
-                    } else {
-                        clause.on_other_family
-                    }
+                let admitted = if *scope == create.family {
+                    clause.on_own_family
                 } else {
-                    false
+                    clause.on_other_family
                 };
                 let name = format!("src{create_index}-{clause_index}-{scope_index}");
-                let case = format!(
-                    "{} / {:?} scoped to {scope:?}",
-                    create.case, clause.case
-                );
+                let case = format!("{} / {:?} scoped to {scope:?}", create.case, clause.case);
                 let reply = emu
                     .call_as(
                         ACCOUNT_KEY_ID,
@@ -476,4 +457,80 @@ async fn the_account_clause_alone_admits_every_job_create() {
             assert_refused(&case, &reply);
         }
     }
+}
+
+#[tokio::test]
+async fn customization_authorizes_the_exact_model_and_reuses_the_job_identity() {
+    let emu = emulator();
+    let role = format!("arn:aws:iam::{ACCOUNT}:role/{JOB_ROLE}");
+    let path = "/model-customization-jobs";
+    let family = "model-customization-job";
+    let mut payload = customization_job_body("bindingtest", &role);
+    payload["clientRequestToken"] = json!("local-customization-basis-retry-token-00001");
+    let scope = |pattern: &str| {
+        let condition = json!({
+            "StringEquals": { "aws:SourceAccount": ACCOUNT },
+            "ArnLike": { "aws:SourceArn": pattern }
+        });
+        given_role(&emu.engine, JOB_ROLE, Some(&trust(Some(condition))));
+    };
+    scope(&job_arn(family, "different-base/*"));
+    let wrong = emu
+        .call_as(ACCOUNT_KEY_ID, "POST", path, Some(payload.clone()))
+        .await;
+    assert_refused("unrelated model", &wrong);
+    scope(&job_arn(family, &format!("{}/*", fine_tuning_model())));
+    let created = emu
+        .call_as(ACCOUNT_KEY_ID, "POST", path, Some(payload.clone()))
+        .await;
+    assert_eq!(created.status, 201, "{:?}", created.body);
+    let arn = created.text("jobArn");
+    assert!(is_minted_job_arn(&arn, family));
+    scope(&arn);
+    let retry = emu
+        .call_as(ACCOUNT_KEY_ID, "POST", path, Some(payload.clone()))
+        .await;
+    assert_eq!(retry.status, 201, "{:?}", retry.body);
+    assert_eq!(retry.text("jobArn"), arn);
+    let unrelated = emu
+        .call_as(
+            ACCOUNT_KEY_ID,
+            "POST",
+            path,
+            Some(customization_job_body("bindingsecond", &role)),
+        )
+        .await;
+    assert_refused("unrelated job", &unrelated);
+    scope(&job_arn(family, "different-base/*"));
+    let revoked = emu
+        .call_as(ACCOUNT_KEY_ID, "POST", path, Some(payload))
+        .await;
+    assert_refused("role changed on retry", &revoked);
+}
+
+#[tokio::test]
+async fn unknown_base_has_no_source_identity_and_no_job() {
+    let emu = emulator();
+    let role = format!("arn:aws:iam::{ACCOUNT}:role/{JOB_ROLE}");
+    let condition =
+        json!({"ArnLike": { "aws:SourceArn": job_arn("model-customization-job", "*") }});
+    given_role(&emu.engine, JOB_ROLE, Some(&trust(Some(condition))));
+    let mut body = customization_job_body("unresolvedjob", &role);
+    body["baseModelIdentifier"] = json!(format!(
+        "arn:aws:bedrock:{REGION}::foundation-model/unpublished.missing-model-v1:0"
+    ));
+    let reply = emu
+        .call_as(
+            ACCOUNT_KEY_ID,
+            "POST",
+            "/model-customization-jobs",
+            Some(body),
+        )
+        .await;
+    assert_refused("unresolved base", &reply);
+    let create = job_creates()
+        .into_iter()
+        .find(|c| c.family == "model-customization-job")
+        .unwrap();
+    assert!(!job_listed(&emu, &create, "unresolved", "unresolvedjob").await);
 }

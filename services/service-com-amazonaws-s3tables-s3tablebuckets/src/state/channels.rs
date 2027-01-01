@@ -158,13 +158,67 @@ pub fn unbounded_avro_payload_message(
     }
 }
 
-/// How this service states a row carrying a field the table has no column for:
-/// "each field of the writer schema must match a column of the table". The
-/// field's name is the request's own, which is what the caller must change.
+/// How this service states a row of a newline-delimited JSON payload carrying a
+/// field the table has no column for: "each field of the writer schema must
+/// match a column of the table", read of a payload that states no schema of its
+/// own. The field's name is the request's own, which is what the caller must
+/// change. An Avro payload DOES state a writer schema, and a field of one naming
+/// no column is refused as [`unknown_writer_field_message`] states it.
 pub fn unknown_column_message(field: &str) -> String {
     format!(
         "Each field of the payload must match a column of the table. The table has no column \
          named {field}."
+    )
+}
+
+/// How an Avro payload whose writer schema carries a field naming no column of
+/// the table is refused: the class the model declares for an invalid payload,
+/// worded as the service words it — the offending field, quoted as the writer
+/// schema names it, and what the caller does about it. The field's name is the
+/// file's own writer schema's, which is what the caller must change.
+pub fn unknown_writer_field_message(field: &str) -> String {
+    format!(
+        "The request payload is invalid: The Avro writer schema does not match the table \
+         schema. Writer field `{field}` does not have the name of any column in the table. \
+         Remove the writer field, or rename it to the name of a column in the table, and then \
+         retry the request."
+    )
+}
+
+/// How a row fails to match the table's current schema: the ways a streamed
+/// write finds a row the table's columns do not admit.
+///
+/// Both are the same refusal CLASS — the row does not match the schema — and the
+/// sentence names which of them it was ([`schema_mismatch_message`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SchemaMismatch {
+    /// The row carries no value for a column the schema marks required.
+    RequiredColumnMissing,
+    /// The row carries a value of a type the column it is written to does not
+    /// hold.
+    ValueTypeMismatch,
+}
+
+impl SchemaMismatch {
+    /// What about the row does not match, as the sentence states it.
+    pub fn as_stated(self) -> &'static str {
+        match self {
+            Self::RequiredColumnMissing => "a required column is missing or null",
+            Self::ValueTypeMismatch => "a value does not match its column's type",
+        }
+    }
+}
+
+/// How a payload carrying a row the table's current schema does not admit is
+/// refused: the row's own ZERO-BASED position in the payload — which is what
+/// tells the caller which row to correct — and what about it does not match.
+///
+/// The whole payload is refused: a row the schema does not admit means none of
+/// the payload's rows are written.
+pub fn schema_mismatch_message(row: u64, mismatch: SchemaMismatch) -> String {
+    format!(
+        "Row at index {row} does not match the table schema: {stated}",
+        stated = mismatch.as_stated()
     )
 }
 

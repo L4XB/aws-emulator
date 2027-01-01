@@ -177,7 +177,6 @@ fn data_columns() -> Vec<DataColumn> {
         .iter()
         .map(|(name, declared)| DataColumn {
             name: (*name).to_string(),
-            declared: (*declared).to_string(),
             column_type: DataColumnType::of(declared)
                 .unwrap_or_else(|| panic!("{declared} names a leaf of a data object")),
         })

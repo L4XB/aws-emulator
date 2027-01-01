@@ -201,6 +201,79 @@ pub const BAD_REQUEST_CODE: &str = "BadRequestException";
 /// operation="GetTableMaintenanceConfiguration")`).
 pub const BAD_REQUEST_STATUS: u16 = 400;
 
+/// The `message` member of the synthetic `SchemaValidationException` error shape.
+static SCHEMA_VALIDATION_EXCEPTION_MESSAGE: Schema = Schema::new_member(
+    ShapeId::from_static(
+        "smithy.framework#SchemaValidationException$message",
+        "smithy.framework",
+        "message",
+    ),
+    ShapeType::String,
+    "message",
+    0,
+)
+.with_xml_name("Message");
+
+/// Schema for the synthetic `SchemaValidationException` error shape.
+///
+/// In the `smithy.framework` namespace for the same reason as the two synthetic shapes
+/// above: this service's model declares no shape for the class at all, so it must not
+/// collide with a modeled one. Only the member list is read from here — the wire code
+/// comes from [`OperationError::shape_name`].
+pub static SCHEMA_VALIDATION_EXCEPTION_SCHEMA: Schema = Schema::new_struct(
+    ShapeId::from_static(
+        "smithy.framework#SchemaValidationException",
+        "smithy.framework",
+        "SchemaValidationException",
+    ),
+    ShapeType::Structure,
+    &[&SCHEMA_VALIDATION_EXCEPTION_MESSAGE],
+);
+
+/// The payload of a `SchemaValidationException`: which row of the payload does not
+/// match the table's schema, and how.
+#[derive(Debug, Clone)]
+pub struct SchemaValidationException {
+    pub message: String,
+}
+
+impl SchemaValidationException {
+    /// A `SchemaValidationException` carrying `message`.
+    pub fn new(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+        }
+    }
+}
+
+impl std::fmt::Display for SchemaValidationException {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{SCHEMA_VALIDATION_CODE}: {}", self.message)
+    }
+}
+
+impl std::error::Error for SchemaValidationException {}
+
+impl SerializableStruct for SchemaValidationException {
+    fn serialize_members(&self, s: &mut dyn ShapeSerializer) -> Result<(), SerdeError> {
+        s.write_string(&SCHEMA_VALIDATION_EXCEPTION_MESSAGE, self.message.as_str())?;
+        Ok(())
+    }
+}
+
+/// The error code a payload whose rows the addressed table's current schema does not
+/// admit is refused with.
+///
+/// The model declares NO shape for this class — every operation of it binds only the
+/// six errors its own entry lists — while the service answers such a payload under its
+/// own code, which is the code a client's generated handler for that class branches on.
+pub const SCHEMA_VALIDATION_CODE: &str = "SchemaValidationException";
+
+/// The HTTP status it carries: the 400 of a client error, the same status this
+/// service's own client-input shape declares ([`BAD_REQUEST_STATUS`]) — the caller has
+/// to change the payload, and no retry of the same bytes succeeds.
+pub const SCHEMA_VALIDATION_STATUS: u16 = 400;
+
 /// An operation's error channel: either the synthetic scaffold signal, or one of the
 /// operation's own modeled errors.
 #[derive(Debug)]
@@ -234,6 +307,15 @@ pub enum Scaffolded<E> {
     BadRequest(crate::ops::types::shared_types::BadRequestException),
     /// A modeled error the operation declares. Renders with the model's own status.
     Modeled(E),
+    /// The payload the request carries holds a row the addressed table's current
+    /// schema does not admit: HTTP 400 with the error code
+    /// `SchemaValidationException`, in the synthetic shape above.
+    ///
+    /// It is a variant of the wrapper rather than of an operation's
+    /// `#[operation_error]` enum because the model declares no shape for the class at
+    /// all, so the refusal cannot travel through a modelled channel — the wrapper is
+    /// the only place an error this service's model does not declare can live.
+    SchemaValidation(SchemaValidationException),
     /// The request was refused as invalid. Renders as HTTP 400 with the error code
     /// `ValidationException`.
     ///
@@ -282,6 +364,15 @@ impl<E> Scaffolded<E> {
         })
     }
 
+    /// The refusal of a payload whose rows the table's current schema does not
+    /// admit, carrying `message`: HTTP 400 `SchemaValidationException`.
+    ///
+    /// The sentence names which row of the payload does not match and how; nothing
+    /// here words it.
+    pub fn schema_validation(message: impl Into<String>) -> Self {
+        Self::SchemaValidation(SchemaValidationException::new(message))
+    }
+
     /// The client-input refusal carrying `message`: HTTP 400
     /// `BadRequestException`, in the shape this service's own model declares.
     ///
@@ -310,6 +401,7 @@ impl<E: std::fmt::Display> std::fmt::Display for Scaffolded<E> {
                 e.message.as_deref().unwrap_or_default()
             ),
             Self::Modeled(e) => write!(f, "{e}"),
+            Self::SchemaValidation(e) => write!(f, "{e}"),
             Self::ValidationException(e) => write!(f, "{e}"),
         }
     }
@@ -325,6 +417,8 @@ impl<E: std::error::Error + 'static> std::error::Error for Scaffolded<E> {
             Self::AccessDenied(_) => None,
             Self::BadRequest(_) => None,
             Self::Modeled(e) => e.source(),
+            // The synthetic shape is a plain structure and carries no source of its own.
+            Self::SchemaValidation(_) => None,
             Self::ValidationException(e) => e.source(),
         }
     }
@@ -341,6 +435,7 @@ impl<E: OperationError> OperationError for Scaffolded<E> {
             Self::AccessDenied(e) => e,
             Self::BadRequest(e) => e,
             Self::Modeled(e) => e.as_serializable(),
+            Self::SchemaValidation(e) => e,
             Self::ValidationException(e) => e,
         }
     }
@@ -353,6 +448,7 @@ impl<E: OperationError> OperationError for Scaffolded<E> {
             }
             Self::BadRequest(_) => &crate::ops::types::shared_types::SCHEMA_BAD_REQUEST_EXCEPTION,
             Self::Modeled(e) => e.variant_schema(),
+            Self::SchemaValidation(_) => &SCHEMA_VALIDATION_EXCEPTION_SCHEMA,
             Self::ValidationException(_) => &VALIDATION_EXCEPTION_SCHEMA,
         }
     }
@@ -367,6 +463,7 @@ impl<E: OperationError> OperationError for Scaffolded<E> {
             Self::AccessDenied(_) => ACCESS_DENIED_CODE,
             Self::BadRequest(_) => BAD_REQUEST_CODE,
             Self::Modeled(e) => e.shape_name(),
+            Self::SchemaValidation(_) => SCHEMA_VALIDATION_CODE,
             Self::ValidationException(_) => "ValidationException",
         }
     }
@@ -381,6 +478,7 @@ impl<E: OperationError> OperationError for Scaffolded<E> {
             Self::AccessDenied(_) => ACCESS_DENIED_STATUS,
             Self::BadRequest(_) => BAD_REQUEST_STATUS,
             Self::Modeled(e) => e.http_status(),
+            Self::SchemaValidation(_) => SCHEMA_VALIDATION_STATUS,
             Self::ValidationException(_) => 400,
         }
     }
@@ -396,7 +494,8 @@ impl<E: OperationError> OperationError for Scaffolded<E> {
             Self::AccessDenied(_) => None,
             Self::BadRequest(_) => None,
             Self::Modeled(e) => e.query_error_code(),
-            // Same reason: the synthetic shape carries no `awsQueryError` trait.
+            // Same reason: the synthetic shapes carry no `awsQueryError` trait.
+            Self::SchemaValidation(_) => None,
             Self::ValidationException(_) => None,
         }
     }

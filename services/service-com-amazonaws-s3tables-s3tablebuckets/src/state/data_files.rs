@@ -14,9 +14,10 @@
 //!
 //! Which values a column admits is the column's own Iceberg type: a row carrying
 //! a value of another type is not a row of this table, which is what the write
-//! is refused with ([`unmatched_column_type_message`]), the same class as a row
-//! carrying a field the table has no column for. Every leaf is written OPTIONAL,
-//! because a row that names no value for a column holds none.
+//! is refused with ([`schema_mismatch_message`]), the same class as a row that
+//! carries no value for a column the schema marks required. Every leaf is
+//! written OPTIONAL, because a row that names no value for an OPTIONAL column
+//! holds none.
 
 use super::*;
 
@@ -84,10 +85,8 @@ impl DataColumnType {
 pub struct DataColumn {
     /// The column's name, which is the member a row carries its value under.
     pub name: String,
-    /// The Iceberg type the column was declared with, as the table's metadata
-    /// document states it — what the refusal of a value names.
-    pub declared: String,
-    /// The type that declaration names.
+    /// The type the table's metadata document declares the column with, which is
+    /// what decides the values the column admits and the leaf it is written as.
     pub column_type: DataColumnType,
 }
 
@@ -104,19 +103,6 @@ pub enum Cell {
     Bytes(Vec<u8>),
 }
 
-/// How this service states a value whose type the column it is written to does
-/// not hold: "each field of the payload must match a column of the table" read
-/// of the VALUE as well as of the name — a value of another type is no value of
-/// this column. The column and the type it was declared with are the request's
-/// own and the table's own, which is what the caller must change.
-#[must_use]
-pub fn unmatched_column_type_message(column: &str, declared: &str) -> String {
-    format!(
-        "Each value of the payload must match the type of its column. The column {column} of \
-         the table holds values of type {declared}."
-    )
-}
-
 /// The columns a data file of `schema` is written with, and `None` when the
 /// schema declares a column whose type is no leaf of such a file.
 ///
@@ -131,65 +117,60 @@ pub fn data_file_columns(schema: &IcebergSchemaRecord) -> Option<Vec<DataColumn>
         let declared = field.field_type.as_str()?;
         columns.push(DataColumn {
             name: field.name.clone(),
-            declared: declared.to_string(),
             column_type: DataColumnType::of(declared)?,
         });
     }
     Some(columns)
 }
 
-/// One value read as `column`'s own type, or the sentence the write is refused
-/// with.
+/// One value read as `column`'s own type, and `None` for a value of another
+/// type, which is no value of this column: which values a column admits is the
+/// column's own Iceberg type. What such a row is refused with is stated where
+/// the row is read ([`schema_mismatch_message`]), because it is the ROW that
+/// does not match the table's schema.
 ///
 /// A value a row does not carry at all, and one carrying JSON's null, is no
-/// value: the column holds none for that row.
-pub fn cell_of(column: &DataColumn, value: &::serde_json::Value) -> Result<Cell, String> {
+/// value: the column holds none for that row. Whether a column may hold none is
+/// the schema's own `required`, asked of the row before its values are read.
+#[must_use]
+pub fn cell_of(column: &DataColumn, value: &::serde_json::Value) -> Option<Cell> {
     use ::serde_json::Value;
 
     if value.is_null() {
-        return Ok(Cell::Null);
+        return Some(Cell::Null);
     }
-    let refused = || unmatched_column_type_message(&column.name, &column.declared);
     match column.column_type {
-        DataColumnType::Boolean => value.as_bool().map(Cell::Boolean).ok_or_else(refused),
+        DataColumnType::Boolean => value.as_bool().map(Cell::Boolean),
         DataColumnType::Int => value
             .as_i64()
             .and_then(|number| i32::try_from(number).ok())
-            .map(Cell::Int32)
-            .ok_or_else(refused),
+            .map(Cell::Int32),
         DataColumnType::Long
         | DataColumnType::Time
         | DataColumnType::Timestamp
-        | DataColumnType::TimestampNanos => {
-            value.as_i64().map(Cell::Int64).ok_or_else(refused)
-        }
+        | DataColumnType::TimestampNanos => value.as_i64().map(Cell::Int64),
         // A whole number is a value of a floating-point column: JSON states no
         // difference between 1 and 1.0, so a row carrying either carries the
         // same number.
-        DataColumnType::Float => value
-            .as_f64()
-            .map(|number| Cell::Float(number as f32))
-            .ok_or_else(refused),
-        DataColumnType::Double => value.as_f64().map(Cell::Double).ok_or_else(refused),
+        DataColumnType::Float => value.as_f64().map(|number| Cell::Float(number as f32)),
+        DataColumnType::Double => value.as_f64().map(Cell::Double),
         DataColumnType::Text => match value {
-            Value::String(text) => Ok(Cell::Text(text.clone())),
-            _ => Err(refused()),
+            Value::String(text) => Some(Cell::Text(text.clone())),
+            _ => None,
         },
         DataColumnType::Binary => value
             .as_str()
             .and_then(|text| ::aws_smithy_types::base64::decode(text).ok())
-            .map(Cell::Bytes)
-            .ok_or_else(refused),
+            .map(Cell::Bytes),
         // Whole days since the epoch, which an Iceberg `date` value is spelled
         // as an ISO-8601 calendar date of.
         DataColumnType::Date => match value {
             Value::Number(number) => number
                 .as_i64()
                 .and_then(|days| i32::try_from(days).ok())
-                .map(Cell::Int32)
-                .ok_or_else(refused),
-            Value::String(text) => epoch_days(text).map(Cell::Int32).ok_or_else(refused),
-            _ => Err(refused()),
+                .map(Cell::Int32),
+            Value::String(text) => epoch_days(text).map(Cell::Int32),
+            _ => None,
         },
     }
 }
@@ -438,7 +419,6 @@ mod tests {
     fn column(name: &str, declared: &str) -> DataColumn {
         DataColumn {
             name: name.to_string(),
-            declared: declared.to_string(),
             column_type: DataColumnType::of(declared)
                 .unwrap_or_else(|| panic!("{declared} names a leaf")),
         }
@@ -486,8 +466,7 @@ mod tests {
     }
 
     /// RULE: a value is read as the type of the column it is written to, and a
-    /// value of another type is refused with the sentence this service states
-    /// that class with.
+    /// value of another type is no value of that column.
     #[test]
     fn a_value_is_read_as_the_type_of_its_column() {
         use ::serde_json::json;
@@ -511,27 +490,17 @@ mod tests {
             ("binary as base64", "binary", json!("AAEC"), Some(Cell::Bytes(vec![0, 1, 2]))),
             ("binary that is not base64", "binary", json!("!!"), None),
             // A row that carries no value for a column holds none, whatever the
-            // column's type is.
-            ("a null in a required-looking column", "long", json!(null), Some(Cell::Null)),
+            // column's type is; whether the column may hold none is the
+            // schema's own `required`, which the ROW rule asks before this.
+            ("a null", "long", json!(null), Some(Cell::Null)),
         ];
         for (case, declared, value, expected) in rows {
             let held = column("reading", declared);
             let taken = cell_of(&held, &value);
-            match expected {
-                Some(cell) => assert_eq!(
-                    taken.as_ref().ok(),
-                    Some(&cell),
-                    "case {case:?}: expected {cell:?}, got {taken:?}"
-                ),
-                None => assert_eq!(
-                    taken.as_ref().err().map(String::as_str),
-                    Some(
-                        unmatched_column_type_message("reading", declared).as_str()
-                    ),
-                    "case {case:?}: expected the sentence this service refuses such a value \
-                     with, got {taken:?}"
-                ),
-            }
+            assert_eq!(
+                taken, expected,
+                "case {case:?}: expected {expected:?}, got {taken:?}"
+            );
         }
     }
 

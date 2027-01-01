@@ -331,7 +331,6 @@ async fn migrated_table(
         .iter()
         .map(|(name, declared)| tables_store::DataColumn {
             name: (*name).to_string(),
-            declared: (*declared).to_string(),
             column_type: tables_store::DataColumnType::of(declared)
                 .unwrap_or_else(|| panic!("case {case:?}: {declared} names a leaf of a data object")),
         })

@@ -148,6 +148,56 @@ fn bad_request(message: impl Into<String>) -> PutRowsError {
     .into()
 }
 
+/// Why a payload is not written, which decides how the caller is answered.
+///
+/// The two classes are distinct ON THE WIRE, and a client branches on the code:
+/// a payload this operation cannot READ is the malformed request the model
+/// declares (`BadRequestException`), while a payload it read whose ROW the
+/// table's current schema does not admit is the schema-validation refusal the
+/// service answers such a write with
+/// (`crate::scaffolded::SCHEMA_VALIDATION_CODE`), carrying the row's own index.
+enum PayloadRefusal {
+    /// The payload is not one this operation reads at all: the sentence states
+    /// what about it cannot be read.
+    BadRequest(String),
+    /// A row of the payload does not match the table's current schema: the
+    /// sentence names the row and how
+    /// ([`crate::state::schema_mismatch_message`]).
+    SchemaValidation(String),
+}
+
+impl PayloadRefusal {
+    /// The refusal of a payload this operation cannot read, stating `message`.
+    fn bad_request(message: impl Into<String>) -> Self {
+        Self::BadRequest(message.into())
+    }
+
+    /// The refusal of the row at `index` — its ZERO-BASED position in the
+    /// payload the request carries — for the way it does not match the table's
+    /// current schema.
+    fn row_does_not_match(index: u64, mismatch: crate::state::SchemaMismatch) -> Self {
+        Self::SchemaValidation(crate::state::schema_mismatch_message(index, mismatch))
+    }
+
+    /// This refusal in the operation's error channel.
+    fn answer(self) -> PutRowsError {
+        match self {
+            Self::BadRequest(message) => bad_request(message),
+            Self::SchemaValidation(message) => {
+                crate::scaffolded::Scaffolded::schema_validation(message)
+            }
+        }
+    }
+}
+
+/// A sentence a decoder states a payload it cannot read with is that class of
+/// refusal, so `?` carries one straight out of the decode.
+impl From<String> for PayloadRefusal {
+    fn from(message: String) -> Self {
+        Self::BadRequest(message)
+    }
+}
+
 /// The columns of the table a write is addressed to: the fields its CURRENT
 /// schema declares. `None` only for a table that carries no schema at all (one
 /// created with no metadata), which has no columns for a row's fields to be
@@ -156,11 +206,16 @@ struct Columns {
     /// The NAMES the schema declares, which is what a row's fields are matched
     /// against — whatever type each column holds.
     names: ::std::collections::BTreeSet<String>,
+    /// The names of the columns the schema marks REQUIRED, in the order the
+    /// schema declares them: the columns a row of this table carries a value
+    /// for, whatever the column's type is and whether a data object is written
+    /// for the table at all.
+    required: Vec<String>,
     /// The same columns as the leaves of a data object, in schema order, and
     /// `None` when the schema declares a column that is no leaf of one
     /// ([`crate::state::data_file_columns`]): such a table has no description
     /// for its rows to be encoded under, which is a question about the data
-    /// FILE and not about whether a row's fields name columns.
+    /// FILE and not about whether a row matches the table's schema.
     writable: Option<Vec<crate::state::DataColumn>>,
 }
 
@@ -171,6 +226,12 @@ impl Columns {
             names: schema
                 .fields
                 .iter()
+                .map(|field| field.name.clone())
+                .collect(),
+            required: schema
+                .fields
+                .iter()
+                .filter(|field| field.required)
                 .map(|field| field.name.clone())
                 .collect(),
             writable: crate::state::data_file_columns(schema),
@@ -197,20 +258,40 @@ impl Columns {
 
     /// One row read against these columns: the value it carries for each
     /// column, in schema order, and `None` for a table whose columns no data
-    /// object is written against — or the sentence the write is refused with.
+    /// object is written against — or the refusal the write is answered with.
     ///
-    /// "Each field of the writer schema must match a column of the table": a
-    /// field naming no column is refused, whatever the table's columns hold, and
-    /// so is a value whose type the column it is written to does not hold. A
-    /// column the row names no value for holds none, which is not a failure.
+    /// A row MATCHES the table's schema when it carries a value for every
+    /// column the schema marks required and each value it carries is one of its
+    /// column's own type; `index` is the row's zero-based position in the
+    /// payload, which the refusal names. A field naming no column of the table
+    /// is refused as the invalid payload it makes, whatever the table's columns
+    /// hold.
     fn row(
         &self,
+        index: u64,
         members: &::serde_json::Map<String, ::serde_json::Value>,
-    ) -> Result<Option<Vec<crate::state::Cell>>, String> {
+    ) -> Result<Option<Vec<crate::state::Cell>>, PayloadRefusal> {
         for field in members.keys() {
             if !self.names.contains(field) {
-                return Err(crate::state::unknown_column_message(field));
+                return Err(PayloadRefusal::bad_request(
+                    crate::state::unknown_column_message(field),
+                ));
             }
+        }
+        // A column the row carries no value for holds none, which a REQUIRED
+        // column does not admit: a row that omits one, and one carrying null for
+        // it, is the same absence and is no row of this table. Asked of the
+        // row's own members, so it holds for a table whose columns no data
+        // object is written against too.
+        if self
+            .required
+            .iter()
+            .any(|column| members.get(column).is_none_or(::serde_json::Value::is_null))
+        {
+            return Err(PayloadRefusal::row_does_not_match(
+                index,
+                crate::state::SchemaMismatch::RequiredColumnMissing,
+            ));
         }
         let Some(columns) = self.writable.as_ref() else {
             return Ok(None);
@@ -220,9 +301,34 @@ impl Columns {
             let value = members
                 .get(&column.name)
                 .unwrap_or(&::serde_json::Value::Null);
-            cells.push(crate::state::cell_of(column, value)?);
+            let cell = crate::state::cell_of(column, value).ok_or_else(|| {
+                PayloadRefusal::row_does_not_match(
+                    index,
+                    crate::state::SchemaMismatch::ValueTypeMismatch,
+                )
+            })?;
+            cells.push(cell);
         }
         Ok(Some(cells))
+    }
+
+    /// The first field of the Avro writer schema `writer` that names no column
+    /// of this table, and `None` when every field of it names one.
+    ///
+    /// "Each field of the writer schema must match a column of the table": the
+    /// writer schema is the container file's own description of the rows it
+    /// carries, so the question is asked of that schema and not of a row. A
+    /// schema that is no record declares no field, and the rows such a file
+    /// carries are no rows of a table, which the decode answers about.
+    fn unknown_writer_field<'a>(&self, writer: &'a ::apache_avro::Schema) -> Option<&'a str> {
+        let ::apache_avro::Schema::Record(record) = writer else {
+            return None;
+        };
+        record
+            .fields
+            .iter()
+            .map(|field| field.name.as_str())
+            .find(|name| !self.names.contains(*name))
     }
 }
 
@@ -257,7 +363,7 @@ fn beyond_the_row_bound(max_rows: u64) -> String {
 }
 
 /// How many rows a newline-delimited JSON payload carries, and what each of them
-/// holds for the table's columns, or the sentence the write is refused with:
+/// holds for the table's columns, or the refusal the write is answered with:
 /// "each row is one JSON object on its own line".
 ///
 /// A line carrying nothing but whitespace separates rows rather than being one,
@@ -265,7 +371,10 @@ fn beyond_the_row_bound(max_rows: u64) -> String {
 /// checked INSIDE the loop, so a payload declaring more rows than this service
 /// takes for this table stops the decode at the bound rather than after the
 /// whole payload is walked.
-async fn json_rows(payload: &[u8], columns: Option<&Columns>) -> Result<DecodedPayload, String> {
+async fn json_rows(
+    payload: &[u8],
+    columns: Option<&Columns>,
+) -> Result<DecodedPayload, PayloadRefusal> {
     let max_rows = columns.map_or(crate::state::MAX_PUT_ROWS_ROWS, Columns::max_rows);
     let mut decoded = DecodedPayload {
         rows: 0,
@@ -279,7 +388,7 @@ async fn json_rows(payload: &[u8], columns: Option<&Columns>) -> Result<DecodedP
             continue;
         }
         if decoded.rows >= max_rows {
-            return Err(beyond_the_row_bound(max_rows));
+            return Err(beyond_the_row_bound(max_rows).into());
         }
         let row: ::serde_json::Value = ::serde_json::from_str(line)
             .map_err(|_| crate::state::MALFORMED_JSON_PAYLOAD_MESSAGE.to_string())?;
@@ -287,7 +396,7 @@ async fn json_rows(payload: &[u8], columns: Option<&Columns>) -> Result<DecodedP
             .as_object()
             .ok_or_else(|| crate::state::MALFORMED_JSON_PAYLOAD_MESSAGE.to_string())?;
         if let Some(columns) = columns {
-            if let Some(cells) = columns.row(members)? {
+            if let Some(cells) = columns.row(decoded.rows, members)? {
                 decoded.cells.push(cells);
             }
         }
@@ -338,7 +447,7 @@ fn avro_json(value: &::apache_avro::types::Value) -> Option<::serde_json::Value>
 }
 
 /// How many rows an Avro payload carries, and what each of them holds for the
-/// table's columns, or the sentence the write is refused with.
+/// table's columns, or the refusal the write is answered with.
 ///
 /// The payload is read by the Avro implementation itself — nothing here parses
 /// the container format — so a payload that is not "a single Apache Avro Object
@@ -355,7 +464,10 @@ fn avro_json(value: &::apache_avro::types::Value) -> Option<::serde_json::Value>
 /// ([`::service_common::avro_container::bounded_read`]), the format's own
 /// allocation ceiling is asked for beside it, and the row bound is checked
 /// inside the loop.
-async fn avro_rows(payload: &[u8], columns: Option<&Columns>) -> Result<DecodedPayload, String> {
+async fn avro_rows(
+    payload: &[u8],
+    columns: Option<&Columns>,
+) -> Result<DecodedPayload, PayloadRefusal> {
     let max_rows = columns.map_or(crate::state::MAX_PUT_ROWS_ROWS, Columns::max_rows);
     ::service_common::avro_container::bounded_read(payload)
         .map_err(|unbounded| crate::state::unbounded_avro_payload_message(&unbounded))?;
@@ -366,13 +478,24 @@ async fn avro_rows(payload: &[u8], columns: Option<&Columns>) -> Result<DecodedP
     let _ceiling = ::apache_avro::max_allocation_bytes(crate::state::MAX_PUT_ROWS_PAYLOAD_BYTES);
     let reader = ::apache_avro::Reader::new(payload)
         .map_err(|_| crate::state::MALFORMED_AVRO_PAYLOAD_MESSAGE.to_string())?;
+    // "Each field of the writer schema must match a column of the table": the
+    // file's own schema describes every row it carries, so a field naming no
+    // column makes the payload one this table cannot be written from — decided
+    // before a row is read.
+    if let Some(columns) = columns {
+        if let Some(field) = columns.unknown_writer_field(reader.writer_schema()) {
+            return Err(PayloadRefusal::bad_request(
+                crate::state::unknown_writer_field_message(field),
+            ));
+        }
+    }
     let mut decoded = DecodedPayload {
         rows: 0,
         cells: Vec::new(),
     };
     for row in reader {
         if decoded.rows >= max_rows {
-            return Err(beyond_the_row_bound(max_rows));
+            return Err(beyond_the_row_bound(max_rows).into());
         }
         let row = row.map_err(|_| crate::state::MALFORMED_AVRO_PAYLOAD_MESSAGE.to_string())?;
         match row {
@@ -387,14 +510,14 @@ async fn avro_rows(payload: &[u8], columns: Option<&Columns>) -> Result<DecodedP
                     members.insert(name.clone(), held);
                 }
                 if let Some(columns) = columns {
-                    if let Some(cells) = columns.row(&members)? {
+                    if let Some(cells) = columns.row(decoded.rows, &members)? {
                         decoded.cells.push(cells);
                     }
                 }
             }
             // A row is a record of the table's columns; a container file of
             // anything else carries no rows this table can hold.
-            _ => return Err(crate::state::MALFORMED_AVRO_PAYLOAD_MESSAGE.to_string()),
+            _ => return Err(crate::state::MALFORMED_AVRO_PAYLOAD_MESSAGE.to_string().into()),
         }
         decoded.rows = decoded.rows.saturating_add(1);
         if decoded.rows.is_multiple_of(ROWS_PER_YIELD) {
@@ -411,13 +534,13 @@ async fn payload_rows(
     payload: &[u8],
     format: crate::state::PayloadFormat,
     columns: Option<&Columns>,
-) -> Result<DecodedPayload, String> {
+) -> Result<DecodedPayload, PayloadRefusal> {
     let decoded = match format {
         crate::state::PayloadFormat::Json => json_rows(payload, columns).await?,
         crate::state::PayloadFormat::Avro => avro_rows(payload, columns).await?,
     };
     if decoded.rows == 0 {
-        return Err(crate::state::EMPTY_PAYLOAD_MESSAGE.to_string());
+        return Err(crate::state::EMPTY_PAYLOAD_MESSAGE.to_string().into());
     }
     Ok(decoded)
 }
@@ -547,7 +670,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // table's storage as they were.
         let decoded = payload_rows(&input.payload, format, columns.as_ref())
             .await
-            .map_err(bad_request)?;
+            .map_err(PayloadRefusal::answer)?;
         let rows = decoded.rows;
 
         // The rows, encoded as the data object they are committed from: a write

@@ -58,7 +58,7 @@ use ::swc_ecma_parser::lexer::Lexer;
 use ::swc_ecma_parser::{EsSyntax, Parser, StringInput, Syntax};
 
 use crate::ops::evaluate_code::appsync_js::{
-    in_sandbox, CallSite, CodeFault, Entered, CODE_UNIT, PARSE_ERROR,
+    in_sandbox, CallSite, CodeFault, Entered, CODE_UNIT, PARSE_ERROR, UNKNOWN_SPAN,
 };
 
 /// The APPSYNC_JS rule set the parsed module is checked against.
@@ -603,12 +603,16 @@ pub(super) fn length(code: &str, stretch: Range<usize>) -> i32 {
 
 /// One fault of the RULE SET, as the rule that found it states it.
 ///
-/// It is stated at the POSITION the offending construct begins at, and reports the LENGTH of
-/// that construct: `CodeErrorLocation$span` is "The span/length of the error. Defaults to -1 if
-/// unknown", and the length of a construct a rule read off the tree is known — it is the
-/// stretch of code the finding is about ([`length`]), the same length a COMPILE diagnostic
-/// carries for the text it could not read. The unknown-length default is left to a fault nothing
-/// measured a stretch for.
+/// It is stated at the POSITION the offending construct begins at, and reports NO length for
+/// it: `CodeErrorLocation$span` is "The span/length of the error. Defaults to -1 if unknown",
+/// and a finding of the rule set leaves it unknown ([`UNKNOWN_SPAN`]) — the rule names a
+/// construct the runtime will not run rather than a stretch of text that could not be read,
+/// so what it states about the code is a position. A COMPILE diagnostic is the other way
+/// round: the text it could not read IS the stretch it reports ([`compile_faults`]).
+///
+/// The stretch the construct occupies is still carried ([`CodeFault::stretch`]), because the
+/// sentence stating the finding names where that construct ends ([`stated_diagnostics`]); it
+/// is simply not what the finding REPORTS as its span.
 pub(super) fn rule_fault(code: &str, rule: &str, sentence: &str, stretch: Range<usize>) -> CodeFault {
     let (line, column) = position(code, stretch.start);
     let covered = length(code, stretch);
@@ -617,7 +621,7 @@ pub(super) fn rule_fault(code: &str, rule: &str, sentence: &str, stretch: Range<
         value: format!("{CODE_UNIT}({line},{column}): error {rule}: {sentence}"),
         line,
         column,
-        span: covered,
+        span: UNKNOWN_SPAN,
         stretch: covered,
     }
 }
@@ -721,7 +725,7 @@ mod tests {
 
     /// The rule set over the code recorded as breaking two of its rules at once: one
     /// diagnostic per broken rule, in the order the constructs sit in the code, each naming
-    /// the rule, stating the position of the construct and reporting the length of it.
+    /// the rule, stating the position of the construct and reporting no length for it.
     #[test]
     fn code_that_breaks_the_rule_set_is_reported_rule_by_rule() {
         let code = "export function request(ctx) {\n  for (let i = 0; i < 3; i++) {}\n  return {};\n}\n";
@@ -749,9 +753,8 @@ mod tests {
                     "code.js(2,3): error @aws-appsync/no-for: For statements are not supported.",
                     2,
                     3,
-                    // `for (let i = 0; i < 3; i++) {}` — the whole statement the rule is
-                    // about, 30 units long.
-                    30,
+                    // A finding of the rule set reports no length for the construct.
+                    UNKNOWN_SPAN,
                 ),
                 (
                     LINT_ERROR,
@@ -759,8 +762,8 @@ mod tests {
                      operator ++ is not supported",
                     2,
                     26,
-                    // `i++`, the expression that rule is about.
-                    3,
+                    // The same: the position of `i++`, with no length reported for it.
+                    UNKNOWN_SPAN,
                 ),
             ],
             "case a for loop using ++: expected one diagnostic per broken rule, got {faults:?}"
@@ -904,9 +907,9 @@ mod tests {
                     );
                     let stated = format!("code.js({},{}): error ", fault.line, fault.column);
                     assert!(
-                        fault.value.starts_with(&stated) && fault.span > 0,
+                        fault.value.starts_with(&stated) && fault.span == UNKNOWN_SPAN,
                         "case {case:?}: expected a diagnostic stating {stated:?} over a \
-                         construct of its own, with that construct's length reported for it, \
+                         construct of its own, with no length reported for it, \
                          got {fault:?}"
                     );
                     fault

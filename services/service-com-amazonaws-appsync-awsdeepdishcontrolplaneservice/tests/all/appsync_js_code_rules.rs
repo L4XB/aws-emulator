@@ -14,9 +14,9 @@
 //!    sentence and one `detail.codeErrors` entry per broken rule, each with the `LINT_ERROR`
 //!    `errorType`, the diagnostic `code.js(<line>,<column>): error @aws-appsync/<rule>:
 //!    <sentence>` as its `value` and a `location` carrying the line and the column the
-//!    construct the rule is about BEGINS at, and the LENGTH of that construct —
-//!    `CodeErrorLocation$span` is "The span/length of the error", which for a finding of the
-//!    rule set is the stretch of code the construct occupies. Asserted over a table spanning the rule
+//!    construct the rule is about BEGINS at, and NO length for it —
+//!    `CodeErrorLocation$span` is "The span/length of the error. Defaults to -1 if unknown",
+//!    and a finding of the rule set leaves it unknown. Asserted over a table spanning the rule
 //!    set — loops, jumps, labels, `try`, classes, async functions, `await`, generators,
 //!    `yield`, regular expressions, `this`, promises and the operators that both read and
 //!    write — and over every operation that stores code (`CreateFunction`,
@@ -46,6 +46,12 @@ use super::functions::{create_data_source, RUNTIME};
 /// The data source the definitions under test resolve against.
 const DATA_SOURCE: &str = "ds_rules";
 
+/// The span a finding of the rule set reports: `CodeErrorLocation$span` is "The span/length
+/// of the error. Defaults to -1 if unknown" (`smithy_query(query="shape",
+/// shape="CodeErrorLocation")`), and a rule names a construct rather than a stretch of text
+/// it could not read, so it states a position and leaves the length unknown.
+const UNKNOWN_SPAN: i64 = -1;
+
 /// The type the resolvers under test are attached to.
 const TYPE: &str = "Query";
 
@@ -64,8 +70,8 @@ struct Row {
 /// The diagnostics `row` is expected to be refused with, derived from its own code: a rule
 /// is reported where its construct BEGINS in the submitted code, so a row states the
 /// construct rather than a position counted by hand — and a diagnostic that drifts off its
-/// construct fails the row. The length reported is the construct's own, counted the way
-/// JavaScript measures text.
+/// construct fails the row. The span reported is the unknown-length default, which is what a
+/// finding of the rule set carries.
 fn expected(row: &Row) -> Vec<(String, i64, i64, i64)> {
     let mut stated: Vec<(String, i64, i64, i64)> = row
         .broken
@@ -91,7 +97,7 @@ fn expected(row: &Row) -> Vec<(String, i64, i64, i64)> {
                 format!("code.js({line},{column}): error {rule}: {sentence}"),
                 line,
                 column,
-                i64::try_from(construct.encode_utf16().count()).unwrap_or(-1),
+                UNKNOWN_SPAN,
             )
         })
         .collect();
@@ -666,8 +672,8 @@ async fn code_that_breaks_no_rule_is_stored_and_read_back() {
 
 /// Rule 1, stated literally for the construct pair a recording exercised: a `for` statement
 /// whose step increments is refused with those two diagnostics, value for value, so the
-/// wording, the order, the positions and the length of each construct are all pinned here and
-/// not only derived from the row.
+/// wording, the order, the positions and the unknown-length span of each finding are all
+/// pinned here and not only derived from the row.
 #[tokio::test]
 async fn the_recorded_constructs_are_reported_value_for_value() {
     let router = router();
@@ -681,8 +687,9 @@ async fn the_recorded_constructs_are_reported_value_for_value() {
                 .to_string(),
             2,
             3,
-            // `for (let i = 0; i < 3; i++) {}`, the statement the rule is about.
-            30,
+            // `for (let i = 0; i < 3; i++) {}` is the statement the rule is about, and the
+            // finding states its position and leaves its length unknown.
+            UNKNOWN_SPAN,
         ),
         (
             "code.js(2,26): error @aws-appsync/no-disallowed-unary-operators: The operator ++ \
@@ -690,8 +697,8 @@ async fn the_recorded_constructs_are_reported_value_for_value() {
                 .to_string(),
             2,
             26,
-            // `i++`, the expression that rule is about.
-            3,
+            // The same for `i++`, the expression that rule is about.
+            UNKNOWN_SPAN,
         ),
     ];
 

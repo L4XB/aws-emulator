@@ -43,6 +43,12 @@ const PATH: &str = "/v1/dataplane-evaluatecode";
 /// The only runtime AppSync supports, as `AppSyncRuntime` requires both its members.
 const RUNTIME: (&str, &str) = ("APPSYNC_JS", "1.0.0");
 
+/// The span a finding of the APPSYNC_JS rule set reports: `CodeErrorLocation$span` is "The
+/// span/length of the error. Defaults to -1 if unknown" (`smithy_query(query="shape",
+/// shape="CodeErrorLocation")`), and a rule names a construct rather than a stretch of text
+/// that could not be read, so it states a position and leaves the length unknown.
+const UNKNOWN_SPAN: i64 = -1;
+
 /// Evaluate `code` over `context`, the module completed the way a mapping is defined.
 async fn evaluate(router: &MultiServiceRouter, code: &str, context: &str) -> Answer {
     evaluate_module(router, &mapping(code), context).await
@@ -381,7 +387,7 @@ async fn code_that_breaks_a_rule_is_served_as_that_rule_states_it() {
         let answer = evaluate_module(&router, code, "{}").await;
         // The diagnostic's position is the construct's own and the stretch its sentence states
         // is the construct's length, both read out of the submitted code rather than written
-        // out here; the finding reports that same length as its span.
+        // out here; the finding itself reports no length at all.
         let (line, column) = position_of(code, construct);
         let (line, column) = (line as i64, column as i64);
         let stretch = construct.encode_utf16().count() as i64;
@@ -390,7 +396,7 @@ async fn code_that_breaks_a_rule_is_served_as_that_rule_states_it() {
             &answer,
             case,
             "LINT_ERROR",
-            &[(value.as_str(), line, column, stretch, stretch)],
+            &[(value.as_str(), line, column, UNKNOWN_SPAN, stretch)],
         );
     }
 }
@@ -466,12 +472,12 @@ async fn code_breaking_several_rules_is_served_one_diagnostic_for_each() {
             {
                 "errorType": "LINT_ERROR",
                 "value": "code.js(2,3): error @aws-appsync/no-for: For statements are not supported.",
-                "location": {"line": 2, "column": 3, "span": 30},
+                "location": {"line": 2, "column": 3, "span": UNKNOWN_SPAN},
             },
             {
                 "errorType": "LINT_ERROR",
                 "value": "code.js(2,26): error @aws-appsync/no-disallowed-unary-operators: The operator ++ is not supported",
-                "location": {"line": 2, "column": 26, "span": 3},
+                "location": {"line": 2, "column": 26, "span": UNKNOWN_SPAN},
             },
         ]),
         "case a for loop using ++: expected one diagnostic per broken rule, got {answer:?}"

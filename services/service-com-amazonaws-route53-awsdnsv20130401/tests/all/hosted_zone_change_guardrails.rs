@@ -208,6 +208,19 @@ pub(crate) fn assert_set(case: &str, reader: &str, reply: &Reply, private: bool,
     );
 }
 
+/// The whole set a zone reports ON: the guardrails Route 53 turns on for a new zone of that
+/// kind ([`guardrails_on_a_new_zone`]), with the ones `on` names applied over them — which is
+/// how a row of the tables below names only what its own request leaves on.
+fn on_over_the_starting_set<'a>(private: bool, on: &[&'a str]) -> Vec<&'a str> {
+    let mut held: Vec<&'a str> = guardrails_on_a_new_zone(private).to_vec();
+    for guardrail in on {
+        if !held.contains(guardrail) {
+            held.push(guardrail);
+        }
+    }
+    held
+}
+
 /// One row of the table: the guardrail statuses a request names, the tier the zone has to
 /// be in to name them, and which guardrails are then on for the zone.
 struct SetRow {
@@ -218,14 +231,14 @@ struct SetRow {
     advanced: bool,
     /// The entries the request carries, in the order it carries them.
     requested: &'static [(&'static str, &'static str)],
-    /// The guardrails that must then be reported ON — the whole set, which is the set Route
-    /// 53 turns on for a new zone of that kind with the row's own entries applied over it.
+    /// The guardrails the row's own request leaves ON, over the set Route 53 turns on for a
+    /// new zone of that kind ([`on_over_the_starting_set`]).
     on: &'static [&'static str],
 }
 
 /// The requests a zone in the ENTRY tier can carry: the one guardrail that tier leaves to the
-/// caller, asked on and asked off. Each row's `on` is the set the request leaves over the set
-/// Route 53 turns on for a new zone of that kind, which is the empty one.
+/// caller, asked on and asked off. Each row's `on` is what the request leaves on over the set
+/// Route 53 turns on for a new zone of that kind.
 ///
 /// Only ONE published guardrail is both inside the entry tier and the zone's to configure:
 /// the other two that tier carries are the delegation checks Route 53 manages for every zone
@@ -362,7 +375,7 @@ async fn the_guardrails_a_create_turns_on_are_reported_by_every_projection_of_th
             "case {:?}: expected 201 from CreateHostedZone, got {} with body {}",
             row.case, created.status, created.body
         );
-        assert_set(row.case, "CreateHostedZone", &created, false, row.on);
+        assert_set(row.case, "CreateHostedZone", &created, false, &on_over_the_starting_set(false, row.on));
 
         let zone_id = bare_zone_id(&created);
         let read = get_zone(&router, &zone_id).await;
@@ -371,7 +384,7 @@ async fn the_guardrails_a_create_turns_on_are_reported_by_every_projection_of_th
             "case {:?}: expected 200 from GetHostedZone, got {} with body {}",
             row.case, read.status, read.body
         );
-        assert_set(row.case, "GetHostedZone", &read, false, row.on);
+        assert_set(row.case, "GetHostedZone", &read, false, &on_over_the_starting_set(false, row.on));
 
         let updated = update_comment(&router, &zone_id, "a later comment").await;
         assert_eq!(
@@ -379,12 +392,24 @@ async fn the_guardrails_a_create_turns_on_are_reported_by_every_projection_of_th
             "case {:?}: expected 200 from UpdateHostedZoneComment, got {} with body {}",
             row.case, updated.status, updated.body
         );
-        assert_set(row.case, "UpdateHostedZoneComment", &updated, false, row.on);
+        assert_set(
+            row.case,
+            "UpdateHostedZoneComment",
+            &updated,
+            false,
+            &on_over_the_starting_set(false, row.on),
+        );
 
         // A read is a report: reading the zone again reports the same posture, so no
         // reader above changed it on the way past.
         let again = get_zone(&router, &zone_id).await;
-        assert_set(row.case, "GetHostedZone, read again", &again, false, row.on);
+        assert_set(
+            row.case,
+            "GetHostedZone, read again",
+            &again,
+            false,
+            &on_over_the_starting_set(false, row.on),
+        );
     }
 }
 
@@ -431,7 +456,13 @@ async fn a_features_update_applies_its_list_and_leaves_the_guardrails_it_does_no
             row.case, updated.status, updated.body
         );
         let read = get_zone(&router, &zone_id).await;
-        assert_set(row.case, "GetHostedZone", &read, false, row.on);
+        assert_set(
+            row.case,
+            "GetHostedZone",
+            &read,
+            false,
+            &on_over_the_starting_set(false, row.on),
+        );
 
         // A second update names ONE guardrail, so the statuses the row left for every other
         // guardrail are the ones that stay.
@@ -446,7 +477,7 @@ async fn a_features_update_applies_its_list_and_leaves_the_guardrails_it_does_no
             "case {:?}: expected 200 from UpdateHostedZoneFeatures, got {} with body {}",
             row.case, kept.status, kept.body
         );
-        let mut on: Vec<&str> = row.on.to_vec();
+        let mut on: Vec<&str> = on_over_the_starting_set(false, row.on);
         if !on.contains(&ENTRY_TIER_GUARDRAIL) {
             on.push(ENTRY_TIER_GUARDRAIL);
         }
@@ -592,9 +623,9 @@ async fn a_list_naming_an_unusable_entry_is_refused_and_leaves_the_set_as_it_was
 #[tokio::test]
 async fn a_private_zone_reports_the_guardrails_that_apply_to_it() {
     // The same rule where the catalog's own boundary runs: a private hosted zone is "visible
-    // only in the VPCs that you specify", so what its projection reports is what has been
-    // turned ON for it — nothing at all for a zone created with no list — and never the
-    // guardrail that "applies only to public hosted zones" by its own documentation, which
+    // only in the VPCs that you specify", so what its projection reports is the set Route 53
+    // turns on for such a zone with whatever has been turned ON for it over that — and never
+    // the guardrail that "applies only to public hosted zones" by its own documentation, which
     // has no subject there and may not be named by a request against such a zone.
     let router = router();
     let created = call(
@@ -666,7 +697,7 @@ async fn a_private_zone_reports_the_guardrails_that_apply_to_it() {
         "GetHostedZone",
         &get_zone(&router, &zone_id).await,
         true,
-        &[ENTRY_TIER_GUARDRAIL],
+        &on_over_the_starting_set(true, &[ENTRY_TIER_GUARDRAIL]),
     );
 
     // ... and a request naming it for that zone is refused as invalid input, in the
@@ -702,6 +733,6 @@ async fn a_private_zone_reports_the_guardrails_that_apply_to_it() {
         "GetHostedZone after the refusal",
         &get_zone(&router, &zone_id).await,
         true,
-        &[ENTRY_TIER_GUARDRAIL],
+        &on_over_the_starting_set(true, &[ENTRY_TIER_GUARDRAIL]),
     );
 }

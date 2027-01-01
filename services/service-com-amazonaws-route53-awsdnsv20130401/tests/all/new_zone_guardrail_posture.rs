@@ -1,18 +1,17 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! End-to-end coverage of ONE rule: the Change Guardrails a hosted zone is CREATED with are
-//! the ones Route 53 arms itself — NONE of the published set — with the create's own list
-//! applied over them; every published guardrail starts off, and every single-zone projection
-//! reports that per-zone posture rather than a reader's default.
+//! the ones its TIER includes — the two checks Route 53 manages itself — with the create's own
+//! list applied over them; every other published guardrail starts off, and every single-zone
+//! projection reports that per-zone posture rather than a reader's default.
 //!
 //! `CreateHostedZone$ChangeGuardrails` is "the optional Change Guardrails to turn on for the
 //! hosted zone", and closes with "Route 53 turns on the guardrails that the tier of the
-//! hosted zone includes, so you don't need to specify them" — which names no guardrail, so
-//! which guardrails a new zone starts with is read off what Route 53 answers a newly created
-//! zone's projection with: every published guardrail OFF. The two checks over the delegation
-//! data Route 53 is authoritative for are no exception — they are not the zone's to configure
-//! and the zone reports them off like the rest — while every guardrail that rejects a change
-//! because of what else relies on a record is the caller's to turn on. The
+//! hosted zone includes, so you don't need to specify them" — so which guardrails a new zone
+//! starts with is read off what Route 53 answers a newly created
+//! zone's projection with: the two checks over the delegation data Route 53 is authoritative
+//! for ON, and every guardrail that rejects a change because of what else relies on a record
+//! OFF, each of those being the caller's to turn on. The
 //! delegation-authority check "applies only to public hosted zones" by the same
 //! documentation, so a private zone reports no entry for it at all.
 //!
@@ -33,6 +32,7 @@ use service_com_amazonaws_route53_awsdnsv20130401::state::{
 use crate::hosted_zone_change_guardrails::{
     assert_set, guardrails_block, reported_set, update_guardrails,
 };
+use crate::hosted_zone_features_envelope::guardrails_on_a_new_zone;
 use crate::hosted_zone_records::{call, create_zone_body, router, Reply};
 use crate::vpc_associations::{bare_zone_id, get_zone, vpc_block, HOME_REGION};
 
@@ -56,10 +56,23 @@ struct PostureRow {
     /// The HTTP status the create must answer: 201 for a list the zone's tier and the
     /// service's own catalog admit, 400 for one they do not.
     created: u16,
-    /// The guardrails every projection of the zone must then report ON — written out per
+    /// The guardrails every projection of the zone must then report ON BESIDE the ones its
+    /// tier includes — written out per
     /// row, so the table pins the posture rather than agreeing with the service's own set.
     /// Empty for a row whose create is refused, which leaves no zone to project.
     on: &'static [&'static str],
+}
+
+/// The whole set a zone of this kind reports ON: the guardrails its tier includes
+/// ([`guardrails_on_a_new_zone`]) with the ones `on` names applied over them.
+fn on_over_the_starting_set<'a>(private: bool, on: &[&'a str]) -> Vec<&'a str> {
+    let mut held: Vec<&'a str> = guardrails_on_a_new_zone(private).to_vec();
+    for guardrail in on {
+        if !held.contains(guardrail) {
+            held.push(guardrail);
+        }
+    }
+    held
 }
 
 /// The zones the table spans: both kinds, a create that names no guardrail, one that turns a
@@ -156,7 +169,13 @@ async fn a_new_zone_is_armed_with_the_guardrails_route53_turns_on_for_a_zone_of_
         if row.created != 201 {
             continue;
         }
-        assert_set(row.case, "CreateHostedZone", &created, row.private, row.on);
+        assert_set(
+            row.case,
+            "CreateHostedZone",
+            &created,
+            row.private,
+            &on_over_the_starting_set(row.private, row.on),
+        );
 
         let zone_id = bare_zone_id(&created);
         let read = get_zone(&router, &zone_id).await;
@@ -165,12 +184,24 @@ async fn a_new_zone_is_armed_with_the_guardrails_route53_turns_on_for_a_zone_of_
             "case {:?}: expected 200 from GetHostedZone, got {} with body {}",
             row.case, read.status, read.body
         );
-        assert_set(row.case, "GetHostedZone", &read, row.private, row.on);
+        assert_set(
+            row.case,
+            "GetHostedZone",
+            &read,
+            row.private,
+            &on_over_the_starting_set(row.private, row.on),
+        );
 
         // A read is a report: reading the zone again reports the same posture, so the read
         // above armed or disarmed nothing on the way past.
         let again = get_zone(&router, &zone_id).await;
-        assert_set(row.case, "GetHostedZone, read again", &again, row.private, row.on);
+        assert_set(
+            row.case,
+            "GetHostedZone, read again",
+            &again,
+            row.private,
+            &on_over_the_starting_set(row.private, row.on),
+        );
 
         // The guardrail the entry tier does not carry is one no create of these rows arms:
         // what a create leaves on is its own list and nothing else. A private zone reports
@@ -246,13 +277,13 @@ async fn a_features_update_moves_the_posture_a_new_zone_was_armed_with() {
         "GetHostedZone",
         &get_zone(&router, &zone_id).await,
         false,
-        &["NS_OCCLUSION_CHECK"],
+        &on_over_the_starting_set(false, &["NS_OCCLUSION_CHECK"]),
     );
     assert_set(
         "the zone beside the updated one",
         "GetHostedZone",
         &get_zone(&router, &untouched_id).await,
         false,
-        row.on,
+        &on_over_the_starting_set(false, row.on),
     );
 }

@@ -1,30 +1,25 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! End-to-end coverage of ONE rule: a hosted zone's `Features` container reports a status
-//! only for a feature the zone HAS, so a member that is NOT there is a feature the zone does
-//! not have, where `DISABLED` is a feature it has and has off.
+//! for every feature a zone of its KIND has, so a member that is NOT there is a feature that
+//! kind of zone does not have, where `DISABLED` is a feature it has and has off.
 //!
-//! Which features a zone has follows from the KIND of zone it is and from what has been
-//! established on it:
+//! Which features a zone has follows from the KIND of zone it is:
 //!
-//! * a PUBLIC zone has the features the container is about, so it reports the status each of
-//!   them is in on it: Change History, which its tier decides, and
-//!   one entry per published Change Guardrail — every one of them OFF on a zone whose create
-//!   turned none on, because "Route 53 turns on the guardrails that the tier of the hosted
-//!   zone includes, so you don't need to specify them"
+//! * a PUBLIC zone reports the status of accelerated recovery, which lets a caller "update DNS
+//!   records in your public hosted zone even when the us-east-1 region is unavailable"
+//!   (`UpdateHostedZoneFeatures`) — off until a features request asks for it — and no
+//!   public-DNS fallback status, that feature being "supported only for private hosted zones"
+//!   (`CreateHostedZone$EnablePublicDNSFallback`);
+//! * a PRIVATE zone, "visible only in the VPCs that you specify"
+//!   (`HostedZoneConfig$PrivateZone`), is the mirror image: the fallback status, off until a
+//!   request turns it on, and no accelerated-recovery status at all;
+//! * EITHER kind reports the Change History status its tier decides and one entry per published
+//!   Change Guardrail that applies to a zone of its kind — every one of them OFF on a zone
+//!   whose create turned none on, because "Route 53 turns on the guardrails that the tier of
+//!   the hosted zone includes, so you don't need to specify them"
 //!   (`CreateHostedZone$ChangeGuardrails`) names none and each published guardrail is "the
-//!   optional Change Guardrails to turn on for the hosted zone". Accelerated recovery, which
-//!   lets a caller "update DNS records in your public hosted zone even when the us-east-1
-//!   region is unavailable" (`UpdateHostedZoneFeatures`), is a feature such a zone comes to
-//!   have once a features request has configured it, so a zone no request has configured
-//!   reports no status of it;
-//! * a PRIVATE zone is "visible only in the VPCs that you specify"
-//!   (`HostedZoneConfig$PrivateZone`): the feature documented FOR such a zone is public DNS
-//!   fallback, "supported only for private hosted zones"
-//!   (`CreateHostedZone$EnablePublicDNSFallback`), so it reports the status that feature is
-//!   in, off until a request turns it on, beside the Change History its tier turned on, each
-//!   guardrail it has turned on and each guardrail Route 53 manages for it — and nothing for
-//!   the features of a public zone, which it does not have.
+//!   optional Change Guardrails to turn on for the hosted zone".
 //!
 //! One zone read by one operation is ONE row of that class, so the table below spans it:
 //! both kinds of zone, one to three labels, with and without a comment, with a trailing dot
@@ -43,15 +38,16 @@ use service_com_amazonaws_route53_awsdnsv20130401::state::change_history::{
     CHANGE_HISTORY_DISABLED, CHANGE_HISTORY_ENABLED,
 };
 use service_com_amazonaws_route53_awsdnsv20130401::state::{
-    CHANGE_GUARDRAIL_ENABLED, PUBLIC_DNS_FALLBACK_DISABLED, PUBLIC_DNS_FALLBACK_ENABLED,
+    ACCELERATED_RECOVERY_DISABLED, CHANGE_GUARDRAIL_ENABLED, PUBLIC_DNS_FALLBACK_DISABLED,
+    PUBLIC_DNS_FALLBACK_ENABLED,
 };
 
 // The published guardrail set and the readers come from the sibling hosted-zone suites, so
 // no copy of either lives here.
 use crate::hosted_zone_change_guardrails::guardrails_block;
 use crate::hosted_zone_features_envelope::{
-    expected_guardrail_container, features_blocks, hosted_zone_blocks, read_guardrail_set,
-    update_comment,
+    expected_guardrail_container, features_blocks, guardrails_on_a_new_zone, hosted_zone_blocks,
+    read_guardrail_set, update_comment,
 };
 use crate::hosted_zone_records::{call, create_zone_body, router, Reply};
 use crate::resource_tags::element_text;
@@ -136,9 +132,16 @@ impl Row {
             && self.guardrails().is_none()
     }
 
-    /// The guardrail entries this row's container must carry, in the published order.
+    /// The guardrail entries this row's container must carry, in the published order: the
+    /// guardrails the zone's tier includes with the create's own list applied over them.
     fn guardrails(&self) -> Option<Vec<(String, String)>> {
-        expected_guardrail_container(self.private, self.requested)
+        let mut on: Vec<&str> = guardrails_on_a_new_zone(self.private).to_vec();
+        for guardrail in self.requested {
+            if !on.contains(guardrail) {
+                on.push(guardrail);
+            }
+        }
+        expected_guardrail_container(self.private, &on)
     }
 }
 
@@ -153,7 +156,7 @@ fn rows() -> [Row; 6] {
             vpc: None,
             fallback: false,
             requested: &[],
-            accelerated: None,
+            accelerated: Some(ACCELERATED_RECOVERY_DISABLED),
             fallback_status: None,
             history: Some(CHANGE_HISTORY_DISABLED),
         },
@@ -165,7 +168,7 @@ fn rows() -> [Row; 6] {
             vpc: None,
             fallback: false,
             requested: &[CONFIGURABLE_GUARDRAIL],
-            accelerated: None,
+            accelerated: Some(ACCELERATED_RECOVERY_DISABLED),
             fallback_status: None,
             history: Some(CHANGE_HISTORY_DISABLED),
         },
@@ -178,7 +181,7 @@ fn rows() -> [Row; 6] {
             vpc: None,
             fallback: false,
             requested: &[],
-            accelerated: None,
+            accelerated: Some(ACCELERATED_RECOVERY_DISABLED),
             fallback_status: None,
             history: Some(CHANGE_HISTORY_ENABLED),
         },
@@ -192,7 +195,7 @@ fn rows() -> [Row; 6] {
             requested: &[],
             accelerated: None,
             fallback_status: Some(PUBLIC_DNS_FALLBACK_DISABLED),
-            history: None,
+            history: Some(CHANGE_HISTORY_DISABLED),
         },
         Row {
             case: "a private zone with a comment, in another Region, one guardrail turned on",
@@ -205,7 +208,7 @@ fn rows() -> [Row; 6] {
             requested: &[CONFIGURABLE_GUARDRAIL],
             accelerated: None,
             fallback_status: Some(PUBLIC_DNS_FALLBACK_DISABLED),
-            history: None,
+            history: Some(CHANGE_HISTORY_DISABLED),
         },
         Row {
             case: "a private zone created in the richer tier with public DNS fallback on",
@@ -312,10 +315,11 @@ fn assert_container(case: &str, row: &Row, container: &str) {
 
 #[tokio::test]
 async fn every_projection_reports_a_status_for_exactly_the_features_the_zone_has() {
-    // The rule: each member is the status the zone is IN for a feature it HAS, and no member
-    // at all stands for a feature it does not have — so a private zone nothing has configured
-    // reports an empty container while a public zone reports the statuses of a public zone's
-    // features, every published guardrail among them, off until a request turns one on. The
+    // The rule: each member is the status the zone is IN for a feature a zone of its KIND has,
+    // and no member at all stands for a feature that kind of zone does not have — so a private
+    // zone reports the fallback status and a public one the accelerated-recovery status, each
+    // beside the Change History its tier decides and every published guardrail of its kind, off
+    // until a request turns one on. The
     // rows span the zones and what their creates ask for; the readers span every projection
     // of a `HostedZone`, the comment update that echoes the zone included.
     let router = router();
@@ -401,10 +405,10 @@ async fn every_projection_reports_a_status_for_exactly_the_features_the_zone_has
 
 #[tokio::test]
 async fn a_feature_configured_on_a_zone_is_what_its_projection_then_reports() {
-    // The rule along the axis it generalises over: a member appears once the feature EXISTS
-    // on the zone, so a request that configures one moves the container from reporting the
-    // statuses the zone already had to reporting that feature's status too — and the zone
-    // beside it in the same account, which nothing configured, still reports only what it
+    // The rule along the axis it generalises over: the status a projection reports for a
+    // guardrail is the one the ZONE holds, so a request that turns one on moves the entry of
+    // that guardrail from off to on in the container — and the zone
+    // beside it in the same account, which nothing configured, still reports what it
     // started with. The rows are the private zones of the table, the kind whose container
     // carries the fewest members.
     let router = router();

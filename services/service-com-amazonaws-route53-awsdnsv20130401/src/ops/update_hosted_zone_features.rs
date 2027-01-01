@@ -274,11 +274,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // manages itself is refused, and a request naming one unusable entry leaves the
         // zone's whole set as it was.
         let mut enabled_change_guardrails = zone.enabled_change_guardrails.clone();
-        let mut configured_change_guardrails = zone.configured_change_guardrails.clone();
         if let Some(requested) = input.change_guardrails.as_deref() {
             change_guardrails::apply(
                 &mut enabled_change_guardrails,
-                &mut configured_change_guardrails,
                 requested,
                 // The tier the zone is in, as a projection of it reports it, the id a
                 // refusal names the zone by, and whether the zone is a private one.
@@ -316,9 +314,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             zone.public_dns_fallback = Some(enable);
         }
         zone.enabled_change_guardrails = enabled_change_guardrails;
-        // A guardrail the request turned OFF keeps its status on the zone: a disabled
-        // guardrail is one the zone reports with the off status, not one it stops reporting.
-        zone.configured_change_guardrails = configured_change_guardrails;
 
         // `UpdateHostedZoneFeaturesResponse` models no members: what the update
         // left is read back through a hosted-zone read's `Features`.

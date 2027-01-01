@@ -621,19 +621,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         let id = store.mint_zone_id();
         let created_at_millis = now_millis();
-        // The guardrail statuses the create asks for, applied to the set Route 53 turns on
-        // for a NEW zone of this kind (`change_guardrails::on_a_new_zone`). Held against the
-        // tier every new zone is created in, the kind of zone it is and the id the zone would
-        // carry, through the ONE helper the features update applies a list with — so what a
-        // create may ask for and what an update may ask for cannot drift apart.
+        // The guardrails the new zone has ON: the ones the zone's tier INCLUDES, which Route 53
+        // turns on itself ("Route 53 turns on the guardrails that the tier of the hosted zone
+        // includes, so you don't need to specify them", `CreateHostedZone$ChangeGuardrails`),
+        // with the create's own list applied over them — "the optional Change Guardrails to turn
+        // on for the hosted zone" (same member). The list is held against the tier every new
+        // zone is created in, the kind of zone it is and the id the zone would carry, through
+        // the ONE helper the features update applies a list with — so what a create may ask for
+        // and what an update may ask for cannot drift apart.
         let mut enabled_change_guardrails = change_guardrails::on_a_new_zone(private_zone);
-        // The guardrails the new zone holds a STATUS for: the ones it starts with turned on,
-        // and every one the create's list names, whichever status it asks for.
-        let mut configured_change_guardrails = enabled_change_guardrails.clone();
         if let Some(requested) = input.change_guardrails.as_deref() {
             change_guardrails::apply(
                 &mut enabled_change_guardrails,
-                &mut configured_change_guardrails,
                 requested,
                 tier,
                 &id,
@@ -681,7 +680,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             zone_signing_key: None,
             delegation_set_id,
             // CreateHostedZone carries no features input, so a zone is created
-            // with accelerated recovery off and no status for it yet;
+            // with accelerated recovery off, which is the status a public zone's
+            // projection then reports
+            // (`StoredZone::accelerated_recovery_setting_status`);
             // UpdateHostedZoneFeatures is what configures it afterwards.
             accelerated_recovery: None,
             // "Specifies whether to enable public DNS fallback for the hosted zone"
@@ -703,10 +704,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // includes the feature: the create's own instant, so the batch this create
             // submits is the first the history reports.
             change_history_since_millis: change_history::retention_from(tier, created_at_millis),
-            // The guardrail statuses the create asks for, over the set Route 53 turns on for
-            // a new zone of this kind.
+            // The guardrails the create leaves on: the ones the zone's tier includes, with the
+            // create's own list applied over them.
             enabled_change_guardrails,
-            configured_change_guardrails,
             // `CreateHostedZone` carries no protection input; a record set is protected
             // afterwards, through `CreateResourceRecordSetProtections`.
             protections: BTreeMap::new(),

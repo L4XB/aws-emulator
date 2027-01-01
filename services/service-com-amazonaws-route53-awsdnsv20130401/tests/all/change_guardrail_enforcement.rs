@@ -698,8 +698,8 @@ enum Gate {
 
 /// One row of the tier table: a guardrail, how a request naming it is answered on a zone in
 /// the entry tier, and the status such a zone reports for it once those requests are
-/// answered — which for a guardrail Route 53 manages itself is ON, because the service keeps
-/// it armed for every zone it applies to and no request may turn it off.
+/// answered — which for a guardrail Route 53 manages itself is ON, because every tier includes
+/// it and no request may turn it off.
 ///
 /// Written out here rather than taken from the service's own split
 /// (`…state::change_guardrails::ADVANCED_TIER_GUARDRAILS`), so this suite pins which
@@ -822,7 +822,7 @@ async fn a_guardrail_outside_the_zones_tier_or_always_on_is_refused_as_each_rule
 
         // What the zone reports afterwards: a guardrail outside the tier, or one Route 53
         // manages for every zone, was left exactly as it was by the refusals above — which for
-        // the managed one is the ON the service keeps it armed in — and a configurable one
+        // the managed one is the ON its tier turned it on in — and a configurable one
         // is off because the last request that named it asked for OFF.
         let held = reported_status(&router, &zone_id, guardrail).await;
         assert_eq!(
@@ -871,8 +871,8 @@ async fn a_zone_moved_to_the_advanced_tier_may_turn_on_every_guardrail_and_must_
     // the tier offering a guardrail may turn it on — and it cannot leave that tier while it
     // still holds one, because the entry tier cannot support it: the move is refused naming
     // the guardrail that stands in the way, and succeeds once that guardrail is off. The
-    // always-on guardrails are outside the rule in either tier: they are in no zone's set, no
-    // request may name them, and the service keeps them armed — and reported on — throughout.
+    // always-on guardrails are outside the rule in either tier: no request may name them, and
+    // every tier includes them, so they are reported on throughout.
     let router = router();
     let zone_id = create_zone_ok(&router, "tier-move.example.com", "tier-move").await;
     let moved = update_tier(&router, &zone_id, HOSTED_ZONE_TIER_ADVANCED, false).await;
@@ -950,7 +950,7 @@ async fn a_zone_moved_to_the_advanced_tier_may_turn_on_every_guardrail_and_must_
         let held = reported_status(&router, &zone_id, guardrail).await;
         // A guardrail the entry tier does not offer had to be turned off before the move; the
         // configurable one stays as the updates above left it, and the ones Route 53 manages
-        // itself are armed for every zone it applies to, so they are reported on throughout —
+        // itself are included by every tier, so they are reported on throughout —
         // the tier move moves only what the tier decides.
         let expected = match gate {
             Gate::Configurable | Gate::AlwaysOn => CHANGE_GUARDRAIL_ENABLED,

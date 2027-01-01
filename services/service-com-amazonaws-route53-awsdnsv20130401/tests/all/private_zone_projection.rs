@@ -11,11 +11,11 @@
 //!
 //! `HostedZone$Features` is the other half of the rule, and it runs the same way: "the
 //! features configuration for the hosted zone, including accelerated recovery settings and
-//! status information" is reported for every zone, carrying the features that zone HAS.
-//! Which ones those are the service documents per kind of zone: accelerated recovery, which
-//! "cannot be configured" on a private zone, is a public zone's — such a zone reports the
-//! status an accepted update left it in, and no status at all until one has configured the
-//! feature; public DNS
+//! status information" is reported for every zone, carrying the features a zone of that KIND
+//! has. Which ones those are the service documents per kind of zone: accelerated recovery,
+//! which "cannot be configured" on a private zone, is a public zone's — such a zone reports
+//! the status an accepted update left it in, and the off status until one has configured the
+//! feature, while a private zone reports no status of it; public DNS
 //! fallback is "supported only for private
 //! hosted zones"; Change History and the change guardrails are every zone's, bar the one
 //! guardrail that "applies only to public hosted zones".
@@ -35,7 +35,7 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use service_com_amazonaws_route53_awsdnsv20130401::state::change_history::CHANGE_HISTORY_DISABLED;
 use service_com_amazonaws_route53_awsdnsv20130401::state::{
-    HOSTED_ZONE_TIER_STANDARD, PUBLIC_DNS_FALLBACK_DISABLED,
+    ACCELERATED_RECOVERY_DISABLED, HOSTED_ZONE_TIER_STANDARD, PUBLIC_DNS_FALLBACK_DISABLED,
 };
 
 use crate::hosted_zone_features_envelope::{expected_guardrail_set, update_comment};
@@ -153,10 +153,10 @@ fn assert_projection(case: &str, reader: &str, reply: &Reply, row: &ZoneRow) {
          {fallback:?} with body {}",
         reply.body
     );
-    // Change History is a feature of a PUBLIC zone, whose status is the one the zone's TIER
-    // decides; a private zone in a tier that does not include it reports no status of it.
+    // Change History is a feature of every zone, whose status is the one the zone's TIER
+    // decides: off for a zone in a tier that does not include it, whichever kind it is.
     let history = reply.first("ChangeHistory/Status");
-    let expected_history = (!row.private).then_some(CHANGE_HISTORY_DISABLED);
+    let expected_history = Some(CHANGE_HISTORY_DISABLED);
     assert_eq!(
         history, expected_history,
         "case {label:?}: expected the Change History status {expected_history:?}, got \
@@ -164,10 +164,10 @@ fn assert_projection(case: &str, reader: &str, reply: &Reply, row: &ZoneRow) {
         reply.body
     );
     let accelerated = reply.first("Features/AcceleratedRecoveryStatus");
-    // The accelerated-recovery member reports the status an accepted features request left
-    // the zone in, and nothing has configured the feature on these zones, so neither kind of
-    // zone reports a status of it.
-    let expected_accelerated: Option<&str> = None;
+    // Accelerated recovery is a PUBLIC zone's feature, so such a zone reports the status it
+    // is in — off, nothing having configured the feature on these zones — and a private zone
+    // reports no status of it at all.
+    let expected_accelerated = (!row.private).then_some(ACCELERATED_RECOVERY_DISABLED);
     assert_eq!(
         accelerated, expected_accelerated,
         "case {label:?}: expected the accelerated-recovery status {expected_accelerated:?}, \

@@ -1,11 +1,10 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! End-to-end coverage of ONE rule about the Change Guardrails Route 53 manages ITSELF: they
-//! are armed for every hosted zone they apply to and are no request's to configure, so EVERY
-//! projection of such a zone reports them `ENABLED` — the rows of the account-wide and of the
-//! name-ordered LISTING as much as the create's own answer and the single read, from the
-//! zone's first moment and across whatever a later request does to the guardrails the caller
-//! configures.
+//! End-to-end coverage of ONE rule about the Change Guardrails Route 53 manages ITSELF: every
+//! tier includes them and they are no request's to configure, so EVERY projection of a zone
+//! they apply to reports them `ENABLED` — the rows of the account-wide and of the name-ordered
+//! LISTING as much as the create's own answer and the single read, from the zone's first moment
+//! and across whatever a later request does to the guardrails the caller configures.
 //!
 //! `HostedZone$Features` carries the zone's `ChangeGuardrails`, a list of `ChangeGuardrail`
 //! each of which carries a `Name` and a `Status`
@@ -45,7 +44,8 @@ use service_com_amazonaws_route53_awsdnsv20130401::state::{
 use crate::hosted_zone_change_guardrails::{guardrails_block, update_guardrails};
 use crate::hosted_zone_change_history::update_tier_ok;
 use crate::hosted_zone_features_envelope::{
-    canonical_name, expected_guardrail_set, hosted_zone_blocks, read_guardrail_set,
+    canonical_name, expected_guardrail_set, guardrails_on_a_new_zone, hosted_zone_blocks,
+    read_guardrail_set,
 };
 use crate::hosted_zone_records::{call, create_zone_body, router, Reply};
 use crate::resource_tags::element_text;
@@ -56,7 +56,7 @@ use crate::vpc_associations::{bare_zone_id, get_zone, vpc_block, HOME_REGION};
 const HELD_VPC: &str = "vpc-1a2b3c4d";
 
 /// The guardrails Route 53 MANAGES for every hosted zone they apply to, which no request may
-/// turn on or off.
+/// turn on or off — so every projection of such a zone reports them ON.
 ///
 /// Written out here rather than taken from the service's own set, so this suite pins the names
 /// instead of agreeing with whatever the service holds. Source: `ChangeGuardrail$Name`
@@ -99,7 +99,7 @@ struct Row {
     tier: Option<&'static str>,
     /// The guardrail statuses the create's own `ChangeGuardrails` list asks for.
     requested: &'static [(&'static str, &'static str)],
-    /// The guardrails the create leaves ON, besides the ones Route 53 manages.
+    /// The guardrails the create leaves ON besides the ones Route 53 manages.
     created_on: &'static [&'static str],
     /// What the zone is put through after the create.
     then: Then,
@@ -126,8 +126,9 @@ impl Row {
         body
     }
 
-    /// The guardrails the zone has ON once [`Row::then`] has run: a tier move changes nothing
-    /// about them, and the guardrail a request turned on is on until one turns it off.
+    /// The guardrails the zone has ON once [`Row::then`] has run, besides the ones Route 53
+    /// manages: a tier move changes nothing about them, and the guardrail a request turned on
+    /// is on until one turns it off.
     fn on_afterwards(&self) -> Vec<&'static str> {
         let mut on = self.created_on.to_vec();
         match self.then {
@@ -257,7 +258,13 @@ fn assert_guardrails(case: &str, reader: &str, block: &str, private: bool, on: &
     let reported = read_guardrail_set(block).unwrap_or_else(|| {
         panic!("case {case:?}: the projection must carry the zone's guardrail set; {block:?}")
     });
-    let expected = expected_guardrail_set(private, on);
+    let mut held: Vec<&str> = guardrails_on_a_new_zone(private).to_vec();
+    for guardrail in on {
+        if !held.contains(guardrail) {
+            held.push(guardrail);
+        }
+    }
+    let expected = expected_guardrail_set(private, &held);
     assert_eq!(
         reported, expected,
         "case {case:?}: expected the guardrail entries {expected:?}, in the published order, \

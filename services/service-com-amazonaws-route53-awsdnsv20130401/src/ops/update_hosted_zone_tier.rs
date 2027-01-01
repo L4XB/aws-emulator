@@ -248,12 +248,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &mut zone.enabled_change_guardrails,
             requested_tier,
         );
-        // A guardrail the new tier does not offer is no guardrail of the zone at all, so the
-        // zone stops holding a status for it as well as stops holding it on.
-        change_guardrails::retain_available_in_tier(
-            &mut zone.configured_change_guardrails,
-            requested_tier,
-        );
 
         // `UpdateHostedZoneTierResponse` models no members: the tier the update left is
         // read back through a hosted-zone read's `Config`.

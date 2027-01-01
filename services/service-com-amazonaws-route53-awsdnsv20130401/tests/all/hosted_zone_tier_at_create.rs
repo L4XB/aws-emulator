@@ -145,14 +145,13 @@ impl TierRow {
     }
 
     /// The Change History status every projection of this zone must report: the feature
-    /// belongs to the richer tier, so a zone in it reports the feature on and every other
-    /// PUBLIC zone reports it off — while a private zone outside that tier has no status of
-    /// the feature to report at all.
+    /// belongs to the richer tier, so a zone in it reports the feature on and every zone
+    /// outside it reports the feature off, whichever kind of zone it is.
     fn expected_change_history(&self) -> Option<&'static str> {
         if self.reported_tier == HOSTED_ZONE_TIER_ADVANCED {
             Some(CHANGE_HISTORY_ENABLED)
         } else {
-            (!self.private).then_some(CHANGE_HISTORY_DISABLED)
+            Some(CHANGE_HISTORY_DISABLED)
         }
     }
 }

@@ -2,14 +2,14 @@
 
 //! End-to-end coverage of the DEFAULT state a hosted zone's `Features` container reports for
 //! a zone created without a feature configuration — the two halves of one rule: a projection
-//! reports, for every feature the zone HAS, the status the zone is IN, and never omits the
-//! member or reports a check off that the service is about to apply.
+//! reports, for every feature a zone of its kind HAS, the status the zone is IN, and never
+//! omits the member nor answers it from a table the zone had no part in.
 //!
 //! 1. A Change Guardrail the SERVICE manages is armed for every hosted zone it applies to and
 //!    is no request's to configure, so every projection of such a zone reports it `ENABLED` —
 //!    from the zone's first moment, whatever its create asked for, and across any tier move,
-//!    the tier deciding only the guardrails it offers ("the tier of the hosted zone determines
-//!    which guardrails it includes and which ones you can turn on", `ChangeGuardrail$Name`).
+//!    every tier including it ("the tier of the hosted zone determines which guardrails it
+//!    includes and which ones you can turn on", `ChangeGuardrail$Name`).
 //!    A request asking to enable or disable one is refused `InvalidInput` naming the zone and
 //!    the guardrail, and leaves every guardrail of the zone as it was. The two Route 53
 //!    manages are the checks over its OWN name servers: the format check "rejects an NS record
@@ -45,7 +45,9 @@ use service_com_amazonaws_route53_awsdnsv20130401::state::{
 // hosted-zone suites, so no copy of any of them lives here.
 use crate::hosted_zone_change_guardrails::{guardrails_block, reported_set, update_guardrails};
 use crate::hosted_zone_change_history::{update_tier, update_tier_ok};
-use crate::hosted_zone_features_envelope::{expected_guardrail_set, update_comment};
+use crate::hosted_zone_features_envelope::{
+    expected_guardrail_set, guardrails_on_a_new_zone, update_comment,
+};
 use crate::hosted_zone_records::{call, create_zone_body, router, Reply};
 use crate::vpc_associations::{bare_zone_id, get_zone, vpc_block, HOME_REGION};
 
@@ -86,6 +88,18 @@ fn always_on_refusal(zone_id: &str, guardrail: &str) -> String {
         "Invalid features for hosted zone {zone_id}: {guardrail} is managed by Route 53 and \
          cannot be enabled or disabled for a hosted zone"
     )
+}
+
+/// The whole set a PUBLIC zone reports ON: the guardrails Route 53 turns on for a new zone
+/// ([`guardrails_on_a_new_zone`]) with the ones `on` names applied over them.
+fn on_over_the_new_zone_set<'a>(on: &[&'a str]) -> Vec<&'a str> {
+    let mut held: Vec<&'a str> = guardrails_on_a_new_zone(false).to_vec();
+    for guardrail in on {
+        if !held.contains(guardrail) {
+            held.push(guardrail);
+        }
+    }
+    held
 }
 
 /// One zone of the table: how it is created, and which guardrails its create turns on.
@@ -145,9 +159,15 @@ impl Row {
 
     /// The guardrail set every projection of this zone must report: one entry per guardrail a
     /// zone of its kind has, each with the status the zone holds it in — the ones the service
-    /// manages on, and the create's own list over the rest.
+    /// manages on, because every tier includes them, and the create's own list over the rest.
     fn expected_guardrails(&self) -> Vec<(String, String)> {
-        expected_guardrail_set(self.private, self.turned_on)
+        let mut on: Vec<&str> = guardrails_on_a_new_zone(self.private).to_vec();
+        for guardrail in self.turned_on {
+            if !on.contains(guardrail) {
+                on.push(guardrail);
+            }
+        }
+        expected_guardrail_set(self.private, &on)
     }
 }
 
@@ -248,13 +268,14 @@ fn assert_defaults(row: &Row, reader: &str, reply: &Reply) {
     assert_eq!(
         reported,
         row.expected_guardrails(),
-        "case {case:?}: expected one entry per guardrail a zone of this kind has, the ones the \
-         service manages on, got {reported:?} with body {}",
+        "case {case:?}: expected one entry per guardrail a zone of this kind has, each at the \
+         status the zone holds it in, got {reported:?} with body {}",
         reply.body
     );
     // The two halves of the first rule's own statement, asserted on the entries themselves:
-    // a managed guardrail that applies to a zone of this kind is reported ON, and the one that
-    // applies only to public zones is reported for no private one.
+    // a managed guardrail that applies to a zone of this kind is reported ON — every tier
+    // includes it and no request may move it — and the one that applies only to public zones
+    // is reported for no private one.
     for guardrail in SERVICE_MANAGED {
         let status = reported
             .iter()
@@ -275,7 +296,8 @@ fn assert_defaults(row: &Row, reader: &str, reply: &Reply) {
 #[tokio::test]
 async fn every_projection_reports_the_feature_state_a_new_zone_is_in() {
     // Both rules on the state a zone is created in: the guardrails the service manages are
-    // reported on from the zone's first moment, the guardrails the caller configures carry
+    // reported on from the zone's first moment, every tier including them, the guardrails the
+    // caller configures carry
     // what the create asked for, and the fallback feature of a private zone reports the status
     // it is in rather than being left out. The rows span the zones and what their creates ask
     // for; the readers span every single-zone projection of a `HostedZone`.
@@ -382,7 +404,7 @@ async fn a_managed_guardrail_cannot_be_configured_and_stays_on_whatever_a_reques
             let after = get_zone(&router, &zone_id).await;
             assert_eq!(
                 guardrail_entries(&after),
-                expected_guardrail_set(false, &[]),
+                expected_guardrail_set(false, guardrails_on_a_new_zone(false)),
                 "case {case:?}: a refused list leaves every guardrail of the zone as it was; \
                  body {}",
                 after.body
@@ -429,9 +451,9 @@ async fn a_managed_guardrail_cannot_be_configured_and_stays_on_whatever_a_reques
 async fn a_tier_move_leaves_the_managed_guardrails_on() {
     // The first rule along the axis the model names: "the tier of the hosted zone determines
     // which guardrails it includes and which ones you can turn on", so a move changes the
-    // guardrails the TIER decides and nothing about the ones the service manages — they are
-    // reported on in the entry tier, in the richer one, and after the move back, while the
-    // guardrail the richer tier offered had to be turned off to come back and the one the
+    // guardrails the TIER offers the caller and nothing about the ones the service manages —
+    // they are reported on in the entry tier, in the richer one, and after the move back, while
+    // the guardrail the richer tier offered had to be turned off to come back and the one the
     // caller configures keeps the status it was left in.
     let router = router();
     let created = create_row(
@@ -470,7 +492,10 @@ async fn a_tier_move_leaves_the_managed_guardrails_on() {
     let in_entry_tier = get_zone(&router, &zone_id).await;
     assert_eq!(
         guardrail_entries(&in_entry_tier),
-        expected_guardrail_set(false, &[CONFIGURABLE_GUARDRAIL]),
+        expected_guardrail_set(
+            false,
+            &on_over_the_new_zone_set(&[CONFIGURABLE_GUARDRAIL]),
+        ),
         "in the entry tier the zone reports the managed guardrails on and the one it turned \
          on; body {}",
         in_entry_tier.body
@@ -492,7 +517,10 @@ async fn a_tier_move_leaves_the_managed_guardrails_on() {
     let in_richer_tier = get_zone(&router, &zone_id).await;
     assert_eq!(
         guardrail_entries(&in_richer_tier),
-        expected_guardrail_set(false, &[CONFIGURABLE_GUARDRAIL, ADVANCED_ONLY_GUARDRAIL]),
+        expected_guardrail_set(
+            false,
+            &on_over_the_new_zone_set(&[CONFIGURABLE_GUARDRAIL, ADVANCED_ONLY_GUARDRAIL]),
+        ),
         "in the richer tier the zone reports the managed guardrails on beside both it turned \
          on; body {}",
         in_richer_tier.body
@@ -532,7 +560,10 @@ async fn a_tier_move_leaves_the_managed_guardrails_on() {
     );
     assert_eq!(
         guardrail_entries(&back),
-        expected_guardrail_set(false, &[CONFIGURABLE_GUARDRAIL]),
+        expected_guardrail_set(
+            false,
+            &on_over_the_new_zone_set(&[CONFIGURABLE_GUARDRAIL]),
+        ),
         "after the move back the managed guardrails are still on and the configurable one \
          keeps the status it was left in; body {}",
         back.body

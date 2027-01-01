@@ -137,6 +137,39 @@ pub const MIN_QUEUED_TIMEOUT_MINUTES: i32 = 5;
 /// in flight at one instant.
 pub(super) const MAX_RUNS_IN_FLIGHT: usize = 32;
 
+/// How long the claim standing on a build's run may be held before this store takes it for a
+/// run nothing is honouring.
+///
+/// A claim is taken out of the store by the pass that is about to perform the run and resolved
+/// by whoever performs it — recorded when the run answers, given back when the task holding it
+/// dies ([`build_run::settle_due_builds`]). Both of those live in the TASK, so a claim outlives
+/// its run exactly when the holder neither answers nor dies: a task this process never gets to
+/// run, or a step of it that is not coming back inside a call that cannot be cancelled. Nothing
+/// about such a claim can be established from the store, so the store bounds how long it counts
+/// for: past this span the run it covers has not produced a record, and the build is owed its run
+/// again rather than left reporting its `QUEUED` phase for the rest of this emulator's life.
+///
+/// It is the ceiling the holder itself answers inside ([`build_run::RUN_ANSWER_CEILING`], which
+/// every run is recorded by — the build's own `FAULT` when nothing answered), and a provisioning
+/// span of slack on top, so only a claim whose holder provably neither recorded its run nor died
+/// is taken for lost. A run still being performed therefore keeps its claim however long its own
+/// steps take.
+pub const CLAIM_LEASE_MILLIS: i64 =
+    build_run::RUN_ANSWER_CEILING.as_millis() as i64 + BUILD_SETTLE_MILLIS;
+
+/// How many runs claimed for one build may be lost before the build is ENDED rather than
+/// admitted again.
+///
+/// A lost run is owed again — the transition the clock owes a build is owed until it has been
+/// PERFORMED — so a build whose claim ran out is admitted onto capacity once more, which is what
+/// carries a build through a run this process dropped. What it is not owed is an unbounded number
+/// of them: a build the service cannot carry through at all must still reach an outcome, so past
+/// this many lost runs it ends on the build's own `FAULT`
+/// ([`build_run::RUN_DID_NOT_ANSWER_MESSAGE`]), exactly as the run that did not answer inside its
+/// ceiling ends it. Two, so a build is given its run again more than once — a run lost to one
+/// pass going away is not evidence that this service cannot perform it.
+pub const MAX_LOST_RUNS: u32 = 2;
+
 /// How long a build whose wait in the queue is `minutes` is held before that wait runs out.
 ///
 /// The documented wait itself, unscaled: `Build$queuedTimeoutInMinutes` is "the number of
@@ -558,6 +591,39 @@ impl ComAmazonawsCodebuildCodebuild20161006State {
             }
         }
 
+        // The runs this store has LOST, which are the runs no record of a build can come from:
+        // a claim standing longer than the run it covers may take to answer
+        // ([`CLAIM_LEASE_MILLIS`]) is a run nothing is honouring, and a claim given BACK without
+        // a run ([`Self::release_claimed_run`]) is one whose holder went away. Either way the
+        // build is owed its run again — admitted by this very pass, since what follows reads the
+        // claims as they stand now — and a build whose runs keep being lost is ENDED here
+        // instead ([`MAX_LOST_RUNS`]), so no build reports itself in flight for ever.
+        for (id, stored) in builds.iter_mut() {
+            if stored.build.build_complete {
+                continue;
+            }
+            if is_performing(stored) && stored.claim_ran_out(now_millis) {
+                stored.lost_runs = stored.lost_runs.saturating_add(1);
+                ::tracing::warn!(
+                    build = %id,
+                    lost = stored.lost_runs,
+                    seconds = CLAIM_LEASE_MILLIS / 1_000,
+                    "the run claimed for a build was never recorded, so the build is owed it \
+                     again"
+                );
+                stored.run_claimed = false;
+                stored.run_claimed_millis = None;
+                // The machine it was admitted onto is free again, because the build is back in
+                // the queue waiting for one.
+                stored.on_fleet_machine = false;
+            }
+            if !stored.run_claimed && stored.lost_runs > MAX_LOST_RUNS {
+                let project_name = build_project_name(id, &stored.build);
+                due.completed
+                    .push(stored.end_without_a_run(&project_name, now_millis));
+            }
+        }
+
         // The machines of each fleet that are taken: one per build of that fleet whose own
         // window has not closed ([`occupies_machine`]). A build admitted as OVERFLOW runs on
         // CodeBuild's on-demand capacity rather than on the fleet, so it takes no machine of
@@ -622,6 +688,7 @@ impl ComAmazonawsCodebuildCodebuild20161006State {
                 continue;
             }
             stored.run_claimed = true;
+            stored.run_claimed_millis = Some(now_millis);
             // One more run this process is performing, which is one fewer it has capacity for.
             in_flight += 1;
             // Which capacity took it: a machine of its own fleet is one fewer that fleet has
@@ -673,6 +740,12 @@ impl ComAmazonawsCodebuildCodebuild20161006State {
     /// A build whose run WAS recorded keeps the claim it holds: it is either running the time
     /// its own commands state they take ([`StoredBuild::executing`]) or it has already reached
     /// its outcome, and neither is run a second time.
+    ///
+    /// The run is counted as one this store LOST, because that is what it is: nothing performed
+    /// it and nothing recorded it. The build is owed another, and a build whose runs keep being
+    /// lost is ended by the next pass rather than admitted again
+    /// ([`Self::due_builds`], [`MAX_LOST_RUNS`]) — so a run this service cannot carry through
+    /// can no longer leave a build in flight for the rest of this emulator's life.
     pub fn release_claimed_run(&mut self, id: &str) {
         let Some(stored) = self.builds.get_mut(id) else {
             return;
@@ -680,7 +753,11 @@ impl ComAmazonawsCodebuildCodebuild20161006State {
         if stored.build.build_complete || stored.executing.is_some() {
             return;
         }
+        if stored.run_claimed {
+            stored.lost_runs = stored.lost_runs.saturating_add(1);
+        }
         stored.run_claimed = false;
+        stored.run_claimed_millis = None;
         // The machine it was admitted onto is free again, because the build is back in the
         // queue waiting for one.
         stored.on_fleet_machine = false;
@@ -932,6 +1009,48 @@ impl StoredBuild {
     /// ([`queue_window_millis`]).
     fn queue_deadline_millis(&self) -> i64 {
         queue_deadline_millis(self.start_millis, queued_timeout_minutes(&self.build))
+    }
+
+    /// Whether the claim standing on this build's run has been held longer than a claim counts
+    /// for ([`CLAIM_LEASE_MILLIS`]), which is a run nothing is honouring.
+    ///
+    /// A build no run is claimed for, and one whose claim was taken at an instant this store
+    /// does not hold — a record written before the claim carried one — has no lease to run out:
+    /// the claim is read as just taken, so the run it covers is given the whole window.
+    fn claim_ran_out(&self, now_millis: i64) -> bool {
+        self.run_claimed_millis
+            .is_some_and(|claimed| now_millis.saturating_sub(claimed) > CLAIM_LEASE_MILLIS)
+    }
+
+    /// End this build because the runs claimed for it were never carried through: the build's
+    /// own `FAULT`, with the phase that provisions it carrying why
+    /// ([`build_run::RUN_DID_NOT_ANSWER_MESSAGE`]) — the same record the run that did not answer
+    /// inside its own ceiling leaves.
+    ///
+    /// Asked only of a build whose claim ran out more often than a lost run is owed again
+    /// ([`MAX_LOST_RUNS`]): nothing of such a build is claimed to have happened, so it reports
+    /// no artifacts, no report run and no log object. Answers the build this ended, for the
+    /// metrics it is metered by.
+    fn end_without_a_run(&mut self, project_name: &str, now_millis: i64) -> CompletedBuild {
+        // The instant the build's outcome was owed at: where its run became due, which is where
+        // the phases of a build that never ran one end.
+        let due_millis = self.settle_due_millis.min(now_millis);
+        let run = super::run_faulted(
+            self.start_millis,
+            due_millis,
+            build_run::RUN_DID_NOT_ANSWER_MESSAGE,
+        );
+        let ended_millis = run.ended_millis;
+        let mut finished = self.build.clone();
+        record_finished_build(&mut finished, run, None, &[], Vec::new());
+        self.build = finished;
+        self.executing = None;
+        // The claim is resolved by this ending, and the machine it was admitted onto is given
+        // back with it.
+        self.run_claimed = false;
+        self.run_claimed_millis = None;
+        self.on_fleet_machine = false;
+        self.completed_build(project_name, ended_millis)
     }
 
     /// End this build because the wait it was given in the queue ran out: `buildComplete`

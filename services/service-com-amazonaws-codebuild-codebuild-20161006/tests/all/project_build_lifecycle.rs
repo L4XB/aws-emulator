@@ -1550,6 +1550,8 @@ async fn each_per_request_store_is_bounded_at_its_growth_site() {
                     artifacts: None,
                     secondary_artifacts: Vec::new(),
                     run_claimed: false,
+                    run_claimed_millis: None,
+                    lost_runs: 0,
                     on_fleet_machine: false,
                     executing: None,
                 },

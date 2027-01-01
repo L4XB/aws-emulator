@@ -187,6 +187,8 @@ impl ComAmazonawsCodebuildCodebuild20161006State {
                 artifacts: retried_artifacts,
                 secondary_artifacts: retried_secondary_artifacts,
                 run_claimed: false,
+                run_claimed_millis: None,
+                lost_runs: 0,
                 on_fleet_machine: false,
                 executing: None,
             },

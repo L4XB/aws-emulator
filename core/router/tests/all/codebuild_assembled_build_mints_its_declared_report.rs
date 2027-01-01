@@ -669,3 +669,12 @@ async fn drive_shapes() {
         }
     }
 }
+
+// The same terminal-state rule over the shape whose run reaches a KEY and a bucket POLICY — a
+// build whose report group exports its raw data to Amazon S3 under a customer CMK, into a bucket
+// whose policy admits only the build's own service role — is pinned by the CodeBuild crate's own
+// `tests/all/claimed_run_is_a_lease.rs`, which mounts IAM, CloudWatch Logs, Amazon S3 and KMS
+// beside CodeBuild on one engine the way the assembled emulator does. It is NOT driven here as
+// well: this target links every service crate of the workspace, and the x86-64 release refuses to
+// link a binary whose code reaches further than the limit the merge gate measures, which this
+// suite's share of that reach is already at.

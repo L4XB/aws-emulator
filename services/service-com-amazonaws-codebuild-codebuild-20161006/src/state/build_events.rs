@@ -533,6 +533,8 @@ mod tests {
                 artifacts: None,
                 secondary_artifacts: Vec::new(),
                 run_claimed: false,
+                run_claimed_millis: None,
+                lost_runs: 0,
                 on_fleet_machine: false,
                 executing: None,
             },

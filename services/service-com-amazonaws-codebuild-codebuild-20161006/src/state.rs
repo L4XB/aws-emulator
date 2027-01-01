@@ -1383,6 +1383,21 @@ pub struct StoredBuild {
     /// a machine and has not finished occupies one of its fleet's
     /// ([`ComAmazonawsCodebuildCodebuild20161006State::due_builds`]).
     pub run_claimed: bool,
+    /// Epoch millis the claim standing on this build's run was taken at — `None` for a build
+    /// no run is claimed for.
+    ///
+    /// A claim is a LEASE and not a permanent hold: whoever took it resolves it by recording
+    /// what the run answered, and a claim still standing long after the run it covers could
+    /// have answered is one nothing is honouring
+    /// ([`ComAmazonawsCodebuildCodebuild20161006State::due_builds`] gives such a claim back).
+    pub run_claimed_millis: Option<i64>,
+    /// How many runs claimed for this build were never recorded — the claims on it whose
+    /// lease ran out ([`build_queue::CLAIM_LEASE_MILLIS`]).
+    ///
+    /// What bounds how often the store re-admits a build whose runs are lost: past
+    /// [`build_queue::MAX_LOST_RUNS`] the build is ENDED on its own `FAULT` rather than
+    /// admitted again, so no build stays `IN_PROGRESS` for ever.
+    pub lost_runs: u32,
     /// Set when the capacity this build was admitted onto is a machine of the compute fleet
     /// its environment names, as against CodeBuild's on-demand capacity — which an overflow
     /// build of a fleet that runs its overflow on demand gets, and which this emulator does

@@ -851,6 +851,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     artifacts: artifacts_destination.clone(),
                     secondary_artifacts: secondary_destinations.clone().unwrap_or_default(),
                     run_claimed: false,
+                    // No run has been claimed for it, so no claim's lease is standing and
+                    // none has run out (`crate::state::due_builds`).
+                    run_claimed_millis: None,
+                    lost_runs: 0,
                     // Nothing has run for this build yet: it is waiting in the queue for
                     // capacity to take it (`crate::state::due_builds`).
                     on_fleet_machine: false,

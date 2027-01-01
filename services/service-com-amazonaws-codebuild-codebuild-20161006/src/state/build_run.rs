@@ -82,7 +82,7 @@ use crate::ops::types::{Build, BuildArtifacts, PhaseContext, ProjectArtifacts};
 /// What a build whose run did not come back at all reports, as the phase that provisions it
 /// states the condition. AWS publishes no sentence for it — a real build environment is a
 /// container CodeBuild starts — so it states the condition in this service's own terms.
-const RUN_DID_NOT_ANSWER_MESSAGE: &str =
+pub(super) const RUN_DID_NOT_ANSWER_MESSAGE: &str =
     "The build environment stopped answering, so no outcome of this build's commands was \
      recorded";
 
@@ -111,7 +111,7 @@ const STEP_ANSWER_CEILING: Duration = Duration::from_secs(5);
 /// host running this emulator beside everything else, must still reach the outcome its commands
 /// came to rather than the service's own fault. The heaviest run of this workspace, a build that
 /// composes and pushes a container image, answers in well under a second.
-const RUN_ANSWER_CEILING: Duration = Duration::from_secs(120);
+pub(super) const RUN_ANSWER_CEILING: Duration = Duration::from_secs(120);
 
 /// What `step` of the run of `build_id` answered, or `None` when it did not answer inside
 /// [`STEP_ANSWER_CEILING`].
@@ -462,9 +462,18 @@ pub async fn settle_due_builds<Eng: Send + Sync + 'static>(
     // The runs this call is still waiting for are waited for here, so the answer this call
     // gives is the one each build came to. A caller that is no longer waiting drops this
     // future, and the tasks above go on without it.
-    for performed in performing {
-        let _ = performed.await;
-    }
+    //
+    // The wait is BOUNDED, because what this call owes its caller is the record as it stands:
+    // a run still not back inside the time one of this emulator's steps takes is reported as
+    // the build in flight it is, and the task performing it goes on to record it for the next
+    // reader. Without the bound a read hangs for as long as a run this process cannot carry
+    // through does, which is a client that can no longer even see that its build is queued.
+    let _ = answered_within("claimed-runs", None, async move {
+        for performed in performing {
+            let _ = performed.await;
+        }
+    })
+    .await;
     // The AUTOMATIC RETRIES this store owes: a build that has settled on `FAILED` under a
     // project's auto-retry limit is retried by CodeBuild itself, so the retry is owed from
     // the instant that build failed — materialised here, with the runs that could have

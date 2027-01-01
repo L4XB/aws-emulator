@@ -805,6 +805,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                             .clone()
                             .unwrap_or_default(),
                         run_claimed: false,
+                        run_claimed_millis: None,
+                        lost_runs: 0,
                         on_fleet_machine: false,
                         executing: None,
                     },

@@ -133,6 +133,10 @@ fn seed_running_build(
             artifacts: None,
             secondary_artifacts: Vec::new(),
             run_claimed: true,
+            // The claim is taken as of NOW, so the build is one whose run is being performed
+            // rather than one whose claim has run out (`state::CLAIM_LEASE_MILLIS`).
+            run_claimed_millis: Some(state::now_millis()),
+            lost_runs: 0,
             on_fleet_machine: false,
             executing: None,
         },

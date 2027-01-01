@@ -1498,3 +1498,82 @@ fn arn_resource<'a>(arn: &'a str, service: &str) -> Option<&'a str> {
     (parsed.vendor == service).then_some(parsed.resource)
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// RULE: the denial sentence a document's explicit `Deny` is worded with ENDS at the clause
+    /// naming that document — no terminating full stop follows it — whichever authority denied
+    /// the call, so a caller that attributes a denial by matching that clause matches it.
+    ///
+    /// The rows span what the sentence generalises over: each kind of document the decision can
+    /// be taken under (the three clauses [`authorize_use`] words, taken from the tree's own
+    /// constants rather than re-spelled here), each kind of principal a refusal can name (an IAM
+    /// user and an assumed-role session), and a different action and resource per row.
+    #[test]
+    fn an_explicit_deny_sentence_ends_at_the_document_it_names() {
+        // (principal, action, resource, the clause naming the document that decided it)
+        let rows = [
+            (
+                "arn:aws:iam::000000000000:user/alice",
+                "kms:Encrypt",
+                "arn:aws:kms:us-east-1:000000000000:key/11111111-2222-3333-4444-555555555555",
+                iam::RESOURCE_POLICY_EXPLICIT_DENY,
+            ),
+            (
+                "arn:aws:sts::000000000000:assumed-role/Reader/session-1",
+                "kms:Decrypt",
+                "arn:aws:kms:eu-west-1:000000000000:key/66666666-7777-8888-9999-000000000000",
+                iam::IDENTITY_POLICY_EXPLICIT_DENY,
+            ),
+            (
+                "arn:aws:iam::000000000000:user/bob",
+                "kms:GenerateDataKey",
+                "arn:aws:kms:us-west-2:000000000000:key/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+                iam::SESSION_POLICY_EXPLICIT_DENY,
+            ),
+        ];
+
+        for (principal, action, resource, clause) in rows {
+            let worded = explicit_deny_message(principal, action, resource, clause);
+            // The head is the tree's one spelling of who was refused, what of, and on what; the
+            // clause is the tree's one spelling of which document decided it. Neither is
+            // re-spelled here, so this asserts the two are joined by a single space and that the
+            // sentence stops there.
+            let expected = format!(
+                "{} {clause}",
+                ::service_common::iam_authorization::not_authorized_to_perform(
+                    principal, action, resource
+                )
+            );
+            assert_eq!(
+                worded, expected,
+                "case {clause:?}: expected {expected:?}, got {worded:?}"
+            );
+            assert!(
+                worded.ends_with(clause) && !worded.ends_with('.'),
+                "case {clause:?}: the sentence must end at the document it names, got {worded:?}"
+            );
+        }
+
+        // And the whole sentence of one row written out, so a change to either shared spelling is
+        // caught here rather than only where a service's own suite reads it back off the wire.
+        let principal = "arn:aws:iam::000000000000:user/alice";
+        let key = "arn:aws:kms:us-east-1:000000000000:key/11111111-2222-3333-4444-555555555555";
+        let worded = explicit_deny_message(
+            principal,
+            "kms:Encrypt",
+            key,
+            iam::RESOURCE_POLICY_EXPLICIT_DENY,
+        );
+        let written_out = format!(
+            "User: {principal} is not authorized to perform: kms:Encrypt on resource: {key} \
+             with an explicit deny in a resource-based policy"
+        );
+        assert_eq!(
+            worded, written_out,
+            "case \"the sentence written out\": expected {written_out:?}, got {worded:?}"
+        );
+    }
+}
+

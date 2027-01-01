@@ -560,11 +560,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // what such an upload is protected by ("the object was uploaded without a checksum and
         // Amazon S3 added the default checksum, CRC64NVME, to the uploaded object",
         // `Part$ChecksumCRC64NVME`, [`crate::state::DEFAULT_CHECKSUM_ALGORITHM`]) — the default S3
-        // adds where the caller named none. `GetPartOutput$ChecksumCRC64NVME` states no condition
-        // on reporting it, where the WRITE of the same part publishes one ("this will only be
-        // present if the checksum was provided in the request",
-        // `UploadPartOutput$ChecksumCRC64NVME`); recorded behaviour of this read is that the
-        // header is there.
+        // adds where the caller named none. Recorded behaviour of this read is that the header is
+        // there for such a part, where the WRITE of the same part publishes a condition of its own
+        // ("this will only be present if the checksum was provided in the request",
+        // `UploadPartOutput$ChecksumCRC64NVME`).
         //
         // That is the part of an upload that named NO algorithm, whose digest this read computes
         // over the part's bytes, and the part of one that named the DEFAULT algorithm itself,
@@ -572,15 +571,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // reported alike. A part the upload named ANOTHER algorithm for is protected by that
         // algorithm's digest and reports that one alone, to a read that asked for it: each
         // `Checksum*` member is "the Base64 encoded … checksum of the part" under the algorithm
-        // the part was stored with, and S3 adds its default only where the upload named none —
-        // so no second member is advertised beside the one the caller asked S3 to compute.
+        // the part was stored with ("this checksum is only present if the checksum was uploaded
+        // with the object", `GetPartOutput$ChecksumCRC64NVME` and its siblings), and S3 adds its
+        // default only where the upload named none — so no second member is advertised beside the
+        // one the caller asked S3 to compute, and a caller enumerating this answer's checksum
+        // members reads the one algorithm that really protects the part.
+        //
+        // Which upload a part belongs to is read off the checksum the part write RECORDED: a part
+        // stored under no checksum at all is one of an upload that named no algorithm, and the
+        // algorithm a recorded one names is the algorithm the upload was created with
+        // ([`crate::state::ObjectChecksum::algorithm`]).
         //
         // Computed over the bytes the part really holds, through the one place this service
         // computes a digest of a whole value, so the value describes the part rather than
         // reporting anything a request supplied — and, like the digests above, only for a read
         // that carries the whole of it, since a narrowed response carries bytes it would not
         // describe.
-        let default_digest = carries_the_whole_part
+        let protected_by_the_default = part.checksum.as_ref().is_none_or(|checksum| {
+            checksum.algorithm == crate::state::DEFAULT_CHECKSUM_ALGORITHM
+        });
+        let default_digest = (carries_the_whole_part && protected_by_the_default)
             .then(|| {
                 crate::state::full_object_checksum(
                     crate::state::DEFAULT_CHECKSUM_ALGORITHM,

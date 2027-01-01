@@ -20,10 +20,9 @@
 //!   `Type` and `Name`, the `Bucket`'s `DataRedundancy` and `Type` — is refused by NAMING that
 //!   member, not as a document that did not validate: the document is well formed and what the
 //!   caller adds is one element;
-//! * a value a configuration member does not publish — `BucketInfo$DataRedundancy` publishes
-//!   `SingleAvailabilityZone` and `SingleLocalZone`
-//!   (`smithy_query(query="shape",shape="DataRedundancy")`) — is refused by naming that member
-//!   too, in that member's own fixed sentence;
+//! * a value a configuration member does not publish is a different class — such a document does
+//!   not validate against the published schema at all, which is the subject of
+//!   [`crate::create_bucket_redundancy_vocabulary`];
 //! * and the NAME a create asks for is judged BEFORE any value of the document it carries: a
 //!   name S3 can hold no bucket under is refused `InvalidBucketName` with the rejected name in
 //!   `<BucketName>` however the configuration beside it is spelled, because no document makes
@@ -99,20 +98,18 @@ fn configuration(
     )
 }
 
-/// RULE: every element a directory create's configuration must state and does not, and every
-/// value it states that the member does not publish, is refused by NAMING that member — the
-/// document itself is never blamed for it.
+/// RULE: every element a directory create's configuration must state and does not is refused by
+/// NAMING that member — the document itself is never blamed for it.
 ///
 /// The rows differ along what the rule generalises over: WHICH element is missing (each member
-/// of each of the two containers), the FORM in which it is missing (left out, and spelled with
-/// nothing in it), and a value outside the published set — spanning both containers rather than
-/// the one member the report cited.
+/// of each of the two containers) and the FORM in which it is missing (left out, and spelled with
+/// nothing in it), spanning both containers rather than the one member the report cited.
 #[tokio::test]
 async fn a_directory_configuration_is_refused_by_naming_the_member_at_fault() {
     let router = router();
 
     // (case, the configuration, the sentence the refusal carries)
-    let rows: [(&str, String, &str); 7] = [
+    let rows: [(&str, String, &str); 5] = [
         (
             "no location Type",
             configuration(None, Some(ZONE), Some("SingleAvailabilityZone"), Some("Directory")),
@@ -152,25 +149,6 @@ async fn a_directory_configuration_is_refused_by_naming_the_member_at_fault() {
                 Some("Directory"),
             ),
             "Missing Name value in Location Configuration.",
-        ),
-        (
-            // A value outside the two `DataRedundancy` publishes: it names no redundancy S3 can
-            // keep a bucket with, which is reported against that member rather than as a
-            // document that does not validate.
-            "a DataRedundancy outside the published set",
-            configuration(
-                Some("AvailabilityZone"),
-                Some(ZONE),
-                Some("TripleAvailabilityZone"),
-                Some("Directory"),
-            ),
-            "Invalid Data Redundancy value for Bucket configuration.",
-        ),
-        (
-            // The same member spelled with nothing in it, which names no redundancy either.
-            "a DataRedundancy spelled with nothing in it",
-            configuration(Some("AvailabilityZone"), Some(ZONE), Some(""), Some("Directory")),
-            "Invalid Data Redundancy value for Bucket configuration.",
         ),
     ];
 
@@ -288,7 +266,8 @@ async fn the_requested_name_is_judged_before_the_configurations_values() {
             REGION,
             &name,
             // A redundancy the published set does not admit, which under a name S3 CAN hold a
-            // bucket under is refused by naming that member (the suite's first rule).
+            // bucket under is refused as a document that does not validate
+            // ([`crate::create_bucket_redundancy_vocabulary`]).
             &configuration(
                 Some("AvailabilityZone"),
                 Some(zone),

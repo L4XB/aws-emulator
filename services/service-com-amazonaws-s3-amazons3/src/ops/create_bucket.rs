@@ -345,8 +345,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // value before any handler runs — so a create whose name S3 can hold no bucket under is
         // answered about that name rather than about the value its configuration spelled. The
         // element is dropped from the document the codec reads, so the member reaching this
-        // handler is absent and the text the request spelled is read from here
-        // ([`directory_placement`] answers the value's own refusal).
+        // handler is absent and the text the request spelled is read from here (the schema
+        // refusal such a value earns is answered below).
         let rejected_redundancy = crate::service::wire::rejected_data_redundancy(
             super::types::CREATE_BUCKET_INPUT_SCHEMA,
         );
@@ -513,6 +513,32 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         }
 
+        // And the REDUNDANCY that document states, which has to be one the schema admits:
+        // `BucketInfo$DataRedundancy` is an enum over
+        // [`crate::ops::types::DATA_REDUNDANCY_VALUES`]
+        // (`smithy_query(query="shape",shape="DataRedundancy")` publishes
+        // `SingleAvailabilityZone` and `SingleLocalZone`), so an element stating anything else —
+        // a value outside the set, or an element spelled with nothing in it — is a document that
+        // "did not validate against our published schema", whatever the rest of the document
+        // describes. That is [`malformed_configuration_document`], the one answer this service
+        // gives such a document (it is the answer the boundary itself words for every other
+        // enumerated element of a request document, `crate::service::s3_refusal`), and the bucket
+        // is NOT created: the judgement is made before any placement is read, so a create whose
+        // configuration names the Region a GENERAL PURPOSE bucket goes in is judged by it too
+        // rather than having the `Bucket` container's contents dropped unread.
+        //
+        // The value was withheld from the codec so this create's NAME could be judged first
+        // ([`crate::service::wire::rejected_data_redundancy`] is also the one reading of what the
+        // document SPELLS), which is why it is read from there rather than off the parsed input.
+        //
+        // What is NOT this refusal: a value the set DOES admit that names the redundancy the zone
+        // the bucket is placed in does not have. Such a document validates, and what S3 answers it
+        // is the member refusal ([`invalid_data_redundancy`], where `directory_placement` judges
+        // it against the zone).
+        if rejected_redundancy.is_some() {
+            return Err(malformed_configuration_document());
+        }
+
         // And WHERE the document asks the bucket to be placed, against the ENDPOINT this create
         // reached: a document that did not validate is answered above, since what S3 answers such
         // a request is about the document it could not read rather than about a placement it
@@ -563,12 +589,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
-        let placement = directory_placement(
-            &input.bucket,
-            &endpoint_region,
-            configuration,
-            rejected_redundancy.is_some(),
-        )?;
+        let placement = directory_placement(&input.bucket, &endpoint_region, configuration)?;
 
         // The NAME a general purpose bucket comes into being under has to be one S3 can
         // CREATE a bucket under: every sentence of the published general purpose bucket
@@ -1133,7 +1154,6 @@ fn directory_placement(
     bucket: &str,
     endpoint_region: &str,
     configuration: Option<&CreateBucketConfiguration>,
-    rejected_redundancy: bool,
 ) -> Result<Option<crate::state::DirectoryBucketPlacement>, CreateBucketError> {
     let asks_for_directory = configuration
         .and_then(|configuration| configuration.bucket.as_ref())
@@ -1258,19 +1278,15 @@ fn directory_placement(
     // missing either of the two placement containers earns), rather than choosing a redundancy
     // for the caller.
     //
-    // A configuration that DID state one, naming nothing the member publishes, had that value
-    // withheld from the codec so this create's NAME could be judged first
-    // ([`crate::service::wire::rejected_data_redundancy`]) — `rejected_redundancy` is what tells
-    // such a request from one that stated no redundancy at all, and it is refused for the value
-    // it named rather than for an element it did send.
+    // A configuration that DID state one, naming nothing the member publishes, is a document the
+    // published schema does not admit and was refused before this ran
+    // (`crate::ops::create_bucket`'s handler, [`malformed_configuration_document`]), so a member
+    // absent here is a configuration that stated no redundancy at all.
     let Some(data_redundancy) = configuration
         .and_then(|configuration| configuration.bucket.as_ref())
         .and_then(|info| info.data_redundancy.as_deref())
     else {
-        return Err(match rejected_redundancy {
-            true => invalid_data_redundancy(),
-            false => missing_data_redundancy_element(),
-        });
+        return Err(missing_data_redundancy_element());
     };
     // And the value has to name the redundancy the ZONE the bucket is placed in has.
     //
@@ -1636,11 +1652,11 @@ fn invalid_data_redundancy() -> CreateBucketError {
 /// The `<Message>` S3 answers a create whose `CreateBucketConfiguration$Bucket` states a
 /// `DataRedundancy` it cannot keep the bucket with.
 ///
-/// ONE sentence for that member however the value fails: a value outside the set
-/// `BucketInfo$DataRedundancy` publishes is withheld from the codec and answered here
-/// ([`crate::service::wire::rejected_data_redundancy`]), and so is a published value naming the
-/// redundancy the ZONE the bucket is placed in does not have — so a client reads one sentence
-/// for the member whichever way its value was wrong.
+/// For a value the member PUBLISHES that names the redundancy the ZONE the bucket is placed in
+/// does not have: such a document validates against the published schema and what it describes
+/// is a bucket kept in a zone it is not placed in, so the refusal names the member at fault. A
+/// value outside the published set is a document that does not validate at all and is answered
+/// as one (`crate::ops::create_bucket`'s handler, [`malformed_configuration_document`]).
 ///
 /// Fixed text, naming the member and neither the value sent nor the one the zone has.
 const INVALID_DATA_REDUNDANCY_MESSAGE: &str =

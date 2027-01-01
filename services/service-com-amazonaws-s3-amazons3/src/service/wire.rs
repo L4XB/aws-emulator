@@ -2963,8 +2963,8 @@ pub(crate) const DATA_REDUNDANCY_MEMBER: &str = "DataRedundancy";
 /// refuses is refused before any handler runs, so a create whose name S3 can hold no bucket
 /// under would be answered about its document instead of about its name. The value is withheld
 /// from the codec ([`without_element`] drops the element and leaves the rest
-/// of the configuration for the codec to read), so the handler sees the member as ABSENT and
-/// tells the two apart by this reading.
+/// of the configuration for the codec to read), and the handler answers such a document the
+/// schema refusal the boundary would have answered it with.
 ///
 /// An element the document states with NO TEXT in it names no redundancy either, and is read
 /// here as the empty value it states: the text reading cannot report one (an element with no

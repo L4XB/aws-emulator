@@ -879,6 +879,19 @@ impl ShellVolume {
         self
     }
 
+    /// How many bytes ONE counted read of a character device of this tree may materialise: the
+    /// figure its owner stated ([`Self::reading_devices_up_to`]), else
+    /// [`MAX_DEVICE_READ_BYTES`].
+    ///
+    /// What a caller that weighs such a read BEFORE asking for it reads — the count is the
+    /// program's own text, so the session holding this tree clamps it against this figure
+    /// rather than handing it on as written
+    /// ([`crate::posix_shell_session::ShellSession::read_path_bytes_up_to`]).
+    #[must_use]
+    pub fn device_read_ceiling(&self) -> usize {
+        self.device_read_bytes
+    }
+
     /// The same tree, with `sink` as where a write to one of its own files is reported
     /// ([`FileWrites`]) — so the component holding the filesystem records what a program
     /// wrote as it writes it.

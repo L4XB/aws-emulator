@@ -116,6 +116,22 @@ pub trait ShellFiles {
     /// Remove the file at `path`.
     fn remove_file(&mut self, path: &str) -> Result<(), FileRefusal>;
 
+    /// Remove everything at or under `path`: the file it names, or the DIRECTORY it names with
+    /// every entry beneath it — what a removal asked to recurse does
+    /// ([`remove`]).
+    ///
+    /// What a program may NOT remove keeps itself and the directories above it, so a holder
+    /// answers this with what it did rather than with a removal it did not make; the utility
+    /// asks again afterwards and reports the refusal of what stayed.
+    ///
+    /// The default answers `EISDIR`, which is a holder whose directories are not its to take
+    /// away: the removal is then reported exactly as one that was not asked to recurse, because
+    /// nothing of the directory went. A holder that keeps a tree of its own implements it.
+    fn remove_tree(&mut self, path: &str) -> Result<(), FileRefusal> {
+        let _ = path;
+        Err(FileRefusal::IsADirectory)
+    }
+
     /// Whether anything is at `path` at all.
     fn exists(&self, path: &str) -> bool;
 
@@ -497,17 +513,44 @@ fn touch(arguments: &[String], files: &mut dyn ShellFiles) -> FileCommandOutcome
     outcome
 }
 
-/// `rm [-f] PATH...`: the files named removed.
+/// `rm [-f] [-r|-R] PATH...`: the files named removed.
 ///
 /// `-f` passes over a path there is nothing at ("do not write diagnostic messages … do not
-/// modify the exit status"), and a directory is not removed by this utility at all.
+/// modify the exit status").
+///
+/// `-r`, `-R` and `--recursive` ask for the hierarchy: "remove file hierarchies", so the
+/// directory a path names goes with every entry under it — which is the form a script takes the
+/// working directory it made away with ([`ShellFiles::remove_tree`]). WITHOUT one of them a
+/// directory is not removed by this utility at all, which is the `Is a directory` it reports
+/// for one, and a path naming a FILE is removed either way.
 fn remove(arguments: &[String], files: &mut dyn ShellFiles) -> FileCommandOutcome {
     let forced = arguments
         .iter()
         .any(|argument| argument.starts_with('-') && argument.contains('f'));
+    let recursive = arguments.iter().any(|argument| {
+        argument == "--recursive"
+            || (argument.starts_with('-')
+                && !argument.starts_with("--")
+                && (argument.contains('r') || argument.contains('R')))
+    });
     let mut outcome = FileCommandOutcome::succeeding();
     for path in operands_of(arguments) {
-        match files.remove_file(&path) {
+        let removal = if recursive && files.is_directory(&path) {
+            let removed = files.remove_tree(&path);
+            // What a program may NOT remove keeps itself and the directories above it
+            // ([`ShellFiles::remove_tree`]), so a hierarchy that is still there is a removal
+            // that did not happen, however much of it went: it is reported as the refusal the
+            // entry that stayed answers, and never as a removal nothing made.
+            match removed {
+                Ok(()) | Err(FileRefusal::NotFound) if files.is_directory(&path) => {
+                    Err(FileRefusal::ReadOnly)
+                }
+                removed => removed,
+            }
+        } else {
+            files.remove_file(&path)
+        };
+        match removal {
             Ok(()) => {}
             Err(FileRefusal::NotFound) if forced => {}
             Err(refusal) => {

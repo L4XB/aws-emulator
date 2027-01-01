@@ -381,11 +381,15 @@ async fn the_guest_reads_a_signed_identity_document_of_its_own_machine() {
             "case {case:?}: expected {member_name} {value:?} in the document, got {parsed}"
         );
     }
+    // The instant the instance was launched, in the form the published document carries it:
+    // an ISO-8601 UTC timestamp to the second, which is what every reader of the document
+    // parses (Amazon EC2 User Guide, "Instance identity documents").
+    let pending = parsed["pendingTime"]
+        .as_str()
+        .unwrap_or_else(|| panic!("case {case:?}: expected a pendingTime, got {parsed}"));
     assert!(
-        parsed["pendingTime"]
-            .as_str()
-            .is_some_and(|written| written.ends_with('Z') && written.contains('T')),
-        "case {case:?}: expected the instant the instance was launched, got {parsed}"
+        chrono::NaiveDateTime::parse_from_str(pending, "%Y-%m-%dT%H:%M:%SZ").is_ok(),
+        "case {case:?}: expected the launch instant to the second, got {pending:?}"
     );
 
     let signature = answered(&text, "signature")

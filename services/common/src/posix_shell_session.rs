@@ -765,6 +765,20 @@ impl ShellFiles for SessionFiles<'_> {
         }
     }
 
+    fn remove_tree(&mut self, path: &str) -> Result<(), FileRefusal> {
+        if let Some(refusal) = self.session.name_refusal(path) {
+            return Err(refusal);
+        }
+        if self.session.tree_is_read_only(path) {
+            return Err(FileRefusal::ReadOnly);
+        }
+        if self.session.tree_remove_tree(path) {
+            Ok(())
+        } else {
+            Err(FileRefusal::NotFound)
+        }
+    }
+
     fn exists(&self, path: &str) -> bool {
         self.session.tree_holds(path)
     }
@@ -4350,6 +4364,17 @@ mod program_path_tests;
 /// ones above have theirs.
 #[cfg(test)]
 mod directory_room_tests;
+
+/// The tests of the one rule about a removal asked for the HIERARCHY
+/// ([`ShellSession::tree_remove_tree`]) — their own file, for the reason the ones above have
+/// theirs.
+#[cfg(test)]
+mod recursive_removal_tests;
+
+/// The tests of the one rule about how many bytes a COUNTED read of a character device
+/// materialises ([`ShellSession::read_path_bytes_up_to`]) — their own file, for the same reason.
+#[cfg(test)]
+mod device_read_ceiling_tests;
 
 /// The UTILITIES this session performs itself ([`BUILT_IN_COMMANDS`], [`VOLUME_COMMANDS`] and
 /// the text filters), each over this session's own streams and its own tree — moved out of

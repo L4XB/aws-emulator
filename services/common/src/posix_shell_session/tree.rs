@@ -138,10 +138,14 @@ impl ShellSession {
     /// ([`crate::posix_shell_volume::ShellVolume::read_bytes_up_to`]) — so a utility taking a
     /// stated number of bytes off one (`head -c <n> /dev/zero`) is answered that many instead
     /// of the block a reader naming no count gets. The count is the program's own text, so it
-    /// is weighed against the allowance this run holds for its caller
-    /// ([`ShellSession::holding_at_most`]) before anything is materialised: a device read is
-    /// one of the places a line can make this process hold bytes, and it spends the same
-    /// allowance the captures and the kept streams do.
+    /// is weighed before anything is materialised: a device read is one of the places a line
+    /// can make this process hold bytes, so it spends the allowance this run holds for its
+    /// caller ([`ShellSession::holding_at_most`]) like the captures and the kept streams do —
+    /// and a run that states no such allowance is held to the figure the TREE's own owner
+    /// stated for one such read
+    /// ([`crate::posix_shell_volume::ShellVolume::device_read_ceiling`]), so "no allowance" is
+    /// never "no ceiling": the count a program wrote never reaches the device unweighed. A
+    /// count past whichever ceiling applies is answered with the bytes up to it.
     pub(super) fn read_path_bytes_up_to(
         &self,
         path: &str,
@@ -149,11 +153,13 @@ impl ShellSession {
     ) -> Option<Vec<u8>> {
         match (&self.volume, wanted) {
             (Some(volume), Some(wanted)) => {
-                let asked = match self.stream_room() {
-                    Some(room) => wanted.min(room),
-                    None => wanted,
-                };
-                volume.read_bytes_up_to(&self.at(path), asked)
+                // The count is weighed HERE, before the device is asked for anything: against
+                // the run's own allowance where it stated one, and against the figure this
+                // tree's owner stated for one such read either way — the owner of the tree is
+                // what knows how large a block a read of it may cost.
+                let most = volume.device_read_ceiling();
+                let room = self.stream_room().unwrap_or(most).min(most);
+                volume.read_bytes_up_to(&self.at(path), wanted.min(room))
             }
             _ => self.read_path_bytes(path),
         }
@@ -580,6 +586,60 @@ impl ShellSession {
             }
             None => false,
         }
+    }
+
+    /// Remove everything at or under `path` in the tree this session works over — the file it
+    /// names, or the DIRECTORY it names with every entry beneath it — answering whether
+    /// anything was removed.
+    ///
+    /// The whole-hierarchy sibling of [`Self::tree_remove_file`], which is what a removal asked
+    /// to recurse performs. A MACHINE's tree takes the subtree away itself
+    /// ([`crate::posix_shell_volume::ShellVolume::remove_tree`], which keeps what a program may
+    /// not remove and the directories above it). A session's OWN tree keys a file by its whole
+    /// path, so the subtree is every key at or under that path, together with the directories a
+    /// program MADE there ([`Self::tree_make_directories`]) — and the tree's own ROOT is the
+    /// tree rather than an entry of it, so it is never removed.
+    ///
+    /// A tree of an environment whose storage is READ-ONLY there keeps it all, exactly as a
+    /// single file's removal does ([`Self::outside_the_writable_directories`]).
+    pub(super) fn tree_remove_tree(&mut self, path: &str) -> bool {
+        let resolved = self.at(path);
+        if let Some(volume) = self.volume.as_mut() {
+            return volume.remove_tree(&resolved);
+        }
+        if self.outside_the_writable_directories(path) {
+            return false;
+        }
+        let Some(key) = file_path(&resolved) else {
+            return false;
+        };
+        let under = format!("{key}/");
+        let held: Vec<String> = self
+            .files
+            .keys()
+            .filter(|held| held.as_str() == key || held.starts_with(under.as_str()))
+            .cloned()
+            .collect();
+        let mut removed = false;
+        for file in held {
+            if let Some(contents) = self.files.remove(&file) {
+                self.tree_bytes = self
+                    .tree_bytes
+                    .saturating_sub(contents.len().saturating_add(file.len()));
+                removed = true;
+            }
+        }
+        let made: Vec<String> = self
+            .made_directories
+            .iter()
+            .filter(|made| made.as_str() == key || made.starts_with(under.as_str()))
+            .cloned()
+            .collect();
+        for directory in made {
+            self.made_directories.remove(&directory);
+            removed = true;
+        }
+        removed
     }
 
     /// EVERY filesystem mounted into the tree this session works over, as

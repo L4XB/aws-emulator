@@ -555,13 +555,27 @@ pub fn identity_document(machine: &GuestMachine) -> String {
         "instanceType": machine.instance_type,
         "kernelId": machine.kernel_id,
         "marketplaceProductCodes": ::serde_json::Value::Null,
-        "pendingTime": iso8601_utc(machine.launch_time),
+        "pendingTime": identity_document_instant(machine.launch_time),
         "privateIp": machine.private_ip,
         "ramdiskId": machine.ramdisk_id,
         "region": region_of_zone_name(&machine.availability_zone),
         "version": IDENTITY_DOCUMENT_VERSION,
     })
     .to_string()
+}
+
+/// The instant `at` as the identity document renders one: an ISO-8601 UTC timestamp to the
+/// SECOND, with no fractional part — the form AWS's own published document carries
+/// (`"pendingTime" : "2016-11-19T16:32:11Z"`, Amazon EC2 User Guide, "Instance identity
+/// documents"), and the form every reader of that document parses it in.
+///
+/// The instant itself is the one the store holds, truncated to the second it falls in rather
+/// than rounded, so the document names the second the launch was pending in.
+fn identity_document_instant(at: ::std::time::SystemTime) -> String {
+    let since = at
+        .duration_since(::std::time::UNIX_EPOCH)
+        .unwrap_or_default();
+    iso8601_utc(::std::time::UNIX_EPOCH + ::std::time::Duration::from_secs(since.as_secs()))
 }
 
 /// The signature the metadata service publishes for `document`: the RSASSA-PKCS1-v1_5
@@ -585,4 +599,63 @@ pub fn identity_document_signature(document: &str) -> Option<String> {
 fn signing_key() -> Option<&'static SigningKey> {
     static KEY: OnceLock<Option<SigningKey>> = OnceLock::new();
     KEY.get_or_init(|| SigningKey::generate(RS256)).as_ref()
+}
+
+#[cfg(test)]
+mod tests {
+    use ::std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+    use super::identity_document_instant;
+
+    /// RULE: every instant the identity document names is written as an ISO-8601 UTC timestamp
+    /// to the SECOND — four-digit year, `T`, the time of day, `Z` — with no fractional part,
+    /// whatever sub-second part the instant the store holds carries.
+    ///
+    /// The rows differ along what the rule generalises over: the sub-second part of the instant
+    /// (none, the smallest there is, the microseconds a clock reading carries, the largest below
+    /// a second) and the second it falls in (the epoch itself, and instants decades apart).
+    #[test]
+    fn the_identity_documents_instants_are_written_to_the_second() {
+        // (case, the instant, the text the document carries for it)
+        let rows: [(&str, SystemTime, &str); 6] = [
+            ("the epoch itself", UNIX_EPOCH, "1970-01-01T00:00:00Z"),
+            (
+                "a whole second",
+                UNIX_EPOCH + Duration::from_secs(1_479_573_131),
+                "2016-11-19T16:32:11Z",
+            ),
+            (
+                "the smallest sub-second part there is",
+                UNIX_EPOCH + Duration::from_secs(1_479_573_131) + Duration::from_nanos(1),
+                "2016-11-19T16:32:11Z",
+            ),
+            (
+                "the microseconds a clock reading carries",
+                UNIX_EPOCH + Duration::from_secs(1_767_217_882) + Duration::from_micros(410_079),
+                "2025-12-31T21:51:22Z",
+            ),
+            (
+                "the largest sub-second part below a second",
+                UNIX_EPOCH + Duration::from_secs(1_767_217_882) + Duration::from_nanos(999_999_999),
+                "2025-12-31T21:51:22Z",
+            ),
+            (
+                "an instant decades on",
+                UNIX_EPOCH + Duration::from_secs(2_524_608_000),
+                "2050-01-01T00:00:00Z",
+            ),
+        ];
+
+        for (case, at, expected) in rows {
+            let written = identity_document_instant(at);
+            assert_eq!(
+                written, expected,
+                "case {case:?}: expected the document to carry {expected:?}, got {written:?}"
+            );
+            assert!(
+                !written.contains('.') && written.ends_with('Z'),
+                "case {case:?}: expected an instant to the second ending in Z, got {written:?}"
+            );
+        }
+    }
 }

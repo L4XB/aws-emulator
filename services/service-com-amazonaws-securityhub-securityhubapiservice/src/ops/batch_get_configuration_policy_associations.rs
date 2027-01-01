@@ -1,15 +1,7 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op BatchGetConfigurationPolicyAssociations
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `BatchGetConfigurationPolicyAssociations`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`BatchGetConfigurationPolicyAssociations::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Local in-memory support for regional aggregation or central configuration.
 //!
 //! ## Shape of an operation
 //!
@@ -98,7 +90,9 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-securityhub-securityhub
 // here — hence the `BatchGetConfigurationPolicyAssociationsError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.securityhub#BatchGetConfigurationPolicyAssociations")]
+#[smithy_macros::operation_error(
+    "com.amazonaws.securityhub#BatchGetConfigurationPolicyAssociations"
+)]
 #[derive(Debug)]
 pub enum BatchGetConfigurationPolicyAssociationsErrorModeled {
     AccessDeniedException(AccessDeniedException),
@@ -112,13 +106,16 @@ pub enum BatchGetConfigurationPolicyAssociationsErrorModeled {
 /// This operation's error channel, as the generated `impl Operation` names it
 /// (`crate::ops::batch_get_configuration_policy_associations::BatchGetConfigurationPolicyAssociationsError`). Wrapping the modeled enum is what
 /// lets a scaffolded operation answer 501 for one whose model declares no errors at all.
-pub type BatchGetConfigurationPolicyAssociationsError = crate::scaffolded::Scaffolded<BatchGetConfigurationPolicyAssociationsErrorModeled>;
+pub type BatchGetConfigurationPolicyAssociationsError =
+    crate::scaffolded::Scaffolded<BatchGetConfigurationPolicyAssociationsErrorModeled>;
 
 /// Lets `?` and `.into()` lift a modeled failure into the error channel, so an
 /// implemented handler writes `Err(SomeModeledError.into())` rather than naming the
 /// wrapper variant. See `crate::scaffolded` for how to drop the wrapper entirely once
 /// this operation is implemented.
-impl From<BatchGetConfigurationPolicyAssociationsErrorModeled> for BatchGetConfigurationPolicyAssociationsError {
+impl From<BatchGetConfigurationPolicyAssociationsErrorModeled>
+    for BatchGetConfigurationPolicyAssociationsError
+{
     fn from(modeled: BatchGetConfigurationPolicyAssociationsErrorModeled) -> Self {
         crate::scaffolded::Scaffolded::Modeled(modeled)
     }
@@ -151,8 +148,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     type Error = BatchGetConfigurationPolicyAssociationsError;
 
     const NAME: &'static str = "BatchGetConfigurationPolicyAssociations";
-    const INPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::BATCH_GET_CONFIGURATION_POLICY_ASSOCIATIONS_INPUT_SCHEMA;
-    const OUTPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::BATCH_GET_CONFIGURATION_POLICY_ASSOCIATIONS_OUTPUT_SCHEMA;
+    const INPUT_SCHEMA: &'static ::aws_smithy_schema::Schema =
+        super::types::BATCH_GET_CONFIGURATION_POLICY_ASSOCIATIONS_INPUT_SCHEMA;
+    const OUTPUT_SCHEMA: &'static ::aws_smithy_schema::Schema =
+        super::types::BATCH_GET_CONFIGURATION_POLICY_ASSOCIATIONS_OUTPUT_SCHEMA;
     const SUCCESS_STATUS: u16 = 200u16;
 
     async fn handle(
@@ -160,18 +159,59 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `BatchGetConfigurationPolicyAssociations` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(BatchGetConfigurationPolicyAssociationsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("BatchGetConfigurationPolicyAssociations"))
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            BatchGetConfigurationPolicyAssociationsError::Modeled(
+                BatchGetConfigurationPolicyAssociationsErrorModeled::InternalException(
+                    InternalException {
+                        message: Some("Service state unavailable".to_owned()),
+                        code: Some("InternalException".to_owned()),
+                    },
+                ),
+            )
+        })?;
+        let key = crate::state::hub_key(ctx);
+        let mut store = state.lock();
+        if !store.home_admin(&key) {
+            return Err(BatchGetConfigurationPolicyAssociationsError::Modeled(BatchGetConfigurationPolicyAssociationsErrorModeled::InvalidAccessException(InvalidAccessException {
+                message: Some("Requires the delegated administrator in the home Region and the appropriate organization configuration".to_owned()), code: Some("InvalidAccessException".to_owned()),
+            })));
+        }
+        let instance = store.central.get_mut(&key).ok_or_else(|| BatchGetConfigurationPolicyAssociationsError::Modeled(BatchGetConfigurationPolicyAssociationsErrorModeled::InvalidAccessException(InvalidAccessException {
+            message: Some("Requires the delegated administrator in the home Region and the appropriate organization configuration".to_owned()), code: Some("InvalidAccessException".to_owned()),
+        })))?;
+        let mut rows = Vec::new();
+        let mut missing = Vec::new();
+        for request in input.configuration_policy_association_identifiers {
+            let target = request
+                .target
+                .as_ref()
+                .and_then(crate::state::policy_target)
+                .ok_or_else(|| {
+                    BatchGetConfigurationPolicyAssociationsError::Modeled(
+                        BatchGetConfigurationPolicyAssociationsErrorModeled::InvalidInputException(
+                            InvalidInputException {
+                                message: Some(
+                                    "Invalid or unsupported central configuration request"
+                                        .to_owned(),
+                                ),
+                                code: Some("InvalidInputException".to_owned()),
+                            },
+                        ),
+                    )
+                })?;
+            if let Some(item) = instance.associations.get(&target) {
+                rows.push(item.clone());
+            } else {
+                missing.push(UnprocessedConfigurationPolicyAssociation {
+                    configuration_policy_association_identifiers: Some(request),
+                    error_code: Some("ResourceNotFoundException".to_owned()),
+                    error_reason: Some("No direct association".to_owned()),
+                });
+            }
+        }
+        Ok(BatchGetConfigurationPolicyAssociationsOutput {
+            configuration_policy_associations: Some(rows),
+            unprocessed_configuration_policy_associations: Some(missing),
+        })
     }
 }

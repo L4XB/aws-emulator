@@ -1,15 +1,7 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListConfigurationPolicyAssociations
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListConfigurationPolicyAssociations`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListConfigurationPolicyAssociations::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Local in-memory support for regional aggregation or central configuration.
 //!
 //! ## Shape of an operation
 //!
@@ -122,13 +114,16 @@ pub enum ListConfigurationPolicyAssociationsErrorModeled {
 /// This operation's error channel, as the generated `impl Operation` names it
 /// (`crate::ops::list_configuration_policy_associations::ListConfigurationPolicyAssociationsError`). Wrapping the modeled enum is what
 /// lets a scaffolded operation answer 501 for one whose model declares no errors at all.
-pub type ListConfigurationPolicyAssociationsError = crate::scaffolded::Scaffolded<ListConfigurationPolicyAssociationsErrorModeled>;
+pub type ListConfigurationPolicyAssociationsError =
+    crate::scaffolded::Scaffolded<ListConfigurationPolicyAssociationsErrorModeled>;
 
 /// Lets `?` and `.into()` lift a modeled failure into the error channel, so an
 /// implemented handler writes `Err(SomeModeledError.into())` rather than naming the
 /// wrapper variant. See `crate::scaffolded` for how to drop the wrapper entirely once
 /// this operation is implemented.
-impl From<ListConfigurationPolicyAssociationsErrorModeled> for ListConfigurationPolicyAssociationsError {
+impl From<ListConfigurationPolicyAssociationsErrorModeled>
+    for ListConfigurationPolicyAssociationsError
+{
     fn from(modeled: ListConfigurationPolicyAssociationsErrorModeled) -> Self {
         crate::scaffolded::Scaffolded::Modeled(modeled)
     }
@@ -161,8 +156,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     type Error = ListConfigurationPolicyAssociationsError;
 
     const NAME: &'static str = "ListConfigurationPolicyAssociations";
-    const INPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::LIST_CONFIGURATION_POLICY_ASSOCIATIONS_INPUT_SCHEMA;
-    const OUTPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::LIST_CONFIGURATION_POLICY_ASSOCIATIONS_OUTPUT_SCHEMA;
+    const INPUT_SCHEMA: &'static ::aws_smithy_schema::Schema =
+        super::types::LIST_CONFIGURATION_POLICY_ASSOCIATIONS_INPUT_SCHEMA;
+    const OUTPUT_SCHEMA: &'static ::aws_smithy_schema::Schema =
+        super::types::LIST_CONFIGURATION_POLICY_ASSOCIATIONS_OUTPUT_SCHEMA;
     const SUCCESS_STATUS: u16 = 200u16;
 
     async fn handle(
@@ -170,18 +167,63 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListConfigurationPolicyAssociations` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListConfigurationPolicyAssociationsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListConfigurationPolicyAssociations"))
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            ListConfigurationPolicyAssociationsError::Modeled(
+                ListConfigurationPolicyAssociationsErrorModeled::InternalException(
+                    InternalException {
+                        message: Some("Service state unavailable".to_owned()),
+                        code: Some("InternalException".to_owned()),
+                    },
+                ),
+            )
+        })?;
+        let key = crate::state::hub_key(ctx);
+        let mut store = state.lock();
+        if !store.home_admin(&key) {
+            return Err(ListConfigurationPolicyAssociationsError::Modeled(ListConfigurationPolicyAssociationsErrorModeled::InvalidAccessException(InvalidAccessException {
+                message: Some("Requires the delegated administrator in the home Region and the appropriate organization configuration".to_owned()), code: Some("InvalidAccessException".to_owned()),
+            })));
+        }
+        let instance = store.central.get_mut(&key).ok_or_else(|| ListConfigurationPolicyAssociationsError::Modeled(ListConfigurationPolicyAssociationsErrorModeled::InvalidAccessException(InvalidAccessException {
+            message: Some("Requires the delegated administrator in the home Region and the appropriate organization configuration".to_owned()), code: Some("InvalidAccessException".to_owned()),
+        })))?;
+        let rows = instance
+            .associations
+            .values()
+            .filter(|a| {
+                input.filters.as_ref().is_none_or(|f| {
+                    (f.configuration_policy_id.is_none()
+                        || f.configuration_policy_id == a.configuration_policy_id)
+                        && (f.association_type.is_none()
+                            || f.association_type == a.association_type)
+                        && (f.association_status.is_none()
+                            || f.association_status == a.association_status)
+                })
+            })
+            .cloned()
+            .collect();
+        let prefix = format!("links:{key:?}:{:?}:", input.filters);
+        let (rows, next_token) = crate::state::policy_page(
+            rows,
+            input.next_token.as_deref(),
+            input.max_results,
+            &prefix,
+        )
+        .ok_or_else(|| {
+            ListConfigurationPolicyAssociationsError::Modeled(
+                ListConfigurationPolicyAssociationsErrorModeled::InvalidInputException(
+                    InvalidInputException {
+                        message: Some(
+                            "Invalid or unsupported central configuration request".to_owned(),
+                        ),
+                        code: Some("InvalidInputException".to_owned()),
+                    },
+                ),
+            )
+        })?;
+        Ok(ListConfigurationPolicyAssociationsOutput {
+            configuration_policy_association_summaries: Some(rows),
+            next_token,
+        })
     }
 }

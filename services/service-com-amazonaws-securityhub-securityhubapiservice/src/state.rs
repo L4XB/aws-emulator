@@ -377,6 +377,7 @@ pub struct ComAmazonawsSecurityhubSecurityhubapiserviceState {
     /// The organization's delegated administrator designations, keyed by Region +
     /// `SecurityHubFeature` — the identity [`OrganizationAdminKey`] describes.
     pub organization_admins: HashMap<OrganizationAdminKey, OrganizationAdminRecord>,
+    pub(crate) central: HashMap<HubKey, CentralPolicies>,
     /// What each hub has customized about a published security control, keyed by hub +
     /// `SecurityControlId`: a control's custom parameter values are per account and
     /// Region, exactly like the hub whose findings the control's checks produce.
@@ -861,10 +862,7 @@ pub fn standards_subscription_arn(key: &HubKey, definition: &StandardDefinition)
     ::engine::emulator_arn(
         ARN_NAMESPACE,
         &key.1,
-        &format!(
-            "subscription/{}/v/{}",
-            definition.slug, definition.version
-        ),
+        &format!("subscription/{}/v/{}", definition.slug, definition.version),
     )
 }
 
@@ -1591,9 +1589,7 @@ pub const STANDARDS_CONTROL_CATALOG: [StandardControlSet; 15] = [
 /// The controls `definition`'s standard publishes, in the published order. The single
 /// definition of which controls a standard carries, so every operation that addresses
 /// a standards control resolves the same set.
-pub fn standard_controls(
-    definition: &StandardDefinition,
-) -> &'static [StandardsControlDefinition] {
+pub fn standard_controls(definition: &StandardDefinition) -> &'static [StandardsControlDefinition] {
     STANDARDS_CONTROL_CATALOG
         .iter()
         .find(|set| set.slug == definition.slug && set.version == definition.version)
@@ -1666,7 +1662,11 @@ pub fn standards_control_view(
 ) -> StandardsControl {
     let status = record.control_statuses.get(control.control_id);
     StandardsControl {
-        standards_control_arn: Some(standards_control_arn(region, definition, control.control_id)),
+        standards_control_arn: Some(standards_control_arn(
+            region,
+            definition,
+            control.control_id,
+        )),
         control_status: Some(subscription_control_status(record, control.control_id).to_string()),
         disabled_reason: status.and_then(|status| status.disabled_reason.clone()),
         control_status_updated_at: Some(
@@ -1904,11 +1904,8 @@ pub fn parse_iso8601_nanos(text: &str) -> Option<i128> {
 /// response member the model types as a timestamp rather than a string. `None` when
 /// the text is not a valid instant.
 pub fn parse_iso8601(text: &str) -> Option<::aws_smithy_types::DateTime> {
-    ::aws_smithy_types::DateTime::from_str(
-        text,
-        ::aws_smithy_types::date_time::Format::DateTime,
-    )
-    .ok()
+    ::aws_smithy_types::DateTime::from_str(text, ::aws_smithy_types::date_time::Format::DateTime)
+        .ok()
 }
 
 /// An instant in the whole nanoseconds since the epoch that [`parse_iso8601_nanos`]
@@ -1934,14 +1931,22 @@ pub const MAX_TAGS_PER_RESOURCE: usize = 50;
 /// parameter, not a missing resource.
 pub fn is_well_formed_arn(arn: &str) -> bool {
     let mut fields = arn.splitn(6, ':');
-    let (Some("arn"), Some(partition), Some(service), Some(_region), Some(_account), Some(resource)) = (
+    let (
+        Some("arn"),
+        Some(partition),
+        Some(service),
+        Some(_region),
+        Some(_account),
+        Some(resource),
+    ) = (
         fields.next(),
         fields.next(),
         fields.next(),
         fields.next(),
         fields.next(),
         fields.next(),
-    ) else {
+    )
+    else {
         return false;
     };
     !partition.is_empty() && !service.is_empty() && !resource.is_empty()
@@ -2295,8 +2300,9 @@ pub fn date_filters_match(
     for filter in filters {
         let mut matches = true;
         if let Some(start) = filter.start.as_deref() {
-            let start = parse_iso8601_nanos(start)
-                .ok_or_else(|| format!("Filter {attribute}: Start must be an ISO-8601 timestamp"))?;
+            let start = parse_iso8601_nanos(start).ok_or_else(|| {
+                format!("Filter {attribute}: Start must be an ISO-8601 timestamp")
+            })?;
             matches &= instant >= start;
         }
         if let Some(end) = filter.end.as_deref() {
@@ -2379,7 +2385,10 @@ pub fn string_attribute<'a>(
         "WorkflowState" => one(finding.workflow_state.as_deref()),
         "WorkflowStatus" => one(finding.workflow.as_ref().and_then(|w| w.status.as_deref())),
         "VerificationState" => one(finding.verification_state.as_deref()),
-        "ComplianceStatus" => one(finding.compliance.as_ref().and_then(|c| c.status.as_deref())),
+        "ComplianceStatus" => one(finding
+            .compliance
+            .as_ref()
+            .and_then(|c| c.status.as_deref())),
         "ComplianceSecurityControlId" => one(finding
             .compliance
             .as_ref()
@@ -2537,11 +2546,7 @@ pub fn new_automation_rule_arn(
         write_seq,
         now_nanos,
     );
-    ::engine::emulator_arn(
-        ARN_NAMESPACE,
-        region,
-        &format!("automation-rule/{rule_id}"),
-    )
+    ::engine::emulator_arn(ARN_NAMESPACE, region, &format!("automation-rule/{rule_id}"))
 }
 
 /// The `AutomationRulesFindingFilters` string members this emulator evaluates,
@@ -2711,7 +2716,9 @@ pub fn validate_criteria(criteria: &AutomationRulesFindingFilters) -> Result<(),
         // A filter with no `Value` names no predicate; a rule may not act on
         // findings a criterion did not actually select.
         if filters.iter().any(|f| f.value.is_none()) {
-            return Err(format!("Filter {attribute}: every filter must carry a Value"));
+            return Err(format!(
+                "Filter {attribute}: every filter must carry a Value"
+            ));
         }
     }
     for (attribute, filters) in criteria_number_bindings(criteria) {
@@ -2730,8 +2737,10 @@ pub fn validate_criteria(criteria: &AutomationRulesFindingFilters) -> Result<(),
                     "Filter {attribute}: every filter must carry Start, End or DateRange"
                 ));
             }
-            for (member, bound) in [("Start", filter.start.as_deref()), ("End", filter.end.as_deref())]
-            {
+            for (member, bound) in [
+                ("Start", filter.start.as_deref()),
+                ("End", filter.end.as_deref()),
+            ] {
                 if let Some(bound) = bound {
                     if parse_iso8601_nanos(bound).is_none() {
                         return Err(format!(
@@ -2811,7 +2820,8 @@ fn finding_field_values(finding: &AwsSecurityFinding) -> BTreeMap<String, String
     use ::aws_smithy_schema::codec::{Codec, FinishSerializer};
     use ::aws_smithy_schema::serde::ShapeSerializer;
 
-    let mut serializer = ::aws_smithy_schema_server::json::JsonCodec::rest_json().create_serializer();
+    let mut serializer =
+        ::aws_smithy_schema_server::json::JsonCodec::rest_json().create_serializer();
     let mut values = BTreeMap::new();
     if serializer
         .write_struct(&AwsSecurityFinding::SCHEMA, finding)
@@ -3248,7 +3258,9 @@ pub fn is_minted_resource_id(value: &str) -> bool {
             return false;
         };
         if group.len() != width
-            || !group.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+            || !group
+                .bytes()
+                .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
         {
             return false;
         }
@@ -3264,4 +3276,137 @@ pub fn finding_aggregator_arn(region: &str, id: &str) -> String {
         region,
         &format!("{FINDING_AGGREGATOR_RESOURCE_TYPE}/{id}"),
     )
+}
+
+impl ComAmazonawsSecurityhubSecurityhubapiserviceState {
+    pub(crate) fn home_admin(&self, key: &HubKey) -> bool {
+        self.hubs.contains_key(key)
+            && self
+                .finding_aggregators
+                .get(&key.0)
+                .is_some_and(|a| a.finding_aggregation_region == key.1)
+            && self
+                .organization_admins
+                .get(&organization_admin_key(&key.1, SECURITY_HUB_FEATURE_CSPM))
+                .is_some_and(|a| a.status == ADMIN_STATUS_ENABLED && a.admin_account_id == key.0)
+    }
+}
+
+/// Direct associations only. No account tree or compliance scans are simulated.
+#[derive(Debug, Default)]
+pub(crate) struct CentralPolicies {
+    pub policies:
+        std::collections::BTreeMap<String, crate::ops::types::CreateConfigurationPolicyOutput>,
+    pub associations: std::collections::BTreeMap<
+        (String, String),
+        crate::ops::types::ConfigurationPolicyAssociationSummary,
+    >,
+}
+
+impl CentralPolicies {
+    pub fn resolve(&self, identifier: &str) -> Option<String> {
+        self.policies
+            .iter()
+            .find(|(id, item)| *id == identifier || item.arn.as_deref() == Some(identifier))
+            .map(|(id, _)| id.clone())
+    }
+}
+
+pub(crate) fn valid_policy(policy: &crate::ops::types::Policy) -> bool {
+    use crate::ops::types::Policy;
+    let Policy::SecurityHub(hub) = policy;
+    let unique = |values: &Option<Vec<String>>| {
+        values.as_ref().is_none_or(|v| {
+            v.iter().all(|id| !id.is_empty())
+                && v.iter().collect::<std::collections::HashSet<_>>().len() == v.len()
+        })
+    };
+    if !unique(&hub.enabled_standard_identifiers) || hub.service_enabled.is_none() {
+        return false;
+    }
+    let Some(controls) = &hub.security_controls_configuration else {
+        return true;
+    };
+    let allowed = &controls.enabled_security_control_identifiers;
+    let denied = &controls.disabled_security_control_identifiers;
+    let mut ids = std::collections::HashSet::new();
+    !(allowed.is_some() && denied.is_some())
+        && unique(allowed)
+        && unique(denied)
+        && controls
+            .security_control_custom_parameters
+            .iter()
+            .flatten()
+            .all(|setting| {
+                let Some(id) = setting.security_control_id.as_ref() else {
+                    return false;
+                };
+                !id.is_empty()
+                    && ids.insert(id)
+                    && setting.parameters.as_ref().is_some_and(|map| {
+                        !map.is_empty()
+                            && map.values().all(|p| match p.value_type.as_str() {
+                                "CUSTOM" => p.value.is_some(),
+                                "DEFAULT" => p.value.is_none(),
+                                _ => false,
+                            })
+                    })
+            })
+}
+
+pub(crate) fn policy_target(target: &crate::ops::types::Target) -> Option<(String, String)> {
+    use crate::ops::types::Target;
+    let valid = |s: &str| {
+        s.bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+    };
+    let (kind, id) = match target {
+        Target::AccountId(id) if id.len() == 12 && id.bytes().all(|b| b.is_ascii_digit()) => {
+            ("ACCOUNT", id)
+        }
+        Target::OrganizationalUnitId(id)
+            if id
+                .strip_prefix("ou-")
+                .and_then(|v| v.split_once('-'))
+                .is_some_and(|(r, u)| {
+                    (4..=32).contains(&r.len())
+                        && (8..=32).contains(&u.len())
+                        && valid(r)
+                        && valid(u)
+                }) =>
+        {
+            ("ORGANIZATIONAL_UNIT", id)
+        }
+        Target::RootId(id)
+            if id
+                .strip_prefix("r-")
+                .is_some_and(|r| (4..=32).contains(&r.len()) && valid(r)) =>
+        {
+            ("ROOT", id)
+        }
+        _ => return None,
+    };
+    Some((kind.to_owned(), id.clone()))
+}
+
+pub(crate) fn policy_page<T>(
+    rows: Vec<T>,
+    cursor: Option<&str>,
+    size: Option<i32>,
+    prefix: &str,
+) -> Option<(Vec<T>, Option<String>)> {
+    let count = size.unwrap_or(100);
+    if !(1..=100).contains(&count) {
+        return None;
+    }
+    let start = match cursor {
+        Some(token) => decode_list_token(prefix, token).filter(|n| *n > 0 && *n < rows.len())?,
+        None => 0,
+    };
+    let end = start + count as usize;
+    let next = (end < rows.len()).then(|| encode_list_token(prefix, end));
+    Some((
+        rows.into_iter().skip(start).take(count as usize).collect(),
+        next,
+    ))
 }

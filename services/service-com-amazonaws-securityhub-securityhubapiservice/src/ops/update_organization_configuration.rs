@@ -1,15 +1,7 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op UpdateOrganizationConfiguration
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `UpdateOrganizationConfiguration`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`UpdateOrganizationConfiguration::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Local in-memory support for regional aggregation or central configuration.
 //!
 //! ## Shape of an operation
 //!
@@ -121,7 +113,8 @@ pub enum UpdateOrganizationConfigurationErrorModeled {
 /// This operation's error channel, as the generated `impl Operation` names it
 /// (`crate::ops::update_organization_configuration::UpdateOrganizationConfigurationError`). Wrapping the modeled enum is what
 /// lets a scaffolded operation answer 501 for one whose model declares no errors at all.
-pub type UpdateOrganizationConfigurationError = crate::scaffolded::Scaffolded<UpdateOrganizationConfigurationErrorModeled>;
+pub type UpdateOrganizationConfigurationError =
+    crate::scaffolded::Scaffolded<UpdateOrganizationConfigurationErrorModeled>;
 
 /// Lets `?` and `.into()` lift a modeled failure into the error channel, so an
 /// implemented handler writes `Err(SomeModeledError.into())` rather than naming the
@@ -160,8 +153,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     type Error = UpdateOrganizationConfigurationError;
 
     const NAME: &'static str = "UpdateOrganizationConfiguration";
-    const INPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::UPDATE_ORGANIZATION_CONFIGURATION_INPUT_SCHEMA;
-    const OUTPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::UPDATE_ORGANIZATION_CONFIGURATION_OUTPUT_SCHEMA;
+    const INPUT_SCHEMA: &'static ::aws_smithy_schema::Schema =
+        super::types::UPDATE_ORGANIZATION_CONFIGURATION_INPUT_SCHEMA;
+    const OUTPUT_SCHEMA: &'static ::aws_smithy_schema::Schema =
+        super::types::UPDATE_ORGANIZATION_CONFIGURATION_OUTPUT_SCHEMA;
     const SUCCESS_STATUS: u16 = 200u16;
 
     async fn handle(
@@ -169,18 +164,41 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `UpdateOrganizationConfiguration` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(UpdateOrganizationConfigurationErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("UpdateOrganizationConfiguration"))
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            UpdateOrganizationConfigurationError::Modeled(
+                UpdateOrganizationConfigurationErrorModeled::InternalException(InternalException {
+                    message: Some("Service state unavailable".to_owned()),
+                    code: Some("InternalException".to_owned()),
+                }),
+            )
+        })?;
+        let key = crate::state::hub_key(ctx);
+        let mut store = state.lock();
+        if !store.home_admin(&key) {
+            return Err(UpdateOrganizationConfigurationError::Modeled(UpdateOrganizationConfigurationErrorModeled::InvalidAccessException(InvalidAccessException {
+                message: Some("Requires the delegated administrator in the home Region and the appropriate organization configuration".to_owned()), code: Some("InvalidAccessException".to_owned()),
+            })));
+        }
+        if input.auto_enable
+            || input.auto_enable_standards.as_deref() != Some("NONE")
+            || input
+                .organization_configuration
+                .as_ref()
+                .and_then(|v| v.configuration_type.as_deref())
+                != Some("CENTRAL")
+        {
+            return Err(UpdateOrganizationConfigurationError::Modeled(
+                UpdateOrganizationConfigurationErrorModeled::InvalidInputException(
+                    InvalidInputException {
+                        message: Some(
+                            "Invalid or unsupported central configuration request".to_owned(),
+                        ),
+                        code: Some("InvalidInputException".to_owned()),
+                    },
+                ),
+            ));
+        }
+        store.central.entry(key).or_default();
+        Ok(UpdateOrganizationConfigurationOutput {})
     }
 }

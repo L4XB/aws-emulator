@@ -1,15 +1,7 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op GetConfigurationPolicy
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `GetConfigurationPolicy`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`GetConfigurationPolicy::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Local in-memory support for regional aggregation or central configuration.
 //!
 //! ## Shape of an operation
 //!
@@ -120,7 +112,8 @@ pub enum GetConfigurationPolicyErrorModeled {
 /// This operation's error channel, as the generated `impl Operation` names it
 /// (`crate::ops::get_configuration_policy::GetConfigurationPolicyError`). Wrapping the modeled enum is what
 /// lets a scaffolded operation answer 501 for one whose model declares no errors at all.
-pub type GetConfigurationPolicyError = crate::scaffolded::Scaffolded<GetConfigurationPolicyErrorModeled>;
+pub type GetConfigurationPolicyError =
+    crate::scaffolded::Scaffolded<GetConfigurationPolicyErrorModeled>;
 
 /// Lets `?` and `.into()` lift a modeled failure into the error channel, so an
 /// implemented handler writes `Err(SomeModeledError.into())` rather than naming the
@@ -159,8 +152,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     type Error = GetConfigurationPolicyError;
 
     const NAME: &'static str = "GetConfigurationPolicy";
-    const INPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::GET_CONFIGURATION_POLICY_INPUT_SCHEMA;
-    const OUTPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::GET_CONFIGURATION_POLICY_OUTPUT_SCHEMA;
+    const INPUT_SCHEMA: &'static ::aws_smithy_schema::Schema =
+        super::types::GET_CONFIGURATION_POLICY_INPUT_SCHEMA;
+    const OUTPUT_SCHEMA: &'static ::aws_smithy_schema::Schema =
+        super::types::GET_CONFIGURATION_POLICY_OUTPUT_SCHEMA;
     const SUCCESS_STATUS: u16 = 200u16;
 
     async fn handle(
@@ -168,18 +163,43 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `GetConfigurationPolicy` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(GetConfigurationPolicyErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("GetConfigurationPolicy"))
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            GetConfigurationPolicyError::Modeled(
+                GetConfigurationPolicyErrorModeled::InternalException(InternalException {
+                    message: Some("Service state unavailable".to_owned()),
+                    code: Some("InternalException".to_owned()),
+                }),
+            )
+        })?;
+        let key = crate::state::hub_key(ctx);
+        let mut store = state.lock();
+        if !store.home_admin(&key) {
+            return Err(GetConfigurationPolicyError::Modeled(GetConfigurationPolicyErrorModeled::InvalidAccessException(InvalidAccessException {
+                message: Some("Requires the delegated administrator in the home Region and the appropriate organization configuration".to_owned()), code: Some("InvalidAccessException".to_owned()),
+            })));
+        }
+        let instance = store.central.get_mut(&key).ok_or_else(|| GetConfigurationPolicyError::Modeled(GetConfigurationPolicyErrorModeled::InvalidAccessException(InvalidAccessException {
+            message: Some("Requires the delegated administrator in the home Region and the appropriate organization configuration".to_owned()), code: Some("InvalidAccessException".to_owned()),
+        })))?;
+        let id = instance.resolve(&input.identifier).ok_or_else(|| {
+            GetConfigurationPolicyError::Modeled(
+                GetConfigurationPolicyErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: Some("Unknown policy or direct association".to_owned()),
+                        code: Some("ResourceNotFoundException".to_owned()),
+                    },
+                ),
+            )
+        })?;
+        let item = instance.policies[&id].clone();
+        Ok(GetConfigurationPolicyOutput {
+            arn: item.arn,
+            id: item.id,
+            name: item.name,
+            description: item.description,
+            created_at: item.created_at,
+            updated_at: item.updated_at,
+            configuration_policy: item.configuration_policy,
+        })
     }
 }

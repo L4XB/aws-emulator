@@ -1,15 +1,7 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DescribeOrganizationConfiguration
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DescribeOrganizationConfiguration`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DescribeOrganizationConfiguration::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Local in-memory support for regional aggregation or central configuration.
 //!
 //! ## Shape of an operation
 //!
@@ -114,13 +106,16 @@ pub enum DescribeOrganizationConfigurationErrorModeled {
 /// This operation's error channel, as the generated `impl Operation` names it
 /// (`crate::ops::describe_organization_configuration::DescribeOrganizationConfigurationError`). Wrapping the modeled enum is what
 /// lets a scaffolded operation answer 501 for one whose model declares no errors at all.
-pub type DescribeOrganizationConfigurationError = crate::scaffolded::Scaffolded<DescribeOrganizationConfigurationErrorModeled>;
+pub type DescribeOrganizationConfigurationError =
+    crate::scaffolded::Scaffolded<DescribeOrganizationConfigurationErrorModeled>;
 
 /// Lets `?` and `.into()` lift a modeled failure into the error channel, so an
 /// implemented handler writes `Err(SomeModeledError.into())` rather than naming the
 /// wrapper variant. See `crate::scaffolded` for how to drop the wrapper entirely once
 /// this operation is implemented.
-impl From<DescribeOrganizationConfigurationErrorModeled> for DescribeOrganizationConfigurationError {
+impl From<DescribeOrganizationConfigurationErrorModeled>
+    for DescribeOrganizationConfigurationError
+{
     fn from(modeled: DescribeOrganizationConfigurationErrorModeled) -> Self {
         crate::scaffolded::Scaffolded::Modeled(modeled)
     }
@@ -153,8 +148,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     type Error = DescribeOrganizationConfigurationError;
 
     const NAME: &'static str = "DescribeOrganizationConfiguration";
-    const INPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::DESCRIBE_ORGANIZATION_CONFIGURATION_INPUT_SCHEMA;
-    const OUTPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::DESCRIBE_ORGANIZATION_CONFIGURATION_OUTPUT_SCHEMA;
+    const INPUT_SCHEMA: &'static ::aws_smithy_schema::Schema =
+        super::types::DESCRIBE_ORGANIZATION_CONFIGURATION_INPUT_SCHEMA;
+    const OUTPUT_SCHEMA: &'static ::aws_smithy_schema::Schema =
+        super::types::DESCRIBE_ORGANIZATION_CONFIGURATION_OUTPUT_SCHEMA;
     const SUCCESS_STATUS: u16 = 200u16;
 
     async fn handle(
@@ -162,18 +159,34 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DescribeOrganizationConfiguration` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DescribeOrganizationConfigurationErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DescribeOrganizationConfiguration"))
+        let _ = input;
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            DescribeOrganizationConfigurationError::Modeled(
+                DescribeOrganizationConfigurationErrorModeled::InternalException(
+                    InternalException {
+                        message: Some("Service state unavailable".to_owned()),
+                        code: Some("InternalException".to_owned()),
+                    },
+                ),
+            )
+        })?;
+        let key = crate::state::hub_key(ctx);
+        let store = state.lock();
+        if !store.home_admin(&key) {
+            return Err(DescribeOrganizationConfigurationError::Modeled(DescribeOrganizationConfigurationErrorModeled::InvalidAccessException(InvalidAccessException {
+                message: Some("Requires the delegated administrator in the home Region and the appropriate organization configuration".to_owned()), code: Some("InvalidAccessException".to_owned()),
+            })));
+        }
+        let active = store.central.contains_key(&key);
+        Ok(DescribeOrganizationConfigurationOutput {
+            auto_enable: Some(false),
+            member_account_limit_reached: Some(false),
+            auto_enable_standards: Some("NONE".to_owned()),
+            organization_configuration: Some(OrganizationConfiguration {
+                configuration_type: Some(if active { "CENTRAL" } else { "LOCAL" }.to_owned()),
+                status: active.then(|| "ENABLED".to_owned()),
+                status_message: None,
+            }),
+        })
     }
 }

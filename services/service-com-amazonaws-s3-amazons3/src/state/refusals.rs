@@ -4087,6 +4087,13 @@ pub const GET_OBJECT_ACTION: &str = "s3:GetObject";
 /// error" (`GetObject`'s own documentation).
 pub const LIST_BUCKET_ACTION: &str = "s3:ListBucket";
 
+/// The IAM action a read of WHERE A BUCKET RESIDES is authorized under, which is also the
+/// action another service's call that resolves a bucket on a caller's behalf is decided by:
+/// "In a bucket's home Region, calls to the `GetBucketLocation` operation are governed by the
+/// bucket's policy" (`GetBucketLocation`'s own documentation), and the name is the one this
+/// service publishes for that operation ([`crate::state::PUBLISHED_ACTIONS`]).
+pub const GET_BUCKET_LOCATION_ACTION: &str = "s3:GetBucketLocation";
+
 /// The condition key saying whether the request arrived over a secure transport: "whether
 /// the request was sent using SSL" (AWS General Reference, *Global condition context keys*).
 ///

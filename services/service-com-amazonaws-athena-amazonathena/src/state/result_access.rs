@@ -5,7 +5,7 @@
 //!
 //! Athena "stores query results and metadata information for each query that runs in a query
 //! result location that you can specify", and that location is a bucket of the CALLER's own
-//! account rather than storage this service owns. Four things follow:
+//! account rather than storage this service owns. Five things follow:
 //!
 //! 1. **The location has to be an Amazon S3 path.** Results are written as Amazon S3
 //!    objects, so Athena validates the resolved location before it queues the query and
@@ -23,7 +23,14 @@
 //!    "/create" half of that sentence says Athena does. Only a bucket of that name held
 //!    outside this account — Amazon S3's namespace is shared, so such a name can be neither
 //!    adopted nor created — is the refusal.
-//! 3. **The caller has to be allowed to write it.** The object write is made with the
+//! 3. **The CALLER has to be allowed to verify it.** That verification is an Amazon S3 call
+//!    Athena makes with the CALLER's own identity, exactly as the catalog reads and the
+//!    result write are, so a caller whose permissions do not cover Amazon S3's own read of
+//!    WHERE THAT BUCKET RESIDES ([`verification_refusal`]) has nothing Athena could verify
+//!    the location with: the submission is refused with the same sentence every failed
+//!    verification answers ([`unverifiable_output_bucket`]), before any bucket is claimed for
+//!    the account and before any execution is minted.
+//! 4. **The caller has to be allowed to write it.** The object write is made with the
 //!    CALLER's permissions, so it is decided by exactly the two documents Amazon S3 would
 //!    decide it by: the identity-based policies in force on the caller, and the bucket's own
 //!    policy ([`super::authorization::performed_for_caller_refused`]) — judged against the
@@ -32,7 +39,7 @@
 //!    in force refuse is a write that does not happen, so the execution settles FAILED
 //!    carrying that refusal ([`result_write_denied_reason`]) and the location is left as it was —
 //!    rather than reporting a success whose results were never persisted.
-//! 4. **The bucket has to be owned by the account the submission expects.** A submission may
+//! 5. **The bucket has to be owned by the account the submission expects.** A submission may
 //!    name the account it expects to own the destination, and Athena makes its Amazon S3
 //!    calls under that expectation ([`expected_owner_refusal`]): a destination owned by
 //!    anyone else is a write Amazon S3 refuses, so the execution settles FAILED carrying
@@ -51,6 +58,15 @@ use super::catalog_sql::data::parse_s3_uri;
 /// object write.
 pub const RESULT_OBJECT_WRITE_ACTION: &str =
     ::service_com_amazonaws_s3_amazons3::service::request_authorization::PUT_OBJECT_ACTION;
+
+/// The IAM action the results BUCKET is verified under, which is Amazon S3's own action for
+/// reading where a bucket resides.
+///
+/// Athena verifies the query-results location before the query runs, and what it asks Amazon
+/// S3 is where that bucket is — the call "Returns the Region the bucket resides in"
+/// (`GetBucketLocation`) — so the permission a caller needs for the verification is that
+/// call's own, named from the object store's crate rather than spelled again here.
+pub const OUTPUT_BUCKET_VERIFY_ACTION: &str = s3_state::GET_BUCKET_LOCATION_ACTION;
 
 /// The bucket a resolved output location names, or `None` for a location that names no
 /// Amazon S3 path at all.
@@ -150,6 +166,59 @@ pub fn verified_output_bucket<Eng: Send + Sync + 'static>(
 /// bucket that location named.
 pub fn unverifiable_output_bucket(bucket: &str) -> String {
     format!("Unable to verify/create output bucket {bucket}")
+}
+
+/// Why the CALLER may not have the results bucket `bucket` verified, or `None` when the
+/// policies in force permit that verification.
+///
+/// Athena verifies (or creates) the query-results location before the query runs and makes
+/// that Amazon S3 call with the CALLER's own identity, exactly as it reaches the Data Catalog
+/// ([`super::catalog_authorization`]) and saves the results ([`write_refusal`]) with it. So
+/// the verification is decided by the two documents Amazon S3 would decide that call by: the
+/// identity-based documents in force on the caller, and the policy the bucket carries, which
+/// is what "in a bucket's home Region, calls to the `GetBucketLocation` operation are governed
+/// by the bucket's policy" says about the second half. A verification the policies refuse is a
+/// verification that did not happen, so the submission is refused rather than accepted — and
+/// it is refused BEFORE the bucket is claimed, so a caller who may not verify a name leaves
+/// the object store exactly as it was.
+///
+/// The SENTENCE is the one every failed verification answers
+/// ([`unverifiable_output_bucket`]), whichever half refused it: what Athena can state is that
+/// it could not verify or create that bucket — it learns nothing else from a call it was not
+/// allowed to make — so, unlike the result write, the two halves are not worded apart here.
+///
+/// The call carries no request member a policy is written over and answers no condition key of
+/// its own, so it publishes none: a clause over any key leaves its statement undecided, which
+/// grants nothing and denies nothing.
+///
+/// `None` for an engine carrying no object store at all, for the reason
+/// [`verified_output_bucket`] reports nothing there: a submission is not refused for what this
+/// emulator cannot see.
+pub fn verification_refusal<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    ctx: &::smithy_server_runtime::OperationContext<'_>,
+    bucket: &str,
+) -> Option<String> {
+    // The document is CLONED out from under the object store's guard, so the decision below
+    // is taken with no lock of either service held. A name the store holds no bucket under
+    // carries no policy, and the submission is decided by the caller's own documents alone.
+    let policy = {
+        let state = s3_state::service_state(engine)?;
+        let store = state.lock();
+        store.bucket(bucket).and_then(|held| held.policy.clone())
+    };
+    super::authorization::performed_for_caller_refused(
+        engine,
+        ctx,
+        policy.as_deref(),
+        &super::authorization::PerformedCall {
+            action: OUTPUT_BUCKET_VERIFY_ACTION,
+            resource: &s3_state::bucket_arn(bucket),
+            conditions: &[],
+            published: &[],
+        },
+    )
+    .map(|_| unverifiable_output_bucket(bucket))
 }
 
 /// Why the account a submission EXPECTS to own its output bucket is not the account that

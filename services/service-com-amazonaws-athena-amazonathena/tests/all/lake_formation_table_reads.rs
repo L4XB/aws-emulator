@@ -254,9 +254,11 @@ fn given_reader(engine: &Arc<engine::InMemoryEngine>) {
                         "Statement": [
                             { "Effect": "Allow", "Action": "athena:*", "Resource": "*" },
                             { "Effect": "Allow", "Action": "glue:Get*", "Resource": "*" },
-                            // Athena saves a query's results with the CALLER's identity, so
-                            // a principal that runs queries holds the object write too —
-                            // the permission AWS's own Athena policy grants beside these.
+                            // Athena verifies a query's results location and saves the results
+                            // there with the CALLER's identity, so a principal that runs
+                            // queries holds the bucket-location read and the object write too
+                            // — the permissions AWS's own Athena policy grants beside these.
+                            { "Effect": "Allow", "Action": "s3:GetBucketLocation", "Resource": "*" },
                             { "Effect": "Allow", "Action": "s3:PutObject", "Resource": "*" },
                         ],
                     })

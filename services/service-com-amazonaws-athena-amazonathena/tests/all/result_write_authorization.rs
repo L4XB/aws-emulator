@@ -317,8 +317,14 @@ async fn a_query_whose_result_object_the_caller_may_not_write_fails_and_saves_no
                     tags: None,
                 },
             );
-            let mut statements =
-                vec![json!({ "Effect": "Allow", "Action": "athena:*", "Resource": "*" })];
+            let mut statements = vec![
+                json!({ "Effect": "Allow", "Action": "athena:*", "Resource": "*" }),
+                // Athena verifies the results location with the CALLER's identity before it
+                // accepts a submission, so every row holds that read — the permission AWS's
+                // own Athena policy grants beside the service's own actions. What the rows
+                // vary is the decision on the WRITE.
+                json!({ "Effect": "Allow", "Action": "s3:GetBucketLocation", "Resource": "*" }),
+            ];
             statements.extend(writer.statements.iter().cloned());
             store.user_inline_policies.insert(
                 iam::name_key(name),
@@ -874,6 +880,9 @@ async fn a_result_write_an_assumed_roles_policy_refuses_states_the_location_sent
             );
             let mut statements = vec![
                 json!({ "Effect": "Allow", "Action": "athena:*", "Resource": "*" }),
+                // The bucket-location read every submission is verified with, held by every
+                // row for the reason above: what these rows vary is the WRITE.
+                json!({ "Effect": "Allow", "Action": "s3:GetBucketLocation", "Resource": "*" }),
                 json!({
                     "Effect": "Allow",
                     "Action": "s3:PutObject",

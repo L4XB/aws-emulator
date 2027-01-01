@@ -100,6 +100,11 @@ const REPORT_ACTION: &str = "athena:GetQueryExecution";
 /// one AWS's own `AmazonAthenaFullAccess` grants (`athena:*` beside `glue:Get*`).
 const CATALOG_READ_ACTION: &str = "glue:Get*";
 
+/// The Amazon S3 read Athena VERIFIES the results location with, also performed with the
+/// identity the query was submitted under, and granted by that same AWS policy: a role that
+/// holds it is a role whose submission Athena can verify a destination for at all.
+const LOCATION_READ_ACTION: &str = "s3:GetBucketLocation";
+
 /// The workgroup a query runs in when the request names none.
 const DEFAULT_WORK_GROUP: &str = "primary";
 
@@ -512,6 +517,7 @@ async fn a_sync_athena_task_fails_with_athenas_own_query_execution_document() {
                 allow(START_ACTION, &work_group_arn),
                 allow(REPORT_ACTION, &work_group_arn),
                 allow(CATALOG_READ_ACTION, "*"),
+                allow(LOCATION_READ_ACTION, "*"),
             ],
         }),
     )

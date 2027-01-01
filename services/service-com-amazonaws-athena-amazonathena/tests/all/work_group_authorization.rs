@@ -137,11 +137,20 @@ pub(crate) fn given_user_policy(engine: &Arc<engine::InMemoryEngine>, document: 
     }
 }
 
-/// A policy allowing `actions` on `resource`.
+/// A policy allowing `actions` on `resource`, beside the one Amazon S3 grant a caller that
+/// STARTS A QUERY holds whatever Athena action it is being judged on.
+///
+/// Athena verifies a query's results location with the CALLER's own identity, so a principal
+/// holding no Amazon S3 statement at all has no submission left for this gate to decide. The
+/// grant is the same in every row — the way AWS's own Athena policy grants it beside the
+/// service's own actions — so what a row varies is the ATHENA half of the decision.
 pub(crate) fn allow(actions: Value, resource: Value) -> Value {
     json!({
         "Version": "2012-10-17",
-        "Statement": [{ "Effect": "Allow", "Action": actions, "Resource": resource }],
+        "Statement": [
+            { "Effect": "Allow", "Action": actions, "Resource": resource },
+            { "Effect": "Allow", "Action": "s3:GetBucketLocation", "Resource": "*" },
+        ],
     })
 }
 

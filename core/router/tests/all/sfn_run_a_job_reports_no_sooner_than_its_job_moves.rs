@@ -121,6 +121,17 @@ fn results_objects_arn() -> String {
 /// The IAM action an object write is taken under, as Amazon S3 publishes it.
 const OBJECT_WRITE_ACTION: &str = "s3:PutObject";
 
+/// The ARN a policy names the results BUCKET itself by, which is the resource the read that
+/// verifies where that bucket resides is taken on.
+fn results_bucket_arn() -> String {
+    format!("arn:aws:s3:::{BUCKET}")
+}
+
+/// The IAM action that read is taken under: Athena verifies a query's results location with
+/// the submitting caller's own permissions, so a role that may submit a query carries it
+/// beside the object write.
+const BUCKET_LOCATION_ACTION: &str = "s3:GetBucketLocation";
+
 /// The ARN a policy names the workgroup `name` by, which is the resource Athena takes a
 /// query's actions on.
 fn work_group_arn(name: &str) -> String {
@@ -419,6 +430,7 @@ async fn a_jobs_own_service_has_moved_it_on_by_the_time_its_workflow_ends() {
         statements.push(allow("states:StopExecution", "*"));
         statements.push(allow("athena:StopQueryExecution", &work_group_arn(WORK_GROUP)));
         statements.push(allow(OBJECT_WRITE_ACTION, &results_objects_arn()));
+        statements.push(allow(BUCKET_LOCATION_ACTION, &results_bucket_arn()));
         let role_arn = role(
             &router,
             &format!("RunAJobClockRole{index}"),
@@ -561,6 +573,7 @@ async fn two_workflows_started_before_either_is_waited_for() {
             logs_only(),
             allow(START_QUERY_ACTION, &group_arn),
             allow(OBJECT_WRITE_ACTION, &results_objects_arn()),
+            allow(BUCKET_LOCATION_ACTION, &results_bucket_arn()),
         ];
         if reports {
             statements.push(allow(REPORT_QUERY_ACTION, &group_arn));

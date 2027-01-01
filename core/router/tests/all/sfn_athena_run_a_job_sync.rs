@@ -306,7 +306,14 @@ async fn the_execution_role_decides_the_patterns_reporting_call() {
         // results with, which it performs with the CALLER's identity — so an execution role
         // that runs a query holds it, the way AWS's own Athena policy grants it. What each
         // row varies is the ATHENA half of the decision.
-        let mut statements = vec![logs_only(), allow("s3:PutObject", "*")];
+        let mut statements = vec![
+            logs_only(),
+            allow("s3:PutObject", "*"),
+            // And the bucket-location read Athena VERIFIES the results location with, made
+            // with the caller's identity too, which AWS's own Athena policy grants beside the
+            // object write.
+            allow("s3:GetBucketLocation", "*"),
+        ];
         statements.extend(row.statements);
         let role_arn = role(
             &router,

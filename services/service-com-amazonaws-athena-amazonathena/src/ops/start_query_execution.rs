@@ -19,7 +19,10 @@
 //! objects saved beside the results (`crate::state::catalog_sql::query_output`). The metadata
 //! the statement needs of the AWS Glue Data Catalog is reached with the CALLER's identity,
 //! so a submission whose catalog actions the caller's policies do not allow is taken and
-//! settles FAILED carrying that refusal (`crate::state::catalog_authorization`). The state the
+//! settles FAILED carrying that refusal (`crate::state::catalog_authorization`). The results
+//! LOCATION is verified with that same identity, before anything is claimed or minted, so a
+//! submission whose caller may not have its output bucket verified is refused
+//! (`crate::state::result_access::verification_refusal`). The state the
 //! submission put the execution in is published onto the account's default EventBridge bus,
 //! and the states it reaches afterwards are published as they fall due, with no further call
 //! from anybody (`crate::state::query_events`).
@@ -596,6 +599,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .as_deref()
             .and_then(crate::state::result_access::output_bucket)
         {
+            // WHOSE identity the destination is verified with: the CALLER's. Athena
+            // verifies or creates the query-results location before the query runs, and that
+            // Amazon S3 call is made with the caller's own identity — the same reason the
+            // catalog reads and the result write are — so a caller whose permissions do not
+            // cover Amazon S3's own read of where that bucket resides has a location Athena
+            // cannot verify at all. Such a submission is refused with the sentence every
+            // failed verification answers, and it is judged BEFORE the verify/create below,
+            // so nothing is claimed for the account and no execution is minted (see
+            // `crate::state::result_access::verification_refusal`).
+            if let Some(refusal) =
+                crate::state::result_access::verification_refusal(&*self.engine, ctx, &bucket)
+            {
+                return Err(invalid_request(refusal));
+            }
             // A bucket Athena creates here is created in the Region the submission was
             // signed for, which is the Region the query itself runs in.
             //

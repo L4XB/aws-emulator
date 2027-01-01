@@ -235,7 +235,8 @@ async fn s3_put(router: &MultiServiceRouter, case: &str, path: &str, body: &str)
 /// the Data Catalog reads a query performs with the caller's identity — the reader has to be
 /// allowed to START a query and to READ the catalog's metadata before Lake Formation decides
 /// which cells of a table it may see, which is the pairing AWS's own `AmazonAthenaFullAccess`
-/// grants (`athena:*` beside `glue:Get*`, and the object write a query saves its results with).
+/// grants (`athena:*` beside `glue:Get*`, and the bucket-location read and object write a
+/// query verifies and saves its results location with).
 fn given_reader(engine: &Arc<engine::InMemoryEngine>) {
     let minted = ::aws_smithy_types::DateTime::from_secs(0);
     let store = iam::service_state(&**engine).expect("the IAM store");
@@ -264,6 +265,7 @@ fn given_reader(engine: &Arc<engine::InMemoryEngine>) {
                     "Statement": [
                         { "Effect": "Allow", "Action": "athena:*", "Resource": "*" },
                         { "Effect": "Allow", "Action": "glue:Get*", "Resource": "*" },
+                        { "Effect": "Allow", "Action": "s3:GetBucketLocation", "Resource": "*" },
                         { "Effect": "Allow", "Action": "s3:PutObject", "Resource": "*" },
                     ],
                 })
